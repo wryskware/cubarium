@@ -34,7 +34,7 @@ use rustc_hash::FxHashMap;
 use super::judge::{DRIVE_NAMES, DRIVES, LifeStage};
 use super::knobs::PgKnobs;
 use super::learner::{Step, TopInput, Trajectory};
-use crate::es::voxel::kin::{KinShares, Roster};
+use crate::es::voxel::kin::{KinShares, LineageKin, Roster};
 use crate::es::voxel::two_layer::TopDecision;
 
 /// One body's window: its energy every tick and its decisions.
@@ -152,6 +152,20 @@ impl<T: RewardTerm> Kin<T> {
     }
 }
 
+impl<T: RewardTerm> Kin<T> {
+    /// The kin term from each body's relatives as `(index into w.bodies, share)`
+    /// ([`crate::es::voxel::kin::relatedness::targets`]), each share times `ramp`
+    /// ([`PgKnobs::kin_ramp_at`]; 1: the targets as they are).
+    pub fn with_targets(targets: Vec<Vec<(usize, f64)>>, ramp: f64, own: T, name: &'static str) -> Kin<T> {
+        let relatives = if ramp == 1.0 {
+            targets
+        } else {
+            targets.into_iter().map(|v| v.into_iter().map(|(i, r)| (i, r * ramp)).collect()).collect()
+        };
+        Kin { relatives, own, name }
+    }
+}
+
 impl KinEnergy {
     /// The kin energy term (`kin`), pilot v1's.
     pub fn new(w: &PgWorld, roster: &Roster, shares: &KinShares) -> KinEnergy {
@@ -227,11 +241,37 @@ pub const JUDGE_TERMS: [&str; 4] = ["own", "kin", "life", "kin_life"];
 /// **The teacher's terms for one world's window**: the judge (`own` and `kin` always, as
 /// pilot v1; `life` and `kin_life` when a life value is above 0) and each drive whose
 /// weight is above 0.
+///
+/// The kin terms at `shares`' full value: no ramp, whatever `knobs` says
+/// ([`teacher_terms_at`] applies the lineage's ramp and relatedness).
 pub fn teacher_terms(w: &PgWorld, roster: &Roster, shares: &KinShares, knobs: &PgKnobs) -> Vec<Box<dyn RewardTerm>> {
-    let mut terms: Vec<Box<dyn RewardTerm>> = vec![Box::new(OwnEnergy), Box::new(KinEnergy::new(w, roster, shares))];
-    if !knobs.judge.is_off() {
+    let lineage = LineageKin { shares: *shares, ..LineageKin::default() };
+    terms_from(w, kin_targets(w, roster, &lineage), 1.0, knobs)
+}
+
+/// **The teacher's terms at `generation`** (KIN-RAMP): [`teacher_terms`] with the lineage's
+/// kin targets (today's fixed shares, or relatedness × weight in relatedness mode;
+/// [`crate::es::voxel::kin::relatedness::targets`]) times the kin ramp at `generation`
+/// ([`PgKnobs::kin_ramp_at`]). A lineage with the ramp off and the shares mode gets exactly
+/// [`teacher_terms`]'s.
+pub fn teacher_terms_at(w: &PgWorld, roster: &Roster, lineage: &LineageKin, generation: u32) -> Vec<Box<dyn RewardTerm>> {
+    terms_from(w, kin_targets(w, roster, lineage), lineage.pg.kin_ramp_at(generation), &lineage.pg)
+}
+
+/// Each body's relatives in `w.bodies` and their target shares.
+fn kin_targets(w: &PgWorld, roster: &Roster, lineage: &LineageKin) -> Vec<Vec<(usize, f64)>> {
+    let ids: Vec<u64> = w.bodies.iter().map(|b| b.id).collect();
+    crate::es::voxel::kin::relatedness::targets(&ids, roster, lineage)
+}
+
+fn terms_from(w: &PgWorld, targets: Vec<Vec<(usize, f64)>>, ramp: f64, knobs: &PgKnobs) -> Vec<Box<dyn RewardTerm>> {
+    let mut terms: Vec<Box<dyn RewardTerm>> = Vec::new();
+    terms.push(Box::new(OwnEnergy));
+    let life = (!knobs.judge.is_off()).then(|| targets.clone());
+    terms.push(Box::new(Kin::with_targets(targets, ramp, OwnEnergy, "kin")));
+    if let Some(targets) = life {
         terms.push(Box::new(LifeValue::new(w, &knobs.judge)));
-        terms.push(Box::new(Kin::of(w, roster, shares, LifeValue::new(w, &knobs.judge), "kin_life")));
+        terms.push(Box::new(Kin::with_targets(targets, ramp, LifeValue::new(w, &knobs.judge), "kin_life")));
     }
     for (k, weight) in knobs.teacher.weights().into_iter().enumerate() {
         if weight != 0.0 {

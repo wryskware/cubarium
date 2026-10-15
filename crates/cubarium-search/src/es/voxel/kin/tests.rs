@@ -4,7 +4,7 @@
 use super::roster::{KinRecord, Relation, Roster};
 
 fn rec(id: u64, mother: Option<u64>, pack: Option<u64>) -> KinRecord {
-    KinRecord { id, mother, pack }
+    KinRecord { id, mother, father: None, pack }
 }
 
 fn rel(r: &Roster, a: u64, b: u64) -> Option<Relation> {

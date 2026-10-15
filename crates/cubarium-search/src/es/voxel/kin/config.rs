@@ -52,6 +52,88 @@ impl KinShares {
     }
 }
 
+/// **Where a relative's target share comes from** (KIN-RAMP; Wrysk's "Score topic 5").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KinMode {
+    /// Today's fixed share per relation ([`KinShares`]).
+    #[default]
+    Shares,
+    /// The pair's relatedness from the recorded pedigree ([`super::relatedness`]) times the
+    /// relation's weight ([`KinWeights`]); [`KinShares`] is not read. Read only by the
+    /// `policy_gradient` comparison.
+    Relatedness,
+}
+
+/// Per-relation weights on the relatedness target (KIN-RAMP): a relative's target share is
+/// its relatedness times the weight of how it is related (dimensionless, `1`: the
+/// relatedness itself).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KinWeights {
+    /// Weight on each calf's relatedness (dimensionless).
+    pub calf: f64,
+    /// Weight on its mother's relatedness (dimensionless).
+    pub mother: f64,
+    /// Weight on each sibling's relatedness (a shared recorded mother id; dimensionless).
+    pub sibling: f64,
+    /// Weight on each packmate's relatedness (same pack, no closer relation; dimensionless).
+    pub packmate: f64,
+    /// Weight on the relatedness of kin the roster names no relation for (grandmother and
+    /// grandcalf, aunt and niece, cousins outside a pack; dimensionless).
+    pub other: f64,
+}
+
+impl Default for KinWeights {
+    fn default() -> KinWeights {
+        KinWeights { calf: 1.0, mother: 1.0, sibling: 1.0, packmate: 1.0, other: 1.0 }
+    }
+}
+
+impl KinWeights {
+    /// The weight for `relation` (`None`: kin with no roster relation).
+    pub fn of(&self, relation: Option<Relation>) -> f64 {
+        match relation {
+            Some(Relation::Calf) => self.calf,
+            Some(Relation::Mother) => self.mother,
+            Some(Relation::Sibling) => self.sibling,
+            Some(Relation::Packmate) => self.packmate,
+            None => self.other,
+        }
+    }
+}
+
+/// **Relatedness targets** (KIN-RAMP; Wrysk's "Score topic 5": mother and calf and full
+/// siblings 0.5, half-siblings 0.25, packmates by actual kinship). A `[<lineage>.relatedness]`
+/// table; at its default (`mode = "shares"`) the lineage keeps today's fixed shares.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KinTargets {
+    pub mode: KinMode,
+    /// **Founders of one group** (fraction, `[0, 1]`): the relatedness of two bodies the world
+    /// founded together as one family or pack (a shared founding mother id,
+    /// [`cubarium_voxel_fauna::is_founding_mother`]); no parents are recorded for them.
+    pub founders: f64,
+    /// **Maternal siblings whose fathers are not recorded** (fraction, `[0, 1]`): 0.5 reads
+    /// them as full siblings, 0.25 as half. The sim records no father today, so every pair of
+    /// siblings by a living-born mother takes this value.
+    pub unknown_father: f64,
+    /// Per-relation weights on the relatedness (`[<lineage>.relatedness.weights]`).
+    pub weights: KinWeights,
+}
+
+impl Default for KinTargets {
+    fn default() -> KinTargets {
+        KinTargets { mode: KinMode::Shares, founders: 0.5, unknown_father: 0.5, weights: KinWeights::default() }
+    }
+}
+
+impl KinTargets {
+    pub fn is_default(&self) -> bool {
+        *self == KinTargets::default()
+    }
+}
+
 /// How a lineage's variants are compared (§11.7, topic 10: a switch, not a commitment).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -193,6 +275,10 @@ pub struct LineageKin {
     /// a written config at its default, as `twins` is.
     #[serde(skip_serializing_if = "crate::es::voxel::pg::PgKnobs::is_default")]
     pub pg: crate::es::voxel::pg::PgKnobs,
+    /// Where the kin terms' target shares come from (`[<lineage>.relatedness]`, KIN-RAMP);
+    /// left out of a written config at its default (today's fixed shares), as `twins` is.
+    #[serde(skip_serializing_if = "KinTargets::is_default")]
+    pub relatedness: KinTargets,
 }
 
 impl LineageKin {
@@ -242,6 +328,12 @@ impl KinConfig {
                     f.name()
                 ));
             }
+            if c.of(f).relatedness.mode == KinMode::Relatedness && c.of(f).comparison != Comparison::PolicyGradient {
+                return Err(format!(
+                    "[{}]: relatedness.mode = \"relatedness\" is read only by the policy_gradient comparison",
+                    f.name()
+                ));
+            }
         }
         Ok(c)
     }
@@ -281,8 +373,16 @@ pub fn kin_rows() -> Vec<Row> {
             "TWIN-MIX: share of the lineage's bodies at a twin's start drawn to carry the variant (the rest run the centre in both copies); 1 = all-sign twins"),
         Row::new("kin.lineages.*.twins.stranger_weight", "fraction", Range::fraction(),
             "TWIN-MIX: weight on the carriers' social effect on the lineage's other bodies; 0 = direct + kin-weighted relatives (topic 2), 1 = every body in full (all-sign)"),
+        Row::new("kin.lineages.*.relatedness.founders", "fraction", Range::fraction(),
+            "KIN-RAMP: relatedness of two bodies founded together as one family or pack (a shared founding mother id); read in relatedness mode"),
+        Row::new("kin.lineages.*.relatedness.unknown_father", "fraction", Range::fraction(),
+            "KIN-RAMP: relatedness of maternal siblings whose fathers are not recorded (0.5 full, 0.25 half); read in relatedness mode"),
     ]
     .into_iter()
+    .chain(["calf", "mother", "sibling", "packmate", "other"].into_iter().map(|name| {
+        Row::new(format!("kin.lineages.*.relatedness.weights.{name}"), "weight", Range::nonneg(),
+            "KIN-RAMP: weight on this relation's relatedness in its target share (1 = the relatedness); `other` is kin with no roster relation")
+    }))
     .chain(crate::es::voxel::pg::knobs::rows("kin.lineages.*.pg"))
     .collect()
 }
