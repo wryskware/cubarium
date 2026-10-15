@@ -14,6 +14,9 @@
 //!   only, never read by behaviour). A newcomer born to a recorded mother notes her.
 //! - The sampler is seeded per body from the generation's seed, the body's id and where it
 //!   stands when its brain is installed.
+//! - [`Recorder::observe`] (CHOICE-PROBE) reads the same way and installs nothing: every body
+//!   keeps the controller it has, so a measurement reads a branch exactly as the trainer
+//!   reads its window.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,7 +56,8 @@ struct Body {
 /// One lineage's decision log over one world's window.
 pub struct Recorder {
     founder: Founder,
-    plan: ExplorePlan,
+    /// `None`: read only ([`Recorder::observe`]).
+    plan: Option<ExplorePlan>,
     clock: Arc<AtomicU64>,
     reference: f64,
     phys: FounderPhysiology,
@@ -72,6 +76,17 @@ fn mix(mut z: u64) -> u64 {
 impl Recorder {
     /// Put every body of `founder` on an exploring brain and read its starting energy.
     pub fn begin(sim: &mut Sim, founder: Founder, plan: ExplorePlan, stomach_aware: bool) -> Recorder {
+        Recorder::open(sim, founder, Some(plan), stomach_aware)
+    }
+
+    /// **Read only** (CHOICE-PROBE): every body of `founder` read as [`Recorder::begin`] reads
+    /// it, its controller left as it is (no brain installed, nothing sampled, no decision
+    /// logged), a newcomer too.
+    pub fn observe(sim: &mut Sim, founder: Founder, stomach_aware: bool) -> Recorder {
+        Recorder::open(sim, founder, None, stomach_aware)
+    }
+
+    fn open(sim: &mut Sim, founder: Founder, plan: Option<ExplorePlan>, stomach_aware: bool) -> Recorder {
         let mut r = Recorder {
             founder,
             clock: Arc::new(AtomicU64::new(0)),
@@ -109,20 +124,22 @@ impl Recorder {
         }
     }
 
-    /// Install body `id`'s exploring brain, its memory carried over, and start its series
-    /// at window tick `tick`.
+    /// Install body `id`'s exploring brain (none when read only), its memory carried over,
+    /// and start its series at window tick `tick`.
     fn join(&mut self, sim: &mut Sim, id: u64, tick: u64) {
         let Some(a) = sim.fauna().view().animal(id).copied() else { return };
-        let period = self.founder.manifest().controller_period_s;
-        let mut brain = self.plan.net.brain(self.plan.arbitration, period);
-        if let Some(m) = sim.fauna_mut().take_controller(id).and_then(|c| c.memory()) {
-            // A memory of another kind of brain (a heuristic has none) starts fresh.
-            let _ = brain.restore_record(&m);
-        }
         let log = Arc::new(Mutex::new(Vec::new()));
-        let seed = mix(self.plan.seed ^ mix(id.wrapping_add(0x51_7CC1_B727_220A)) ^ mix(a.pose.x.to_bits()));
-        brain.explore_with(Explore::new(seed, Arc::clone(&self.clock), Arc::clone(&log)));
-        sim.fauna_mut().set_controller(id, Box::new(brain));
+        if let Some(plan) = &self.plan {
+            let period = self.founder.manifest().controller_period_s;
+            let mut brain = plan.net.brain(plan.arbitration, period);
+            if let Some(m) = sim.fauna_mut().take_controller(id).and_then(|c| c.memory()) {
+                // A memory of another kind of brain (a heuristic has none) starts fresh.
+                let _ = brain.restore_record(&m);
+            }
+            let seed = mix(plan.seed ^ mix(id.wrapping_add(0x51_7CC1_B727_220A)) ^ mix(a.pose.x.to_bits()));
+            brain.explore_with(Explore::new(seed, Arc::clone(&self.clock), Arc::clone(&log)));
+            sim.fauna_mut().set_controller(id, Box::new(brain));
+        }
         let given0 = a.reproduction.given;
         let s = self.energy(&a) / self.reference;
         let now = sim.fauna().tick();

@@ -1,0 +1,51 @@
+# CHOICE-PROBE (design/handoffs/choice-probe-2026-10-15.md): the judge and teacher the probe
+# reads, per lineage (`kin=` on examples/choice_probe). Nothing here trains anything: the probe
+# reads only each lineage's kin shares and its [<lineage>.pg.judge] / [<lineage>.pg.teacher].
+#
+# The lanternjaw's numbers are SCORE-V2's (config/training/score-v2-2026-10-15.toml): kin
+# shares 0.5 (design §10.3, "0.5 to start"), life values .5/.25/.5 body references, drive
+# weights .05/.1/.05. The loftstrider and the Veilhound (code name `chorister`) take the same
+# numbers, so the three lineages are read by one judge; the life values and drive weights
+# are also the code defaults.
+
+[lanternjaw.shares]
+calf = 0.5
+mother = 0.5
+sibling = 0.5
+packmate = 0.5
+[lanternjaw.pg.judge]
+life_young = 0.5
+life_adult = 0.25
+life_breeding = 0.5
+[lanternjaw.pg.teacher]
+hunger = 0.05
+wound = 0.1
+sleep = 0.05
+
+[loftstrider.shares]
+calf = 0.5
+mother = 0.5
+sibling = 0.5
+packmate = 0.5
+[loftstrider.pg.judge]
+life_young = 0.5
+life_adult = 0.25
+life_breeding = 0.5
+[loftstrider.pg.teacher]
+hunger = 0.05
+wound = 0.1
+sleep = 0.05
+
+[chorister.shares]
+calf = 0.5
+mother = 0.5
+sibling = 0.5
+packmate = 0.5
+[chorister.pg.judge]
+life_young = 0.5
+life_adult = 0.25
+life_breeding = 0.5
+[chorister.pg.teacher]
+hunger = 0.05
+wound = 0.1
+sleep = 0.05

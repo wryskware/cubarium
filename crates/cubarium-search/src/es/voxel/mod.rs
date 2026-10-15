@@ -78,6 +78,7 @@ pub mod landscape;
 pub mod live;
 pub mod pg;
 pub mod pin;
+pub mod probe;
 pub mod remote;
 pub mod score;
 pub mod store;
