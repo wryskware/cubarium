@@ -202,6 +202,9 @@ fn a_regurgitated_meal_moves_whole_and_is_split_surplus_or_lean_by_the_provision
 }
 
 /// Three begging pups, the giver's meal for one bite; returns the pup that received it.
+/// VH-PUPS: a giver's tick now passes what one pup cannot take to the next, so the meal (or
+/// the reserve above the giver's floor) is half the smallest pup's room: whichever pup is
+/// first takes all of it, and the case still reads the order alone.
 fn fed_pup(scramble: bool, bodies: [f64; 3], fractions: [f64; 3], fallback: bool) -> (Vec<u64>, u64) {
     let (w, mut f, adults, pups) = scene(|p| {
         p.provision_scramble = scramble;
@@ -218,10 +221,14 @@ fn fed_pup(scramble: bool, bodies: [f64; 3], fractions: [f64; 3], fallback: bool
         a.eating = true;
     }
     if fallback {
+        // The config's efficiency is 1: a pup's reserve room is what the giver must give.
+        let least = pups.iter().map(|&id| cap(&f, id) - get(&f, id).reserve).fold(f64::INFINITY, f64::min);
         let c = cap(&f, g);
-        get_mut(&mut f, g).reserve = c;
+        get_mut(&mut f, g).reserve = table(&f).provision_reserve_fraction * c + 0.5 * least;
     } else {
-        let m = meal(&f, g);
+        let gut = f.config.founder(C).gut;
+        let least = pups.iter().map(|&id| gut.capacity(get(&f, id).body)).fold(f64::INFINITY, f64::min);
+        let m = meal(&f, g).min(0.5 * least);
         feed(&mut f, g, m);
     }
     let before: Vec<Animal> = pups.iter().map(|&id| get(&f, id)).collect();
@@ -289,4 +296,36 @@ fn a_withholding_giver_with_a_meal_does_not_fall_back_on_its_reserve() {
     assert_eq!((after.reserve, after.stomach.organic()), (before.reserve, 0.0));
     assert_eq!(f.ledger.provision_given_organic, 0.0);
     assert_eq!(f.ledger.provision_withheld_ticks, 1);
+}
+
+/// **VH-PUPS, law C**: a sated pup (its eating latch off after a full stomach: it no longer
+/// begs) gets no reserve transfer while a littermate begs, though it is the larger and has
+/// reserve room; the begging littermate gets the transfer.
+#[test]
+fn a_sated_pup_gets_no_reserve_transfer_while_a_littermate_begs() {
+    let (w, mut f, adults, pups) = scene(|p| {
+        p.provision_scramble = true;
+        p.regurgitate_reserve_fraction = 0.0;
+        p.provision_reserve_fraction = 0.5;
+    }, 1, 2);
+    let g = adults[0];
+    let birth = get(&f, pups[0]).body;
+    let (sated, begging) = (pups[0], pups[1]);
+    get_mut(&mut f, sated).body = 1.2 * birth;
+    get_mut(&mut f, begging).body = birth;
+    for &id in &pups {
+        let c = cap(&f, id);
+        get_mut(&mut f, id).reserve = 0.2 * c;
+    }
+    let k = f.config.founder(C).gut.capacity(get(&f, sated).body);
+    feed(&mut f, sated, k);
+    get_mut(&mut f, sated).eating = false;
+    get_mut(&mut f, begging).eating = true;
+    let c = cap(&f, g);
+    get_mut(&mut f, g).reserve = c;
+    let before = (get(&f, sated).reserve, get(&f, begging).reserve);
+    provision(&mut f, &w.view());
+    let after = (get(&f, sated).reserve, get(&f, begging).reserve);
+    assert_eq!(after.0, before.0, "the sated pup got nothing while its littermate begged");
+    assert!(after.1 > before.1, "the begging littermate was fed: {before:?} -> {after:?}");
 }
