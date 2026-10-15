@@ -940,6 +940,19 @@ an already isolated prey). The heuristics add local memory:
   every species. Over a window it sums to condition gained, so it leaves the best plan
   unchanged (Ng 1999). Per-species temperament weights come later, as fine-tuning on baseline
   models.
+- **Score topic 4, curiosity (Wrysk, 2026-10-15: "do your suggestion above").** Research §6
+  topic 4 (a) + (b) now, (d) later, never (c): exploring pays through the world (patchy,
+  depleting food; LS-BROWSE, LS-ROAM), plus curiosity as a **disposition**, a per-age leaning
+  toward the explore intent (older calves and weaned seedporters stray more; CALF-ROAM is the
+  first case). No novelty reward now. A novelty term whose weight the outer loop sets on the
+  judge is the first outer-loop study (score topic 1(c)); a fixed-weight novelty reward stays
+  out (the October term cut intake 32%). "Happiness" as a mood read from met needs, driving
+  idles and posture, is an art call for later.
+- **SCORE-V2 run (2026-10-15).** The pull toward the clone held entropy at the clone's (~0.1
+  nats, KL ~0.0004) over 617 generations, where v1 drifted to uniform. It still learned
+  nothing: split cosine at its null, the brain-vs-rules gain flat, 3% of decisions sampled off
+  the clone's choice. CHOICE-PROBE (`design/handoffs/choice-probe-2026-10-15.md`) measures how
+  much one intent choice changes the judge per species before the next training run.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
