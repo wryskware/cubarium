@@ -16,9 +16,14 @@ images, because the server takes at most 4 images and no video:
 The model gets a rubric (purposeful, smooth, active, natural, readable; flags for dithering,
 parking, clumping, glitches) and answers in JSON. Images, prompt and answer land in --out.
 
-The server is the local vLLM `qwen-chat` service (Qwen3.8-27B, vision, 4 images per prompt,
-32k context) at --url. The model sees pictures, not the sim: its ratings are a first screen
-for a person, never a score a brain trains on.
+Backends: `qwen` (default) is the local vLLM `qwen-chat` service (Qwen3.8-27B, vision, 4
+images per prompt, 32k context) at --url, ~3 s an ask. `codex` runs `codex exec` with the
+images attached (`--model gpt-6.1-sol --effort medium`, or `gpt-6-luna`), ~12 s an ask, on
+Wrysk's Codex quota. First comparison (2026-10-15, the loftstrider-defence clip): Sol 6.1
+described the motion most accurately; the models disagreed on which clip to prefer.
+
+The model sees pictures, not the sim: its ratings are a first screen for a person, never a
+score a brain trains on.
 """
 import argparse
 import base64
@@ -27,6 +32,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -139,6 +145,21 @@ def ask(url, model, images, text, think, max_tokens):
     return json.load(urllib.request.urlopen(req, timeout=600))
 
 
+def ask_codex(model, effort, paths, labels, text):
+    """One `codex exec` with the images attached, run from an empty directory so it loads no
+    repo instructions; returns the final message."""
+    lead = ("The attached images are, in order: " + ", ".join(labels) +
+            ". Answer only from the images; don't run commands or read files.\n\n")
+    with tempfile.TemporaryDirectory() as cwd:
+        last = Path(cwd) / "last.txt"
+        cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", cwd,
+               "-m", model, "-c", f"model_reasoning_effort={effort}", "-o", str(last)]
+        for p in paths:
+            cmd += ["-i", str(p)]
+        subprocess.run(cmd + ["-"], input=lead + text, text=True, check=True, capture_output=True, timeout=600)
+        return last.read_text()
+
+
 def parse_json(text):
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
@@ -160,8 +181,10 @@ def main():
                     help="per-channel change (0-255) from the median background that counts as moved")
     ap.add_argument("--longest", type=int, default=1000,
                     help="longest image edge in pixels (the server caps an image near 1M pixels)")
-    ap.add_argument("--url", default="http://127.0.0.1:8001")
-    ap.add_argument("--model", default="qwen3.8-27b")
+    ap.add_argument("--backend", choices=("qwen", "codex"), default="qwen")
+    ap.add_argument("--url", default="http://127.0.0.1:8001", help="qwen backend: the vLLM server")
+    ap.add_argument("--model", default=None, help="default qwen3.8-27b (qwen) or gpt-6.1-sol (codex)")
+    ap.add_argument("--effort", default="medium", help="codex backend: reasoning effort")
     ap.add_argument("--think", action="store_true", help="let the model reason first (slower)")
     ap.add_argument("--context", default="", help="what the clips show, e.g. 'a loftstrider family "
                     "(adult and calf) as three Veilhounds approach'")
@@ -173,7 +196,8 @@ def main():
         sys.exit("at most 2 clips: each takes 2 of the server's 4 image slots")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    names, images = [], []
+    model = a.model or ("gpt-6.1-sol" if a.backend == "codex" else "qwen3.8-27b")
+    names, images, paths, labels = [], [], [], []
     for spec in a.clip:
         name, _, rest = spec.partition("=")
         path, _, half = rest.rpartition(":") if rest.endswith((":left", ":right")) else (rest, "", "")
@@ -185,18 +209,25 @@ def main():
         s.save(out / f"{name}-sheet.png")
         t.save(out / f"{name}-trail.png")
         images += [s, t]
+        paths += [out / f"{name}-sheet.png", out / f"{name}-trail.png"]
+        labels += [f"{name}'s contact sheet", f"{name}'s motion trail"]
     context = f"What the clips show: {a.context}\n" if a.context else ""
     text = RUBRIC.format(n=len(names), names=", ".join(names), frames=a.frames, context=context)
     (out / "prompt.txt").write_text(text)
     t0 = time.time()
     answers = []
     for _ in range(a.repeats):
-        r = ask(a.url, a.model, images, text, a.think, a.max_tokens)
+        if a.backend == "codex":
+            raw = ask_codex(model, a.effort, paths, labels, text)
+            answers.append({"answer": parse_json(raw), "raw": raw})
+            continue
+        r = ask(a.url, model, images, text, a.think, a.max_tokens)
         msg = r["choices"][0]["message"]
         answers.append({"answer": parse_json(msg.get("content")), "usage": r.get("usage"), "raw": msg.get("content"),
                         "reasoning": msg.get("reasoning_content") or msg.get("reasoning")})
     summary = summarise(names, [x["answer"] for x in answers])
-    record = {"clips": a.clip, "context": a.context, "seconds": round(time.time() - t0, 1),
+    record = {"clips": a.clip, "backend": a.backend, "model": model, "context": a.context,
+              "seconds": round(time.time() - t0, 1),
               "summary": summary, "answers": answers}
     (out / "answer.json").write_text(json.dumps(record, indent=1))
     print(json.dumps({"seconds": record["seconds"], **summary}, indent=1))
