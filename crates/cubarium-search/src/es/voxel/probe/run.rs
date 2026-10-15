@@ -60,6 +60,8 @@ struct Fork {
     capture: SimStart,
     situation: Situation,
     trunk: ForkDecision,
+    /// The horizons its branches read, ticks.
+    horizons: Vec<u64>,
     /// The world's hold and margin for the lineage (its own brain table).
     hold_s: f64,
     switch_margin: f64,
@@ -176,6 +178,7 @@ fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &
         t.forks += 1;
         let brain = sim.fauna().config().founder(lineage.founder).brain;
         return Ok(Some(Fork {
+            horizons: knobs.horizons_for(id),
             hold_s: brain.hold_s,
             switch_margin: brain.switch_margin,
             id,
@@ -202,9 +205,10 @@ struct BranchLine<'a> {
     /// Seconds after the fork at which the focal body's pose first differs from the
     /// baseline's (`None`: never within the branch).
     parted_s: Option<u64>,
-    /// Whether this branch's decision probabilities equal the trunk's (the reproduction of
-    /// the fork's own decision).
-    probs_match_trunk: Option<bool>,
+    /// The largest gap between this branch's decision probabilities and the trunk's (the
+    /// reproduction of the fork's own decision across the capture: 0 when the save is
+    /// lossless).
+    trunk_probs_gap: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -256,8 +260,6 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
     );
     let counts = Mutex::new((0usize, 0usize, 0usize));
     let next_id = Mutex::new(0usize);
-    let horizons_s: Vec<f64> =
-        knobs.horizon_ticks().iter().map(|&t| t as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)).collect();
     let menu: Vec<&'static str> = cubarium_voxel_fauna::intent::menu_of(lineage.founder).named.iter().map(|c| c.name).collect();
     // (branches, trunks, jobs in flight)
     let shared = Shared {
@@ -292,7 +294,9 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
                     parted_s: baseline_trace.as_ref().and_then(|base| {
                         base.iter().zip(&b.trace).position(|(x, y)| x != y).map(|i| i as u64 + 1)
                     }),
-                    probs_match_trunk: b.decision.as_ref().map(|d| d.probs == fork.trunk.probs),
+                    trunk_probs_gap: b.decision.as_ref().map(|d| {
+                        d.probs.iter().zip(&fork.trunk.probs).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+                    }),
                 }),
                 Some(Err(e)) => errors.push(e.clone()),
                 None => errors.push("branch never ran".into()),
@@ -308,7 +312,7 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
             world_tick: fork.world_tick,
             focal: fork.focal,
             menu: menu.clone(),
-            horizons_s: horizons_s.clone(),
+            horizons_s: fork.horizons.iter().map(|&t| t as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)).collect(),
             situation: &fork.situation,
             trunk: &fork.trunk,
             hold_s: fork.hold_s,
@@ -369,7 +373,7 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
             Job::Branch(fork, i) => {
                 let arm = fork.arms[i];
                 let seed = mix(knobs.seed ^ mix(fork.id as u64) ^ (i as u64));
-                let r = run_branch(&fork.capture, lineage, fork.focal, arm, knobs, seed);
+                let r = run_branch(&fork.capture, lineage, fork.focal, arm, knobs, &fork.horizons, seed);
                 let last = {
                     let mut res = fork.results.lock().expect("results");
                     res[i] = Some(r);

@@ -52,9 +52,15 @@ use crate::es::voxel::two_layer::{HoldChange, IntentArbitration, TwoLayerBrain, 
 /// The probe's knobs: measurement arguments, nothing in a world or a save.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProbeKnobs {
-    /// Horizons at which a branch is read, simulated seconds after the fork; the longest is
-    /// every branch's length.
+    /// Horizons at which a branch is read, simulated seconds after the fork; the longest a
+    /// fork reads is its branches' length.
     pub horizons_s: Vec<f64>,
+    /// Every this many forks (by fork number; 0: every fork) reads every horizon; the others
+    /// read only the horizons up to [`ProbeKnobs::short_s`]. A wide world runs near real time
+    /// on one thread, so its long horizon is affordable on a subset only.
+    pub long_every: usize,
+    /// The longest horizon a short fork reads, simulated seconds.
+    pub short_s: f64,
     /// Simulated seconds each start runs on the baseline before its first fork, so brains
     /// put on a save without memory settle their GRU state.
     pub warmup_s: f64,
@@ -82,6 +88,8 @@ impl Default for ProbeKnobs {
     fn default() -> Self {
         ProbeKnobs {
             horizons_s: vec![10.0, 30.0, 120.0, 300.0, 600.0],
+            long_every: 0,
+            short_s: 120.0,
             warmup_s: 60.0,
             spacing_s: 60.0,
             forks: 25,
@@ -95,6 +103,17 @@ impl Default for ProbeKnobs {
 }
 
 impl ProbeKnobs {
+    /// The horizons fork number `k` reads, in ticks ([`ProbeKnobs::long_every`]).
+    pub fn horizons_for(&self, k: usize) -> Vec<u64> {
+        let all = self.horizon_ticks();
+        if self.long_every == 0 || k % self.long_every == 0 {
+            return all;
+        }
+        let cap = (self.short_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round() as u64;
+        let short: Vec<u64> = all.iter().copied().filter(|&h| h <= cap).collect();
+        if short.is_empty() { all[..1].to_vec() } else { short }
+    }
+
     /// Every horizon in ticks, in order.
     pub fn horizon_ticks(&self) -> Vec<u64> {
         let mut h: Vec<u64> = self
@@ -329,22 +348,35 @@ pub struct BranchReading {
     pub alive: Vec<bool>,
 }
 
+/// Body `b`'s (an index into `w.bodies`) judge and teacher over window ticks `from..to`, read
+/// with the trainer's own terms ([`teacher_terms`] under the lineage's kin knobs and the
+/// window's `roster`): `(judge, teacher)`.
+pub fn judge_between(w: &PgWorld, roster: &Roster, kin: &LineageKin, b: usize, from: u64, to: u64) -> (f64, f64) {
+    let terms = teacher_terms(w, roster, &kin.shares, &kin.pg);
+    let mut judge = 0.0;
+    let mut teacher = 0.0;
+    for t in &terms {
+        let r = t.reward(w, b, from, to);
+        teacher += r;
+        if JUDGE_TERMS.contains(&t.name()) {
+            judge += r;
+        }
+    }
+    (judge, teacher)
+}
+
 /// The focal body `focal`'s judge, teacher and own terms and the lineage's summed judge over
 /// window ticks `0..h` for each `h`, read from `w` with the trainer's own terms.
 pub fn read_branch(w: &PgWorld, roster: &Roster, kin: &LineageKin, focal: u64, horizons: &[u64]) -> BranchReading {
-    let terms = teacher_terms(w, roster, &kin.shares, &kin.pg);
-    let judge_terms: Vec<&dyn RewardTerm> =
-        terms.iter().filter(|t| JUDGE_TERMS.contains(&t.name())).map(|t| t.as_ref()).collect();
-    let all: Vec<&dyn RewardTerm> = terms.iter().map(|t| t.as_ref()).collect();
-    let sum = |ts: &[&dyn RewardTerm], b: usize, h: u64| ts.iter().map(|t| t.reward(w, b, 0, h)).sum::<f64>();
     let mut r = BranchReading::default();
     let b = w.bodies.iter().position(|x| x.id == focal);
     let own = crate::es::voxel::pg::OwnEnergy;
     for &h in horizons {
         match b {
             Some(b) => {
-                r.judge.push(sum(&judge_terms, b, h));
-                r.teacher.push(sum(&all, b, h));
+                let (judge, teacher) = judge_between(w, roster, kin, b, 0, h);
+                r.judge.push(judge);
+                r.teacher.push(teacher);
                 r.own.push(own.reward(w, b, 0, h));
                 let x = &w.bodies[b];
                 r.alive.push(!x.died || x.end() > h);
@@ -356,7 +388,7 @@ pub fn read_branch(w: &PgWorld, roster: &Roster, kin: &LineageKin, focal: u64, h
                 r.alive.push(false);
             }
         }
-        r.lineage_judge.push((0..w.bodies.len()).map(|i| sum(&judge_terms, i, h)).sum());
+        r.lineage_judge.push((0..w.bodies.len()).map(|i| judge_between(w, roster, kin, i, 0, h).0).sum());
     }
     r
 }
@@ -394,17 +426,18 @@ pub struct BranchResult {
 }
 
 /// Run one branch of a fork: `start` opened on one thread, the baseline installed, the focal
-/// body on its arm, `ticks` read by the trainer's recorder.
+/// body on its arm, read by the trainer's recorder at `horizons` (ticks, ascending; the last
+/// is the branch's length).
 pub fn run_branch(
     start: &SimStart,
     lineage: &ProbeLineage,
     focal: u64,
     arm: Arm,
     knobs: &ProbeKnobs,
+    horizons: &[u64],
     perturb_seed: u64,
 ) -> Result<BranchResult, String> {
     let t0 = std::time::Instant::now();
-    let horizons = knobs.horizon_ticks();
     let ticks = *horizons.last().ok_or("no horizon")?;
     let mut sim = start.open(1, knobs.water_every)?;
     lineage.install(&mut sim);
@@ -431,7 +464,7 @@ pub fn run_branch(
         }
     }
     let w = rec.finish();
-    let reading = read_branch(&w, &roster, &lineage.kin, focal, &horizons);
+    let reading = read_branch(&w, &roster, &lineage.kin, focal, horizons);
     let log = log.lock().expect("probe log").clone();
     let period = lineage.founder.manifest().controller_period_s;
     Ok(BranchResult {
