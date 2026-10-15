@@ -160,7 +160,10 @@ const DAILY_RIPPLE_SNAIL: f64 = 0.02;
 /// Lengthened (Wrysk 2026-10-15: "yeah lengthen i guess. 2 days irl is probably about the
 /// right lifespan to cap at"): the shredder, ripple-snail and capgnawer 12 days; the
 /// frondgrazer 12; the seedporter 16; the predators 12 as before; the loftstrider 24
-/// (48 h, his cap). The bellwing keeps 6 until its own life-cycle tuning.
+/// (48 h, his cap). The bellwing keeps 6: BW-CYCLE's budget (8-h PROTEIN A/B, m240-480) has
+/// its adults dying of predators (0.145/h) and hunger (0.056/h) at a 4-h median, old age
+/// taking 8 % of them, so the adult life is not a lever; its numbers are held in the larva
+/// field ([`crate::larva::Larva::BELLWING`]).
 const LIFE_SMALL_DAYS: f64 = 12.0;
 const LIFE_BELLWING_DAYS: f64 = 6.0;
 const LIFE_GRAZER_DAYS: f64 = 12.0;

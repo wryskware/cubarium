@@ -222,7 +222,10 @@ mass_scale = 60.0
 # worlds are unchanged.
 [fauna.founders.bellwing]
 yield_by_food.nectar = 0.95
-founding_count = 6
+# BW-CYCLE (Wrysk 2026-10-15, "tune their life cycle around what gives good average larval
+# and adult numbers"): founded near the budget's steady adults (~90 on the 960-m2 wide world, ~37 on this
+# 384-m2 floor), so a world starts settled (was 6).
+founding_count = 36
 # The curiosity gate's ecology (the block at the end of this file).
 core.growth_max_per_s = 0.000026758354208184715
 core.reproduction.birth_interval_s = 1097.8253659193513

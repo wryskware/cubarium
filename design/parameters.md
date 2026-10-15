@@ -1572,7 +1572,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.film_n_tissue` | 0.04 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
 
-**`fauna.*`** (4739 rows)
+**`fauna.*`** (4757 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1665,7 +1665,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.littershredder.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.littershredder.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.littershredder.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.littershredder.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.littershredder.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.littershredder.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.littershredder.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.littershredder.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.littershredder.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -2166,7 +2168,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.frondgrazer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.frondgrazer.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.frondgrazer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.frondgrazer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.frondgrazer.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.frondgrazer.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.frondgrazer.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.frondgrazer.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.frondgrazer.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -2667,7 +2671,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.lanternjaw.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.lanternjaw.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.lanternjaw.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.lanternjaw.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.lanternjaw.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.lanternjaw.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.lanternjaw.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.lanternjaw.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.lanternjaw.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -3168,7 +3174,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.capgnawer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.capgnawer.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.capgnawer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.capgnawer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.capgnawer.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.capgnawer.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.capgnawer.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.capgnawer.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.capgnawer.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -3669,7 +3677,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.loftstrider.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.loftstrider.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.loftstrider.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.loftstrider.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.loftstrider.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.loftstrider.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.loftstrider.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.loftstrider.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.loftstrider.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -4170,7 +4180,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.ripple-snail.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.ripple-snail.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.ripple-snail.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.ripple-snail.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.ripple-snail.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.ripple-snail.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.ripple-snail.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.ripple-snail.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.ripple-snail.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -4671,7 +4683,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.bellwing.larva.vaulttree_share` | 0.5 | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.bellwing.larva.period_s` | 14400.0 | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.bellwing.larva.death_per_s` | 0.00015 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.bellwing.larva.death_per_s` | 0.00002777777777777778 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.bellwing.larva.crowd_death_per_s` | 0.00011111111111111112 | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.bellwing.larva.crowd_per_m2` | 0.5 | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.bellwing.larva.emerge_body_fraction` | 1.0 | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.bellwing.larva.emerge_reserve_fraction` | 0.16666666666666666 | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.bellwing.larva.foliage_yield` | 0.4 | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -4679,7 +4693,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva.visible_count` | 1.0 | larvae | [0, inf) |  | - | placeholder | LARVA: a host is food in sight with at least this many hatched larvae |
 | `fauna.founders.bellwing.larva.step_s` | 10.0 | s | (0, inf) |  | - | placeholder | LARVA: the field's clock (deaths, growth, emergence run this often) |
 | `fauna.founders.bellwing.larva.lay_reach_m` | 0.25 | m | [0, inf) |  | - | placeholder | LARVA: a layer lays at a vaulttree within this of its crown's disc and band |
-| `fauna.founders.bellwing.larva.founding_emerge_per_h` | 15.0 | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
+| `fauna.founders.bellwing.larva.founding_emerge_per_h` | 17.0 | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.bellwing.larva.founding_hosts` | 12 | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.bellwing.larva.starve_s` | 1800.0 | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
@@ -5172,7 +5186,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.larva_sight_m` | 2.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.seedporter.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.seedporter.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.seedporter.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.seedporter.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.seedporter.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.seedporter.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.seedporter.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.seedporter.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.seedporter.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
@@ -5673,7 +5689,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.chorister.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
 | `fauna.founders.chorister.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.chorister.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (parasitoids, disease); set so emergence matches today's adults |
+| `fauna.founders.chorister.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate whatever the crowding (generalist parasitoids, accidents); BW-CYCLE 0.1/h, crowding carries the rest |
+| `fauna.founders.chorister.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.chorister.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off |
 | `fauna.founders.chorister.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.chorister.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
 | `fauna.founders.chorister.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
