@@ -948,6 +948,12 @@ an already isolated prey). The heuristics add local memory:
   judge is the first outer-loop study (score topic 1(c)); a fixed-weight novelty reward stays
   out (the October term cut intake 32%). "Happiness" as a mood read from met needs, driving
   idles and posture, is an art call for later.
+- **Score topic 5, the kin share's schedule (Wrysk, 2026-10-15: "yeah do your suggestion").**
+  Research §6 topic 5 (b) toward (c): the relatives' share starts low (a fraction of its
+  target, about 0.3) and ramps to the target over training, so each animal's own skills settle
+  before family play counts. Targets follow relatedness: mother and calf and full siblings
+  0.5, half-siblings 0.25, packmates by actual kinship. Knobs per lineage. It matters once a
+  family species is piloted (lanternjaw eggs record no parent).
 - **SCORE-V2 run (2026-10-15).** The pull toward the clone held entropy at the clone's (~0.1
   nats, KL ~0.0004) over 617 generations, where v1 drifted to uniform. It still learned
   nothing: split cosine at its null, the brain-vs-rules gain flat, 3% of decisions sampled off
