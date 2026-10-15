@@ -484,7 +484,8 @@ fn founding_the_picked_candidate_keeps_its_terrain() {
     assert_eq!(f.state, "done", "{f:?}");
     assert_eq!(f.terrain, infos[1].terrain, "the founded world's terrain hash is the candidate's");
     assert_eq!(f.attempt, 1);
-    assert!(phases.len() > 1, "the stages were told: {phases:?}");
+    // The polled phases can skip a stage that ends between two reads; `told` keeps them all.
+    assert!(f.told.len() > 1 && f.told.last().map(String::as_str) == Some("starting"), "the stages were told: {:?} (polled {phases:?})", f.told);
     wait(&session, "the founded world runs", |st| st.running && st.generation == 1);
     assert!(session.candidates().is_empty(), "the candidates are dropped");
     let after = materials(&take_current(&session));
