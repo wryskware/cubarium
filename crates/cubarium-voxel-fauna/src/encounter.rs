@@ -493,6 +493,10 @@ pub struct RouteGraph {
     lines: Option<Vec<Vec<usize>>>,
     /// The node count of each walkable component, by its id (`components`' values).
     sizes: FxHashMap<usize, usize>,
+    /// LS-SLOW: each walkable component's extent in columns (`max - min` across x, the ring
+    /// unwrapped along its edges, and across z), by its id: [`RouteGraph::island`]'s reading
+    /// without its walk.
+    extents: FxHashMap<usize, (u32, u32)>,
     climb: u32,
     width: u32,
     depth: u32,
@@ -620,28 +624,41 @@ impl RouteGraph {
                 }
             }
         }
-        // Components over the edges.
+        // Components over the edges, each with its extent: x unwrapped along the walk (every
+        // edge joins neighbouring columns, so its step is the wrapped difference), so a
+        // component across the ring's seam measures its own width, and one round the whole
+        // ring at least the ring.
+        let w = i64::from(c.width);
         let mut components: Vec<usize> = vec![usize::MAX; faces.len()];
+        let mut ux: Vec<i64> = vec![0; faces.len()];
+        let mut extents: FxHashMap<usize, (u32, u32)> = FxHashMap::default();
         for s0 in 0..faces.len() {
             if components[s0] != usize::MAX {
                 continue;
             }
             components[s0] = s0;
+            ux[s0] = i64::from(faces[s0].x);
+            let (mut x0, mut x1, mut z0, mut z1) = (ux[s0], ux[s0], faces[s0].z, faces[s0].z);
             let mut stack = vec![s0];
             while let Some(i) = stack.pop() {
                 for &j in &adj[i] {
                     if components[j] == usize::MAX {
                         components[j] = s0;
+                        let d = (i64::from(faces[j].x) - i64::from(faces[i].x)).rem_euclid(w);
+                        ux[j] = ux[i] + if d > w / 2 { d - w } else { d };
+                        (x0, x1) = (x0.min(ux[j]), x1.max(ux[j]));
+                        (z0, z1) = (z0.min(faces[j].z), z1.max(faces[j].z));
                         stack.push(j);
                     }
                 }
             }
+            extents.insert(s0, (u32::try_from(x1 - x0).unwrap_or(u32::MAX), z1 - z0));
         }
         let mut sizes: FxHashMap<usize, usize> = FxHashMap::default();
         for &k in &components {
             *sizes.entry(k).or_default() += 1;
         }
-        RouteGraph { faces, components, index, adj, lines, sizes, climb, width: c.width, depth: c.depth, voxel_m: v }
+        RouteGraph { faces, components, index, adj, lines, sizes, extents, climb, width: c.width, depth: c.depth, voxel_m: v }
     }
 
     /// **ROUTE-WALK, a diagnostic**: for each support face in column `(x, z)` (layers
@@ -722,7 +739,25 @@ impl RouteGraph {
     /// found it stranded, and seedporters stood on such shelves for hours, starving (branch
     /// s3, 2026-10-11). Exact: the walk over the component stops at the first node that widens
     /// it past `side`.
+    ///
+    /// LS-SLOW: read from the component's extent, measured once when the graph is built. The
+    /// walk ran per call, and a body off its graph on a high mesa of 858 nodes, its component
+    /// narrower than the adult loftstrider's square (37 columns), had it run over the whole
+    /// mesa for every candidate node of every face its way back on searched: 3.5 s a search.
+    /// A component that fits in `side` columns lies in one arc of the ring under half of it,
+    /// so read from any of its nodes it measures the same; a square of half the ring or more
+    /// takes the walk ([`RouteGraph::island_walk`]).
     pub fn island(&self, i: usize, side: u32) -> bool {
+        if u64::from(side) * 2 > u64::from(self.width) {
+            return self.island_walk(i, side);
+        }
+        let Some(&(ex, ez)) = self.components.get(i).and_then(|k| self.extents.get(k)) else { return false };
+        ex < side && ez < side
+    }
+
+    /// [`RouteGraph::island`] by the walk over node `i`'s component from `i`, x wrapped about
+    /// it, stopping at the first node that widens it past `side`.
+    pub fn island_walk(&self, i: usize, side: u32) -> bool {
         let Some(&origin) = self.faces.get(i) else { return false };
         let w = i64::from(self.width);
         let side = i64::from(side);
@@ -1887,6 +1922,10 @@ impl RouteMap {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "ls_slow_tests.rs"]
+mod ls_slow_tests;
 
 #[cfg(test)]
 mod tests {
