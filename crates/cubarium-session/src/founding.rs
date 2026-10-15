@@ -36,6 +36,10 @@ pub struct FoundingInfo {
     pub phase: String,
     /// What the stage is, in words for a progress label.
     pub phase_label: String,
+    /// Every stage this founding has told, in order (`phase`'s history): a reader that polls
+    /// can miss a stage that ends between two reads, now that placement takes milliseconds.
+    #[serde(default)]
+    pub told: Vec<String>,
     /// 0–1 through the current placement try ([`progress_of`]).
     pub progress: f64,
     /// Placement try, 1-based, of `attempts`, and the seed its weather and draws run on.
@@ -170,6 +174,7 @@ impl FoundingWatch for Job {
             if i.phase != phase.name() {
                 i.phase = phase.name().to_string();
                 i.phase_label = phase_label(phase.name()).to_string();
+                i.told.push(i.phase.clone());
             }
             i.progress = i.progress.max(at);
         });
@@ -244,6 +249,7 @@ pub(crate) fn found_picked(
         job.update(|i| {
             i.phase = "starting".into();
             i.phase_label = phase_label("starting").into();
+            i.told.push(i.phase.clone());
         });
         let (world, flora, fauna) = create::populate(
             world,
