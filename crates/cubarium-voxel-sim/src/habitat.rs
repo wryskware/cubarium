@@ -1431,7 +1431,20 @@ pub fn place_bodies(
     // a small dark grove can carry capgnawers even when the largest component is bright.
     // An aquatic body's graph wades any depth, so its water faces are in it.
     let graph = RouteGraph::for_founder(&world.view(), &phys, founding.clearance_margin_m);
-    let found: std::collections::HashSet<Site> = graph.faces.iter().copied().collect();
+    // LS-MESA: never on a component the adult reads as an island ([`RouteGraph::island`],
+    // the square `RouteGraph::node_under` refuses): a body founded there is off its graph
+    // from its first tick, with no way on and nowhere to drop. Seed 1 of the wide world
+    // founded both loftstriders on a mesa 33 x 31 columns across (858 faces, past the
+    // family's minimum region), its cliffs past their step all round, and they browsed it
+    // for hours, shut in.
+    let side = RouteGraph::island_side((phys.adult_body().footprint_radius() / world.config().voxel_m).ceil().max(0.0) as u32);
+    let found: std::collections::HashSet<Site> = graph
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| !graph.island(i, side))
+        .map(|(_, f)| *f)
+        .collect();
     // A glider (F3, the seedporter) is founded on the ground within its roost reach of
     // a fruit source (a fruiting stand past its seedling profile or a latticevine-
     // covered face): its food hangs in crowns and on walls, out of a walker's
@@ -3214,11 +3227,19 @@ mod tests {
         );
     }
 
-    /// Two stocked ranges separated by full-height walls, one smaller than the other.
+    /// Two stocked ranges separated by full-height walls, one smaller than the other, both
+    /// wider than the browser's island square ([`RouteGraph::island`]): two ranges a body
+    /// can live in.
     fn family_fixture(seed: u64) -> (World, Flora, cubarium_voxel_fauna::FaunaConfig) {
-        let cfg = Config { width: 24, height: 16, depth: 6, seed, ..Config::default() };
+        ranges_fixture(seed, 10, 26)
+    }
+
+    /// Two stocked ranges between full-height walls at `x = 0` and `x = wall` on a ring
+    /// `width` columns round: the small one `x = 1..wall`, the large one the rest.
+    fn ranges_fixture(seed: u64, wall: i64, width: u32) -> (World, Flora, cubarium_voxel_fauna::FaunaConfig) {
+        let cfg = Config { width, height: 16, depth: 6, seed, ..Config::default() };
         let mut world = plain_with(cfg.clone());
-        for x in [0i64, 8] {
+        for x in [0i64, wall] {
             for z in 0..cfg.depth {
                 for y in 3..cfg.height {
                     world.apply(cubarium_voxel::Command::SetMaterial { x, y, z, material: Material::Rock });
@@ -3263,6 +3284,43 @@ mod tests {
             &sites, &wettest, &mut Vec::new(), usize::MAX);
         let bodies = fauna.view().animals.iter().map(|a| a.site).collect();
         (out, bodies, graph)
+    }
+
+    /// **LS-MESA: no founder is shut in.** Seed 1 of the wide world founded both
+    /// loftstriders on a mesa 33 x 31 columns across, its cliffs past their step all round:
+    /// a component its own walking graph reads as an island for the adult's square, so from
+    /// its first tick the body was off its graph with no way on and no drop, and it browsed
+    /// the mesa for hours. Here the small range is a pit narrower than the browser's island
+    /// square, stocked like the large one; whichever ranks first, together or apart, every
+    /// founder stands where its live reading puts it on its graph.
+    #[test]
+    fn founding_never_places_a_body_on_an_island_it_cannot_leave() {
+        for together in [false, true] {
+            for seed in 1..=8 {
+                let (world, mut flora, mut config) = ranges_fixture(seed, 8, 24);
+                config.founders[Founder::Browser.index()].founding_together = together;
+                let phys = *config.founder(Founder::Browser);
+                let view = world.view();
+                let v = world.config().voxel_m;
+                let body = phys.adult_body();
+                let r = body.footprint_radius();
+                let own = (r / v).ceil() as u32;
+                let side = RouteGraph::island_side(own);
+                let pit = Site { x: 4, y: 2, z: 3 };
+                let founding = RouteGraph::for_founder(&view, &phys, config.founding.clearance_margin_m);
+                assert!(founding.face(pit).is_some_and(|i| founding.island(i, side)), "fixture: the pit is an island");
+                let walking = config.walking_graph(&view, &phys);
+                let (out, bodies, _) = place_family(&world, &mut flora, config);
+                assert_eq!(out.placed, 2, "the large range carries them (seed {seed}, together {together}): {out:?}");
+                for s in bodies {
+                    let xz = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
+                    let on = walking.node_under(
+                        &view, s, xz, r, body.headroom_voxels(v), phys.step_limits(v), phys.wade_depth_m(&body), own,
+                    );
+                    assert!(on.is_some(), "seed {seed}, together {together}: a founder on {s:?} is off its graph");
+                }
+            }
+        }
     }
 
     #[test]
