@@ -121,9 +121,9 @@ fn family() -> (PgWorld, Roster) {
     };
     let w = PgWorld { founder: Founder::Lanternjaw, bodies: vec![mother, calf, other] };
     let roster = Roster::fixed(&[
-        KinRecord { id: 10, mother: None, pack: None },
-        KinRecord { id: 11, mother: Some(10), pack: None },
-        KinRecord { id: 12, mother: None, pack: None },
+        KinRecord { id: 10, mother: None, father: None, pack: None },
+        KinRecord { id: 11, mother: Some(10), father: None, pack: None },
+        KinRecord { id: 12, mother: None, father: None, pack: None },
     ]);
     (w, roster)
 }

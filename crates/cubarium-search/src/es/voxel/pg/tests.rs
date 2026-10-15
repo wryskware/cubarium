@@ -377,8 +377,8 @@ fn the_rewards_are_net_energy_with_death_and_kin() {
     let calf = PgBody { id: 11, start: 2, series: calf_series, died: true, decisions: [3, 5, 7].map(decision).to_vec(), ..PgBody::default() };
     let w = PgWorld { founder: Founder::Lanternjaw, bodies: vec![mother.clone(), calf.clone()] };
     let roster = Roster::fixed(&[
-        KinRecord { id: 10, mother: None, pack: None },
-        KinRecord { id: 11, mother: Some(10), pack: None },
+        KinRecord { id: 10, mother: None, father: None, pack: None },
+        KinRecord { id: 11, mother: Some(10), father: None, pack: None },
     ]);
     let shares = KinShares { calf: 0.25, mother: 0.5, ..KinShares::default() };
     let own = OwnEnergy;

@@ -523,7 +523,7 @@ fn update_pg(spec: &LiveSpec, l: &mut Lineage, results: &[WindowResult], generat
     let mut terms: Vec<(String, f64)> = Vec::new();
     for r in results {
         for w in r.pg.iter().filter(|w| w.founder == l.founder) {
-            let boxed = pg::reward::teacher_terms(w, &r.roster, &kin.shares, &kin.pg);
+            let boxed = pg::reward::teacher_terms_at(w, &r.roster, kin, generation);
             let list: Vec<&dyn RewardTerm> = boxed.iter().map(|t| t.as_ref()).collect();
             let (t, totals) = pg::reward::trajectories(w, r.world, &list, cubarium_voxel::DT);
             trajs.extend(t);
@@ -545,8 +545,15 @@ fn update_pg(spec: &LiveSpec, l: &mut Lineage, results: &[WindowResult], generat
     let mut readout = pg::learner::update(&policy, &mut l.theta, &mut l.adam, state, &trajs, &knobs, seed, spec.threads);
     let bodies = readout.bodies.max(1) as f64;
     readout.mean_terms = terms.into_iter().map(|(n, v)| (n, v / bodies)).collect();
-    readout.judge_return =
-        readout.mean_terms.iter().filter(|(n, _)| pg::reward::JUDGE_TERMS.contains(&n.as_str())).map(|(_, v)| v).sum();
+    // KIN-RAMP: the teacher's kin terms count `ramp` of their targets; the judge reads them at
+    // the target (the terms are linear in the share, and the ramp is above 0).
+    let ramp = kin.pg.kin_ramp_at(generation);
+    readout.judge_return = readout
+        .mean_terms
+        .iter()
+        .filter(|(n, _)| pg::reward::JUDGE_TERMS.contains(&n.as_str()))
+        .map(|(n, v)| if ramp != 1.0 && (n == "kin" || n == "kin_life") { v / ramp } else { *v })
+        .sum();
     let mine: Vec<&window::MeteredBody> =
         results.iter().flat_map(|r| r.metered.iter().filter(|m| m.founder == l.founder)).collect();
     let mean = |f: &dyn Fn(&window::MeteredBody) -> f64| mine.iter().map(|m| f(m)).sum::<f64>() / mine.len().max(1) as f64;

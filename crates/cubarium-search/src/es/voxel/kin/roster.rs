@@ -64,11 +64,19 @@ impl Relation {
     }
 }
 
-/// The true relations one body carries: its id, its recorded mother and its pack.
+/// The true relations one body carries: its id, its recorded mother, its recorded father
+/// and its pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KinRecord {
     pub id: u64,
     pub mother: Option<u64>,
+    /// Its father (KIN-RAMP). **The sim records none** (conception is the mother's alone:
+    /// [`cubarium_voxel_fauna::Animal`] carries only `mother`), so [`KinRecord::of`] leaves
+    /// it `None`; the relatedness reads a recorded father where a fixture or a later record
+    /// gives one ([`super::relatedness`]). Only the relatedness reads it, never the roster's
+    /// relations.
+    #[serde(default)]
+    pub father: Option<u64>,
     pub pack: Option<u64>,
 }
 
@@ -78,6 +86,7 @@ impl KinRecord {
         KinRecord {
             id: a.id,
             mother: a.mother,
+            father: None,
             pack: a.pack.map(|p| p.pack),
         }
     }
@@ -158,6 +167,11 @@ impl Roster {
     /// Whether `id` is on the roster.
     pub fn contains(&self, id: u64) -> bool {
         self.index.contains_key(&id)
+    }
+
+    /// `b`'s relation to `a` on the roster, read from `a`'s side; `None` for strangers.
+    pub fn relation(&self, a: u64, b: u64) -> Option<Relation> {
+        self.relatives(a).iter().find(|(o, _)| *o == b).map(|(_, r)| *r)
     }
 
     /// Every member, in the order they joined.

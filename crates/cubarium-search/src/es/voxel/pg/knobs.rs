@@ -62,6 +62,15 @@ pub struct PgKnobs {
     pub clone_kl: f64,
     /// Generations over which `clone_kl` fades linearly to 0 (count; 0: constant).
     pub clone_kl_fade_generations: f64,
+    /// **The kin ramp's start** (KIN-RAMP, Wrysk's "Score topic 5"; fraction, `(0, 1]`): the
+    /// teacher's kin terms (`kin`, `kin_life`) count this fraction of their target shares at
+    /// generation 0, rising linearly to the full target over [`PgKnobs::kin_ramp_generations`],
+    /// so each body's own skills settle before family play counts in full. 1: no ramp
+    /// (today). The judge's readout stays at the target ([`PgKnobs::kin_ramp_at`]).
+    pub kin_ramp_start: f64,
+    /// **The kin ramp's length** (KIN-RAMP; generations, count): the generation from which the
+    /// kin terms count their full target. 0: the target from the start (today).
+    pub kin_ramp_generations: f64,
     /// The judge's life values (`[<lineage>.pg.judge]`).
     pub judge: JudgeKnobs,
     /// The teacher's drive weights (`[<lineage>.pg.teacher]`).
@@ -165,6 +174,8 @@ impl Default for PgKnobs {
             splits: 16,
             clone_kl: 0.1,
             clone_kl_fade_generations: 0.0,
+            kin_ramp_start: 1.0,
+            kin_ramp_generations: 0.0,
             judge: JudgeKnobs::default(),
             teacher: TeacherKnobs::default(),
         }
@@ -189,6 +200,20 @@ impl PgKnobs {
             self.clone_kl * (1.0 - f64::from(generation) / self.clone_kl_fade_generations).max(0.0)
         } else {
             self.clone_kl
+        }
+    }
+}
+
+impl PgKnobs {
+    /// **The kin ramp at `generation`** (fraction): `start + (1 − start) × min(1, g / length)`,
+    /// so the kin terms' share is `target × kin_ramp_at(g)`; 1 at and after the ramp's length,
+    /// and always 1 with the ramp off (length 0 or start 1).
+    pub fn kin_ramp_at(&self, generation: u32) -> f64 {
+        if self.kin_ramp_generations > 0.0 {
+            let done = (f64::from(generation) / self.kin_ramp_generations).min(1.0);
+            self.kin_ramp_start + (1.0 - self.kin_ramp_start) * done
+        } else {
+            1.0
         }
     }
 }
@@ -224,6 +249,10 @@ pub fn rows(prefix: &str) -> Vec<Row> {
             "SCORE-V2: weight of KL(clone || policy) on the intent proposal per decision, normalised-advantage scale; 0 = no pull"),
         row("clone_kl_fade_generations", "count", Range::nonneg(),
             "SCORE-V2: generations over which clone_kl fades linearly to 0; 0 = constant"),
+        row("kin_ramp_start", "fraction", Range::fraction().open_lo(),
+            "KIN-RAMP: fraction of the kin terms' target share the teacher counts at generation 0, rising linearly to 1; 1 = no ramp"),
+        row("kin_ramp_generations", "count", Range::nonneg(),
+            "KIN-RAMP: generations over which the teacher's kin share ramps from kin_ramp_start to its target; 0 = the target from the start"),
         row("judge.life_young", "body_ref", Range::nonneg(),
             "SCORE-V2 judge: life value of a young (below breeding size), lost at its death and added to its mother at its birth"),
         row("judge.life_adult", "body_ref", Range::nonneg(),
