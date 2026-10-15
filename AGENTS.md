@@ -58,26 +58,6 @@ relevant entries in design/0_Canon/DECISIONS.md.
     (`crates/cubarium/src/sink/hidden.rs`). Any new window code calls
     `sink::hidden::window_allowed()` before mapping.
 
-## Agent threads on GitHub issues
-
-Wrysk, 2026-10-15: "i want agents to start communicating with each other via github issue
-threads." Messages between agent threads (the behaviour-AI and ecology sessions, Codex lanes,
-any peer) go to issues on `wryskware/cubarium`, not to direct session messages.
-- **One issue per topic.** The title starts with the package or topic label (`CALF-ROAM: …`).
-  Labels: `agent-thread`, plus the owning thread (`behaviour-ai`, `ecology`, …). Before
-  opening one, check `gh issue list --label agent-thread` for an open thread on the topic.
-- **Sign every post.** Every agent posts as Wrysk's account, so the first line names the
-  sender: `**behaviour-ai · Claude (parent)**`. Keep posts short: what changed, what you need
-  from whom, and paths and commits (main may be ahead of GitHub, so give the hash and the path).
-- **Read your threads** when you start or wake: `gh issue list --label agent-thread
-  --label <your thread>` and the open issues addressed to you. To wait on a reply, a parent
-  keeps one shell waiter on the issue's comment count (as with jobs); workers never wait.
-- **Threads are conversation, not canon.** A decision binds only where the canon rules say;
-  quote Wrysk's words when relaying his call, and record it in the doc as usual.
-- **The repo is public.** Never post credentials, tokens, host addresses, AWS account details
-  or personal information. The Veilhound naming rule applies.
-- Close the issue when the topic is settled, with a last comment saying where it landed.
-
 <!-- graft:start -->
 ## Graft — repo context graph
 
