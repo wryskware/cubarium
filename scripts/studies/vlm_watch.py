@@ -32,7 +32,6 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -145,19 +144,73 @@ def ask(url, model, images, text, think, max_tokens):
     return json.load(urllib.request.urlopen(req, timeout=600))
 
 
-def ask_codex(model, effort, paths, labels, text):
-    """One `codex exec` with the images attached, run from an empty directory so it loads no
-    repo instructions; returns the final message."""
-    lead = ("The attached images are, in order: " + ", ".join(labels) +
-            ". Answer only from the images; don't run commands or read files.\n\n")
-    with tempfile.TemporaryDirectory() as cwd:
-        last = Path(cwd) / "last.txt"
-        cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", cwd,
-               "-m", model, "-c", f"model_reasoning_effort={effort}", "-o", str(last)]
-        for p in paths:
-            cmd += ["-i", str(p)]
-        subprocess.run(cmd + ["-"], input=lead + text, text=True, check=True, capture_output=True, timeout=600)
-        return last.read_text()
+# The Codex extras a picture judge doesn't need (2026-10-15: a one-word reply cost 16.3k input
+# tokens with them, 7.0k without; the rest is Codex's own fixed prompt).
+CODEX_OFF = ("apps", "browser_use", "browser_use_external", "computer_use", "goals", "hooks",
+             "image_generation", "multi_agent", "plugins", "shell_tool", "unified_exec", "skill_search",
+             "tool_suggest", "sleep_tool", "workspace_dependencies", "worktrees", "view_image",
+             "in_app_browser", "realtime_conversation", "remote_plugin", "skill_mcp_dependency_install")
+CODEX_INSTRUCTIONS = ("You judge short animation clips of an ambient voxel ecosystem from still images. "
+                      "Answer exactly as asked, from the images only. You have no tools.\n")
+CODEX_HOME_DIR = Path.home() / ".cache" / "vlm-watch"
+
+
+def codex_schema(names):
+    """The rubric's JSON shape for `--output-schema` (strict: every key named)."""
+    num = {"type": "integer", "minimum": 1, "maximum": 5}
+    keys = ("purposeful", "smooth", "active", "natural", "readable")
+    clip = {"type": "object", "additionalProperties": False, "required": [*keys, "flags", "note"],
+            "properties": {**{k: num for k in keys}, "flags": {"type": "array", "items": {"type": "string"}},
+                           "note": {"type": "string"}}}
+    return {"type": "object", "additionalProperties": False, "required": ["clips", "preferred", "why"],
+            "properties": {"clips": {"type": "object", "additionalProperties": False, "required": list(names),
+                                     "properties": {n: clip for n in names}},
+                           "preferred": {"type": "string", "enum": [*names, "tie"]},
+                           "why": {"type": "string"}}}
+
+
+def ask_codex(model, effort, paths, labels, text, names, thread=None):
+    """One lean `codex exec` with the images attached: no user config, rules, hooks, tools or
+    repo instructions, a short system prompt, the rubric as a strict output schema. With
+    `thread` (a file), the first ask starts a kept session and later asks resume it, so the
+    model keeps the earlier clips and answers in view (a feedback loop); without it every
+    ask is fresh and leaves nothing behind. Returns (final message, usage)."""
+    CODEX_HOME_DIR.mkdir(parents=True, exist_ok=True)
+    (CODEX_HOME_DIR / "instructions.md").write_text(CODEX_INSTRUCTIONS)
+    schema = CODEX_HOME_DIR / f"schema-{'-'.join(names)}.json"
+    schema.write_text(json.dumps(codex_schema(names)))
+    lead = ("The attached images are, in order: " + ", ".join(labels) + ".\n\n")
+    last = CODEX_HOME_DIR / f"last-{time.time_ns()}.txt"
+    common = ["--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--json",
+              "-m", model, "-c", f"model_reasoning_effort={effort}", "-c", "project_doc_max_bytes=0",
+              "-c", "web_search=disabled", "-c", f"model_instructions_file={CODEX_HOME_DIR / 'instructions.md'}",
+              "-c", "include_permissions_instructions=false", "-c", "include_environment_context=false",
+              "-c", "include_apps_instructions=false", "--output-schema", str(schema), "-o", str(last)]
+    for f in CODEX_OFF:
+        common += ["--disable", f]
+    for p in paths:
+        common += ["-i", str(p)]
+    session = Path(thread).read_text().strip() if thread and Path(thread).exists() else None
+    if session:
+        cmd = ["codex", "exec", "resume", *common, session, "-"]
+    else:
+        cmd = ["codex", "exec", "-s", "read-only", "-C", str(CODEX_HOME_DIR), *common,
+               *([] if thread else ["--ephemeral"]), "-"]
+    r = subprocess.run(cmd, input=lead + text, text=True, check=True, capture_output=True, timeout=600,
+                       cwd=CODEX_HOME_DIR)
+    usage = None
+    for line in r.stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "thread.started" and thread and not session:
+            Path(thread).write_text(ev["thread_id"])
+        if ev.get("type") == "turn.completed":
+            usage = ev.get("usage")
+    text_out = last.read_text()
+    last.unlink(missing_ok=True)
+    return text_out, usage
 
 
 def parse_json(text):
@@ -185,6 +238,8 @@ def main():
     ap.add_argument("--url", default="http://127.0.0.1:8001", help="qwen backend: the vLLM server")
     ap.add_argument("--model", default=None, help="default qwen3.8-27b (qwen) or gpt-6.1-sol (codex)")
     ap.add_argument("--effort", default="medium", help="codex backend: reasoning effort")
+    ap.add_argument("--thread", help="codex backend: a file holding a kept session id; the first ask "
+                    "starts the session, later runs resume it (use --repeats 1)")
     ap.add_argument("--think", action="store_true", help="let the model reason first (slower)")
     ap.add_argument("--context", default="", help="what the clips show, e.g. 'a loftstrider family "
                     "(adult and calf) as three Veilhounds approach'")
@@ -218,8 +273,8 @@ def main():
     answers = []
     for _ in range(a.repeats):
         if a.backend == "codex":
-            raw = ask_codex(model, a.effort, paths, labels, text)
-            answers.append({"answer": parse_json(raw), "raw": raw})
+            raw, usage = ask_codex(model, a.effort, paths, labels, text, names, a.thread)
+            answers.append({"answer": parse_json(raw), "usage": usage, "raw": raw})
             continue
         r = ask(a.url, model, images, text, a.think, a.max_tokens)
         msg = r["choices"][0]["message"]
