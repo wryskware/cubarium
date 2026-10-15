@@ -6,7 +6,7 @@
 //! choice_probe lineage=NAME centre=CLONE.json starts=DIR[,DIR…] out=DIR [kin=KIN.toml]
 //!     [threads=14] [forks=25] [warmup_s=60] [spacing_s=60] [horizons_s=10,30,120,300,600]
 //!     [long_every=0: every fork reads every horizon] [short_s=120]
-//!     [perturb_sigmas=0.001,0.001] [repeat_every=4] [peek_ticks=40]
+//!     [perturb_sigmas=0.01,0.01] [repeat_every=4] [peek_ticks=40]
 //!     [water_every=20] [seed=1] [info=1: load and check the clone and the starts, run nothing]
 //! ```
 //!

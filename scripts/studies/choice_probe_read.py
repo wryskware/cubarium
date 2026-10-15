@@ -16,6 +16,9 @@ lineage and horizon it prints:
 - beats: the share of decisions where some other intent beats the clone's own choice (its
   argmax, forced) by more than the floor, the mean margin when it does, and the clone's
   probability on that better intent (how often today's learner would even try it).
+- null references: what noise alone would give with the same number of forced arms: the
+  expected best - worst range (d2(k) * sigma) and the share "beating" the floor
+  (1 - Phi(z)^(k-1), alternatives treated as independent).
 - carriers: which intents are the better alternative, and (--by-situation) the gaps by the
   focal body's held intent at the fork.
 - pg: the decisions a policy-gradient step needs for half its gradient to be signal,
@@ -74,6 +77,15 @@ def tempered(p, t):
     w = [x ** (1.0 / t) if x > 0 else 0.0 for x in p]
     s = sum(w)
     return [x / s for x in w]
+
+
+# Expected range of k independent standard normals (d2), for the noise-only reference.
+D2 = {2: 1.128, 3: 1.693, 4: 2.059, 5: 2.326, 6: 2.534, 7: 2.704, 8: 2.847, 9: 2.970, 10: 3.078,
+      11: 3.173, 12: 3.258, 13: 3.336, 14: 3.407}
+
+
+def phi(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
 def pg_terms(pi, q, noise):
@@ -148,7 +160,7 @@ def main():
               f"a non-argmax forced intent lasted median {fmt(pct(held_s, 0.5), 4).strip()} s "
               f"(p90 {fmt(pct(held_s, 0.9), 4).strip()} s)")
         print(f"\n{'horizon':>8} {'n':>4} {'sigma':>9} {'floor':>9} {'|P-B|50':>9} {'|P-B|90':>9} "
-              f"{'best-worst':>10} {'(median)':>9} {'best-base':>9} {'(median)':>9} {'beats':>6} "
+              f"{'best-worst':>10} {'(median)':>9} {'null rng':>9} {'best-base':>9} {'(median)':>9} {'beats':>6} {'null':>5} "
               f"{'margin':>9} {'p(better)':>9} " + " ".join(f"N@T{'inf' if t == math.inf else f'{t:g}'}".rjust(9) for t in temps))
         carriers = defaultdict(lambda: defaultdict(int))
         situ = defaultdict(lambda: defaultdict(list))
@@ -180,6 +192,8 @@ def main():
             sigma = math.sqrt(mean(same_var)) if same_var else float("nan")
             floor = max(args.z * sigma * math.sqrt(2), args.min_floor)
             n_t = {t: [] for t in temps}
+            null_rng = mean([D2.get(len(f), 3.4) * sigma for _, _, f in per_dec])
+            null_beat = mean([1 - phi(args.z) ** (len(f) - 1) for _, _, f in per_dec])
             for r, d, forced in per_dec:
                 c = d["argmax"]
                 if c in forced:
@@ -211,8 +225,9 @@ def main():
                 g = mean([x[1] for x in n_t[t]])
                 cols.append(v / g if g and g > 0 else float("inf"))
             print(f"{hz:>7g}s {len(per_dec):>4} {fmt(sigma)} {fmt(floor)} {fmt(pct(pb, 0.5))} {fmt(pct(pb, 0.9))} "
-                  f"{fmt(mean(spreads), 10)} {fmt(pct(spreads, 0.5))} {fmt(mean(best_base))} {fmt(pct(best_base, 0.5))} "
-                  f"{(mean(beats) if beats else float('nan')):>6.0%} {fmt(mean(margins))} {fmt(mean(pbetter))} "
+                  f"{fmt(mean(spreads), 10)} {fmt(pct(spreads, 0.5))} {fmt(null_rng)} {fmt(mean(best_base))} {fmt(pct(best_base, 0.5))} "
+                  f"{(mean(beats) if beats else float('nan')):>6.0%} {(null_beat if per_dec else float('nan')):>5.0%} "
+                  f"{fmt(mean(margins))} {fmt(mean(pbetter))} "
                   + " ".join(fmt(x) for x in cols))
         print("exploration levels (temperature on the clone's intent distribution over the valid intents): "
               + ", ".join(f"T{'inf' if t == math.inf else f'{t:g}'} H={mean(ent_t[t]):.2f}" for t in temps))

@@ -93,7 +93,7 @@ impl Default for ProbeKnobs {
             warmup_s: 60.0,
             spacing_s: 60.0,
             forks: 25,
-            perturb_sigmas: vec![1e-3, 1e-3],
+            perturb_sigmas: vec![1e-2, 1e-2],
             repeat_every: 4,
             peek_ticks: 40,
             water_every: cubarium_voxel_sim::EXPERIMENT_WATER_EVERY,
