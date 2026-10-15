@@ -109,6 +109,7 @@ impl TwoLayerNet {
             all_valid: vec![true; s.menu],
             answer: BrainAnswer::new(s),
             explore: None,
+            force: None,
         }
     }
 }
@@ -267,6 +268,9 @@ pub struct TwoLayerBrain {
     /// Training-only exploration (PG-PILOT); `None` everywhere else, and then the top's
     /// proposal is the masked argmax exactly as before.
     explore: Option<Box<Explore>>,
+    /// CHOICE-PROBE only ([`TwoLayerBrain::force_next`]): the intent the next decision takes;
+    /// `None` everywhere else.
+    force: Option<usize>,
 }
 
 /// **Training-only exploration** (PG-PILOT, `design/handoffs/pg-pilot-2026-10-14.md`): a
@@ -348,6 +352,28 @@ impl TwoLayerBrain {
     /// Sample and log the intent proposal from now on ([`Explore`]; training only).
     pub fn explore_with(&mut self, explore: Explore) {
         self.explore = Some(Box::new(explore));
+    }
+
+    /// **CHOICE-PROBE only** (`design/handoffs/choice-probe-2026-10-15.md`): the next sample
+    /// is a decision, and it takes `intent` as a fresh hold (hold age 0, as any taken
+    /// proposal) whatever the proposal, the hold or the margin say, when `intent` is valid
+    /// in that sample; an invalid one is dropped and the decision runs as usual. The top
+    /// still runs, so its proposal probabilities are the brain's own; the subject is the
+    /// pointer's argmax for `intent`, as for any proposal. One decision only: from the next
+    /// one on the brain holds and switches by its own rule. Memory (a save, a restore)
+    /// carries no force.
+    pub fn force_next(&mut self, intent: usize) {
+        self.force = Some(intent);
+    }
+
+    /// Whether a force is still waiting for its decision.
+    pub fn force_pending(&self) -> bool {
+        self.force.is_some()
+    }
+
+    /// The answer of the last sample (zeros before the first).
+    pub fn answer(&self) -> &BrainAnswer {
+        &self.answer
     }
 
     /// A copy of the brain's state, for a save.
@@ -472,7 +498,8 @@ impl TwoLayerBrain {
 
         // 3–4. The top and arbitration, at a decision.
         let scheduled = self.state.decision_credit >= 1.0 - 1e-9;
-        let due = has_top && (scheduled || forced.is_some() || self.state.held.is_none());
+        let due = has_top
+            && (scheduled || forced.is_some() || self.state.held.is_none() || self.force.is_some());
         self.answer.decided = due;
         self.answer.change = None;
         if due {
@@ -558,9 +585,12 @@ impl TwoLayerBrain {
             &mut self.answer.intent_probs,
         );
         let argmax = masked_argmax(&self.top.logits, &self.valid).unwrap_or(0);
-        let intent = match self.explore.as_deref_mut() {
-            None => argmax,
-            Some(e) => {
+        // CHOICE-PROBE: a forced intent replaces the proposal at this one decision.
+        let force = self.force.take().filter(|&f| self.valid.get(f).copied().unwrap_or(false));
+        let intent = match (force, self.explore.as_deref_mut()) {
+            (Some(f), _) => f,
+            (None, None) => argmax,
+            (None, Some(e)) => {
                 let a = e.sample(&self.answer.intent_probs).unwrap_or(argmax);
                 let d = TopDecision {
                     tick: e.clock.load(Ordering::Relaxed),
@@ -635,7 +665,11 @@ impl TwoLayerBrain {
             subject: subject_row,
             hold_age_s: self.state.hold_age_s,
         });
-        if let Settle::Take(reason) = settle(&cfg, hold, forced, &view) {
+        let settled = match force {
+            Some(_) => Settle::Take(HoldChange::Forced),
+            None => settle(&cfg, hold, forced, &view),
+        };
+        if let Settle::Take(reason) = settled {
             if held.is_none_or(|h| h.intent != intent) {
                 self.state.intent_age_s = 0.0;
             }

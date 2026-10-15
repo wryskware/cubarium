@@ -47,6 +47,10 @@ pub enum HoldChange {
     /// After `hold_s`, under the same intent, the proposal's subject beat the held one by
     /// the margin.
     SubjectOutscored,
+    /// CHOICE-PROBE only ([`super::TwoLayerBrain::force_next`]): a measurement forced this
+    /// decision's intent, taken as a fresh hold. Never on a trained, checked or deployed
+    /// brain.
+    Forced,
 }
 
 impl HoldChange {
