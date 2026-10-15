@@ -4,7 +4,7 @@
 #
 # The lanternjaw's numbers are SCORE-V2's (config/training/score-v2-2026-10-15.toml): kin
 # shares 0.5 (design §10.3, "0.5 to start"), life values .5/.25/.5 body references, drive
-# weights .05/.1/.05. The loftstrider and the Veilhound (code name `chorister`) take the same
+# weights .05/.1/.05. The loftstrider and the Veilhound take the same
 # numbers, so the three lineages are read by one judge; the life values and drive weights
 # are also the code defaults.
 
