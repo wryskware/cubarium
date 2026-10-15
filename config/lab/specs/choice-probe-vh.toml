@@ -1,0 +1,37 @@
+# CHOICE-PROBE (Veilhound, clone 8090): fork the baseline at sampled top-layer decisions, force each valid
+# intent for that one decision, read the judge (and teacher) at 10 s, 30 s, 2, 5 and 10 min
+# against two perturbed baselines (the noise floor) and a repeat every 4th fork.
+# design/handoffs/choice-probe-2026-10-15.md. Starts: the CALF-ROAM settled wide saves at m240 (s1-s8, main c507ad00, fauna schema 89), every other lineage on its rules.
+# Size: 64 decisions (8 starts x 8); every fork to 2 min, every 8th to 10 min. Smoke: ~73 ms/tick on one thread with the desktop full; ~15 branches a fork (12-intent menu) -> ~28-55 thread-h (35-70 ms/tick), ~2.5-4.5 h on 12 threads.
+#   scripts/lab/lab submit config/lab/specs/choice-probe-vh.toml
+# Read: python3 -I scripts/studies/choice_probe_read.py <out>/probe [--by-situation] [--score teacher]
+#   (all three: python3 -I scripts/studies/choice_probe_read.py runs/lab/*-choice-probe-{lj,ls,vh}-*/run/probe)
+name = "choice-probe-vh"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/choice-probe", commit = "0f1c7b2cdbdfb4c079386bf3a9a579200facdc4b", name = "choice_probe", package = "cubarium-search", example = "choice_probe" }
+argv = [
+  "{bin}",
+  "lineage=chorister",
+  "centre=/home/wrysk/wryskware/cubarium/runs/lab/1013-133559-vh-route-full-16-8090/run/run/chorister-two-layer.json",
+  "starts=/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s1/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s2/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s3/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s4/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s5/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s6/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s7/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s8/run/ckpt/m000240",
+  "kin=/home/wrysk/wryskware/cubarium/runs/choice-probe-2026-10-15/inputs/kin.toml",
+  "out={out}/probe",
+  "forks=8",
+  "warmup_s=60",
+  "spacing_s=120",
+  "long_every=8",
+  "short_s=120",
+  "horizons_s=10,30,120,300,600",
+  "perturb_sigmas=0.01,0.01",
+  "repeat_every=4",
+  "threads=12",
+  "seed=1",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 12
+mem_gb = 16
+est_h = 3.0
+timeout_h = 8
+liveness = { stall_min = 120, paths = ["probe/status", "probe/forks.jsonl"] }
+done_marker = "probe/DONE"

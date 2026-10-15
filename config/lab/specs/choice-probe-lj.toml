@@ -1,0 +1,36 @@
+# CHOICE-PROBE (the lanternjaw): fork the baseline at sampled top-layer decisions, force each valid
+# intent for that one decision, read the judge (and teacher) at 10 s, 30 s, 2, 5 and 10 min
+# against two perturbed baselines (the noise floor) and a repeat every 4th fork.
+# design/handoffs/choice-probe-2026-10-15.md. Starts: the score-v2 run's 16 live worlds at its end (runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-0..7).
+# Size: 200 decisions (8 starts x 25), every fork to 10 min. Smoke: ~1.3 ms/tick, ~10 branches a fork -> ~8 thread-h, ~1 h on 8 threads.
+#   scripts/lab/lab submit config/lab/specs/choice-probe-lj.toml
+# Read: python3 -I scripts/studies/choice_probe_read.py <out>/probe [--by-situation] [--score teacher]
+#   (all three: python3 -I scripts/studies/choice_probe_read.py runs/lab/*-choice-probe-{lj,ls,vh}-*/run/probe)
+name = "choice-probe-lj"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/choice-probe", commit = "0f1c7b2cdbdfb4c079386bf3a9a579200facdc4b", name = "choice_probe", package = "cubarium-search", example = "choice_probe" }
+argv = [
+  "{bin}",
+  "lineage=lanternjaw",
+  "centre=/home/wrysk/wryskware/cubarium/runs/lab/1012-154001-brest-lj-clone-then-smok-fb68/run/clone/lanternjaw-two-layer.json",
+  "starts=/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-0,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-1,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-2,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-3,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-4,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-5,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-6,/home/wrysk/wryskware/cubarium/runs/lab/1015-081457-score-v2-lj-c838/run/run/worlds/world-7",
+  "kin=/home/wrysk/wryskware/cubarium/runs/choice-probe-2026-10-15/inputs/kin.toml",
+  "out={out}/probe",
+  "forks=25",
+  "warmup_s=60",
+  "spacing_s=60",
+  "long_every=0",
+  "horizons_s=10,30,120,300,600",
+  "perturb_sigmas=0.01,0.01",
+  "repeat_every=4",
+  "threads=8",
+  "seed=1",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 8
+mem_gb = 6
+est_h = 1.2
+timeout_h = 3
+liveness = { stall_min = 120, paths = ["probe/status", "probe/forks.jsonl"] }
+done_marker = "probe/DONE"
