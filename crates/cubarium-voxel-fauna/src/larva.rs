@@ -108,7 +108,7 @@ impl Larva {
     ///
     /// BW-CYCLE (Wrysk 2026-10-15: "id tune their life cycle around what gives good average
     /// larval and adult numbers while fitting into the worlds ecology"). The budget
-    /// (`probe/bw_budget.py`, `probe/bw_model.py` on the 8-h PROTEIN A/B, m240-480): a
+    /// (`scripts/studies/bw-cycle/bw_budget.py`, `bw_model.py` on the 8-h PROTEIN A/B, m240-480): a
     /// constant background death took 71 % of larvae and nothing in the cycle rose with
     /// numbers (bloomcrowns alone could make ~130x the nectar adults drink, the standing leaf is
     /// ~1500 h of the larvae's eating, and predators saturate), so the lineage sat at R0 ~ 1
