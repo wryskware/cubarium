@@ -311,8 +311,8 @@ impl Window {
         };
         // BW-STUCK: no sample at the open. Right after a load no body has its steer source
         // yet (`Fauna::steer` is not saved), so a body still for a reason it chose would be
-        // read as exposed at this one instant; the first ticked watch takes the first
-        // sample.
+        // read as exposed at this one instant; the ticked watches take the samples, each
+        // body's once its controller has read it ([`Window::read`], LJ-FROZEN).
         w
     }
 
@@ -327,7 +327,8 @@ impl Window {
         for a in fauna.view().animals {
             let Some(f) = a.founder else { continue };
             if sample {
-                self.sample(f, a, cubarium_voxel_fauna::still_reason(fauna, a));
+                let freezes = fauna.config().founder(f).vigilance.mode == cubarium_voxel_fauna::VigilMode::Freeze;
+                self.read(f, a, fauna.steer_of(a.id), freezes);
             }
             if a.state != State::Asleep {
                 self.awake[f.index()] = true;
@@ -341,6 +342,24 @@ impl Window {
                 self.moved.insert(a.id, ());
             }
         }
+    }
+
+    /// One body's reading at a 1 Hz sample instant, given its steer source (`steer`,
+    /// [`cubarium_voxel_fauna::Fauna::steer_of`]) and whether its lineage freezes under a
+    /// threat. LJ-FROZEN: a body its controller has not read since the load (or its birth)
+    /// has no steer source yet, and a body with none and no excuse that needs none (asleep,
+    /// riding, hunkered, perched, sated, a pup) is not sampled: its reason to stand still is
+    /// unknown, not absent. Controllers run every few ticks on each body's own phase, so one
+    /// tick after a load most bodies are unread; an ambusher waiting with its lure lit (an
+    /// excuse only on the patrol's steer) read then as exposed, and two lanternjaws in ambush
+    /// all window failed long-check branch s1 as frozen. A body without a controller still
+    /// gets a steer source (`Steer::Rest`) when its turn comes, so it is sampled.
+    pub(crate) fn read(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool) {
+        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes);
+        if steer.is_none() && reason.is_none() {
+            return;
+        }
+        self.sample(f, a, reason);
     }
 
     /// One body's 1 Hz sample: its state, and whether it rested hungry, was
