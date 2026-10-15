@@ -954,6 +954,15 @@ an already isolated prey). The heuristics add local memory:
   before family play counts. Targets follow relatedness: mother and calf and full siblings
   0.5, half-siblings 0.25, packmates by actual kinship. Knobs per lineage. It matters once a
   family species is piloted (lanternjaw eggs record no parent).
+- **Score topic 6, watchability (Wrysk, 2026-10-15: "yeah lets do B. id rather we start with
+  good brains and then fine tune for aesthetic in a later pass. i could probably even set up a
+  VLM loop with gemma or qwen locally to look at short timelapses to do some of the work").**
+  Research §6 topic 6 (b), with (c) already in (the KL pull toward the clone, constant now,
+  faded once the judge's checks are trusted): before a brain goes on the cube it passes
+  watchability readouts (switch rate, hold times, dithering, parked and idle share) and he sees
+  a short MP4 beside the rules version. Never a "look like the rules" reward. Aesthetic
+  fine-tuning is a later pass, possibly with a local VLM (Gemma or Qwen) judging short
+  timelapses.
 - **SCORE-V2 run (2026-10-15).** The pull toward the clone held entropy at the clone's (~0.1
   nats, KL ~0.0004) over 617 generations, where v1 drifted to uniform. It still learned
   nothing: split cosine at its null, the brain-vs-rules gain flat, 3% of decisions sampled off
