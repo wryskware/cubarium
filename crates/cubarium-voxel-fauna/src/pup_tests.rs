@@ -366,3 +366,57 @@ fn probe_unfed_newborn_starvation_time() {
         );
     }
 }
+
+/// **VH-PUPS, law A** (Wrysk 2026-10-15: "fix veilhound pups pls"): with an ample ration every
+/// pup of the litter is fed through a night, and no pup goes without while a littermate is
+/// sated. One adult at the den with an empty stomach (the reserve fallback is the only food)
+/// and a reserve kept full, its rate enough to fill the whole litter's reserve room in one
+/// tick; four pups each on a tenth of the night's upkeep, so an unfed one starves within the
+/// night. Over every tenth of the night, every pup lives and its body plus reserve does not
+/// fall: each was fed at least its keep, while the strongest is filled to its room.
+#[test]
+fn with_an_ample_ration_every_pup_of_the_litter_is_fed_through_a_night() {
+    let night_s = 3600.0;
+    let world = clock_off(37);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(config(|p| {
+        p.provision_scramble = true;
+        p.regurgitate_reserve_fraction = 0.5;
+        p.pup_starves_on_empty = true;
+        p.independence_age_s = 10.0 * night_s;
+    }));
+    fauna.set_births_enabled(false);
+    let (pack, adults) = pack_at_den(&mut fauna, &world, 1);
+    let pups = litter(&mut fauna, &world, pack, 4);
+    for &id in &pups {
+        let u = pup_upkeep_tick(&fauna, id);
+        let a = animal_mut(&mut fauna, id);
+        a.reserve = 0.1 * u * night_s / crate::DT;
+        a.stomach = crate::Stomach::default();
+    }
+    // Ample: one tick of the giver's ration fills every pup's whole reserve room.
+    let giver = animal(&fauna, adults[0]);
+    let mut t = fauna.config.founder(C).pack.expect("pack");
+    let litter_cap: f64 = pups.iter().map(|&id| reserve_cap(&fauna, id)).sum();
+    t.provision_rate_per_s = t.provision_rate_per_s.max(litter_cap / (t.provision_efficiency * giver.body * crate::DT));
+    fauna.config.founders[C.index()].pack = Some(t);
+    let stock = |fauna: &Fauna, id: u64| -> Option<f64> { fauna.view().animal(id).map(|a| a.body + a.reserve) };
+    let windows = 10;
+    let per = (night_s / crate::DT) as u64 / windows;
+    for w in 0..windows {
+        let before: Vec<Option<f64>> = pups.iter().map(|&id| stock(&fauna, id)).collect();
+        for _ in 0..per {
+            set_reserve_fraction(&mut fauna, adults[0], 1.0);
+            animal_mut(&mut fauna, adults[0]).stomach = crate::Stomach::default();
+            fauna.step_with(&world, &mut flora, 1);
+        }
+        let after: Vec<Option<f64>> = pups.iter().map(|&id| stock(&fauna, id)).collect();
+        for (k, (b, a)) in before.iter().zip(&after).enumerate() {
+            let (Some(b), Some(a)) = (b, a) else {
+                panic!("window {w}: pup {k} of the litter died with the ration ample: {before:?} -> {after:?}");
+            };
+            assert!(a >= b, "window {w}: pup {k} went without (body + reserve fell) while the ration was ample: {before:?} -> {after:?}");
+        }
+    }
+    assert_eq!(fauna.ledger.pups_starved, 0);
+}

@@ -181,9 +181,9 @@ pub(crate) fn succession(fauna: &mut Fauna) {
 /// `provision_rate_per_s` × its body per second.
 ///
 /// 1. **Regurgitation first**: while its stomach holds raw food it passes that, raw, into
-///    the stomach of the hungriest pup that **wants food** (its eating latch on) with
-///    stomach room (lowest reserve fraction,
-///    lowest id on a tie), capped by the pup's room `K − S`. Every food class moves by the
+///    the stomachs of the pups that **want food** (their eating latch on) with stomach room,
+///    the hungriest first (lowest reserve fraction, lowest id on a tie), each capped by its
+///    room `K − S`. Every food class moves by the
 ///    same fraction, so the food keeps its composition and its yield applies once, at the
 ///    pup's digestion. PUP: the giver feeds itself first — under
 ///    `regurgitate_reserve_fraction` of its cap it keeps the meal (booked
@@ -191,15 +191,28 @@ pub(crate) fn succession(fauna: &mut Fauna) {
 ///    `regurgitated` (and `pup_regurgitated_surplus` / `_lean` by the giver's condition
 ///    against `provision_reserve_fraction`).
 /// 2. **The reserve fallback**: with an empty stomach, an adult whose reserve is above
-///    `provision_reserve_fraction` of its cap passes reserve to the hungriest pup with
-///    reserve room (the old transfer, unchanged: no eating latch needed, repair 3 item 6), never below the fraction and never more than the pup can take.
+///    `provision_reserve_fraction` of its cap passes reserve to the pups with reserve room,
+///    the hungriest first, never below the fraction and never more than a pup can take. No
+///    eating latch is needed (repair 3 item 6), but VH-PUPS: while any pup with room begs
+///    (latch on), a sated one (latch off: fed full and digesting) is passed over; it is fed
+///    only when none begs.
 ///    The pup receives `provision_efficiency` of it — organic matter, mineral and energy
 ///    alike — and the rest is respired: its organic matter booked respired, its energy as
 ///    heat, its mineral shed to the giver's gut, as every respiration sheds it.
 ///
-/// PUP, **the scramble** (`provision_scramble`): in both, the pup fed is the strongest begging
-/// one — the largest body, then the fullest reserve, then the lowest id — instead of the
-/// hungriest, so a short ration feeds the strong and the runt goes without.
+/// VH-PUPS, **one return feeds several pups**: in both, a giver's ration for the tick
+/// (`provision_rate_per_s` × its body, and no more than its meal or its reserve above the
+/// floor) goes down the order, each pup taking what fits its room and the rest passing to the
+/// next. Before, a giver fed one pup a tick: the first in the order kept the whole slot while
+/// it had any room, and in the fallback a growing pup always has some (growth drains its
+/// reserve each tick), so one pup took every transfer and its littermates none, however much
+/// the pack held (GROWTH-STUDY 2026-10-15). Wolf adults feed several pups on each return, and
+/// a fed pup stops begging (Mech & Boitani 2003, ch. 2).
+///
+/// PUP, **the scramble** (`provision_scramble`): in both, the order is the strongest begging
+/// pup first — the largest body, then the fullest reserve, then the lowest id — instead of
+/// the hungriest, so a short ration feeds the strong and the runt goes without, while an
+/// ample one, once the strong are full, reaches every pup that begs.
 fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -219,12 +232,14 @@ fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
             continue;
         }
         let rate = t.provision_rate_per_s * giver.body * DT;
-        // The hungriest pup of its pack at the den that wants food, with room by `room`.
-        let hungriest = |fauna: &Fauna, room: &dyn Fn(&Fauna, &Animal) -> f64, wanting: bool| -> Option<usize> {
-            let mut best: Option<((f64, f64), usize)> = None;
+        // VH-PUPS: the pups of its pack at the den with room by `room`, in the order they are
+        // fed: the begging ones (eating latch on); a sated one (latch off) only with
+        // `sated_too` and only when no pup with room begs.
+        let order = |fauna: &Fauna, room: &dyn Fn(&Fauna, &Animal) -> f64, sated_too: bool| -> Vec<usize> {
+            let mut ranked: Vec<((bool, f64, f64), usize)> = Vec::new();
             for (k, p) in fauna.animals.iter().enumerate() {
                 if !p.pack.is_some_and(|pm| pm.pack == m.pack && pm.pup)
-                    || (wanting && !p.eating)
+                    || (!sated_too && !p.eating)
                     || distance(p, cx, cz, ring) > t.den_radius_m
                     || !(room(fauna, p) > 0.0)
                 {
@@ -233,17 +248,20 @@ fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
                 // PUP, the scramble: the strongest beggar first — the largest body, then the
                 // fullest reserve (lowest id on a tie); else the hungriest, the lowest reserve
                 // fraction (lowest id on a tie).
-                let key = if t.provision_scramble {
+                let (a, b) = if t.provision_scramble {
                     let size = p.founder.map_or(p.body, |f| fauna.config.founder(f).size(p.body));
                     (-size, -reserve_fraction(fauna, p))
                 } else {
                     (reserve_fraction(fauna, p), 0.0)
                 };
-                if best.is_none_or(|(bk, _)| key < bk) {
-                    best = Some((key, k));
-                }
+                ranked.push(((!p.eating, a, b), k));
             }
-            best.map(|(_, k)| k)
+            if ranked.iter().any(|((sated, _, _), _)| !sated) {
+                ranked.retain(|((sated, _, _), _)| !sated);
+            }
+            // Stable: equal keys keep the layer's order, the lowest id first.
+            ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            ranked.into_iter().map(|(_, k)| k).collect()
         };
         let stomach_room = |fauna: &Fauna, p: &Animal| -> f64 {
             let gut = p.founder.map(|f| fauna.config.founder(f).gut);
@@ -251,9 +269,10 @@ fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
         };
         let held = giver.stomach.organic();
         if held > 0.0 {
-            let Some(k) = hungriest(fauna, &stomach_room, true) else {
+            let order = order(fauna, &stomach_room, false);
+            if order.is_empty() {
                 continue;
-            };
+            }
             // PUP: the giver's condition. Below `regurgitate_reserve_fraction` of its cap it
             // feeds itself first and keeps the meal.
             let condition = reserve_fraction(fauna, &giver);
@@ -262,44 +281,56 @@ fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
                 fauna.ledger.provision_withheld_ticks += 1;
                 continue;
             }
-            let amount = rate.min(held).min(stomach_room(fauna, &fauna.animals[k]));
-            if !(amount > 0.0) {
-                continue;
+            // VH-PUPS: one return feeds several pups. The tick's ration goes down the order,
+            // each pup taking what its stomach holds; what one cannot take passes to the next.
+            let mut ration = rate.min(held);
+            for k in order {
+                let held = fauna.animals[g].stomach.organic();
+                let amount = ration.min(held).min(stomach_room(fauna, &fauna.animals[k]));
+                if !(amount > 0.0) {
+                    continue;
+                }
+                let share = (amount / held).min(1.0);
+                let mut moved = cubarium_voxel_flora::Taken::default();
+                for food in crate::Food::ALL {
+                    let pool = &mut fauna.animals[g].stomach.pools[food.index()];
+                    let want = if share >= 1.0 { pool.organic } else { pool.organic * share };
+                    let part = crate::step::take_from_pool(pool, want);
+                    let to = &mut fauna.animals[k].stomach.pools[food.index()];
+                    to.organic += part.organic;
+                    to.mineral += part.mineral;
+                    to.energy += part.energy;
+                    moved.organic += part.organic;
+                    moved.mineral += part.mineral;
+                    moved.energy += part.energy;
+                }
+                ration -= moved.organic;
+                let l = &mut fauna.ledger;
+                if surplus {
+                    l.pup_regurgitated_surplus += moved.organic;
+                } else {
+                    l.pup_regurgitated_lean += moved.organic;
+                }
+                l.regurgitated.organic += moved.organic;
+                l.regurgitated.mineral += moved.mineral;
+                l.regurgitated.energy += moved.energy;
+                if let Some(f) = fauna.animals[g].founder {
+                    l.provision_by_founder[f.index()] += moved.organic;
+                }
+                if let Some(b) = fauna.animals[g].bout.as_mut() {
+                    b.kind = b.kind.max(crate::BoutKind::Provisioning);
+                }
+                crate::step::settle_full(fauna, k);
+                if !(ration > 0.0) {
+                    break;
+                }
             }
-            let share = (amount / held).min(1.0);
-            let mut moved = cubarium_voxel_flora::Taken::default();
-            for food in crate::Food::ALL {
-                let pool = &mut fauna.animals[g].stomach.pools[food.index()];
-                let want = if share >= 1.0 { pool.organic } else { pool.organic * share };
-                let part = crate::step::take_from_pool(pool, want);
-                let to = &mut fauna.animals[k].stomach.pools[food.index()];
-                to.organic += part.organic;
-                to.mineral += part.mineral;
-                to.energy += part.energy;
-                moved.organic += part.organic;
-                moved.mineral += part.mineral;
-                moved.energy += part.energy;
-            }
-            let l = &mut fauna.ledger;
-            if surplus {
-                l.pup_regurgitated_surplus += moved.organic;
-            } else {
-                l.pup_regurgitated_lean += moved.organic;
-            }
-            l.regurgitated.organic += moved.organic;
-            l.regurgitated.mineral += moved.mineral;
-            l.regurgitated.energy += moved.energy;
-            if let Some(f) = fauna.animals[g].founder {
-                l.provision_by_founder[f.index()] += moved.organic;
-            }
-            if let Some(b) = fauna.animals[g].bout.as_mut() {
-                b.kind = b.kind.max(crate::BoutKind::Provisioning);
-            }
-            crate::step::settle_full(fauna, k);
             continue;
         }
-        // The reserve fallback: the old transfer, unchanged (repair 3 item 6) — pup reserve
-        // room and the giver's floor; it does not need the pup's eating latch.
+        // The reserve fallback: pup reserve room and the giver's floor; it does not need the
+        // pup's eating latch (repair 3 item 6). VH-PUPS: while a pup with room begs, a sated
+        // one is passed over, and one return feeds several pups, the ration passing down the
+        // order.
         let sc = crate::body::effective_config(&fauna.config, &giver);
         let floor = t.provision_reserve_fraction * sc.reserve_of(giver.body);
         if !(giver.reserve > floor) {
@@ -308,24 +339,28 @@ fn provision(fauna: &mut Fauna, view: &VoxelView<'_>) {
         let reserve_room = |fauna: &Fauna, p: &Animal| -> f64 {
             crate::body::effective_config(&fauna.config, p).reserve_of(p.body) - p.reserve
         };
-        let Some(k) = hungriest(fauna, &reserve_room, false) else {
-            continue;
-        };
         let eff = t.provision_efficiency.clamp(0.0, 1.0);
         if !(eff > 0.0) {
             continue;
         }
-        let room = reserve_room(fauna, &fauna.animals[k]);
-        let give = rate.min(giver.reserve - floor).min(room / eff);
-        if !(give > 0.0) {
-            continue;
+        let mut ration = rate.min(giver.reserve - floor);
+        for k in order(fauna, &reserve_room, true) {
+            let room = reserve_room(fauna, &fauna.animals[k]);
+            let give = ration.min(fauna.animals[g].reserve - floor).min(room / eff);
+            if !(give > 0.0) {
+                continue;
+            }
+            let (given, received) = pass_reserve(fauna, g, k, give, eff);
+            ration -= given;
+            fauna.ledger.provision_given_organic += given;
+            if let Some(f) = fauna.animals[g].founder {
+                fauna.ledger.provision_by_founder[f.index()] += given;
+            }
+            fauna.ledger.provision_received_organic += received;
+            if !(ration > 0.0) {
+                break;
+            }
         }
-        let (given, received) = pass_reserve(fauna, g, k, give, eff);
-        fauna.ledger.provision_given_organic += given;
-        if let Some(f) = fauna.animals[g].founder {
-            fauna.ledger.provision_by_founder[f.index()] += given;
-        }
-        fauna.ledger.provision_received_organic += received;
     }
 }
 
