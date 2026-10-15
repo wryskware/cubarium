@@ -151,13 +151,22 @@ const DAILY_CAPGNAWER: f64 = 0.03;
 const DAILY_RIPPLE_SNAIL: f64 = 0.02;
 
 /// **Median lifespans** (repair 2 item 5, with Wrysk's 2026-10-03 change), world days:
-/// maturation at most a quarter of the median life. The small lineages (shredder,
-/// ripple-snail, capgnawer, bellwing) 6; the frondgrazer and the similar-sized seedporter
-/// 8; the predators 12; the loftstrider, largest and longest-lived, 16.
-const LIFE_SMALL_DAYS: f64 = 6.0;
-const LIFE_GRAZER_DAYS: f64 = 8.0;
+/// maturation at most a quarter of the median life.
+///
+/// GROWTH-STUDY (2026-10-15): young growth is net income, and the gut caps income at about
+/// 7x upkeep, so even a young that eats flat out needs 5.5-11 h to grow up. At the old
+/// lives (small 6 days, grazer and seedporter 8, loftstrider 16) the juvenile period ran
+/// 40-200 % of the median life, and the small three aged out before their young matured.
+/// Lengthened (Wrysk 2026-10-15: "yeah lengthen i guess. 2 days irl is probably about the
+/// right lifespan to cap at"): the shredder, ripple-snail and capgnawer 12 days; the
+/// frondgrazer 12; the seedporter 16; the predators 12 as before; the loftstrider 24
+/// (48 h, his cap). The bellwing keeps 6 until its own life-cycle tuning.
+const LIFE_SMALL_DAYS: f64 = 12.0;
+const LIFE_BELLWING_DAYS: f64 = 6.0;
+const LIFE_GRAZER_DAYS: f64 = 12.0;
+const LIFE_SEEDPORTER_DAYS: f64 = 16.0;
 const LIFE_PREDATOR_DAYS: f64 = 12.0;
-const LIFE_LOFTSTRIDER_DAYS: f64 = 16.0;
+const LIFE_LOFTSTRIDER_DAYS: f64 = 24.0;
 
 /// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
 const LITTER_YIELD: f64 = 0.5;
@@ -2867,6 +2876,7 @@ impl FounderPhysiology {
                 let shredder = FounderPhysiology::placeholder(Founder::Blind);
                 let mut core = shredder.core;
                 core.scale_mass(BELLWING_MASS_RATIO);
+                core.lifespan_median_s = LIFE_BELLWING_DAYS * DAY_S;
                 core.maintenance_per_s = DAILY_BELLWING / DAY_S;
                 // Nectar's half-stock: a tenth of a bloomcrown's nectar cap (0.02), so a
                 // full flower gives about nine tenths of a sip and a nearly drained one
@@ -2970,7 +2980,7 @@ impl FounderPhysiology {
                 core.reproduction.birth_interval_s = 0.04 * YEAR_S;
                 core.reproduction.young_per_birth = 2;
                 core.maintenance_per_s = DAILY_SEEDPORTER / DAY_S;
-                core.lifespan_median_s = LIFE_GRAZER_DAYS * DAY_S;
+                core.lifespan_median_s = LIFE_SEEDPORTER_DAYS * DAY_S;
                 FounderPhysiology {
                     core,
                     adult_length_m: 0.5,
