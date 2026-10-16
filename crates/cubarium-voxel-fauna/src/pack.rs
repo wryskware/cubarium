@@ -685,7 +685,13 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         let phys = *fauna.config.founder(rec.lineage);
         let wet = flooded(view, &phys, &t, rec.den);
         let mut graph = fauna.pack_routes(view, rec.lineage);
-        let on_graph = |fauna: &Fauna, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
+        // VH-LITTER: the den is where the litter is. A litter with no pup in the den radius
+        // gets nothing at the den, so the den goes to it.
+        if let Some(den) = litter_den(fauna, view, glowcap, &graph, &rec, &t, &phys) {
+            fauna.set_den(rec.id, den, crate::den_quality(view, glowcap, den, &t).choice);
+            continue;
+        }
+        let on_graph =|fauna: &Fauna, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
             adults.iter().filter_map(|a| anchor_node(fauna, graph, a, v).map(|i| (*a, i))).collect()
         };
         let mut on = on_graph(fauna, &graph);
@@ -742,6 +748,98 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
             }
         }
     }
+}
+
+/// **VH-LITTER, the den follows its litter**: `Some(face)` when pack `rec` has pups and none
+/// of them stands within `den_radius_m` of its den, so provisioning there ([`provision`])
+/// reaches none. The face is a dry route-graph face outside other packs' territory that holds
+/// the most pups within `den_radius_m`, then the best den ([`crate::den_quality`]), then the
+/// nearest to a pup, then the lowest site. `None` (the den stays) with a pup at the den, no
+/// pups, or no such face. The probe's litter (VH-LITTER, 2026-10-15) was born 17 m from a den
+/// that had just moved, across water deeper than a pup wades; its pups stood at the shore and
+/// starved while the pack, fed, rested at the den.
+fn litter_den(
+    fauna: &Fauna,
+    view: &VoxelView<'_>,
+    glowcap: &cubarium_voxel_flora::SpeciesConfig,
+    graph: &crate::encounter::RouteGraph,
+    rec: &crate::PackRecord,
+    t: &Pack,
+    phys: &crate::FounderPhysiology,
+) -> Option<Site> {
+    let v = view.config.voxel_m;
+    let ring = f64::from(view.config.width) * v;
+    let pups: Vec<&Animal> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && m.pup)).collect();
+    let (dx, dz) = centre(rec.den, v);
+    if pups.is_empty() || pups.iter().any(|p| distance(p, dx, dz, ring) <= t.den_radius_m) {
+        return None;
+    }
+    // A litter on its way home keeps the den (PIT: a pup away walks home round a pit). Read
+    // at the route refresh, the graph's own cadence, not every tick.
+    let every = cubarium_voxel::ticks_at_least_one(t.route_refresh_s);
+    if fauna.tick % every != 0 || litter_walks_home(view, graph, rec.den, &pups, phys) {
+        return None;
+    }
+    let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
+    for &s in &graph.faces {
+        let (x, z) = centre(s, v);
+        let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
+        if !(near <= t.den_radius_m) {
+            continue;
+        }
+        if flooded(view, phys, t, s) || trespass(fauna, rec.id, x, z, t, v, ring) {
+            continue;
+        }
+        let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
+        let q = crate::den_quality(view, glowcap, s, t);
+        let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
+            held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
+        });
+        if better {
+            best = Some((held, q, near, s));
+        }
+    }
+    best.map(|(_, _, _, s)| s)
+}
+
+/// VH-LITTER: whether a pup of `pups` has a walking way to `den` on the lineage's route
+/// `graph` that keeps out of water deeper than a pup wades. The graph is built for the grown
+/// body, which wades twice as deep as a newborn: the probe's pups, routed home across a pond
+/// an adult wades, stopped at its shore for good. The deepest wade among the pups decides;
+/// a pup off the graph has no way.
+fn litter_walks_home(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, den: Site, pups: &[&Animal], phys: &crate::FounderPhysiology) -> bool {
+    let Some(to) = graph.face(den) else { return false };
+    let v = view.config.voxel_m;
+    let wade = pups.iter().map(|p| phys.wade_depth_m(&phys.body_at(p.body))).fold(0.0, f64::max);
+    let starts: Vec<usize> = pups
+        .iter()
+        .filter_map(|p| {
+            let r = phys.body_at(p.body).footprint_radius();
+            let cols = if r.is_finite() && v > 0.0 { (r / v).ceil().max(0.0) as u32 } else { 0 };
+            graph.node_near(p.site, (p.pose.x, p.pose.z), cols)
+        })
+        .collect();
+    if starts.is_empty() {
+        return false;
+    }
+    let wades = |k: usize| {
+        let s = graph.faces[k];
+        view.water_depth_m(i64::from(s.x), s.y, s.z) <= wade
+    };
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut queue = std::collections::VecDeque::from([to]);
+    seen.insert(to);
+    while let Some(k) = queue.pop_front() {
+        if starts.contains(&k) {
+            return true;
+        }
+        for &j in graph.neighbours(k) {
+            if wades(j) && seen.insert(j) {
+                queue.push_back(j);
+            }
+        }
+    }
+    false
 }
 
 /// The signed angle from `heading` to `want`, in `(-π, π]`.
