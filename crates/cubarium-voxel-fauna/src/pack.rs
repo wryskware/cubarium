@@ -691,7 +691,7 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
             fauna.set_den(rec.id, den, crate::den_quality(view, glowcap, den, &t).choice);
             continue;
         }
-        let on_graph =|fauna: &Fauna, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
+        let on_graph = |fauna: &Fauna, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
             adults.iter().filter_map(|a| anchor_node(fauna, graph, a, v).map(|i| (*a, i))).collect()
         };
         let mut on = on_graph(fauna, &graph);
