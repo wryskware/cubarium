@@ -177,9 +177,20 @@ pub struct Tactics {
     /// (VH-FEED-KICK, [`give_up_carcass`]), is not taken again for this, seconds.
     pub shun_s: f64,
     /// After giving up (a hunt, or a carcass to a kicker) it goes home, or walks `retreat_m` off
-    /// the target and rests, for `rest_s` before it hunts again. Seconds, metres.
+    /// the kicker that hurt it or the nearest it senses (HOUND-WOUND, [`retreat_from`]; with
+    /// none, the point it gave up at) and rests, for `rest_s` before it hunts again. Seconds,
+    /// metres.
     pub rest_s: f64,
     pub retreat_m: f64,
+    /// **HOUND-WOUND, lying up** (Wrysk 2026-10-15, "yeah lets do B"): a hound whose own wound
+    /// reaches `lie_up_wound` starts no hunt (no test, no commitment, no hunt cue taken up, no
+    /// switch) on any prey until it has healed under `hunt_again_wound`; between the two it
+    /// stays as it was (hysteresis). A test in hand is broken off; a committed chase runs on
+    /// under the give-up rule. It still feeds, rests, walks home and provisions; hungry, it
+    /// walks to a regroup howl it heard (the pack at a kill), else walks off the kicker and lies
+    /// up ([`lie_up`]). `lie_up_wound` 1: off. Wound (0..1), both.
+    pub lie_up_wound: f64,
+    pub hunt_again_wound: f64,
     /// **Encircle** (Escobedo et al. 2014): approach to `dc` (a kicker's reach as judged plus
     /// `dc_margin_m`), and inside `da = da_factor × dc` of the target move away from the
     /// packmates and grown kin there. `dc` × `dc_lame_factor` for a lame target, + `dc_kick_m`
@@ -359,6 +370,12 @@ impl Tactics {
         shun_s: 120.0,
         rest_s: 60.0,
         retreat_m: 8.0,
+        // HOUND-WOUND (placeholders): one grown loftstrider's kick (about 0.35) lays a hound
+        // up with room to spare, a glancing one does not; healed under 0.1 (0.5 per half
+        // hour) it hunts again: a one-kick hound lies up about a quarter of an hour, a
+        // two-kick one about forty minutes.
+        lie_up_wound: 0.25,
+        hunt_again_wound: 0.1,
         dc_margin_m: 0.5,
         da_factor: 1.5,
         dc_lame_factor: 0.7,
@@ -934,6 +951,47 @@ pub(crate) fn give_up(tac: &Tactics, me: &Me, value: f64, stalled_s: f64) -> Opt
         Some(GiveUp::Value)
     } else {
         None
+    }
+}
+
+/// **HOUND-WOUND, the lie-up rule** ([`Tactics::lie_up_wound`]): whether a hound with its own
+/// wound `wound` that was lying up (`was`) lies up now: at or over `lie_up_wound`, or still
+/// at or over `hunt_again_wound` having lain up. Pure: it reads only its own body and whether
+/// it was lying up.
+pub(crate) fn lies_up(tac: &Tactics, wound: f64, was: bool) -> bool {
+    wound >= tac.lie_up_wound || (was && wound >= tac.hunt_again_wound)
+}
+
+/// [`lies_up`] for hound `id` this sample, kept in [`Fauna::lying_up`]: `(now, newly)`.
+fn note_lying_up(fauna: &mut Fauna, id: u64, tac: &Tactics, wound: f64) -> (bool, bool) {
+    let was = fauna.lying_up.contains(&id);
+    let now = lies_up(tac, wound, was);
+    if now && !was {
+        fauna.lying_up.insert(id);
+    } else if !now && was {
+        fauna.lying_up.remove(&id);
+    }
+    (now, now && !was)
+}
+
+/// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every
+/// older world), so a loaded hound wounded at or over `hunt_again_wound` is taken as lying
+/// up: it heals before it hunts, as it would have had it been laid up before the save.
+pub(crate) fn seed_lying_up(fauna: &mut Fauna) {
+    let up: Vec<(u64, [f64; 2])> = fauna
+        .animals
+        .iter()
+        .filter(|a| a.pack.is_some_and(|m| !m.pup))
+        .filter(|a| a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound)))
+        .map(|a| (a.id, [a.pose.x, a.pose.z]))
+        .collect();
+    for (id, at) in up {
+        fauna.lying_up.insert(id);
+        // Never given up: it lies up where it stands, not off a default point.
+        let m = fauna.hounds.entry(id).or_default();
+        if m.gave_up_tick == 0 {
+            m.gave_up_at = at;
+        }
     }
 }
 
@@ -1632,6 +1690,9 @@ pub(crate) fn tactic(
         }
     }
     let hungry = a.eating || a.emergency;
+    // HOUND-WOUND: wounded at `lie_up_wound` it starts no hunt until healed under
+    // `hunt_again_wound` (its own body, [`lies_up`]).
+    let (laid_up, newly_laid_up) = note_lying_up(fauna, id, &tac, a.wound.max(0.0));
 
     // VH-FEED-KICK: a kicker that guards or kicked it, near: away first — off the carcass,
     // out of the rest or the walk home; on a hunt, from any kicker but the hunted lineage's.
@@ -1813,6 +1874,10 @@ pub(crate) fn tactic(
                     let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, why);
                     return Some(clamp(fauna, act));
                 }
+            } else if laid_up {
+                // HOUND-WOUND: a test in hand is broken off (it would end in a commitment).
+                let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, GiveUp::Wound);
+                return Some(clamp(fauna, act));
             }
         }
     }
@@ -1905,6 +1970,18 @@ pub(crate) fn tactic(
         }
     }
 
+    // ---- HOUND-WOUND: lying up, no hunt in hand: no new one; to the pack's howl or lie up.
+    if laid_up && mem.target.is_none() {
+        if newly_laid_up {
+            // The point it walks off from once the kicker is out of its senses and memory:
+            // where that kicker stood, or (none) where it lies up.
+            let at = retreat_from(fauna, i, &tac, ring).map_or([a.pose.x, a.pose.z], |k| [k.x, k.z]);
+            fauna.hounds.entry(id).or_default().gave_up_at = at;
+        }
+        let act = lie_up(fauna, i, view, &tac, &pk, &h, &geometry, den);
+        return Some(clamp(fauna, act));
+    }
+
     // ---- a hunt cue it hears: adopt the caller's quarry, with its own track on it.
     if mem.target.is_none() && tac.heed_cue {
         let keep = phys.calls.keep_s;
@@ -1968,7 +2045,8 @@ pub(crate) fn tactic(
         // After its commitment expires, a prey worth `switch_ratio` times it may take the hunt.
         if now >= mem.until_tick {
             let cur = assess_of(fauna, i, tid).map_or(f64::NEG_INFINITY, |p| p.assess.value);
-            if let Some(q) = choose(fauna, i, &[tid]).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
+            // HOUND-WOUND: lying up, it switches to no new prey (the chase runs on).
+            if let Some(q) = choose(fauna, i, &[tid]).filter(|_| !laid_up).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
                 let old = tid;
                 fauna.hounds.entry(id).or_default().drop_target();
                 bookkeep_end(fauna, i, own, old, crate::ChaseEnd::Switched);
@@ -2110,7 +2188,10 @@ fn start_give_up(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, ta
     mem.drop_target();
     mem.shun(tid, now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
     mem.gave_up_tick = now;
-    mem.gave_up_at = [k.x, k.z];
+    // HOUND-WOUND: it walks off the kicker that hurt it (or the nearest it senses), not the
+    // target.
+    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([k.x, k.z], |q| [q.x, q.z]);
     fauna.hounds.insert(a.id, mem);
     fauna.ledger.hound_give_ups += 1;
     bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
@@ -2121,8 +2202,11 @@ fn start_give_up(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, ta
     rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
-/// After giving up: home when it can walk there (its den walk), else off the target to
-/// `retreat_m`, then rest.
+/// After giving up, or lying up: clear of a kicker first ([`keep_clear`]); then, HOUND-WOUND,
+/// with a kicker it senses or remembers ([`retreat_from`]: the one that hurt it, else the
+/// nearest) off it to `retreat_m` and rest there while it still senses it (a walk home past
+/// the kicker took it back to the edge of the guard's reach); else home when it can walk there
+/// (its den walk); else off the point it gave up at to `retreat_m`; then rest.
 #[allow(clippy::too_many_arguments)]
 fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, mem: Hound, den: Site) -> Actions {
     let a = fauna.animals[i];
@@ -2132,6 +2216,14 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
     if let Some((act, _)) = keep_clear(fauna, i, view, tac, None, ring) {
         return act;
     }
+    let off = |from: [f64; 2]| {
+        let (dx, dz, d) = delta(&a, from[0], from[1], ring);
+        // At the strip's end, along it (HOUND-KICKS, as [`keep_clear`]).
+        (d < tac.retreat_m && d > 1e-9).then(|| head(&a, crate::vigil::along_end(view, &a, geometry.footprint_radius(), (-dx).atan2(-dz), dx), 1.0, 0.0))
+    };
+    if let Some(k) = retreat_from(fauna, i, tac, ring) {
+        return off([k.x, k.z]).unwrap_or(Actions::REST);
+    }
     if must_walk_home(fauna, i, view) {
         let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
         if routed {
@@ -2139,12 +2231,51 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
         }
         return go_to(&a, to.0, to.1, ring, 0.0, 0.0);
     }
-    let (dx, dz, d) = delta(&a, mem.gave_up_at[0], mem.gave_up_at[1], ring);
-    if d < tac.retreat_m && d > 1e-9 {
-        // At the strip's end, along it (HOUND-KICKS, as [`keep_clear`]).
-        return head(&a, crate::vigil::along_end(view, &a, geometry.footprint_radius(), (-dx).atan2(-dz), dx), 1.0, 0.0);
+    off(mem.gave_up_at).unwrap_or(Actions::REST)
+}
+
+/// **HOUND-WOUND, the kicker a hound walks off from** after a give-up or as it lies up: of the
+/// kickers it keeps clear of ([`kickers_kept`]: sensed now or remembered), the one it last saw
+/// or felt kick (the one that hurt it), else the nearest; else the nearest grown kicker it
+/// senses now ([`kicker`], not young). Its own senses and memory only.
+fn retreat_from(fauna: &Fauna, i: usize, tac: &Tactics, ring: f64) -> Option<Track> {
+    let a = &fauna.animals[i];
+    let mem = memory(fauna, a.id);
+    let near = |p: &&Track, q: &&Track| gap(a.pose.x, a.pose.z, p.x, p.z, ring).2.total_cmp(&gap(a.pose.x, a.pose.z, q.x, q.z, ring).2).then(p.id.cmp(&q.id));
+    let kept = kickers_kept(fauna, i, tac);
+    let hurt = kept.iter().filter(|t| mem.kick_seen(t.id).is_some()).max_by(|p, q| mem.kick_seen(p.id).cmp(&mem.kick_seen(q.id)).then(q.id.cmp(&p.id)));
+    if let Some(k) = hurt.or_else(|| kept.iter().min_by(near)) {
+        return Some(*k);
     }
-    Actions::REST
+    let now = fauna.tick;
+    let len = Me::of(fauna, a).len;
+    let fresh = 2 * fauna.config.perception.stagger_ticks();
+    fauna
+        .percept(a.id)?
+        .tracks()
+        .iter()
+        .filter(|t| t.known && t.class == class::PREY && now.saturating_sub(t.tick) <= fresh && kicker(tac, t, len) && !looks_young(&fauna.config, tac, t))
+        .min_by(near)
+        .copied()
+}
+
+/// **HOUND-WOUND, lying up** ([`Tactics::lie_up_wound`]) with no hunt in hand: hungry, to a
+/// regroup howl it heard within `howl_keep_s` (the pack at a kill: it feeds there), else off
+/// the kicker and rest ([`rest_off`]). No hunt cue, scent, packmate or patrol is followed.
+#[allow(clippy::too_many_arguments)]
+fn lie_up(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Actions {
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let mem = memory(fauna, a.id);
+    if let Some(founder) = a.founder.filter(|_| a.eating && tac.heed_howl && mem.howl_tick > 0) {
+        if now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && distance(&a, mem.howl[0], mem.howl[1], ring) > tac.follow_m {
+            label(fauna, a.id, "search", Subject::None);
+            return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
+        }
+    }
+    label(fauna, a.id, "rest", Subject::None);
+    rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
 /// **The test** (§4.2, §4.3): approach openly to `test_m`, watch, a short rush; at its end,
@@ -2224,7 +2355,7 @@ fn test_step(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, tac: &
                         }
                         mem.shun(tid, until);
                         mem.gave_up_tick = now;
-                        mem.gave_up_at = [t.x, t.z];
+                        mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
                         fauna.hounds.insert(a.id, mem);
                         fauna.ledger.hound_give_ups += 1;
                         bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));

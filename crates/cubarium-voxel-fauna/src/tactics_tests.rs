@@ -1532,6 +1532,8 @@ fn the_dry_teacher_keeps_a_brain_hounds_hunt_between_samples() {
         ..crate::SenseTable::default()
     };
     c.perception.remote_hz = f64::from(crate::TICK_HZ);
+    // HOUND-WOUND off: a hound this wounded would lie up and take no hunt to give up.
+    c.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.lie_up_wound = 1.0;
     let mut f = Fauna::new(c);
     let hs = pack(&mut f, &w, 2);
     let h = hs[0];
@@ -2025,3 +2027,145 @@ fn a_guarded_carcass_is_weighed_by_hunger_and_wound() {
     assert_eq!(weigh(&f, h, site), None);
 }
 
+
+// ------------------------------------------------------------------ HOUND-WOUND: lying up
+
+/// **A hound lying up with its wound starts no hunt** (HOUND-WOUND, [`lies_up`]): sensing a
+/// lone calf worth committing to (unwounded it commits), with its wound at `lie_up_wound` it
+/// takes no target: no test, no commitment, labelled rest; nor a family (no test). Healed to
+/// just under `hunt_again_wound`, its next sample commits to the calf.
+#[test]
+fn a_hound_at_the_lie_up_wound_starts_no_hunt_and_hunts_again_healed_under_the_resume_wound() {
+    // Unwounded, the calf is worth committing to.
+    let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert!(f.hounds[&h].committed && f.hounds[&h].target == Some(calf), "unwounded: it commits");
+
+    let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+    let t = tac(&f);
+    assert!(t.hunt_again_wound < t.lie_up_wound, "the case needs a band between the thresholds");
+    animal_mut(&mut f, h).wound = t.lie_up_wound;
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    let m = f.hounds.get(&h).copied().unwrap_or_default();
+    assert_eq!(m.target, None, "lying up: no target: {m:?}");
+    assert_eq!((f.ledger.hound_tests, f.ledger.pack_chases), (0, 0), "no test, no chase");
+    assert_eq!(f.hound_teach[&h].held, "rest");
+
+    let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
+    animal_mut(&mut f, h).wound = t.hunt_again_wound - 1e-6;
+    f.tick += period;
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    let m = f.hounds[&h];
+    assert!(m.committed && m.target == Some(calf), "healed under the resume wound: it commits: {m:?}");
+
+    // A family: not tested while lying up.
+    let (w, flora, mut f, h, fam) = family_scene();
+    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+        p.tactics.test_floor = f64::MIN;
+    }
+    let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
+    animal_mut(&mut f, h).wound = tac(&f).lie_up_wound;
+    sees(&mut f, h, &all);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!((f.hounds.get(&h).and_then(|m| m.target), f.ledger.hound_tests), (None, 0), "no test while lying up");
+    animal_mut(&mut f, h).wound = 0.0;
+    f.tick += 1;
+    sees(&mut f, h, &all);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!(f.ledger.hound_tests, 1, "healed: it tests the family");
+}
+
+/// **Lying up holds while it heals through the band** (HOUND-WOUND hysteresis): laid up at
+/// `lie_up_wound`, then healing down through points between the two thresholds, it takes no
+/// target at any; a hound never laid up with the same wounds in the band hunts the calf (the
+/// band bars only a hound already lying up).
+#[test]
+fn a_hound_lying_up_stays_barred_while_it_heals_between_the_thresholds() {
+    let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+    let t = tac(&f);
+    let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
+    animal_mut(&mut f, h).wound = t.lie_up_wound;
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    let band: Vec<f64> = (1..=4).map(|k| t.lie_up_wound - (t.lie_up_wound - t.hunt_again_wound) * f64::from(k) / 5.0).collect();
+    for &wound in &band {
+        animal_mut(&mut f, h).wound = wound;
+        f.tick += period;
+        sees(&mut f, h, &[(calf, class::PREY)]);
+        decide(&mut f, &w, &flora, h);
+        assert_eq!(f.hounds.get(&h).and_then(|m| m.target), None, "wound {wound}: still lying up");
+    }
+    assert_eq!(f.ledger.hound_tests + f.ledger.pack_chases, 0);
+
+    for &wound in &band {
+        let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+        animal_mut(&mut f, h).wound = wound;
+        sees(&mut f, h, &[(calf, class::PREY)]);
+        decide(&mut f, &w, &flora, h);
+        assert_eq!(f.hounds[&h].target, Some(calf), "wound {wound}, never laid up: it hunts");
+    }
+}
+
+/// **After a give-up beside a kicker it backs away from the kicker** (HOUND-WOUND): committed
+/// to a lone calf, a grown loftstrider behind it, between it and its den, outside the distance
+/// `keep_clear` keeps but inside `retreat_m`; kicked by it to `give_up_wound`, it gives up, and
+/// over the next samples (the sim stepping, its senses live) its distance to the kicker grows,
+/// though its den lies past the kicker.
+#[test]
+fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
+    let w = arena(17);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    c.founders[CH.index()].senses = crate::SenseTable {
+        live: true,
+        sight_m: 12.0,
+        sight_night_m: 12.0,
+        sight_still_fraction: 1.0,
+        sight_half_angle_deg: 180.0,
+        hearing_m: 0.0,
+        hearing_min: 1e-12,
+        ..crate::SenseTable::default()
+    };
+    c.perception.remote_hz = f64::from(crate::TICK_HZ);
+    let mut f = Fauna::new(c);
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    let x0 = 14.0;
+    place(&mut f, h, x0, MID_Z, EAST);
+    place(&mut f, hs[1], 28.0, MID_Z, WEST);
+    let calf = strider(&mut f, &w, true, 20.0, MID_Z, EAST);
+    let probe = strider(&mut f, &w, false, 2.0, MID_Z + 6.0, EAST);
+    let (keep, t) = (keep_of(&f, probe), tac(&f));
+    let gap0 = keep + 1.0;
+    assert!(gap0 < t.retreat_m, "the case needs the kicker inside retreat_m and outside the kept distance");
+    assert!(x0 - gap0 > 1.0, "the kicker between the hound and its den");
+    place(&mut f, probe, x0 - gap0, MID_Z, EAST);
+    let ls = probe;
+    sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert!(f.hounds[&h].committed && f.hounds[&h].target == Some(calf), "committed to the calf");
+    felt_kick(&mut f, h, ls);
+    animal_mut(&mut f, h).wound = t.give_up_wound;
+    f.tick += 1;
+    sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!(f.hounds[&h].target, None, "given up");
+    let d = |f: &Fauna| {
+        let (a, k) = (animal(f, h), animal(f, ls));
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, RING);
+        dx.hypot(dz)
+    };
+    let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
+    let mut ds = vec![d(&f)];
+    for _ in 0..8 {
+        for _ in 0..period {
+            f.step(&w, &mut flora);
+        }
+        ds.push(d(&f));
+    }
+    assert!(ds.windows(2).all(|p| p[1] >= p[0] - 1e-6), "its distance to the kicker never shrinks: {ds:?}");
+    assert!(ds.last().unwrap() > &(ds[0] + 0.5), "it grows: {ds:?}");
+}
