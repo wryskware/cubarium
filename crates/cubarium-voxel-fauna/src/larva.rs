@@ -9,8 +9,10 @@
 //! more (the seed-cohort precedent). Larvae are undrawn ("a for now, art later").
 //!
 //! Every [`Larva::step_s`] seconds each host's cohorts, in order:
-//! 1. **die** at the background rate `death_per_s` (parasites, disease), expected count
-//!    `n · exp(−μ dt)`, their tissue to the host's litter;
+//! 1. **die** at the background rate `death_per_s` plus the crowding rate
+//!    `crowd_death_per_s · ρ / crowd_per_m2` (parasites, disease; ρ the lineage's larvae per
+//!    m² of floor at the step's start, BW-CYCLE), expected count `n · exp(−μ dt)`, their
+//!    tissue to the host's litter;
 //! 2. **age**, and past `incubation_s` **grow** exponentially toward the emergence size
 //!    over `period_s`, paying the lineage's upkeep, as far as the leaf they take funds it:
 //!    tissue built ≤ `foliage_yield` × leaf and ≤ the leaf's mineral / `n_tissue`; the
@@ -51,9 +53,25 @@ pub struct Larva {
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
     /// hatch-to-adult median (245 min), visible in an 8-h check.
     pub period_s: f64,
-    /// Background death rate, per second (parasitoids, disease): with predation, survival
-    /// egg to adult of a few percent (Zalucki, Clarke & Malcolm 2002). 1.5e-4 (0.55/h).
+    /// Background death rate, per second, whatever the crowding (parasitoids, disease).
+    /// 1.5e-4 (0.55/h), a constant set so emergence matched the adults of its day. With
+    /// crowding on (BW-CYCLE's steady setting) it is 2.78e-5 (0.1/h) and crowding carries the
+    /// rest.
     pub death_per_s: f64,
+    /// **Crowding** (BW-CYCLE): the death rate disease and parasitoids add, per second, when
+    /// the lineage's larvae stand at [`Larva::crowd_per_m2`] over the world's floor; linear in
+    /// the density, so it is the term that rises with numbers and holds them. Real forest
+    /// moths are kept below defoliating levels by enemies whose toll rises with larval density
+    /// (Varley & Gradwell 1968; baculovirus epizootics, Anderson & May 1981). A lumped field,
+    /// as the atmosphere is: one density per lineage per field step. 1.11e-4 (0.4/h).
+    pub crowd_death_per_s: f64,
+    /// The density, larvae (eggs included) per m² of floor (world width × depth), at which
+    /// crowding adds [`Larva::crowd_death_per_s`]; 0 turns crowding off. **Off by default**
+    /// (Wrysk 2026-10-16: a self-contained ecosystem should be held by its eaters, and cycles
+    /// are fine; keep crowding as a switch to hold bellwings steady in unrelated runs). The
+    /// steady setting: 0.5 (480 larvae on the 80 × 12 m wide world) with `death_per_s`
+    /// 2.78e-5 and `founding_emerge_per_h` 17.
+    pub crowd_per_m2: f64,
     /// Emergence body, × `body_max`: adult insects do not grow. 1.0.
     pub emerge_body_fraction: f64,
     /// An emerging adult's reserve, × its body (a moth's fat body). 1/6, the share today's
@@ -73,8 +91,8 @@ pub struct Larva {
     /// A layer lays at a vaulttree when its body is within this of the crown's disc,
     /// metres. 0.25.
     pub lay_reach_m: f64,
-    /// Founding: adults the founding cohorts are sized to emerge per hour. ~15/h, today's
-    /// hourly maturing in h5-8.
+    /// Founding: adults the founding cohorts are sized to emerge per hour. ~15/h, the hourly
+    /// maturing of its day (17/h with crowding on, the budget's steady emergence).
     pub founding_emerge_per_h: f64,
     /// Founding: the this many hosts offering the most leaf now (a vine's leafy faces, a
     /// vaulttree's edible foliage; nearer the founders first among equals) take the founding
@@ -90,10 +108,25 @@ pub struct Larva {
 
 impl Larva {
     /// The bellwing's table (LARVA §3, §8).
+    ///
+    /// BW-CYCLE (Wrysk 2026-10-15: "id tune their life cycle around what gives good average
+    /// larval and adult numbers while fitting into the worlds ecology"). The budget
+    /// (`scripts/studies/bw-cycle/bw_budget.py`, `bw_model.py` on the 8-h PROTEIN A/B, m240-480): a
+    /// constant background death took 71 % of larvae and nothing in the cycle rose with
+    /// numbers (bloomcrowns alone could make ~130x the nectar adults drink, the standing leaf is
+    /// ~1500 h of the larvae's eating, and predators saturate), so the lineage sat at R0 ~ 1
+    /// and drifted with every change elsewhere (84, 268, 46, 34 adults). With crowding on
+    /// (BW-CYCLE's steady setting, off by default since Wrysk 2026-10-16) most larval death is
+    /// crowding: lower at low numbers (R0 ~ 2 at today's 34 adults), reaching
+    /// today's 0.55/h near 0.56 larvae/m², so larvae settle near 540 and adults near 90 on
+    /// the wide world (28/d72 against the band's nominal 90). The 4-h period (his) and the 12-h adult life stay: adults die of
+    /// predators and hunger at 4 h median, the lifespan takes 8 % of them.
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 0.5,
         period_s: 4.0 * 3600.0,
         death_per_s: 1.5e-4,
+        crowd_death_per_s: 0.4 / 3600.0,
+        crowd_per_m2: 0.0,
         emerge_body_fraction: 1.0,
         emerge_reserve_fraction: 1.0 / 6.0,
         foliage_yield: 0.4,
@@ -540,13 +573,29 @@ pub(crate) fn step_field(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Fl
             list.sort_by(|a, b| a.0.cmp(&b.0));
         }
     }
+    // BW-CYCLE crowding: each lineage's larvae per m² of floor, counted once before any host
+    // steps, so the order hosts step in does not matter.
+    let floor_m2 = f64::from(view.config.width) * f64::from(view.config.depth) * view.config.voxel_m * view.config.voxel_m;
+    let mut density = [0.0; Founder::COUNT];
+    if floor_m2 > 0.0 {
+        for h in fauna.larvae.hosts.values() {
+            density[h.lineage.index()] += h.count() / floor_m2;
+        }
+    }
     for key in keys {
         let Some(lineage) = fauna.larvae.hosts.get(&key).map(|h| h.lineage) else { continue };
         if !due(fauna, lineage) {
             continue;
         }
-        step_host(fauna, view, flora, key, &vine_faces, newborns);
+        step_host(fauna, view, flora, key, &vine_faces, density[lineage.index()], newborns);
     }
+}
+
+/// The larval death rate, per second, at `density` larvae per m² of floor: the background
+/// rate plus crowding (BW-CYCLE), linear in the density.
+pub(crate) fn death_rate(t: &Larva, density: f64) -> f64 {
+    let crowd = if t.crowd_per_m2 > 0.0 { t.crowd_death_per_s.max(0.0) * density.max(0.0) / t.crowd_per_m2 } else { 0.0 };
+    t.death_per_s.max(0.0) + crowd
 }
 
 fn step_host(
@@ -555,6 +604,7 @@ fn step_host(
     flora: &mut Flora,
     key: LarvaHost,
     vine_faces: &BTreeMap<VineId, Vec<(VineFace, f64)>>,
+    density: f64,
     newborns: &mut Vec<Animal>,
 ) {
     let Some(mut host) = fauna.larvae.hosts.remove(&key) else { return };
@@ -610,8 +660,8 @@ fn step_host(
         l.mineral += t.mineral;
         l.energy += t.energy;
     };
-    // 1. Background deaths.
-    let p = 1.0 - (-t.death_per_s.max(0.0) * dt).exp();
+    // 1. Background and crowding deaths.
+    let p = 1.0 - (-death_rate(&t, density) * dt).exp();
     for c in &mut host.cohorts {
         if p > 0.0 {
             let (n, dead) = c.take_share(p);

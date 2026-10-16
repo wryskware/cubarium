@@ -262,7 +262,10 @@ fn the_books_close_every_step_for_organic_mineral_and_energy() {
 /// carries no mineral the field never gains tissue at all.
 #[test]
 fn larval_mineral_is_always_n_tissue_times_tissue_and_growth_is_bound_by_leaf_mineral() {
-    let (world, mut flora, mut fauna, _, vine) = hosted(with_larva(|t| t.death_per_s = 0.0));
+    let (world, mut flora, mut fauna, _, vine) = hosted(with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    }));
     let n = n_tissue(&fauna);
     let y = larva_table(&fauna).foliage_yield;
     assert_eq!(flora.view().cover.vine(vine.0).expect("the vine").mineral, 0.0, "fixture: the vine's leaf carries no mineral");
@@ -302,26 +305,37 @@ fn larval_mineral_is_always_n_tissue_times_tissue_and_growth_is_bound_by_leaf_mi
 
 // ------------------------------------------------------------------ 3. the decay law
 
-/// **With no eaters the expected count follows `exp(−death_per_s · t)`** (§7): a cohort on a
-/// vaulttree, nothing eating it and short of emergence, numbers `n₀ · exp(−μ t)` after
-/// every step, eggs and larvae alike.
+/// **With no eaters the expected count follows the background and crowding death law**
+/// (§7, BW-CYCLE): a cohort on a vaulttree, nothing eating it and short of emergence, falls
+/// each step by `exp(−μ dt)`, `μ = death_per_s + crowd_death_per_s · ρ / crowd_per_m2` at the
+/// step's starting density `ρ` (the lineage's larvae per m² of floor), eggs and larvae
+/// alike; so the crowded field dies faster than the background alone, and slows as it thins.
 #[test]
-fn with_no_eaters_the_count_follows_the_background_death_rate() {
+fn with_no_eaters_the_count_follows_the_background_and_crowding_death_law() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
-    let mu = larva_table(&fauna).death_per_s;
-    assert!(mu > 0.0, "fixture: a background death rate");
+    // Crowding is off by default (a switch): the fixture turns it on at its steady setting.
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.1 / 3600.0;
+        t.crowd_per_m2 = 0.5;
+    }));
+    let t = larva_table(&fauna);
+    assert!(t.death_per_s > 0.0 && t.crowd_death_per_s > 0.0 && t.crowd_per_m2 > 0.0, "fixture: both terms");
+    let c = world.config();
+    let floor = f64::from(c.width) * f64::from(c.depth) * c.voxel_m * c.voxel_m;
     let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
     let n0 = 100.0;
+    assert!(crate::larva::death_rate(&t, n0 / floor) > 2.0 * t.death_per_s, "fixture: crowded");
     put(&mut fauna, LarvaHost::Stand(tree.1), tree.0, None, (n0, egg, 0.0));
     let dt = dt_step(&fauna);
+    let mut want = n0;
     for k in 1..=60 {
         assert!(field_step(&mut fauna, &world, &mut flora).is_empty(), "fixture: short of emergence");
-        let want = n0 * (-mu * dt * f64::from(k)).exp();
+        want *= (-crate::larva::death_rate(&t, want / floor) * dt).exp();
         close(count(&fauna), want, &format!("count after {k} steps"));
     }
+    assert!(want < n0 * (-t.death_per_s * dt * 60.0).exp(), "crowding killed more than the background alone");
 }
 
 // ------------------------------------------------------------------ 4. browsing
@@ -333,7 +347,10 @@ fn with_no_eaters_the_count_follows_the_background_death_rate() {
 /// the vine's larvae, which nothing browses, keep their count.
 #[test]
 fn a_browser_eating_a_fraction_of_a_vaulttree_takes_that_fraction_of_its_larvae_and_none_from_vines() {
-    let mut cfg = with_larva(|t| t.death_per_s = 0.0);
+    let mut cfg = with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    });
     cfg.founders[Founder::Loftstrider.index()].core.bite_half_stock = 0.0;
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
@@ -402,7 +419,10 @@ fn ready_remainders_pool_per_lineage_and_emerge_whole_adults_with_nothing_to_lit
     let world = world(48, 64, 16);
     let mut flora = Flora::new(flora_config());
     let trees = vaulttrees(&mut flora, &world, &[12, 18, 24, 30, 36]);
-    let mut cfg = with_larva(|t| t.death_per_s = 0.0);
+    let mut cfg = with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    });
     cfg.founders[BW.index()].core.maintenance_per_s = 0.0;
     let mut fauna = Fauna::new(cfg);
     let (body, target) = emerge(&fauna);
@@ -495,7 +515,10 @@ fn a_leafless_host_keeps_its_larvae_which_starve_and_a_removed_vine_drops_them()
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
     let (vine_id, faces) = vine(&mut flora, &world);
-    let mut fauna = Fauna::new(with_larva(|t| t.death_per_s = 0.0));
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    }));
     let starve = larva_table(&fauna).starve_s;
     assert!(starve > 0.0, "fixture: larvae last a while unfed");
     let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
@@ -540,7 +563,10 @@ fn a_leafless_host_keeps_its_larvae_which_starve_and_a_removed_vine_drops_them()
     let world = self::world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let (vine_id, faces) = vine(&mut flora, &world);
-    let mut fauna = Fauna::new(with_larva(|t| t.death_per_s = 0.0));
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    }));
     let root = flora.view().cover.vine(vine_id).expect("the vine").root;
     put(&mut fauna, LarvaHost::Vine(vine_id), root, Some(faces[2]), (20.0, 3.0 * egg, inc + 300.0));
     let n = count(&fauna);
@@ -737,6 +763,7 @@ fn a_bellwing_lays_into_the_field_and_no_juvenile_body_is_made() {
     let mut cfg = with_larva(|t| {
         t.period_s = 600.0;
         t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
         t.vaulttree_share = 1.0;
     });
     let core = &mut cfg.founders[BW.index()].core;
