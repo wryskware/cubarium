@@ -347,6 +347,10 @@ fn a_centre_is_refused_at_another_mass() {
     assert!(super::search::check_mass(&[(Founder::Browser, gru.clone())], &shipped).is_ok());
     assert!(super::search::check_mass(&[(Founder::Browser, gru)], &heavy).is_err());
     assert!(super::search::check_mass(&[(Founder::Browser, heur)], &heavy).is_ok());
+    // The one-lineage form a choice probe uses on a save's own mass.
+    let m = Founder::Browser.manifest().mass_scale;
+    assert!(super::search::check_lineage_mass(Founder::Browser, m).is_ok());
+    assert!(super::search::check_lineage_mass(Founder::Browser, 2.0 * m).is_err());
 }
 
 /// Round 2's centres are contract v2: refused by name, strict and as a transfer, for

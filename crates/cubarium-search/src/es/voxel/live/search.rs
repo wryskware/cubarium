@@ -2438,14 +2438,21 @@ pub fn check_mass(drivers: &[(Founder, EpisodeDriver)], e: &EcologyParams) -> Re
         ) {
             continue;
         }
-        let (world, trained) = (fauna.founder(*f).mass_scale, f.manifest().mass_scale);
-        if (world / trained - 1.0).abs() > 1e-9 {
-            return Err(format!(
-                "the {} centre was trained at mass x{trained} and this world's {} is x{world}",
-                f.name(),
-                f.name()
-            ));
-        }
+        check_lineage_mass(*f, fauna.founder(*f).mass_scale)?;
+    }
+    Ok(())
+}
+
+/// [`check_mass`] for one trained lineage `f` in a world (or save) whose `f` is at mass
+/// `world`: refused unless that is its manifest's mass.
+pub fn check_lineage_mass(f: Founder, world: f64) -> Result<(), String> {
+    let trained = f.manifest().mass_scale;
+    if (world / trained - 1.0).abs() > 1e-9 {
+        return Err(format!(
+            "the {} centre was trained at mass x{trained} and this world's {} is x{world}",
+            f.name(),
+            f.name()
+        ));
     }
     Ok(())
 }
