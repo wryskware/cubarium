@@ -3644,6 +3644,17 @@ pub struct FaunaLedger {
     pub hound_test_commits: u64,
     #[serde(default)]
     pub hound_give_ups: u64,
+    /// **HOUND-KICKS: the pack's hunts and standoffs, by the prey's lineage** (topic 8's
+    /// standoff readout, [`Founder::index`]). A pack's hunt on a lineage begins when one of its
+    /// hounds takes a body of it (a test or a chase) while no packmate holds one, and ends when
+    /// the last of them drops it; it ends in a **standoff** when that last drop is a give-up (a
+    /// test broken off or a chase given up). One count per hunt, not per hound (`hound_give_ups`
+    /// counts each hound's). Read by no rule. A diagnostic only: skipped in the positional save
+    /// so saved worlds load unchanged, the counters reset to zero at a load.
+    #[serde(skip)]
+    pub pack_hunts_by_prey: [u64; Founder::COUNT],
+    #[serde(skip)]
+    pub pack_standoffs_by_prey: [u64; Founder::COUNT],
     #[serde(default)]
     pub hound_substitutions: u64,
     #[serde(default)]

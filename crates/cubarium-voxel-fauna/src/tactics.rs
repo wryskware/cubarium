@@ -1448,6 +1448,43 @@ fn bookkeep_feast(fauna: &mut Fauna, own: u64, site: Site) {
     }
 }
 
+/// The lineage ([`crate::Founder::index`]) of body `id`, from the world (bookkeeping only).
+fn lineage_of(fauna: &Fauna, id: u64) -> Option<usize> {
+    fauna.animals.binary_search_by_key(&id, |a| a.id).ok().and_then(|j| fauna.animals[j].founder).map(|f| f.index())
+}
+
+/// Whether a hound of pack `own` other than `me` holds a target of lineage `lineage` (their
+/// memories and the world, read for the readout only).
+fn pack_holds(fauna: &Fauna, own: u64, me: u64, lineage: usize) -> bool {
+    fauna.animals.iter().any(|b| {
+        b.id != me
+            && b.pack.is_some_and(|m| m.pack == own)
+            && fauna.hounds.get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
+    })
+}
+
+/// **Bookkeeping, hound `i` takes `tid`** (a test or a chase; HOUND-KICKS): a pack hunt on
+/// its lineage begins unless the hound or a packmate already holds one
+/// ([`crate::FaunaLedger::pack_hunts_by_prey`]). Call before its memory names `tid`.
+fn bookkeep_take(fauna: &mut Fauna, i: usize, own: u64, tid: u64) {
+    let me = fauna.animals[i].id;
+    let Some(l) = lineage_of(fauna, tid) else { return };
+    let held = memory(fauna, me).target.and_then(|t| lineage_of(fauna, t)) == Some(l);
+    if !held && !pack_holds(fauna, own, me, l) {
+        fauna.ledger.pack_hunts_by_prey[l] += 1;
+    }
+}
+
+/// **Bookkeeping, hound `i` gave up a body of lineage `lineage`** (a test broken off or a
+/// chase given up; HOUND-KICKS): the pack's hunt on that lineage ends in a standoff when no
+/// packmate still holds one ([`crate::FaunaLedger::pack_standoffs_by_prey`]).
+fn bookkeep_give_up(fauna: &mut Fauna, i: usize, own: u64, lineage: usize) {
+    let me = fauna.animals[i].id;
+    if lineage < crate::Founder::COUNT && !pack_holds(fauna, own, me, lineage) {
+        fauna.ledger.pack_standoffs_by_prey[lineage] += 1;
+    }
+}
+
 // ------------------------------------------------------------------ walking
 
 /// Walk hound `a` toward the point `(gx, gz)` on a face at layer `y`: straight when its route
@@ -1895,6 +1932,7 @@ pub(crate) fn tactic(
             if p.assess.in_group && p.assess.value >= tac.test_floor {
                 // A group: test it.
                 fauna.ledger.hound_tests += 1;
+                bookkeep_take(fauna, i, own, p.track.id);
                 let mm = fauna.hounds.entry(id).or_default();
                 mm.target = Some(p.track.id);
                 mm.committed = false;
@@ -2020,6 +2058,7 @@ fn commit(fauna: &mut Fauna, i: usize, own: u64, p: &Pick, tac: &Tactics) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let ring = fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r);
+    bookkeep_take(fauna, i, own, p.track.id);
     let mm = fauna.hounds.entry(a.id).or_default();
     let fresh = mm.target != Some(p.track.id);
     mm.target = Some(p.track.id);
@@ -2069,6 +2108,7 @@ fn start_give_up(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, ta
     mem.gave_up_at = [k.x, k.z];
     fauna.hounds.insert(a.id, mem);
     fauna.ledger.hound_give_ups += 1;
+    bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
     bookkeep_end(fauna, i, own, tid, why.chase_end());
     let call = call_kind(fauna, i, REGROUP_HOWL);
     teach(fauna, a.id, "give_up", "give_up", Subject::of_track(&k), call);
@@ -2181,6 +2221,7 @@ fn test_step(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, tac: &
                         mem.gave_up_at = [t.x, t.z];
                         fauna.hounds.insert(a.id, mem);
                         fauna.ledger.hound_give_ups += 1;
+                        bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
                         bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
                         let call = call_kind(fauna, i, REGROUP_HOWL);
                         teach(fauna, a.id, "test", "give_up", subject, call);

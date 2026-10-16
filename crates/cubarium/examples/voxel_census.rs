@@ -2015,6 +2015,10 @@ fn print_header() {
     // commitment and hunts given up (the standoffs), and kicks landed by the loftstriders and
     // the kick-backs bites drew.
     header.push_str(",hound_tests,hound_test_commits,hound_give_ups,kicks_landed_loftstrider,kick_backs");
+    // HOUND-KICKS (2026-10-15), cumulative since the load: the packs' hunts on loftstriders
+    // begun, and of them those that ended with the pack giving up (topic 8's standoffs), once
+    // per hunt, not per hound (`FaunaLedger::pack_standoffs_by_prey`).
+    header.push_str(",pack_hunts_loftstrider,pack_standoffs_loftstrider");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -2397,6 +2401,8 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(l.hound_give_ups.to_string());
         row.push(l.kicks_landed_by_founder[Founder::Loftstrider.index()].to_string());
         row.push(l.kick_backs.to_string());
+        row.push(l.pack_hunts_by_prey[Founder::Loftstrider.index()].to_string());
+        row.push(l.pack_standoffs_by_prey[Founder::Loftstrider.index()].to_string());
     }
     {
         let av = sim.fauna().view();
