@@ -814,16 +814,34 @@ fn away(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal,
     } else {
         (-dx).atan2(-dz)
     };
-    // The strip's ends: `forward` is `(sin h, cos h)`, so `cos` is the heading's z.
-    let vm = view.config.voxel_m;
     let r = a.founder.map_or(0.0, |f| fauna.config.founder(f).body_at(a.body).footprint_radius());
+    head(a, along_end(view, a, r, want, dx), 1.0, 0.0)
+}
+
+/// **EDGE: the strip's end is no way out** for body `a` (footprint radius `r`): standing at an
+/// end (within its radius and half a voxel of it), a heading `want` out through it is taken
+/// along the end instead, on the side away from a threat `dx` off it along the strip (its ring
+/// delta to the threat; 0: by its id's parity). Any other heading is kept. Used by a flight
+/// ([`away`]), FEAR's walk off ([`calm_walk`]) and a Veilhound's walk off a kicker
+/// (HOUND-KICKS, `pack::tactics`).
+pub(crate) fn along_end(view: &VoxelView<'_>, a: &Animal, r: f64, want: f64, dx: f64) -> f64 {
+    // `forward` is `(sin h, cos h)`, so `cos` is the heading's z.
+    let vm = view.config.voxel_m;
     let (near, depth_m) = (r + 0.5 * vm, f64::from(view.config.depth) * vm);
-    let want = if (a.pose.z <= near && want.cos() < 0.0) || (a.pose.z >= depth_m - near && want.cos() > 0.0) {
-        side(dx).atan2(0.0)
+    if (a.pose.z <= near && want.cos() < 0.0) || (a.pose.z >= depth_m - near && want.cos() > 0.0) {
+        let side = if dx > 0.0 {
+            -1.0
+        } else if dx < 0.0 {
+            1.0
+        } else if a.id % 2 == 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        f64::atan2(side, 0.0)
     } else {
         want
-    };
-    head(a, want, 1.0, 0.0)
+    }
 }
 
 /// EDGE: a cornered body's step away on its lineage's route graph (`teachers.route_refresh_s`):
@@ -896,12 +914,8 @@ fn calm_walk(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th
     }
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
     let want = if dx == 0.0 && dz == 0.0 { a.pose.heading_rad } else { (-dx).atan2(-dz) };
-    let vm = view.config.voxel_m;
     let r = a.founder.map_or(0.0, |f| fauna.config.founder(f).body_at(a.body).footprint_radius());
-    let (near, depth_m) = (r + 0.5 * vm, f64::from(view.config.depth) * vm);
-    let side = if dx > 0.0 { -1.0 } else if dx < 0.0 { 1.0 } else if a.id % 2 == 0 { 1.0 } else { -1.0 };
-    let want = if (a.pose.z <= near && want.cos() < 0.0) || (a.pose.z >= depth_m - near && want.cos() > 0.0) { f64::atan2(side, 0.0) } else { want };
-    Some(head(a, want, 1.0, 0.0))
+    Some(head(a, along_end(view, a, r, want, dx), 1.0, 0.0))
 }
 
 /// Its condition: reserve over its cap at its body.

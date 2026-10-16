@@ -1180,14 +1180,18 @@ fn kickers_kept(fauna: &Fauna, i: usize, tac: &Tactics) -> Vec<Track> {
 /// keeps clear of ([`clears`]) standing nearer than `clear_lengths` of their own length,
 /// where it senses them now or last sensed them — except those of lineage `hunting`, the one
 /// its hunt is on. `Some`: walk straight away from them (each weighted by how far inside its
-/// distance the hound stands), feeding off, with the nearest as the subject.
-pub(crate) fn keep_clear(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, ring: f64) -> Option<(Actions, Track)> {
-    keep_clear_but(fauna, i, tac, hunting, ring, &[])
+/// distance the hound stands), feeding off, with the nearest as the subject. HOUND-KICKS: at the
+/// strip's end a heading out through it is taken along the end, on the side away from them
+/// ([`crate::vigil::along_end`], a flight's EDGE rule): pressing into the end it stood at the
+/// edge of a guard's reach until charged (s2, h110: pinned at z 0.2 m for two minutes, kicked
+/// three times and killed).
+pub(crate) fn keep_clear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, hunting: Option<u8>, ring: f64) -> Option<(Actions, Track)> {
+    keep_clear_but(fauna, i, view, tac, hunting, ring, &[])
 }
 
 /// [`keep_clear`] but for the kickers `dared`: those over a carcass the hound judges worth
 /// their kicks ([`weigh_carcass`]).
-fn keep_clear_but(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, ring: f64, dared: &[u64]) -> Option<(Actions, Track)> {
+fn keep_clear_but(fauna: &Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, hunting: Option<u8>, ring: f64, dared: &[u64]) -> Option<(Actions, Track)> {
     if !tac.keep_clear {
         return None;
     }
@@ -1219,7 +1223,8 @@ fn keep_clear_but(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, r
         // On top of it (or exactly between two): turn from the way it faces.
         a.pose.heading_rad + PI
     };
-    Some((head(a, away, 1.0, 0.0), k))
+    let r = crate::body_of(&fauna.config, a).map_or(0.0, |g| g.footprint_radius());
+    Some((head(a, crate::vigil::along_end(view, a, r, away, -sx), 1.0, 0.0), k))
 }
 
 /// **A carcass under a kicker, weighed** (VH-FEED-KICK follow-up 2): what hound `i` makes of
@@ -1657,7 +1662,7 @@ pub(crate) fn tactic(
         (site, site.and_then(|s| weigh_carcass(fauna, i, &tac, s, fv.ground_at(s).map_or(0.0, |g| g.carrion), v, ring)))
     };
     let dared: Vec<u64> = weighed.as_ref().filter(|w| w.dare).map(|w| w.over.clone()).unwrap_or_default();
-    if let Some((act, k)) = keep_clear_but(fauna, i, &tac, hunting, ring, &dared) {
+    if let Some((act, k)) = keep_clear_but(fauna, i, view, &tac, hunting, ring, &dared) {
         // Follow-up 3: walked off the carcass it would feed at by a kicker over it that it
         // judges not worth the kicks: the carcass is given up (shunned, rest off).
         if let (Some(s), Some(w)) = (feed_site, weighed.as_ref().filter(|w| !w.dare && !a.emergency)) {
@@ -2124,7 +2129,7 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
     let Some(founder) = a.founder else { return Actions::REST };
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     // VH-FEED-KICK: the kicker that ended the hunt first (the hunt is dropped: every kicker).
-    if let Some((act, _)) = keep_clear(fauna, i, tac, None, ring) {
+    if let Some((act, _)) = keep_clear(fauna, i, view, tac, None, ring) {
         return act;
     }
     if must_walk_home(fauna, i, view) {
@@ -2136,7 +2141,8 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
     }
     let (dx, dz, d) = delta(&a, mem.gave_up_at[0], mem.gave_up_at[1], ring);
     if d < tac.retreat_m && d > 1e-9 {
-        return head(&a, (-dx).atan2(-dz), 1.0, 0.0);
+        // At the strip's end, along it (HOUND-KICKS, as [`keep_clear`]).
+        return head(&a, crate::vigil::along_end(view, &a, geometry.footprint_radius(), (-dx).atan2(-dz), dx), 1.0, 0.0);
     }
     Actions::REST
 }

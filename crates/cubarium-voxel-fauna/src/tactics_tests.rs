@@ -1736,11 +1736,11 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     f.tick += 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
     f.tick += 1;
     sees(&mut f, h, &[]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
@@ -1757,14 +1757,50 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
 fn keep_clear_skips_kickers_of_the_hunted_lineage() {
     let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
     let inside = 0.5 * keep_of(&probe.2, probe.4);
-    let (_w, _flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
+    let (w, _flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
     shows_guard(&mut f, h, ls);
     let i = index(&f, h);
     let t = tac(&f);
-    let (_, k) = keep_clear(&f, i, &t, None, RING).expect("hunting nothing: kept clear of");
+    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, RING).expect("hunting nothing: kept clear of");
     assert_eq!(k.id, ls);
-    assert!(keep_clear(&f, i, &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
-    assert!(keep_clear(&f, i, &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+}
+
+/// **At the strip's end a hound keeping clear walks along it, away from the kicker**
+/// (HOUND-KICKS, the flight's EDGE rule, [`crate::vigil::along_end`]): a hound at the south end
+/// with a guarding loftstrider inside its distance to its north-east (or north-west) is not
+/// sent out through the end: facing along the end away from the kicker it walks; facing out
+/// through the end (south), or along it toward the kicker's side, it turns first. Off the end,
+/// the same scene facing south walks on (straight away is within its walking arc).
+#[test]
+fn at_the_strips_end_a_hound_keeping_clear_walks_along_it_away_from_the_kicker() {
+    const SOUTH: f64 = std::f64::consts::PI;
+    let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
+    let d = 0.4 * keep_of(&probe.2, probe.4);
+    let r = crate::body_of(&probe.2.config, &animal(&probe.2, probe.3)).expect("a body").footprint_radius();
+    for side in [-1.0, 1.0] {
+        let (away, toward) = if side > 0.0 { (WEST, EAST) } else { (EAST, WEST) };
+        for (z, label) in [(r, "at the end"), (MID_Z, "off the end")] {
+            let (w, _flora, mut f, h, ls) = kicker_scene((8.0 + side * 0.6 * d, z + 0.8 * d), WEST);
+            let mut facing = |heading: f64| {
+                place(&mut f, h, 8.0, z, heading);
+                sees(&mut f, h, &[(ls, class::PREY)]);
+                shows_guard(&mut f, h, ls);
+                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).expect("inside its distance of a guard: kept clear of").0
+            };
+            let south = facing(SOUTH);
+            if z > r {
+                assert!(south.forward > 0.0, "{label}, kicker to side {side}: facing south it walks straight off ({south:?})");
+                continue;
+            }
+            assert_eq!(south.forward, 0.0, "{label}, kicker to side {side}: facing out through the end it turns first ({south:?})");
+            let along = facing(away);
+            assert!(along.forward > 0.0 && along.turn.abs() < 1e-9, "{label}, kicker to side {side}: along the end away from it, it walks ({along:?})");
+            let back = facing(toward);
+            assert_eq!(back.forward, 0.0, "{label}, kicker to side {side}: along the end toward its side it turns first ({back:?})");
+        }
+    }
 }
 
 /// **A landed kick is felt** (VH-FEED-KICK, the step's hook): a loftstrider's kick that lands on a
