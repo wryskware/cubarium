@@ -38,7 +38,7 @@ mod score_tests;
 #[cfg(test)]
 mod tests;
 
-pub use knobs::{JudgeKnobs, PgKnobs, TeacherKnobs};
+pub use knobs::{JudgeKnobs, PgKnobs, TeacherKnobs, WatchKnobs};
 pub use learner::{PgReadout, PgState, Policy, Step, TopInput, Trajectory};
 pub use record::{ExplorePlan, Recorder};
 pub use reward::{Drive, Kin, KinEnergy, LifeValue, OwnEnergy, PgBody, PgWorld, RewardTerm};

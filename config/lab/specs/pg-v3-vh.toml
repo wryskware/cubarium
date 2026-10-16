@@ -1,0 +1,50 @@
+# PG-V3 (Veilhound): the Veilhound's top by per-decision policy gradient, SCORE-V2's teacher
+# and judge with KIN-RAMP v3's ramped, relatedness-set kin share
+# (design/handoffs/pg-watch-2026-10-15.md; CHOICE-PROBE 2026-10-15 picked the Veilhound:
+# its hunting decisions have the largest judge spreads and its clone's entropy is 0.29 nats).
+# Written like config/lab/specs/score-v2-lj.toml, with every check printing PG-WATCH's
+# watchability readouts (holds, dithers, parked, idle; brain vs rules).
+#
+# BEFORE SUBMITTING: replace CENTRE below with the re-clone's output,
+#   <vh-reclone-v3 out>/run/chorister-two-layer.json  (config/lab/specs/vh-reclone-v3.toml)
+# and repin `binary` to main once pg-watch is merged if wanted (the readouts are on pg-watch).
+#   scripts/lab/lab submit config/lab/specs/pg-v3-vh.toml
+#
+# World: the desktop's wide terrarium's [world] (640 x 128 x 96, 80 m ring; the world
+# CHOICE-PROBE's Veilhound forked from) on the shipped ecology plus the wide founding of one
+# Veilhound pack (shipped pack_size 4, with a den) and two loftstriders founded together,
+# area-scaled (config/training/pg-v3-vh-founding-2026-10-15.toml). Not the wide config's
+# own [fauna]: its GUT-MASS Veilhound is at mass 4500, the clone at 30, and the trainer
+# refuses that pairing (the first smoke, job 1015-204003-pg-v3-vh-smoke-4a55, did). Both
+# files copied to runs/pg-v3-vh-2026-10-15/inputs (stable while the branch is unmerged).
+# No top-up: the founding has the pack.
+# Kin file: config/training/pg-v3-vh-2026-10-15.toml (kin-ramp-v3 moved to the Veilhound).
+# Size: 14 worlds on 14 threads (one round per generation), 10-minute windows (a hunt runs
+# minutes; the discount horizon is 300 s). A wide world costs far more per tick than the
+# small preset: see the smoke (config/lab/specs/pg-v3-vh-smoke.toml, job
+# 1015-204210-pg-v3-vh-smoke-781f) for the measured wall per generation before choosing the
+# wall; at CHOICE-PROBE's 35-70 ms/tick a generation is ~7-14 min, so 12 h is ~50-100
+# generations, short of the kin ramp's 200. A 24-seed check every 10 generations (~25 min each).
+# Read: python3 -I scripts/studies/pg_pilot_read.py --pg <out>/run --every 5
+name = "pg-v3-vh"
+kind = "command"
+binary = { commit = "9f88b686feb7cdc7b28748f4c873c23bd26950e9", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch" }
+argv = ["{bin}", "voxel-live-train",
+  "--centre", "chorister=CENTRE",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-founding-2026-10-15.toml",
+  "--worlds", "14", "--threads", "14", "--pairs", "14", "--window-min", "10",
+  "--generations", "100000", "--wall", "43200", "--first-generation-seconds", "3600",
+  "--sigma", "0.05",
+  "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
+  "--check-every", "10", "--check-seeds", "21,22,23,24,25,26,27,28,29,30,31,32,41,42,43,44,45,46,47,48,49,50,51,52", "--check-seconds", "600",
+  "--check-scene-seeds", "101,102,103,104",
+  "--save-every", "5", "--out", "{out}/run"]
+cwd = "/home/wrysk/wryskware/cubarium"
+threads = 14
+mem_gb = 48
+hosts = ["desktop"]
+est_h = 12.5
+timeout_h = 14
+done_marker = "run/centres/final-chorister.json"
+priority = 1

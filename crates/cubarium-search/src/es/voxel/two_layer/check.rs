@@ -8,6 +8,12 @@
 //! - **Holds**: from each arm's own intent records (the brain's hold, or the rules'), per
 //!   intent the share of decision samples held, the holds that ended and their mean length,
 //!   and the switches per body-minute.
+//! - **Watchability** (PG-WATCH, Wrysk's "Score topic 6", B: a brain reaches the cube only
+//!   after these and an MP4 beside the rules version): per arm the median and 10th
+//!   percentile hold length, dithers per body-minute (A → B → A with B under
+//!   `dither_window_s`), and the shares of awake body-seconds parked (under
+//!   `parked_bl_per_s`) and idle (holding a rest-class intent, [`is_idle_intent`]). Thresholds
+//!   are the lineage's `[<lineage>.pg.watch]` ([`WatchKnobs`]).
 //! - **Diet and prey numbers** (topic 6, "prey switching"): per arm, what the lineage ate by
 //!   food (each prey lineage's kills and carrion, each plant or pool food class) with its
 //!   share by kills and by matter eaten, and every animal lineage's live body count at the
@@ -33,7 +39,7 @@ use cubarium_voxel_sim::mode_scenes::{self, ModeScene};
 use serde::Serialize;
 
 use crate::es::voxel::EpisodeDriver;
-use crate::es::voxel::pg::JudgeKnobs;
+use crate::es::voxel::pg::{JudgeKnobs, WatchKnobs};
 use crate::es::voxel::pg::judge::LifeTally;
 
 /// What a check runs (`--check-*` on `voxel-live-train`; the `brain_check` example).
@@ -209,6 +215,44 @@ pub struct Holds {
     pub decision_samples: usize,
     pub switches_per_body_min: f64,
     pub intents: Vec<IntentHolds>,
+    /// **Watchability** (PG-WATCH, Wrysk's "Score topic 6"; [`WatchKnobs`]). Holds that
+    /// began and ended inside the arm (a hold already running at the arm's start is left
+    /// out: its length is unknown), every intent pooled: their count, and the median and
+    /// 10th percentile of their length, seconds (NaN with none).
+    pub holds_measured: usize,
+    pub hold_median_s: f64,
+    pub hold_p10_s: f64,
+    /// Returns to the intent held just before, after a hold in between shorter than
+    /// `dither_window_s` (A → B → A, B short), per body-minute (the switches' denominator).
+    pub dithers_per_body_min: f64,
+    /// Awake body-seconds (not asleep, not riding a host), sampled once a simulated second.
+    pub awake_body_s: f64,
+    /// Shares of the awake body-seconds that were **parked** (mean ground speed over the
+    /// second under `parked_bl_per_s` of the body's length) and **idle** (holding one of
+    /// `idle_intents`).
+    pub parked_share: f64,
+    pub idle_share: f64,
+    /// The menu's intents that count as idle ([`is_idle_intent`]).
+    pub idle_intents: Vec<String>,
+}
+
+/// **Which intents count as idle** for the watchability readout: the rest class (`rest`,
+/// `den`, `roost`), whose purpose is the sleep they lead to. Awake time held in one is a
+/// body neither sleeping nor doing anything a viewer reads as purpose (walking home to the
+/// den included). Still but purposeful intents (ambush, feed, graze, watch, guard, groom)
+/// are not idle; their stillness shows in the parked share instead.
+pub fn is_idle_intent(name: &str) -> bool {
+    matches!(name, "rest" | "den" | "roost")
+}
+
+/// Linear-interpolated quantile `q` of `sorted` (ascending); NaN when empty.
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let x = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let (lo, hi) = (x.floor() as usize, x.ceil() as usize);
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (x - lo as f64)
 }
 
 /// One scene's competence, both arms.
@@ -266,7 +310,21 @@ fn lineage(sim: &Sim, f: Founder) -> (usize, f64, u64) {
     (v.animals.iter().filter(|a| a.founder == Some(f)).count(), energy, deaths)
 }
 
-/// Per-body hold bookkeeping across one arm.
+/// One body's running hold.
+#[derive(Clone, Copy, Debug)]
+struct Running {
+    held: u8,
+    /// The tick the tally first saw it held.
+    since: u64,
+    /// It was already held when the arm started (its length is unknown).
+    censored: bool,
+    /// The intent this body held before it, if the tally saw that hold end.
+    before: Option<u8>,
+}
+
+/// Per-body hold bookkeeping across one arm. The counting reads plain samples
+/// ([`HoldTally::sample`], [`HoldTally::second`]), so it is tested on hand-made sequences;
+/// [`HoldTally::observe`] feeds it from a world.
 #[derive(Default)]
 struct HoldTally {
     samples: Vec<usize>,
@@ -274,7 +332,18 @@ struct HoldTally {
     ended_s: Vec<f64>,
     switches: usize,
     body_seconds: f64,
-    current: BTreeMap<u64, (u8, u64)>,
+    current: BTreeMap<u64, Running>,
+    /// The arm's first tick: a hold that began before it is censored.
+    start: u64,
+    /// Lengths of the holds that began and ended inside the arm, seconds.
+    lengths_s: Vec<f64>,
+    dithers: usize,
+    awake_s: f64,
+    parked_s: f64,
+    idle_s: f64,
+    /// Per body over the current second: its summed speed in body lengths a second, and the
+    /// awake ticks summed.
+    speed: BTreeMap<u64, (f64, u32)>,
 }
 
 impl HoldTally {
@@ -282,39 +351,108 @@ impl HoldTally {
         HoldTally { samples: vec![0; menu], ended: vec![0; menu], ended_s: vec![0.0; menu], ..Default::default() }
     }
 
-    fn observe(&mut self, sim: &Sim, f: Founder) {
-        let fauna = sim.fauna();
-        let now = fauna.tick();
-        for a in fauna.view().animals.iter().filter(|a| a.founder == Some(f)) {
-            if a.intent.sample_tick != now {
-                continue;
-            }
-            let held = a.intent.held;
-            if let Some(s) = self.samples.get_mut(usize::from(held)) {
-                *s += 1;
-            }
-            match self.current.get(&a.id).copied() {
-                Some((was, since)) if was != held => {
-                    self.switches += 1;
-                    if let (Some(n), Some(t)) = (self.ended.get_mut(usize::from(was)), self.ended_s.get_mut(usize::from(was))) {
-                        *n += 1;
-                        *t += now.saturating_sub(since) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ);
+    /// One decision sample of body `id` at tick `now`: it holds `held`, whose hold began at
+    /// tick `began` (the intent record's own `since_tick`, read only to tell whether the
+    /// first hold seen ran from before the arm).
+    fn sample(&mut self, id: u64, held: u8, began: u64, now: u64, watch: &WatchKnobs) {
+        let hz = f64::from(cubarium_voxel_fauna::TICK_HZ);
+        if let Some(s) = self.samples.get_mut(usize::from(held)) {
+            *s += 1;
+        }
+        match self.current.get(&id).copied() {
+            Some(r) if r.held != held => {
+                self.switches += 1;
+                let len_s = now.saturating_sub(r.since) as f64 / hz;
+                if let (Some(n), Some(t)) = (self.ended.get_mut(usize::from(r.held)), self.ended_s.get_mut(usize::from(r.held))) {
+                    *n += 1;
+                    *t += len_s;
+                }
+                if !r.censored {
+                    self.lengths_s.push(len_s);
+                    if r.before == Some(held) && len_s < watch.dither_window_s {
+                        self.dithers += 1;
                     }
-                    self.current.insert(a.id, (held, now));
                 }
-                Some(_) => {}
-                None => {
-                    self.current.insert(a.id, (held, now));
-                }
+                self.current.insert(id, Running { held, since: now, censored: false, before: Some(r.held) });
+            }
+            Some(_) => {}
+            None => {
+                self.current.insert(id, Running { held, since: now, censored: began < self.start, before: None });
             }
         }
     }
 
+    /// One awake tick of body `id` at ground speed `bl_per_s` (its own lengths a second).
+    fn tick_speed(&mut self, id: u64, bl_per_s: f64) {
+        let e = self.speed.entry(id).or_default();
+        e.0 += bl_per_s;
+        e.1 += 1;
+    }
+
+    /// One body at a once-a-second sample: whether it is awake and whether its held intent
+    /// is idle. Parked is read from its awake ticks since the last sample.
+    fn second(&mut self, id: u64, awake: bool, idle: bool, watch: &WatchKnobs) {
+        let (sum, n) = self.speed.remove(&id).unwrap_or((0.0, 0));
+        if !awake {
+            return;
+        }
+        self.awake_s += 1.0;
+        if n == 0 || sum / f64::from(n) < watch.parked_bl_per_s {
+            self.parked_s += 1.0;
+        }
+        if idle {
+            self.idle_s += 1.0;
+        }
+    }
+
+    fn observe(&mut self, sim: &Sim, f: Founder, watch: &WatchKnobs) {
+        let fauna = sim.fauna();
+        let now = fauna.tick();
+        let cfg = fauna.config();
+        for a in fauna.view().animals.iter().filter(|a| a.founder == Some(f)) {
+            if awake(a) {
+                let length = cubarium_voxel_fauna::body_of(cfg, a).map_or(f.manifest().body_length_m, |b| b.length_m);
+                self.tick_speed(a.id, if length > 0.0 { a.speed_m_s / length } else { 0.0 });
+            }
+            if a.intent.sample_tick == now {
+                self.sample(a.id, a.intent.held, a.intent.since_tick, now, watch);
+            }
+        }
+    }
+
+    /// The once-a-second sample over the lineage's bodies.
+    fn observe_second(&mut self, sim: &Sim, f: Founder, menu: &cubarium_voxel_fauna::Menu, watch: &WatchKnobs) {
+        for a in sim.fauna().view().animals.iter().filter(|a| a.founder == Some(f)) {
+            let idle = is_idle_intent(menu.name(usize::from(a.intent.held)));
+            self.second(a.id, awake(a), idle, watch);
+        }
+    }
+
+    /// Add another arm's tally (the running holds are per arm and not carried).
+    fn merge(&mut self, o: HoldTally) {
+        for k in 0..self.samples.len().min(o.samples.len()) {
+            self.samples[k] += o.samples[k];
+            self.ended[k] += o.ended[k];
+            self.ended_s[k] += o.ended_s[k];
+        }
+        self.switches += o.switches;
+        self.body_seconds += o.body_seconds;
+        self.lengths_s.extend(o.lengths_s);
+        self.dithers += o.dithers;
+        self.awake_s += o.awake_s;
+        self.parked_s += o.parked_s;
+        self.idle_s += o.idle_s;
+    }
+
     fn finish(&self, menu: &cubarium_voxel_fauna::Menu) -> Holds {
         let total: usize = self.samples.iter().sum();
+        let per_min = |n: usize| if self.body_seconds > 0.0 { n as f64 / (self.body_seconds / 60.0) } else { 0.0 };
+        let mut lengths = self.lengths_s.clone();
+        lengths.sort_by(f64::total_cmp);
+        let of_awake = |x: f64| if self.awake_s > 0.0 { x / self.awake_s } else { f64::NAN };
         Holds {
             decision_samples: total,
-            switches_per_body_min: if self.body_seconds > 0.0 { self.switches as f64 / (self.body_seconds / 60.0) } else { 0.0 },
+            switches_per_body_min: per_min(self.switches),
             intents: (0..menu.named.len())
                 .map(|k| IntentHolds {
                     intent: menu.name(k).to_string(),
@@ -323,8 +461,21 @@ impl HoldTally {
                     mean_hold_s: if self.ended[k] > 0 { self.ended_s[k] / self.ended[k] as f64 } else { 0.0 },
                 })
                 .collect(),
+            holds_measured: lengths.len(),
+            hold_median_s: quantile(&lengths, 0.5),
+            hold_p10_s: quantile(&lengths, 0.1),
+            dithers_per_body_min: per_min(self.dithers),
+            awake_body_s: self.awake_s,
+            parked_share: of_awake(self.parked_s),
+            idle_share: of_awake(self.idle_s),
+            idle_intents: menu.named.iter().filter(|o| is_idle_intent(o.name)).map(|o| o.name.to_string()).collect(),
         }
     }
+}
+
+/// Awake for the watchability readouts: not asleep and not riding a host.
+fn awake(a: &cubarium_voxel_fauna::Animal) -> bool {
+    a.state != cubarium_voxel_fauna::State::Asleep && a.attached.is_none()
 }
 
 /// Run one arm on one founded world: the lineage on `driver` (its heuristic when `None`).
@@ -336,8 +487,11 @@ fn live_arm(
     driver: Option<&EpisodeDriver>,
     seconds: u64,
     judge: &JudgeKnobs,
+    watch: &WatchKnobs,
     holds: &mut HoldTally,
 ) -> LiveArm {
+    let menu = cubarium_voxel_fauna::menu_of(f);
+    holds.start = sim.fauna().tick();
     if let Some(d) = driver {
         crate::es::voxel::live::install_centres(sim.fauna_mut(), &[(f, d.clone())]);
     }
@@ -351,7 +505,7 @@ fn live_arm(
     let (mut hungry, mut present) = (0usize, 0usize);
     for t in 0..seconds * hz {
         sim.step();
-        holds.observe(&sim, f);
+        holds.observe(&sim, f, watch);
         life.observe(&sim, f, judge);
         let s = (t + 1) / hz;
         if (t + 1) % hz == 0 && s % 60 == 0 && s < seconds {
@@ -359,6 +513,7 @@ fn live_arm(
             counts.push(lineage_counts(&sim));
         }
         if t % hz == 0 {
+            holds.observe_second(&sim, f, menu, watch);
             for a in sim.fauna().view().animals.iter().filter(|a| a.founder == Some(f)) {
                 present += 1;
                 hungry += usize::from(a.eating);
@@ -400,6 +555,7 @@ pub fn check(
     generation: u32,
     spec: &CheckSpec,
     judge: &JudgeKnobs,
+    watch: &WatchKnobs,
     found: &(dyn Fn(u64) -> Result<Sim, String> + Sync),
 ) -> CheckReport {
     let started = std::time::Instant::now();
@@ -410,7 +566,7 @@ pub fn check(
     let runs: Vec<Result<(LiveArm, HoldTally), String>> = crate::es::voxel::live::trainer::parallel(jobs.clone(), spec.threads, |(seed, brain)| {
         let sim = found(seed)?;
         let mut holds = HoldTally::new(menu.named.len());
-        let arm = live_arm(sim, seed, f, brain.then_some(driver), spec.seconds, judge, &mut holds);
+        let arm = live_arm(sim, seed, f, brain.then_some(driver), spec.seconds, judge, watch, &mut holds);
         Ok((arm, holds))
     });
     let (mut h_arms, mut b_arms) = (Vec::new(), Vec::new());
@@ -418,14 +574,7 @@ pub fn check(
     for ((seed, brain), r) in jobs.into_iter().zip(runs) {
         match r {
             Ok((arm, holds)) => {
-                let into = if brain { &mut b_holds } else { &mut h_holds };
-                for k in 0..menu.named.len() {
-                    into.samples[k] += holds.samples[k];
-                    into.ended[k] += holds.ended[k];
-                    into.ended_s[k] += holds.ended_s[k];
-                }
-                into.switches += holds.switches;
-                into.body_seconds += holds.body_seconds;
+                if brain { b_holds.merge(holds) } else { h_holds.merge(holds) }
                 if brain { b_arms.push(arm) } else { h_arms.push(arm) }
             }
             Err(why) => skipped.push(format!("seed {seed} ({}): {why}", if brain { "brain" } else { "heuristic" })),
@@ -500,7 +649,7 @@ pub fn check(
 pub fn summary_line(r: &CheckReport) -> String {
     let scenes: Vec<String> = r.scenes.iter().map(|s| format!("{} {:.2}/{:.2}", s.intent, s.brain, s.heuristic)).collect();
     format!(
-        "# check {} gen {}: gain/body brain {:+.5} heuristic {:+.5} (paired {:+.5}); judge/body brain {:+.4} heuristic {:+.4} (paired {:+.4}); deaths {}/{}; hungry {:.2}; switches/body-min {:.2}/{:.2}; scenes brain/rules {}; diet brain [{}] rules [{}]; prey brain [{}] rules [{}]",
+        "# check {} gen {}: gain/body brain {:+.5} heuristic {:+.5} (paired {:+.5}); judge/body brain {:+.4} heuristic {:+.4} (paired {:+.4}); deaths {}/{}; hungry {:.2}; switches/body-min {:.2}/{:.2}; {}; scenes brain/rules {}; diet brain [{}] rules [{}]; prey brain [{}] rules [{}]",
         r.lineage,
         r.generation,
         r.gain_per_body_brain,
@@ -514,11 +663,21 @@ pub fn summary_line(r: &CheckReport) -> String {
         r.brain.iter().map(|a| a.hungry_share).sum::<f64>() / r.brain.len().max(1) as f64,
         r.holds_brain.switches_per_body_min,
         r.holds_heuristic.switches_per_body_min,
+        watch_text(&r.holds_brain, &r.holds_heuristic),
         scenes.join(", "),
         diet_text(&r.diet_brain),
         diet_text(&r.diet_heuristic),
         prey_text(&r.diet_brain, &r.numbers_brain),
         prey_text(&r.diet_heuristic, &r.numbers_heuristic),
+    )
+}
+
+/// The watchability readouts, brain/rules.
+fn watch_text(b: &Holds, h: &Holds) -> String {
+    format!(
+        "hold median {:.1}/{:.1} s p10 {:.1}/{:.1} s; dithers/body-min {:.2}/{:.2}; parked {:.2}/{:.2}; idle {:.2}/{:.2}",
+        b.hold_median_s, h.hold_median_s, b.hold_p10_s, h.hold_p10_s, b.dithers_per_body_min, h.dithers_per_body_min,
+        b.parked_share, h.parked_share, b.idle_share, h.idle_share,
     )
 }
 
@@ -536,4 +695,95 @@ fn prey_text(d: &[DietItem], n: &[LineageNumbers]) -> String {
         .map(|c| format!("{} {}->{}", c.lineage, c.start, c.end))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    /// PG-WATCH: the hold, dither, parked and idle counting on a hand-made sequence, with the
+    /// lengths set relative to the knobs so no tuned value is pinned.
+    #[test]
+    fn the_watch_readouts_count_holds_dithers_parked_and_idle_seconds() {
+        let watch = WatchKnobs::default();
+        let hz = u64::from(cubarium_voxel_fauna::TICK_HZ);
+        let ticks = |s: f64| (s * hz as f64).round() as u64;
+        let (short, long) = (watch.dither_window_s / 2.0, watch.dither_window_s * 2.0);
+        let menu = cubarium_voxel_fauna::menu_of(Founder::Chorister);
+        let mut t = HoldTally::new(menu.named.len());
+        t.start = 100;
+        // Body 1: a hold running from before the arm (censored), then 1 for `short` and back
+        // to 0 (one dither), then 0 for `long` and to 1 (a return, but after a long hold).
+        let mut now = 100;
+        t.sample(1, 0, 50, now, &watch);
+        now += ticks(3.0);
+        t.sample(1, 0, 50, now, &watch);
+        t.sample(1, 1, now, now, &watch);
+        now += ticks(short);
+        t.sample(1, 0, now, now, &watch);
+        now += ticks(long);
+        t.sample(1, 1, now, now, &watch);
+        // Body 2, born inside the arm: its first hold is measured.
+        let born = 200;
+        t.sample(2, 2, born, born, &watch);
+        t.sample(2, 3, born, born + ticks(long * 2.0), &watch);
+        assert_eq!(t.switches, 4);
+        assert_eq!(t.dithers, 1, "only A -> B -> A with B under the window");
+        let mut want = vec![short, long, long * 2.0];
+        want.sort_by(f64::total_cmp);
+        let mut got = t.lengths_s.clone();
+        got.sort_by(f64::total_cmp);
+        assert_eq!(got.len(), want.len(), "the censored hold is left out");
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() < 1.0 / hz as f64, "{got:?} vs {want:?}");
+        }
+        // Seconds: asleep (not counted), awake and moving, awake and parked, awake with no
+        // awake tick (parked), and idle.
+        let thr = watch.parked_bl_per_s;
+        t.second(1, false, true, &watch);
+        for _ in 0..hz {
+            t.tick_speed(1, thr * 2.0 + 0.1);
+        }
+        t.second(1, true, false, &watch);
+        for _ in 0..hz {
+            t.tick_speed(1, thr * 0.5);
+        }
+        t.second(1, true, true, &watch);
+        t.second(2, true, false, &watch);
+        t.body_seconds = 120.0;
+        let h = t.finish(menu);
+        assert_eq!(h.awake_body_s, 3.0);
+        assert!((h.parked_share - 2.0 / 3.0).abs() < 1e-12);
+        assert!((h.idle_share - 1.0 / 3.0).abs() < 1e-12);
+        assert!((h.switches_per_body_min - 2.0).abs() < 1e-12, "4 switches over 2 body-minutes");
+        assert!((h.dithers_per_body_min - 0.5).abs() < 1e-12);
+        assert_eq!(h.holds_measured, 3);
+        assert!((h.hold_median_s - want[1]).abs() < 1.0 / hz as f64);
+        assert!(h.hold_p10_s >= want[0] - 1.0 / hz as f64 && h.hold_p10_s <= h.hold_median_s);
+        // The idle intents are the rest class of the menu.
+        assert!(h.idle_intents.iter().all(|n| is_idle_intent(n)));
+        assert!(h.idle_intents.iter().any(|n| n == "rest"));
+        assert!(!h.idle_intents.iter().any(|n| n == "search" || n == "feed"));
+    }
+
+    #[test]
+    fn merged_arms_sum_their_watch_counts() {
+        let watch = WatchKnobs::default();
+        let mut a = HoldTally::new(3);
+        let mut b = HoldTally::new(3);
+        for t in [&mut a, &mut b] {
+            t.sample(1, 0, 0, 0, &watch);
+            t.sample(1, 1, 0, 10, &watch);
+            t.second(1, true, true, &watch);
+        }
+        a.merge(b);
+        assert_eq!((a.switches, a.lengths_s.len(), a.awake_s, a.idle_s), (2, 2, 2.0, 2.0));
+    }
+
+    #[test]
+    fn quantiles_interpolate_and_are_nan_when_empty() {
+        assert!(quantile(&[], 0.5).is_nan());
+        assert_eq!(quantile(&[1.0, 3.0], 0.5), 2.0);
+        assert_eq!(quantile(&[1.0, 2.0, 3.0], 0.0), 1.0);
+    }
 }

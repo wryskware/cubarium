@@ -16,7 +16,11 @@ Prints, per run:
 - both: every check (24 matched seeds): gain per body brain vs rules and paired, the judge
   per body brain vs rules and paired (SCORE-V2; body references: energy change plus the
   life values of own young born minus those of the dead), deaths, switches per body-minute
-  brain vs rules, scene agreement brain/rules, the diet.
+  brain vs rules, scene agreement brain/rules, the diet;
+- PG-WATCH, per check, brain/rules: hold length median and p10 (holds that began and ended
+  inside the arm), dithers per body-minute (A -> B -> A, B under `watch.dither_window_s`),
+  and the shares of awake body-seconds parked (under `watch.parked_bl_per_s`) and idle
+  (holding a rest-class intent; the intents are named). Checks from before PG-WATCH print nan.
 
 SCORE-V2 adds to the PG table: `judge`, the mean judge return per body (beside `ret`, the
 teacher's), `Hc` the clone's entropy on the same decisions (`H` should stay near it), and
@@ -99,6 +103,18 @@ def diet_text(d):
     return ", ".join(f"{x['food']} e{x['eaten_share']:.2f} k{x['kill_share']:.2f}" for x in d[:5])
 
 
+def watch_text(b, h):
+    def g(x, k):
+        v = x.get(k)
+        return float("nan") if v is None else v
+    idle = ",".join(b.get("idle_intents") or h.get("idle_intents") or [])
+    return (f"brain/rules: hold median {g(b, 'hold_median_s'):.1f}/{g(h, 'hold_median_s'):.1f} s "
+            f"p10 {g(b, 'hold_p10_s'):.1f}/{g(h, 'hold_p10_s'):.1f} s (n {b.get('holds_measured', 0)}/{h.get('holds_measured', 0)}); "
+            f"dithers/body-min {g(b, 'dithers_per_body_min'):.2f}/{g(h, 'dithers_per_body_min'):.2f}; "
+            f"parked {g(b, 'parked_share'):.2f}/{g(h, 'parked_share'):.2f}; "
+            f"idle {g(b, 'idle_share'):.2f}/{g(h, 'idle_share'):.2f} [{idle}]")
+
+
 def checks(run, label):
     cs = lines(os.path.join(run, "checks.jsonl"))
     print(f"## {label} checks {run}: {len(cs)}")
@@ -113,6 +129,7 @@ def checks(run, label):
               f"{c['holds_brain']['switches_per_body_min']:.2f}/{c['holds_heuristic']['switches_per_body_min']:.2f}; "
               f"scenes {scenes}")
         print(f"         diet brain [{diet_text(c.get('diet_brain'))}] rules [{diet_text(c.get('diet_heuristic'))}]")
+        print(f"         watch {watch_text(c['holds_brain'], c['holds_heuristic'])}")
 
 
 def main():
