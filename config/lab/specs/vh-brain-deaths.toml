@@ -1,0 +1,69 @@
+# VH-BRAIN-DEATHS (design/handoffs/vh-brain-deaths-2026-10-16.md): the Veilhound's two-layer clone
+# on RECLONE-V3 job 885a's recipe (config/lab/specs/reclone-v3-vh.toml) with one change,
+# founded_fullness=own,0.3: the 16 train seeds alternate the founding's own stores (a fed pack, as
+# voxel-live-train's worlds and checks found it: rest, den) and 0.3 (885a's hungry pack); the
+# held-out seed 9 takes 0.3 (9 mod 2), so the held-out agreement reads against 885a's like for
+# like; closed-loop reads 21, 31 hungry and 22, 32 fed. Then the PG-V3 smoke
+# (config/lab/specs/pg-v3-vh-smoke.toml's argv, its world, ecology and kin) on the new clone,
+# then DONE. No choice probe (885a's second stage): left for the parent.
+# Binaries: branch vh-brain-deaths cef27732 (two_layer_clone, cubarium-search; no sim change
+# from main dff297ad), copied to runs/bin; the chain script copied to
+# runs/vh-brain-deaths-2026-10-16/inputs.
+# Wall: ~1.5 h clone (885a), ~0.2 h smoke.
+# Outputs: <out>/run/clone (chorister-two-layer.json, summary.json), <out>/run/clone.stdout.log,
+# <out>/run/smoke/stdout.log (the `# check` lines), <out>/run/smoke/run/checks.jsonl,
+# <out>/run/status, then <out>/run/DONE (FAILED names the stage).
+#   scripts/lab/lab submit config/lab/specs/vh-brain-deaths.toml
+# Read: python3 -I scripts/studies/clone_agreement_read.py \
+#         runs/lab/1015-214712-reclone-v3-vh-885a/run/run/clone <out>/run/clone
+#       grep '^# check' <out>/run/smoke/stdout.log
+name = "vh-brain-deaths"
+kind = "command"
+argv = [
+  "/home/wrysk/wryskware/cubarium/runs/vh-brain-deaths-2026-10-16/inputs/vh_brain_deaths_chain.sh",
+  "{out}/run",
+  "/home/wrysk/wryskware/cubarium/runs/bin/two_layer_clone-cef27732",
+  "/home/wrysk/wryskware/cubarium/runs/bin/cubarium-search-cef27732",
+  "chorister",
+  "--",
+  "founder=chorister",
+  "fullness=0.3",
+  "founded_fullness=own,0.3",
+  "train_seeds=1,2,3,4,5,6,7,8,10,11,12,13,14,15,16,17",
+  "bodies=4",
+  "heldout_seed=9",
+  "record_s=600",
+  "scene_seeds=1,2,3,4,5,6,7,8",
+  "scene_heldout=101,102,103,104",
+  "refit_rounds=1",
+  "refit_updates=200",
+  "closed_record_s=300",
+  "closed_seeds=21,22,31,32",
+  "closed_s=300",
+  "updates=400",
+  "workers=8",
+  "alt_period_s=60",
+  "alt_len_s=20",
+  "confusion=1",
+  "dump=1",
+  "world=/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
+  "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
+  "--worlds", "2", "--threads", "4", "--pairs", "2", "--window-min", "2",
+  "--generations", "2", "--wall", "720", "--first-generation-seconds", "600",
+  "--sigma", "0.05",
+  "--check-every", "1", "--check-seeds", "21", "--check-seconds", "120",
+  "--check-scene-seeds", "101",
+  "--save-every", "1",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 12
+mem_gb = 36
+est_h = 1.8
+timeout_h = 5
+liveness = { stall_min = 120, paths = ["run/status", "run/clone.stderr.log", "run/smoke/stdout.log"] }
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"
