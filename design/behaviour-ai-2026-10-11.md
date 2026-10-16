@@ -935,6 +935,16 @@ an already isolated prey). The heuristics add local memory:
     world-h, 9 of them in seed 3, where the den sits ~11 m from the family's beds (target one
     every 1–2 h); in 6 of 8 worlds the pack never hunted a loftstrider at all. Parent's call:
     no change; where dens sit is the ecology thread's.
+  - **Loftstriders kick only a hunter and keep their distance (Wrysk, 2026-10-16).** "it
+    kinda sounds like loftstriders are actually a bit too aggressive. they have no reason to
+    attack a veilhound that isnt actively hunting. real animals can read each other's body
+    language and also keep distance. loftstriders should probably move off when veilhounds are
+    nearby; i dont htink there's any reason for them to be territorial." On the cube: a hound
+    resting, asleep or walking off near a family is left alone and the family drifts away to
+    keep a gap; a hound that comes at it or a calf still meets mothers who stand over their
+    calves and kick. Read from what the loftstrider sees (posture, heading, gait, closing), and
+    FEAR-2's "awake in contact is a threat" no longer applies to a resting hound beside a
+    loftstrider. Package LS-CALM (`design/handoffs/ls-calm-2026-10-16.md`).
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
