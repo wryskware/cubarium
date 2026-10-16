@@ -14,6 +14,10 @@ ls_asleep*). The Veilhound is `chorister` in column names only.
   max       the farthest any calf got from its living mother in the run, metres
   den-bed   grown loftstriders asleep: time-weighted mean, and nearest, ground distance to a
             Veilhound den, metres
+  standoffs the packs' hunts on loftstriders that ended with the pack giving up, once per
+            hunt (HOUND-KICKS: pack_standoffs_loftstrider, of pack_hunts_loftstrider begun);
+            `give-ups` is the older per-hound count (hound_give_ups, any prey). Runs without
+            the HOUND-KICKS columns print nan.
 
 The world-year is `world.climate.dry_season_every_days` x `world.day.length_min` of CONFIG
 (default config/desktop/terrarium-wide.toml: 5 x 120 min = 10 h).
@@ -77,7 +81,9 @@ def read(path):
         max_m=max((m for m in maxes if not math.isnan(m)), default=math.nan),
         excursions=diff('ls_excursions'),
         bleats=diff('ls_bleats'),
-        standoffs=diff('hound_give_ups'),
+        give_ups=diff('hound_give_ups'),
+        standoffs=diff('pack_standoffs_loftstrider') if 'pack_standoffs_loftstrider' in rows[0] else math.nan,
+        hunts=diff('pack_hunts_loftstrider') if 'pack_hunts_loftstrider' in rows[0] else math.nan,
         calf_wounded=sum(diff(f'calf_wounds_{f}_loftstrider') for f in lineages),
         calf_killed=calf_kills,
         calf_killed_pack=diff(f'calf_kills_{PACK}_loftstrider'),
@@ -112,7 +118,9 @@ def report(name, d, year_h, worlds):
     print(f'{name}: {worlds} world(s), {d["hours"]:.1f} world-h; calves placed {d["placed"]:g}, calf-h {d["calf_h"]:.1f}')
     print(f'    LS killed {ls_killed:g} (calves {d["calf_killed"]:g}, adults {d["adult_killed"]:g}; by the pack {d["ls_killed_pack"]:g}) '
           f'= {ls_killed / h * year_h:.2f} / world-year [target ~1, mostly calves]; calves killed {per_y("calf_killed"):.2f} / world-year')
-    print(f'    per world-h: standoffs {per_h("standoffs"):.2f} [target 0.5-1], excursions {per_h("excursions"):.2f}, '
+    print(f'    per world-h: standoffs on loftstriders {per_h("standoffs"):.2f} [target 0.5-1] of pack hunts on them '
+          f'{per_h("hunts"):.2f}; hound give-ups {per_h("give_ups"):.2f} (per hound, any prey)')
+    print(f'    per world-h: excursions {per_h("excursions"):.2f}, '
           f'bleats {per_h("bleats"):.2f}, calves wounded {per_h("calf_wounded"):.3f}, adults wounded {per_h("adult_wounded"):.3f}')
     print(f'    hounds wounded {d["hound_wounded"]:g}, kicked dead {d["hound_kicked_dead"]:g} = {per_y("hound_kicked_dead"):.2f} / world-year '
           f'[target ~0.2-0.5]; kicks landed {d["kicks"]:g}')
@@ -125,7 +133,7 @@ def report(name, d, year_h, worlds):
 def world_line(name, d):
     mean = d['den_sum'] / d['den_sleep_min'] if d['den_sleep_min'] else math.nan
     print(f'  {name}: {d["hours"]:.1f} h; calves {d["placed"]:g}; LS killed {d["calf_killed"] + d["adult_killed"]:g} '
-          f'(calves {d["calf_killed"]:g}); standoffs {d["standoffs"]:g}; hounds kicked dead {d["hound_kicked_dead"]:g}; '
+          f'(calves {d["calf_killed"]:g}); standoffs {d["standoffs"]:g} of hunts {d["hunts"]:g}; give-ups {d["give_ups"]:g}; hounds kicked dead {d["hound_kicked_dead"]:g}; '
           f'far {d["far_h"]:.2f} calf-h, unseen {d["unseen_h"]:.2f}, max {d["max_m"]:.1f} m; '
           f'den-bed mean {mean:.1f} m, nearest {d["den_min"]:.1f} m')
 

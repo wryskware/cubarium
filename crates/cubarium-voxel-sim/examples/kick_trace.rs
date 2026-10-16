@@ -161,14 +161,30 @@ fn main() -> Result<(), String> {
                 let th = p
                     .map(|p| cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), l, p, view.tick, ring, vm))
                     .and_then(|v| v.into_iter().find(|t| t.0 == l.kick.target));
+                // HOUND-KICKS: what the kicker's track shows of the hound's heading (and its
+                // age) beside the hound's own pose and intent at the windup's start, and the
+                // bearing from the hound to the kicker (the `closing` read).
+                let hb = view.animal(l.kick.target).map(|h| {
+                    let (dx, dz) = (l.pose.x - h.pose.x, l.pose.z - h.pose.z);
+                    let dx = dx - ring * (dx / ring).round();
+                    format!(
+                        "hound now: hd {:.0} state {:?} intent {} fwd {:.2}; bearing to kicker {:.0}",
+                        h.pose.heading_rad.to_degrees(),
+                        h.state,
+                        VEILHOUND.name(usize::from(h.intent.held)),
+                        h.founder_state.held.forward,
+                        dx.atan2(dz).to_degrees()
+                    )
+                });
                 asked.insert(
                     l.id,
                     format!(
-                        "asked: defend {} src {:?} track {:?} (pressing, calm) {:?}",
+                        "asked: defend {} src {:?} track {:?} (pressing, calm) {:?} {:?}",
                         LOFTSTRIDER.name(usize::from(p.map_or(0, |p| p.vigil.defend_held))),
                         l.kick.source,
-                        tr.map(|t| format!("size {:.2} moving {} posture {} modes {}", t.size_m, t.moving, t.posture, t.modes)),
+                        tr.map(|t| format!("size {:.2} moving {} posture {} modes {} hd {:.0} age {}", t.size_m, t.moving, t.posture, t.modes, t.heading.to_degrees(), view.tick.saturating_sub(t.tick))),
                         th.map(|t| (t.2, t.3)),
+                        hb,
                     ),
                 );
             }

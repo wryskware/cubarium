@@ -707,6 +707,86 @@ fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
     }
 }
 
+/// Hound `h`'s test brought to its rush's end (the rush's time spent), seeing `all`; one sample.
+fn end_rush(f: &mut Fauna, w: &World, flora: &Flora, h: u64, all: &[(u64, u8)]) {
+    let rush = cubarium_voxel::ticks_at_least_one(tac(f).test_rush_s);
+    f.tick += rush + 1;
+    let m = f.hounds.get_mut(&h).unwrap();
+    m.test = TestPhase::Rush;
+    m.phase_tick = f.tick - rush - 1;
+    sees(f, h, all);
+    decide(f, w, flora, h);
+}
+
+/// **The standoff readout counts a pack's hunt once** (HOUND-KICKS, topic 8): two hounds of a
+/// pack test one loftstrider family — one hunt begun. The first to break off leaves its
+/// packmate on the family: no standoff yet, though its own give-up is counted. When the second
+/// breaks off, nobody of the pack holds a loftstrider: the hunt ended given up, one standoff.
+/// A lone calf taken by one hound and given up (its wound) is a second hunt and a second
+/// standoff; one dropped for another reason (fed) is a hunt that is no standoff.
+#[test]
+fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
+    let ls = LS.index();
+    let w = arena(9);
+    let flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    let hs = pack(&mut f, &w, 2);
+    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+        p.tactics.commit_value = f64::MAX;
+        p.tactics.test_floor = f64::MIN;
+    }
+    place(&mut f, hs[0], 8.0, MID_Z, EAST);
+    place(&mut f, hs[1], 8.0, MID_Z + 3.0, EAST);
+    let fam = [
+        strider(&mut f, &w, false, 16.0, MID_Z - 1.5, EAST),
+        strider(&mut f, &w, true, 16.5, MID_Z, EAST),
+        strider(&mut f, &w, false, 16.0, MID_Z + 1.5, EAST),
+    ];
+    let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
+    for &h in &hs {
+        sees(&mut f, h, &all);
+        decide(&mut f, &w, &flora, h);
+        assert!(f.hounds[&h].target.is_some_and(|t| fam.contains(&t)), "hound {h} tests the family: {:?}", f.hounds.get(&h));
+    }
+    assert_eq!(f.ledger.hound_tests, 2, "each hound tests");
+    assert_eq!(f.ledger.pack_hunts_by_prey[ls], 1, "one pack hunt on the family");
+    f.tick += 1;
+    end_rush(&mut f, &w, &flora, hs[0], &all);
+    assert_eq!(f.hounds[&hs[0]].target, None, "the first breaks off");
+    assert_eq!(f.ledger.hound_give_ups, 1);
+    assert_eq!(f.ledger.pack_standoffs_by_prey[ls], 0, "its packmate still tests the family");
+    f.tick += 1;
+    end_rush(&mut f, &w, &flora, hs[1], &all);
+    assert_eq!(f.hounds[&hs[1]].target, None, "the second breaks off");
+    assert_eq!(f.ledger.hound_give_ups, 2);
+    assert_eq!(f.ledger.pack_standoffs_by_prey[ls], 1, "the pack's hunt ended given up: one standoff");
+
+    // A lone calf: a chase by one hound, given up on its wound.
+    let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+    let t = tac(&f);
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert!(f.hounds[&h].committed, "a chase on the lone calf");
+    assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 0));
+    animal_mut(&mut f, h).wound = t.give_up_wound;
+    f.tick += 1;
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!(f.hounds[&h].target, None, "given up");
+    assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 1));
+
+    // The same chase dropped because the hound is fed: a hunt, no standoff.
+    let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    animal_mut(&mut f, h).eating = false;
+    f.tick += 1;
+    sees(&mut f, h, &[(calf, class::PREY)]);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!(f.hounds[&h].target, None, "dropped, fed");
+    assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 0));
+}
+
 /// The hound `h` (facing east at `x0`) and points along its lunge: the jaw where the lunge
 /// begins and the reach it sweeps.
 fn jaw_line(f: &Fauna, h: u64) -> (f64, f64) {
@@ -1656,11 +1736,11 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     f.tick += 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
     f.tick += 1;
     sees(&mut f, h, &[]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
@@ -1677,14 +1757,50 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
 fn keep_clear_skips_kickers_of_the_hunted_lineage() {
     let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
     let inside = 0.5 * keep_of(&probe.2, probe.4);
-    let (_w, _flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
+    let (w, _flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
     shows_guard(&mut f, h, ls);
     let i = index(&f, h);
     let t = tac(&f);
-    let (_, k) = keep_clear(&f, i, &t, None, RING).expect("hunting nothing: kept clear of");
+    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, RING).expect("hunting nothing: kept clear of");
     assert_eq!(k.id, ls);
-    assert!(keep_clear(&f, i, &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
-    assert!(keep_clear(&f, i, &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+}
+
+/// **At the strip's end a hound keeping clear walks along it, away from the kicker**
+/// (HOUND-KICKS, the flight's EDGE rule, [`crate::vigil::along_end`]): a hound at the south end
+/// with a guarding loftstrider inside its distance to its north-east (or north-west) is not
+/// sent out through the end: facing along the end away from the kicker it walks; facing out
+/// through the end (south), or along it toward the kicker's side, it turns first. Off the end,
+/// the same scene facing south walks on (straight away is within its walking arc).
+#[test]
+fn at_the_strips_end_a_hound_keeping_clear_walks_along_it_away_from_the_kicker() {
+    const SOUTH: f64 = std::f64::consts::PI;
+    let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
+    let d = 0.4 * keep_of(&probe.2, probe.4);
+    let r = crate::body_of(&probe.2.config, &animal(&probe.2, probe.3)).expect("a body").footprint_radius();
+    for side in [-1.0, 1.0] {
+        let (away, toward) = if side > 0.0 { (WEST, EAST) } else { (EAST, WEST) };
+        for (z, label) in [(r, "at the end"), (MID_Z, "off the end")] {
+            let (w, _flora, mut f, h, ls) = kicker_scene((8.0 + side * 0.6 * d, z + 0.8 * d), WEST);
+            let mut facing = |heading: f64| {
+                place(&mut f, h, 8.0, z, heading);
+                sees(&mut f, h, &[(ls, class::PREY)]);
+                shows_guard(&mut f, h, ls);
+                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).expect("inside its distance of a guard: kept clear of").0
+            };
+            let south = facing(SOUTH);
+            if z > r {
+                assert!(south.forward > 0.0, "{label}, kicker to side {side}: facing south it walks straight off ({south:?})");
+                continue;
+            }
+            assert_eq!(south.forward, 0.0, "{label}, kicker to side {side}: facing out through the end it turns first ({south:?})");
+            let along = facing(away);
+            assert!(along.forward > 0.0 && along.turn.abs() < 1e-9, "{label}, kicker to side {side}: along the end away from it, it walks ({along:?})");
+            let back = facing(toward);
+            assert_eq!(back.forward, 0.0, "{label}, kicker to side {side}: along the end toward its side it turns first ({back:?})");
+        }
+    }
 }
 
 /// **A landed kick is felt** (VH-FEED-KICK, the step's hook): a loftstrider's kick that lands on a

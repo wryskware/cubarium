@@ -1180,14 +1180,18 @@ fn kickers_kept(fauna: &Fauna, i: usize, tac: &Tactics) -> Vec<Track> {
 /// keeps clear of ([`clears`]) standing nearer than `clear_lengths` of their own length,
 /// where it senses them now or last sensed them — except those of lineage `hunting`, the one
 /// its hunt is on. `Some`: walk straight away from them (each weighted by how far inside its
-/// distance the hound stands), feeding off, with the nearest as the subject.
-pub(crate) fn keep_clear(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, ring: f64) -> Option<(Actions, Track)> {
-    keep_clear_but(fauna, i, tac, hunting, ring, &[])
+/// distance the hound stands), feeding off, with the nearest as the subject. HOUND-KICKS: at the
+/// strip's end a heading out through it is taken along the end, on the side away from them
+/// ([`crate::vigil::along_end`], a flight's EDGE rule): pressing into the end it stood at the
+/// edge of a guard's reach until charged (s2, h110: pinned at z 0.2 m for two minutes, kicked
+/// three times and killed).
+pub(crate) fn keep_clear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, hunting: Option<u8>, ring: f64) -> Option<(Actions, Track)> {
+    keep_clear_but(fauna, i, view, tac, hunting, ring, &[])
 }
 
 /// [`keep_clear`] but for the kickers `dared`: those over a carcass the hound judges worth
 /// their kicks ([`weigh_carcass`]).
-fn keep_clear_but(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, ring: f64, dared: &[u64]) -> Option<(Actions, Track)> {
+fn keep_clear_but(fauna: &Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, hunting: Option<u8>, ring: f64, dared: &[u64]) -> Option<(Actions, Track)> {
     if !tac.keep_clear {
         return None;
     }
@@ -1219,7 +1223,8 @@ fn keep_clear_but(fauna: &Fauna, i: usize, tac: &Tactics, hunting: Option<u8>, r
         // On top of it (or exactly between two): turn from the way it faces.
         a.pose.heading_rad + PI
     };
-    Some((head(a, away, 1.0, 0.0), k))
+    let r = crate::body_of(&fauna.config, a).map_or(0.0, |g| g.footprint_radius());
+    Some((head(a, crate::vigil::along_end(view, a, r, away, -sx), 1.0, 0.0), k))
 }
 
 /// **A carcass under a kicker, weighed** (VH-FEED-KICK follow-up 2): what hound `i` makes of
@@ -1448,6 +1453,43 @@ fn bookkeep_feast(fauna: &mut Fauna, own: u64, site: Site) {
     }
 }
 
+/// The lineage ([`crate::Founder::index`]) of body `id`, from the world (bookkeeping only).
+fn lineage_of(fauna: &Fauna, id: u64) -> Option<usize> {
+    fauna.animals.binary_search_by_key(&id, |a| a.id).ok().and_then(|j| fauna.animals[j].founder).map(|f| f.index())
+}
+
+/// Whether a hound of pack `own` other than `me` holds a target of lineage `lineage` (their
+/// memories and the world, read for the readout only).
+fn pack_holds(fauna: &Fauna, own: u64, me: u64, lineage: usize) -> bool {
+    fauna.animals.iter().any(|b| {
+        b.id != me
+            && b.pack.is_some_and(|m| m.pack == own)
+            && fauna.hounds.get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
+    })
+}
+
+/// **Bookkeeping, hound `i` takes `tid`** (a test or a chase; HOUND-KICKS): a pack hunt on
+/// its lineage begins unless the hound or a packmate already holds one
+/// ([`crate::FaunaLedger::pack_hunts_by_prey`]). Call before its memory names `tid`.
+fn bookkeep_take(fauna: &mut Fauna, i: usize, own: u64, tid: u64) {
+    let me = fauna.animals[i].id;
+    let Some(l) = lineage_of(fauna, tid) else { return };
+    let held = memory(fauna, me).target.and_then(|t| lineage_of(fauna, t)) == Some(l);
+    if !held && !pack_holds(fauna, own, me, l) {
+        fauna.ledger.pack_hunts_by_prey[l] += 1;
+    }
+}
+
+/// **Bookkeeping, hound `i` gave up a body of lineage `lineage`** (a test broken off or a
+/// chase given up; HOUND-KICKS): the pack's hunt on that lineage ends in a standoff when no
+/// packmate still holds one ([`crate::FaunaLedger::pack_standoffs_by_prey`]).
+fn bookkeep_give_up(fauna: &mut Fauna, i: usize, own: u64, lineage: usize) {
+    let me = fauna.animals[i].id;
+    if lineage < crate::Founder::COUNT && !pack_holds(fauna, own, me, lineage) {
+        fauna.ledger.pack_standoffs_by_prey[lineage] += 1;
+    }
+}
+
 // ------------------------------------------------------------------ walking
 
 /// Walk hound `a` toward the point `(gx, gz)` on a face at layer `y`: straight when its route
@@ -1620,7 +1662,7 @@ pub(crate) fn tactic(
         (site, site.and_then(|s| weigh_carcass(fauna, i, &tac, s, fv.ground_at(s).map_or(0.0, |g| g.carrion), v, ring)))
     };
     let dared: Vec<u64> = weighed.as_ref().filter(|w| w.dare).map(|w| w.over.clone()).unwrap_or_default();
-    if let Some((act, k)) = keep_clear_but(fauna, i, &tac, hunting, ring, &dared) {
+    if let Some((act, k)) = keep_clear_but(fauna, i, view, &tac, hunting, ring, &dared) {
         // Follow-up 3: walked off the carcass it would feed at by a kicker over it that it
         // judges not worth the kicks: the carcass is given up (shunned, rest off).
         if let (Some(s), Some(w)) = (feed_site, weighed.as_ref().filter(|w| !w.dare && !a.emergency)) {
@@ -1895,6 +1937,7 @@ pub(crate) fn tactic(
             if p.assess.in_group && p.assess.value >= tac.test_floor {
                 // A group: test it.
                 fauna.ledger.hound_tests += 1;
+                bookkeep_take(fauna, i, own, p.track.id);
                 let mm = fauna.hounds.entry(id).or_default();
                 mm.target = Some(p.track.id);
                 mm.committed = false;
@@ -2020,6 +2063,7 @@ fn commit(fauna: &mut Fauna, i: usize, own: u64, p: &Pick, tac: &Tactics) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let ring = fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r);
+    bookkeep_take(fauna, i, own, p.track.id);
     let mm = fauna.hounds.entry(a.id).or_default();
     let fresh = mm.target != Some(p.track.id);
     mm.target = Some(p.track.id);
@@ -2069,6 +2113,7 @@ fn start_give_up(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, ta
     mem.gave_up_at = [k.x, k.z];
     fauna.hounds.insert(a.id, mem);
     fauna.ledger.hound_give_ups += 1;
+    bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
     bookkeep_end(fauna, i, own, tid, why.chase_end());
     let call = call_kind(fauna, i, REGROUP_HOWL);
     teach(fauna, a.id, "give_up", "give_up", Subject::of_track(&k), call);
@@ -2084,7 +2129,7 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
     let Some(founder) = a.founder else { return Actions::REST };
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     // VH-FEED-KICK: the kicker that ended the hunt first (the hunt is dropped: every kicker).
-    if let Some((act, _)) = keep_clear(fauna, i, tac, None, ring) {
+    if let Some((act, _)) = keep_clear(fauna, i, view, tac, None, ring) {
         return act;
     }
     if must_walk_home(fauna, i, view) {
@@ -2096,7 +2141,8 @@ fn rest_off(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, tac: &Tactics, _p
     }
     let (dx, dz, d) = delta(&a, mem.gave_up_at[0], mem.gave_up_at[1], ring);
     if d < tac.retreat_m && d > 1e-9 {
-        return head(&a, (-dx).atan2(-dz), 1.0, 0.0);
+        // At the strip's end, along it (HOUND-KICKS, as [`keep_clear`]).
+        return head(&a, crate::vigil::along_end(view, &a, geometry.footprint_radius(), (-dx).atan2(-dz), dx), 1.0, 0.0);
     }
     Actions::REST
 }
@@ -2181,6 +2227,7 @@ fn test_step(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, own: u64, tac: &
                         mem.gave_up_at = [t.x, t.z];
                         fauna.hounds.insert(a.id, mem);
                         fauna.ledger.hound_give_ups += 1;
+                        bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
                         bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
                         let call = call_kind(fauna, i, REGROUP_HOWL);
                         teach(fauna, a.id, "test", "give_up", subject, call);
