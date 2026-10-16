@@ -315,7 +315,11 @@ fn with_no_eaters_the_count_follows_the_background_and_crowding_death_law() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    // Crowding is off by default (a switch): the fixture turns it on at its steady setting.
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.1 / 3600.0;
+        t.crowd_per_m2 = 0.5;
+    }));
     let t = larva_table(&fauna);
     assert!(t.death_per_s > 0.0 && t.crowd_death_per_s > 0.0 && t.crowd_per_m2 > 0.0, "fixture: both terms");
     let c = world.config();

@@ -53,9 +53,10 @@ pub struct Larva {
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
     /// hatch-to-adult median (245 min), visible in an 8-h check.
     pub period_s: f64,
-    /// Background death rate, per second, whatever the crowding (generalist parasitoids,
-    /// accidents). BW-CYCLE: 2.78e-5 (0.1/h); the crowding term below carries the rest (was
-    /// 1.5e-4, 0.55/h, a constant set so emergence matched the adults of its day).
+    /// Background death rate, per second, whatever the crowding (parasitoids, disease).
+    /// 1.5e-4 (0.55/h), a constant set so emergence matched the adults of its day. With
+    /// crowding on (BW-CYCLE's steady setting) it is 2.78e-5 (0.1/h) and crowding carries the
+    /// rest.
     pub death_per_s: f64,
     /// **Crowding** (BW-CYCLE): the death rate disease and parasitoids add, per second, when
     /// the lineage's larvae stand at [`Larva::crowd_per_m2`] over the world's floor; linear in
@@ -65,8 +66,11 @@ pub struct Larva {
     /// as the atmosphere is: one density per lineage per field step. 1.11e-4 (0.4/h).
     pub crowd_death_per_s: f64,
     /// The density, larvae (eggs included) per m² of floor (world width × depth), at which
-    /// crowding adds [`Larva::crowd_death_per_s`]; 0 turns crowding off. 0.5 (480 larvae on
-    /// the 80 × 12 m wide world).
+    /// crowding adds [`Larva::crowd_death_per_s`]; 0 turns crowding off. **Off by default**
+    /// (Wrysk 2026-10-16: a self-contained ecosystem should be held by its eaters, and cycles
+    /// are fine; keep crowding as a switch to hold bellwings steady in unrelated runs). The
+    /// steady setting: 0.5 (480 larvae on the 80 × 12 m wide world) with `death_per_s`
+    /// 2.78e-5 and `founding_emerge_per_h` 17.
     pub crowd_per_m2: f64,
     /// Emergence body, × `body_max`: adult insects do not grow. 1.0.
     pub emerge_body_fraction: f64,
@@ -87,9 +91,8 @@ pub struct Larva {
     /// A layer lays at a vaulttree when its body is within this of the crown's disc,
     /// metres. 0.25.
     pub lay_reach_m: f64,
-    /// Founding: adults the founding cohorts are sized to emerge per hour. BW-CYCLE: 17/h,
-    /// the budget's steady emergence on the wide world (was ~15/h, the hourly maturing of
-    /// its day).
+    /// Founding: adults the founding cohorts are sized to emerge per hour. ~15/h, the hourly
+    /// maturing of its day (17/h with crowding on, the budget's steady emergence).
     pub founding_emerge_per_h: f64,
     /// Founding: the this many hosts offering the most leaf now (a vine's leafy faces, a
     /// vaulttree's edible foliage; nearer the founders first among equals) take the founding
@@ -112,17 +115,18 @@ impl Larva {
     /// constant background death took 71 % of larvae and nothing in the cycle rose with
     /// numbers (bloomcrowns alone could make ~130x the nectar adults drink, the standing leaf is
     /// ~1500 h of the larvae's eating, and predators saturate), so the lineage sat at R0 ~ 1
-    /// and drifted with every change elsewhere (84, 268, 46, 34 adults). Now most larval
-    /// death is crowding: lower at low numbers (R0 ~ 2 at today's 34 adults), reaching
+    /// and drifted with every change elsewhere (84, 268, 46, 34 adults). With crowding on
+    /// (BW-CYCLE's steady setting, off by default since Wrysk 2026-10-16) most larval death is
+    /// crowding: lower at low numbers (R0 ~ 2 at today's 34 adults), reaching
     /// today's 0.55/h near 0.56 larvae/m², so larvae settle near 540 and adults near 90 on
     /// the wide world (28/d72 against the band's nominal 90). The 4-h period (his) and the 12-h adult life stay: adults die of
     /// predators and hunger at 4 h median, the lifespan takes 8 % of them.
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 0.5,
         period_s: 4.0 * 3600.0,
-        death_per_s: 0.1 / 3600.0,
+        death_per_s: 1.5e-4,
         crowd_death_per_s: 0.4 / 3600.0,
-        crowd_per_m2: 0.5,
+        crowd_per_m2: 0.0,
         emerge_body_fraction: 1.0,
         emerge_reserve_fraction: 1.0 / 6.0,
         foliage_yield: 0.4,
@@ -130,7 +134,7 @@ impl Larva {
         visible_count: 1.0,
         step_s: 10.0,
         lay_reach_m: 0.25,
-        founding_emerge_per_h: 17.0,
+        founding_emerge_per_h: 15.0,
         founding_hosts: 12,
         starve_s: 1800.0,
     };

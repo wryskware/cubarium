@@ -226,6 +226,11 @@ yield_by_food.nectar = 0.95
 # and adult numbers"): founded near the budget's steady adults (~90 on the 960-m2 wide world, ~37 on this
 # 384-m2 floor), so a world starts settled (was 6).
 founding_count = 36
+# Bellwing crowding (BW-CYCLE), off by default (Wrysk 2026-10-16: eaters should hold numbers;
+# cycles are fine). A switch to hold bellwings steady in unrelated runs: uncomment all three.
+# larva.crowd_per_m2 = 0.5
+# larva.death_per_s = 2.78e-5
+# larva.founding_emerge_per_h = 17.0
 # The curiosity gate's ecology (the block at the end of this file).
 core.growth_max_per_s = 0.000026758354208184715
 core.reproduction.birth_interval_s = 1097.8253659193513
