@@ -1,0 +1,23 @@
+# PG-CHECK-HUNGRY smoke (design/handoffs/pg-check-hungry-2026-10-16.md step 3): the PG-V3
+# centre at gen 0 (the VH-BRAIN-DEATHS clone) checked brain vs rules with hungry packs
+# (fullness 0.3) on 2 of PG-V3's check seeds, in PG-V3's world, ecology and kin file.
+#   scripts/lab/lab submit config/lab/specs/pg-check-hungry-smoke.toml
+name = "pg-check-hungry-smoke"
+kind = "command"
+binary = { commit = "d6412e92", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
+argv = ["{bin}", "voxel-live-train", "--check-only", "--check-generation", "0",
+  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1016-143426-vh-brain-deaths-56e7/run/run/clone/chorister-two-layer.json",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
+  "--threads", "4",
+  "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
+  "--check-seeds", "21,22", "--check-seconds", "600", "--check-scene-seeds", "101,102,103,104",
+  "--check-founded-fullness", "0.3",
+  "--out", "{out}/run"]
+cwd = "/home/wrysk/wryskware/cubarium"
+threads = 4
+mem_gb = 16
+hosts = ["desktop"]
+est_h = 0.4
+timeout_h = 1.5
+done_marker = "run/checks.jsonl"
