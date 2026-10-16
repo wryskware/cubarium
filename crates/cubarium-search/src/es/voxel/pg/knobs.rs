@@ -75,6 +75,32 @@ pub struct PgKnobs {
     pub judge: JudgeKnobs,
     /// The teacher's drive weights (`[<lineage>.pg.teacher]`).
     pub teacher: TeacherKnobs,
+    /// The check's watchability readouts (`[<lineage>.pg.watch]`; readouts only).
+    pub watch: WatchKnobs,
+}
+
+/// **The watchability readouts' thresholds** (PG-WATCH, Wrysk's "Score topic 6", B: a brain
+/// reaches the cube only after these readouts): read by the brain-vs-rules check
+/// ([`crate::es::voxel::two_layer::check`]), never by training, the judge or the teacher.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WatchKnobs {
+    /// **Dithering window**, simulated seconds: a switch back to the intent a body held just
+    /// before, when the hold in between lasted under this, is one dither (A → B → A with B
+    /// short).
+    pub dither_window_s: f64,
+    /// **Parked speed**, body lengths a second (the body's live length): an awake body whose
+    /// mean ground speed over a simulated second is under this is parked for that second.
+    pub parked_bl_per_s: f64,
+}
+
+impl Default for WatchKnobs {
+    /// A return within 5 s of leaving is a flip a viewer sees (the arbiter's minimum hold is
+    /// 1 s, so this is a few holds); parked is the sim's own "still" speed, 0.1 body lengths
+    /// a second (`predation.still_speed_bl_per_s`), a tenth of the ~1 BL/s cruise.
+    fn default() -> WatchKnobs {
+        WatchKnobs { dither_window_s: 5.0, parked_bl_per_s: 0.1 }
+    }
 }
 
 /// **The judge's life values** (SCORE-V2, Wrysk's "Score topic 2"): what a death costs on top
@@ -178,6 +204,7 @@ impl Default for PgKnobs {
             kin_ramp_generations: 0.0,
             judge: JudgeKnobs::default(),
             teacher: TeacherKnobs::default(),
+            watch: WatchKnobs::default(),
         }
     }
 }
@@ -265,5 +292,9 @@ pub fn rows(prefix: &str) -> Vec<Row> {
             "SCORE-V2 teacher: weight of wound load as drive before - drive after"),
         row("teacher.sleep", "body_ref", Range::nonneg(),
             "SCORE-V2 teacher: weight of sleep debt (time since the last deep bout / need_s) as drive before - drive after"),
+        row("watch.dither_window_s", "s", Range::positive(),
+            "PG-WATCH check readout: a return to the previous intent after a hold shorter than this counts as one dither"),
+        row("watch.parked_bl_per_s", "body lengths/s", Range::nonneg(),
+            "PG-WATCH check readout: an awake body whose mean ground speed over a second is under this (body lengths/s) is parked"),
     ]
 }
