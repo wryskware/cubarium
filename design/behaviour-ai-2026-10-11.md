@@ -1043,6 +1043,11 @@ an already isolated prey). The heuristics add local memory:
     founded stores (`founded_fullness=own,0.3`), so it sees fed packs; re-clone + smoke chained
     (job 1016-143426-vh-brain-deaths-56e7). If clone-driven hounds still die, the next question
     is whether give up's keep-clear walk stays a rule beneath the learned layer.
+    Result: the mixed clone rests a fed pack as the rules do (smoke check deaths 0/0, both
+    generations). Held-out agreement on the hungry seed dropped a little (feed 1.00, give up
+    .87, test .87, drive .90, den .58, search .22, cut off .32), the cost of sharing the net with
+    fed states. Merged 45874f05; PG-V3 started on it (job 1016-155737-pg-v3-vh-744b: 12 worlds,
+    kin ramp cut to 100 generations to fit ~100-250 in 12 h).
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
