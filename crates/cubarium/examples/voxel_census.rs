@@ -847,34 +847,13 @@ fn run(
     eprintln!("census: actual world seed {}", sim.world().config().seed);
     // The reachability readout at founding (training maps): per lineage, how its walkable
     // land splits under its own route map; `reach.tsv` beside the vitals when asked.
-    if minute0 == 0 {
+    // LS-CALM (2026-10-16): also at a loaded run's start and at every run's end
+    // (`reach-m<minute>.tsv`), so a run can tell whether bodies ended on new ground (out of
+    // their lineage's largest walkable component).
+    {
         let reach = habitat::reachability(sim.world(), sim.flora(), sim.fauna());
-        let mut tsv = format!("{}\n", habitat::Reach::TSV_HEADER);
-        for (f, r) in Founder::ALL.iter().zip(reach.iter()) {
-            if r.flyer {
-                eprintln!("reach {}: flyer, bodies={}", f.name(), r.bodies);
-            } else {
-                eprintln!(
-                    "reach {}: largest {:.1}% of {} faces ({} components), food in {} components{}, bodies {}/{} in largest",
-                    f.name(),
-                    100.0 * r.largest_share,
-                    r.faces,
-                    r.components,
-                    r.food_components,
-                    if r.largest_has_food { " incl. largest" } else { "" },
-                    r.bodies_in_largest,
-                    r.bodies
-                );
-            }
-            tsv.push_str(&r.tsv_row(*f));
-            tsv.push('\n');
-        }
-        if let Some((dir, _)) = &timing.vitals {
-            let path = std::path::Path::new(dir).join("reach.tsv");
-            if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, tsv)) {
-                eprintln!("could not write {}: {e}", path.display());
-            }
-        }
+        let file = if minute0 == 0 { "reach.tsv".to_string() } else { format!("reach-m{minute0}.tsv") };
+        reach_report(&reach, "reach", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &file);
     }
     print_header();
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
@@ -986,6 +965,11 @@ fn run(
             tick - first_tick);
     }
     if let Some(d) = &mut drift { d.finish(sim, tick).unwrap_or_else(|e| panic!("{e}")); }
+    {
+        let reach = habitat::reachability(sim.world(), sim.flora(), sim.fauna());
+        let minute = tick / TICKS_PER_MIN;
+        reach_report(&reach, "reach end", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &format!("reach-m{minute}.tsv"));
+    }
     weather.summary(sim);
     if let Some(p) = shredder_probe { p.report(sim); }
     spells.end(tick / TICKS_PER_MIN);
@@ -1498,6 +1482,37 @@ impl WeatherLog {
             by_quarter[3],
             c.max_rh,
         );
+    }
+}
+
+/// The reachability readout's lines on stderr (`tag <lineage>: ...`) and, with vitals asked,
+/// `file` beside them.
+fn reach_report(reach: &[habitat::Reach; Founder::COUNT], tag: &str, dir: Option<&str>, file: &str) {
+    let mut tsv = format!("{}\n", habitat::Reach::TSV_HEADER);
+    for (f, r) in Founder::ALL.iter().zip(reach.iter()) {
+        if r.flyer {
+            eprintln!("{tag} {}: flyer, bodies={}", f.name(), r.bodies);
+        } else {
+            eprintln!(
+                "{tag} {}: largest {:.1}% of {} faces ({} components), food in {} components{}, bodies {}/{} in largest",
+                f.name(),
+                100.0 * r.largest_share,
+                r.faces,
+                r.components,
+                r.food_components,
+                if r.largest_has_food { " incl. largest" } else { "" },
+                r.bodies_in_largest,
+                r.bodies
+            );
+        }
+        tsv.push_str(&r.tsv_row(*f));
+        tsv.push('\n');
+    }
+    if let Some(dir) = dir {
+        let path = std::path::Path::new(dir).join(file);
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, tsv)) {
+            eprintln!("could not write {}: {e}", path.display());
+        }
     }
 }
 
@@ -2019,6 +2034,9 @@ fn print_header() {
     // begun, and of them those that ended with the pack giving up (topic 8's standoffs), once
     // per hunt, not per hound (`FaunaLedger::pack_standoffs_by_prey`).
     header.push_str(",pack_hunts_loftstrider,pack_standoffs_loftstrider");
+    // LS-CALM (2026-10-16), cumulative since the load: of the loftstriders' kicks landed, those
+    // on a body hunting by its own bookkeeping (`FaunaLedger::kicks_at_hunters_by_founder`).
+    header.push_str(",kicks_at_hunters_loftstrider");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -2403,6 +2421,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(l.kick_backs.to_string());
         row.push(l.pack_hunts_by_prey[Founder::Loftstrider.index()].to_string());
         row.push(l.pack_standoffs_by_prey[Founder::Loftstrider.index()].to_string());
+        row.push(l.kicks_at_hunters_by_founder[Founder::Loftstrider.index()].to_string());
     }
     {
         let av = sim.fauna().view();

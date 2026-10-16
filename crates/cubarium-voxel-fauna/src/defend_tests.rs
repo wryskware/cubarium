@@ -764,6 +764,9 @@ fn watched_in_reach(any: bool) -> (Option<&'static str>, bool) {
     let (w, mut f, adult, vh) = kick_scene(32, 0.0);
     f.config.founders[LS.index()].defence.kick_any_intent = any;
     f.config.founders[LS.index()].defence.kick_not_closing = true;
+    // LS-CALM: with `keep_m` the still hound is moved off, not watched; this case reads the
+    // kick's intent gate in watch.
+    f.config.founders[LS.index()].defence.keep_m = 0.0;
     let ahead = in_reach(&f, adult, vh);
     assert!(ahead > f.config.predation.still_threat_near_m, "the premise: a still hound in reach reads as watched");
     place(&mut f, vh, 20.0 + ahead, MID_Z, WEST);
@@ -827,4 +830,58 @@ fn a_guard_kicks_a_hound_closing_on_it_or_a_calf_and_not_one_still_or_leaving() 
     assert_eq!(kick, Some(vh), "switched on: the still hound kicked");
     let (_, kick) = closing_case(true, EAST, false, true);
     assert_eq!(kick, Some(vh), "switched on: the leaving hound kicked");
+}
+
+// ------------------------------------------------------------------ LS-CALM (worker's quick checks)
+
+/// A grown loftstrider facing east with hound `vh` in kick reach ahead, seen `moving` or still
+/// with `pose` (a [`posture`]) and heading `heading`: (the intent it holds, whether it aimed a
+/// kick).
+fn calm_case(seed: u64, moving: bool, pose: u8, heading: f64) -> (Option<&'static str>, bool) {
+    let (w, mut f, adult, vh) = kick_scene(seed, 0.0);
+    let ahead = in_reach(&f, adult, vh);
+    place(&mut f, vh, 20.0 + ahead, MID_Z, heading);
+    sees(&mut f, adult, &[(vh, class::THREAT, moving)]);
+    f.percepts.get_mut(&adult).expect("a record").tracks[0].posture = pose;
+    decide(&mut f, &w, adult);
+    (held(&f, adult), f.ls_teach.get(&adult).is_some_and(|t| t.kick))
+}
+
+#[test]
+fn ls_calm_a_hound_resting_or_walking_off_in_reach_is_moved_off_and_one_walking_at_it_is_kicked() {
+    let (intent, kicked) = calm_case(51, false, posture::REST, EAST);
+    assert_eq!(intent, Some("move_off"), "resting, facing away, in reach: moved off");
+    assert!(!kicked);
+    let (intent, kicked) = calm_case(52, false, posture::ASLEEP, WEST);
+    assert_eq!(intent, Some("move_off"), "asleep in reach: moved off");
+    assert!(!kicked);
+    let (intent, kicked) = calm_case(53, true, posture::ACTIVE, EAST);
+    assert_eq!(intent, Some("move_off"), "walking off: moved off");
+    assert!(!kicked);
+    let (intent, kicked) = calm_case(54, true, posture::ACTIVE, WEST);
+    assert_eq!(intent, Some("guard"), "walking at it: guarded");
+    assert!(kicked, "walking at it in reach: kicked");
+}
+
+#[test]
+fn ls_calm_a_calf_goes_to_its_adult_from_a_resting_hound_within_keep_m() {
+    let (w, mut f) = world(55);
+    let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
+    let calf = strider(&mut f, &w, true, 18.0, MID_Z + 1.0, EAST);
+    let keep = d(&f).keep_m;
+    let vh = hound(&mut f, &w, 20.0 + 0.5 * keep, MID_Z, EAST);
+    sees(&mut f, calf, &[(vh, class::THREAT, false), (adult, class::KIN, false)]);
+    f.percepts.get_mut(&calf).expect("a record").tracks[0].posture = posture::REST;
+    decide(&mut f, &w, calf);
+    assert_eq!(held(&f, calf), Some("go_to_adults"));
+    // Beyond keep_m it is only watched (stand, face): no defence intent moves it.
+    let (w, mut f) = world(56);
+    let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
+    let keep = d(&f).keep_m;
+    let vh = hound(&mut f, &w, 20.0 + keep + 1.0, MID_Z, EAST);
+    sees(&mut f, adult, &[(vh, class::THREAT, false)]);
+    f.percepts.get_mut(&adult).expect("a record").tracks[0].posture = posture::REST;
+    decide(&mut f, &w, adult);
+    assert_ne!(held(&f, adult), Some("move_off"));
+    assert_ne!(held(&f, adult), Some("guard"));
 }

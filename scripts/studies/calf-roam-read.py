@@ -14,6 +14,12 @@ ls_asleep*). The Veilhound is `chorister` in column names only.
   max       the farthest any calf got from its living mother in the run, metres
   den-bed   grown loftstriders asleep: time-weighted mean, and nearest, ground distance to a
             Veilhound den, metres
+  at-hunters of the kicks landed, those on a hound hunting by its own bookkeeping (a target held
+            or a strike under way; LS-CALM kicks_at_hunters_loftstrider); nan without the column
+  stuck     loftstrider body-minutes the vitals' stuck rule latched (vitals.csv stuck_n / n)
+  ground    loftstriders in their largest walkable component (reach-m<minute>.tsv beside the
+            vitals) at the run's start and end: a drop means bodies ended on new ground
+            (a route island, a mesa, across water). Runs without the files print nan.
   standoffs the packs' hunts on loftstriders that ended with the pack giving up, once per
             hunt (HOUND-KICKS: pack_standoffs_loftstrider, of pack_hunts_loftstrider begun);
             `give-ups` is the older per-hound count (hound_give_ups, any prey). Runs without
@@ -93,15 +99,39 @@ def read(path):
         hound_wounded=sum(diff(f'wounds_{f}_{PACK}') for f in lineages),
         hound_kicked_dead=diff(f'kills_loftstrider_{PACK}'),
         kicks=diff('kicks_landed_loftstrider'),
+        kicks_hunt=diff('kicks_at_hunters_loftstrider') if 'kicks_at_hunters_loftstrider' in rows[0] else math.nan,
         den_sleep_min=sum(n for n, _, _ in asleep),
         den_sum=sum(n * m for n, m, _ in asleep),
         den_min=min((lo for _, _, lo in asleep), default=math.nan),
     )
     for e in ENDS:
         d[f'end_{e}'] = diff(f'ls_exc_end_{e}')
+    d.update(ground(path.parent / 'vitals'))
     for f in lineages:
         d[f'pack:{f}'] = diff(f'kills_{PACK}_{f}')
     return d
+
+
+def ground(vitals):
+    """LS-CALM: loftstrider stuck body-minutes and body-minutes (vitals.csv), and its bodies in
+    the largest walkable component / bodies at the first and last reach-m<minute>.tsv."""
+    out = dict(stuck_min=math.nan, ls_min=math.nan, main_start=math.nan, bodies_start=math.nan,
+               main_end=math.nan, bodies_end=math.nan)
+    v = vitals / 'vitals.csv'
+    if v.exists():
+        rows = [r for r in csv.DictReader(open(v)) if r.get('lineage') == 'loftstrider']
+        if rows and 'stuck_n' in rows[0]:
+            out['stuck_min'] = sum(z(num(r, 'stuck_n')) for r in rows)
+            out['ls_min'] = sum(z(num(r, 'n')) for r in rows)
+    tsvs = sorted(vitals.glob('reach-m*.tsv'), key=lambda p: int(p.stem[len('reach-m'):]))
+    for key, tsv in (('start', tsvs[0] if tsvs else None), ('end', tsvs[-1] if len(tsvs) > 1 else None)):
+        if tsv is None:
+            continue
+        for r in csv.DictReader(open(tsv), delimiter='\t'):
+            if r['lineage'] == 'loftstrider':
+                out[f'main_{key}'] = float(r['bodies_in_largest'])
+                out[f'bodies_{key}'] = float(r['bodies'])
+    return out
 
 
 def label(f):
@@ -123,7 +153,9 @@ def report(name, d, year_h, worlds):
     print(f'    per world-h: excursions {per_h("excursions"):.2f}, '
           f'bleats {per_h("bleats"):.2f}, calves wounded {per_h("calf_wounded"):.3f}, adults wounded {per_h("adult_wounded"):.3f}')
     print(f'    hounds wounded {d["hound_wounded"]:g}, kicked dead {d["hound_kicked_dead"]:g} = {per_y("hound_kicked_dead"):.2f} / world-year '
-          f'[target ~0.2-0.5]; kicks landed {d["kicks"]:g}')
+          f'[target ~0.2-0.5]; kicks landed {d["kicks"]:g} (on hunting hounds {d["kicks_hunt"]:g})')
+    print(f'    ground: LS stuck {d["stuck_min"] / d["ls_min"] if d["ls_min"] else math.nan:.2%} of body-min; '
+          f'in largest walkable component start {d["main_start"]:g}/{d["bodies_start"]:g}, end {d["main_end"]:g}/{d["bodies_end"]:g}')
     print(f'    strays: far (>40 m) {d["far_h"]:.2f} calf-h, unseen {d["unseen_h"]:.2f} calf-h '
           f'({d["unseen_h"] / d["calf_h"] if d["calf_h"] else math.nan:.1%} of calf-h), orphaned {d["orphan_h"]:.2f}, '
           f'max {d["max_m"]:.1f} m; per calf-h excursions {d["excursions"] / d["calf_h"] if d["calf_h"] else math.nan:.2f}')
@@ -135,7 +167,8 @@ def world_line(name, d):
     print(f'  {name}: {d["hours"]:.1f} h; calves {d["placed"]:g}; LS killed {d["calf_killed"] + d["adult_killed"]:g} '
           f'(calves {d["calf_killed"]:g}); standoffs {d["standoffs"]:g} of hunts {d["hunts"]:g}; give-ups {d["give_ups"]:g}; hounds kicked dead {d["hound_kicked_dead"]:g}; '
           f'far {d["far_h"]:.2f} calf-h, unseen {d["unseen_h"]:.2f}, max {d["max_m"]:.1f} m; '
-          f'den-bed mean {mean:.1f} m, nearest {d["den_min"]:.1f} m')
+          f'den-bed mean {mean:.1f} m, nearest {d["den_min"]:.1f} m; kicks {d["kicks"]:g} (at hunters {d["kicks_hunt"]:g}); '
+          f'LS on main ground {d["main_start"]:g}/{d["bodies_start"]:g} -> {d["main_end"]:g}/{d["bodies_end"]:g}')
 
 
 def year_hours(config):

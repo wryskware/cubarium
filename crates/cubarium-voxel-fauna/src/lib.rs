@@ -3695,6 +3695,14 @@ pub struct FaunaLedger {
     pub kicks_landed_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
     pub kick_backs: u64,
+    /// **LS-CALM** readout (no rule reads it): of the kicks landed, those whose target was
+    /// hunting by its own bookkeeping when the kick landed (its tactical memory holds a target,
+    /// a test, stalk or chase, or a strike is under way), by the kicker's lineage. The rest
+    /// landed on a body resting, walking off or home. Session counters like
+    /// `pack_hunts_by_prey`: not saved, so saved worlds load unchanged and they reset to zero at
+    /// a load.
+    #[serde(skip)]
+    pub kicks_at_hunters_by_founder: [u64; Founder::COUNT],
     /// **STRIKE**: member samples steered by the close-in ([`Pack::close_in_m`]); of them,
     /// steps off from a prey inside the outline and pivots to face one; and chases broken off
     /// as out of reach (no face beside the target puts it in the jaw band).

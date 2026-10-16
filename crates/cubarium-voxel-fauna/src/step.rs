@@ -392,6 +392,12 @@ pub(crate) fn finish(fauna: &mut Fauna, world: &World, flora: &mut Flora, start:
         }
         for k in kicks {
             fauna.ledger.kicks_landed_by_founder[k.by.index()] += 1;
+            // LS-CALM readout: was the kicked body hunting (its own bookkeeping, never read
+            // by a rule)?
+            let striking = fauna.animals.binary_search_by_key(&k.target, |a| a.id).ok().is_some_and(|j| fauna.animals[j].strike.is_some());
+            if striking || fauna.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
+                fauna.ledger.kicks_at_hunters_by_founder[k.by.index()] += 1;
+            }
             wound(fauna, flora, k.target, k.damage, k.by, Some(&view));
             // VH-FEED-KICK: a hound feels the kick that landed on it, and whose it was.
             crate::pack::tactics::felt_kick(fauna, k.target, k.kicker);

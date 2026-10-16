@@ -393,6 +393,8 @@ fn founder_rows() -> Vec<Row> {
         // FEAR (`vigilance.watch_calm` is a switch: no row).
         r("vigilance.calm_margin_m", "m", nonneg, "FEAR: it walks off a hunter it watches (asleep, or resting and not facing it) closer than this (3D; 0 never)"),
         r("vigilance.calm_facing_deg", "deg", nonneg, "FEAR: a still hunter heading within this of the bearing to it faces it (a threat)"),
+        // LS-CALM (`vigilance.read_hunt` is a switch: no row).
+        r("vigilance.hunt_facing_deg", "deg", nonneg, "LS-CALM: with read_hunt, a hunter it sees moving with its heading within this of it or a kin it senses is hunting (pressing); still, resting or headed off it is not"),
         r("vigilance.lost_calm_s", "s", nonneg, "FEAR-2: a flight or refuge watch whose hunter it has not known within the stop distance for this long ends (0 never)"),
         // HERD-PULL (`Herding`); `herding.young_only` is a switch: no row.
         r("herding.comfort_m", "m", nonneg, "HERD-PULL: a heuristic body whose nearest known kin is beyond this drifts back toward the kin it knows (0: off)"),
@@ -449,6 +451,7 @@ fn founder_rows() -> Vec<Row> {
         r("defence.w_go_to_calf", "logit", nonneg, "LS-DEFEND: go to calf's score (a distress call heeded, or a calf nearer a threat than any adult)"),
         r("defence.w_guard", "logit", nonneg, "LS-DEFEND: guard's score (a pressing threat within guard_m)"),
         r("defence.w_go_to_adults", "logit", nonneg, "LS-DEFEND: a young body's go-to-adults score (a threat sensed, or an alarm or distress heeded)"),
+        r("defence.keep_m", "m", nonneg, "LS-CALM: a hound it sees within this that is not hunting makes it move off (adults walk away at cruise, calves go to their adults), no guard or kick (0: it only watches)"),
         r("defence.kick_not_closing", "switch", fraction, "VH-FEED-KICK: the aimed kick goes at a hound in reach that is not closing as sight shows it (still, or moving headed more than a right angle away from the kicker and every calf it senses); false (the loftstrider's): only a hound seen closing on it or a calf").optional(),
         // YOUNG-ROAM (`roam::Young`, behaviour-AI §3.5).
         r("young.pace_floor", "x adult cruise", fraction, "YOUNG-ROAM: a young body's cruise and sprint are its own length's (x (body/birth_body)^(1/3)), never under this fraction of the adult's (1: adult pace at any size); hoofed calves run with the herd at about half the adults' speed"),
