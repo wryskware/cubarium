@@ -988,6 +988,19 @@ an already isolated prey). The heuristics add local memory:
   nothing: split cosine at its null, the brain-vs-rules gain flat, 3% of decisions sampled off
   the clone's choice. CHOICE-PROBE (`design/handoffs/choice-probe-2026-10-15.md`) measures how
   much one intent choice changes the judge per species before the next training run.
+- **CHOICE-PROBE read (2026-10-15).** In all three species the clone's own choice was beaten
+  past the noise floor no more often than noise alone would (lanternjaw 4–7% vs 11% at 30 s
+  and longer; loftstrider 0–4% vs 9% to 2 min; Veilhound 5–11% vs 14%), and the mean spread
+  between the best and worst forced intent sat under noise's own range. Most decisions don't
+  change the outcome past the world's chaos (a GRU nudge too small to see moves it as much).
+  The lanternjaw's choices barely move its judge, a poor pilot. The loftstrider's rare grazing
+  decisions matter, but its clone (0.08 nats) almost never samples the alternative: the
+  optimistic decisions-per-step estimate is ~800 at the clone's distribution and ~4 at
+  temperature 4. The Veilhound's hunting decisions (drive, test, feed) have the largest
+  spreads, and its clone samples more (0.29 nats; ~5–25 decisions per step). Only 56 decisions
+  each for the loftstrider and Veilhound. Parent's call: the next PG run is on the Veilhound,
+  re-cloned on the current hound rules, with the watchability readouts (PG-WATCH,
+  `design/handoffs/pg-watch-2026-10-15.md`).
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
