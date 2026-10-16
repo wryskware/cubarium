@@ -7,9 +7,10 @@
 # runs/reclone-v3-2026-10-15/inputs. Recipe: job 35ba's (runs/lab/1013-051205-lst-full-cov8-moveoff-35ba)
 # on the wide world: 8 grown loftstriders (the founded two plus a top-up), LS-TEACH's calves,
 # a Veilhound shown at 8 m every 60 s, also=chorister=4:0.3 a floor the founded pack meets.
-# Wall: ~1.3 h for the clone (35ba: 14 min), then the probe ~1.5-3 h.
+# Wall: ~1.3 h for the clone (35ba: 14 min), then the probe ~1.5-3.5 h on 12 threads.
 # Probe: as config/lab/specs/choice-probe-ls.toml (64 decisions: 8 forks on each of the 8 CALF-ROAM
-# m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 14 threads.
+# m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 12 threads (a 14-thread task
+# fits a desktop L3 group only with no floating or external load: labkit/hosts.py:194).
 # Outputs: <out>/run/clone (loftstrider-two-layer.json, summary.json), <out>/run/clone.stdout.log (the per-intent
 # table and confusion matrix),
 # <out>/run/probe (probe/DONE), <out>/run/status, then <out>/run/DONE (FAILED names the stage).
@@ -23,7 +24,7 @@ argv = [
   "/home/wrysk/wryskware/cubarium/runs/bin/two_layer_clone-4b666783",
   "/home/wrysk/wryskware/cubarium/runs/bin/choice_probe-4b666783",
   "loftstrider",
-  "14",
+  "12",
   "--",
   "founder=loftstrider",
   "also=chorister=4:0.3",
@@ -63,9 +64,9 @@ argv = [
 ]
 cwd = "/home/wrysk/wryskware/cubarium"
 hosts = ["desktop"]
-threads = 14
+threads = 12
 mem_gb = 24
-est_h = 4.0
+est_h = 4.5
 timeout_h = 12
 liveness = { stall_min = 120, paths = ["run/status", "run/clone.stderr.log", "run/probe/status", "run/probe/forks.jsonl"] }
 done_marker = "run/DONE"

@@ -9,9 +9,10 @@
 # loose hounds at fullness 0.3), and founded_fullness=0.3: the pack records hungry, as 8090's
 # topped-up hounds did (it arrives full and in a 60 s smoke labelled only rest).
 # Wall: ~1.5 h for the clone (8090: 9 min; a wide world founds in ~3.5 min, each of 6 stages
-# founds again, and ticks at ~65 ms), then the probe ~2.5-4 h.
+# founds again, and ticks at ~65 ms), then the probe ~2.5-4.5 h on 12 threads.
 # Probe: as config/lab/specs/choice-probe-vh.toml (64 decisions: 8 forks on each of the 8 CALF-ROAM
-# m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 14 threads.
+# m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 12 threads (a 14-thread task
+# fits a desktop L3 group only with no floating or external load: labkit/hosts.py:194).
 # Outputs: <out>/run/clone (chorister-two-layer.json, summary.json), <out>/run/clone.stdout.log (the per-intent
 # table and confusion matrix),
 # <out>/run/probe (probe/DONE), <out>/run/status, then <out>/run/DONE (FAILED names the stage).
@@ -25,7 +26,7 @@ argv = [
   "/home/wrysk/wryskware/cubarium/runs/bin/two_layer_clone-4b666783",
   "/home/wrysk/wryskware/cubarium/runs/bin/choice_probe-4b666783",
   "chorister",
-  "14",
+  "12",
   "--",
   "founder=chorister",
   "fullness=0.3",
@@ -63,9 +64,9 @@ argv = [
 ]
 cwd = "/home/wrysk/wryskware/cubarium"
 hosts = ["desktop"]
-threads = 14
+threads = 12
 mem_gb = 36
-est_h = 5.0
+est_h = 5.5
 timeout_h = 12
 liveness = { stall_min = 120, paths = ["run/status", "run/clone.stderr.log", "run/probe/status", "run/probe/forks.jsonl"] }
 done_marker = "run/DONE"
