@@ -885,3 +885,8 @@ fn ls_calm_a_calf_goes_to_its_adult_from_a_resting_hound_within_keep_m() {
     assert_ne!(held(&f, adult), Some("move_off"));
     assert_ne!(held(&f, adult), Some("guard"));
 }
+
+// ------------------------------------------------------------------ LS-CALM: the test pass
+
+#[path = "ls_calm_tests.rs"]
+mod ls_calm_tests;
