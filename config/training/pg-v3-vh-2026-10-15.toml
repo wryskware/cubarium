@@ -2,10 +2,11 @@
 # value unchanged and the learner moved from the lanternjaw to the Veilhound
 # (design/handoffs/pg-watch-2026-10-15.md; CHOICE-PROBE 2026-10-15: the Veilhound's hunting
 # decisions have the largest spreads). `chorister` is the Veilhound's code identifier.
-# `--kin` on voxel-live-train, config/lab/specs/pg-v3-vh.toml. Not run yet.
+# `--kin` on voxel-live-train, config/lab/specs/pg-v3-vh.toml.
 #
 # [chorister.pg] kin_ramp_*: the teacher's kin terms count 0.3 of their target at generation
-# 0, rising linearly to the full target at generation 200 (OpenAI Five's 0.3 -> 1.0).
+# 0, rising linearly to the full target at generation 100 (OpenAI Five's 0.3 -> 1.0; 200 in
+# KIN-RAMP v3, cut to fit a 12 h run's ~100-250 generations on the wide world, 2026-10-16).
 #
 # [chorister.relatedness]: each relative's target is its pedigree relatedness times the
 # per-relation weight (all 1). The sim records no father, so maternal siblings take
@@ -48,7 +49,7 @@ splits = 16
 clone_kl = 0.1
 clone_kl_fade_generations = 0.0
 kin_ramp_start = 0.3
-kin_ramp_generations = 200.0
+kin_ramp_generations = 100.0
 [chorister.pg.judge]
 life_young = 0.5
 life_adult = 0.25
