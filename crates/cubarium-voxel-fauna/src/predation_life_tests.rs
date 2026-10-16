@@ -144,9 +144,9 @@ fn the_ambush_heuristic_eats_a_carcass_to_the_full_event() {
         cubarium_voxel_flora::Deposit {
             kind: cubarium_voxel_flora::DepositKind::Carrion,
             // A grazer carcass at the shipped mass scale (x30 since main's 2026-09-29).
-            organic: crate::SHIPPED_MASS_SCALE * 0.075,
-            mineral: crate::SHIPPED_MASS_SCALE * 0.05 * 0.075,
-            energy: crate::SHIPPED_MASS_SCALE * 2.0 * 0.075,
+            organic: crate::COMMON_MASS_SCALE * 0.075,
+            mineral: crate::COMMON_MASS_SCALE * 0.05 * 0.075,
+            energy: crate::COMMON_MASS_SCALE * 2.0 * 0.075,
         }
     ));
     fauna

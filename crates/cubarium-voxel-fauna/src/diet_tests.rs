@@ -39,7 +39,10 @@ fn an_adult_frondgrazer_is_not_taken_and_a_juvenile_is() {
     let c = *fauna.config;
     let h = c.founder(Founder::Lanternjaw).hunter.expect("the lanternjaw's table");
     let core = crate::effective_config(&c, &animal(&fauna, grazer));
-    let window = h.prey_max_ratio * animal(&fauna, lj).body;
+    // The window in the grazer's body units: sizes compare body / mass_scale (SIZE-NOT-MASS),
+    // and the two lineages are built at different masses.
+    let lj_size = c.founder(Founder::Lanternjaw).size(animal(&fauna, lj).body);
+    let window = h.prey_max_ratio * lj_size * c.founder(Founder::Browser).mass_scale;
 
     let young = 0.5 * core.birth_body.min(window);
     assert!(young > core.body_min, "fixture: a living juvenile");

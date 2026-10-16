@@ -156,6 +156,9 @@ fn a_starving_body_has_b_below_one_and_finite_days_to_empty() {
 #[test]
 fn a_fed_body_has_b_at_least_one() {
     let mut config = FaunaConfig::default();
+    // The placeholder's quicker gut, so a meal from empty is digesting past upkeep within
+    // the 200 ticks (MASS-DEFAULT: the shipped GUT-MASS gut digests over minutes).
+    config.founders[Founder::Blind.index()].gut = cubarium_voxel_fauna::FounderPhysiology::placeholder(Founder::Blind).gut;
     config.founders[Founder::Blind.index()].gut.s0 = 0.0;
     let stores = StartingStores { body: 1.0, reserve: 0.5 };
     let (books, m, _) = shredder(config, stores, 0.5, 1.0);

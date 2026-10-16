@@ -86,8 +86,14 @@ fn knobs(phys: FounderPhysiology, handling: f64, strip: f64) -> FounderPhysiolog
 
 /// The default table, `founder`'s senses off (its mouth is what is under test), with the
 /// loftstrider's knobs.
+///
+/// The fixture's one stand feeds a loftstrider at [`crate::COMMON_MASS_SCALE`], so the
+/// loftstrider is rebuilt at it (MASS-DEFAULT: the shipped loftstrider is far heavier than
+/// one stand's foliage).
 fn config(handling: f64, strip: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
+    let k = crate::COMMON_MASS_SCALE / c.founders[LS.index()].mass_scale;
+    c.founders[LS.index()].scale_mass(k);
     c.founders[LS.index()] = knobs(c.founders[LS.index()], handling, strip);
     for f in [LS, FG] {
         c.founders[f.index()].senses.live = false;
