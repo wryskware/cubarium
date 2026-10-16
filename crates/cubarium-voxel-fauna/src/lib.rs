@@ -4529,6 +4529,11 @@ pub struct Fauna {
     /// last regroup howl it heard. Saved: a load continues a hunt.
     #[serde(default)]
     pub(crate) hounds: FxHashMap<u64, Hound>,
+    /// HOUND-WOUND: the Veilhounds lying up with a wound ([`pack::tactics::lies_up`]). Session state
+    /// (not saved): a load takes a hound wounded past `hunt_again_wound` as lying up
+    /// ([`pack::tactics::seed_lying_up`]).
+    #[serde(skip)]
+    pub(crate) lying_up: rustc_hash::FxHashSet<u64>,
     /// NUTS: each glider's tree-check memory ([`treecheck::TreeChecks`]): the hosts it looked
     /// into and whether they held food. Saved: trap-lining survives a load.
     #[serde(default)]
@@ -5181,6 +5186,7 @@ impl Fauna {
             calls: Vec::new(),
             last_call: FxHashMap::default(),
             hounds: FxHashMap::default(),
+            lying_up: rustc_hash::FxHashSet::default(),
             tree_checks: FxHashMap::default(),
             check_tally: Default::default(),
             check_walks: FxHashMap::default(),

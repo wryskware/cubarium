@@ -275,6 +275,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
+    crate::pack::tactics::seed_lying_up(&mut fauna);
     Ok(fauna)
 }
 

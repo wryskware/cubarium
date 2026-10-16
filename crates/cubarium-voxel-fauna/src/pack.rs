@@ -133,6 +133,7 @@ pub(crate) fn upkeep(fauna: &mut Fauna, view: &VoxelView<'_>) {
     if fauna.tick % 64 == 0 && !fauna.hounds.is_empty() {
         let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
         fauna.hounds.retain(|id, _| alive.contains(id));
+        fauna.lying_up.retain(|id| alive.contains(id));
     }
 }
 
