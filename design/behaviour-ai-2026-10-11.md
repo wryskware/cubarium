@@ -926,6 +926,15 @@ an already isolated prey). The heuristics add local memory:
     up while the pack carries on. Option A (hounds keep and rest farther from a guarding
     family) waits unless B falls short of the 0.2–0.5 a world-year target. A family shunning
     a den is the ecology thread's call. Package HOUND-WOUND.
+  - **HOUND-WOUND read (2026-10-16): on target, so option A stays unused.** The rerun (8 wide
+    worlds from the CALF-ROAM saves, 31.4 world-h = 3.1 world-years; seed 5 stopped at 3.5 h
+    when eidolon dropped off the network) had one hound kicked to death: 0.32 a world-year
+    against the 0.2–0.5 target and CALF-ROAM's 1.4. Seed 2, which lost every grown hound
+    before, lost none. 11 hounds wounded, 8 kicks landed. Loftstrider calves killed: 4 (seeds
+    2 and 3) = 1.3 a world-year, no adults (target about 1). Standoffs: 10 = one every ~3
+    world-h, 9 of them in seed 3, where the den sits ~11 m from the family's beds (target one
+    every 1–2 h); in 6 of 8 worlds the pack never hunted a loftstrider at all. Parent's call:
+    no change; where dens sit is the ecology thread's.
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
@@ -1008,6 +1017,21 @@ an already isolated prey). The heuristics add local memory:
     check. Only the lanternjaw read stands (its probe ran in its own training worlds).
     Every clone so far was trained at x30, not at the real world's masses, so the pilot
     choice waits until the clones are retrained at the shipped masses and the two probes rerun.
+- **Re-clone at the shipped masses (RECLONE-V3, 2026-10-16).** Both clones now label in the
+  wide preset's ecology at the shipped masses. Held-out agreement, loftstrider (job 04fc, 8
+  bodies, 90 min): graze .97, stay .85, watch .67, go to adults .99, go to calf .95, guard
+  .97, move off .63 (was .15), rest .96. Veilhound (job 885a, a founded pack of 4 at fullness
+  0.3, 84 min): feed 1.00 (3749 labels), give up .91 (799), test .99 (342), drive .95 (291),
+  rest 1.00 (240), den .75, search .57 (76), cut off .09 (22), stalk 0.00 (6), intercept none.
+  The hungry pack in a prey-rich world rarely searches or stalks, so the clone barely learned
+  either.
+  - **Probes on the new clones.** Still no headroom at random moments. Veilhound: the clone's
+    choice beaten past the floor 2–12% of the time against noise's 13%; loftstrider 2–12%
+    against 9%. Random forks land where nothing matters: the Veilhound's 64 forks held feed
+    20, den 20, search 14 and only 7 hunting moments (give up 3, test 2, drive 2), where the
+    spreads are large (5–117) and the clone was beaten in 1 of 2–3; the loftstrider's held rest
+    42 and graze 20. Parent's call: the Veilhound stays the PG pilot; probe its hunting moments
+    on their own before reading anything into the PG run.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.

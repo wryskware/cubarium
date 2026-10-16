@@ -1,15 +1,18 @@
-# PG-V3 smoke (Veilhound): pg-v3-vh.toml's trainer, world and kin file on the old clone 8090,
-# cut to 2 worlds, 2-minute windows, 2 generations and a 1-seed, 2-minute check every
-# generation (so the PG-WATCH readouts print), to prove the spec runs and to time a wide
-# world. Quick lane, the worktree's own release binary (a local path: desktop only).
+# PG-V3 smoke (Veilhound): pg-v3-vh.toml's binary, trainer, world, ecology, kin file and clone
+# (RECLONE-V3 job 885a), cut to 2 worlds, 2-minute windows, 2 generations and a 1-seed,
+# 2-minute check every generation (so the PG-WATCH readouts print), to prove the spec runs
+# (the founding file's `base` resolving through voxel-live-train is untested) and to time a
+# wide world per generation before setting the run's kin ramp. 2026-10-16: was the pg-watch
+# worktree's binary on the x30 clone 8090 (job 781f, moot).
 #   scripts/lab/lab submit config/lab/specs/pg-v3-vh-smoke.toml
 name = "pg-v3-vh-smoke"
 kind = "command"
 quick = true
-argv = ["/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch/target/release/cubarium-search", "voxel-live-train",
-  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1013-133559-vh-route-full-16-8090/run/run/chorister-two-layer.json",
-  "--world", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/terrarium-wide.toml",
-  "--ecology", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-founding-2026-10-15.toml",
+binary = { commit = "ddef52a5", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
+argv = ["{bin}", "voxel-live-train",
+  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1015-214712-reclone-v3-vh-885a/run/run/clone/chorister-two-layer.json",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
   "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
   "--worlds", "2", "--threads", "4", "--pairs", "2", "--window-min", "2",
   "--generations", "2", "--wall", "720", "--first-generation-seconds", "600",
@@ -17,7 +20,7 @@ argv = ["/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch/target/releas
   "--check-every", "1", "--check-seeds", "21", "--check-seconds", "120",
   "--check-scene-seeds", "101",
   "--save-every", "1", "--out", "{out}/run"]
-cwd = "/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch"
+cwd = "/home/wrysk/wryskware/cubarium"
 hosts = ["desktop"]
 threads = 4
 mem_gb = 12
