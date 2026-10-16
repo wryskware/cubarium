@@ -1058,6 +1058,16 @@ an already isolated prey). The heuristics add local memory:
     .87, test .87, drive .90, den .58, search .22, cut off .32), the cost of sharing the net with
     fed states. Merged 45874f05; PG-V3 started on it (job 1016-155737-pg-v3-vh-744b: 12 worlds,
     kin ramp cut to 100 generations to fit ~100-250 in 12 h).
+  - **PG-V3's checks were blind; hungry checks (2026-10-16).** Its check worlds found fed packs,
+    and in 10 minutes every hound rests under both arms (gen 0: 12 seeds, parked and idle 1.00).
+    PG-CHECK-HUNGRY (merged b470e84a) adds `--check-founded-fullness` and `--check-only` (a
+    saved centre). Its smoke on the gen-0 clone at fullness 0.3 (2 seeds, 10 min, 8 hounds an
+    arm): the rules hunted bellwings and seedporters and lost 1 hound; the clone went after
+    loftstriders, killed one calf it didn't eat, and lost 3 to kicks. The clone's agreement
+    read covers intents, not subjects, so its target choice was never measured. That's the
+    first thing PG has to unlearn, and a clone-subject readout is owed. Plan (Wrysk: "resume on
+    the new build once its in"): pause PG-V3 at a boundary when LS-CALM merges, resume it on the
+    new binary with hungry checks; restart fresh only if the checkpoint won't load.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
