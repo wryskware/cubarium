@@ -1,0 +1,16 @@
+# PG-V3 (Veilhound) ecology: the shipped wide terrarium's own [flora] and [fauna], whole
+# (`--ecology` on voxel-live-train resolves `base` through config_with_base and reads the
+# merged file's [flora]/[fauna]; its [world] is ignored there and given by `--world`).
+#
+# RECLONE-V3 (2026-10-15): the training worlds take the shipped preset's [flora] and [fauna]
+# (the ecology thread's call), not the code-default ecology with the wide founding lines
+# copied in, as this file did before. Since MASS-DEFAULT (main 0df595f3) the code's default
+# bodies are the shipped GUT-MASS bodies (Veilhound mass_scale 4500, loftstrider 9000), so the
+# preset's bodies, the re-clone's manifest (config/lab/specs/reclone-v3.toml, labelled in this
+# same ecology) and voxel-live-train's check_mass agree; the old note that the wide [fauna]
+# was at 4500 against a clone at 30 no longer holds.
+#
+# The founding comes with the preset: one Veilhound pack (dispersal.group_max 4 adults, with
+# a den), two loftstriders founded together, counts scaled by dry support area over
+# [fauna.founding] reference_land_m2 = 346.
+base = "../desktop/terrarium-wide.toml"

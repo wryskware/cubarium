@@ -1002,3 +1002,82 @@ fn a_den_with_pups_in_it_is_kept_though_most_grown_members_cannot_walk_to_it() {
     crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
     assert_ne!(fauna.pack(pack).unwrap().den, den);
 }
+
+/// Move body `id` onto `s`, standing.
+fn put(fauna: &mut Fauna, id: u64, s: Site) {
+    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    a.site = s;
+    (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
+    a.pose.y_m = crate::surface_m(s.y, V);
+}
+
+/// The ring distance between two faces' column centres, metres.
+fn apart(world: &World, a: Site, b: Site) -> f64 {
+    let ring = f64::from(world.config().width) * V;
+    let (ax, az) = crate::pack::centre(a, V);
+    let (bx, bz) = crate::pack::centre(b, V);
+    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, ring);
+    dx.hypot(dz)
+}
+
+/// VH-LITTER: provisioning feeds a pup only within `den_radius_m` of the den, so a litter
+/// that stands away from it with no walking way home (born where its mother was, across water
+/// an adult wades and a pup does not) gets nothing however well the pack eats. The den is
+/// where the litter is: such a litter takes the den to a dry face that holds it. A litter at
+/// its den (any one pup in the radius), or one that can walk home, keeps it.
+#[test]
+fn the_den_moves_to_a_litter_with_no_walking_way_home() {
+    let mut world = plain();
+    let den = site(6, 6);
+    let (mut fauna, pack) = found(&world, den);
+    let flora = Flora::new(FloraConfig::default());
+    let glowcap = flora.config().species(Species::Glowcap);
+    let pups = fauna.whelp(&world.view(), pack, 2).expect("the breeder pays for a litter");
+    let phys = *fauna.config.founder(C);
+    let t = phys.pack.unwrap();
+    let pup_body = fauna.animals.iter().find(|a| a.id == pups[0]).unwrap().body;
+    let (pup_wade, adult_wade) = (phys.wade_depth_m(&phys.body_at(pup_body)), phys.wade_depth_m(&phys.adult_body()));
+    assert!(pup_wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
+    let away = site(30, 6);
+    assert!(apart(&world, den, away) > 4.0 * t.den_radius_m, "fixture: well outside the den radius");
+    // Water across the ring on both sides between them, shallower than a pup wades: the litter
+    // walks home.
+    let moat = |world: &mut World, depth: f64| {
+        for z in 0..12 {
+            for x in [17, 18, 37, 38] {
+                let s = site(x, z);
+                let now = world.view().water_depth_m(i64::from(s.x), s.y, s.z);
+                flood(world, s, depth - now);
+            }
+        }
+    };
+    moat(&mut world, 0.5 * pup_wade);
+    put(&mut fauna, pups[0], away);
+    put(&mut fauna, pups[1], away);
+    fauna.pack_routes.clear();
+    crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
+    assert_eq!(fauna.pack(pack).unwrap().den, den, "a litter that can walk home keeps its den");
+    // Deeper than a pup wades but not a grown body: an adult walks the route, the pups can't.
+    moat(&mut world, 0.5 * (pup_wade + adult_wade));
+    fauna.pack_routes.clear();
+    let graph = fauna.pack_routes(&world.view(), C);
+    assert_eq!(
+        graph.face(den).map(|k| graph.components[k]),
+        graph.face(away).map(|k| graph.components[k]),
+        "fixture: the grown body's graph walks across"
+    );
+    // One pup still in the radius: the litter is at its den, which stays.
+    put(&mut fauna, pups[1], den);
+    crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
+    assert_eq!(fauna.pack(pack).unwrap().den, den, "a pup at the den keeps it");
+    // Every pup away across the water: the den goes to them.
+    put(&mut fauna, pups[1], away);
+    crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
+    let moved = fauna.pack(pack).unwrap().den;
+    assert_ne!(moved, den);
+    assert!(apart(&world, moved, away) <= t.den_radius_m, "the new den holds the litter: {moved:?}");
+    assert!(!crate::pack::flooded(&world.view(), &phys, &t, moved));
+    // And it stays there while they do.
+    crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
+    assert_eq!(fauna.pack(pack).unwrap().den, moved);
+}

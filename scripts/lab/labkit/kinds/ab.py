@@ -138,7 +138,7 @@ class AB(Kind):
                                   stdout=str(root / "census.csv"), stderr=str(root / "err.log"),
                                   inputs=[binaries[name][7:-1]] if binaries[name].startswith("{input:") else [],
                                   liveness=dict(minute_file="run/status", stall_min=spec["stall_min"]),
-                                  retries=1, resume_argv=resume, est_h=spec.get("est_h"),
+                                  fail_marker="run/FAILED", retries=1, resume_argv=resume, est_h=spec.get("est_h"),
                                   meta=dict(stage=stage, arm=name, seed=seed, start_minute=start_minute,
                                             total_minutes=hours * 60)))
         return tasks

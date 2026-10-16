@@ -6,7 +6,7 @@
     hosts = ["desktop"]  # or ["eidolon"], ["ec2"]; default: local hosts
     binary = { commit = "HEAD", name = "voxel_census" }   # optional: {bin} in argv
     liveness = { stall_min = 30, paths = ["run/status"] }
-    done_marker = "run/DONE"     hidden = false    timeout_h = 3
+    done_marker = "run/DONE"     fail_marker = "run/FAILED"    hidden = false    timeout_h = 3
     quick = true         # quick lane (`lab quick -- argv...` writes this spec for you)
 
 Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..core import Kind, SpecError, Task
 
-FIELDS = ("threads", "mem_gb", "l3", "arch", "hosts", "local_only", "done_marker", "cwd", "env", "stdout",
+FIELDS = ("threads", "mem_gb", "l3", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
           "rlimit_as_gb", "inputs", "quick")
 WINDOWED = ("window",)

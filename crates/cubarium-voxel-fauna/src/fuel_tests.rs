@@ -726,3 +726,66 @@ fn lowering_the_configured_fuel_cap_respires_the_surplus_without_losing_matter()
     );
     assert_closes(&fauna, "a reduced fuel cap");
 }
+
+/// **RESERVE-DUST: a rider fed from a host's fuel builds no reserve, not even rounding's.**
+/// A host holding far more fuel than the take pays it all from fuel; the rider's reserve,
+/// spent to zero, stays exactly zero tick after tick (it used to take the difference of two
+/// rounded fuel totals, a hair off zero the same way each tick), and its energy is moved
+/// only with the fuel. The books close.
+#[test]
+fn a_rider_on_a_fuel_rich_host_keeps_a_zero_reserve_at_zero() {
+    let world = clock_off(53);
+    let mut c = config(Founder::Browser, 64.0);
+    c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
+    c.parasite_host_bear_per_day = c.life.ecological_day_s * 0.2;
+    let mut fauna = Fauna::new(c);
+    let host = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 1.0, reserve: 0.25 });
+    introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores { body: 0.1, reserve: 0.0 });
+    fauna.animals[1].attached = Some(Attachment { host });
+    feed(&mut fauna, 0, Taken { organic: 49.0, mineral: 0.0, energy: 49.0 * 7.0 }, 0.8);
+    let r0 = fauna.animals[1];
+    assert_eq!(r0.reserve, 0.0);
+    let take = crate::rider_take_per_s(&fauna.config, r0.body) * crate::DT;
+    assert!(fauna.animals[0].fuel > 1e3 * take, "the host's fuel {} dwarfs the take {take}", fauna.animals[0].fuel);
+    for tick in 0..300 {
+        drain_riders(&mut fauna);
+        let r = fauna.animals[1];
+        assert_eq!(r.reserve, 0.0, "tick {tick}: a fuel-only drain builds no reserve");
+        assert_eq!((r.energy, r.mineral), (r0.energy, r0.mineral), "tick {tick}");
+    }
+    assert_closes(&fauna, "a rider's fuel-only drain");
+}
+
+/// **RESERVE-DUST: a split ration that rounds past the reserve takes no more than it holds.**
+/// Nursing splits one give across young by `room / rooms`, and the shares can sum a hair
+/// past the reserve. Each share is taken in turn; the reserve ends at or above zero, a
+/// request past it takes exactly what was left, and what left plus what stayed is what was
+/// there, in all three currencies.
+#[test]
+fn a_split_ration_past_the_reserve_leaves_it_nonnegative_and_balanced() {
+    let world = clock_off(59);
+    let mut fauna = Fauna::new(config(Founder::Browser, 0.5));
+    introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 1.0, reserve: 0.3 });
+    let a0 = fauna.animals[0];
+    let rooms = [0.1, 0.2, 0.7_f64.next_up()];
+    let total: f64 = rooms.iter().sum();
+    let give = a0.reserve * (1.0 + 8.0 * f64::EPSILON);
+    let mut out = Taken::default();
+    for room in rooms {
+        let t = super::take_from_reserve(&mut fauna.animals[0], give * (room / total));
+        assert!(fauna.animals[0].reserve >= 0.0, "{}", fauna.animals[0].reserve);
+        out.organic += t.organic;
+        out.mineral += t.mineral;
+        out.energy += t.energy;
+    }
+    let a = fauna.animals[0];
+    assert_eq!(a.reserve, 0.0, "the last share takes what was left");
+    close(out.organic + a.reserve, a0.reserve);
+    close(out.mineral + a.mineral, a0.mineral);
+    close(out.energy + a.energy, a0.energy);
+
+    // Asked for more than it holds outright, it gives exactly what it holds.
+    let mut b = a0;
+    let t = super::take_from_reserve(&mut b, 2.0 * a0.reserve);
+    assert_eq!((t.organic, b.reserve), (a0.reserve, 0.0));
+}

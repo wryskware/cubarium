@@ -189,6 +189,14 @@ class KindInterfaceTests(LabCase):
         self.assertEqual(state, "aborted")
         self.assertIn("exit 3", reason)
 
+    def test_exit_zero_with_fail_marker_fails_with_its_first_line(self):
+        daemon = self.daemon()
+        job = self.submit(dict(kind="command", fail_marker="run/FAILED", argv=[
+            "sh", "-c", 'mkdir -p "$0/run" && printf "check m100-103: frozen\\nmore\\n" > "$0/run/FAILED"', "{out}"]))
+        state, reason = self.finished(daemon, job)
+        self.assertEqual(state, "aborted")
+        self.assertIn("check m100-103: frozen", reason)
+
     def test_unplaceable_task_aborts_at_plan(self):
         daemon = self.daemon()
         job = self.submit(dict(kind="command", argv=["true"], threads=999))

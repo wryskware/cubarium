@@ -43,13 +43,15 @@ fn scene() -> (World, Flora, Fauna, Vec<(u64, Founder)>) {
     (w, flora, f, ids)
 }
 
-/// The base mode a forced body's label must be, or its rest bout.
-fn base(founder: Founder) -> [&'static str; 2] {
+/// The base mode a forced body's label must be, or its rest bout; a lanternjaw's heuristic
+/// also answers `feed` at a carcass, its own answer (MASS-DEFAULT: at its shipped body it
+/// finds one in this scene).
+fn base(founder: Founder) -> &'static [&'static str] {
     match founder {
-        Founder::Seedporter => ["forage", "rest"],
-        Founder::Loftstrider => ["graze", "rest"],
-        Founder::Lanternjaw => ["ambush", "rest"],
-        _ => ["live", "live"],
+        Founder::Seedporter => &["forage", "rest"],
+        Founder::Loftstrider => &["graze", "rest"],
+        Founder::Lanternjaw => &["ambush", "rest", "feed"],
+        _ => &["live"],
     }
 }
 

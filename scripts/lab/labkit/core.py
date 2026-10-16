@@ -44,6 +44,7 @@ class Task:
     remote_argv: list | None = None                 # optional command for source-archive execution
     outputs: str | None = None       # dir; default <job>/<name>; argv may use {out}
     done_marker: str | None = None   # relative to outputs; required for success when set
+    fail_marker: str | None = None   # relative to outputs; its presence fails an exit-0 task (first line = reason)
     deps: list = field(default_factory=list)        # task names in the same job
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,

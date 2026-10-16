@@ -1158,8 +1158,8 @@ fn run_checks(spec: &LiveSpec, lineages: &[Lineage], generation: u32, log: &mut 
         Ok(sim)
     };
     for l in lineages.iter().filter(|l| matches!(l.template, BrainFile::TwoLayer(_))) {
-        let judge = spec.kin.of(l.founder).pg.judge;
-        let report = crate::es::voxel::two_layer::check::check(l.founder, &l.driver(spec)?, generation, c, &judge, &found);
+        let pg = spec.kin.of(l.founder).pg;
+        let report = crate::es::voxel::two_layer::check::check(l.founder, &l.driver(spec)?, generation, c, &pg.judge, &pg.watch, &found);
         println!("{}", crate::es::voxel::two_layer::check::summary_line(&report));
         writeln!(log, "{}", serde_json::to_string(&report).map_err(|e| e.to_string())?).map_err(|e| format!("check log: {e}"))?;
         log.flush().map_err(|e| format!("check log flush: {e}"))?;

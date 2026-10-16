@@ -134,6 +134,9 @@ fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &
     if first {
         let start = SimStart::read(&t.dir, &[lineage.founder])?;
         let mut sim = start.open(1, knobs.water_every)?;
+        // The clone's senses were read at its manifest's mass: a save at another mass would
+        // feed it mis-scaled Self channels (the x30 clones on GUT-MASS saves, 2026-10-15).
+        crate::es::voxel::live::search::check_lineage_mass(lineage.founder, sim.fauna().config().founder(lineage.founder).mass_scale)?;
         lineage.install(&mut sim);
         t.sim = Some(sim);
     }

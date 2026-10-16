@@ -653,6 +653,11 @@ fn a_drained_host_starves_as_usual() {
     });
     let min = s.fauna.config.founder(Founder::Browser).core.body_min;
     set_stores(&mut s.fauna, host, min * 1.001, 0.0);
+    // A heavy drain against the host, whatever the two lineages' masses: the rider takes
+    // 70 of the host's starting bodies a world day (MASS-DEFAULT: a fixed 200 rider bodies
+    // was heavy only while both shared one mass).
+    let rider_body = animal(&s.fauna, rider).body;
+    s.fauna.config.parasite_take_body_per_day = 70.0 * min / rider_body;
     for _ in 0..2_000 {
         if s.fauna.view().animal(host).is_none() {
             break;

@@ -567,6 +567,13 @@ class Daemon:
         state = "done" if code == 0 else ("cancelled" if rc.get("cancelled") else "failed")
         if state == "done" and task.done_marker and not (view.out / task.done_marker).exists():
             state, reason = "failed", f"exit 0 but no done marker {task.done_marker}"
+        if state == "done" and task.fail_marker and (view.out / task.fail_marker).exists():
+            # A census run that fails a staged liveness check writes run/FAILED and still exits 0.
+            try:
+                first = (view.out / task.fail_marker).read_text(errors="replace").strip().splitlines()[0]
+            except (OSError, IndexError):
+                first = "present"
+            state, reason = "failed", f"{task.fail_marker}: {first}"[:300]
         if state == "done":
             for key, relative in task.produces.items():
                 try:

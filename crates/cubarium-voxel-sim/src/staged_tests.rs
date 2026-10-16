@@ -571,3 +571,95 @@ fn a_pack_held_hungry_body_still_counts_in_fed_rest() {
     assert_eq!(w.resting_hungry[f.index()], 12, "every pack-held hungry rest counts");
     assert_eq!(w.held.get(&id).map(|h| h.2), Some(12), "and it is hungry-held");
 }
+
+/// **LJ-FROZEN: a body its controller has not yet read since a load is not sampled.** A
+/// body's controller is consulted once every few ticks, on its own phase (`age_ticks` by its
+/// lineage's cadence), so one tick after a load most bodies still have no steer source, and
+/// an ambusher waiting with its lure lit reads as exposed (its excuse needs the patrol's
+/// steer). Long-check branch s1: two lanternjaws in ambush the whole m100-103 window, each
+/// read once unexcused at the first tick, failed the lineage as frozen. A body with no steer
+/// yet and no excuse that needs none (asleep, riding, sated...) is left unsampled until its
+/// controller has read it; by the next sample every body has been read.
+#[test]
+fn a_body_not_yet_read_after_a_load_is_not_sampled() {
+    // Bodies on two controller phases: the founders, stepped two ticks, and one placed after.
+    let (world, flora, fauna, _) = seeded(64, None, 0.0);
+    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
+    sim.step();
+    sim.step();
+    let dir = scratch("unread");
+    let (w0, fl0, fa0) = sim.layers();
+    saved::save(&dir, w0, fl0, fa0, 3).expect("saves");
+    let mut s = saved::load(&dir, &[]).expect("loads");
+    std::fs::remove_dir_all(&dir).ok();
+    let spots: Vec<(Founder, crate::Site)> = s.fauna.view().animals.iter().filter_map(|a| a.founder.map(|f| (f, a.site))).collect();
+    let placed = spots.iter().any(|&(f, site)| {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(0.0), ..Default::default() };
+        s.fauna.place_body(&s.world, &s.flora, f, cubarium_voxel_fauna::Spot::Face(site), spec).is_ok()
+    });
+    assert!(placed, "fixture: a body placed off the founders' phase");
+    saved::restore(&mut s.fauna, &[]).expect("drivers");
+    let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::with_threads(1));
+    let bodies = founder_bodies(sim.fauna());
+    let mut w = Window::open(&sim);
+    sim.step();
+    w.watch(&sim);
+    let fauna = sim.fauna();
+    let unread: Vec<u64> = bodies
+        .iter()
+        .map(|&(id, _)| id)
+        .filter(|&id| {
+            let a = fauna.view().animal(id).copied().expect("alive");
+            fauna.steer_of(id).is_none() && cubarium_voxel_fauna::still_reason(fauna, &a).is_none()
+        })
+        .collect();
+    assert!(!unread.is_empty(), "fixture: one tick after the load, some body is unread and unexcused");
+    for id in &unread {
+        assert!(!w.held.contains_key(id), "body {id}, not yet read by its controller, is not sampled");
+    }
+    for _ in 1..cubarium_voxel_fauna::TICK_HZ {
+        sim.step();
+        w.watch(&sim);
+    }
+    sim.step();
+    w.watch(&sim);
+    for (id, _) in &bodies {
+        assert!(w.held.get(id).is_some_and(|h| h.1 >= 1), "body {id} is sampled once its controller has read it");
+    }
+}
+
+/// **LJ-FROZEN: an ambusher read once before its first controller sample is still by
+/// choice; the same body walking nowhere is not.** A hungry lanternjaw waiting on its patch
+/// (hunt `Wait`): its reading with no steer yet is unknown, not exposed, and at every reading
+/// after it waits on the patrol's steer, so it is still by choice. The same body held still
+/// by its own heuristic (no patrol, no excuse) is hungry-held at every reading: frozen.
+#[test]
+fn an_ambusher_unread_at_the_load_is_still_by_choice_and_an_exposed_one_is_frozen() {
+    use cubarium_voxel_fauna::{HuntMode, Steer};
+    let (world, flora, fauna, _) = seeded(64, None, 0.0);
+    let sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
+    let (id, _) = founder_bodies(sim.fauna())[0];
+    let f = Founder::Lanternjaw;
+    let mut a = hungry_rester(sim.fauna(), id);
+    a.hunt.mode = HuntMode::Wait;
+    assert_eq!(cubarium_voxel_fauna::still_reason_of(&a, None, false), None, "fixture: no steer, no ambush excuse");
+    assert_eq!(cubarium_voxel_fauna::still_reason_of(&a, Some(Steer::Patrol), false), Some("ambush"), "fixture: on the patrol, in ambush");
+
+    let mut w = Window::open(&sim);
+    w.read(f, &a, None, false);
+    for _ in 0..30 {
+        w.read(f, &a, Some(Steer::Patrol), false);
+    }
+    assert_eq!(w.held.get(&id).copied(), Some((f, 30, 0, 30)), "the unread reading is not counted; every other is excused");
+    assert!(w.chosen_still(f, sim.fauna()) >= 1, "still by choice");
+    assert_eq!(w.frozen_bodies(f), 0, "not frozen");
+
+    let mut w = Window::open(&sim);
+    w.read(f, &a, None, false);
+    for _ in 0..30 {
+        w.read(f, &a, Some(Steer::Heuristic), false);
+    }
+    assert_eq!(w.held.get(&id).copied(), Some((f, 30, 30, 0)), "exposed at every read sample");
+    assert_eq!(w.chosen_still(f, sim.fauna()), 0, "not still by choice");
+    assert_eq!(w.frozen_bodies(f), 1, "hungry and held still all window: frozen");
+}

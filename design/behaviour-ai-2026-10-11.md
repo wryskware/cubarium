@@ -906,6 +906,35 @@ an already isolated prey). The heuristics add local memory:
   and a trained brain would currently have no reward for that since it doesnt actually count or
   save 'experiences'". First the family must move: "loftstriders still parked at the same spot
   forever. like they need to graze and move on" (LS-ROAM).
+  - **CALF-ROAM read (2026-10-15).** Four arms on 7 wide worlds × 4 h each, from settled
+    saves, one calf per grown loftstrider (about twice natural; run before LIFESPAN). Arms a–c
+    raised `young.lost_s[1]` 15/30/120 s and `excursion_per_h[1]` 6/8/16. The extra straying
+    had no measurable effect on kills: loftstriders killed (all calves) were 4/3/1/2 in 28
+    world-h (base/a/b/c), about 1.4/1.1/0.4/0.7 a world-year, near the target in every arm.
+    Kills came from calves near the family (seed 3, calves never past 21 m), not strays. On
+    base defaults calves already reach the 40 m excursion limit and are out of their mother's
+    sight about a seventh of the time. Parent's call: defaults stay. Off target: hounds kicked
+    dead 1.4–2.5 a world-year (target 0.2–0.5); in seed 2 every grown hound died to kicks in
+    every arm (HOUND-KICKS, `design/handoffs/hound-kicks-2026-10-15.md`). The "standoffs"
+    column counted every hound's break-off on any prey, so the standoff rate wasn't readable.
+  - **A kicked hound stops hunting (Wrysk, 2026-10-15: "yeah lets do B").** HOUND-KICKS
+    (merged 3cf0f8de) traced the deaths to worlds where the den sits by the family's beds: a
+    hungry hound lunges at a calf, takes a kick, gives up, then lingers at the edge of the
+    guard's reach (or pinned at the strip's end, now fixed) and is kicked to death; wounded
+    hounds kept starting new tests. His call: a badly wounded hound starts no new hunt until
+    it heals, and backs away from the kicker. On the cube: a kicked hound limps off and lies
+    up while the pack carries on. Option A (hounds keep and rest farther from a guarding
+    family) waits unless B falls short of the 0.2–0.5 a world-year target. A family shunning
+    a den is the ecology thread's call. Package HOUND-WOUND.
+  - **HOUND-WOUND read (2026-10-16): on target, so option A stays unused.** The rerun (8 wide
+    worlds from the CALF-ROAM saves, 31.4 world-h = 3.1 world-years; seed 5 stopped at 3.5 h
+    when eidolon dropped off the network) had one hound kicked to death: 0.32 a world-year
+    against the 0.2–0.5 target and CALF-ROAM's 1.4. Seed 2, which lost every grown hound
+    before, lost none. 11 hounds wounded, 8 kicks landed. Loftstrider calves killed: 4 (seeds
+    2 and 3) = 1.3 a world-year, no adults (target about 1). Standoffs: 10 = one every ~3
+    world-h, 9 of them in seed 3, where the den sits ~11 m from the family's beds (target one
+    every 1–2 h); in 6 of 8 worlds the pack never hunted a loftstrider at all. Parent's call:
+    no change; where dens sit is the ecology thread's.
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
@@ -968,6 +997,57 @@ an already isolated prey). The heuristics add local memory:
   nothing: split cosine at its null, the brain-vs-rules gain flat, 3% of decisions sampled off
   the clone's choice. CHOICE-PROBE (`design/handoffs/choice-probe-2026-10-15.md`) measures how
   much one intent choice changes the judge per species before the next training run.
+- **CHOICE-PROBE read (2026-10-15).** In all three species the clone's own choice was beaten
+  past the noise floor no more often than noise alone would (lanternjaw 4–7% vs 11% at 30 s
+  and longer; loftstrider 0–4% vs 9% to 2 min; Veilhound 5–11% vs 14%), and the mean spread
+  between the best and worst forced intent sat under noise's own range. Most decisions don't
+  change the outcome past the world's chaos (a GRU nudge too small to see moves it as much).
+  The lanternjaw's choices barely move its judge, a poor pilot. The loftstrider's rare grazing
+  decisions matter, but its clone (0.08 nats) almost never samples the alternative: the
+  optimistic decisions-per-step estimate is ~800 at the clone's distribution and ~4 at
+  temperature 4. The Veilhound's hunting decisions (drive, test, feed) have the largest
+  spreads, and its clone samples more (0.29 nats; ~5–25 decisions per step). Only 56 decisions
+  each for the loftstrider and Veilhound. Parent's call: the next PG run is on the Veilhound,
+  re-cloned on the current hound rules, with the watchability readouts (PG-WATCH,
+  `design/handoffs/pg-watch-2026-10-15.md`).
+  - **Correction (same day).** The loftstrider and Veilhound probes are unreliable. Their clones
+    (35ba, 8090) were trained at the code-default body mass (x30), but the probes ran them on
+    the wide world's GUT-MASS saves (loftstrider 9000, Veilhound 4500), so their own-body senses
+    read 150–300× off. The trainer refuses that pairing (`check_mass`); choice_probe didn't
+    check. Only the lanternjaw read stands (its probe ran in its own training worlds).
+    Every clone so far was trained at x30, not at the real world's masses, so the pilot
+    choice waits until the clones are retrained at the shipped masses and the two probes rerun.
+- **Re-clone at the shipped masses (RECLONE-V3, 2026-10-16).** Both clones now label in the
+  wide preset's ecology at the shipped masses. Held-out agreement, loftstrider (job 04fc, 8
+  bodies, 90 min): graze .97, stay .85, watch .67, go to adults .99, go to calf .95, guard
+  .97, move off .63 (was .15), rest .96. Veilhound (job 885a, a founded pack of 4 at fullness
+  0.3, 84 min): feed 1.00 (3749 labels), give up .91 (799), test .99 (342), drive .95 (291),
+  rest 1.00 (240), den .75, search .57 (76), cut off .09 (22), stalk 0.00 (6), intercept none.
+  The hungry pack in a prey-rich world rarely searches or stalks, so the clone barely learned
+  either.
+  - **Probes on the new clones.** Still no headroom at random moments. Veilhound: the clone's
+    choice beaten past the floor 2–12% of the time against noise's 13%; loftstrider 2–12%
+    against 9%. Random forks land where nothing matters: the Veilhound's 64 forks held feed
+    20, den 20, search 14 and only 7 hunting moments (give up 3, test 2, drive 2), where the
+    spreads are large (5–117) and the clone was beaten in 1 of 2–3; the loftstrider's held rest
+    42 and graze 20. Parent's call: the Veilhound stays the PG pilot; probe its hunting moments
+    on their own before reading anything into the PG run.
+  - **PG-V3 smoke: the clone kills fed hounds (2026-10-16).** In the smoke's 2-minute paired
+    check (seed 21) the rules kept a fed pack resting (4 of 4 alive); the clone held give up
+    (49%) and search (39%) and 2 of 4 hounds died. VH-BRAIN-DEATHS
+    (`design/handoffs/vh-brain-deaths-2026-10-16.md`) traced both deaths to loftstrider kicks
+    (three kicks of ~0.35 kill; two adults can land two at once): under the brain, give up's
+    movement comes only from the learned bottom layer, which, off its training distribution
+    (it never saw a fed pack), rests or walks within the guard's 6 m reach, where the rules'
+    `rest_off` walks 8 m away first. No rule bug. Fix under test: the clone now labels a mix of
+    founded stores (`founded_fullness=own,0.3`), so it sees fed packs; re-clone + smoke chained
+    (job 1016-143426-vh-brain-deaths-56e7). If clone-driven hounds still die, the next question
+    is whether give up's keep-clear walk stays a rule beneath the learned layer.
+    Result: the mixed clone rests a fed pack as the rules do (smoke check deaths 0/0, both
+    generations). Held-out agreement on the hungry seed dropped a little (feed 1.00, give up
+    .87, test .87, drive .90, den .58, search .22, cut off .32), the cost of sharing the net with
+    fed states. Merged 45874f05; PG-V3 started on it (job 1016-155737-pg-v3-vh-744b: 12 worlds,
+    kin ramp cut to 100 generations to fit ~100-250 in 12 h).
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.

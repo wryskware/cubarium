@@ -2741,18 +2741,45 @@ fn default_lineage_body_ceiling() -> u32 {
 /// desk terrarium has carried (the bellwing's ~250, 2026-10-05).
 pub const LINEAGE_BODY_CEILING: u32 = 2500;
 
-/// **The shipped org-unit mass scale** (Wrysk, 2026-09-29; audit
-/// `design/7_Research/ecology-parameter-audit-2026-09-28.md` §1.4): both lineages are
+/// **The common org-unit mass scale** (Wrysk, 2026-09-29; audit
+/// `design/7_Research/ecology-parameter-audit-2026-09-28.md` §1.4): every lineage was
 /// built this many times heavier against the plants than the placeholder tables
 /// ([`SpeciesConfig::scale_mass`]: the seven absolute quantities, nothing per unit), so one
-/// plant no longer feeds a parked animal for ever. Plants are to be re-tuned for day and
-/// night later; this is not a measured optimum.
-pub const SHIPPED_MASS_SCALE: f64 = 30.0;
+/// plant no longer feeds a parked animal for ever. GUT-MASS then made each lineage heavier
+/// again by its own factor ([`gut_mass_factor`]); the shipped scale is
+/// [`shipped_mass_scale`]. Not a measured optimum.
+pub const COMMON_MASS_SCALE: f64 = 30.0;
+
+/// **GUT-MASS** (Wrysk 2026-10-09, training plan Q10; shipped 2026-10-10 as preset lines,
+/// moved to the code by MASS-DEFAULT 2026-10-15): each lineage is this many times heavier
+/// than [`COMMON_MASS_SCALE`] against the plants. The Veilhound x150, the loftstrider and
+/// the frondgrazer x300, every small lineage x2. Not a measured optimum.
+pub fn gut_mass_factor(founder: Founder) -> f64 {
+    match founder {
+        Founder::Chorister => 150.0,
+        Founder::Browser | Founder::Loftstrider => 300.0,
+        Founder::Blind
+        | Founder::Lanternjaw
+        | Founder::Capgnawer
+        | Founder::RippleSnail
+        | Founder::Bellwing
+        | Founder::Seedporter => 2.0,
+    }
+}
+
+/// **The shipped org-unit mass scale of `founder`**: [`COMMON_MASS_SCALE`] x its
+/// [`gut_mass_factor`]. [`FounderPhysiology::frozen`] builds the lineage at it, and its
+/// manifest carries it as the brain's training contract.
+pub fn shipped_mass_scale(founder: Founder) -> f64 {
+    COMMON_MASS_SCALE * gut_mass_factor(founder)
+}
 
 impl Default for FaunaConfig {
     fn default() -> FaunaConfig {
+        // The placeholder species is the frondgrazer's body: it follows the frondgrazer's mass.
         let mut frondgrazer = SpeciesConfig::frondgrazer();
-        frondgrazer.scale_mass(SHIPPED_MASS_SCALE);
+        frondgrazer.scale_mass(COMMON_MASS_SCALE);
+        frondgrazer.scale_mass(gut_mass_factor(Founder::Browser));
         FaunaConfig {
             frondgrazer,
             founders: Founder::ALL.map(FounderPhysiology::frozen),
@@ -2785,7 +2812,7 @@ impl Default for FaunaConfig {
 }
 
 impl FaunaConfig {
-    /// The placeholder tables before [`SHIPPED_MASS_SCALE`]: every lineage at mass 1. For
+    /// The placeholder tables before [`shipped_mass_scale`]: every lineage at mass 1. For
     /// fixtures whose numbers were derived from the placeholders; the shipped world is
     /// [`FaunaConfig::default`].
     pub fn placeholder() -> FaunaConfig {
@@ -3644,6 +3671,17 @@ pub struct FaunaLedger {
     pub hound_test_commits: u64,
     #[serde(default)]
     pub hound_give_ups: u64,
+    /// **HOUND-KICKS: the pack's hunts and standoffs, by the prey's lineage** (topic 8's
+    /// standoff readout, [`Founder::index`]). A pack's hunt on a lineage begins when one of its
+    /// hounds takes a body of it (a test or a chase) while no packmate holds one, and ends when
+    /// the last of them drops it; it ends in a **standoff** when that last drop is a give-up (a
+    /// test broken off or a chase given up). One count per hunt, not per hound (`hound_give_ups`
+    /// counts each hound's). Read by no rule. A diagnostic only: skipped in the positional save
+    /// so saved worlds load unchanged, the counters reset to zero at a load.
+    #[serde(skip)]
+    pub pack_hunts_by_prey: [u64; Founder::COUNT],
+    #[serde(skip)]
+    pub pack_standoffs_by_prey: [u64; Founder::COUNT],
     #[serde(default)]
     pub hound_substitutions: u64,
     #[serde(default)]
@@ -4518,6 +4556,11 @@ pub struct Fauna {
     /// last regroup howl it heard. Saved: a load continues a hunt.
     #[serde(default)]
     pub(crate) hounds: FxHashMap<u64, Hound>,
+    /// HOUND-WOUND: the Veilhounds lying up with a wound ([`pack::tactics::lies_up`]). Session state
+    /// (not saved): a load takes a hound wounded past `hunt_again_wound` as lying up
+    /// ([`pack::tactics::seed_lying_up`]).
+    #[serde(skip)]
+    pub(crate) lying_up: rustc_hash::FxHashSet<u64>,
     /// NUTS: each glider's tree-check memory ([`treecheck::TreeChecks`]): the hosts it looked
     /// into and whether they held food. Saved: trap-lining survives a load.
     #[serde(default)]
@@ -5170,6 +5213,7 @@ impl Fauna {
             calls: Vec::new(),
             last_call: FxHashMap::default(),
             hounds: FxHashMap::default(),
+            lying_up: rustc_hash::FxHashSet::default(),
             tree_checks: FxHashMap::default(),
             check_tally: Default::default(),
             check_walks: FxHashMap::default(),

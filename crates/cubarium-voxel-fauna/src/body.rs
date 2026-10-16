@@ -614,7 +614,8 @@ pub struct FounderPhysiology {
     /// Taste's default food reference, organic units per site: `offer / reference`
     /// enters the cue saturation curve `c / (c + 1)`. Independent of eater mass and
     /// scent emission. The default preserves the old reference at shipped mass:
-    /// `emit_reference` 0.05 times shipped `mass_scale` 30, giving 1.5 food units.
+    /// `emit_reference` 0.05 times the common `mass_scale` 30 ([`crate::COMMON_MASS_SCALE`]),
+    /// giving 1.5 food units.
     #[serde(default = "default_taste_reference_food")]
     pub taste_reference_food: f64,
     /// Optional food-reference override, organic units per site. Seedporter and
@@ -2267,15 +2268,22 @@ impl FounderPhysiology {
     /// added to the litter and nothing was converted from the carrion or wood pools to
     /// make that so. The bite rate keeps the frondgrazer's placeholder ratio of 0.04
     /// body per second at the founder's smaller body.
+    ///
+    /// **GUT-MASS** (moved from the presets by MASS-DEFAULT, 2026-10-15): the lineage is
+    /// built at [`crate::COMMON_MASS_SCALE`] and then its own [`crate::gut_mass_factor`]
+    /// ([`crate::shipped_mass_scale`] in all), with the gut GUT-MASS shipped
+    /// ([`gut_mass_gut`]).
     pub fn frozen(founder: Founder) -> FounderPhysiology {
         let mut p = FounderPhysiology::placeholder(founder);
-        p.scale_mass(crate::SHIPPED_MASS_SCALE);
+        p.scale_mass(crate::COMMON_MASS_SCALE);
+        p.scale_mass(crate::gut_mass_factor(founder));
+        gut_mass_gut(founder, &mut p.gut);
         p
     }
 
     /// The placeholder table before the shipped mass scale: every absolute quantity at
-    /// the value its comment derives, `mass_scale` 1. [`FounderPhysiology::frozen`] is
-    /// this x [`crate::SHIPPED_MASS_SCALE`].
+    /// the value its comment derives, `mass_scale` 1, and the gut before GUT-MASS.
+    /// [`FounderPhysiology::frozen`] is this x [`crate::shipped_mass_scale`].
     pub fn placeholder(founder: Founder) -> FounderPhysiology {
         let mut p = FounderPhysiology::placeholder_table(founder);
         p.burr_coat = burr_coat_of(founder);
@@ -7261,5 +7269,31 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
         // The Veilhound: a six-footed runner under back plates that crosses the open
         // hills at a run; legs and the call membrane's folds catch.
         Founder::Chorister => 0.5,
+    }
+}
+
+/// **The GUT-MASS gut** (Wrysk 2026-10-09 Q10, shipped 2026-10-10 as preset lines; moved to
+/// the code by MASS-DEFAULT 2026-10-15): each lineage's gut ceiling at 7x its maintenance,
+/// one factor `S` per lineage over the placeholder gut (bite x `S`, every digestion time /
+/// `S`; budget: the training plan, GUT-MASS). The values are the presets' own. Set for the
+/// foods the presets set: the seven older classes, and the larva only for the seedporter
+/// (SP-PROTEIN); a lineage that eats no larva keeps the placeholder's larva time.
+fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
+    let (bite, tau) = match founder {
+        Founder::Blind => (0.00012203633333333333, 327.77123752762157),
+        Founder::Browser => (0.000346706, 346.1145754616303),
+        Founder::Lanternjaw => (0.000226877884, 1322.2972407482432),
+        Founder::Capgnawer => (0.00011666666666666665, 342.8571428571429),
+        Founder::Loftstrider => (0.00015555583333333334, 642.8559949000091),
+        Founder::RippleSnail => (0.0000777778, 308.57134040818846),
+        Founder::Bellwing => (0.000583334, 102.85702530625679),
+        Founder::Seedporter => (0.00025926000000000004, 385.71318367661803),
+        Founder::Chorister => (0.0003111106666666667, 1285.7161224516035),
+    };
+    gut.bite_per_body_s = bite;
+    for food in crate::Food::ALL {
+        if food != crate::Food::Larva || founder == Founder::Seedporter {
+            gut.digestion_s[food.index()] = tau;
+        }
     }
 }

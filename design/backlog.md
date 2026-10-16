@@ -446,3 +446,58 @@ the young a median 9–24 m from their mothers, in contact 1–2 % of dependent 
 - SP-FOLLOW (2026-10-12) makes the young walk and climb to her instead.
 - Carrying needs a carry pose on the seedporter rig (a model and art: Wrysk's call) and a
   rider-style attachment like the lanternjaw larva's.
+
+## Game version triage (Wrysk, 2026-10-11; reviewed 2026-10-16)
+
+Remaining items from the game-version triage conversation. These are reported bugs,
+verification tasks and optional ideas, not new design decisions. The implementation commits listed below, through `8ce4774f`, are merged into main.
+The unresolved items remain open here for follow-up.
+
+### Still open
+
+- **Loftstrider disappears at maximum zoom — verify/reproduce.** Wrysk saw a
+  loftstrider vanish when zooming all the way in. The viewport-aspect correction in
+  `87a8d3bd` and generic zoom checks do not establish that this animal-specific report
+  is fixed. Follow the same visible animal through every detail tier and maximum zoom,
+  including square and portrait windows; check figure clipping, atlas limits and picking.
+  Done when the animal remains visible and selectable while it is inside the view.
+- **Lake depression has a dovetail-like cutout at the back in non-wide worlds — bug.**
+  Reproduce on non-wide presets and compare the basin outline with wide presets.
+  Done when the rear depression joins the surrounding terrain without the reported cutout.
+  Related earlier terrain work: [lake and cave handoff](handoffs/lake-cave-2026-10-07.md).
+- **Raised ring around the lake's central cutout at higher water levels — bug.**
+  Wrysk saw a nearly surface-level brim around the cutout, followed by a drop and a
+  gradual rise farther out, in both worlds tried. Reproduce at higher water settings
+  across wide and non-wide presets; inspect basin/bank grading rather than assuming a
+  water-rendering cause. Done when the unintended ring is gone and the bank slopes join.
+- **See into caves behind surface walls — optional feature.** Explore an explicit
+  x-ray, cutaway or other cave-view control. Wrysk requested the ability, not a specific
+  rendering technique. Done when hidden cave interiors and their occupants can be viewed
+  deliberately; the interaction and visual treatment remain to be chosen.
+- **World renders during founding — optional feature.** The early preview added in
+  `87a8d3bd` shows a picture before exact lighting finishes; that is not a sequence of
+  intermediate worlds during founding. Assess the cost of publishing safe snapshots at
+  founding milestones. Done when the player can see the world develop during founding,
+  if this proves worth implementing.
+- **Cold first-preview latency and progress feedback — improved, still open.** The
+  original report was progress bars reaching completion followed by another 10–20 s
+  before a picture. `87a8d3bd` decoupled the first picture from exact sky lighting;
+  `4c828339` reduced the cold path by building fewer preview pipelines and compiling
+  pipelines concurrently. Its commit reports roughly 180 s becoming 15–23 s after a
+  rebuild, so cold startup still deserves attention. `8ce4774f` fixes the driver's
+  concurrent first-compilation crash. Measure cold and warm first-picture/lighting
+  timings separately, and keep visible progress truthful until a usable picture arrives.
+
+### Addressed on main
+
+- Startup Continue/Load/New hub and a separate autosave home for each world:
+  `87a8d3bd`; save/load/quit and interrupted-replacement follow-ups: `7aa2e9b1`.
+- Chrome font dot rendering/aliasing: `471407b8`.
+- Zoom/raster aspect continuity, inspect closing on deselection, projected 16:9 presets
+  and custom dimensions, and field-guide bottom fade at the scroll end: `87a8d3bd`.
+- Optimized water above 128 rows: `d4997b2d`; restoration of the one-word fast path
+  for shorter worlds: `ed4cb37d`. The earlier measured short-world overhead predates
+  that follow-up and should not be presented as a current measurement.
+
+Reopen an addressed item if the reported behavior persists; the loftstrider case above
+remains explicitly unverified.

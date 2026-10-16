@@ -205,7 +205,11 @@ fn a_prey_outside_the_size_window_is_not_chosen() {
         place(&mut fauna, prey, 7.3, 2.4, WEST);
         drive(&mut fauna, prey, 0.0, false);
         let lj = patroller(&mut fauna, &world, 6.0, 1.5, EAST, young);
-        let (pb, hb) = (animal(&fauna, prey).body, animal(&fauna, lj).body);
+        // Sizes, not bodies (SIZE-NOT-MASS): the lineages are built at different masses.
+        let (pb, hb) = (
+            fauna.config.founder(Founder::Browser).size(animal(&fauna, prey).body),
+            fauna.config.founder(Founder::Lanternjaw).size(animal(&fauna, lj).body),
+        );
         let window = hunter(&fauna).prey_max_ratio * hb;
         assert_eq!(pb <= window, inside, "the fixture: prey {pb} against window {window}");
         if inside {

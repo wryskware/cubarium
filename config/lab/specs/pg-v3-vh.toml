@@ -1,0 +1,52 @@
+# PG-V3 (Veilhound): the Veilhound's top by per-decision policy gradient, SCORE-V2's teacher
+# and judge with KIN-RAMP v3's ramped, relatedness-set kin share
+# (design/handoffs/pg-watch-2026-10-15.md; CHOICE-PROBE 2026-10-15 picked the Veilhound:
+# its hunting decisions have the largest judge spreads and its clone's entropy is 0.29 nats).
+# Written like config/lab/specs/score-v2-lj.toml, with every check printing PG-WATCH's
+# watchability readouts (holds, dithers, parked, idle; brain vs rules).
+#
+# CENTRE: the VH-BRAIN-DEATHS re-clone (job 1016-143426-vh-brain-deaths-56e7, 2026-10-16):
+# RECLONE-V3's recipe in this same world and ecology at the shipped masses, with founded
+# stores split own / 0.3 across the train seeds, so it labels fed packs beside hungry ones.
+# RECLONE-V3's hungry-only clone (885a) parked fed hounds inside the loftstriders' guard reach
+# and 2 of 4 died to kicks in the 2-minute smoke check; this one rests them as the rules do
+# (smoke in that job's run/run/smoke: deaths 0/0). Held-out (hungry seed 9) agreement: feed
+# 1.00, give_up .87, test .87, drive .90, rest 1.00, den .58, search .22, cut_off .32.
+# Binary: main 45874f05 (HOUND-WOUND, VH-LITTER and MASS-DEFAULT in: GUT-MASS bodies).
+#   scripts/lab/lab submit config/lab/specs/pg-v3-vh.toml
+#
+# World: the desktop's wide terrarium (640 x 128 x 96, 80 m ring), its [world] by --world and
+# its own [flora]/[fauna] by --ecology (config/training/pg-v3-vh-founding-2026-10-15.toml:
+# `base` = the wide preset, nothing else), so the founding is the preset's: one Veilhound pack
+# (4 adults, with a den) and two loftstriders founded together, area-scaled. Both files are
+# copied, in the repo's layout so `base` resolves, to runs/reclone-v3-2026-10-15/inputs/.
+# Kin file: config/training/pg-v3-vh-2026-10-15.toml (copy in runs/pg-v3-vh-2026-10-15/inputs/).
+# Size: 12 worlds on 12 threads (a 14-thread job never starts on the desktop under outside
+# load), one round per generation, 10-minute windows (the discount horizon is 300 s). The
+# smoke ran a fresh world's 2-minute window in ~15 s (~330 ticks/s per world on one thread),
+# so a 10-minute generation is ~1.5-5 min as the world fills: ~100-250 generations in 12 h.
+# The kin ramp spans 100 generations to fit. A 12-seed check every 10 generations (each check
+# founds its worlds, ~3.5 min, then runs brain and rules arms).
+# Read: python3 -I scripts/studies/pg_pilot_read.py --pg <out>/run --every 5
+name = "pg-v3-vh"
+kind = "command"
+binary = { commit = "45874f05", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
+argv = ["{bin}", "voxel-live-train",
+  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1016-143426-vh-brain-deaths-56e7/run/run/clone/chorister-two-layer.json",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
+  "--worlds", "12", "--threads", "12", "--pairs", "12", "--window-min", "10",
+  "--generations", "100000", "--wall", "43200", "--first-generation-seconds", "3600",
+  "--sigma", "0.05",
+  "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
+  "--check-every", "10", "--check-seeds", "21,22,23,24,25,26,27,28,29,30,31,32", "--check-seconds", "600",
+  "--check-scene-seeds", "101,102,103,104",
+  "--save-every", "5", "--out", "{out}/run"]
+cwd = "/home/wrysk/wryskware/cubarium"
+threads = 12
+mem_gb = 48
+hosts = ["desktop"]
+est_h = 12.5
+timeout_h = 14
+done_marker = "run/centres/final-chorister.json"
+priority = 1

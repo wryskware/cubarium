@@ -535,8 +535,24 @@ fn respire(fauna: &mut Fauna, i: usize, want: f64, kind: Respiration) -> (f64, f
 /// over every unit of its mineral and energy rather than keeping float dust. Returns the
 /// three currencies that left and how much organic matter came out of the structure.
 fn withdraw(a: &mut Animal, want: f64) -> (Taken, f64) {
+    let (fuel, tissue, from_body) = withdraw_parts(a, want);
+    (
+        Taken {
+            organic: fuel.organic + tissue.organic,
+            mineral: tissue.mineral,
+            energy: fuel.energy + tissue.energy,
+        },
+        from_body,
+    )
+}
+
+/// [`withdraw`] with its two parts kept apart: the fuel that left, the reserve and
+/// structure tissue that left, and the structure's share of that tissue. A receiver that
+/// books the parts into different stocks (a rider's fuel and reserve) takes each as it
+/// left, so no part is a difference of two rounded totals and none can come out negative.
+fn withdraw_parts(a: &mut Animal, want: f64) -> (Taken, Taken, f64) {
     if !(want > 0.0) {
-        return (Taken::default(), 0.0);
+        return (Taken::default(), Taken::default(), 0.0);
     }
     let fuel = take_fuel(a, want);
     let before = a.body + a.reserve;
@@ -546,7 +562,7 @@ fn withdraw(a: &mut Animal, want: f64) -> (Taken, f64) {
     let from_body = up.unpaid.min(a.body);
     let paid = up.from_reserve + from_body;
     if !(paid > 0.0) {
-        return (fuel, 0.0);
+        return (fuel, Taken::default(), 0.0);
     }
     a.body -= from_body;
     let share = |stock: f64| {
@@ -561,10 +577,11 @@ fn withdraw(a: &mut Animal, want: f64) -> (Taken, f64) {
     a.energy -= e;
     a.mineral -= m;
     (
+        fuel,
         Taken {
-            organic: fuel.organic + paid,
+            organic: paid,
             mineral: m,
-            energy: fuel.energy + e,
+            energy: e,
         },
         from_body,
     )
@@ -602,6 +619,11 @@ pub(crate) fn cap_fuel(fauna: &mut Fauna, i: usize) {
 /// `organic` out of the reserve, which must hold it, with the mineral and energy at the
 /// body's own density: a gestation instalment's and a clutch's one pro-rata rule.
 pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
+    // RESERVE-DUST: never past what the reserve holds. A caller's "must hold it" can miss
+    // by rounding (nursing splits one give across young by `room / rooms`, whose shares can
+    // sum a hair past it); what is not taken stays in the reserve, and the caller books
+    // the returned `organic`, which is what left.
+    let organic = organic.min(a.reserve).max(0.0);
     let before = a.body + a.reserve;
     let mineral = pro_rata(a.mineral, organic, before);
     let energy = pro_rata(a.energy, organic, before);
@@ -640,16 +662,20 @@ fn drain_riders(fauna: &mut Fauna) {
             .min(bear_per_s * fauna.animals[h].body);
         let want = rate * DT;
         let host = &mut fauna.animals[h];
-        let (fuel_before, energy_before) = (host.fuel, host.fuel_energy);
-        let (taken, from_body) = withdraw(host, want);
-        let fuel_taken = fuel_before - host.fuel;
-        let fuel_energy = energy_before - host.fuel_energy;
+        // RESERVE-DUST: the fuel and the tissue are taken as the host gave them. The
+        // reserve's share used to be `taken − (fuel before − fuel after)`, a difference of
+        // rounded totals: on a host holding far more fuel than the take, each tick's share
+        // was a hair off zero, the same way every tick, and a rider whose reserve its
+        // growth had spent to zero drifted below it.
+        let (fuel, tissue, from_body) = withdraw_parts(host, want);
+        let (fuel_taken, fuel_energy) = (fuel.organic, fuel.energy);
         if host.founder.is_some() && from_body > 0.0 {
             host.founder_state.feedback.structural_loss += from_body;
         }
-        fauna.ledger.parasite_taken_organic += taken.organic;
+        let taken_organic = fuel_taken + tissue.organic;
+        fauna.ledger.parasite_taken_organic += taken_organic;
         if let Some(f) = fauna.animals[h].founder {
-            fauna.ledger.rider_take_lost_by_founder[f.index()] += taken.organic;
+            fauna.ledger.rider_take_lost_by_founder[f.index()] += taken_organic;
         }
         let fuel_cap = body::effective_config(&fauna.config, &fauna.animals[r]).fuel_cap;
         let rider = &mut fauna.animals[r];
@@ -657,9 +683,9 @@ fn drain_riders(fauna: &mut Fauna) {
         let kept_energy = pro_rata(fuel_energy, fuel_kept, fuel_taken);
         rider.fuel += fuel_kept;
         rider.fuel_energy += kept_energy;
-        rider.reserve += taken.organic - fuel_taken;
-        rider.mineral += taken.mineral;
-        rider.energy += taken.energy - fuel_energy;
+        rider.reserve += tissue.organic;
+        rider.mineral += tissue.mineral;
+        rider.energy += tissue.energy;
         book_respired(fauna, fuel_taken - fuel_kept, Respiration::Digestion);
         fauna.ledger.heat_out += fuel_energy - kept_energy;
     }

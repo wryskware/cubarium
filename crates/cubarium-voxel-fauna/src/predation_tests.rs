@@ -20,8 +20,12 @@ use cubarium_voxel_flora::{Flora, FloraConfig, Site, Trophic};
 fn wound_per_hit(fauna: &Fauna, striker: u64, prey: u64) -> f64 {
     let s = animal(fauna, striker);
     let p = animal(fauna, prey);
-    let armour = fauna.config.founder(p.founder.expect("a lineage")).armour;
-    hunter(fauna).strike_power * (s.body / p.body) * (1.0 - armour)
+    let (sp, pp) = (
+        fauna.config.founder(s.founder.expect("a lineage")),
+        fauna.config.founder(p.founder.expect("a lineage")),
+    );
+    // Sizes, not bodies (SIZE-NOT-MASS): the lineages are built at different masses.
+    hunter(fauna).strike_power * (sp.size(s.body) / pp.size(p.body)) * (1.0 - pp.armour)
 }
 
 /// A strike world: the plain, an empty plant layer and the hunting table.
@@ -287,7 +291,8 @@ fn only_prey_inside_the_capsule_and_the_window_is_struck() {
         let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, young);
         let (lj_body, prey_body) = (animal(&fauna, lj).body, animal(&fauna, prey).body);
         assert!(lj_body >= fauna.config.founder(Founder::Lanternjaw).core.body_min);
-        assert_eq!(prey_body > 1.5 * lj_body, !struck);
+        let size = |f: Founder, body: f64| fauna.config.founder(f).size(body);
+        assert_eq!(size(Founder::Browser, prey_body) > 1.5 * size(Founder::Lanternjaw, lj_body), !struck);
         place(&mut fauna, lj, STRIKER_X, LANE_Z, EAST);
         // Inside the young body's own capsule: its jaw is at most half its length ahead.
         let length = fauna

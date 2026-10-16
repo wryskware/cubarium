@@ -106,7 +106,7 @@ fn mass_scale_multiplies_the_seven_absolute_quantities_and_nothing_else() {
     );
     assert_eq!(
         base.founder(b).mass_scale,
-        cubarium_voxel_fauna::SHIPPED_MASS_SCALE
+        cubarium_voxel_fauna::shipped_mass_scale(b)
     );
 
     // Shared and per-lineage multiply; the shared key reaches the shredder's eggs too.
@@ -347,6 +347,10 @@ fn a_centre_is_refused_at_another_mass() {
     assert!(super::search::check_mass(&[(Founder::Browser, gru.clone())], &shipped).is_ok());
     assert!(super::search::check_mass(&[(Founder::Browser, gru)], &heavy).is_err());
     assert!(super::search::check_mass(&[(Founder::Browser, heur)], &heavy).is_ok());
+    // The one-lineage form a choice probe uses on a save's own mass.
+    let m = Founder::Browser.manifest().mass_scale;
+    assert!(super::search::check_lineage_mass(Founder::Browser, m).is_ok());
+    assert!(super::search::check_lineage_mass(Founder::Browser, 2.0 * m).is_err());
 }
 
 /// Round 2's centres are contract v2: refused by name, strict and as a transfer, for
@@ -381,32 +385,33 @@ fn the_check_reads_a_host_world_file() {
     assert_eq!(small, super::world::training_config());
 }
 
-/// The shipped x30 body against the x1 placeholder: the bite's K is the x1 K (the food it
-/// is measured against is not scaled), and the other mass-scaled quantities are x30.
+/// The shipped body against the x1 placeholder: the bite's K is the x1 K (the food it
+/// is measured against is not scaled), and the other mass-scaled quantities are x its
+/// lineage's shipped mass scale.
 #[test]
-fn at_x30_the_bites_k_is_the_x1_k_and_the_rest_scale() {
-    let k = cubarium_voxel_fauna::SHIPPED_MASS_SCALE;
-    assert_eq!(k, 30.0);
+fn at_the_shipped_mass_the_bites_k_is_the_x1_k_and_the_rest_scale() {
     for f in Founder::ALL {
-        let (x1, x30) = (
+        let k = cubarium_voxel_fauna::shipped_mass_scale(f);
+        let (x1, shipped) = (
             cubarium_voxel_fauna::FounderPhysiology::placeholder(f).core,
             cubarium_voxel_fauna::FounderPhysiology::frozen(f).core,
         );
-        assert_eq!(x30.bite_half_stock, x1.bite_half_stock, "{f:?}: K");
-        for ((name, v), (_, v0)) in absolutes(&x30).into_iter().zip(absolutes(&x1)) {
+        assert_eq!(shipped.bite_half_stock, x1.bite_half_stock, "{f:?}: K");
+        for ((name, v), (_, v0)) in absolutes(&shipped).into_iter().zip(absolutes(&x1)) {
             assert!(
                 (v - k * v0).abs() <= 1e-12 * v.abs().max(1.0),
                 "{f:?} {name}: {v} vs {k} x {v0}"
             );
         }
     }
-    let (x1, x30) = (
+    let k = cubarium_voxel_fauna::shipped_mass_scale(Founder::Browser);
+    let (x1, shipped) = (
         cubarium_voxel_fauna::FaunaConfig::placeholder().frondgrazer,
         FaunaConfig::default().frondgrazer,
     );
     assert_eq!(
-        x30.bite_half_stock, x1.bite_half_stock,
+        shipped.bite_half_stock, x1.bite_half_stock,
         "the placeholder species' K"
     );
-    assert!((x30.body_max - k * x1.body_max).abs() < 1e-12);
+    assert!((shipped.body_max - k * x1.body_max).abs() <= 1e-12 * shipped.body_max);
 }
