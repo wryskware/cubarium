@@ -249,7 +249,7 @@ fn the_brain_check_reads_both_arms_on_matched_starts() {
     let path = two_layer_centre(f, "lj-check");
     let s = spec("lj-check", vec![(f, path.clone())]);
     let driver = Lineage::load(&s, f, &path).unwrap().driver(&s).unwrap();
-    let c = CheckSpec { every: 1, seeds: vec![1, 2], seconds: 5, scene_seeds: vec![1], threads: 2 };
+    let c = CheckSpec { every: 1, seeds: vec![1, 2], seconds: 5, scene_seeds: vec![1], threads: 2, founded_fullness: Vec::new() };
     let found = |seed: u64| -> Result<Sim, String> { Ok(mode_scenes::found(&mode_scenes::Config::default(), ModeScene::Feed, seed)?.sim) };
     let r = check(f, &driver, 3, &c, &crate::es::voxel::pg::JudgeKnobs::default(), &crate::es::voxel::pg::WatchKnobs::default(), &found);
     assert_eq!((r.heuristic.len(), r.brain.len()), (2, 2), "{:?}", r.skipped);

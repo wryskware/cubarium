@@ -55,12 +55,58 @@ pub struct CheckSpec {
     pub scene_seeds: Vec<u64>,
     /// Worker threads (one world or scene at a time each).
     pub threads: usize,
+    /// PG-CHECK-HUNGRY (`--check-founded-fullness`): the checked lineage's stores at each
+    /// live arm's start, as a fraction of capacity (reserve and stomach, as
+    /// `two_layer_clone`'s `founded_fullness=`), split across [`CheckSpec::seeds`]: the
+    /// `i`-th seed takes item `i mod n` ([`founded_fullness_of`]); a `None` item (`own`)
+    /// keeps the founding's own stores. Both arms of a seed get the same, so pairs stay
+    /// matched. Empty (the default): the founding's own stores, as before.
+    pub founded_fullness: Vec<Option<f64>>,
+}
+
+/// Parse `--check-founded-fullness`: comma-separated fractions in `0..=1` or `own`
+/// (`two_layer_clone`'s `founded_fullness=` form).
+pub fn parse_founded_fullness(v: &str) -> Result<Vec<Option<f64>>, String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(|x| match x {
+            "own" => Ok(None),
+            _ => x
+                .parse::<f64>()
+                .ok()
+                .filter(|f| (0.0..=1.0).contains(f))
+                .map(Some)
+                .ok_or_else(|| format!("founded fullness: {x} is neither a fraction in 0..=1 nor `own`")),
+        })
+        .collect()
+}
+
+/// The fullness item for `seed` ([`CheckSpec::founded_fullness`]): the `i`-th of `seeds`
+/// takes item `i mod n`; `None` with no list, an `own` item or a seed not in `seeds`.
+pub fn founded_fullness_of(list: &[Option<f64>], seeds: &[u64], seed: u64) -> Option<f64> {
+    if list.is_empty() {
+        return None;
+    }
+    seeds.iter().position(|&s| s == seed).and_then(|i| list[i % list.len()])
+}
+
+/// Set every body of `f` in `sim` to `full` of its store capacity (reserve and stomach,
+/// [`cubarium_voxel_fauna::Fauna::set_reserve_fraction`] and
+/// [`cubarium_voxel_fauna::Fauna::set_arrival_stomach`]); the bodies set.
+pub fn set_lineage_fullness(sim: &mut Sim, f: Founder, full: f64) -> usize {
+    let ids: Vec<u64> = sim.fauna().view().animals.iter().filter(|a| a.founder == Some(f)).map(|a| a.id).collect();
+    let fauna = sim.fauna_mut();
+    ids.into_iter().filter(|&id| fauna.set_reserve_fraction(id, full) & fauna.set_arrival_stomach(id, full)).count()
 }
 
 /// One arm on one live seed.
 #[derive(Clone, Debug, Serialize)]
 pub struct LiveArm {
     pub seed: u64,
+    /// The lineage's starting stores as a fraction of capacity
+    /// ([`CheckSpec::founded_fullness`]); `None`: the founding's own.
+    pub founded_fullness: Option<f64>,
     pub bodies_start: usize,
     pub bodies_end: usize,
     pub deaths: u64,
@@ -483,6 +529,7 @@ fn awake(a: &cubarium_voxel_fauna::Animal) -> bool {
 fn live_arm(
     mut sim: Sim,
     seed: u64,
+    founded_fullness: Option<f64>,
     f: Founder,
     driver: Option<&EpisodeDriver>,
     seconds: u64,
@@ -531,6 +578,7 @@ fn live_arm(
         .collect();
     LiveArm {
         seed,
+        founded_fullness,
         bodies_start,
         bodies_end,
         deaths: deaths_end.saturating_sub(deaths_start),
@@ -564,9 +612,13 @@ pub fn check(
     // Live arms: every (seed, arm) on its own worker.
     let jobs: Vec<(u64, bool)> = spec.seeds.iter().flat_map(|&s| [(s, false), (s, true)]).collect();
     let runs: Vec<Result<(LiveArm, HoldTally), String>> = crate::es::voxel::live::trainer::parallel(jobs.clone(), spec.threads, |(seed, brain)| {
-        let sim = found(seed)?;
+        let mut sim = found(seed)?;
+        let full = founded_fullness_of(&spec.founded_fullness, &spec.seeds, seed);
+        if let Some(full) = full {
+            set_lineage_fullness(&mut sim, f, full);
+        }
         let mut holds = HoldTally::new(menu.named.len());
-        let arm = live_arm(sim, seed, f, brain.then_some(driver), spec.seconds, judge, watch, &mut holds);
+        let arm = live_arm(sim, seed, full, f, brain.then_some(driver), spec.seconds, judge, watch, &mut holds);
         Ok((arm, holds))
     });
     let (mut h_arms, mut b_arms) = (Vec::new(), Vec::new());
@@ -669,7 +721,20 @@ pub fn summary_line(r: &CheckReport) -> String {
         diet_text(&r.diet_heuristic),
         prey_text(&r.diet_brain, &r.numbers_brain),
         prey_text(&r.diet_heuristic, &r.numbers_heuristic),
-    )
+    ) + &fullness_text(r)
+}
+
+/// `; fullness 21:0.30, 22:own` when any arm started at a set fullness; empty otherwise
+/// (today's line).
+fn fullness_text(r: &CheckReport) -> String {
+    if r.heuristic.iter().chain(&r.brain).all(|a| a.founded_fullness.is_none()) {
+        return String::new();
+    }
+    let mut seeds: Vec<(u64, Option<f64>)> = r.heuristic.iter().chain(&r.brain).map(|a| (a.seed, a.founded_fullness)).collect();
+    seeds.sort_by_key(|x| x.0);
+    seeds.dedup_by_key(|x| x.0);
+    let items: Vec<String> = seeds.iter().map(|(s, f)| f.map_or(format!("{s}:own"), |f| format!("{s}:{f:.2}"))).collect();
+    format!("; fullness {}", items.join(", "))
 }
 
 /// The watchability readouts, brain/rules.
