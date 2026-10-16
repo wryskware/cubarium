@@ -906,6 +906,17 @@ an already isolated prey). The heuristics add local memory:
   and a trained brain would currently have no reward for that since it doesnt actually count or
   save 'experiences'". First the family must move: "loftstriders still parked at the same spot
   forever. like they need to graze and move on" (LS-ROAM).
+  - **CALF-ROAM read (2026-10-15).** Four arms on 7 wide worlds × 4 h each, from settled
+    saves, one calf per grown loftstrider (about twice natural; run before LIFESPAN). Arms a–c
+    raised `young.lost_s[1]` 15/30/120 s and `excursion_per_h[1]` 6/8/16. The extra straying
+    had no measurable effect on kills: loftstriders killed (all calves) were 4/3/1/2 in 28
+    world-h (base/a/b/c), about 1.4/1.1/0.4/0.7 a world-year, near the target in every arm.
+    Kills came from calves near the family (seed 3, calves never past 21 m), not strays. On
+    base defaults calves already reach the 40 m excursion limit and are out of their mother's
+    sight about a seventh of the time. Parent's call: defaults stay. Off target: hounds kicked
+    dead 1.4–2.5 a world-year (target 0.2–0.5); in seed 2 every grown hound died to kicks in
+    every arm (HOUND-KICKS, `design/handoffs/hound-kicks-2026-10-15.md`). The "standoffs"
+    column counted every hound's break-off on any prey, so the standoff rate wasn't readable.
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
