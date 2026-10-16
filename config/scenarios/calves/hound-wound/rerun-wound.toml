@@ -5,13 +5,14 @@
 # calf per grown loftstrider at 600 s (ls-calf-roam.toml), 4 world-hours. Reads hounds kicked
 # dead per world-year against topic 8's 0.2-0.5 and pack_standoffs_loftstrider. Submit from
 # the worktree root:
+# parallel 7 (x 2 threads: one L3 group holds 14), so the eighth seed runs second.
 #   scripts/lab/lab submit config/scenarios/calves/hound-wound/rerun-wound.toml
 # Read: python3 -I scripts/studies/calf-roam-read.py --worlds runs/lab/<job id>
 kind = "batch"
 name = "hound-wound-rerun"
 hosts = ["eidolon", "desktop"]
-parallel = 8
-est_h = 3.0
+parallel = 7
+est_h = 6.0
 binary = { tree = ".", commit = "d6a90f3e" }
 args = [
   "--arm", "wound=edit=config/scenarios/calves/ls-calf-roam.toml",
