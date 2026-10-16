@@ -1113,6 +1113,20 @@ enum Command {
         /// The checks' staged scene seeds.
         #[arg(long, default_value = "101,102,103,104")]
         check_scene_seeds: String,
+        /// PG-CHECK-HUNGRY: the checked lineage's stores at each live check arm's start, as
+        /// fractions of capacity or `own`, comma-separated (`two_layer_clone`'s
+        /// `founded_fullness=` form), split across `--check-seeds` (seed i takes item
+        /// i mod n), the same in both arms. Unset (the default): the founding's own stores.
+        #[arg(long)]
+        check_founded_fullness: Option<String>,
+        /// PG-CHECK-HUNGRY: run one check of each `--centre` (a saved centre, e.g. a run's
+        /// `centres/*.json`) on the `--check-*` options and exit: no training worlds, no
+        /// generations. Its line goes to the console and `--out`/checks.jsonl (appended).
+        #[arg(long)]
+        check_only: bool,
+        /// The generation a `--check-only` check is labelled with (label only).
+        #[arg(long, default_value_t = 0)]
+        check_generation: u32,
         /// BRAIN-FIX training top-up, `LINEAGE=N[:FULLNESS]`, repeatable: after every
         /// founding, that lineage is brought up to N grown bodies on its heuristic (the
         /// lanternjaw, which the training worlds found none of).
@@ -2299,6 +2313,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             check_seeds,
             check_seconds,
             check_scene_seeds,
+            check_founded_fullness,
+            check_only,
+            check_generation,
             top_up,
         } => {
             // A scenario map (`base = "<file>"`) is resolved through its chain, so its
@@ -2343,18 +2360,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 resume,
                 curiosity: es::voxel::live::curiosity::Curiosity::from_flag(curiosity.as_deref())?,
                 kin: es::voxel::kin::KinConfig::from_flag(kin.as_deref())?,
-                check: (check_every > 0).then(|| -> Result<_, String> {
+                check: (check_every > 0 || check_only).then(|| -> Result<_, String> {
                     Ok(es::voxel::two_layer::check::CheckSpec {
                         every: check_every,
                         seeds: parse_seed_list(&check_seeds)?,
                         seconds: check_seconds,
                         scene_seeds: parse_seed_list(&check_scene_seeds)?,
                         threads,
+                        founded_fullness: check_founded_fullness
+                            .as_deref()
+                            .map(es::voxel::two_layer::check::parse_founded_fullness)
+                            .transpose()?
+                            .unwrap_or_default(),
                     })
                 }).transpose()?,
                 top_up: top_up.iter().map(|s| es::voxel::live::world::TopUp::parse(s)).collect::<Result<_, _>>()?,
             };
-            es::voxel::live::trainer::train(&spec)?;
+            if check_only {
+                es::voxel::live::trainer::check_only(&spec, check_generation)?;
+            } else {
+                es::voxel::live::trainer::train(&spec)?;
+            }
             Ok(())
         }
         Command::VoxelTrain {

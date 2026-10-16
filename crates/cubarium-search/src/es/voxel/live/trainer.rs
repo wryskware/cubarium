@@ -1140,6 +1140,27 @@ fn train_inner(spec: &LiveSpec, run: &std::sync::Arc<super::staging::Run>) -> Re
     Ok(records)
 }
 
+/// PG-CHECK-HUNGRY: one check of every two-layer centre in `spec.centres` (a saved centre,
+/// e.g. a run's `centres/*.json`), labelled `generation`, appended to `spec.out`'s
+/// `checks.jsonl` and printed; no training worlds are founded and nothing trains.
+pub fn check_only(spec: &LiveSpec, generation: u32) -> Result<(), String> {
+    if spec.check.is_none() {
+        return Err("--check-only needs the check's options".into());
+    }
+    cubarium_voxel::world::set_thread_override(1);
+    std::fs::create_dir_all(&spec.out).map_err(|e| format!("cannot create {}: {e}", spec.out.display()))?;
+    let lineages = spec.centres.iter().map(|(f, path)| Lineage::load(spec, *f, path)).collect::<Result<Vec<_>, _>>()?;
+    if !lineages.iter().any(|l| matches!(l.template, BrainFile::TwoLayer(_))) {
+        return Err("--check-only checks two-layer centres; none was given".into());
+    }
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(spec.out.join("checks.jsonl"))
+        .map_err(|e| format!("cannot write the check log: {e}"))?;
+    run_checks(spec, &lineages, generation, &mut log)
+}
+
 /// Run the brain checks of every two-layer lineage at `generation` and log them
 /// ([`LiveSpec::check`]). The check's worlds are founded as the training worlds are, on
 /// the check's own seeds, and never touch a training world.
