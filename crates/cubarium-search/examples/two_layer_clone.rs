@@ -8,7 +8,7 @@
 //!     scene_seeds=1,2,3,4,5,6,7,8 scene_heldout=101,102,103,104 refit_rounds=1 \
 //!     closed_seeds=21,22 closed_s=300 updates=300 workers=8 out=DIR \
 //!     [fullness=F] [also=LINEAGE=N[:FULLNESS],...] [scenario=PATH] [hound_every_s=S hound_m=M] \
-//!     [world=HOST.toml|PRESET] [ecology=PATH] [founded_fullness=F]
+//!     [world=HOST.toml|PRESET] [ecology=PATH] [founded_fullness=F[,F|own...]]
 //! ```
 //!
 //! 1. **Record** each seed's training world (`small`, still water, default founders) under
@@ -61,6 +61,13 @@
 //! does for topped-up ones; `Fauna::set_reserve_fraction`, `Fauna::set_arrival_stomach`), so a
 //! founded Veilhound pack records hungry, hunting, rather than resting off its full arrival
 //! stores; unset, the founding's own stores.
+//!
+//! VH-BRAIN-DEATHS: `founded_fullness=0.3,own` (a list) splits the founded stores across the
+//! seeds, so the clone labels fed packs (rest, den) beside hungry ones: the `i`-th of
+//! `train_seeds` takes the `(i mod n)`-th item, and any other seed (the held-out seed, the
+//! closed-loop reads) the `(seed mod n)`-th. `own` is the founding's own stores (the state
+//! `voxel-live-train`'s worlds and checks found). One value is the single-value form, every
+//! seed alike, as before.
 
 
 use cubarium_search::es::voxel::live::{self, balance, ecology::EcologyParams, world};
@@ -108,8 +115,34 @@ static HOUNDS: std::sync::OnceLock<(u64, f64)> = std::sync::OnceLock::new();
 static WORLD: std::sync::OnceLock<(cubarium_voxel::Config, EcologyParams)> = std::sync::OnceLock::new();
 
 /// RECLONE-V3: the founded bodies' stores as a fraction of capacity (`founded_fullness=`;
-/// unset: `None`, the founding's own).
-static FOUNDED_FULLNESS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+/// unset: empty, the founding's own). VH-BRAIN-DEATHS: a list split across the seeds
+/// ([`founded_fullness_of`]); a `None` item is the founding's own (`own`).
+static FOUNDED_FULLNESS: std::sync::OnceLock<Vec<Option<f64>>> = std::sync::OnceLock::new();
+
+/// The train seeds in their order, for [`founded_fullness_of`].
+static TRAIN_SEEDS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+/// `founded_fullness=`'s item for `seed` (module docs): the `i`-th train seed's is item
+/// `i mod n`, another seed's item `seed mod n`; `None` with no list or an `own` item.
+fn founded_fullness_of(list: &[Option<f64>], train: &[u64], seed: u64) -> Option<f64> {
+    if list.is_empty() {
+        return None;
+    }
+    let i = train.iter().position(|&s| s == seed).unwrap_or((seed % list.len() as u64) as usize);
+    list[i % list.len()]
+}
+
+/// Parse `founded_fullness=`: comma-separated fractions in `0..=1` or `own`.
+fn parse_founded_fullness(v: &str) -> Result<Vec<Option<f64>>, String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(|x| match x {
+            "own" => Ok(None),
+            _ => x.parse::<f64>().ok().filter(|f| (0.0..=1.0).contains(f)).map(Some).ok_or_else(|| format!("founded_fullness: {x} is neither a fraction nor `own`")),
+        })
+        .collect()
+}
 
 /// `world=` and `ecology=`: the live worlds' config and ecology (module docs).
 fn world_and_ecology(world: Option<&str>, ecology: Option<&str>) -> Result<(cubarium_voxel::Config, EcologyParams), String> {
@@ -161,7 +194,8 @@ fn found(seed: u64, f: Founder, bodies: usize) -> Result<cubarium_voxel_sim::Sim
         eprintln!("# seed {seed}: {placed} {} placed beside it", t.founder.name());
     }
     let founded = lineage_ids(&sim, f);
-    if let Some(full) = FOUNDED_FULLNESS.get().copied().flatten() {
+    let full = founded_fullness_of(FOUNDED_FULLNESS.get().map(Vec::as_slice).unwrap_or_default(), TRAIN_SEEDS.get().map(Vec::as_slice).unwrap_or_default(), seed);
+    if let Some(full) = full {
         for &id in &founded {
             let fauna = sim.fauna_mut();
             assert!(fauna.set_reserve_fraction(id, full) && fauna.set_arrival_stomach(id, full), "founded body {id}");
@@ -351,9 +385,8 @@ fn main() {
     let fullness: Option<f64> = arg(&args, "fullness").map(|v| v.parse().expect("fullness: a fraction"));
     assert!(fullness.is_none_or(|x| (0.0..=1.0).contains(&x)), "fullness is a fraction");
     FULLNESS.set(fullness).expect("set once");
-    let founded_fullness: Option<f64> = arg(&args, "founded_fullness").map(|v| v.parse().expect("founded_fullness: a fraction"));
-    assert!(founded_fullness.is_none_or(|x| (0.0..=1.0).contains(&x)), "founded_fullness is a fraction");
-    FOUNDED_FULLNESS.set(founded_fullness).expect("set once");
+    let founded_fullness: Vec<Option<f64>> = arg(&args, "founded_fullness").map(|v| parse_founded_fullness(v).expect("founded_fullness")).unwrap_or_default();
+    FOUNDED_FULLNESS.set(founded_fullness.clone()).expect("set once");
     let also: Vec<world::TopUp> = arg(&args, "also")
         .map(|v| v.split(',').filter(|x| !x.is_empty()).map(|x| world::TopUp::parse(x).expect("also: LINEAGE=N[:FULLNESS]")).collect())
         .unwrap_or_default();
@@ -389,6 +422,7 @@ fn main() {
 
     // 1. Live training worlds, each on its own thread (each world single-threaded).
     let train_seeds = seeds(&args, "train_seeds", "1,2,3");
+    TRAIN_SEEDS.set(train_seeds.clone()).expect("set once");
     let heldout_seed = num(&args, "heldout_seed", 9u64);
     let live_seeds: Vec<u64> = train_seeds.iter().copied().chain(std::iter::once(heldout_seed)).collect();
     let mut recorded: Vec<(u64, Result<Vec<TrajectoryRecord>, String>)> =
@@ -580,7 +614,8 @@ fn main() {
 
     let summary = json!({
         "founder": f.name(),
-        "bodies": bodies, "fullness": fullness, "also": also.iter().map(|t| json!({"founder": t.founder.name(), "bodies": t.bodies, "fullness": t.fullness})).collect::<Vec<_>>(), "scenario": scenario_path, "world": world_arg, "ecology": ecology_arg, "founded_fullness": founded_fullness, "hound_every_s": hounds.0, "hound_m": hounds.1, "record_s": record_s, "closed_s": closed_s, "alt_period_s": alt_period_s, "alt_len_s": alt_len_s,
+        "bodies": bodies, "fullness": fullness, "also": also.iter().map(|t| json!({"founder": t.founder.name(), "bodies": t.bodies, "fullness": t.fullness})).collect::<Vec<_>>(), "scenario": scenario_path, "world": world_arg, "ecology": ecology_arg, "founded_fullness": founded_fullness,
+        "founded_fullness_by_seed": live_seeds.iter().map(|&s| json!({"seed": s, "fullness": founded_fullness_of(&founded_fullness, &train_seeds, s)})).collect::<Vec<_>>(), "hound_every_s": hounds.0, "hound_m": hounds.1, "record_s": record_s, "closed_s": closed_s, "alt_period_s": alt_period_s, "alt_len_s": alt_len_s,
         "scene_s": scene_cfg.duration_s, "scene_seeds": scene_seeds, "scene_heldout": scene_heldout, "refit_rounds": refit_rounds,
         "train_labels": train_labels,
         "samples": {"train_teacher": samples(&train, RecordSource::Teacher), "train_alternative_mode": samples(&train, RecordSource::AlternativeMode),
