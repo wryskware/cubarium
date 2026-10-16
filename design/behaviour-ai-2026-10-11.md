@@ -1001,6 +1001,13 @@ an already isolated prey). The heuristics add local memory:
   each for the loftstrider and Veilhound. Parent's call: the next PG run is on the Veilhound,
   re-cloned on the current hound rules, with the watchability readouts (PG-WATCH,
   `design/handoffs/pg-watch-2026-10-15.md`).
+  - **Correction (same day).** The loftstrider and Veilhound probes are unreliable. Their clones
+    (35ba, 8090) were trained at the code-default body mass (x30), but the probes ran them on
+    the wide world's GUT-MASS saves (loftstrider 9000, Veilhound 4500), so their own-body senses
+    read 150–300× off. The trainer refuses that pairing (`check_mass`); choice_probe didn't
+    check. Only the lanternjaw read stands (its probe ran in its own training worlds).
+    Every clone so far was trained at x30, not at the real world's masses, so the pilot
+    choice waits until the clones are retrained at the shipped masses and the two probes rerun.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
