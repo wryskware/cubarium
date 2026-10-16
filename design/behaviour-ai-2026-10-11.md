@@ -1032,6 +1032,17 @@ an already isolated prey). The heuristics add local memory:
     spreads are large (5–117) and the clone was beaten in 1 of 2–3; the loftstrider's held rest
     42 and graze 20. Parent's call: the Veilhound stays the PG pilot; probe its hunting moments
     on their own before reading anything into the PG run.
+  - **PG-V3 smoke: the clone kills fed hounds (2026-10-16).** In the smoke's 2-minute paired
+    check (seed 21) the rules kept a fed pack resting (4 of 4 alive); the clone held give up
+    (49%) and search (39%) and 2 of 4 hounds died. VH-BRAIN-DEATHS
+    (`design/handoffs/vh-brain-deaths-2026-10-16.md`) traced both deaths to loftstrider kicks
+    (three kicks of ~0.35 kill; two adults can land two at once): under the brain, give up's
+    movement comes only from the learned bottom layer, which, off its training distribution
+    (it never saw a fed pack), rests or walks within the guard's 6 m reach, where the rules'
+    `rest_off` walks 8 m away first. No rule bug. Fix under test: the clone now labels a mix of
+    founded stores (`founded_fullness=own,0.3`), so it sees fed packs; re-clone + smoke chained
+    (job 1016-143426-vh-brain-deaths-56e7). If clone-driven hounds still die, the next question
+    is whether give up's keep-clear walk stays a rule beneath the learned layer.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
