@@ -1,0 +1,19 @@
+# PG-V3 (Veilhound) founding: the shipped ecology with the wide terrarium's founding of the
+# Veilhound pack and the loftstrider family, as a parameter file (`--ecology` on
+# voxel-live-train; every other number the shipped default).
+#
+# Why not the wide config's own [flora]/[fauna]: config/desktop/terrarium-wide.toml carries
+# GUT-MASS bodies (the Veilhound at mass_scale 4500), while the shipped default, and so the
+# clone (8090 and the v3 re-clone, made in the small preset on the default ecology), is at
+# 30. voxel-live-train refuses a centre in a world of another mass (check_mass). The founding
+# lines below are copied from terrarium-wide.toml.
+[fauna.founders.chorister]
+founding_count = 1 # packs of pack_size (shipped 4) adults, with a den
+
+[fauna.founders.loftstrider]
+founding_together = true
+founding_min_region_faces = 500
+founding_count = 2
+
+[fauna.founding]
+reference_land_m2 = 346.0 # counts scale with the world's dry support area, as on the wide display

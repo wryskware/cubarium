@@ -1,0 +1,39 @@
+# VH-RECLONE v3: the Veilhound's two-layer clone re-made on main's current hound rules
+# (VH-PUPS 48d79e5c, HOUND-WOUND 5d7a713c: a badly kicked hound lies up), for the PG-V3 run
+# (config/lab/specs/pg-v3-vh.toml, whose CENTRE placeholder takes this job's
+# <out>/run/chorister-two-layer.json). The argv is job 1013-133559-vh-route-full-16-8090's
+# (the clone in use, rules of 2026-10-13; its launch record
+# runs/lab/1013-133559-vh-route-full-16-8090/.lab/run/launch.json), the binary rebuilt from
+# branch pg-watch (main ede52578 plus readouts only: no rule change). 8090 took 9 minutes.
+#   scripts/lab/lab submit config/lab/specs/vh-reclone-v3.toml
+name = "vh-reclone-v3"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch", commit = "9f88b686feb7cdc7b28748f4c873c23bd26950e9", name = "two_layer_clone", package = "cubarium-search", example = "two_layer_clone" }
+argv = ["{bin}",
+  "founder=chorister",
+  "fullness=0.3",
+  "train_seeds=1,2,3,4,5,6,7,8,10,11,12,13,14,15,16,17",
+  "heldout_seed=9",
+  "record_s=600",
+  "scene_seeds=1,2,3,4,5,6,7,8",
+  "scene_heldout=101,102,103,104",
+  "refit_rounds=1",
+  "refit_updates=200",
+  "closed_record_s=300",
+  "closed_seeds=21,22,31,32",
+  "closed_s=300",
+  "updates=400",
+  "workers=8",
+  "bodies=8",
+  "alt_period_s=60",
+  "alt_len_s=20",
+  "confusion=1",
+  "dump=1",
+  "out={out}/run"]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 8
+mem_gb = 16
+est_h = 0.3
+timeout_h = 1.5
+done_marker = "run/chorister-two-layer.json"
