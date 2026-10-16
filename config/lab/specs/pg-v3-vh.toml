@@ -5,18 +5,22 @@
 # Written like config/lab/specs/score-v2-lj.toml, with every check printing PG-WATCH's
 # watchability readouts (holds, dithers, parked, idle; brain vs rules).
 #
-# BEFORE SUBMITTING: replace CENTRE below with the re-clone's output,
-#   <vh-reclone-v3 out>/run/chorister-two-layer.json  (config/lab/specs/vh-reclone-v3.toml)
-# and repin `binary` to main once pg-watch is merged if wanted (the readouts are on pg-watch).
+# CENTRE: the RECLONE-V3 chain's Veilhound clone (config/lab/specs/reclone-v3-vh.toml), labelled
+# in this same world and ecology at the shipped masses; the path is that job's output. Submit
+# once its clone stage has written the centre (the chain's status file says "clone done").
+# Binary: main fca91fda (pg-watch merged at b48bf1b1; MASS-DEFAULT 0df595f3 in, so the code's
+# default bodies, the clone's manifest and this world's bodies are all GUT-MASS).
 #   scripts/lab/lab submit config/lab/specs/pg-v3-vh.toml
 #
-# World: the desktop's wide terrarium's [world] (640 x 128 x 96, 80 m ring; the world
-# CHOICE-PROBE's Veilhound forked from) on the shipped ecology plus the wide founding of one
-# Veilhound pack (shipped pack_size 4, with a den) and two loftstriders founded together,
-# area-scaled (config/training/pg-v3-vh-founding-2026-10-15.toml). Not the wide config's
-# own [fauna]: its GUT-MASS Veilhound is at mass 4500, the clone at 30, and the trainer
-# refuses that pairing (the first smoke, job 1015-204003-pg-v3-vh-smoke-4a55, did). Both
-# files copied to runs/pg-v3-vh-2026-10-15/inputs (stable while the branch is unmerged).
+# World: the desktop's wide terrarium (640 x 128 x 96, 80 m ring; the world CHOICE-PROBE's
+# Veilhound forked from), its [world] by --world and its own [flora]/[fauna] by --ecology
+# (config/training/pg-v3-vh-founding-2026-10-15.toml: `base` = the wide preset, nothing
+# else), so the founding is the preset's: one Veilhound pack (4 adults, with a den) and two
+# loftstriders founded together, area-scaled. RECLONE-V3 (2026-10-15): training worlds take
+# the shipped preset's ecology (the ecology thread's call); the earlier draft's code-default
+# ecology at a mass-30 clone is gone (MASS-DEFAULT made the default bodies the preset's).
+# Both files copied, in the repo's layout so `base` resolves, to
+# runs/reclone-v3-2026-10-15/inputs/config/{desktop,training}/ (main fca91fda's preset).
 # No top-up: the founding has the pack.
 # Kin file: config/training/pg-v3-vh-2026-10-15.toml (kin-ramp-v3 moved to the Veilhound).
 # Size: 14 worlds on 14 threads (one round per generation), 10-minute windows (a hunt runs
@@ -28,11 +32,11 @@
 # Read: python3 -I scripts/studies/pg_pilot_read.py --pg <out>/run --every 5
 name = "pg-v3-vh"
 kind = "command"
-binary = { commit = "9f88b686feb7cdc7b28748f4c873c23bd26950e9", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/pg-watch" }
+binary = { commit = "fca91fda", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
 argv = ["{bin}", "voxel-live-train",
   "--centre", "chorister=CENTRE",
-  "--world", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/terrarium-wide.toml",
-  "--ecology", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-founding-2026-10-15.toml",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
   "--worlds", "14", "--threads", "14", "--pairs", "14", "--window-min", "10",
   "--generations", "100000", "--wall", "43200", "--first-generation-seconds", "3600",
   "--sigma", "0.05",

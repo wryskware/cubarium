@@ -1,3 +1,6 @@
-# Relative to the shipped mass (x30 since 2026-09-29): every founder 100x heavier again. Audit round step 2 used it from x1.
+# A multiplier on the code's default bodies, every founder 100x heavier again. Since MASS-DEFAULT (main
+# 0df595f3, 2026-10-15) those are the shipped GUT-MASS bodies: the common x30 times each lineage's gut
+# factor (Veilhound 4500, loftstrider and frondgrazer 9000, the rest 60; `shipped_mass_scale(f)`).
+# Audit round step 2 used it from x1; before MASS-DEFAULT it was relative to a shared x30.
 [ecology]
 "founder.mass_scale" = 100
