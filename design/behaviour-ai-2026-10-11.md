@@ -917,6 +917,15 @@ an already isolated prey). The heuristics add local memory:
     dead 1.4–2.5 a world-year (target 0.2–0.5); in seed 2 every grown hound died to kicks in
     every arm (HOUND-KICKS, `design/handoffs/hound-kicks-2026-10-15.md`). The "standoffs"
     column counted every hound's break-off on any prey, so the standoff rate wasn't readable.
+  - **A kicked hound stops hunting (Wrysk, 2026-10-15: "yeah lets do B").** HOUND-KICKS
+    (merged 3cf0f8de) traced the deaths to worlds where the den sits by the family's beds: a
+    hungry hound lunges at a calf, takes a kick, gives up, then lingers at the edge of the
+    guard's reach (or pinned at the strip's end, now fixed) and is kicked to death; wounded
+    hounds kept starting new tests. His call: a badly wounded hound starts no new hunt until
+    it heals, and backs away from the kicker. On the cube: a kicked hound limps off and lies
+    up while the pack carries on. Option A (hounds keep and rest farther from a guarding
+    family) waits unless B falls short of the 0.2–0.5 a world-year target. A family shunning
+    a den is the ecology thread's call. Package HOUND-WOUND.
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
