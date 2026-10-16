@@ -7,7 +7,8 @@
 //! two_layer_clone founder=seedporter train_seeds=1,2,3 heldout_seed=9 record_s=600 \
 //!     scene_seeds=1,2,3,4,5,6,7,8 scene_heldout=101,102,103,104 refit_rounds=1 \
 //!     closed_seeds=21,22 closed_s=300 updates=300 workers=8 out=DIR \
-//!     [fullness=F] [also=LINEAGE=N[:FULLNESS],...] [scenario=PATH] [hound_every_s=S hound_m=M]
+//!     [fullness=F] [also=LINEAGE=N[:FULLNESS],...] [scenario=PATH] [hound_every_s=S hound_m=M] \
+//!     [world=HOST.toml|PRESET] [ecology=PATH] [founded_fullness=F]
 //! ```
 //!
 //! 1. **Record** each seed's training world (`small`, still water, default founders) under
@@ -45,6 +46,21 @@
 //! `hound_every_s=S` moves a Veilhound to `hound_m` (default 8) metres from a grown body of the
 //! lineage every `S` seconds of every live world ([`world::show_hunter`]). Both off by default:
 //! the worlds as before.
+//!
+//! RECLONE-V3: `world=PATH` founds every live world (the recorded, closed-loop and live
+//! arms; the staged scenes keep their own arena) on a host config file's `[world]`, taken as
+//! the file has it (as `voxel-live-train --world` does: no still-water edit), and on that
+//! file's `[flora]`/`[fauna]` as the ecology, so its founding table (a Veilhound pack with
+//! its den, a loftstrider family) and its bodies come with it
+//! (`world=config/desktop/terrarium-wide.toml`: the shipped wide terrarium). `world=NAME` is
+//! a preset's own config, still on the code-default ecology. `ecology=PATH` (a parameter
+//! file, genome or host config: `EcologyParams::load`) replaces the ecology alone, so the
+//! shipped ecology can label on a smaller ring. Both unset: the `small` still-water training
+//! world on the code-default ecology, as before. `founded_fullness=F` sets the lineage's
+//! founded bodies' reserve and stomach to `F` of capacity after the founding (as `fullness=`
+//! does for topped-up ones; `Fauna::set_reserve_fraction`, `Fauna::set_arrival_stomach`), so a
+//! founded Veilhound pack records hungry, hunting, rather than resting off its full arrival
+//! stores; unset, the founding's own stores.
 
 
 use cubarium_search::es::voxel::live::{self, balance, ecology::EcologyParams, world};
@@ -87,6 +103,33 @@ static SCENARIO: std::sync::OnceLock<Option<cubarium_voxel_sim::edit::Scenario>>
 /// senses: `(hound_every_s, hound_m)`.
 static HOUNDS: std::sync::OnceLock<(u64, f64)> = std::sync::OnceLock::new();
 
+/// RECLONE-V3: the live worlds' config and ecology (`world=`, `ecology=`); unset, the
+/// training world ([`world::training_config`]) on [`EcologyParams::defaults`].
+static WORLD: std::sync::OnceLock<(cubarium_voxel::Config, EcologyParams)> = std::sync::OnceLock::new();
+
+/// RECLONE-V3: the founded bodies' stores as a fraction of capacity (`founded_fullness=`;
+/// unset: `None`, the founding's own).
+static FOUNDED_FULLNESS: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+
+/// `world=` and `ecology=`: the live worlds' config and ecology (module docs).
+fn world_and_ecology(world: Option<&str>, ecology: Option<&str>) -> Result<(cubarium_voxel::Config, EcologyParams), String> {
+    let (cfg, mut eco) = match world {
+        None => (world::training_config(), EcologyParams::defaults()),
+        Some(w) if std::path::Path::new(w).is_file() => {
+            let path = std::path::Path::new(w);
+            (cubarium_voxel::world_config_from_file(path)?, EcologyParams::load(path)?)
+        }
+        Some(w) => {
+            let preset = cubarium_voxel::Preset::find(w).ok_or_else(|| format!("world={w}: neither a file nor a preset"))?;
+            (preset.config(), EcologyParams::defaults())
+        }
+    };
+    if let Some(e) = ecology {
+        eco = EcologyParams::load(std::path::Path::new(e))?;
+    }
+    Ok((cfg, eco))
+}
+
 /// Step a live world one second; at second `s` of it, show a Veilhound when [`HOUNDS`] says.
 fn second(sim: &mut cubarium_voxel_sim::Sim, f: Founder, s: u64) {
     let (every, at_m) = HOUNDS.get().copied().unwrap_or((0, 0.0));
@@ -102,7 +145,7 @@ fn second(sim: &mut cubarium_voxel_sim::Sim, f: Founder, s: u64) {
 
 const TICKS_PER_S: u64 = cubarium_voxel_fauna::TICK_HZ as u64;
 
-/// The training world (`small`, still water) with the ecology's own founders, then the
+/// The training world (`small`, still water; or `world=`/`ecology=`'s, [`WORLD`]) with the ecology's own founders, then the
 /// lineage topped up to `bodies` grown bodies under its heuristic, placed on the faces
 /// other bodies stand on (the lanternjaw founds as an egg bank, the seedporter is off in
 /// the default roster). `Err` for a terrain seed the founding refuses.
@@ -111,13 +154,21 @@ const TICKS_PER_S: u64 = cubarium_voxel_fauna::TICK_HZ as u64;
 /// capacity, so a lanternjaw recording sees hungry bodies (patrol and ambush) rather than
 /// sated ones digesting; unset, a placed body's default, as before.
 fn found(seed: u64, f: Founder, bodies: usize) -> Result<cubarium_voxel_sim::Sim, String> {
-    let eco = EcologyParams::defaults();
-    let (mut sim, _) = world::try_found_world(&world::training_config(), seed, eco.fauna().founder_counts(), &eco)?;
+    let (cfg, eco) = WORLD.get().expect("the live worlds are set first");
+    let (mut sim, _) = world::try_found_world(cfg, seed, eco.fauna().founder_counts(), eco)?;
     for t in ALSO.get().map(Vec::as_slice).unwrap_or_default() {
         let placed = world::top_up(&mut sim, *t);
         eprintln!("# seed {seed}: {placed} {} placed beside it", t.founder.name());
     }
-    let had = lineage_ids(&sim, f).len();
+    let founded = lineage_ids(&sim, f);
+    if let Some(full) = FOUNDED_FULLNESS.get().copied().flatten() {
+        for &id in &founded {
+            let fauna = sim.fauna_mut();
+            assert!(fauna.set_reserve_fraction(id, full) && fauna.set_arrival_stomach(id, full), "founded body {id}");
+        }
+        eprintln!("# seed {seed}: {} founded {} set to fullness {full}", founded.len(), f.name());
+    }
+    let had = founded.len();
     let placed = world::top_up(&mut sim, world::TopUp { founder: f, bodies, fullness: FULLNESS.get().copied().flatten() });
     eprintln!("# seed {seed}: {had} {} founded, {placed} placed by the top-up", f.name());
     if let Some(sc) = SCENARIO.get().and_then(Option::as_ref) {
@@ -300,6 +351,9 @@ fn main() {
     let fullness: Option<f64> = arg(&args, "fullness").map(|v| v.parse().expect("fullness: a fraction"));
     assert!(fullness.is_none_or(|x| (0.0..=1.0).contains(&x)), "fullness is a fraction");
     FULLNESS.set(fullness).expect("set once");
+    let founded_fullness: Option<f64> = arg(&args, "founded_fullness").map(|v| v.parse().expect("founded_fullness: a fraction"));
+    assert!(founded_fullness.is_none_or(|x| (0.0..=1.0).contains(&x)), "founded_fullness is a fraction");
+    FOUNDED_FULLNESS.set(founded_fullness).expect("set once");
     let also: Vec<world::TopUp> = arg(&args, "also")
         .map(|v| v.split(',').filter(|x| !x.is_empty()).map(|x| world::TopUp::parse(x).expect("also: LINEAGE=N[:FULLNESS]")).collect())
         .unwrap_or_default();
@@ -311,6 +365,16 @@ fn main() {
     let hounds = (num(&args, "hound_every_s", 0u64), num(&args, "hound_m", 8.0f64));
     assert!(hounds.1.is_finite() && hounds.1 > 0.0, "hound_m: metres");
     HOUNDS.set(hounds).expect("set once");
+    let (world_arg, ecology_arg) = (arg(&args, "world").map(str::to_string), arg(&args, "ecology").map(str::to_string));
+    let (world_cfg, eco) = world_and_ecology(world_arg.as_deref(), ecology_arg.as_deref()).expect("world/ecology");
+    eprintln!(
+        "# live worlds: {} x {} x {} at {} m, ecology {}",
+        world_cfg.width, world_cfg.height, world_cfg.depth, world_cfg.voxel_m,
+        if eco.is_shipped() { "the code defaults" } else { "from file" }
+    );
+    // The brain's arbitration as the live worlds have it (the code default's without a file).
+    let arb = eco.fauna().founder(f).brain;
+    WORLD.set((world_cfg, eco)).expect("set once");
     let mut scene_cfg = mode_scenes::Config::default();
     if let Some(s) = arg(&args, "scene_s").and_then(|v| v.parse().ok()) {
         scene_cfg.duration_s = s;
@@ -319,7 +383,6 @@ fn main() {
     let manifest = f.manifest();
     let two = TwoLayerShape::menu_from_manifest(&manifest, heads);
     let plain = TwoLayerShape::plain_from_manifest(&manifest);
-    let arb = cubarium_voxel_fauna::FaunaConfig::default().founder(f).brain;
     let t0 = std::time::Instant::now();
     let mut skipped = Vec::new();
     let lineage_scenes = ModeScene::of(f);
@@ -517,7 +580,7 @@ fn main() {
 
     let summary = json!({
         "founder": f.name(),
-        "bodies": bodies, "fullness": fullness, "also": also.iter().map(|t| json!({"founder": t.founder.name(), "bodies": t.bodies, "fullness": t.fullness})).collect::<Vec<_>>(), "scenario": scenario_path, "hound_every_s": hounds.0, "hound_m": hounds.1, "record_s": record_s, "closed_s": closed_s, "alt_period_s": alt_period_s, "alt_len_s": alt_len_s,
+        "bodies": bodies, "fullness": fullness, "also": also.iter().map(|t| json!({"founder": t.founder.name(), "bodies": t.bodies, "fullness": t.fullness})).collect::<Vec<_>>(), "scenario": scenario_path, "world": world_arg, "ecology": ecology_arg, "founded_fullness": founded_fullness, "hound_every_s": hounds.0, "hound_m": hounds.1, "record_s": record_s, "closed_s": closed_s, "alt_period_s": alt_period_s, "alt_len_s": alt_len_s,
         "scene_s": scene_cfg.duration_s, "scene_seeds": scene_seeds, "scene_heldout": scene_heldout, "refit_rounds": refit_rounds,
         "train_labels": train_labels,
         "samples": {"train_teacher": samples(&train, RecordSource::Teacher), "train_alternative_mode": samples(&train, RecordSource::AlternativeMode),

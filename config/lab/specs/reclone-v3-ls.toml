@@ -1,0 +1,73 @@
+# RECLONE-V3 (loftstrider; design/handoffs/reclone-v3-2026-10-15.md): the loftstrider's two-layer clone
+# labelled in the shipped world, then its CHOICE-PROBE with that clone, one chain
+# (scripts/studies/reclone_v3_chain.sh, copied with the binaries to stable paths: branch
+# reclone-v3 4b666783, main fca91fda + the clone's world= option).
+# Clone world: config/desktop/terrarium-wide.toml whole (its [world], 640 x 128 x 96, and its
+# [flora]/[fauna]: GUT-MASS bodies, the founding's two loftstriders together beside a Veilhound pack with its den), copied from main fca91fda to
+# runs/reclone-v3-2026-10-15/inputs. Recipe: job 35ba's (runs/lab/1013-051205-lst-full-cov8-moveoff-35ba)
+# on the wide world: 8 grown loftstriders (the founded two plus a top-up), LS-TEACH's calves,
+# a Veilhound shown at 8 m every 60 s, also=chorister=4:0.3 a floor the founded pack meets.
+# Wall: ~1.3 h for the clone (35ba: 14 min), then the probe ~1.5-3.5 h on 12 threads.
+# Probe: as config/lab/specs/choice-probe-ls.toml (64 decisions: 8 forks on each of the 8 CALF-ROAM
+# m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 12 threads (a 14-thread task
+# fits a desktop L3 group only with no floating or external load: labkit/hosts.py:194).
+# Outputs: <out>/run/clone (loftstrider-two-layer.json, summary.json), <out>/run/clone.stdout.log (the per-intent
+# table and confusion matrix),
+# <out>/run/probe (probe/DONE), <out>/run/status, then <out>/run/DONE (FAILED names the stage).
+#   scripts/lab/lab submit config/lab/specs/reclone-v3-ls.toml
+# Read: python3 -I scripts/studies/choice_probe_read.py <out>/run/probe [--by-situation] [--score teacher]
+name = "reclone-v3-ls"
+kind = "command"
+argv = [
+  "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/reclone_v3_chain.sh",
+  "{out}/run",
+  "/home/wrysk/wryskware/cubarium/runs/bin/two_layer_clone-4b666783",
+  "/home/wrysk/wryskware/cubarium/runs/bin/choice_probe-4b666783",
+  "loftstrider",
+  "12",
+  "--",
+  "founder=loftstrider",
+  "also=chorister=4:0.3",
+  "scenario=/home/wrysk/wryskware/cubarium/config/scenarios/calves/ls-teach.toml",
+  "hound_every_s=60",
+  "hound_m=8",
+  "train_seeds=1,2,3,4,5,6,7,8",
+  "bodies=8",
+  "heldout_seed=9",
+  "record_s=600",
+  "scene_seeds=1,2,3,4,5,6,7,8",
+  "scene_heldout=101,102,103,104",
+  "refit_rounds=1",
+  "refit_updates=200",
+  "closed_record_s=300",
+  "closed_seeds=21,22,31,32",
+  "closed_s=300",
+  "updates=400",
+  "workers=8",
+  "alt_period_s=60",
+  "alt_len_s=20",
+  "confusion=1",
+  "dump=1",
+  "world=/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--",
+  "starts=/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s1/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s2/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s3/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s4/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s5/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s6/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s7/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s8/run/ckpt/m000240",
+  "kin=/home/wrysk/wryskware/cubarium/runs/choice-probe-2026-10-15/inputs/kin.toml",
+  "forks=8",
+  "warmup_s=60",
+  "spacing_s=120",
+  "long_every=8",
+  "short_s=120",
+  "horizons_s=10,30,120,300,600",
+  "perturb_sigmas=0.01,0.01",
+  "repeat_every=4",
+  "seed=1",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 12
+mem_gb = 24
+est_h = 4.5
+timeout_h = 12
+liveness = { stall_min = 120, paths = ["run/status", "run/clone.stderr.log", "run/probe/status", "run/probe/forks.jsonl"] }
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"

@@ -1,3 +1,5 @@
+# SUPERSEDED (RECLONE-V3, 2026-10-15) by config/lab/specs/reclone-v3-vh.toml: this recipe labels in the
+# small preset on the code-default ecology; the PG-V3 centre now comes from that chain.
 # VH-RECLONE v3: the Veilhound's two-layer clone re-made on main's current hound rules
 # (VH-PUPS 48d79e5c, HOUND-WOUND 5d7a713c: a badly kicked hound lies up), for the PG-V3 run
 # (config/lab/specs/pg-v3-vh.toml, whose CENTRE placeholder takes this job's
