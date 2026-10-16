@@ -246,7 +246,7 @@ pub fn encode(fauna: &Fauna) -> Vec<u8> {
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     let (tag, _): (u32, &[u8]) =
         postcard::take_from_bytes(bytes).context("not a voxel fauna snapshot")?;
-    let fauna = match tag {
+    let mut fauna = match tag {
         SCHEMA => {
             let env: EnvelopeIn = postcard::from_bytes(bytes).with_context(|| {
                 format!(
@@ -271,10 +271,40 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = fauna.config().validate() {
         bail!("invalid voxel fauna snapshot — {e}");
     }
+    clear_dust(&mut fauna);
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
     Ok(fauna)
+}
+
+/// **Float dust**, per unit of an animal's body: a stock below zero by no more than this ×
+/// its body is rounding left by arithmetic on stocks of very different sizes (RESERVE-DUST:
+/// a rider's reserve 2.2e-11 below zero on a body of 0.14), not a state the sim meant, and
+/// it loads as zero. Not an ecological number: 1e-9 of a body is millions of ulps of
+/// the body's own size, so honest drift fits, and still far below any amount a rate or a
+/// cost could produce, so a real negative stock (a bug's) is refused as before.
+const DUST_PER_BODY: f64 = 1e-9;
+
+/// [`DUST_PER_BODY`]: every animal's stock that is negative within its dust is set to zero
+/// before [`validate`] reads it. Anything further below zero, or not finite, is left for
+/// [`validate`] to refuse.
+fn clear_dust(fauna: &mut Fauna) {
+    for a in &mut fauna.animals {
+        let dust = DUST_PER_BODY * if a.body.is_finite() { a.body.abs() } else { 0.0 };
+        for stock in [
+            &mut a.reserve,
+            &mut a.fuel,
+            &mut a.fuel_energy,
+            &mut a.mineral,
+            &mut a.n_pool,
+            &mut a.energy,
+        ] {
+            if *stock < 0.0 && *stock >= -dust {
+                *stock = 0.0;
+            }
+        }
+    }
 }
 
 /// **Riders** (schema 22): every rider's host is present, is not of the rider's own
@@ -943,5 +973,31 @@ mod tests {
         );
         assert!(err.contains("sorted and unique"), "{err}");
         assert!(decode(&encode(&layer(Vec::new(), 7))).is_ok());
+    }
+
+    /// **RESERVE-DUST: rounding dust loads as zero; a real negative is still refused.** A
+    /// stock a hair below zero — within [`DUST_PER_BODY`] × the body — reads back as 0
+    /// with everything else as saved; one a few times past that is refused by name.
+    #[test]
+    fn a_dust_negative_stock_loads_as_zero_and_a_real_one_is_refused() {
+        let body = 0.14;
+        let dust = DUST_PER_BODY * body;
+        for (field, set) in [
+            ("reserve", (|a: &mut Animal, v: f64| a.reserve = v) as fn(&mut Animal, f64)),
+            ("fuel", |a, v| a.fuel = v),
+            ("energy", |a, v| a.energy = v),
+        ] {
+            let mut a = animal(0, body);
+            set(&mut a, -0.5 * dust);
+            let back = decode(&encode(&layer(vec![a], 1))).expect("dust loads");
+            let mut want = a;
+            set(&mut want, 0.0);
+            assert_eq!(back.view().animals, &[want][..], "{field}");
+
+            let mut a = animal(0, body);
+            set(&mut a, -4.0 * dust);
+            let err = format!("{:#}", decode(&encode(&layer(vec![a], 1))).expect_err("a real negative"));
+            assert!(err.contains(field), "{field}: {err}");
+        }
     }
 }
