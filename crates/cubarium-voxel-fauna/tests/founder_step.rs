@@ -122,7 +122,9 @@ fn a_founder_that_steps_a_terrace_creates_no_matter() {
         ("mineral", mineral_residual),
         ("energy", energy_residual),
     ] {
-        assert!(r.abs() < 1e-12, "{name} residual across the step is {r}");
+        // Relative to what the layer holds: the bodies are built at their lineage's mass.
+        let held = held_organic.max(held_mineral).max(held_energy).max(1.0);
+        assert!(r.abs() < 1e-12 * held, "{name} residual across the step is {r}");
     }
     assert_eq!(l.eaten_organic_in, 0.0, "nothing was eaten on this walk");
     assert!(

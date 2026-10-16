@@ -357,7 +357,10 @@ fn size_window_config(pack_size: usize) -> FaunaConfig {
         p.pack_size = pack_size;
         p.pack_radius_m = 6.0;
     });
-    let ratio = 0.5 * c.founder(Founder::Loftstrider).core.body_max / c.founder(C).core.body_max;
+    // Sizes, not bodies: the window compares body / mass_scale (SIZE-NOT-MASS), and the two
+    // lineages are built at different masses.
+    let (ls, ch) = (c.founder(Founder::Loftstrider), c.founder(C));
+    let ratio = 0.5 * ls.size(ls.core.body_max) / ch.size(ch.core.body_max);
     c.founders[C.index()]
         .hunter
         .as_mut()
@@ -413,12 +416,13 @@ fn a_lone_chorister_does_not_take_a_loftstrider_and_a_pack_does() {
     let c = size_window_config(1);
     let (ch, ls) = (c.founder(C), c.founder(Founder::Loftstrider));
     let h = ch.hunter.expect("a hunter");
+    let (ls_size, ch_size) = (ls.size(ls.core.body_max), ch.size(ch.core.body_max));
     assert!(
-        ls.core.body_max > h.prey_max_ratio * ch.core.body_max,
+        ls_size > h.prey_max_ratio * ch_size,
         "an adult loftstrider is outside one chorister's own window"
     );
     assert!(
-        ls.core.body_max <= h.prey_max_ratio * 3.0 * ch.core.body_max,
+        ls_size <= h.prey_max_ratio * 3.0 * ch_size,
         "and inside three's"
     );
     assert_eq!(
@@ -480,8 +484,12 @@ fn two_choristers_wounds_on_a_loftstrider_add() {
     }
     let h = fauna.config.founder(C).hunter.expect("a hunter");
     let armour = fauna.config.founder(Founder::Loftstrider).armour;
+    // Sizes, not bodies (SIZE-NOT-MASS): the lineages are built at different masses.
+    let (ch_phys, ls_phys) = (*fauna.config.founder(C), *fauna.config.founder(Founder::Loftstrider));
     let per_hit = |f: &Fauna, striker: u64| {
-        h.strike_power * (animal(f, striker).body / animal(f, prey).body) * (1.0 - armour)
+        h.strike_power
+            * (ch_phys.size(animal(f, striker).body) / ls_phys.size(animal(f, prey).body))
+            * (1.0 - armour)
     };
     let want = per_hit(&fauna, pair[0]) + per_hit(&fauna, pair[1]);
     assert!(
@@ -549,9 +557,9 @@ fn a_lanternjaw_leaves_a_carcass_a_chorister_approaches() {
             site,
             cubarium_voxel_flora::Deposit {
                 kind: cubarium_voxel_flora::DepositKind::Carrion,
-                organic: crate::SHIPPED_MASS_SCALE * 0.075,
-                mineral: crate::SHIPPED_MASS_SCALE * 0.05 * 0.075,
-                energy: crate::SHIPPED_MASS_SCALE * 2.0 * 0.075,
+                organic: crate::COMMON_MASS_SCALE * 0.075,
+                mineral: crate::COMMON_MASS_SCALE * 0.05 * 0.075,
+                energy: crate::COMMON_MASS_SCALE * 2.0 * 0.075,
             }
         ));
         fauna

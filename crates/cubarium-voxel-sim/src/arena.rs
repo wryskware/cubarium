@@ -1734,7 +1734,13 @@ mod tests {
     /// a stand through the same real withdrawals. No special arena path exists.
     #[test]
     fn a_controller_driven_founder_moves_and_feeds_through_the_static_schedule() {
-        let arena = build(Founder::Browser, 11);
+        // The arena's stands feed a frondgrazer at the common mass for five bites, so the
+        // feeder is rebuilt at it (MASS-DEFAULT: the shipped frondgrazer strips a stand in
+        // fewer bites than the five intervals counted here).
+        let mut layers = shipped(ArenaGrid::Standard);
+        let p = &mut layers.fauna.founders[Founder::Browser.index()];
+        p.scale_mass(cubarium_voxel_fauna::COMMON_MASS_SCALE / p.mass_scale);
+        let arena = Arena::build(Founder::Browser, 11, ArenaGrid::Standard, layers);
         let resources = arena.resources.clone();
         // The first stand whose stock the band reaches (a stripped crown is not food).
         let stand_site = arena

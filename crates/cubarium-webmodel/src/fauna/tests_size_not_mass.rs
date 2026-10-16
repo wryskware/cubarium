@@ -61,6 +61,10 @@ fn cohort_strike_share_ignores_both_lineages_demand_scales() {
     let mut prey = *config.founder(Founder::Browser);
     hunter.hunter.as_mut().unwrap().strike_power = 0.25;
     prey.armour = 0.25;
+    // Both at one mass, so the prey's body at twice the hunter's is twice its size
+    // (MASS-DEFAULT: the shipped lineages are built at different masses).
+    hunter.scale_mass(1.0 / hunter.mass_scale);
+    prey.scale_mass(1.0 / prey.mass_scale);
     let hb = hunter.core.body_max;
     let pb = 2.0 * hb;
     let before = laws::strike_share(&hunter, hb, &prey, pb);

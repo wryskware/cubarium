@@ -178,3 +178,82 @@ fn a_preset_that_sets_a_lineages_digestion_sets_it_for_every_food_it_eats() {
         }
     }
 }
+
+/// The seven absolute quantities a lineage's mass scale carries
+/// ([`cubarium_voxel_fauna::SpeciesConfig::scale_mass`]), by their registry names.
+fn mass_scaled(c: &cubarium_voxel_fauna::SpeciesConfig) -> [(&'static str, f64); 7] {
+    [
+        ("body_max", c.body_max),
+        ("body_min", c.body_min),
+        ("birth_body", c.birth_body),
+        ("birth_cost", c.birth_cost),
+        ("reproduction.surplus_floor", c.reproduction.surplus_floor),
+        ("reproduction.egg_organic", c.reproduction.egg_organic),
+        ("growth_max_per_s", c.growth_max_per_s),
+    ]
+}
+
+/// Whether the preset's own TOML sets `path` (dotted, under the file's root tables).
+fn sets(file: &toml::Table, path: &str) -> bool {
+    let mut parts = path.split('.').peekable();
+    let mut table = file;
+    // Keys may be written dotted (`core.body_max = …` under `[fauna.founders.x]`) or as
+    // nested tables; either way the parsed TOML is nested.
+    while let Some(part) = parts.next() {
+        match table.get(part) {
+            Some(toml::Value::Table(t)) if parts.peek().is_some() => table = t,
+            Some(_) if parts.peek().is_none() => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// **MASS-DEFAULT: every shipped preset builds its animals on the code's default bodies.**
+/// GUT-MASS shipped only as preset lines, so the code default (what the brain's manifest
+/// and the training worlds read) was a different animal from the shipped one. Each preset's
+/// resolved `mass_scale` and GUT-MASS gut (bite and digestion times) are the code
+/// default's, and so is each of the seven mass-scaled quantities, unless the preset sets
+/// that quantity itself (an ecology number of its own, on top of the mass). The
+/// placeholder species follows the frondgrazer's mass. No value is pinned.
+#[test]
+fn every_shipped_preset_has_the_code_default_bodies() {
+    let code = FaunaConfig::default();
+    let mut wrong = Vec::new();
+    for path in PRESETS {
+        let full = format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"));
+        let file: toml::Table = text.parse().unwrap_or_else(|e| panic!("{path}: {e}"));
+        let fauna = resolved(path).fauna;
+        for f in Founder::ALL {
+            let (p, d) = (fauna.founder(f), code.founder(f));
+            let name = f.name();
+            if p.mass_scale != d.mass_scale {
+                wrong.push(format!("{path} {name}: mass_scale {} against the code's {}", p.mass_scale, d.mass_scale));
+            }
+            if p.gut.bite_per_body_s != d.gut.bite_per_body_s {
+                wrong.push(format!(
+                    "{path} {name}: gut.bite_per_body_s {} against the code's {}",
+                    p.gut.bite_per_body_s, d.gut.bite_per_body_s
+                ));
+            }
+            for food in Food::ALL {
+                let (a, b) = (p.gut.digestion_s[food.index()], d.gut.digestion_s[food.index()]);
+                if a != b {
+                    wrong.push(format!("{path} {name}: gut.digestion_s.{} {a} against the code's {b}", food.name()));
+                }
+            }
+            for ((q, a), (_, b)) in mass_scaled(&p.core).into_iter().zip(mass_scaled(&d.core)) {
+                if a != b && !sets(&file, &format!("fauna.founders.{name}.core.{q}")) {
+                    wrong.push(format!("{path} {name}: core.{q} {a} against the code's {b}"));
+                }
+            }
+        }
+        for ((q, a), (_, b)) in mass_scaled(&fauna.frondgrazer).into_iter().zip(mass_scaled(&code.frondgrazer)) {
+            if a != b {
+                wrong.push(format!("{path} placeholder species: {q} {a} against the code's {b}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} fields differ from the code's default bodies:\n{}", wrong.len(), wrong.join("\n"));
+}

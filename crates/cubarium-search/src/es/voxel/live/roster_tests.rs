@@ -277,8 +277,12 @@ fn predator_balance_is_a_readout_not_a_refusal() {
         food: Some(FoodSpec { min_ratio: 0.0, ..FoodSpec::default() }),
         ..ScreenSpec::default()
     };
-    // Two grazers' carrion supports few predators beside a crowd of eight chorister bodies.
-    let fauna = fauna_with(&[(Founder::Chorister, 8), (Founder::Browser, 2)]);
+    // Two grazers' carrion supports few predators beside a crowd of eight chorister bodies,
+    // the grazers built at the Veilhound's mass (MASS-DEFAULT: the shipped frondgrazer is
+    // heavier, and two of them feed the crowd).
+    let mut fauna = fauna_with(&[(Founder::Chorister, 8), (Founder::Browser, 2)]);
+    let k = fauna.founder(Founder::Chorister).mass_scale / fauna.founder(Founder::Browser).mass_scale;
+    fauna.founders[Founder::Browser.index()].scale_mass(k);
     let r = roster(&flora(), &fauna, &w, &s);
     let b = r.balance.iter().find(|b| b.predator == "chorister").expect("a balance row");
     assert!(b.supported < b.predators as f64, "{b:?}");

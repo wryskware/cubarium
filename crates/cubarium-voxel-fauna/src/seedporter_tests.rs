@@ -1688,7 +1688,7 @@ fn fruit_scale_bite_and_offer_use_the_configured_k_while_foliage_keeps_its_rule(
     let want = phys.gut.bite_per_body_s * speed * grazer.body * period;
     let tau = phys.gut.digestion_s[Food::Foliage.index()] / speed;
     let fill = phys.gut.full_tolerance * phys.gut.capacity(grazer.body) * period / tau;
-    let predicted = want * available / (available + phys.core.bite_half_stock) / fill;
+    let predicted = (want * available / (available + phys.core.bite_half_stock)).min(available) / fill;
     let got = crate::step::forage::offer(&grazer, &phys, Food::Foliage, period, 1.0, available);
     assert!((got - predicted).abs() <= 1e-12 * predicted.max(1.0), "foliage offer {got}, existing rule {predicted}");
 }

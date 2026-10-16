@@ -61,6 +61,12 @@ fn carrion_everywhere(world: &World, flora: &mut Flora, organic: f64) {
     }
 }
 
+/// Carrion enough on a face for a meal of `f` at whatever mass it is built: a grown body's
+/// worth (MASS-DEFAULT: a fixed 1.0 fed only a light lineage).
+fn ample_carrion(config: &FaunaConfig, f: Founder) -> f64 {
+    config.founder(f).core.body_max.max(1.0)
+}
+
 /// Take every face's carrion away.
 fn clear_carrion(world: &World, flora: &mut Flora) {
     let c = world.view().config;
@@ -269,10 +275,11 @@ fn interrupted_access_keeps_the_latch_on() {
     let f = Founder::Browser;
     let world = clock_off(2);
     let mut flora = Flora::new(FloraConfig::default());
-    carrion_everywhere(&world, &mut flora, 1.0);
     // A fast gut (τ 6 s, b = 2k/τ), so the meal fills in about 80 ticks.
     let mut config = carrion_config(f);
     fast_gut(&mut config, f, 6.0);
+    let ample = ample_carrion(&config, f);
+    carrion_everywhere(&world, &mut flora, ample);
     let mut fauna = Fauna::new(config);
     fauna.set_births_enabled(false);
     let id = introduce(&mut fauna, &world, f, StartingStores::FULL);
@@ -290,7 +297,7 @@ fn interrupted_access_keeps_the_latch_on() {
         fauna.step_with(&world, &mut flora, 1);
         assert!(animal(&fauna, id).eating, "losing access does not clear the latch");
     }
-    carrion_everywhere(&world, &mut flora, 1.0);
+    carrion_everywhere(&world, &mut flora, ample);
     let full = step_until(&mut fauna, &world, &mut flora, 400, |fa| {
         !animal(fa, id).eating
     });
@@ -321,11 +328,11 @@ fn famine_case(tau: Option<f64>, ticks: u64) {
     let f = Founder::Browser;
     let world = clock_off(3);
     let mut flora = Flora::new(FloraConfig::default());
-    carrion_everywhere(&world, &mut flora, 1.0);
     let mut config = carrion_config(f);
     if let Some(t) = tau {
         fast_gut(&mut config, f, t);
     }
+    carrion_everywhere(&world, &mut flora, ample_carrion(&config, f));
     let mut fauna = Fauna::new(config);
     fauna.set_births_enabled(false);
     let id = introduce(&mut fauna, &world, f, StartingStores { body: 1.0, reserve: 0.0 });
@@ -905,8 +912,9 @@ fn a_two_pool_digestion_by_the_numbers() {
     let a1 = animal(&fauna, id);
     let l1 = fauna.ledger;
     let (tc, tf) = (0.3 * dc, 0.3 * df);
+    // Plus the round-off of a reserve near its cap, which grows with the lineage's mass.
     let close = |got: f64, want: f64, what: &str| {
-        assert!((got - want).abs() <= 1e-9 * want.abs().max(1e-18), "{what}: {got} against {want}");
+        assert!((got - want).abs() <= 1e-9 * want.abs().max(1e-18) + 1e-14 * cap, "{what}: {got} against {want}");
     };
     close(oc - a1.stomach.pools[Food::Carrion.index()].organic, tc, "carrion out");
     close(of - a1.stomach.pools[Food::Foliage.index()].organic, tf, "foliage out");
