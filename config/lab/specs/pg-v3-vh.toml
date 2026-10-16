@@ -6,8 +6,9 @@
 # watchability readouts (holds, dithers, parked, idle; brain vs rules).
 #
 # CENTRE: the RECLONE-V3 chain's Veilhound clone (config/lab/specs/reclone-v3-vh.toml), labelled
-# in this same world and ecology at the shipped masses; the path is that job's output. Submit
-# once its clone stage has written the centre (the chain's status file says "clone done").
+# in this same world and ecology at the shipped masses: job 1015-214712-reclone-v3-vh-885a's
+# run/run/clone/chorister-two-layer.json (below). Submit once that chain's run/run/status says
+# "clone done" (the probe after it can run beside this).
 # Binary: main fca91fda (pg-watch merged at b48bf1b1; MASS-DEFAULT 0df595f3 in, so the code's
 # default bodies, the clone's manifest and this world's bodies are all GUT-MASS).
 #   scripts/lab/lab submit config/lab/specs/pg-v3-vh.toml
@@ -34,7 +35,7 @@ name = "pg-v3-vh"
 kind = "command"
 binary = { commit = "fca91fda", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
 argv = ["{bin}", "voxel-live-train",
-  "--centre", "chorister=CENTRE",
+  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1015-214712-reclone-v3-vh-885a/run/run/clone/chorister-two-layer.json",
   "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
   "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
   "--worlds", "14", "--threads", "14", "--pairs", "14", "--window-min", "10",
