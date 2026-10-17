@@ -1104,9 +1104,23 @@ an already isolated prey). The heuristics add local memory:
       were sated yet.
     - The run: fresh from the 56e7 clone, `config/lab/specs/pg-v3-vh-hungry.toml` (job
       1016-204524-pg-v3-vh-hungry-9556). Training packs at 0.3, checks `own,0.3`, 12 h.
-    - Open: a pack that eats may rest for hours again (a fed hound went 7+ h without
-      hunting). Watch the moving share over the first generations. Keeping hunger coming back
-      is a training-protocol call for Wrysk.
+    - First 10 generations (10 world-min each): every world fills past the population cap at
+      gen 6 (snails 260 to 930, frondgrazer calves 220 to 440) and is replaced, so the worlds
+      live about 70 world-min. Each new pack hunts for about 20 min and then digests:
+      - walked 134, 99, 74, 54, 47, 48, 33 m a body-hour over gens 0–6, then 139, 63, 52, 24
+        after the replacement;
+      - intake fell from 28 to 1.7 a body-hour, and none were ever sated;
+      - advantage sd was 17 and 31 in the hunting generations and about 2 otherwise; entropy
+        stayed about 0.12.
+      So about 2 generations in 7 carry hunting choices.
+    - Checks: brain −25 then −5 a body vs the rules +1.1, with deaths 2 then 0 out of 12.
+      Clone KL is only 0.0004, so the gap is sampling noise, not learning. The brain
+      ate bellwings only, and the rules ate frondgrazers (k 0.75) and a seedporter: the clone's
+      prey choice still differs from its teacher's.
+    - My call: let it run. The replacements already bring hunger back, so the run is not
+      blind. If its end shows no learning, raise "replace the training worlds every 2–3
+      generations" with Wrysk (about twice as many hunting choices an hour, and fewer
+      after-meal rests in training).
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
