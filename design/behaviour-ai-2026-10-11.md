@@ -945,6 +945,26 @@ an already isolated prey). The heuristics add local memory:
     calves and kick. Read from what the loftstrider sees (posture, heading, gait, closing), and
     FEAR-2's "awake in contact is a threat" no longer applies to a resting hound beside a
     loftstrider. Package LS-CALM (`design/handoffs/ls-calm-2026-10-16.md`).
+  - **LS-CALM read (2026-10-16): merged 92571deb.** Cues:
+    - A hound the loftstrider sees presses (guard, kick, go to calf) only while it reads as
+      hunting: in a RUSH stance; moving with its heading within 45° of the loftstrider or a
+      calf it senses; or still and active (a strike or meal) in contact.
+    - One it only hears or feels still presses, since there's no posture by ear.
+    - A seen hound within 8 m that isn't pressing is moved off at cruise; calves go to their
+      adults.
+    - Knobs `vigilance.read_hunt`/`hunt_facing_deg`, `defence.keep_m`.
+    The check: HOUND-WOUND's 8 worlds, 32 world-h, from the same m240 saves. Those saves predate
+    the knobs, so they load with this build's defaults (the check's own saves read `read_hunt`
+    on for the loftstrider).
+    - No hound kicked dead (HOUND-WOUND: 0.32 a world-year). Kicks fell from 8 to 6; 5 of the
+      6 are in seed 5, around its two hunts.
+    - Loftstrider calves killed: 5 = 1.6 a world-year (was 1.3); no adults.
+    - Standoffs 0.16 a world-h (was 0.32): seed 3's cluster of 9 by the den went to 1.
+    - All loftstriders stay on the main ground. Stuck share 1.0% (was 1.8%). Feeding share 0.73
+      (was 0.69).
+    - Calves unseen by their mothers 16% of calf-h (was 10%).
+    Standoffs stay below topic 8's one every 1–2 h in both runs; the pack rarely hunts
+    loftstriders here.
 - **Training method (Wrysk, 2026-10-14).** The review (`design/7_Research/training-review-
   2026-10-14.md`) found an ES step ~1% signal at 1024 pairs (a mostly-signal step = hours of
   desktop). His call on a per-decision policy-gradient pilot: "sure pilot it." On the score:
@@ -1068,6 +1088,9 @@ an already isolated prey). The heuristics add local memory:
     first thing PG has to unlearn, and a clone-subject readout is owed. Plan (Wrysk: "resume on
     the new build once its in"): pause PG-V3 at a boundary when LS-CALM merges, resume it on the
     new binary with hungry checks; restart fresh only if the checkpoint won't load.
+    Done 2026-10-16: STOP at generation ~40, then `config/lab/specs/pg-v3-vh-resume.toml` (main
+    92571deb, `--resume` into the same out dir, 8 h wall, checks at fullness `own,0.3` so odd
+    seeds are fed and even seeds hungry).
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.

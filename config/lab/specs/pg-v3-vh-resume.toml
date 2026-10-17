@@ -1,0 +1,36 @@
+# PG-V3 (Veilhound) resumed on main 92571deb (LS-CALM: loftstriders kick only a hunting hound
+# and keep their distance), with hungry checks (PG-CHECK-HUNGRY). Wrysk, 2026-10-16: "we might
+# wanna restart or just resume on the new build once its in." The first leg (job
+# 1016-155737-pg-v3-vh-744b, spec config/lab/specs/pg-v3-vh.toml, main 45874f05) was paused at a
+# generation boundary by STOP; this job continues its checkpoint in place (same --out).
+# The saved worlds carry the fauna config by name, so the loftstriders' new knobs
+# (vigilance.read_hunt, hunt_facing_deg, defence.keep_m) take this build's defaults on load:
+# the LS-CALM check started from older saves the same way and its config read read_hunt on.
+# Checks: the same 12 seeds, founded at fullness own,0.3 (odd seeds fed, even seeds hungry), so
+# the check sees hunting decisions as well as fed packs resting.
+# Wall: 8 h, about the first leg's 12 h less the ~4.3 h it ran; the wall ends it with PAUSED.
+#   scripts/lab/lab submit config/lab/specs/pg-v3-vh-resume.toml
+# Read: python3 -I scripts/studies/pg_pilot_read.py --pg runs/lab/1016-155737-pg-v3-vh-744b/run/run --every 5
+name = "pg-v3-vh-resume"
+kind = "command"
+binary = { commit = "92571deb", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
+argv = ["{bin}", "voxel-live-train", "--resume",
+  "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1016-143426-vh-brain-deaths-56e7/run/run/clone/chorister-two-layer.json",
+  "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
+  "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
+  "--worlds", "12", "--threads", "12", "--pairs", "12", "--window-min", "10",
+  "--generations", "100000", "--wall", "28800", "--first-generation-seconds", "3600",
+  "--sigma", "0.05",
+  "--kin", "/home/wrysk/wryskware/cubarium/runs/pg-v3-vh-2026-10-15/inputs/pg-v3-vh-2026-10-15.toml",
+  "--check-every", "10", "--check-seeds", "21,22,23,24,25,26,27,28,29,30,31,32", "--check-seconds", "600",
+  "--check-scene-seeds", "101,102,103,104",
+  "--check-founded-fullness", "own,0.3",
+  "--save-every", "5", "--out", "/home/wrysk/wryskware/cubarium/runs/lab/1016-155737-pg-v3-vh-744b/run/run"]
+cwd = "/home/wrysk/wryskware/cubarium"
+threads = 12
+mem_gb = 48
+hosts = ["desktop"]
+est_h = 8.5
+timeout_h = 10
+done_marker = "/home/wrysk/wryskware/cubarium/runs/lab/1016-155737-pg-v3-vh-744b/run/run/PAUSED"
+priority = 1
