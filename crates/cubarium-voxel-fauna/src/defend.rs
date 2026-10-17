@@ -18,7 +18,9 @@
 //! record ([`crate::intent::Teach`]): the brains' teachers later.
 //! - **watch** (all): a threat seen within `threat_m`, still or beyond reach: stand, face it.
 //! - **move off** (all): a threat approaching within `threat_m` but beyond `guard_m` of it and
-//!   of every calf it senses: walk away from it at cruise, leaning toward its kin.
+//!   of every calf it senses: walk away from it at cruise, leaning toward its kin. LS-CALM:
+//!   also a hound it sees within `keep_m` that is not hunting (a young one goes to its adults
+//!   instead).
 //! - **go to adults** (young): a pressing threat sensed, or an alarm or distress call heeded,
 //!   and an adult known: run to the far side of its mother (when reachable, §3.5) or the
 //!   nearest reachable adult, and settle there.
@@ -34,6 +36,15 @@
 //!
 //! A hound that looks young (a pup: it cannot strike) is no threat the menu meets unless
 //! `meet_young` (VH-KICKED).
+//!
+//! **LS-CALM** (Wrysk 2026-10-16: "they have no reason to attack a veilhound that isnt actively
+//! hunting. real animals can read each other's body language and also keep distance"). The
+//! loftstrider's vigilance reads the hunt ([`crate::vigil::Vigilance::read_hunt`]): a hound it
+//! sees presses (guard, charge, kick, go to calf, go to adults, the alarm and the calf's
+//! bleat) only while sight shows it hunting — moving headed at it or a kin, or at work in
+//! contact. Resting, asleep, standing still or walking off, it is no hunter wherever it is,
+//! and within `keep_m` the family moves off it ([`kept_off`]): adults walk away at cruise
+//! leaning toward their kin, calves go to their adults; no guard, charge or kick.
 //!
 //! # What it reads (§2.1)
 //!
@@ -119,6 +130,14 @@ pub struct Defence {
     /// kicked hounds that were walking off it (s7: four of six kicks landed on hounds heading
     /// away). On: any hound in reach, as before.
     pub kick_not_closing: bool,
+    /// **LS-CALM, keep distance** (Wrysk 2026-10-16: "loftstriders should probably move off
+    /// when veilhounds are nearby"): a hound it sees within this that is **not hunting** (not
+    /// pressing as its vigilance reads it: resting, asleep, still, walking off) makes it move
+    /// off — a grown body walks away at cruise leaning toward its kin, a young one goes to its
+    /// adults — with no hunting hound within `guard_m` of it or of a calf it senses. Metres;
+    /// 0 never (it watches such a hound, as before).
+    #[serde(default)]
+    pub keep_m: f64,
 }
 
 impl Default for Defence {
@@ -141,7 +160,11 @@ impl Defence {
     /// - a grown kin heading within 30° of a hound faces it;
     /// - a mother weighs her own calf 1.5 × another's (allomothers help, mothers most:
     ///   *eth §1.1–1.2*);
-    /// - scores: calm 1, watch 1.5, move off 2, go to calf 2.5, guard 3, go to adults 3.
+    /// - scores: calm 1, watch 1.5, move off 2, go to calf 2.5, guard 3, go to adults 3;
+    /// - LS-CALM: it keeps 8 m from a hound that is not hunting: beyond `guard_m` (a family
+    ///   keeping its gap stands outside the guard's ring, so a hound that turns to hunt is seen
+    ///   closing before it is in reach) and about three of the hound's rush starts (`commit_m`
+    ///   2.5 m), inside its 12 m day sight.
     pub const LOFTSTRIDER: Defence = Defence {
         enabled: true,
         threat_m: 12.0,
@@ -163,6 +186,7 @@ impl Defence {
         meet_young: false,
         kick_any_intent: false,
         kick_not_closing: false,
+        keep_m: 8.0,
     };
 }
 
@@ -353,7 +377,9 @@ fn go_to_adults(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, rin
     }
     let me = &s.me;
     let near = nearest_pressing(s, me.pose.x, me.pose.z, ring);
-    let threatened = near.is_some_and(|(_, dd)| dd <= d.threat_m) || s.call.is_some();
+    // LS-CALM: a hound kept off (not hunting, within `keep_m`) sends it to its adults too.
+    let kept = kept_off(d, s, ring);
+    let threatened = near.is_some_and(|(_, dd)| dd <= d.threat_m) || s.call.is_some() || kept.is_some();
     if !threatened {
         return None;
     }
@@ -367,7 +393,7 @@ fn go_to_adults(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, rin
     });
     // Each adult's far point; the first reachable and safe one (§11.5), else the first.
     let point = |k: &Track| {
-        let h = nearest_pressing(s, k.x, k.z, ring).map(|(t, _)| (t.x, t.z));
+        let h = nearest_pressing(s, k.x, k.z, ring).map(|(t, _)| (t.x, t.z)).or(kept.map(|t| (t.x, t.z)));
         calf_point(&fauna.config, d, s, k, h, ring)
     };
     let ok = |k: &Track| {
@@ -519,15 +545,17 @@ fn watch(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
 
 /// **Move off** (§3.1): a threat approaching within `threat_m`, beyond `guard_m` of it and of
 /// every calf it senses: walk away at cruise, leaning toward the kin it knows.
+///
+/// **LS-CALM, keep distance**: with no such threat, a hound kept off ([`kept_off`]: seen within
+/// `keep_m`, not hunting) is walked away from the same way, at cruise: a family that avoids
+/// the place, not one that flees.
 fn move_off(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     let me = &s.me;
-    let (h, dh) = nearest_pressing(s, me.pose.x, me.pose.z, ring)?;
-    if dh > d.threat_m || dh <= d.guard_m {
-        return None;
-    }
-    if s.calves.iter().any(|c| s.threats.iter().any(|t| t.pressing && gap(c.x, c.z, t.x, t.z, ring).2 <= d.guard_m)) {
-        return None;
-    }
+    let pressing = nearest_pressing(s, me.pose.x, me.pose.z, ring)
+        .filter(|&(_, dh)| dh <= d.threat_m && dh > d.guard_m)
+        .filter(|_| !s.calves.iter().any(|c| s.threats.iter().any(|t| t.pressing && gap(c.x, c.z, t.x, t.z, ring).2 <= d.guard_m)))
+        .map(|(h, _)| h);
+    let h = pressing.or_else(|| kept_off(d, s, ring))?;
     let (ax, az, ad) = gap(h.x, h.z, me.pose.x, me.pose.z, ring);
     let (mut wx, mut wz) = if ad > 1e-9 { (ax / ad, az / ad) } else { (me.pose.heading_rad.sin(), me.pose.heading_rad.cos()) };
     let kin: Vec<&Track> = s.adults.iter().chain(s.calves.iter()).collect();
@@ -547,6 +575,21 @@ fn move_off(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     }
     let act = crate::vigil::head(me, wx.atan2(wz), 1.0, 0.0);
     Some(Plan { name: "move_off", score: d.w_move_off, subject: threat_subject(&h, fauna.tick), act })
+}
+
+/// **LS-CALM: the hound it keeps off** ([`Defence::keep_m`]): the nearest threat it sees within
+/// `keep_m` that is not pressing (not hunting as its vigilance reads it, or watched asleep or
+/// resting), while no pressing threat stands within `guard_m` of it or of a calf it senses
+/// (then guard and go to calf meet that one).
+fn kept_off(d: &Defence, s: &Scene, ring: f64) -> Option<Threat> {
+    if !(d.keep_m > 0.0) {
+        return None;
+    }
+    let hunted = s.threats.iter().any(|t| t.pressing && (t.d <= d.guard_m || s.calves.iter().any(|c| gap(c.x, c.z, t.x, t.z, ring).2 <= d.guard_m)));
+    if hunted {
+        return None;
+    }
+    s.threats.iter().find(|t| t.seen && !t.pressing && t.d <= d.keep_m).copied()
 }
 
 /// Every defence plan scored this sample.

@@ -69,6 +69,18 @@
 //!   `still_threat_near_m` (in contact: a hunter working at a hunkered grazer) it is a threat
 //!   whichever way it faces.
 //!
+//! **LS-CALM** (Wrysk 2026-10-16: "they have no reason to attack a veilhound that isnt
+//! actively hunting. real animals can read each other's body language and also keep
+//! distance"). A lineage with `read_hunt` (the loftstrider's) judges a hunter it **sees** by
+//! what sight shows of it ([`hunting_seen`]): it is approaching (pressing: flight, orient,
+//! alarm, bleat, and the defence's guard, charge and kick) only while it moves with its heading
+//! within `hunt_facing_deg` of the prey or a kin the prey senses, or is at work (a strike or a
+//! meal) in contact. Resting, asleep, standing still or walking off, it is not, at any
+//! distance, so FEAR-2's contact rule holds for it only at work. One only heard or felt still
+//! presses (an ear reads no posture or heading). Wild model: ungulates read a predator's gait
+//! and approach, not its mere presence; wildebeest and zebra graze near lions that are not
+//! hunting and keep a gap (Schaller 1972, *The Serengeti Lion*, ch. 8; Caro 2005, ch. 4).
+//!
 //! **HERD** (Wrysk 2026-10-07): run as a group before contact, then bunch and clamp;
 //! calves seek the closed adults' far sides. Muskox accounts: Mech (1970), *The Wolf*;
 //! Gray (1987), *The Muskoxen of Polar Bear Pass*; Tener (1965), *Muskoxen in Canada*.
@@ -201,6 +213,21 @@ pub struct Vigilance {
     /// a running body (fleeing or bolting) at this share of its awake sensitivity (its hearing
     /// floor over this) and wakes; 0 sleeps through. Fraction.
     pub sleep_hearing: f64,
+    /// **LS-CALM** (module note): it reads a hunter's body language. A threat it **sees** is
+    /// approaching (pressing) only while sight shows it hunting ([`hunting_seen`]): moving
+    /// with its heading toward it or a kin of its lineage it senses (within
+    /// `hunt_facing_deg`), or still and active (a strike or a meal under way) in contact.
+    /// Resting, asleep, standing still or moving off is not hunting, wherever it is: FEAR-2's
+    /// contact rule (a still, awake hunter within the predation table's `still_threat_near_m`
+    /// is a threat whichever way it faces) holds only for an active one. One it only hears or
+    /// feels it still reads as approaching (no posture or heading by ear). A switch, no
+    /// registry row; off (every lineage but the loftstrider): S2's and FEAR-2's rules.
+    #[serde(default)]
+    pub read_hunt: bool,
+    /// **LS-CALM**: ...a moving hunter whose heading lies within this of the bearing to it,
+    /// or to a kin of its lineage it senses, is hunting it, degrees.
+    #[serde(default)]
+    pub hunt_facing_deg: f64,
 }
 
 impl Default for Vigilance {
@@ -231,6 +258,8 @@ impl Default for Vigilance {
             calm_facing_deg: 0.0,
             lost_calm_s: 0.0,
             sleep_hearing: 0.0,
+            read_hunt: false,
+            hunt_facing_deg: 0.0,
         }
     }
 }
@@ -272,6 +301,8 @@ const NONE: Vigilance = Vigilance {
     calm_facing_deg: 0.0,
     lost_calm_s: 0.0,
     sleep_hearing: 0.0,
+    read_hunt: false,
+    hunt_facing_deg: 0.0,
 };
 
 /// **A lineage's hunker** (module note, HUNKER): its knobs. Inert unless `enabled` and its
@@ -494,6 +525,10 @@ fn vigilance_table(founder: Founder) -> Vigilance {
         },
         // Panoramic from its eye ring, so no scan pause; an adult stands its ground against
         // a lone hunter and moves off before a converging group (two or more); no herd alarm.
+        // LS-CALM (Wrysk 2026-10-16: "real animals can read each other's body language"): a
+        // hound it sees is approaching only while it hunts — moving with its heading within
+        // 45° of it or a kin (half the kick's right-angle "closing" test: a stalker points at
+        // its mark, a hound walking past or off bears wider), or active in contact.
         Founder::Loftstrider => Vigilance {
             mode: VigilMode::Herd,
             flee_start_m: 6.0,
@@ -502,6 +537,8 @@ fn vigilance_table(founder: Founder) -> Vigilance {
             group_min: 2,
             run_noise: 3.0,
             orient_s: 3.0,
+            read_hunt: true,
+            hunt_facing_deg: 45.0,
             ..WATCH
         },
         // Flight to the trees: a threat within 8 m (half its daylight sight) on the ground
@@ -635,7 +672,8 @@ pub(crate) struct Threat {
     pub(crate) z: f64,
     pub(crate) id: u64,
     /// Seen moving or near, heard, or felt: an approaching body, not a still shape. Never
-    /// for a watched one (`calm`).
+    /// for a watched one (`calm`). LS-CALM: under `read_hunt`, one seen presses only while
+    /// sight shows it hunting ([`hunting_seen`]).
     pub(crate) pressing: bool,
     /// **FEAR**: seen asleep, or resting and not facing it, by a lineage that watches.
     pub(crate) calm: bool,
@@ -661,7 +699,9 @@ fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: f6
             let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, a.pose.x, a.pose.z, ring);
             // FEAR-2: awake in contact (within the predation table's `still_threat_near_m`),
             // it is a threat whichever way it faces: a hunter working at a hunkered grazer.
-            if dx == 0.0 && dz == 0.0 || (dx * dx + dz * dz).sqrt() <= config.predation.still_threat_near_m {
+            // LS-CALM: not for a lineage that reads the hunt (`read_hunt`): a hunter resting
+            // beside it is resting; one at work (a strike, a meal) is not in `REST`.
+            if !vg.read_hunt && (dx == 0.0 && dz == 0.0 || (dx * dx + dz * dz).sqrt() <= config.predation.still_threat_near_m) {
                 return false;
             }
             let d = (dx.atan2(dz) - t.heading).rem_euclid(std::f64::consts::TAU);
@@ -670,6 +710,42 @@ fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: f6
         }
         _ => false,
     }
+}
+
+/// **LS-CALM: a hunter seen hunting** ([`Vigilance::read_hunt`]), as body `a` reads track `t`
+/// (seen, `d` metres off) from its own record `p`: its stance a rush; or moving with its
+/// heading within `hunt_facing_deg` of the bearing to `a`, or to a fresh kin of `a`'s lineage
+/// in `p` (stalking, testing or charging it or its family); or still and active (a strike or a
+/// meal under way: not in [`crate::perception::posture::REST`]) within the predation table's
+/// `still_threat_near_m` (FEAR-2's contact, at work). Resting, asleep, standing still at any
+/// heading, or moving with its heading off every one of them is not hunting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hunting_seen(config: &FaunaConfig, vg: &Vigilance, a: &Animal, p: &Percept, t: &Track, d: f64, now: u64, ring: f64) -> bool {
+    use crate::perception::{posture, stance};
+    if t.stance == stance::RUSH {
+        return true;
+    }
+    if !t.moving {
+        return t.posture == posture::ACTIVE && d <= config.predation.still_threat_near_m;
+    }
+    let cone = vg.hunt_facing_deg.max(0.0).to_radians();
+    let toward = |x: f64, z: f64| {
+        let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, x, z, ring);
+        if dx.hypot(dz) <= 1e-9 {
+            return true;
+        }
+        let w = (dx.atan2(dz) - t.heading).rem_euclid(std::f64::consts::TAU);
+        let off = if w > std::f64::consts::PI { std::f64::consts::TAU - w } else { w };
+        off <= cone
+    };
+    if toward(a.pose.x, a.pose.z) {
+        return true;
+    }
+    let Some(f) = a.founder else { return false };
+    let fresh = 2 * config.perception.stagger_ticks();
+    p.tracks().iter().any(|k| {
+        k.known && k.class == class::KIN && k.id != a.id && k.lineage == f.index() as u8 && now.saturating_sub(k.tick) <= fresh && toward(k.x, k.z)
+    })
 }
 
 pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64, vm: f64) -> Vec<Threat> {
@@ -691,7 +767,14 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
                 x: t.x,
                 z: t.z,
                 id: t.id,
-                pressing: !calm && (seen_pressing || t.modes & (HEARING | TREMOR) != 0),
+                // LS-CALM: a lineage that reads the hunt judges a hunter it sees by its body
+                // language alone; one only heard or felt still presses.
+                pressing: !calm
+                    && if vg.read_hunt && t.modes & SIGHT != 0 {
+                        hunting_seen(config, &vg, a, p, t, d, now, ring)
+                    } else {
+                        seen_pressing || t.modes & (HEARING | TREMOR) != 0
+                    },
                 calm,
                 d3: (d * d + dy * dy).sqrt(),
                 seen: t.modes & SIGHT != 0,
