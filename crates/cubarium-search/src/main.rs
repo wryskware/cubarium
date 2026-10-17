@@ -1132,6 +1132,12 @@ enum Command {
         /// lanternjaw, which the training worlds found none of).
         #[arg(long = "top-up")]
         top_up: Vec<String>,
+        /// PG-TRAIN-HUNGRY: every trained lineage's stores right after each training-world
+        /// founding (the first worlds and every replacement), as fractions of capacity or
+        /// `own`, comma-separated (`--check-founded-fullness`'s form), split across the world
+        /// slots (slot i takes item i mod n). Unset (the default): the founding's own stores.
+        #[arg(long)]
+        founded_fullness: Option<String>,
     },
     /// Phase-one voxel slice (P1-D): the bounded ES run over one founder's manifest, with
     /// shape-aware antithetic pairs, the initial centre evaluation, and the plan's caps.
@@ -2317,6 +2323,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             check_only,
             check_generation,
             top_up,
+            founded_fullness,
         } => {
             // A scenario map (`base = "<file>"`) is resolved through its chain, so its
             // `[world]` and its founding table reach the training worlds.
@@ -2375,6 +2382,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 }).transpose()?,
                 top_up: top_up.iter().map(|s| es::voxel::live::world::TopUp::parse(s)).collect::<Result<_, _>>()?,
+                founded_fullness: founded_fullness
+                    .as_deref()
+                    .map(es::voxel::two_layer::check::parse_founded_fullness)
+                    .transpose()?
+                    .unwrap_or_default(),
             };
             if check_only {
                 es::voxel::live::trainer::check_only(&spec, check_generation)?;

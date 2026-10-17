@@ -40,6 +40,7 @@ fn spec(name: &str, centres: Vec<(Founder, PathBuf)>, kin: KinConfig, sigma: f64
         kin,
         check: None,
         top_up: Vec::new(),
+        founded_fullness: Vec::new(),
     }
 }
 
