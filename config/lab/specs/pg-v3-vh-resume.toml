@@ -14,7 +14,8 @@
 name = "pg-v3-vh-resume"
 kind = "command"
 binary = { commit = "92571deb", name = "cubarium-search", tree = "/home/wrysk/wryskware/cubarium" }
-argv = ["{bin}", "voxel-live-train", "--resume",
+argv = ["{bin}", "voxel-live-train",
+  "--resume", "/home/wrysk/wryskware/cubarium/runs/lab/1016-155737-pg-v3-vh-744b/run/run",
   "--centre", "chorister=/home/wrysk/wryskware/cubarium/runs/lab/1016-143426-vh-brain-deaths-56e7/run/run/clone/chorister-two-layer.json",
   "--world", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/desktop/terrarium-wide.toml",
   "--ecology", "/home/wrysk/wryskware/cubarium/runs/reclone-v3-2026-10-15/inputs/config/training/pg-v3-vh-founding-2026-10-15.toml",
