@@ -46,6 +46,7 @@ fn spec(name: &str, centres: Vec<(Founder, PathBuf)>) -> LiveSpec {
         kin: Default::default(),
         check: None,
         top_up: Vec::new(),
+        founded_fullness: Vec::new(),
     }
 }
 

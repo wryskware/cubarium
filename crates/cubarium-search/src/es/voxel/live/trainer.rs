@@ -97,6 +97,13 @@ pub struct LiveSpec {
     /// of grown bodies after every founding (the lanternjaw, which the training worlds found
     /// none of). Empty (the default): every world founds exactly as before.
     pub top_up: Vec<world::TopUp>,
+    /// **PG-TRAIN-HUNGRY** (`--founded-fullness`): every trained lineage's stores right after
+    /// each founding (the first worlds and every replacement), as fractions of capacity or
+    /// `own` (`two_layer_clone`'s `founded_fullness=` form), split across the world slots:
+    /// slot `i` takes item `i mod n`. Empty (the default): the founding's own stores. A
+    /// founding's own stores last the Veilhound hours of rest (PG-V3's first 40 generations:
+    /// sated, still), so its training worlds held no hunting decision.
+    pub founded_fullness: Vec<Option<f64>>,
 }
 
 /// One lineage's side of a generation.
@@ -736,6 +743,14 @@ fn found(spec: &LiveSpec, slot: usize, base: u64, lineages: &[Lineage]) -> Resul
     for t in &spec.top_up {
         world::top_up(&mut sim, *t);
     }
+    if !spec.founded_fullness.is_empty() {
+        if let Some(full) = spec.founded_fullness[slot % spec.founded_fullness.len()] {
+            for l in lineages {
+                let n = crate::es::voxel::two_layer::check::set_lineage_fullness(&mut sim, l.founder, full);
+                println!("# world {slot}: {} founded at fullness {full} ({n} bodies)", l.founder.name());
+            }
+        }
+    }
     prepare(&mut sim, spec, lineages);
     Ok(LiveWorld {
         id: slot,
@@ -1270,7 +1285,7 @@ mod recovery_tests {
             window_ticks: 100, generations: 2, wall_seconds: 60.0, first_generation_seconds: 60.0,
             sigma: 0.05, learning_rate: 0.01, train_seed: 3, world_seed: 7, water_every: 1,
             population_cap: 100, save_every: 1, out, resume: None, ecology: EcologyParams::defaults(),
-            world: Some(cfg), curiosity: Default::default(), stomach_aware_reward: false, kin: Default::default(), check: None, top_up: Vec::new() };
+            world: Some(cfg), curiosity: Default::default(), stomach_aware_reward: false, kin: Default::default(), check: None, top_up: Vec::new(), founded_fullness: Vec::new() };
         let mut sim = Sim::ambient(world, flora, fauna, cubarium_voxel_sim::SimConfig { threads: 1, overlap: false, water_every: 1 });
         prepare(&mut sim, &spec, &lineages);
         for _ in 0..10 { sim.step(); }
