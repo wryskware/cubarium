@@ -1091,6 +1091,22 @@ an already isolated prey). The heuristics add local memory:
     Done 2026-10-16: STOP at generation ~40, then `config/lab/specs/pg-v3-vh-resume.toml` (main
     92571deb, `--resume` into the same out dir, 8 h wall, checks at fullness `own,0.3` so odd
     seeds are fed and even seeds hungry).
+  - **PG-V3's training worlds were blind too; restarted hungry (2026-10-16).**
+    - What was wrong: in all 40 generations every training hound stayed full from its founding
+      meal and stayed still (moving share 0, under 0.5 m a body-hour, sated share 1.0). The
+      top's entropy was 0.002 nats and the advantage sd 0.07, so nothing was learned. The five
+      checks (gens 0–40) are identical to the last digit.
+    - The fix: PG-TRAIN-HUNGRY (merged 35b4751b) adds `--founded-fullness` for the training
+      worlds, in the same form as the check's, split across world slots; a replaced world keeps
+      its slot's value.
+    - The smoke, 2 worlds at 0.3 over 3 generations: the packs hunt. They walked 135, 68 and
+      39 m a body-hour over the three generations; entropy was 0.12, advantage sd 31, and none
+      were sated yet.
+    - The run: fresh from the 56e7 clone, `config/lab/specs/pg-v3-vh-hungry.toml` (job
+      1016-204524-pg-v3-vh-hungry-9556). Training packs at 0.3, checks `own,0.3`, 12 h.
+    - Open: a pack that eats may rest for hours again (a fed hound went 7+ h without
+      hunting). Watch the moving share over the first generations. Keeping hunger coming back
+      is a training-protocol call for Wrysk.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
