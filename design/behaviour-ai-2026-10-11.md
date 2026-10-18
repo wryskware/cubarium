@@ -445,6 +445,47 @@ hounds see.
 | Lanternjaw | a menu from the start (topic 4): wait in ambush with the lure lit, patrol, feed at a carcass, give way to a Veilhound, flee, rest. Labels from its existing modes (`Steer::Patrol`, `Yield`, the ambush) |
 | Others | plain (one-item menus) until the frondgrazer trial says otherwise |
 
+### 5.1 Tree-guard colony: menu draft (2026-10-18, proposal)
+
+The colony plan is the ecology thread's: `design/colony-plan-2026-10-18.md`, proposal, nothing
+built. Wrysk, 10-18: "maybe we can sim the colonies as individuals?? … like the colony itself has
+a brain." The colony is a sessile body with a 10 s controller period. This is a draft for the
+plan's §5, which goes to Wrysk with the plan.
+
+| intent | subject | valid when | bottom layer's action |
+|---|---|---|---|
+| `forage` | Optional(Place(Host)): a host in reach, or none = spread | always | `focus` ∈ [0,1] on the subject host; none or 0 = the model's Holling rule exactly |
+| `defend` | Nothing (home crown) | always | `defend` strength, at `defend_cost` (plan §12.3) |
+| `bud` | Nothing (the nearest unguarded host, the heuristic's rule) | the pool holds `found_workers` and an unguarded host is in range | releases the swarm; one-shot, then back to forage |
+
+- **Every intent keeps foraging spread.** Only focus moves effort. Defend adds deterrence; bud
+  adds the release.
+- **Why no `hold`:** under that rule `hold` is `forage` with no subject, so the teacher would label
+  one state two ways and the clone learns noise.
+- **Each action counts only under its intent:** focus only in forage, defend only in defend, the
+  release only in bud. Then the top layer's pick is the decision the watch, the readouts and later
+  player commands see, and the bottom can't defend from under another intent.
+- **Bud's subject is Nothing to start,** because the colony senses only one bud target and the
+  model shows bud range changes nothing. A real choice of where to bud needs 2–3 bud-target
+  slots first.
+- **The real learned choice is bud timing:** grow larger before splitting, or split early. Kin
+  weighting already reads `mother`, so daughters count as relatives.
+- **Teacher labels:** `ColonyKeeper` writes `intent.proposal` and `proposal_subject` at every
+  sample: `forage`/none by default, `defend` when the crown is stripped and bitten, `bud` when
+  it releases. It also writes the action values as labels, so the two-layer clone has targets.
+- **Host slots in a fixed order:** list them by proximity, not "most larvae first". The colony
+  and its hosts never move, so a slot keeps its host and the subject pointer doesn't jump when
+  larva counts cross.
+- **Defence must cost** (plan §12.3, its lean is right). If it's free, a learned colony defends
+  always, and loftstriders lose 9–23 % of their intake.
+- **Training horizon:** colony change runs in hours (1 h brood, 0.5/h worker death). A 10-min
+  training window at a 10 s period gives 60 decisions and barely any score change, so learned
+  colonies need windows of hours (a per-lineage window). The heuristic needs nothing.
+- **Brain table knobs:** a colony-scale `hold_s` and `switch_margin` (minutes, not seconds),
+  with registry rows.
+- **Order:** heuristic first. Clone and train only after the heuristic holds the 8-h check
+  (plan §11).
+
 Later and not in this pass:
 - cross-species eavesdropping (grazers heeding a loftstrider snort);
 - individual hunting roles;
