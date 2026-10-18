@@ -189,3 +189,99 @@ fn a_fork_runs_the_baseline_every_valid_intent_and_the_floor() {
     assert_eq!(k.horizons_for(8), k.horizon_ticks());
     assert_eq!(k.horizons_for(9), k.horizon_ticks()[..3].to_vec());
 }
+
+/// HUNT-PROBE: with `held_only`, the focal picker returns only a body whose held intent is in
+/// the set, and none when no living body of the lineage holds one.
+#[test]
+fn held_only_picks_only_a_body_holding_a_named_intent() {
+    let l = lineage();
+    let sim = world(&l);
+    let menu = cubarium_voxel_fauna::intent::menu_of(F);
+    let held_of = |id: u64| usize::from(sim.fauna().view().animal(id).unwrap().intent.held);
+    let living: Vec<usize> =
+        sim.fauna().view().animals.iter().filter(|a| a.founder == Some(F)).map(|a| usize::from(a.intent.held)).collect();
+    let (mut picked, mut unheld) = (0, 0);
+    for k in 0..menu.named.len() {
+        for seed in 0..8 {
+            let got = run::pick_focal_held(&sim, F, &Default::default(), seed, &[], &[k]);
+            if let Some(id) = got {
+                assert_eq!(held_of(id), k, "the pick holds a named intent");
+                picked += 1;
+            }
+            if !living.contains(&k) {
+                assert_eq!(got, None, "no living body holds `{}`", menu.named[k].name);
+                unheld += 1;
+            }
+        }
+    }
+    assert!(picked > 0 && unheld > 0, "the scene has a held and an unheld intent ({living:?})");
+    // A set of several: every pick is in it.
+    let set: Vec<usize> = living.iter().copied().take(2).collect();
+    for seed in 0..16 {
+        let id = run::pick_focal_held(&sim, F, &Default::default(), seed, &[], &set).expect("a body holding one");
+        assert!(set.contains(&held_of(id)));
+    }
+    // Empty: the picking before the knob.
+    for seed in 0..8 {
+        assert_eq!(
+            run::pick_focal_held(&sim, F, &Default::default(), seed, &[], &[]),
+            run::pick_focal(&sim, F, &Default::default(), seed, &[])
+        );
+    }
+}
+
+/// HUNT-PROBE: an intent name not on the lineage's menu refuses the knobs and the run at
+/// startup, naming it.
+#[test]
+fn an_unknown_held_only_name_refuses_the_run_by_name() {
+    let menu = cubarium_voxel_fauna::intent::menu_of(F);
+    let good = menu.named[1].name.to_string();
+    let ok = ProbeKnobs { held_only: vec![good.clone()], ..ProbeKnobs::default() };
+    assert_eq!(ok.resolve(F).unwrap(), vec![1]);
+    let bad = ProbeKnobs { held_only: vec![good, "no_such_intent".into()], ..ProbeKnobs::default() };
+    let e = bad.resolve(F).unwrap_err();
+    assert!(e.contains("no_such_intent"), "{e}");
+    let out = std::env::temp_dir().join("hunt-probe-refused-never-written");
+    let e = run::run(&lineage(), &[], &bad, 1, &out).unwrap_err();
+    assert!(e.contains("no_such_intent"), "{e}");
+    assert!(!out.exists(), "a refused run writes nothing");
+}
+
+/// HUNT-PROBE: with `fullness`, every body of the probed lineage holds that fraction of its
+/// store capacity right after the start opens (reserve and stomach proportional to the
+/// fraction, empty at 0), and every other lineage keeps the save's stores. On the give-way
+/// scene (a lanternjaw and a Veilhound).
+#[test]
+fn fullness_sets_the_probed_lineages_stores_and_no_one_elses() {
+    let l = lineage();
+    let cfg = mode_scenes::Config { duration_s: 10.0, ..mode_scenes::Config::default() };
+    let mut sim = mode_scenes::found(&cfg, ModeScene::GiveWay, 3).unwrap().sim;
+    l.install(&mut sim);
+    let start = SimStart::capture(&sim, &[F]);
+    let open = |fullness: Option<f64>| run::open_start(&start, 0, &l, &ProbeKnobs { fullness, water_every: 1, ..ProbeKnobs::default() }).unwrap();
+    let stores = |sim: &Sim| -> Vec<(u64, Option<Founder>, f64, f64)> {
+        sim.fauna().view().animals.iter().map(|a| (a.id, a.founder, a.reserve, a.stomach.total().organic)).collect()
+    };
+    let (base, zero, a, b) = (stores(&open(None)), stores(&open(Some(0.0))), stores(&open(Some(0.3))), stores(&open(Some(0.6))));
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1e-12 + x.abs().max(y.abs()));
+    let mut probed = 0;
+    let mut others = 0;
+    for i in 0..base.len() {
+        assert_eq!((zero[i].0, a[i].0, b[i].0), (base[i].0, base[i].0, base[i].0), "the same bodies");
+        if base[i].1 == Some(F) {
+            assert_eq!((zero[i].2, zero[i].3), (0.0, 0.0), "fullness 0 empties body {}", base[i].0);
+            assert!(a[i].2 > 0.0 && a[i].3 > 0.0, "fullness 0.3 fills body {}", base[i].0);
+            assert!(near(b[i].2, 2.0 * a[i].2), "reserve in proportion: {} vs {}", b[i].2, a[i].2);
+            assert!(near(b[i].3, 2.0 * a[i].3), "stomach in proportion: {} vs {}", b[i].3, a[i].3);
+            probed += 1;
+        } else {
+            for s in [&zero, &a, &b] {
+                assert_eq!((s[i].2, s[i].3), (base[i].2, base[i].3), "body {} is untouched", base[i].0);
+            }
+            others += 1;
+        }
+    }
+    assert!(probed > 0 && others > 0, "the scene has the lineage and another");
+    let refused = ProbeKnobs { fullness: Some(1.5), ..ProbeKnobs::default() };
+    assert!(refused.resolve(F).is_err());
+}
