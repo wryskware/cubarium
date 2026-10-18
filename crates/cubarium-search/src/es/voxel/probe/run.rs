@@ -1,9 +1,11 @@
 //! **The probe's schedule and output** (CHOICE-PROBE): every start's trunk and every fork's
 //! branches over a pool of threads, one JSON line per fork as its last branch finishes.
 //!
-//! - A **trunk** opens a start on one thread with the baseline, warms up
+//! - A **trunk** opens a start on one thread with the baseline ([`open_start`], the
+//!   lineage's stores set if [`ProbeKnobs::fullness`] says so), warms up
 //!   ([`ProbeKnobs::warmup_s`]), then repeatedly runs [`ProbeKnobs::spacing_s`], picks a focal
-//!   body ([`pick_focal`]), captures the world and steps on until the focal body's next
+//!   body ([`pick_focal_held`], among bodies holding a [`ProbeKnobs::held_only`] intent when
+//!   it names any), captures the world and steps on until the focal body's next
 //!   decision, which it logs (the arms are the intents valid there). A body that does not
 //!   decide within [`ProbeKnobs::peek_ticks`] (asleep) drops the fork; the trunk picks again
 //!   a second later.
@@ -24,7 +26,7 @@ use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_sim::Sim;
 use serde::Serialize;
 
-use super::{Arm, BranchResult, ForkDecision, ProbeKnobs, ProbeLineage, mix, run_branch};
+use super::{Arm, BranchResult, ForkDecision, ForkSubject, ProbeKnobs, ProbeLineage, mix, run_branch, subject_of};
 use crate::es::voxel::kin::matched::SimStart;
 use crate::es::voxel::pg::judge::{drives, life_stage};
 
@@ -48,6 +50,8 @@ pub struct Situation {
     pub sleep: f64,
     pub energy: f64,
     pub age_s: f64,
+    /// The subject it held ([`subject_of`]).
+    pub subject: Option<ForkSubject>,
 }
 
 /// One fork waiting for its branches.
@@ -60,6 +64,8 @@ struct Fork {
     capture: SimStart,
     situation: Situation,
     trunk: ForkDecision,
+    /// The subject the focal body held right after the trunk's decision.
+    trunk_subject: Option<ForkSubject>,
     /// The horizons its branches read, ticks.
     horizons: Vec<u64>,
     /// The world's hold and margin for the lineage (its own brain table).
@@ -87,8 +93,22 @@ enum Job {
 /// The focal body for a fork: among the lineage's bodies sampling now (sampled within one
 /// controller period: a sleeping body is not deciding), the one whose held intent this trunk
 /// has forked least, ties broken by a hash of `seed` and the id; `exclude` (bodies that just
-/// failed to decide) left out.
+/// failed to decide) left out. Any held intent ([`pick_focal_held`] with none named).
 pub fn pick_focal(sim: &Sim, founder: Founder, by_intent: &BTreeMap<usize, usize>, seed: u64, exclude: &[u64]) -> Option<u64> {
+    pick_focal_held(sim, founder, by_intent, seed, exclude, &[])
+}
+
+/// [`pick_focal`] among only the bodies whose held intent is in `held_only` (intent indices,
+/// [`ProbeKnobs::held_only`]; empty: any): `None` when no sampling body of the lineage holds
+/// one.
+pub fn pick_focal_held(
+    sim: &Sim,
+    founder: Founder,
+    by_intent: &BTreeMap<usize, usize>,
+    seed: u64,
+    exclude: &[u64],
+    held_only: &[usize],
+) -> Option<u64> {
     let now = sim.fauna().tick();
     let cadence = founder.manifest().cadence_ticks();
     sim.fauna()
@@ -96,6 +116,7 @@ pub fn pick_focal(sim: &Sim, founder: Founder, by_intent: &BTreeMap<usize, usize
         .animals
         .iter()
         .filter(|a| a.founder == Some(founder) && !exclude.contains(&a.id))
+        .filter(|a| held_only.is_empty() || held_only.contains(&usize::from(a.intent.held)))
         .filter(|a| a.intent.sample_tick > 0 && a.intent.sample_tick + cadence >= now)
         .min_by_key(|a| (by_intent.get(&usize::from(a.intent.held)).copied().unwrap_or(0), mix(seed ^ a.id)))
         .map(|a| a.id)
@@ -116,6 +137,7 @@ fn situation(sim: &Sim, founder: Founder, id: u64) -> Option<Situation> {
         sleep: d[2],
         energy: crate::es::voxel::live::window::body_energy(a) / founder.manifest().body_reference,
         age_s: a.age_ticks as f64 * cubarium_voxel::DT,
+        subject: subject_of(sim, id),
     })
 }
 
@@ -125,20 +147,37 @@ fn steps(sim: &mut Sim, seconds: f64) {
     }
 }
 
+/// **Open start `index`** for a trunk: on one thread, the clone's mass checked, the baseline
+/// installed and, with [`ProbeKnobs::fullness`], the probed lineage's stores set (printing
+/// one line; every other lineage keeps the save's).
+pub fn open_start(start: &SimStart, index: usize, lineage: &ProbeLineage, knobs: &ProbeKnobs) -> Result<Sim, String> {
+    let mut sim = start.open(1, knobs.water_every)?;
+    // The clone's senses were read at its manifest's mass: a save at another mass would
+    // feed it mis-scaled Self channels (the x30 clones on GUT-MASS saves, 2026-10-15).
+    crate::es::voxel::live::search::check_lineage_mass(lineage.founder, sim.fauna().config().founder(lineage.founder).mass_scale)?;
+    lineage.install(&mut sim);
+    if let Some(f) = knobs.fullness {
+        let n = crate::es::voxel::two_layer::check::set_lineage_fullness(&mut sim, lineage.founder, f);
+        eprintln!("# start {index}: {} stores set to {f} ({n} bodies)", lineage.founder.name());
+    }
+    Ok(sim)
+}
+
 /// Run the trunk to its next fork: `None` when it has made every fork (or its lineage died).
-fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &Mutex<usize>) -> Result<Option<Fork>, String> {
+fn advance(
+    t: &mut Trunk,
+    lineage: &ProbeLineage,
+    knobs: &ProbeKnobs,
+    held_only: &[usize],
+    next_id: &Mutex<usize>,
+) -> Result<Option<Fork>, String> {
     if t.forks >= knobs.forks {
         return Ok(None);
     }
     let first = t.sim.is_none();
     if first {
         let start = SimStart::read(&t.dir, &[lineage.founder])?;
-        let mut sim = start.open(1, knobs.water_every)?;
-        // The clone's senses were read at its manifest's mass: a save at another mass would
-        // feed it mis-scaled Self channels (the x30 clones on GUT-MASS saves, 2026-10-15).
-        crate::es::voxel::live::search::check_lineage_mass(lineage.founder, sim.fauna().config().founder(lineage.founder).mass_scale)?;
-        lineage.install(&mut sim);
-        t.sim = Some(sim);
+        t.sim = Some(open_start(&start, t.start, lineage, knobs)?);
     }
     let sim = t.sim.as_mut().expect("opened");
     steps(sim, if first { knobs.warmup_s } else { knobs.spacing_s });
@@ -150,7 +189,7 @@ fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &
             steps(sim, 1.0);
         }
         let seed = knobs.seed ^ mix(t.start as u64) ^ mix((t.forks as u64) << 20 | attempt);
-        let Some(focal) = pick_focal(sim, lineage.founder, &t.by_intent, seed, &exclude) else {
+        let Some(focal) = pick_focal_held(sim, lineage.founder, &t.by_intent, seed, &exclude, held_only) else {
             exclude.clear();
             continue;
         };
@@ -170,6 +209,7 @@ fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &
             exclude.push(focal);
             continue;
         };
+        let trunk_subject = subject_of(sim, focal);
         *t.by_intent.entry(situation.held).or_default() += 1;
         let id = {
             let mut n = next_id.lock().expect("fork ids");
@@ -194,11 +234,12 @@ fn advance(t: &mut Trunk, lineage: &ProbeLineage, knobs: &ProbeKnobs, next_id: &
             results: Mutex::new(vec![None; arms.len()]),
             arms,
             trunk,
+            trunk_subject,
         }));
     }
     t.forks += 1;
-    eprintln!("# start {}: no body decided for a minute; fork {} skipped", t.start, t.forks - 1);
-    advance(t, lineage, knobs, next_id)
+    eprintln!("# start {}: no body (holding a `held_only` intent, if named) decided for a minute; fork {} skipped", t.start, t.forks - 1);
+    advance(t, lineage, knobs, held_only, next_id)
 }
 
 #[derive(Serialize)]
@@ -227,6 +268,7 @@ struct ForkLine<'a> {
     horizons_s: Vec<f64>,
     situation: &'a Situation,
     trunk: &'a ForkDecision,
+    trunk_subject: &'a Option<ForkSubject>,
     hold_s: f64,
     switch_margin: f64,
     branches: Vec<BranchLine<'a>>,
@@ -252,6 +294,7 @@ struct Shared {
 
 /// **Run the probe** for `lineage` over `starts` on `threads` threads, writing under `out`.
 pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, threads: usize, out: &Path) -> Result<Summary, String> {
+    let held_only = knobs.resolve(lineage.founder)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let t0 = std::time::Instant::now();
     let lines = Mutex::new(
@@ -318,6 +361,7 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
             horizons_s: fork.horizons.iter().map(|&t| t as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)).collect(),
             situation: &fork.situation,
             trunk: &fork.trunk,
+            trunk_subject: &fork.trunk_subject,
             hold_s: fork.hold_s,
             switch_margin: fork.switch_margin,
             branches,
@@ -357,7 +401,7 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
         };
         match job {
             Job::Trunk(mut t) => {
-                let fork = advance(&mut t, lineage, knobs, &next_id);
+                let fork = advance(&mut t, lineage, knobs, &held_only, &next_id);
                 let mut q = shared.queue.lock().expect("queue");
                 match fork {
                     Ok(Some(fork)) => {

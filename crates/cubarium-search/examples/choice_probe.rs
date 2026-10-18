@@ -7,7 +7,9 @@
 //!     [threads=14] [forks=25] [warmup_s=60] [spacing_s=60] [horizons_s=10,30,120,300,600]
 //!     [long_every=0: every fork reads every horizon] [short_s=120]
 //!     [perturb_sigmas=0.01,0.01] [repeat_every=4] [peek_ticks=40]
-//!     [water_every=20] [seed=1] [info=1: load and check the clone and the starts, run nothing]
+//!     [water_every=20] [seed=1] [held_only=NAME[,NAME…]: fork only bodies holding these]
+//!     [fullness=F: the lineage's stores set to F at each start] [info=1: load and check the
+//!     clone and the starts, run nothing]
 //! ```
 //!
 //! `lineage` is the code name (`lanternjaw`, `loftstrider`, `chorister` for the Veilhound).
@@ -57,7 +59,15 @@ fn main() {
         peek_ticks: num("peek_ticks", d.peek_ticks as f64) as u64,
         water_every: num("water_every", f64::from(d.water_every)) as u32,
         seed: num("seed", d.seed as f64) as u64,
+        held_only: arg(&args, "held_only")
+            .map_or(Vec::new(), |s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()),
+        fullness: arg(&args, "fullness").map(|s| s.parse().unwrap_or_else(|e| panic!("fullness: {e}"))),
     };
+    // An unknown intent name or a fullness outside 0..=1 refuses at startup, by name.
+    if let Err(e) = knobs.resolve(founder) {
+        eprintln!("# {e}");
+        std::process::exit(2);
+    }
     let threads = num("threads", 14.0) as usize;
     let kin = KinConfig::from_flag(arg(&args, "kin").map(std::path::Path::new)).expect("kin file");
     cubarium_voxel::world::set_thread_override(1);
@@ -82,8 +92,7 @@ fn main() {
     if arg(&args, "info").is_some() {
         for s in &starts {
             let start = SimStart::read(&s.dir, &[founder]).expect("a start");
-            let mut sim = start.open(1, knobs.water_every).expect("opens");
-            lineage.install(&mut sim);
+            let sim = cubarium_search::es::voxel::probe::run::open_start(&start, s.index, &lineage, &knobs).expect("opens");
             let n = sim.fauna().view().animals.iter().filter(|a| a.founder == Some(founder)).count();
             eprintln!("# start {} {}: {n} bodies, tick {}", s.index, s.dir.display(), sim.fauna().tick());
         }

@@ -82,6 +82,17 @@ pub struct ProbeKnobs {
     pub water_every: u32,
     /// Seeds the focal tie-break and the perturbations.
     pub seed: u64,
+    /// HUNT-PROBE: the focal body is picked only among the lineage's bodies whose currently
+    /// held intent is one of these (intent names of the lineage's menu,
+    /// [`cubarium_voxel_fauna::intent::menu_of`]); none qualifying, the trunk steps on and
+    /// picks again as when no body decided. Empty: any held intent (CHOICE-PROBE's picking).
+    /// An unknown name refuses the run ([`ProbeKnobs::resolve`]).
+    pub held_only: Vec<String>,
+    /// HUNT-PROBE: right after each start opens, every body of the probed lineage is set to
+    /// this fraction of its store capacity, reserve and stomach
+    /// ([`crate::es::voxel::two_layer::check::set_lineage_fullness`]); every other lineage
+    /// keeps the save's. `None`: the save's own stores. A fraction in `0..=1`.
+    pub fullness: Option<f64>,
 }
 
 impl Default for ProbeKnobs {
@@ -98,11 +109,34 @@ impl Default for ProbeKnobs {
             peek_ticks: 40,
             water_every: cubarium_voxel_sim::EXPERIMENT_WATER_EVERY,
             seed: 1,
+            held_only: Vec::new(),
+            fullness: None,
         }
     }
 }
 
 impl ProbeKnobs {
+    /// Check the knobs against `founder`'s lineage before a run: [`ProbeKnobs::held_only`]
+    /// as intent indices into its menu (empty: any). Refused, by name: the first name the
+    /// menu does not have, or a [`ProbeKnobs::fullness`] outside `0..=1`.
+    pub fn resolve(&self, founder: Founder) -> Result<Vec<usize>, String> {
+        if let Some(f) = self.fullness
+            && !(0.0..=1.0).contains(&f)
+        {
+            return Err(format!("fullness {f} is not a fraction in 0..=1"));
+        }
+        let menu = cubarium_voxel_fauna::intent::menu_of(founder);
+        self.held_only
+            .iter()
+            .map(|n| {
+                menu.index(n).ok_or_else(|| {
+                    let names: Vec<&str> = menu.named.iter().map(|c| c.name).collect();
+                    format!("held_only: `{n}` is not an intent of {}'s menu ({})", founder.name(), names.join(", "))
+                })
+            })
+            .collect()
+    }
+
     /// The horizons fork number `k` reads, in ticks ([`ProbeKnobs::long_every`]).
     pub fn horizons_for(&self, k: usize) -> Vec<u64> {
         let all = self.horizon_ticks();
@@ -173,6 +207,36 @@ pub struct ForkDecision {
     pub held: usize,
     /// What changed the hold, if anything did.
     pub change: Option<HoldChange>,
+}
+
+/// A body's intent subject as the fork line reports it (HUNT-PROBE's readout of what the
+/// focal body chose to act on): a body by id with its kind (`species` is its lineage's code
+/// name, or its plain species; `None` once the body is gone), or a place by kind.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ForkSubject {
+    /// `none`, `body` or `place`.
+    pub kind: &'static str,
+    pub id: Option<u64>,
+    pub species: Option<&'static str>,
+    pub place: Option<String>,
+}
+
+/// Body `id`'s held subject in the fauna's record now (`None`: the body is gone).
+pub fn subject_of(sim: &Sim, id: u64) -> Option<ForkSubject> {
+    let view = sim.fauna().view();
+    let a = view.animal(id)?;
+    Some(match a.intent.subject {
+        cubarium_voxel_fauna::intent::Subject::None => ForkSubject { kind: "none", ..ForkSubject::default() },
+        cubarium_voxel_fauna::intent::Subject::Body { id, .. } => ForkSubject {
+            kind: "body",
+            id: Some(id),
+            species: view.animal(id).map(|b| b.founder.map_or(b.species.name(), |f| f.name())),
+            place: None,
+        },
+        cubarium_voxel_fauna::intent::Subject::Place { kind, .. } => {
+            ForkSubject { kind: "place", place: Some(format!("{kind:?}")), ..ForkSubject::default() }
+        }
+    })
 }
 
 /// What a [`ProbeBrain`] noted over its branch.
@@ -411,6 +475,8 @@ pub struct BranchResult {
     pub decision: Option<ForkDecision>,
     /// Whether the forced intent is the one the body held after its decision (forced arms).
     pub forced_held: Option<bool>,
+    /// The subject the focal body held right after its fork decision ([`subject_of`]).
+    pub subject: Option<ForkSubject>,
     /// Seconds the decision's held intent lasted (`None`: to the branch's end).
     pub held_s: Option<f64>,
     #[serde(flatten)]
@@ -449,10 +515,14 @@ pub fn run_branch(
     let mut rec = Recorder::observe(&mut sim, lineage.founder, false);
     let per_s = u64::from(cubarium_voxel_fauna::TICK_HZ);
     let mut trace = Vec::with_capacity((ticks / per_s) as usize + 1);
+    let mut subject = None;
     for t in 0..ticks {
         rec.before_step(t);
         sim.step();
         rec.after_step(&mut sim, t + 1);
+        if subject.is_none() && log.lock().expect("probe log").decision.is_some() {
+            subject = Some(subject_of(&sim, focal));
+        }
         // A newborn joins its mother's roster at birth (the window's rule).
         for a in sim.fauna().view().animals.iter().filter(|a| a.founder.is_some()) {
             if !roster.contains(a.id) {
@@ -475,6 +545,7 @@ pub fn run_branch(
             _ => None,
         },
         held_s: log.held_samples.map(|n| n as f64 * period),
+        subject: subject.flatten(),
         decision: log.decision,
         reading,
         trace,
