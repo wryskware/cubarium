@@ -15,7 +15,7 @@
 # Read: python3 -I scripts/studies/choice_probe_read.py <out>/probe [--by-situation] [--score teacher]
 name = "hunt-probe-vh"
 kind = "command"
-binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/hunt-probe", commit = "62e6bde0db3cf98ab89be479fd09f32ab3e8ae90", name = "choice_probe", package = "cubarium-search", example = "choice_probe" }
+binary = { tree = "/home/wrysk/wryskware/cubarium", commit = "ce6278c1", name = "choice_probe", package = "cubarium-search", example = "choice_probe" }
 argv = [
   "{bin}",
   "lineage=chorister",
