@@ -1121,6 +1121,19 @@ an already isolated prey). The heuristics add local memory:
       blind. If its end shows no learning, raise "replace the training worlds every 2–3
       generations" with Wrysk (about twice as many hunting choices an hour, and fewer
       after-meal rests in training).
+    - End (118 generations, 12 h, rc 0): no learning.
+      - Clone KL ended at 0.002.
+      - Mean held-out split +0.001 ± 0.015, against a null of +0.009.
+      - The 19 hunting generations alone (the founding and next generation, over 90 m a
+        body-hour) split −0.07 ± 0.03, against a null of +0.04. Even the hunting choices carry
+        no usable signal, so replacing the worlds more often would mostly buy more of the same.
+        Dropped that question.
+      - Checks: the brain stayed 4–8 a body behind the rules at every check (−2.7 to −6.9, in
+        coarse steps of about one meal). No brain deaths after gen 0.
+      - The brain's diet wandered from check to check: bellwings, seedporters, or nothing. The
+        rules took frondgrazers every time.
+      - Next: the hunting-moments probe (is there any top choice at a hunting moment that
+        pays?), and why the clone's prey choice differs from its teacher's.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
