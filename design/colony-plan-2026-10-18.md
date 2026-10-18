@@ -242,22 +242,34 @@ It reads only its observation.
   foliage-browser bit it in the last sample.
 - **Bud:** release the swarm pool as a swarm whenever it holds `found_workers` and an unguarded
   host is in range, to the nearest one.
+- **Teacher targets:** at every sample it writes `intent.proposal` and `proposal_subject`, plus the
+  action values, so the two-layer clone has targets. By default that is forage with no subject;
+  it is defend when the crown is stripped and bitten, and bud when the colony releases.
 
 ### Intent menu for the behaviour thread to draft from
 
 A new `PlaceKind::Host`, appended to the enum. `PlaceKind` enters no encoding, so nothing else
 moves.
 
-| intent | subject | effect |
-|---|---|---|
-| `forage` | Required(Place(Host)): a host in reach | `focus` ∈ [0,1] moves effort from spread to the subject host (heuristic: focus 0 = the model's rule) |
-| `defend` | Nothing (home) | the deterrence of §6 at the home crown, at `defend_cost` |
-| `bud` | Required(Place(Host)): an unguarded host | release the swarm pool there when it holds `found_workers` |
-| `hold` | Nothing | forage spread, no swarm, no defence |
+Revised with the Behaviour AI thread's menu draft (`design/behaviour-ai-2026-10-11.md` §5.1,
+2026-10-18).
 
-Actions in its manifest are `focus` (sigmoid), `defend` (sigmoid) and `bud` (sigmoid). The
-subject pointer chooses the host. They resolve into new `BodyActions` fields that only the colony
-declares.
+| intent | subject | effect | valid |
+|---|---|---|---|
+| `forage` | Optional(Place(Host)); none = spread | bottom-layer `focus` ∈ [0,1] on the subject host; none or focus 0 is exactly the model's Holling rule | always |
+| `defend` | Nothing (the home crown) | bottom-layer `defend` strength: the deterrence of §6 at `defend_cost` | always |
+| `bud` | Nothing (the nearest unguarded host, as in the heuristic) | one-shot release of the swarm pool, then back to forage | only when the pool holds `found_workers` and an unguarded host is in range |
+
+- **No `hold`:** it would equal forage with no subject, so the teacher would label one state two
+  ways.
+- **Each action is gated by its intent:** `focus` acts only under forage, `defend` only under
+  defend, and the release only under bud. The top layer's pick is then the visible decision for
+  watching, readouts and later player commands.
+- **Bud's subject stays Nothing** until the colony senses 2-3 bud targets. With one `BudTarget`
+  slot there is nothing to choose, and the model shows bud range doesn't matter. The learned
+  choice is bud timing: grow bigger or split early. Kin weighting already reads `mother`.
+- **Brain table:** a colony-scale `hold_s` and `switch_margin`, in minutes, with registry rows.
+- They resolve into new `BodyActions` fields that only the colony declares.
 
 ### What it senses: a new manifest, its own observation, about 76 inputs
 
@@ -265,7 +277,7 @@ declares.
 |---|---|
 | `SelfColony` (8) | body / split, brood / body, swarm_pool / found, top-up share of upkeep (last hour), net change sign, daylight, day_sin, day_cos |
 | `Home` (7) | hatched larvae (C/(1+C)), larva trend, foliage fraction (foliage / alpha·wood, as the presenter's foliage states read it), stripped, browsers biting it, seedporters on it, sap or fruit available |
-| `Host` × 6 (8 each) | valid, sin, cos, proximity, larvae, foliage fraction, guarded by another colony, is_vine. The hosts in reach, most larvae first. |
+| `Host` × 6 (8 each) | valid, sin, cos, proximity, larvae, foliage fraction, guarded by another colony, is_vine. The hosts in reach, nearest first. Colonies and hosts never move, so each slot keeps its host and the subject pointer doesn't jump when larva counts cross. |
 | `Neighbour` × 2 (4) | valid, sin, cos, proximity of the nearest other colonies |
 | `BudTarget` (5) | valid, sin, cos, proximity, foliage of the nearest unguarded host |
 
@@ -279,6 +291,9 @@ declares.
     per-lineage `Cadence`, `rhythm.rs:366`), against 0.25 s for walkers;
   - a 76-input GRU over 3 actions and a 4-intent head;
   - negligible next to one Veilhound.
+- **Training note (not a blocker):** colony change runs in hours. A 10-minute window at a 10 s
+  period gives 60 decisions with almost no score change, so a learned colony needs hours-long,
+  per-lineage windows. The heuristic needs none of this.
 
 ## 6. Interactions
 
@@ -503,8 +518,10 @@ Each comes with a lean. Wrysk's go one at a time.
 3. **Should defending cost the colony?** A future brain will defend always if defence is free,
    and "always" costs loftstriders 9-23 % of intake. Lean: a small worker loss per deterred bite,
    so defence pays only near stripping. The heuristic keeps the threshold.
-4. **A colony lifespan.** Lean: none. Colonies end by starvation or host loss, and buds replace
-   them. The ~2-day life rule was written for walkers.
+4. **A colony lifespan.** Coordinator's call (2026-10-18): a cap of about 48 h (×U[.8,1.2]),
+   following Wrysk's 2026-10-15 rule ("2 days irl is probably about the right lifespan to cap
+   at"). Buds retake the tree. The planner leaned none, since colonies end by starvation or host
+   loss anyway.
 5. **Host loss.** Lean: abscond to the nearest unguarded host if at least the founding size, else
    die `Starved`, with no new `Departure`. Counted in `colony_died_host_lost`.
 6. **Bud range.** Lean: unlimited, nearest first (the model shows no difference, and it prevents
