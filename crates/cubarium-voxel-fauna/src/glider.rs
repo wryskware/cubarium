@@ -2162,9 +2162,10 @@ fn fruit_offers(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
     // the walking destination is the accessible foot of the wall it must climb.
     if range > 0.0 {
         // REFLEX-FIX: the covered wall faces in the columns within `range` and one more
-        // (a face's front voxel is at most a column off it), read at their slots.
+        // (a face's front voxel is at most a column off it), read at their slots (a face
+        // lookup per wall face cost more than main's scan of every face).
         let col_m = |x: u32| crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, a.pose.z, ring).0.abs();
-        let walls = fv.cover.wall_faces_in_columns(|x| col_m(x) <= range + v).filter_map(|f| fv.cover.face(f));
+        let walls = fv.cover.wall_covered_in_columns(|x| col_m(x) <= range + v);
         for fruit in walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
             let face = fruit.face;
             let Some((x, y, z)) = face.front(view) else { continue };
