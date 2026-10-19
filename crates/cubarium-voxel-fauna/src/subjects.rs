@@ -248,8 +248,11 @@ fn body_row(fauna: &Fauna, a: &Animal, frame: &Frame, t: &Track, range_m: f64, l
     }
 }
 
-/// A place row.
-fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f64, y_m: f64, seen_tick: u64, range_m: f64, lost_s: f64, remembered: bool) -> Candidate {
+/// A place row. A kind with no one-hot channel of its own (COLONY's `Host`, appended after
+/// the row layout was fixed; a colony's rows are all hosts) sets none, so no row's layout
+/// moves.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f64, y_m: f64, seen_tick: u64, range_m: f64, lost_s: f64, remembered: bool) -> Candidate {
     let mut r = [0.0; ROW_WIDTH];
     let (s, c, d) = frame.toward(x, z);
     let age_s = frame.tick.saturating_sub(seen_tick) as f64 * cubarium_voxel::DT;
@@ -260,7 +263,9 @@ fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f64, y_m: f6
     r[5] = proximity(d, range_m);
     r[6] = if y_m.is_finite() { ((y_m - a.pose.y_m) / crate::HEIGHT_REFERENCE_M).clamp(-1.0, 1.0) } else { 0.0 };
     r[16] = if lost_s > 0.0 { (1.0 - age_s / lost_s).clamp(0.0, 1.0) } else { 1.0 };
-    r[26 + kind.index()] = 1.0;
+    if kind.index() < 5 {
+        r[26 + kind.index()] = 1.0;
+    }
     r[31] = f64::from(remembered);
     Candidate {
         kind: RowKind::Place,

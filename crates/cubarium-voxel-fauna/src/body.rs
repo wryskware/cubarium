@@ -5746,6 +5746,8 @@ fn clamp_sym(v: f64) -> f64 {
 /// its species' placeholder otherwise.
 pub fn effective_config(config: &crate::FaunaConfig, animal: &Animal) -> SpeciesConfig {
     match animal.founder {
+        // COLONY: the floor follows the live colony table (`min_workers`).
+        Some(founder @ Founder::Colony) => SpeciesConfig { body_min: crate::colony::body_min(config), ..config.founder(founder).core },
         Some(founder) => config.founder(founder).core,
         None => *config.species(animal.species),
     }

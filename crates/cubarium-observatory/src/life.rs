@@ -346,7 +346,9 @@ impl LifeRecorder {
                     self.compare(tick, &prev, &p, &mut next[k]);
                     let n = next[k];
                     if n.given > p.given {
-                        if p.escrow && !n.escrow {
+                        // COLONY C6: a colony's bud passes its swarm to a daughter at once,
+                        // with no gestation: a birth, so the daughter's row names its parent.
+                        if (p.escrow && !n.escrow) || n.founder == Some(Founder::Colony) {
                             gave.push(k);
                         } else {
                             laid.push(k);

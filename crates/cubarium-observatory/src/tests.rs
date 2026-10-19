@@ -271,6 +271,27 @@ fn the_first_census_is_observed_and_a_birth_names_the_body_whose_gestation_ended
     assert!(matches!(&ev[0].what, What::Born { how, parent: None, .. } if how == "introduced"));
 }
 
+/// COLONY C6: a colony's bud (its `given` rises with no gestation) is a birth, and the bud's
+/// row names the colony as its parent.
+#[test]
+fn a_colony_bud_names_its_mother_colony() {
+    let mut r = LifeRecorder::new();
+    let mother = body(1, Founder::Colony);
+    let other = body(2, Founder::Colony);
+    r.observe_census(&mut census(10, vec![mother, other]));
+    let _ = r.take_events();
+    let mut mother = mother;
+    mother.given = 0.0026;
+    let mut bud = body(3, Founder::Colony);
+    bud.native = true;
+    bud.age_ticks = 0;
+    r.observe_census(&mut census(11, vec![mother, other, bud]));
+    let ev = r.take_events();
+    let born = ev.iter().find(|e| e.animal == 3).expect("the bud's birth");
+    assert!(matches!(&born.what, What::Born { parent: Some(1), .. }), "{:?}", born.what);
+    assert!(ev.iter().any(|e| e.animal == 1 && e.what == What::GaveBirth { young: vec![3] }));
+}
+
 #[test]
 fn a_meal_is_what_the_stomach_gained_over_one_bout() {
     let mut r = LifeRecorder::new();

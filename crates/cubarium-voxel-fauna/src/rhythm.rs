@@ -364,7 +364,8 @@ pub fn cadence_of(founder: Founder) -> Cadence {
         Founder::Browser | Founder::Loftstrider => paced(10.0, 1.0, 3.0),
         Founder::Seedporter => paced(8.0, 0.5, 2.0),
         Founder::Chorister => paced(12.0, 1.0, 3.0),
-        // COLONY C5: the colony's own controller period (the larva field's clock).
+        // COLONY C5: no pace; the colony samples its controller in its own phase, on its
+        // manifest's period (the larva field's clock, `colony::step`).
         Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => Cadence::default(),
     }
 }

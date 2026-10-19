@@ -384,8 +384,11 @@ fn site_distance(world: &World, a: Site, b: Site) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
-/// Strip a vaulttree's foliage (insects' take, so nothing is booked to a browser) until the
-/// colony's foliage fraction of its crown is under `below`, keeping some leaf.
+/// Strip a vaulttree's foliage (a plant-layer take, so nothing is booked to a browser) until
+/// the colony's foliage fraction of its crown is under `below`, keeping some leaf in every
+/// layer: each foliage layer loses the same share at each pass, so the low layers a
+/// loftstrider's mouth reaches keep leaf to bite. (COLONY C4 fix: the insects' take strips
+/// the lowest layers first and left nothing in the loftstrider's reach.)
 fn strip_below(flora: &mut Flora, site: Site, host: LarvaHost, below: f64) {
     for _ in 0..400 {
         let f = colony::foliage_fraction(&flora.view(), host).expect("fixture: a stand host");
@@ -393,11 +396,15 @@ fn strip_below(flora: &mut Flora, site: Site, host: LarvaHost, below: f64) {
             assert!(f > 0.0, "fixture: some leaf is left to bite");
             return;
         }
-        let edible = {
+        let takes: Vec<(i64, f64)> = {
             let fv = flora.view();
-            fv.edible_foliage(fv.stand_at(site).expect("the tree"))
+            fv.layers(fv.stand_at(site).expect("the tree")).filter(|l| l.foliage_index.is_some()).map(|l| (l.cell, 0.05 * l.edible())).collect()
         };
-        let _ = flora.take_foliage_by_insects(site, 0.05 * edible);
+        for (cell, want) in takes {
+            if want > 0.0 {
+                let _ = flora.take_foliage_of(site, cubarium_voxel_flora::FaceLayer::Plant, want, &(cell..=cell));
+            }
+        }
     }
     panic!("fixture: could not strip the crown under {below}");
 }

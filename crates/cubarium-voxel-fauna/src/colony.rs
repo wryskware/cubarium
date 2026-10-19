@@ -25,9 +25,17 @@
 //! host is gone (at least `found_workers`: it moves; else it dies `Starved`, counted
 //! `died_host_lost`).
 //!
-//! COLONY C4 (defence) and C5 (the colony's controller samples, observation and intent
-//! record) build on the marked hooks; until then the phase runs the heuristic's defaults
-//! (forage spread over its reach, release a full pool) and its controller is not sampled.
+//! COLONY C4 is its defence: while it holds `defend`, a foliage bite at its crown shrinks by
+//! `1 − deter · defend` (the third factor of `step::browse_factors`, so the browser's offer
+//! and its giving-up rule feel it), each deterred bite costing `defend_cost` workers;
+//! seedporters are never deterred ([`guard_of`]).
+//!
+//! COLONY C5 is its mind: the phase builds its own observation (the manifest's 76 inputs,
+//! Host slots nearest first with the home host first), samples its controller on its period
+//! (a brain's [`crate::Controller::decide`] with the Host slots as place rows, or
+//! [`crate::ColonyKeeper`]), writes its intent record, and gates each action by the held
+//! intent: `focus` under forage ([`hunts`]), `defend` under defend, the release under bud
+//! (valid only with a full pool and an unguarded host in range).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,10 +88,12 @@ pub struct ColonyTable {
     pub leaf_m2_per_foliage: f64,
     /// How far a bud may go, metres; 0 is anywhere, nearest first.
     pub bud_range_m: f64,
-    /// A latticevine is big enough to found on at this leaf over the mean crowned
-    /// vaulttree's edible foliage.
+    /// A latticevine is big enough to found on at this leaf over a full vaulttree crown's
+    /// edible foliage (from the flora config: `alpha · wood_max · (1 − graze_refuge)`).
     pub big_vine_leaf: f64,
-    /// Workers lost per deterred bite (plan §12, decision 3).
+    /// Workers lost per deterred bite (plan §12, decision 3; COLONY C4): defence costs only
+    /// where it deters, so a brain that defends a crown nobody strips pays nothing and one
+    /// that swarms every browser pays per bite.
     pub defend_cost: f64,
     /// **World founding's switch** (COLONY C3, [`crate::Founding::PerHost`]): a fresh world
     /// puts one colony on every crowned vaulttree and uncovered big vine. On by default (the
@@ -117,7 +127,10 @@ impl Default for ColonyTable {
             leaf_m2_per_foliage: 0.42 * 13.0,
             bud_range_m: 0.0,
             big_vine_leaf: 0.5,
-            defend_cost: 0.0,
+            // COLONY C4 placeholder: a hundredth of a worker per deterred bite. A loftstrider
+            // bites four times a second, so one feeding at a defended crown costs ~0.04
+            // workers/s, about three times a 100-worker colony's turnover, while it stays.
+            defend_cost: 0.01,
             found_per_host: true,
         }
     }
@@ -145,6 +158,18 @@ pub struct ColonyLedger {
     pub absconds: u64,
     pub died_host_lost: u64,
     pub bites_deterred: u64,
+    /// COLONY C4: workers lost to deterred bites (`defend_cost` each), to the host's litter.
+    pub defend_out: Books,
+    /// COLONY C6: larvae killed (a density, eggs included) and their organic matter, and the
+    /// count split by where (on its own host or another in reach) and by host kind.
+    pub kills: f64,
+    pub kills_organic: f64,
+    pub kills_home: f64,
+    pub kills_reach: f64,
+    pub kills_tree: f64,
+    pub kills_vine: f64,
+    /// COLONY C5: colony samples by the intent held after them (forage, defend, bud).
+    pub held_samples: [u64; 3],
 }
 
 /// **The colony phase's clock**, ticks: the larva field's `step_s` (10 s), at least one.
@@ -164,6 +189,26 @@ pub fn stride_ticks(config: &FaunaConfig) -> u64 {
 pub struct ColonyStores {
     pub brood: [Books; 3],
     pub pool: Books,
+    /// COLONY C5: the executed `focus` (0 unless `forage` is held) and the host it weights in
+    /// [`hunts`] (the held subject's host slot), set at each sample.
+    pub focus: f64,
+    pub focus_host: Option<LarvaHost>,
+    /// COLONY C4: the executed `defend` strength (0 unless `defend` is held), set at each
+    /// sample; a foliage bite at its crown shrinks by `1 − deter · defend`.
+    pub defend: f64,
+    /// COLONY C4: foliage bites at its home stand since its last sample (any browser; the
+    /// `Home` module's "browsers biting"), and of them the deterred ones since its last step
+    /// (each costs `defend_cost` workers there).
+    pub bites: u32,
+    pub deterred: u32,
+    /// COLONY C5, the observation's memory: the body and the home host's hatched larvae at
+    /// the last sample (the net-change sign and the larva trend), and the top-up into brood
+    /// and the turnover, organic per second, averaged over about an hour (the top-up's share
+    /// of upkeep).
+    pub last_body: f64,
+    pub last_larvae: f64,
+    pub topup_rate: f64,
+    pub upkeep_rate: f64,
 }
 
 impl ColonyStores {
@@ -289,28 +334,29 @@ fn site_distance(a: Site, b: Site, voxel_m: f64, ring: f64) -> f64 {
     dx.hypot(dz)
 }
 
+/// **A full vaulttree crown's edible foliage**, foliage units, from the flora config alone:
+/// `alpha · wood_max` held above the grazing floors (`graze_refuge` of it). What "big" vine
+/// is measured against (COLONY C6 fix: not the live mean of the crowned trees, so a vine
+/// colony can be founded and bud to in a world with no crown yet).
+pub fn full_crown_leaf(fv: &FloraView<'_>) -> f64 {
+    let sc = fv.config.species(crate::larva::STAND_HOST);
+    (sc.alpha * sc.wood_max * (1.0 - sc.graze_refuge.clamp(0.0, 1.0))).max(0.0)
+}
+
 /// **The hosts a colony may guard** (plan §4): every crowned vaulttree with leaf
 /// ([`crate::larva::stand_hosts`]), and every non-dormant **big** latticevine, one whose
-/// leafy leaf is at least `big_vine_leaf` × the mean edible foliage of the crowned
-/// vaulttrees (with no crowned vaulttree there is no mean, and no vine is big). Each with
-/// its site (a vine's root) and its leaf, in host order.
+/// leafy leaf is at least `big_vine_leaf` × a full vaulttree crown's edible foliage
+/// ([`full_crown_leaf`]). Each with its site (a vine's root) and its leaf, in host order.
 fn guardable(fv: &FloraView<'_>, t: &ColonyTable, vines: &BTreeMap<VineId, f64>) -> Vec<(LarvaHost, Site, f64)> {
     let mut out = Vec::new();
-    let mut crowned = 0.0;
-    let mut n = 0usize;
     for s in fv.stands.iter().filter(|s| crate::larva::stand_hosts(fv, s)) {
-        let leaf = fv.edible_foliage(s);
-        crowned += leaf;
-        n += 1;
-        out.push((LarvaHost::Stand(s.id), s.site, leaf));
+        out.push((LarvaHost::Stand(s.id), s.site, fv.edible_foliage(s)));
     }
-    if n > 0 {
-        let big = t.big_vine_leaf.max(0.0) * crowned / n as f64;
-        for (&id, &leaf) in vines {
-            let Some(v) = fv.cover.vine(id) else { continue };
-            if !v.dormant && leaf > 0.0 && leaf >= big {
-                out.push((LarvaHost::Vine(id), v.root, leaf));
-            }
+    let big = t.big_vine_leaf.max(0.0) * full_crown_leaf(fv);
+    for (&id, &leaf) in vines {
+        let Some(v) = fv.cover.vine(id) else { continue };
+        if !v.dormant && leaf > 0.0 && leaf >= big {
+            out.push((LarvaHost::Vine(id), v.root, leaf));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -345,8 +391,11 @@ fn nearest_unguarded(
 /// (leaf × `leaf_m2_per_foliage`), `L` each host's larvae, eggs included. Colonies in `skip`
 /// take nothing.
 ///
-/// COLONY C5: a forage subject's `focus` weights its host here; with none (or focus 0) this
-/// is exactly the model's rule, the heuristic's default.
+/// **Focus** (COLONY C5): under `forage` with a subject host, `focus` `f` moves that share of
+/// the search to the subject. Each host in reach gets attention `w = (1 − f) + f · n` on the
+/// subject and `1 − f` elsewhere (`n` the hosts in reach, so the attention summed is `n`, as
+/// with none), and `h = eff · w · a · W / (LA + a · Th · Σ eff · w · L)`. With no subject or
+/// focus 0 every `w` is 1: exactly the model's rule, the heuristic's default.
 fn hunts(fauna: &Fauna, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize, Vec<(LarvaHost, f64)>)> {
     let Some((ring, v)) = fauna.world_geometry else { return Vec::new() };
     let t = fauna.config.colony;
@@ -377,6 +426,14 @@ fn hunts(fauna: &Fauna, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize,
             continue;
         }
         let la = host_leaf(fv, &vines, home) * t.leaf_m2_per_foliage.max(0.0);
+        let focus = if a.colony.focus.is_finite() { a.colony.focus.clamp(0.0, 1.0) } else { 0.0 };
+        let reach: Vec<(LarvaHost, f64, f64)> = match a.colony.focus_host {
+            Some(subject) if focus > 0.0 => {
+                let n = reach.len() as f64;
+                reach.iter().map(|&(k, eff, l)| (k, eff * ((1.0 - focus) + if k == subject { focus * n } else { 0.0 }), l)).collect()
+            }
+            _ => reach,
+        };
         let load: f64 = reach.iter().map(|&(_, eff, n)| eff * n).sum();
         let denom = la + a_s * th * load;
         let h: Vec<(LarvaHost, f64)> = reach
@@ -398,35 +455,394 @@ pub fn hazards(fauna: &Fauna, fv: &FloraView<'_>, host: LarvaHost) -> Vec<(u64, 
         .collect()
 }
 
+/// Which colony book a flow to the litter is booked in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Out {
+    Turnover,
+    Excess,
+    Defend,
+}
+
 /// Matter out of a colony to the litter of its nest's site, booked in the colony's books
-/// (`turnover` or `excess`) and on the layer's boundary.
-fn to_litter(fauna: &mut Fauna, flora: &mut Flora, site: Site, b: Books, turnover: bool) {
+/// (`turnover`, `excess` or `defend`) and on the layer's boundary.
+fn to_litter(fauna: &mut Fauna, flora: &mut Flora, site: Site, b: Books, out: Out) {
     let t = taken_of(b);
     if !(t.organic > 0.0 || t.mineral > 0.0 || t.energy > 0.0) {
         return;
     }
     let l = &mut fauna.ledger.colony;
-    if turnover {
-        l.turnover_out.add(t);
-    } else {
-        l.excess_out.add(t);
+    match out {
+        Out::Turnover => l.turnover_out.add(t),
+        Out::Excess => l.excess_out.add(t),
+        Out::Defend => l.defend_out.add(t),
     }
     fauna.book_deposit(flora, site, DepositKind::Litter, t);
 }
 
-/// The colony's decision at a sample (COLONY C5's hook): today the heuristic's default for
-/// every colony — forage spread over its reach (no focus), no defence, and release a pool
-/// that holds `found_workers` toward the nearest unguarded host. C5 samples the colony's
-/// controller here (the brain's or `ColonyKeeper`'s answer, its intent gating each action),
-/// and C4 reads its `defend` from it.
-#[derive(Clone, Copy, Debug)]
-struct Policy {
-    release: bool,
+// ------------------------------------------------------------------ C5: the samples
+
+/// A pool at least this close to `found_workers` (relative) is full: what the `bud` mask, the
+/// `pool_found` channel and the release read alike.
+const FULL_TOLERANCE: f64 = 1e-9;
+
+/// The `Home` module's "seedporters on it": seedporters within this horizontal distance of
+/// the nest, metres (about a crown's half-width; an observation reference, not ecology).
+const SEEDPORTER_ON_HOST_M: f64 = 1.5;
+
+/// One minus the top-up and turnover averages' weight on a step of `dt` (an hour's memory).
+fn hour_weight(dt: f64) -> f64 {
+    -(-dt / 3600.0).exp_m1()
 }
 
-fn policy(fauna: &Fauna, i: usize) -> Policy {
-    let _ = (fauna, i);
-    Policy { release: true }
+/// The colony's menu index of `name` (forage, defend, bud).
+fn intent_index(name: &str) -> usize {
+    crate::intent::menu_of(Founder::Colony).index(name).expect("the colony's menu")
+}
+
+/// Whether a pool of `pool` organic holds a bud of `found_workers` workers.
+fn pool_full(t: &ColonyTable, pool: f64) -> bool {
+    let found = t.found_workers * t.worker_organic;
+    found > 0.0 && pool >= found * (1.0 - FULL_TOLERANCE)
+}
+
+/// **What the samples read of the world**, once per colony step.
+struct Scene {
+    ring: f64,
+    v: f64,
+    /// The longest horizontal distance in the world (a bud target's proximity reference with
+    /// `bud_range_m` 0).
+    span: f64,
+    /// Every host a Host slot may hold, with its site: every crowned vaulttree however
+    /// stripped, every vine, and every host holding larvae. Slots then keep their host while
+    /// leaf and larvae change.
+    hosts: BTreeMap<LarvaHost, Site>,
+    /// Where a bud may go ([`guardable`]).
+    targets: Vec<(LarvaHost, Site, f64)>,
+    guarded: BTreeSet<LarvaHost>,
+    /// Every colony's id and nest site.
+    nests: Vec<(u64, Site)>,
+}
+
+impl Scene {
+    fn of(fauna: &Fauna, fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>) -> Scene {
+        let v = view.config.voxel_m;
+        let ring = f64::from(view.config.width) * v;
+        let vines = vine_leaf(fv);
+        let mut hosts: BTreeMap<LarvaHost, Site> = BTreeMap::new();
+        for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
+            hosts.insert(LarvaHost::Stand(s.id), s.site);
+        }
+        for vine in fv.cover.vines() {
+            hosts.insert(LarvaHost::Vine(vine.id), vine.root);
+        }
+        for (k, h) in fauna.larvae.hosts() {
+            hosts.entry(*k).or_insert(h.site);
+        }
+        Scene {
+            ring,
+            v,
+            span: (0.5 * ring).hypot(f64::from(view.config.depth) * v),
+            hosts,
+            targets: guardable(fv, t, &vines),
+            guarded: guarded.clone(),
+            nests: fauna.animals.iter().filter(|a| is_colony(a)).map(|a| (a.id, a.site)).collect(),
+        }
+    }
+
+    /// A colony's Host slots: its home first (distance 0), then every other host within
+    /// `forage_m` of its nest, nearest first (ties by host), at most `n`.
+    fn slots(&self, home: LarvaHost, site: Site, t: &ColonyTable, n: usize) -> Vec<(LarvaHost, Site, f64)> {
+        let mut out = vec![(home, site, 0.0)];
+        let mut rest: Vec<(LarvaHost, Site, f64)> = self
+            .hosts
+            .iter()
+            .filter(|(h, _)| **h != home)
+            .map(|(h, s)| (*h, *s, site_distance(site, *s, self.v, self.ring)))
+            .filter(|(_, _, d)| *d <= t.forage_m)
+            .collect();
+        rest.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+        out.extend(rest);
+        out.truncate(n);
+        out
+    }
+}
+
+/// Body `a`'s **observation** (colony plan §5; the manifest's 76 inputs, [`Manifest::colony`]):
+/// `SelfColony`, `Home`, six `Host` slots, two `Neighbour`s and the `BudTarget`. Also the home
+/// host's hatched larvae, for the next sample's trend.
+///
+/// [`Manifest::colony`]: crate::Manifest::colony
+#[allow(clippy::too_many_arguments)]
+fn observe(
+    fauna: &Fauna,
+    fv: &FloraView<'_>,
+    a: &Animal,
+    home: LarvaHost,
+    slots: &[(LarvaHost, Site, f64)],
+    n_slots: usize,
+    bud: Option<(LarvaHost, Site)>,
+    scene: &Scene,
+) -> (Vec<f64>, f64) {
+    let t = fauna.config.colony;
+    let level = crate::observe_v3::level;
+    let proximity = crate::observe_v3::proximity;
+    let c01 = |x: f64| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let frame = crate::observe_v3::Frame::of(a, scene.ring, fauna.tick);
+    let at = |s: Site| frame.toward((f64::from(s.x) + 0.5) * scene.v, (f64::from(s.z) + 0.5) * scene.v);
+    let mut o = Vec::with_capacity(76);
+    // SelfColony.
+    let w = workers(&fauna.config, a);
+    let ratio = |x: f64, by: f64| if by > 0.0 && x.is_finite() { (x / by).clamp(0.0, 2.0) } else { 0.0 };
+    o.push(ratio(w, t.split_workers));
+    o.push(ratio(brood(a), a.body));
+    o.push(c01(if t.found_workers > 0.0 && t.worker_organic > 0.0 {
+        if pool_full(&t, swarm_pool(a)) { 1.0 } else { swarm_pool(a) / (t.found_workers * t.worker_organic) }
+    } else {
+        0.0
+    }));
+    o.push(if a.colony.upkeep_rate > 0.0 { c01(a.colony.topup_rate / a.colony.upkeep_rate) } else { 0.0 });
+    let change = a.body - a.colony.last_body;
+    o.push(if a.colony.last_body > 0.0 && change != 0.0 && change.is_finite() { change.signum() } else { 0.0 });
+    o.push(c01(fauna.last_daylight.unwrap_or(1.0)));
+    let phase = std::f64::consts::TAU * fauna.day_phase;
+    o.push(phase.sin());
+    o.push(phase.cos());
+    // Home.
+    let larvae_of = |h: LarvaHost, hatched: bool| {
+        fauna.larvae.host(h).map_or(0.0, |l| {
+            if hatched {
+                l.hatched(fauna.config.founder(l.lineage).core.reproduction.incubation_s).0
+            } else {
+                l.count()
+            }
+        })
+    };
+    let hatched = larvae_of(home, true);
+    let ff = foliage_fraction(fv, home).unwrap_or(0.0);
+    o.push(level(hatched, 1.0));
+    let before = a.colony.last_larvae.max(0.0);
+    o.push(if hatched + before > 0.0 { ((hatched - before) / (hatched + before + 1.0)).clamp(-1.0, 1.0) } else { 0.0 });
+    o.push(c01(ff));
+    o.push(f64::from(ff < t.deter_below));
+    o.push(level(f64::from(a.colony.bites), 1.0));
+    let porters = fauna
+        .animals
+        .iter()
+        .filter(|b| b.founder == Some(Founder::Seedporter))
+        .filter(|b| {
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.pose.x, b.pose.z, scene.ring);
+            dx.hypot(dz) <= SEEDPORTER_ON_HOST_M
+        })
+        .count();
+    o.push(level(porters as f64, 1.0));
+    let topup = match home {
+        LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && s.reserve > 0.0),
+        LarvaHost::Vine(id) => fv.cover.iter().any(|f| f.owner == id && f.fruit > 0.0),
+    };
+    o.push(f64::from(topup));
+    // Host slots.
+    for k in 0..n_slots {
+        match slots.get(k) {
+            Some(&(h, s, d)) => {
+                let (sin, cos, _) = at(s);
+                o.extend([
+                    1.0,
+                    sin,
+                    cos,
+                    proximity(d, t.forage_m),
+                    level(larvae_of(h, false), 1.0),
+                    c01(foliage_fraction(fv, h).unwrap_or(0.0)),
+                    f64::from(h != home && scene.guarded.contains(&h)),
+                    f64::from(matches!(h, LarvaHost::Vine(_))),
+                ]);
+            }
+            None => o.extend([0.0; 8]),
+        }
+    }
+    // Neighbours: the two nearest other colonies.
+    let mut others: Vec<(f64, u64, Site)> = scene
+        .nests
+        .iter()
+        .filter(|(id, _)| *id != a.id)
+        .map(|&(id, s)| (site_distance(a.site, s, scene.v, scene.ring), id, s))
+        .collect();
+    others.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    for k in 0..2 {
+        match others.get(k) {
+            Some(&(d, _, s)) => {
+                let (sin, cos, _) = at(s);
+                o.extend([1.0, sin, cos, proximity(d, 2.0 * t.forage_m)]);
+            }
+            None => o.extend([0.0; 4]),
+        }
+    }
+    // BudTarget.
+    match bud {
+        Some((h, s)) => {
+            let (sin, cos, _) = at(s);
+            let d = site_distance(a.site, s, scene.v, scene.ring);
+            let range = if t.bud_range_m > 0.0 { t.bud_range_m } else { scene.span };
+            o.extend([1.0, sin, cos, proximity(d, range), c01(foliage_fraction(fv, h).unwrap_or(0.0))]);
+        }
+        None => o.extend([0.0; 5]),
+    }
+    (o, hatched)
+}
+
+/// **One colony's decision sample** (COLONY C5, colony plan §5): its observation and its Host
+/// slots as candidate rows (place rows, home first), its intent mask (`bud` only with a full
+/// pool and an unguarded host in range), its controller's answer (the body's own, else
+/// [`crate::ColonyKeeper`]'s), the intent record (a brain's held intent as it held it; a
+/// heuristic's proposal through the colony-scale hold), and the actions each gated by the held
+/// intent: `focus` only under forage, `defend` only under defend, the release only under bud.
+/// Whether it releases its pool now.
+fn sample(fauna: &mut Fauna, flora: &Flora, i: usize, scene: &Scene) -> bool {
+    use crate::intent::{self, PlaceKind, Subject};
+    use crate::subjects::{Candidate, Candidates, DecisionPrep};
+    let a = fauna.animals[i];
+    let Some(Anchor { host: home }) = a.anchor else { return false };
+    let t = fauna.config.colony;
+    let fv = flora.view();
+    let manifest = fauna.config.manifest(Founder::Colony);
+    let menu = intent::menu_of(Founder::Colony);
+    let n_body = (manifest.kin_slots + manifest.threat_slots + manifest.prey_slots) as usize;
+    let n_slots = manifest.place_slots as usize;
+    let slots = scene.slots(home, a.site, &t, n_slots);
+    let bud = nearest_unguarded(&scene.targets, &scene.guarded, a.site, &t, scene.v, scene.ring)
+        .and_then(|h| scene.targets.iter().find(|x| x.0 == h).map(|x| (h, x.1)));
+    let bud_valid = pool_full(&t, swarm_pool(&a)) && bud.is_some();
+    let (obs, hatched) = observe(fauna, &fv, &a, home, &slots, n_slots, bud, scene);
+    debug_assert_eq!(obs.len(), manifest.inputs(), "the colony's observation is its manifest's");
+
+    // The candidate rows: the Host slots as place rows, nearest first.
+    let frame = crate::observe_v3::Frame::of(&a, scene.ring, fauna.tick);
+    let mut rows = vec![Candidate::default(); n_body];
+    let mut row_host: Vec<Option<LarvaHost>> = vec![None; n_body];
+    for k in 0..n_slots {
+        match slots.get(k) {
+            Some(&(h, s, _)) => {
+                let (x, z) = ((f64::from(s.x) + 0.5) * scene.v, (f64::from(s.z) + 0.5) * scene.v);
+                let y = crate::surface_m(s.y, scene.v);
+                rows.push(crate::subjects::place_row(&frame, &a, PlaceKind::Host, x, z, y, fauna.tick, t.forage_m, f64::INFINITY, false));
+                row_host.push(Some(h));
+            }
+            None => {
+                rows.push(Candidate::default());
+                row_host.push(None);
+            }
+        }
+    }
+    let candidates = Candidates { rows };
+    let mut mask = intent::intent_mask(menu, false, |f| candidates.any(f));
+    let (forage, defend, bud_k) = (intent_index("forage"), intent_index("defend"), intent_index("bud"));
+    mask[bud_k] &= bud_valid;
+    let rec = a.intent;
+    let early_end = if mask.get(usize::from(rec.held)).copied().unwrap_or(false) { None } else { Some(crate::EarlyEnd::Masked) };
+    let prep = DecisionPrep {
+        menu: menu.len(),
+        intent_mask: mask.clone(),
+        flat: candidates.flat(),
+        kinds: candidates.rows.iter().map(|c| c.kind).collect(),
+        keys: candidates.rows.iter().map(|c| c.key()).collect(),
+        candidate_mask: candidates.mask(menu),
+        held_row: candidates.row_of(rec.subject),
+        early_end,
+        candidates,
+    };
+
+    // Its controller: a loaded brain's memory first, as the shared stage does.
+    let id = a.id;
+    if fauna.controllers.has(id)
+        && let Some(m) = fauna.brain_memory.remove(&id)
+    {
+        fauna.controllers.restore(id, &m);
+    }
+    let own = fauna.controllers.take(id);
+    let installed = own.is_some();
+    let mut c: Box<dyn crate::Controller> = own.unwrap_or_else(|| Box::new(crate::ColonyKeeper::with_config(fauna.config.teachers)));
+    let (response, decision) = if obs.iter().all(|v| v.is_finite()) {
+        c.decide(&obs, &prep.input())
+    } else {
+        (crate::Response::Body(crate::Actions::REST, crate::BodyActions::default()), None)
+    };
+    let layer = c.layer();
+    if installed {
+        fauna.controllers.set(id, c);
+    }
+    let resolved = crate::controller::resolve(response, &manifest);
+
+    // The record: a brain's decision as it held it; a heuristic's proposal through the hold.
+    let executed = crate::Executed { actions: crate::Actions::REST, ..crate::Executed::default() };
+    match decision {
+        Some(d) if layer == crate::Layer::Brain => intent::record_brain(fauna, i, crate::Steer::Heuristic, &d, &prep, executed),
+        d => {
+            let teach = d.map_or_else(intent::Teach::default, |d| {
+                let n = menu.named.len();
+                let k = (0..n).fold(0, |b, k| if d.proposal[k] > d.proposal[b] { k } else { b });
+                let subject = d.subject.and_then(|r| prep.candidates.rows.get(r)).map_or(Subject::None, |c| c.subject);
+                intent::Teach { name: Some(menu.named[k].name), subject, ..intent::Teach::default() }
+            });
+            intent::record(fauna, i, Founder::Colony, crate::Steer::Heuristic, teach, &mask, executed);
+        }
+    }
+
+    // The actions, each under its own intent.
+    let rec = fauna.animals[i].intent;
+    let held = usize::from(rec.held);
+    let c01 = |x: f64| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let focus = if held == forage { c01(resolved.body.focus) } else { 0.0 };
+    let focus_host = if focus > 0.0 { prep.candidates.row_of(rec.subject).and_then(|r| row_host.get(r).copied().flatten()) } else { None };
+    let defend_v = if held == defend { c01(resolved.body.defend) } else { 0.0 };
+    let release = held == bud_k && bud_valid && c01(resolved.body.release) > 0.0;
+    if let Some(n) = fauna.ledger.colony.held_samples.get_mut(held) {
+        *n += 1;
+    }
+    {
+        let b = &mut fauna.animals[i];
+        b.colony.focus = if focus_host.is_some() { focus } else { 0.0 };
+        b.colony.focus_host = focus_host;
+        b.colony.defend = defend_v;
+        b.colony.bites = 0;
+        b.colony.last_body = b.body;
+        b.colony.last_larvae = hatched;
+    }
+
+    // The tap (cloning targets): the sample's observation and decision, as every body's.
+    if fauna.tap.is_some() {
+        let gated = crate::BodyActions { focus, defend: defend_v, release: f64::from(release), ..crate::BodyActions::default() };
+        let tick = fauna.tick;
+        let obs_sample = crate::TapSample {
+            tick,
+            observation: obs,
+            own: crate::Held { actions: crate::Actions::REST, body: resolved.body },
+            executed: crate::Held { actions: crate::Actions::REST, body: gated },
+            steer: crate::Steer::Heuristic,
+        };
+        let decision_sample = crate::TapDecision {
+            tick,
+            proposal_row: prep.candidates.row_of(rec.proposal_subject),
+            held_row: prep.candidates.row_of(rec.subject),
+            prep,
+            held_before: a.intent.held,
+            proposal: rec.proposal,
+            held: rec.held,
+            executed: rec.executed,
+            overridden: rec.overridden,
+        };
+        if let Some(tap) = fauna.tap.as_mut() {
+            tap.push(id, Founder::Colony, obs_sample);
+            tap.push_decision(id, Founder::Colony, decision_sample);
+        }
+    }
+    release
+}
+
+/// Whether the colony samples its controller this step: on its manifest's controller period
+/// (10 s, the larva field's clock: every step), rounded up to whole steps.
+fn sample_due(fauna: &Fauna, stride: u64) -> bool {
+    let period = cubarium_voxel::ticks_at_least_one(fauna.config.manifest(Founder::Colony).controller_period_s.max(DT));
+    let every = period.div_ceil(stride).max(1) * stride;
+    fauna.tick % every == 0
 }
 
 /// **The colony phase** (colony plan §3-§6), called by `step::reproduce` right after the
@@ -435,17 +851,19 @@ fn policy(fauna: &Fauna, i: usize) -> Policy {
 /// 1. **host loss**: a colony whose host is gone absconds to the nearest unguarded host if
 ///    it holds at least `found_workers`, else its matter goes to the litter and it departs
 ///    `Starved` in the deaths that follow (counted `died_host_lost`);
-/// 2. **kills**: every host's take at the hazards of the state before any take
-///    ([`hazards`]), split by hazard;
-/// 3. per colony: the **brood** matures a stage, the kill's `colony_yield` and the
+/// 2. **the samples** (C5, [`sample`]): each colony's observation, controller, intent record
+///    and gated actions (`focus`, `defend`, the release);
+/// 3. **defence's cost** (C4): `defend_cost` workers per bite its crown deterred since the
+///    last step, to the litter;
+/// 4. **kills**: every host's take at the hazards of the state before any take
+///    ([`hazards`], a forage focus weighting its subject host), split by hazard;
+/// 5. per colony: the **brood** matures a stage, the kill's `colony_yield` and the
 ///    **top-up** enter it (mineral over the colony's `n_tissue`, and the rest of a kill, to
 ///    the litter), the **turnover** goes to the litter, the excess over `split_workers`
-///    flows to the **pool** while an unguarded host is in bud range, and a pool of
-///    `found_workers` **buds** a daughter into `newborns` (births on).
+///    flows to the **pool** while an unguarded host is in bud range, and a full pool it
+///    **releases** under `bud` founds a daughter into `newborns` (births on).
 ///
 /// A no-op off its clock and in any world without a colony body.
-///
-/// COLONY C4: the defence. COLONY C5: the controller samples and the intent record.
 pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
     if !fauna.animals.iter().any(is_colony) {
         return;
@@ -463,8 +881,7 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
     let n_tissue = core.n_tissue.max(0.0);
     let wo = t.worker_organic;
 
-    // The hosts a colony could move to, read once (lazily: only a bud or an abscond needs
-    // them), and the hosts guarded now.
+    // The hosts a colony could move to (read lazily for host loss) and the hosts guarded now.
     let mut targets: Option<Vec<(LarvaHost, Site, f64)>> = None;
     let targets_of = |flora: &Flora, targets: &mut Option<Vec<(LarvaHost, Site, f64)>>| {
         if targets.is_none() {
@@ -500,10 +917,9 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
         } else {
             // Too small to move, or nowhere to go: its workers, brood and pool to the litter
             // of its old site, and the shared deaths take it `Starved` (plan §12.5).
-            let all = Books { organic: a.body, mineral: a.mineral, energy: a.energy };
-            let mut all = all;
+            let mut all = Books { organic: a.body, mineral: a.mineral, energy: a.energy };
             add(&mut all, a.colony.total());
-            to_litter(fauna, flora, a.site, all, true);
+            to_litter(fauna, flora, a.site, all, Out::Turnover);
             let b = &mut fauna.animals[i];
             b.body = 0.0;
             b.mineral = 0.0;
@@ -514,7 +930,46 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
         }
     }
 
-    // 2. Kills, order-free: every hazard read before any take.
+    // 2. The samples, on the colony's controller period.
+    let mut released: BTreeSet<u64> = BTreeSet::new();
+    if sample_due(fauna, s) {
+        let scene = Scene::of(fauna, &flora.view(), view, &t, &guarded);
+        for i in 0..fauna.animals.len() {
+            let a = &fauna.animals[i];
+            if !is_colony(a) || lost.contains(&a.id) {
+                continue;
+            }
+            if sample(fauna, flora, i, &scene) {
+                released.insert(fauna.animals[i].id);
+            }
+        }
+    }
+
+    // 3. Defence's cost: `defend_cost` workers per deterred bite, pro rata to the litter.
+    for i in 0..fauna.animals.len() {
+        let a = fauna.animals[i];
+        if !is_colony(&a) || a.colony.deterred == 0 {
+            continue;
+        }
+        fauna.animals[i].colony.deterred = 0;
+        if lost.contains(&a.id) || !(a.body > 0.0) {
+            continue;
+        }
+        let loss = (f64::from(a.colony.deterred) * t.defend_cost.max(0.0) * wo).min(a.body);
+        if !(loss > 0.0) {
+            continue;
+        }
+        let body = Books { organic: a.body, mineral: a.mineral, energy: a.energy };
+        let dead = scaled(body, loss / a.body);
+        let left = minus(body, dead);
+        to_litter(fauna, flora, a.site, dead, Out::Defend);
+        let b = &mut fauna.animals[i];
+        b.body = left.organic.max(0.0);
+        b.mineral = left.mineral.max(0.0);
+        b.energy = left.energy.max(0.0);
+    }
+
+    // 4. Kills, order-free: every hazard read before any take.
     let mut kills: BTreeMap<usize, Books> = BTreeMap::new();
     {
         let fv = flora.view();
@@ -530,17 +985,33 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
         for (host, takers) in by_host {
             let sum: f64 = takers.iter().map(|(_, h)| h).sum();
             let fraction = -(-sum * dt).exp_m1();
+            let count = fauna.larvae.host(host).map_or(0.0, |h| h.count()) * fraction.clamp(0.0, 1.0);
             let Some(got) = crate::larva::colony_take(fauna, host, fraction) else { continue };
+            let l = &mut fauna.ledger.colony;
+            l.kills += count;
+            l.kills_organic += got.organic;
+            match host {
+                LarvaHost::Stand(_) => l.kills_tree += count,
+                LarvaHost::Vine(_) => l.kills_vine += count,
+            }
             for (i, h) in takers {
                 add(kills.entry(i).or_default(), scaled(books_of(got), h / sum));
+                let share = count * h / sum;
+                let l = &mut fauna.ledger.colony;
+                if fauna.animals[i].anchor.map(|x| x.host) == Some(host) {
+                    l.kills_home += share;
+                } else {
+                    l.kills_reach += share;
+                }
             }
         }
     }
 
-    // 3. Each colony's budget, in id order.
+    // 5. Each colony's budget, in id order.
     let mature = if t.brood_s > 0.0 { -(-3.0 * dt / t.brood_s).exp_m1() } else { 1.0 };
     let die = -(-t.worker_death_per_s.max(0.0) * dt).exp_m1();
     let swarm = -(-t.swarm_per_h.max(0.0) / 3600.0 * dt).exp_m1();
+    let remember = hour_weight(dt);
     let vines = if fauna.animals.iter().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
         vine_leaf(&flora.view())
     } else {
@@ -566,13 +1037,14 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
         // The kill: its yield into the brood, its mineral up to the colony's tissue, its
         // energy pro rata; the rest to the litter.
         let mut excess = Books::default();
-        let into_brood = |c: &mut ColonyStores, excess: &mut Books, got: Books, yield_: f64| {
+        let into_brood = |c: &mut ColonyStores, excess: &mut Books, got: Books, yield_: f64| -> f64 {
             let o = (yield_ * got.organic).max(0.0);
             let m = got.mineral.min(n_tissue * o).max(0.0);
             let e = if got.organic > 0.0 { (got.energy * o / got.organic).min(got.energy).max(0.0) } else { 0.0 };
             let b = Books { organic: o, mineral: m, energy: e };
             add(&mut c.brood[0], b);
             add(excess, minus(got, b));
+            o
         };
         if let Some(&got) = kills.get(&i) {
             into_brood(&mut c, &mut excess, got, t.colony_yield.clamp(0.0, 1.0));
@@ -583,6 +1055,7 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
             host_leaf(&fv, &vines, home) * t.leaf_m2_per_foliage.max(0.0)
         };
         let want = t.sap_workers_per_m2.max(0.0) * la * t.worker_death_per_s.max(0.0) * wo * dt;
+        let mut topped = 0.0;
         if want > 0.0 {
             let got = match home {
                 LarvaHost::Stand(_) => flora.take_sap(site, want).map(|g| (g, true)),
@@ -602,14 +1075,19 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
                     l.eaten_by_food[crate::Food::Fruit.index()] += g.organic;
                     l.colony.fruit_in.add(g);
                 }
-                into_brood(&mut c, &mut excess, books_of(g), 1.0);
+                topped = into_brood(&mut c, &mut excess, books_of(g), 1.0);
             }
         }
-        to_litter(fauna, flora, site, excess, false);
+        to_litter(fauna, flora, site, excess, Out::Excess);
         // The turnover: workers die to the litter, their mineral and energy pro rata.
         let dead = scaled(body, die);
         body = minus(body, dead);
-        to_litter(fauna, flora, site, dead, true);
+        to_litter(fauna, flora, site, dead, Out::Turnover);
+        // The observation's hour averages: the top-up into brood and the turnover, per second.
+        if dt > 0.0 {
+            c.topup_rate += (topped / dt - c.topup_rate) * remember;
+            c.upkeep_rate += (dead.organic / dt - c.upkeep_rate) * remember;
+        }
         // The pool: the excess over the split, while an unguarded host is in bud range.
         let w = if wo > 0.0 { body.organic / wo } else { 0.0 };
         let mut bud_to = None;
@@ -630,10 +1108,12 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
             b.energy = body.energy;
             b.colony = c;
         }
-        // The bud: a pool of `found_workers` founds a daughter on the nearest unguarded host.
+        // The bud: a full pool it released under `bud` founds a daughter on the nearest
+        // unguarded host (the sample checked one is in range; it is read again here, after any
+        // bud this step).
         let found = t.found_workers * wo;
         let Some(to) = bud_to else { continue };
-        if !fauna.births_enabled || !policy(fauna, i).release || !(found > 0.0) || c.pool.organic < found * (1.0 - 1e-12) {
+        if !fauna.births_enabled || !released.contains(&a.id) || !pool_full(&t, c.pool.organic) {
             continue;
         }
         let Some((dsite, dpose)) = anchor_pose(&flora.view(), to, v) else { continue };
@@ -716,16 +1196,127 @@ pub(crate) fn found(fauna: &mut Fauna, world: &World, flora: &Flora) -> usize {
     n
 }
 
-/// Whether the colony defends its crown now (held intent `defend`, a nonzero `defend`
-/// action). COLONY C4: never yet.
+/// **Whether the colony defends its crown now** (COLONY C4): it holds `defend` and its
+/// executed `defend` action is above 0.
 pub fn defending(a: &Animal) -> bool {
-    let _ = a;
-    false
+    is_colony(a) && usize::from(a.intent.held) == intent_index("defend") && a.colony.defend > 0.0
 }
 
-/// The home crown's foliage fraction (§5's `Home` module): foliage over `alpha · wood`.
-/// COLONY C4: not read yet.
+/// **A host's foliage fraction** (§5's `Home` module; COLONY C4): a stand's foliage over the
+/// capacity its wood carries (`alpha · wood`, the presenter's foliage states' measure); a
+/// vine's mean leafiness over its covered faces. `None` when the host is gone (or a stand
+/// carries no capacity, a vine no face).
 pub fn foliage_fraction(fv: &FloraView<'_>, host: LarvaHost) -> Option<f64> {
-    let _ = (fv, host);
-    None
+    match host {
+        LarvaHost::Stand(id) => {
+            let s = fv.stands.iter().find(|s| s.id == id)?;
+            let cap = fv.config.species(s.species).alpha * s.wood.max(0.0);
+            (cap > 0.0).then(|| (s.foliage.max(0.0) / cap).max(0.0))
+        }
+        LarvaHost::Vine(id) => {
+            let (n, leaf) = fv.cover.iter().filter(|f| f.owner == id).fold((0usize, 0.0), |(n, l), f| (n + 1, l + f.leafiness.max(0.0)));
+            (n > 0).then(|| leaf / n as f64)
+        }
+    }
+}
+
+/// **A colony's floor**, organic: `min_workers × worker_organic` from the live config's colony
+/// table (COLONY C6 fix: not the default table the placeholder physiology was built from).
+pub fn body_min(config: &FaunaConfig) -> f64 {
+    config.colony.min_workers.max(0.0) * config.colony.worker_organic.max(0.0)
+}
+
+/// **A foliage bite at a guarded stand** (COLONY C4, plan §6), read by the bite
+/// (`step::founder_feed`) while the colonies are set aside: the index of the colony anchored to
+/// the bitten stand among the set-aside bodies and the bite's factor, `1 − deter · defend`
+/// while it defends, else 1. `None` for any meal but a stand's foliage, an unguarded stand,
+/// and a seedporter's bite (never deterred).
+pub(crate) fn guard_of(fauna: &Fauna, fv: &FloraView<'_>, meal: crate::body::Meal, biter: Founder) -> Option<(usize, f64)> {
+    let crate::body::Meal::Stand { root, place, food: crate::Food::Foliage } = meal else { return None };
+    if biter == Founder::Seedporter || fauna.anchored_aside.is_empty() {
+        return None;
+    }
+    let stand = fv.stand_in(root, place)?.id;
+    let k = fauna
+        .anchored_aside
+        .iter()
+        .position(|a| is_colony(a) && a.anchor == Some(Anchor { host: LarvaHost::Stand(stand) }))?;
+    let a = &fauna.anchored_aside[k];
+    let deter = fauna.config.colony.deter;
+    let factor = if defending(a) && deter.is_finite() {
+        1.0 - deter.clamp(0.0, 1.0) * a.colony.defend.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Some((k, factor))
+}
+
+/// **A foliage bite taken at a guarded stand** (COLONY C4): noted on the colony (its `Home`
+/// module's "browsers biting"), and a deterred one counted for its cost and the ledger.
+pub(crate) fn note_bite(fauna: &mut Fauna, k: usize, factor: f64) {
+    let Some(a) = fauna.anchored_aside.get_mut(k) else { return };
+    a.colony.bites = a.colony.bites.saturating_add(1);
+    if factor < 1.0 {
+        a.colony.deterred = a.colony.deterred.saturating_add(1);
+        fauna.ledger.colony.bites_deterred += 1;
+    }
+}
+
+/// **The colonies at a glance** (COLONY C6, the census's colony columns, plan §7): counts and
+/// sums over the living colony bodies, and the hosts they guard.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColonyCensus {
+    pub colonies: usize,
+    pub on_trees: usize,
+    pub on_vines: usize,
+    pub workers: f64,
+    /// Organic: workers, brood, swarm pools.
+    pub body: f64,
+    pub brood: f64,
+    pub pool: f64,
+    /// Colonies defending now ([`defending`]).
+    pub defending: usize,
+    /// Crowned vaulttrees with leaf ([`crate::larva::stand_hosts`]) and those a colony guards.
+    pub crowned: usize,
+    pub crowned_guarded: usize,
+    /// Big vines (the founding rule's, [`full_crown_leaf`]) and those a colony guards.
+    pub big_vines: usize,
+    pub big_vines_guarded: usize,
+}
+
+/// [`ColonyCensus`] now. Reads every colony body wherever it is (in the layer's bodies between
+/// ticks).
+pub fn census(fauna: &Fauna, fv: &FloraView<'_>) -> ColonyCensus {
+    let mut c = ColonyCensus::default();
+    let mut guarded: BTreeSet<LarvaHost> = BTreeSet::new();
+    for a in fauna.animals.iter().chain(fauna.anchored_aside.iter()).filter(|a| is_colony(a)) {
+        c.colonies += 1;
+        match a.anchor.map(|x| x.host) {
+            Some(LarvaHost::Stand(_)) => c.on_trees += 1,
+            Some(LarvaHost::Vine(_)) => c.on_vines += 1,
+            None => {}
+        }
+        if let Some(x) = a.anchor {
+            guarded.insert(x.host);
+        }
+        c.workers += workers(&fauna.config, a);
+        c.body += a.body;
+        c.brood += brood(a);
+        c.pool += swarm_pool(a);
+        c.defending += usize::from(defending(a));
+    }
+    for (h, _, _) in guardable(fv, &fauna.config.colony, &vine_leaf(fv)) {
+        let g = guarded.contains(&h);
+        match h {
+            LarvaHost::Stand(_) => {
+                c.crowned += 1;
+                c.crowned_guarded += usize::from(g);
+            }
+            LarvaHost::Vine(_) => {
+                c.big_vines += 1;
+                c.big_vines_guarded += usize::from(g);
+            }
+        }
+    }
+    c
 }

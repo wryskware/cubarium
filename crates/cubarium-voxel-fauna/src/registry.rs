@@ -415,8 +415,8 @@ fn founder_rows() -> Vec<Row> {
         r("grooming.groom_s", "s", nonneg, "SP-GROOM: continuous contact per larva (0 off); bouts take minutes, one parasite seconds to tens of seconds"),
         r("grooming.groom_seek_m", "m", nonneg, "SP-GROOM: notice infested kin within actual sight; primates approach nearby troop members to groom"),
         // CONTRACTS (`IntentKnobs`, behaviour-AI §2.2, §11.1, §11.3).
-        r("intent.hold_s", "s", nonneg, "CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples"),
-        r("intent.switch_margin", "probability", fraction, "CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable"),
+        r("intent.hold_s", "s", nonneg, "CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples; the tree-guard colony's is minutes (COLONY C5: its change runs in hours, a sample every 10 s)"),
+        r("intent.switch_margin", "probability", fraction, "CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable (the colony's read once its minutes-long hold has passed)"),
         r("intent.temperature", "logit units", Range::positive(), "CONTRACTS: the fixed softmax temperature the margin's probabilities are taken at"),
         r("intent.subject_lost_s", "s", nonneg, "CONTRACTS: a subject unsensed for this long becomes none and ends its hold; an animal that loses sight of another searches for seconds, not minutes"),
         r("intent.kin_slots", "slots", nonneg, "CONTRACTS: kin rows a menu lineage's brain sees (a sensed mother or calf keeps one); a family or pack member sees its group (§2.1 kin 1 -> 4)").digest(),
@@ -813,8 +813,8 @@ fn knob_rows() -> Vec<Row> {
         c("deter", "fraction", fraction, "COLONY: share of a foliage bite a defended crown withholds"),
         c("leaf_m2_per_foliage", "leaf m2 per foliage unit", nonneg, "COLONY: leaf area per unit of edible foliage (0.42 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 55 m2)").prov("derived"),
         c("bud_range_m", "m", nonneg, "COLONY: how far a bud may go (0: anywhere, nearest first)"),
-        c("big_vine_leaf", "x mean crowned vaulttree foliage", nonneg, "COLONY: a vine this leafy is founded on"),
-        c("defend_cost", "workers per deterred bite", nonneg, "COLONY: what defending costs"),
+        c("big_vine_leaf", "x full vaulttree crown foliage", nonneg, "COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown"),
+        c("defend_cost", "workers per deterred bite", nonneg, "COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3)"),
         // `found_per_host` (world founding per host, on by default) is a switch: no row.
     ]);
 

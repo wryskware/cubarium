@@ -5172,7 +5172,11 @@ fn founder_feed(
     let food = meal.food();
     // LS-BROWSE: how far the stand's reachable foliage is stripped from its own full, and how
     // slowly this mouth picks leaves (both 1 for a lineage without the knobs).
-    let (strip, handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry);
+    // COLONY C4: a foliage bite at a stand a colony guards, and that colony's deterrence while
+    // it defends (`1 − deter · defend`; seedporters never deterred), the third factor.
+    let guard = crate::colony::guard_of(fauna, &flora.view(), meal, founder);
+    let deter = guard.map_or(1.0, |g| g.1);
+    let (strip, handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, deter);
     // FORAGE-LEAVE: what this patch offers the mouth, for the giving-up rule. The offer is
     // the stand's (its stripping counts), not the picking's: a slow mouth does not make a
     // stand poorer than the one it remembers.
@@ -5247,6 +5251,14 @@ fn founder_feed(
     let Some(taken) = taken else {
         return false;
     };
+    if let Some((k, factor)) = guard {
+        crate::colony::note_bite(fauna, k, factor);
+    }
+    if food == Food::Foliage
+        && let Some(plant) = plant
+    {
+        fauna.ledger.foliage_bites_by_founder_plant[founder.index()][plant.index()] += 1;
+    }
     fauna.animals[i].bite = crate::LastBite(bitten);
     fauna.ledger.eaten_mycelium_by_founder[founder.index()] += mycelium;
     let mut taken = fauna.book_eaten(taken, food);
@@ -5296,7 +5308,13 @@ fn founder_feed(
 ///   `bite_half_stock`.
 /// - `handling`: [`crate::FounderPhysiology::foliage_handling`], the picking rate.
 ///
-/// `(1, 1)` for any meal but a stand's foliage, and for a lineage without the knobs.
+/// - `deter` (COLONY C4, colony plan §6): the third factor, `1 − deter · defend` at a stand
+///   whose colony defends ([`crate::colony::guard_of`]), else 1, folded into `strip`: the
+///   bite and the patch's offer to the giving-up rule ([`forage::note_bite`]) shrink together.
+///
+/// `(1, 1)` for any meal but a stand's foliage, and for a lineage without the knobs (then
+/// `(deter, 1)` for a stand's foliage).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn browse_factors(
     fv: &cubarium_voxel_flora::FloraView<'_>,
     view: &VoxelView<'_>,
@@ -5305,22 +5323,24 @@ pub(crate) fn browse_factors(
     cols: &[(i64, u32)],
     site_y: u32,
     geometry: &crate::Body,
+    deter: f64,
 ) -> (f64, f64) {
     let body::Meal::Stand { root, place, food: Food::Foliage } = meal else {
         return (1.0, 1.0);
     };
+    let deter = if deter.is_finite() { deter.clamp(0.0, 1.0) } else { 1.0 };
     let handling = if phys.foliage_handling.is_finite() { phys.foliage_handling.clamp(0.0, 1.0) } else { 1.0 };
     let p = phys.strip_exponent;
     if !(p > 0.0 && p.is_finite()) {
-        return (1.0, handling);
+        return (deter, handling);
     }
     let Some(stand) = fv.stand_in(root, place) else {
-        return (1.0, handling);
+        return (deter, handling);
     };
     let layers = body::mouth_crown_layers(site_y, geometry, view.config.voxel_m);
     let (edible, full) = body::reachable_layer_fill(fv, view, stand, cols, &layers);
     let share = if full > 0.0 { (edible / full).clamp(0.0, 1.0) } else { 1.0 };
-    (share.powf(p), handling)
+    (share.powf(p) * deter, handling)
 }
 
 /// A bite becoming tissue and fuel (N-POOL): the food class's yield of its matter is

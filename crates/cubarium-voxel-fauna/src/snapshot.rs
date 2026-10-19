@@ -215,7 +215,10 @@ use crate::{Fauna, FaunaConfig};
 //     are refused: always fresh. `FaunaConfig::colony` is named config.
 // 91: COLONY C2/C3 — `Animal::colony` (a colony's brood stages and swarm pool, a state
 //     layout change). `ColonyTable::found_per_host` and `Founding::PerHost` are named config.
-pub const SCHEMA: u32 = 91;
+// 92: COLONY C4/C5/C6 — `ColonyStores` gains the executed focus/defend, the bites at the
+//     crown and the observation's memory; `ColonyLedger` gains `defend_out`, the kill counts
+//     and `held_samples`; `FaunaLedger::foliage_bites_by_founder_plant` (state layout changes).
+pub const SCHEMA: u32 = 92;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

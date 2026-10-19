@@ -669,7 +669,9 @@ pub fn browse_mouth(view: &VoxelView<'_>, flora: &FloraView<'_>, config: &FaunaC
         stand_full += (l.capacity - l.floor).max(0.0);
     }
     let meal = body::Meal::Stand { root, place, food: Food::Foliage };
-    let (strip, handling) = step::browse_factors(flora, view, phys, meal, &cols, animal.site.y, &geometry);
+    // The mouth's own factors: a colony's deterrence is the bite's (`step::founder_feed`), not
+    // this readout's.
+    let (strip, handling) = step::browse_factors(flora, view, phys, meal, &cols, animal.site.y, &geometry, 1.0);
     Some(BrowseMouth { stand: stand.id, species: stand.species, reach_edible, reach_full, stand_edible, stand_full, strip, handling })
 }
 
@@ -3463,6 +3465,10 @@ pub struct FaunaLedger {
     /// where its mouth was, so this is a measurement taken where the bite happens.
     pub bites_by_plant: [u64; cubarium_voxel_flora::Species::COUNT],
     pub eaten_by_plant: [f64; cubarium_voxel_flora::Species::COUNT],
+    /// **Foliage bites by lineage and plant** (COLONY C4, colony plan §7): where a lineage's
+    /// leaf bites land (the loftstrider's vaulttree, umbrellafrond and lanternberry columns).
+    #[serde(default)]
+    pub foliage_bites_by_founder_plant: [[u64; cubarium_voxel_flora::Species::COUNT]; Founder::COUNT],
     /// Local founder bites and the organic matter they actually **placed** into body
     /// and reserve or fuel, by lineage, indexed by [`Founder::index`].
     ///
@@ -6017,7 +6023,7 @@ impl Fauna {
         let sc = self.config.founder(founder).core;
         let body = start.workers * self.config.colony.worker_organic;
         let pool = start.pool_workers * self.config.colony.worker_organic;
-        if !(body.is_finite() && body >= sc.body_min) || !(pool.is_finite() && pool >= 0.0) {
+        if !(body.is_finite() && body >= colony::body_min(&self.config)) || !(pool.is_finite() && pool >= 0.0) {
             return None;
         }
         let pool = larva::Books { organic: pool, mineral: sc.n_tissue * pool, energy: sc.energy_density * pool };
