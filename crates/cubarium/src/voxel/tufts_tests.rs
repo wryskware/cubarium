@@ -541,14 +541,10 @@ fn a_snapshot_reuploads_only_the_cells_of_the_tufts_that_changed() {
 /// other colours, and only its column is re-uploaded. The species' cured colour is set
 /// here, not taken from the defaults.
 ///
-/// DEFECT (GC4-TESTS, 2026-10-19): fails on e7c253dc. `stand_delta::ModelSig` does not
-/// carry `ModelInputs::cured` (GLOW-EASE round 3 added it to the inputs and the style key,
-/// not to the signature), so a change-only rebuild — the packer's default — keeps a
-/// model-drawn stand or tuft whose only change is its cure, and it never browns or
-/// regreens until something else in its signature moves. Adding `cured` to `ModelSig`
-/// (field, `of`, `holds`) makes this pass. Un-ignore with that fix.
+/// Found by GC4-TESTS (2026-10-19): `stand_delta::ModelSig` once lacked
+/// `ModelInputs::cured`, so a change-only rebuild kept a crown whose only change was its
+/// cure, and it never browned or regreened until something else in its signature moved.
 #[test]
-#[ignore = "defect: stand_delta::ModelSig omits cured, so a cure alone never restamps (see doc)"]
 fn a_cured_tuft_restyles_its_own_cell_in_place_on_the_change_only_path() {
     let mut config = FloraConfig { step_every: 1, ..FloraConfig::default() };
     config.species_mut(T).cured_srgb = 0x00C0_A050;
