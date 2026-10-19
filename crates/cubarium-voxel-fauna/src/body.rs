@@ -4529,6 +4529,12 @@ pub(crate) enum Meal {
     Stand { root: Site, place: cubarium_voxel_flora::FaceLayer, food: crate::Food },
     /// Exposed living mycelium on a mouth column, after its edible caps are cropped.
     Mycelium { root: Site },
+    /// A foliage withdrawal from `species`' cover on the ground-cover field cell `cell`
+    /// (GROUNDCOVER-3, Wrysk's D4): the sward under a mouth column, from its layers inside
+    /// the mouth's band, above its grazing floor and after its induced defence
+    /// ([`cubarium_voxel_flora::Flora::take_field_foliage`]). Always foliage: the covers
+    /// are photosynthetic.
+    Field { cell: Site, species: cubarium_voxel_flora::Species },
 }
 
 impl Meal {
@@ -4537,6 +4543,7 @@ impl Meal {
         match self {
             Meal::Pool { food, .. } | Meal::Stand { food, .. } => food,
             Meal::Mycelium { .. } => crate::Food::CapTissue,
+            Meal::Field { .. } => crate::Food::Foliage,
         }
     }
 }
@@ -4644,12 +4651,68 @@ pub(crate) fn mouth_meal_worth(
                     }))
                 })
         };
-        let found = found.map(|(meal, stock, offer)| (meal, stock, weigh.offer(food, stock, offer)));
-        if let Some((meal, stock, offer)) = found
-            && stock > 0.0
-            && best.is_none_or(|(_, _, b)| offer > b)
-        {
-            best = Some((meal, stock, offer));
+        // The ground-cover field's sward under the mouth columns (GROUNDCOVER-3): a stand
+        // the mouth reaches is weighed first, so a field cell must offer strictly more.
+        let field = if food.is_pool() {
+            None
+        } else {
+            mouth_field_offer(fv, view, cols, standing_y, body, crate::Diet::only(food))
+                .map(|(cell, species, stock, offer)| (Meal::Field { cell, species }, stock, offer))
+        };
+        for (meal, stock, offer) in [found, field].into_iter().flatten() {
+            let offer = weigh.offer(food, stock, offer);
+            if stock > 0.0 && best.is_none_or(|(_, _, b)| offer > b) {
+                best = Some((meal, stock, offer));
+            }
+        }
+    }
+    best
+}
+
+/// **The ground-cover field's offer at a mouth** (GROUNDCOVER-3, plan §3.5, Wrysk's D4): the
+/// field cells on the mouth columns `cols` — the cells are faces, so a mouth column names
+/// the cells on it, a cell on no mouth column is out of reach — and of each, the cover the
+/// `diet` accepts with the most `(1 − defence) × edible` inside the mouth band
+/// ([`cubarium_voxel_flora::GroundCover::offer_in`]). The best offer wins, ties to the
+/// smaller `(cell, species)`. Returns `(cell, species, stock, offer)`: the stock a bite
+/// diminishes on and what a bite would get, as [`mouth_foliage_offer`]'s are for a stand.
+pub(crate) fn mouth_field_offer(
+    fv: &FloraView<'_>,
+    view: &VoxelView<'_>,
+    cols: &[(i64, u32)],
+    standing_y: u32,
+    body: &Body,
+    diet: crate::Diet,
+) -> Option<(Site, cubarium_voxel_flora::Species, f64, f64)> {
+    if fv.field.is_empty() {
+        return None;
+    }
+    let layers = mouth_crown_layers(standing_y, body, view.config.voxel_m);
+    let (width, depth) = (i64::from(view.config.width), view.config.depth);
+    let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
+    let mut best: Option<(Site, cubarium_voxel_flora::Species, f64, f64)> = None;
+    for &(cx, cz) in cols {
+        // A column off the strip is reached by nothing, as for a stand's disc.
+        if !(0..width).contains(&cx) || cz >= depth {
+            continue;
+        }
+        for c in fv.field.column(cx as u32).iter().filter(|c| c.site.z == cz) {
+            // Every layer sits above the support: a cell at or over the band's top is out.
+            if i64::from(c.site.y) >= *layers.end() {
+                continue;
+            }
+            let Some((species, stock, offer)) =
+                cubarium_voxel_flora::GroundCover::offer_in(fv.config, c, &layers, accept)
+            else {
+                continue;
+            };
+            let better = match best {
+                None => true,
+                Some((site, sp, _, o)) => offer > o || (offer == o && (c.site, species) < (site, sp)),
+            };
+            if better {
+                best = Some((c.site, species, stock, offer));
+            }
         }
     }
     best

@@ -28,7 +28,7 @@ use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Sit
 
 use super::{
     BODY_BIT, Band, CellOccupancy, ENV_MASK, ENV_TRUNK, Fine, LayerDisc, POOL_BIT, StandDiscs, bands_of,
-    pool_top_m,
+    field_code, field_shows, pool_top_m,
 };
 
 /// A second body in a v2-cone cell.
@@ -276,6 +276,9 @@ pub(crate) struct LiveGrid {
     volume: Bodies,
     /// Per column, scratch: dirty this stage.
     mask: Vec<bool>,
+    /// The ground-cover field's change log as laid (GROUNDCOVER-3): the cells it lists since
+    /// dirty their columns, which are re-laid like a moved stand's.
+    field: cubarium_voxel_flora::FieldCursor,
     /// Statistics for a diagnostic: full rebuilds and patched stages so far.
     pub(crate) rebuilds: u64,
     pub(crate) patches: u64,
@@ -506,8 +509,10 @@ impl LiveGrid {
         }
         let mut cells = std::mem::take(&mut self.cells);
         cells.resize(c.cells(), 0);
+        let shows = field_shows(fv);
+        self.field = fv.field.cursor();
         {
-            let (sorted, pools) = (&sorted, &self.pools);
+            let (sorted, pools, shows) = (&sorted, &self.pools, &shows);
             let jobs: Vec<crate::par::Job<'_, ()>> = Band::interleaved(&mut cells, view, bands)
                 .into_iter()
                 .map(|mut band| -> crate::par::Job<'_, ()> {
@@ -516,6 +521,7 @@ impl LiveGrid {
                             row.fill(0);
                         }
                         band.lay_stands(view, sorted, None, |_, _, _| {});
+                        band.lay_field(view, shows, None);
                         band.lay_pool_runs(view, pools);
                     })
                 })
@@ -565,6 +571,19 @@ impl LiveGrid {
                 for xx in x0..x0 + xn {
                     mark(&mut self.mask, zz as usize * width as usize + xx.rem_euclid(width) as usize, &mut dirty);
                 }
+            }
+        }
+        // The field cells whose showing changed since the last lay: their own columns. A
+        // log that no longer reaches back rebuilds.
+        let Some(changed) = fv.field.changes_since(self.field) else {
+            for &col in &dirty {
+                self.mask[col] = false;
+            }
+            return false;
+        };
+        for site in changed {
+            if site.x < c.width && site.z < c.depth {
+                mark(&mut self.mask, site.z as usize * width as usize + site.x as usize, &mut dirty);
             }
         }
         let env_dirty = dirty.len();
@@ -645,6 +664,7 @@ impl LiveGrid {
             self.pools = pools;
             self.ground = ground;
         }
+        self.field = fv.field.cursor();
         if dirty.is_empty() {
             return true;
         }
@@ -663,6 +683,22 @@ impl LiveGrid {
                 for d in &self.discs[l.discs.start as usize..l.discs.end as usize] {
                     if (d.code != ENV_TRUNK) == foliage_pass {
                         lay_disc_in(c, d, &self.mask, &mut self.cells);
+                    }
+                }
+            }
+        }
+        // Then the field cells on those columns, after every stand as in the whole build.
+        for &col in &dirty[..env_dirty] {
+            let (x, z) = ((col % width as usize) as u32, (col / width as usize) as u32);
+            for cell in fv.field.column(x).iter().filter(|cell| cell.site.z == z) {
+                let Some(sh) = cubarium_voxel_flora::GroundCover::shown_of(fv.config, cell) else {
+                    continue;
+                };
+                let code = field_code(&sh);
+                for y in sh.rows.0.max(1)..=sh.rows.1.min(height as i64 - 1) {
+                    let b = &mut self.cells[y as usize * plane + col];
+                    if *b & ENV_MASK == 0 {
+                        *b |= code;
                     }
                 }
             }
