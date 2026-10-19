@@ -2030,6 +2030,10 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
 }
 
 #[cfg(test)]
+#[path = "seed_binomial_tests.rs"]
+mod seed_binomial_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::step::{DOMAIN_WIND, Rng, establishment_gates};
