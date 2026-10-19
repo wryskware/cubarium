@@ -83,7 +83,7 @@ pub(crate) struct CheckWalk {
 /// walk to the same host starts afresh. `None` without a glider, a search or a pace.
 pub(crate) fn walk_bound(fauna: &Fauna, a: &crate::Animal) -> Option<u64> {
     let phys = fauna.config.founder(a.founder?);
-    let glider = phys.glider?;
+    let glider = crate::temperament::Dials::of(&fauna.config, a).glider(&phys.glider?);
     let length = crate::body_of(&fauna.config, a)?.length_m;
     let cruise = phys.cruise_body_lengths_per_s * length;
     let route = fauna.config.teachers.route_detour.max(1.0) * glider.check_search_m;

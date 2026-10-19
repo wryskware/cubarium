@@ -33,6 +33,11 @@ fn scene(brains: bool) -> (World, Flora, Fauna, Vec<(u64, Founder)>) {
     let mut c: FaunaConfig = hunting_config();
     for f in Founder::ALL {
         c.founders[f.index()].active = Activity::Always;
+        // TEMPERAMENT: today's rules. With dials on, a bolder lanternjaw here lunges at a
+        // seedporter over a decision sample (tick 100), and a strike owns the motor's tick
+        // (its executed forward is 0), which the dry teacher, running before the act, cannot
+        // see: a limit of the comparison, not of the teacher.
+        c.founders[f.index()].temperament = crate::TemperamentTable::inert();
     }
     let mut f = Fauna::new(c);
     let teachers = f.config.teachers;

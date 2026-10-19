@@ -623,7 +623,8 @@ pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option
     let a = fauna.animals[i];
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
-    let d = phys.defence;
+    // TEMPERAMENT: its own defence, its dials on the lineage's.
+    let d = crate::temperament::Dials::of(&fauna.config, &a).defence(&phys.defence);
     fauna.ls_teach.remove(&a.id);
     if !d.enabled || crate::intent::menu_of(f) != &LOFTSTRIDER {
         return None;

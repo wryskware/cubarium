@@ -104,6 +104,10 @@ mod gait;
 pub use gait::Sprint;
 pub mod rhythm;
 pub use rhythm::{Cadence, Horizon, Pace, Rhythm};
+pub mod temperament;
+pub use temperament::{Temperament, TemperamentTable};
+#[cfg(test)]
+mod temperament_tests;
 pub use step::jump::{DropRule, WadeRule};
 pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
@@ -1245,6 +1249,10 @@ pub struct Animal {
     /// while the young is dependent and the mother is alive.
     #[serde(default)]
     pub mother: Option<u64>,
+    /// **Its temperament** (TEMPERAMENT, [`crate::temperament`]): its three dials, drawn once at
+    /// birth or introduction and fixed for life. The rules read it as the body's own state.
+    #[serde(default)]
+    pub temperament: Temperament,
     /// **Its intent record** (CONTRACTS, [`crate::intent`]): the proposal, the held intent,
     /// its subject and hold, the executed actions and any physical override. Records only:
     /// no rule reads it.
@@ -1822,6 +1830,11 @@ pub struct Clutch {
     /// fall. `None` for a clutch on its support face.
     #[serde(default)]
     pub face: Option<cubarium_voxel_flora::Face>,
+    /// **The layer's temperament** (TEMPERAMENT, [`crate::temperament`]): the scores of the
+    /// body that laid it, which its hatchlings inherit; `None` for eggs placed or buried by
+    /// hand (their hatchlings draw fresh).
+    #[serde(default)]
+    pub temperament: Option<Temperament>,
 }
 
 impl Clutch {
@@ -6370,6 +6383,7 @@ impl Fauna {
                 wet_ticks: 0,
                 dry_ticks: 0,
                 face: None,
+                temperament: None,
             });
             self.ledger.eggs_buried += 1;
             self.ledger.introduced_organic_in += organic;
@@ -6501,6 +6515,8 @@ impl Fauna {
             bout: None,
             hunt: crate::HuntMemory::default(),
             mother: None,
+            // TEMPERAMENT: a founder or an arrival draws its dials fresh over the whole range.
+            temperament: crate::temperament::fresh(self.ledger.births, lifespan_salt(site, self.tick)),
             intent: IntentRecord::default(),
             kick: kick::KickState::default(),
             stance: 0,

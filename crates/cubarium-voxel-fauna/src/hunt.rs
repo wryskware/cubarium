@@ -347,7 +347,8 @@ pub(crate) fn stand_cue(fv: &FloraView<'_>, st: &cubarium_voxel_flora::Stand, fo
 /// remembered kill ([`HuntMemory::is_productive`]) scores `1 + success_boost` times its
 /// cue and is not held fruitless. The face walked to goes to [`HuntMemory::patch_face`].
 pub(crate) fn choose_patch(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, h: &crate::Hunter) -> (f64, f64) {
-    let cfg = fauna.config.hunt;
+    // TEMPERAMENT: the global patrol knobs at its own dials.
+    let cfg = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunt(&fauna.config.hunt);
     let tick = fauna.tick;
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -683,8 +684,8 @@ pub(crate) fn meal_step_to(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
 }
 
 fn meal_step_among(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, only: Option<Site>) -> Option<Actions> {
-    let cfg = fauna.config.hunt;
     let a = fauna.animals[i];
+    let cfg = crate::temperament::Dials::of(&fauna.config, &a).hunt(&fauna.config.hunt);
     if !cfg.meal_first || !a.eating || a.attached.is_some() || a.strike.is_some() {
         return None;
     }
@@ -882,11 +883,12 @@ pub(crate) fn steer(
     fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Option<(Actions, f64)> {
-    let cfg = fauna.config.hunt;
+    let a = fauna.animals[i];
+    // TEMPERAMENT: the global patrol knobs at its own dials.
+    let cfg = crate::temperament::Dials::of(&fauna.config, &a).hunt(&fauna.config.hunt);
     if !cfg.patrol {
         return None;
     }
-    let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let h = phys.active_hunter()?;

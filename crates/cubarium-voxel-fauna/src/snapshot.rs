@@ -209,7 +209,10 @@ use crate::{Fauna, FaunaConfig};
 // 89: N-POOL — `Animal::n_pool` (the absorbed-nitrogen pool, a state layout change).
 //     `FounderPhysiology::protein_digestibility` and `SpeciesConfig::{n_pool_half_life_s,
 //     n_pool_cap}` are named config.
-pub const SCHEMA: u32 = 89;
+// 90: TEMPERAMENT — `Animal::temperament` (each body's three dials) and `Clutch::temperament`
+//     (the layer's dials for its hatchlings): a state layout change.
+//     `FounderPhysiology::temperament` is named config.
+pub const SCHEMA: u32 = 90;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -698,6 +701,7 @@ mod tests {
             bout: None,
             hunt: crate::HuntMemory::default(),
             mother: None,
+            temperament: crate::Temperament::NEUTRAL,
             intent: crate::IntentRecord::default(),
         kick: crate::kick::KickState::default(),
         stance: 0,
