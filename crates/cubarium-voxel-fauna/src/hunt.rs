@@ -573,6 +573,28 @@ fn reach_steps(fauna: &Fauna, founder: Founder, v: f64) -> u32 {
 /// is off or it stands off the graph (the graph is the adult disc's; a juvenile in a gap
 /// may be off it): the callers then take main's rule.
 pub(crate) fn route_from(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Route> {
+    route_start(fauna, i, view).map(RouteStart::route)
+}
+
+/// [`route_from`] up to its route field: the graph refresh ([`Fauna::routes`], whose
+/// rebuild clock must tick exactly as `route_from`'s does) and the start node, with the
+/// breadth-first field left for [`RouteStart::route`], so a caller that may not use the
+/// route (`flower_ambush`'s wait beside a flower) skips the field.
+struct RouteStart {
+    graph: Arc<RouteGraph>,
+    from: usize,
+    steps: u32,
+    food_r: u32,
+}
+
+impl RouteStart {
+    fn route(self) -> Route {
+        let field = self.graph.distances(self.from, self.steps);
+        Route { graph: self.graph, from: self.from, field, steps: self.steps, food_r: self.food_r }
+    }
+}
+
+fn route_start(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
     let cfg = fauna.config.hunt;
     if !cfg.reachable_only {
         return None;
@@ -588,8 +610,7 @@ pub(crate) fn route_from(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> O
     let food_r = cols(geometry.footprint_radius() + geometry.mouth_reach_m);
     let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
     let steps = reach_steps(fauna, founder, v);
-    let field = graph.distances(from, steps);
-    Some(Route { graph, from, field, steps, food_r })
+    Some(RouteStart { graph, from, steps, food_r })
 }
 
 /// Where the hunter at `i` heads on its way to node `goal` at `goal_xy`: straight at it when
@@ -1088,7 +1109,10 @@ fn flower_ambush(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Ac
             .then(x.1.x.total_cmp(&y.1.x))
             .then(x.1.z.total_cmp(&y.1.z))
     });
-    let route = route_from(fauna, i, view);
+    // The graph refresh and start node now, as `route_from` would; the field only once a
+    // flower needs it (the wait beside a flower does not).
+    let mut start = route_start(fauna, i, view);
+    let mut route: Option<Route> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             let m = &mut fauna.animals[i].hunt;
@@ -1101,6 +1125,9 @@ fn flower_ambush(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Ac
                 turn: 0.0,
                 feed: 1.0,
             });
+        }
+        if let Some(s) = start.take() {
+            route = Some(s.route());
         }
         let goal = if let Some(r) = &route {
             r.field
@@ -1327,3 +1354,7 @@ fn catch_foray(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView
     }
     None
 }
+
+#[cfg(test)]
+#[path = "lazy_route_tests.rs"]
+mod lazy_route_tests;

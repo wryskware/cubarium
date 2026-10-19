@@ -91,6 +91,27 @@ CODEX_*, labd's LABD_TASK): at most 8 jobs (`CARGO_BUILD_JOBS`, unless set), SCH
 the idle IO class, all inherited by rustc and rust-lld. labd's `[build] threads` is 8. Don't pass a
 larger `-j`. A human shell gets plain cargo.
 
+### Build drive and worktree targets — Wrysk, 2026-10-18
+
+"go on build caching, but we should use nvme2, the sabrent drive." Cargo targets live on the
+build drive, a btrfs mounted at `/build`, not on the system drive. Each tree's `target` is a
+symlink to its own `/build/targets/cubarium/<main | worktree-name>`, so `target/...` paths
+keep working. labd's cache is `/build/labd`: reflinks only work within one filesystem.
+
+- **Seed a new worktree's target with `scripts/seed-target.sh <worktree> [--from <tree>]`**,
+  run from the main checkout. It reflinks main's (or `--from`'s) target, without
+  `incremental/` and `examples/`, and aligns the source mtimes so cargo rebuilds what differs.
+  Without `/build` mounted, it seeds a real `target/` directory as before.
+- **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
+  one target with stale rlibs. `~/.local/bin/cargo` refuses to build in such a tree. A
+  trailing slash (`cp -a target/ ...`) copies the data across filesystems instead.
+- `scripts/host/migrate-build-targets.sh` moved the existing trees. A weekly user timer
+  (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) deletes the targets of
+  removed worktrees, incremental sessions older than 7 days and artifacts unchanged for 14
+  days. Whatever it deletes rebuilds.
+- Dev builds carry line tables only (`[profile.dev] debug = "line-tables-only"`, none for
+  dependencies). Backtraces keep file:line for our crates.
+
 ### Simulation study CPU placement — Wrysk, 2026-10-06
 
 Keep each multithreaded simulation study (censuses, probes, staged arms and soaks)

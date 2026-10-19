@@ -63,6 +63,68 @@ def snapshot(args, tree):
         raise SystemExit(f"snapshot {tree} is not at {args.commit}")
 
 
+def same_file(a, b):
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        with open(a, "rb") as x, open(b, "rb") as y:
+            while True:
+                left, right = x.read(1 << 20), y.read(1 << 20)
+                if left != right:
+                    return False
+                if not left:
+                    return True
+    except OSError:
+        return False
+
+
+def source_files(tree):
+    """Relative paths of the tree's source files: git's view in a worktree, else every file
+    outside target/ (an extracted source archive)."""
+    if (tree / ".git").exists():
+        listed = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--cached", "--others",
+                                 "--exclude-standard"], check=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
+        return [n for n in listed.decode(errors="surrogateescape").split("\0") if n]
+    names = []
+    for root, dirs, files in os.walk(tree):
+        if Path(root) == tree:
+            dirs[:] = [d for d in dirs if d != "target"]
+        names += [str(Path(root, f).relative_to(tree)) for f in files]
+    return names
+
+
+def align_mtimes(tree, source):
+    """Make cargo's mtime freshness in `tree` match the seed's source tree `source`.
+
+    Cargo judges a path crate fresh when none of its source files is newer than its recorded
+    build. A seed copies artifacts with their old mtimes, but `tree`'s checkout mtimes say
+    nothing about which sources those artifacts were built from: a tree checked out before the
+    seed's artifacts were built looks fresh against them even where its sources differ, and
+    serves a stale rlib (labd test 1018-200059-crown-load-tests-9f0a: flora's new function
+    "not found"). So every file identical to the source tree's takes that file's mtime (it is
+    exactly as fresh there as here), and every other file is stamped now, newer than any
+    seeded artifact, so its crate rebuilds. With no usable source tree (no Cargo.toml there)
+    every file is stamped now. Returns (identical, stamped)."""
+    tree = Path(tree)
+    source = Path(source) if source and (Path(source) / "Cargo.toml").is_file() else None
+    now = time.time_ns()
+    identical = stamped = 0
+    for name in source_files(tree):
+        mine = tree / name
+        theirs = source / name if source else None
+        if mine.is_symlink() or not mine.is_file():
+            continue
+        if theirs is not None and theirs.is_file() and same_file(mine, theirs):
+            mtime = theirs.stat().st_mtime_ns
+            identical += 1
+        else:
+            mtime = now
+            stamped += 1
+        if mine.stat().st_mtime_ns != mtime:
+            os.utime(mine, ns=(mtime, mtime))
+    return identical, stamped
+
+
 def seed(args, tree, log):
     target = tree / "target"
     if (target / args.profile).exists():
@@ -81,7 +143,12 @@ def seed(args, tree, log):
         shutil.rmtree(target / args.profile, ignore_errors=True)
         log.write(f"reflink seed from {source} failed ({done.stderr.strip()[-200:]}); building cold\n")
         return f"cold: reflink from {source} failed"
-    return f"seeded from {source} in {time.monotonic() - started:.1f}s"
+    # The seed's source tree is the directory holding its target/; without one (a bare target
+    # dir), every source file is stamped now and only non-path dependencies stay fresh.
+    origin = source.parent.parent if source.parent.name == "target" else None
+    identical, stamped = align_mtimes(tree, origin)
+    note = f"; mtimes: {identical} files as in {origin}, {stamped} stamped now"
+    return f"seeded from {source} in {time.monotonic() - started:.1f}s{note}"
 
 
 def main():

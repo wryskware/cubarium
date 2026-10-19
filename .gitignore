@@ -1,5 +1,5 @@
 # Local builds and installation output.
-/target/
+/target
 /dist/
 /.tools/
 

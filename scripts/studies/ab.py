@@ -142,10 +142,11 @@ def arm_inputs(args, out):
                 raise GuardError(f"{name}: build needs the checked-out commit; supply --bin for historical commits")
             target = out / "build" / name
             # Seed from the tree's own target so the build is incremental; reflink only, so a
-            # cross-filesystem output never turns this into a full copy.
+            # cross-filesystem output never turns this into a full copy. The tree's target may be
+            # a symlink onto the build drive: copy what it points at, never the link itself.
             if not target.exists() and (tree / "target").is_dir():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                seeded = subprocess.run(["cp", "-a", "--reflink=always", str(tree / "target"), str(target)],
+                seeded = subprocess.run(["cp", "-a", "--reflink=always", str((tree / "target").resolve()), str(target)],
                                         stdin=subprocess.DEVNULL, capture_output=True)
                 if seeded.returncode:
                     subprocess.run(["rm", "-rf", "--", str(target)], check=False)

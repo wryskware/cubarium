@@ -380,10 +380,14 @@ final. For `ab` that run is dropped and the job keeps the rest; other kinds abor
 `lab status` reads sqlite directly, so it works with the daemon down.
 
 **Builds never touch a live checkout.** The snapshot is a detached worktree at the exact
-commit under `~/.cache/labd/trees/<sha16>`. Its `target/<profile>` is seeded once by
+commit under `$LABD_CACHE/trees/<sha16>`. Its `target/<profile>` is seeded once by
 `cp -a --reflink=always` from the newest candidate: other trees or the configured
 `seed_targets`. If the reflink fails, the build runs cold; it never falls back to a full
-copy. `/tmp` and tmpfs are refused for the state, cache, trees and outputs. A janitor keeps
+copy. After a seed, the snapshot's source mtimes are aligned with the seed's source tree
+(identical files take its mtimes, the rest are stamped now), so cargo rebuilds every crate
+whose sources differ instead of serving a stale rlib whose mtime beats an older checkout.
+Reflinks need one filesystem: with the build drive mounted, `$LABD_CACHE` is `/build/labd`,
+beside the checkouts' targets in `/build/targets` (`scripts/seed-target.sh`). `/tmp` and tmpfs are refused for the state, cache, trees and outputs. A janitor keeps
 the newest `keep_trees` trees. A commit made in the source checkout during a build cannot
 reach it (tested).
 
@@ -400,7 +404,8 @@ reach it (tested).
   - `kv`: EC2 state, host probes, the event sequence.
 - `events.jsonl`, `incoming/`, `control/`, `rejected/` and `labd.lock` (one daemon per
   state dir).
-- `~/.cache/labd/` (`$LABD_CACHE`) holds `artifacts/` and `trees/`.
+- `$LABD_CACHE` (`/build/labd` when the build drive is a mounted btrfs, else `~/.cache/labd`;
+  the installed unit pins it) holds `artifacts/` and `trees/`.
 - Job output goes to `runs/lab/<job-id>/` (`$LABD_RUNS`): the kind's files, `.lab/<task>/`
   (`launch.json`, `pid.json`, `rc.json`, `wrap.log`), `summary.txt` and `DONE` (the reason).
 

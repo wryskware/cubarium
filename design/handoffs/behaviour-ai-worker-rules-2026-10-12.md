@@ -28,7 +28,8 @@ except where this file supersedes it (jobs now go through labd).
     waiter. Batches run straight through: no chunking into 270 s pieces, no early aborts on
     zero counters (report zeros).
   - EC2 is never yours to launch.
-- **Builds.** Your worktree has its own `target/`, seeded by reflink from main's. Never point
+- **Builds.** Your worktree has its own `target/`: seed it with `scripts/seed-target.sh
+  <worktree>` from the main checkout (never `cp -a target ...`). Never point
   `CARGO_TARGET_DIR` at a shared directory, and never put worktrees or targets under `/tmp`.
   Don't pass a `-j` above 8.
 - **No `unsafe`** anywhere without Wrysk's approval.

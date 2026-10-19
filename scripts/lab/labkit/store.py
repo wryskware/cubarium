@@ -32,6 +32,25 @@ def refuse_tmpfs(path):
     return path
 
 
+def default_cache():
+    """/build/labd when the build drive is a mounted btrfs, else ~/.cache/labd. Snapshot trees
+    seed their targets by reflink from the checkouts' targets, and a reflink only works within
+    one filesystem, so labd's trees live on the drive that holds those targets
+    (scripts/seed-target.sh). The installed unit pins LABD_CACHE, so this only decides what
+    `lab install` writes and what a bare CLI run uses."""
+    try:
+        top = None
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) > 2 and parts[1] == "/build":
+                top = parts[2]
+        if top == "btrfs":
+            return "/build/labd"
+    except OSError:
+        pass
+    return "~/.cache/labd"
+
+
 @dataclass
 class Paths:
     state: Path
@@ -44,7 +63,7 @@ class Paths:
     def from_env(cls, state=None, cache=None, runs=None, hosts=None):
         env = os.environ.get
         return cls(state=Path(state or env("LABD_STATE") or "~/.local/state/labd").expanduser(),
-                   cache=Path(cache or env("LABD_CACHE") or "~/.cache/labd").expanduser(),
+                   cache=Path(cache or env("LABD_CACHE") or default_cache()).expanduser(),
                    runs=Path(runs or env("LABD_RUNS") or REPO / "runs/lab").expanduser(),
                    hosts=Path(hosts or env("LABD_HOSTS") or REPO / "config/lab/hosts.toml").expanduser())
 
