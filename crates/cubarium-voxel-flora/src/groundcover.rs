@@ -152,7 +152,7 @@ impl FieldCell {
 /// not saved.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GroundCover {
-    cells: Vec<FieldCell>,
+    pub(crate) cells: Vec<FieldCell>,
     /// Bumped by every change to which stocks exist: the access cache's key.
     #[serde(skip)]
     generation: u64,
