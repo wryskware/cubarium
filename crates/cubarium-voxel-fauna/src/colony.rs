@@ -1320,3 +1320,101 @@ pub fn census(fauna: &Fauna, fv: &FloraView<'_>) -> ColonyCensus {
     }
     c
 }
+
+/// The extra reaches [`ColonyReach::whatif`] tries beyond `forage_m`, metres.
+pub const REACH_WHATIF_M: [f64; 4] = [8.0, 10.0, 12.0, 15.0];
+/// The vine-nest leaf floors [`ColonyReach::whatif`] tries, m² of leaf (`leaf_m2_per_foliage`):
+/// `None` the colonies now only, `Some(0.0)` stands for "≥ half the live mean crowned tree".
+pub const NEST_WHATIF_M2: [Option<f64>; 5] = [None, Some(20.0), Some(0.0), Some(10.0), Some(5.0)];
+
+/// **Larvae in and out of the colonies' reach** (COLONY-REACH probe; a reader, no rule): a
+/// larva host is in reach when its site is within `forage_m` of a living colony's nest, the
+/// same `site_distance ≤ forage_m` filter [`hunts`] applies, so "out of reach" is exactly
+/// "no colony's kill can touch it".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColonyReach {
+    /// Larvae (eggs and hatched) on stands / vines, in some colony's reach and out of all.
+    pub in_tree: f64,
+    pub out_tree: f64,
+    pub in_vine: f64,
+    pub out_vine: f64,
+    /// The big-vine threshold (`big_vine_leaf` × [`full_crown_leaf`]), m² of leaf.
+    pub big_m2: f64,
+    /// The live mean crowned vaulttree's edible foliage, m² of leaf (0: none).
+    pub mean_crown_m2: f64,
+    /// The five leafiest non-dormant vines' leaf, m², largest first (0 where fewer).
+    pub vine_top_m2: [f64; 5],
+    /// Non-dormant vines with leaf ≥ 20 m², and ≥ half the live mean crowned tree.
+    pub vines_ge_20: usize,
+    pub vines_ge_half_crown: usize,
+    /// Big vines (the founding rule's) whose root a colony's reach covers, and not.
+    pub big_covered: usize,
+    pub big_uncovered: usize,
+    /// Out-of-reach larva share if the reach were `forage_m` then each of [`REACH_WHATIF_M`]
+    /// (rows) and every non-dormant vine at or above each of [`NEST_WHATIF_M2`]'s floors also
+    /// held a colony (columns).
+    pub whatif: [[f64; 5]; 5],
+}
+
+/// [`ColonyReach`] now. Reads every colony body wherever it is, as [`census`] does.
+pub fn reach_census(fauna: &Fauna, fv: &FloraView<'_>) -> ColonyReach {
+    let mut r = ColonyReach::default();
+    let Some((ring, v)) = fauna.world_geometry else { return r };
+    let t = fauna.config.colony;
+    let m2 = t.leaf_m2_per_foliage.max(0.0);
+    let nests: Vec<Site> = fauna.animals.iter().chain(fauna.anchored_aside.iter()).filter(|a| is_colony(a) && a.anchor.is_some()).map(|a| a.site).collect();
+    let near = |s: Site, pts: &[Site]| pts.iter().map(|&n| site_distance(n, s, v, ring)).fold(f64::INFINITY, f64::min);
+    let hosts: Vec<(bool, Site, f64)> =
+        fauna.larvae.hosts().map(|(k, h)| (matches!(k, LarvaHost::Vine(_)), h.site, h.count())).collect();
+    for &(vine, s, n) in &hosts {
+        let inr = near(s, &nests) <= t.forage_m;
+        match (vine, inr) {
+            (false, true) => r.in_tree += n,
+            (false, false) => r.out_tree += n,
+            (true, true) => r.in_vine += n,
+            (true, false) => r.out_vine += n,
+        }
+    }
+    let leaf = vine_leaf(fv);
+    let live: Vec<(Site, f64)> = leaf
+        .iter()
+        .filter_map(|(&id, &l)| fv.cover.vine(id).filter(|x| !x.dormant).map(|x| (x.root, l * m2)))
+        .collect();
+    let crowns: Vec<f64> = fv.stands.iter().filter(|s| crate::larva::stand_hosts(fv, s)).map(|s| fv.edible_foliage(s) * m2).collect();
+    r.mean_crown_m2 = if crowns.is_empty() { 0.0 } else { crowns.iter().sum::<f64>() / crowns.len() as f64 };
+    r.big_m2 = t.big_vine_leaf.max(0.0) * full_crown_leaf(fv) * m2;
+    let mut sorted: Vec<f64> = live.iter().map(|x| x.1).collect();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    for (k, x) in sorted.iter().take(5).enumerate() {
+        r.vine_top_m2[k] = *x;
+    }
+    let half = 0.5 * r.mean_crown_m2;
+    r.vines_ge_20 = sorted.iter().filter(|&&x| x >= 20.0).count();
+    r.vines_ge_half_crown = if half > 0.0 { sorted.iter().filter(|&&x| x >= half).count() } else { 0 };
+    for &(s, l) in &live {
+        if l > 0.0 && l >= r.big_m2 {
+            if near(s, &nests) <= t.forage_m {
+                r.big_covered += 1;
+            } else {
+                r.big_uncovered += 1;
+            }
+        }
+    }
+    let total: f64 = hosts.iter().map(|h| h.2).sum();
+    let reaches: Vec<f64> = std::iter::once(t.forage_m).chain(REACH_WHATIF_M).collect();
+    for (j, floor) in NEST_WHATIF_M2.iter().enumerate() {
+        let mut pts = nests.clone();
+        if let Some(f) = floor {
+            let f = if *f == 0.0 { half } else { *f };
+            if f > 0.0 {
+                pts.extend(live.iter().filter(|x| x.1 >= f).map(|x| x.0));
+            }
+        }
+        let d: Vec<(f64, f64)> = hosts.iter().map(|&(_, s, n)| (near(s, &pts), n)).collect();
+        for (i, &reach) in reaches.iter().enumerate() {
+            let out: f64 = d.iter().filter(|x| x.0 > reach).map(|x| x.1).sum();
+            r.whatif[i][j] = if total > 0.0 { out / total } else { f64::NAN };
+        }
+    }
+    r
+}
