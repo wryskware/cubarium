@@ -379,6 +379,8 @@ fn vine_rows() -> Vec<Row> {
             .search(0.0, 8.0),
         r("seed_max_age_s", "s", nonneg, "a banked latticevine seed (voided from a gut) older than this at its check falls to litter")
             .evolve().log().grade("C"),
+        r("seep_drinker", "switch (true / false)", Range::any(), "VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box")
+            .optional().grade("N").prov("decision"),
     ]
 }
 
