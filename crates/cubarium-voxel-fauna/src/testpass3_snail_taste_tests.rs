@@ -168,6 +168,7 @@ fn clutch(c: FaunaConfig, s: Site) -> Fauna {
         wet_ticks: 0,
         dry_ticks: 0,
         face: None,
+        temperament: None,
     };
     f.ledger.introduced_organic_in += egg.organic;
     f.ledger.introduced_mineral_in += egg.mineral;

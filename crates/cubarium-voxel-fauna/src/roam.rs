@@ -199,7 +199,9 @@ pub fn progress(fauna: &Fauna, i: usize) -> Option<f64> {
 /// and the pull's weight, or `None` when it has none ([`progress`]).
 pub fn leash(fauna: &Fauna, i: usize) -> Option<(f64, f64)> {
     let k = progress(fauna, i)?;
-    let y = fauna.config.founder(fauna.animals[i].founder?).young;
+    let a = &fauna.animals[i];
+    // TEMPERAMENT: a loner roams farther.
+    let y = crate::temperament::Dials::of(&fauna.config, a).young(&fauna.config.founder(a.founder?).young);
     let roam = y.roam_m.max(y.follow_m);
     Some((y.follow_m + (roam - y.follow_m) * k, y.follow_pull.clamp(0.0, 1.0)))
 }
@@ -394,7 +396,8 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
     let a = fauna.animals[i];
     let f = a.founder?;
-    let y = fauna.config.founder(f).young;
+    // TEMPERAMENT: a loner (curious) sets off more often and farther.
+    let y = crate::temperament::Dials::of(&fauna.config, &a).young(&fauna.config.founder(f).young);
     let under_way = fauna.excursions.get(&a.id).copied();
     let roam = progress(fauna, i).filter(|_| crate::intent::young(fauna, &a, f));
     let Some(k) = roam else {

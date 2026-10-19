@@ -201,7 +201,8 @@ fn note_kin(fauna: &mut Fauna, i: usize) {
 /// Keyed draws (`seed`, the body, the tick) keep it stateless across a save. Returns whether a
 /// deep bout began this tick (for a lineage without light rest: whether it fell asleep).
 pub(crate) fn step(fauna: &mut Fauna, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
-    let t = fauna.config.founder(f).rest;
+    // TEMPERAMENT: a restless body sleeps deep less often.
+    let t = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).rest(&fauna.config.founder(f).rest);
     let now = fauna.tick;
     if !was_asleep && fauna.animals[i].state == State::Asleep {
         fauna.animals[i].doze.asleep_since = now;
