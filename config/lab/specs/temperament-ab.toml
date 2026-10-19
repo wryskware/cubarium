@@ -34,11 +34,11 @@ est_h = 3
 hosts = ["desktop", "eidolon"]
 
 [arms.off]
-tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament"
-commit = "ab5b49a4"
-config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament/config/studies/temperament-ab/terrarium-wide-off.toml"
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "848c9d5d"
+config = "/home/wrysk/wryskware/cubarium/config/studies/temperament-ab/terrarium-wide-off.toml"
 
 [arms.on]
-tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament"
-commit = "ab5b49a4"
-config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament/config/studies/temperament-ab/terrarium-wide-on.toml"
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "848c9d5d"
+config = "/home/wrysk/wryskware/cubarium/config/studies/temperament-ab/terrarium-wide-on.toml"
