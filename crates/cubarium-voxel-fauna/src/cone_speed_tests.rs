@@ -922,7 +922,7 @@ fn the_light_memo_reads_what_the_direct_call_reads() {
 
 /// Refresh `live` and compare both of its flavours, cell by cell and for every observer,
 /// with a fresh one-pass build of the same state.
-fn assert_live_is_fresh(
+pub(crate) fn assert_live_is_fresh(
     live: &mut senses::LiveGrid,
     world: &World,
     flora: &Flora,

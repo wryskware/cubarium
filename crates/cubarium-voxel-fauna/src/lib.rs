@@ -140,6 +140,8 @@ pub use step::shore_egg_site;
 #[cfg(test)]
 mod cone_speed_tests;
 #[cfg(test)]
+mod groundcover_consumer_tests;
+#[cfg(test)]
 mod descent_tests;
 #[cfg(test)]
 mod hot_path_tests;
