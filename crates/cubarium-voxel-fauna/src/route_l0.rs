@@ -46,8 +46,9 @@ pub(crate) struct Columns {
     depth: u32,
     /// Chunks across the ring.
     nx: u32,
-    /// Chunk `cz · nx + cx`.
-    chunks: Vec<ChunkCols>,
+    /// Chunk `cz · nx + cx`; each behind an `Arc`, so a patched table (PATH-S3) shares the
+    /// chunks it did not rebuild with the table before.
+    chunks: Vec<Arc<ChunkCols>>,
     /// The flat id of each chunk's first face; one more entry, the face count.
     base: Vec<u32>,
 }
@@ -67,6 +68,33 @@ struct ChunkCols {
 }
 
 impl ChunkCols {
+    /// Chunk `(cx, cz)`'s columns of a `width × depth` terrain, each column's faces
+    /// `ys(x, z)` (ascending layers).
+    fn build(width: u32, depth: u32, cx: u32, cz: u32, ys: &mut impl FnMut(u32, u32) -> Vec<u32>) -> ChunkCols {
+        let (x0, z0) = (cx * CHUNK, cz * CHUNK);
+        let (w, d) = (CHUNK.min(width - x0), CHUNK.min(depth - z0));
+        let mut ch = ChunkCols { x0, z0, w, col: Vec::with_capacity((w * d + 1) as usize), ys: Vec::new(), colof: Vec::new() };
+        ch.col.push(0);
+        for lz in 0..d {
+            for lx in 0..w {
+                let c = lz * w + lx;
+                let col = ys(x0 + lx, z0 + lz);
+                debug_assert!(col.windows(2).all(|p| p[0] < p[1]), "a column's faces ascend");
+                ch.colof.extend(std::iter::repeat_n(c as u16, col.len()));
+                ch.ys.extend(col);
+                ch.col.push(ch.ys.len() as u32);
+            }
+        }
+        ch
+    }
+
+    /// The local index of the face on layer `y` of local column `c`, if it is one.
+    fn find(&self, c: u32, y: u32) -> Option<u32> {
+        let r = self.column(c);
+        let ys = &self.ys[r.start as usize..r.end as usize];
+        ys.binary_search(&y).ok().map(|at| r.start + at as u32)
+    }
+
     fn site(&self, local: u32) -> Site {
         let c = u32::from(self.colof[local as usize]);
         Site { x: self.x0 + c % self.w, y: self.ys[local as usize], z: self.z0 + c / self.w }
@@ -87,30 +115,29 @@ impl Columns {
         let (nx, nz) = (width.div_ceil(CHUNK), depth.div_ceil(CHUNK));
         assert!(CHUNK * CHUNK <= u32::from(u16::MAX), "a chunk's columns fit a u16");
         let mut chunks = Vec::with_capacity((nx * nz) as usize);
-        let mut base = Vec::with_capacity((nx * nz) as usize + 1);
-        base.push(0u32);
         for cz in 0..nz {
             for cx in 0..nx {
-                let (x0, z0) = (cx * CHUNK, cz * CHUNK);
-                let (w, d) = (CHUNK.min(width - x0), CHUNK.min(depth - z0));
-                let mut ch = ChunkCols { x0, z0, w, col: Vec::with_capacity((w * d + 1) as usize), ys: Vec::new(), colof: Vec::new() };
-                ch.col.push(0);
-                for lz in 0..d {
-                    for lx in 0..w {
-                        let c = lz * w + lx;
-                        let col = ys(x0 + lx, z0 + lz);
-                        debug_assert!(col.windows(2).all(|p| p[0] < p[1]), "a column's faces ascend");
-                        ch.colof.extend(std::iter::repeat_n(c as u16, col.len()));
-                        ch.ys.extend(col);
-                        ch.col.push(ch.ys.len() as u32);
-                    }
-                }
-                let last = *base.last().expect("one entry");
-                base.push(last + ch.len());
-                chunks.push(ch);
+                chunks.push(Arc::new(ChunkCols::build(width, depth, cx, cz, &mut ys)));
             }
         }
-        Columns { width, depth, nx, chunks, base }
+        let mut cols = Columns { width, depth, nx, chunks, base: Vec::new() };
+        cols.rebase();
+        cols
+    }
+
+    /// Each chunk's first flat id again, after a chunk's faces changed (PATH-S3).
+    fn rebase(&mut self) {
+        self.base.clear();
+        self.base.push(0u32);
+        for ch in &self.chunks {
+            let last = *self.base.last().expect("one entry");
+            self.base.push(last + ch.len());
+        }
+    }
+
+    /// The number of chunks.
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     /// Every support face of `view`'s terrain.
@@ -148,11 +175,7 @@ impl Columns {
             return None;
         }
         let (k, c) = self.locate(site.x, site.z);
-        let ch = &self.chunks[k];
-        let r = ch.column(c);
-        let ys = &ch.ys[r.start as usize..r.end as usize];
-        let at = ys.iter().position(|&y| y == site.y)?;
-        Some(self.base[k] + r.start + at as u32)
+        Some(self.base[k] + self.chunks[k].find(c, site.y)?)
     }
 
     /// Bytes held (the readout's memory figure).
@@ -202,6 +225,27 @@ impl Lineage {
     /// Whether its graph keeps line edges apart from its edges.
     pub(crate) fn has_lines(&self) -> bool {
         self.r_line.is_some()
+    }
+
+    /// **PATH-S3: how far a cell this lineage's tests read can lie**, in columns (Chebyshev,
+    /// the ring wrapped) from the test's owner: the face of a node test, the owning end of an
+    /// edge (`+x`/`+z` neighbour, a climb's foot). `ceil(r / v) + 1` for the wider of its
+    /// discs:
+    ///
+    /// - a disc centred on a column's centre overlaps columns within `ceil(r / v)` of it
+    ///   ([`crate::body::pose_clear`]'s box: the ground under the disc, then the solid over
+    ///   it);
+    /// - one centred anywhere between the owner's centre and its neighbour's (the edge's
+    ///   midpoint, the motor's sub-steps over a tight edge, `motor_walk`) overlaps columns
+    ///   within `ceil(r / v) + 1` of the owner;
+    /// - the support and headroom tests read the face's own column, a wall (`wall_ascent`)
+    ///   the foot's and its neighbour's.
+    ///
+    /// So a cell flipped further than this from a test's owner leaves its verdict as it was
+    /// (plan §3.2, here measured from the owner, so it is the dirty box's radius itself).
+    pub(crate) fn reach(&self, voxel_m: f64) -> u32 {
+        let rr = self.r_line.map_or(self.r, |rl| rl.max(self.r));
+        (rr / voxel_m).ceil().max(0.0) as u32 + 1
     }
 }
 
@@ -339,6 +383,189 @@ impl SharedL0 {
         slots
     }
 
+    /// The lineages annotated, by slot.
+    pub(crate) fn lineages(&self) -> &[Lineage] {
+        &self.lineages
+    }
+
+    /// The number of chunks.
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.cols.chunk_count()
+    }
+
+    /// **PATH-S3: the chunks the flipped `cells` dirty** (plan §3.2), in chunk order, or `None`
+    /// past `limit` of them: every chunk with a column within `R` (wrapped in x) of a flipped
+    /// cell's column, `R` the largest [`Lineage::reach`] annotated.
+    ///
+    /// Why rebuilding those chunks whole is exact: a chunk's annotation is its faces' node
+    /// bits and the edges they own, and each of those tests reads only columns within `R` of
+    /// its owner, so a chunk with no column within `R` of a flip reads no flipped cell. Only
+    /// the support faces of a flipped cell's own column change, so its faces stay as they
+    /// were too, and so does the far face of every edge it owns (one column away, never a
+    /// flipped column), which [`SharedL0::rebuild_chunks`] only renumbers.
+    pub(crate) fn dirty_chunks(&self, config: &cubarium_voxel::Config, cells: impl Iterator<Item = usize>, limit: usize) -> Option<Vec<usize>> {
+        let cols = &*self.cols;
+        assert_eq!((config.width, config.depth), (cols.width, cols.depth), "the L0's terrain");
+        let r = self.lineages.iter().map(|l| l.reach(self.voxel_m)).max().unwrap_or(1);
+        let nz = cols.depth.div_ceil(CHUNK);
+        let mut dirty = vec![false; cols.chunks.len()];
+        let mut count = 0usize;
+        let mut cxs: Vec<u32> = Vec::new();
+        for cell in cells {
+            let (x, _, z) = config.coords(cell);
+            cxs.clear();
+            for dx in -i64::from(r)..=i64::from(r) {
+                let cx = (i64::from(x) + dx).rem_euclid(i64::from(cols.width)) as u32 / CHUNK;
+                if !cxs.contains(&cx) {
+                    cxs.push(cx);
+                }
+            }
+            let (z0, z1) = (z.saturating_sub(r) / CHUNK, (z + r).min(cols.depth - 1) / CHUNK);
+            for cz in z0..=z1.min(nz - 1) {
+                for &cx in &cxs {
+                    let k = (cz * cols.nx + cx) as usize;
+                    if !dirty[k] {
+                        dirty[k] = true;
+                        count += 1;
+                        if count > limit {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Some((0..dirty.len()).filter(|&k| dirty[k]).collect())
+    }
+
+    /// **PATH-S3: rebuild chunks `dirty`** (sorted, as [`SharedL0::dirty_chunks`] gives them)
+    /// from `view`'s terrain, for every lineage annotated: their columns, then their node
+    /// bits, then the edges their faces own, as [`SharedL0::new`] and
+    /// [`SharedL0::annotate`] build them. An edge a chunk outside `dirty` owns into one of
+    /// them keeps its bits and has its far end renumbered by site. Then the key order is
+    /// merged again. Returns the slots whose graph changed: a node, a line bit, or an edge
+    /// (with its line bit) added or lost, compared by site.
+    ///
+    /// `dirty` must cover every chunk the flips since this L0's terrain dirty
+    /// ([`SharedL0::dirty_chunks`]), or the L0 no longer equals a fresh build.
+    pub(crate) fn rebuild_chunks(&mut self, view: &VoxelView<'_>, dirty: &[usize], threads: usize) -> u16 {
+        let c = view.config;
+        assert_eq!(c.voxel_m.to_bits(), self.voxel_m.to_bits(), "the L0's terrain");
+        debug_assert!(dirty.windows(2).all(|p| p[0] < p[1]), "dirty chunks sorted");
+        if dirty.is_empty() {
+            return 0;
+        }
+        let nk = self.cols.chunks.len();
+        let mut is_dirty = vec![false; nk];
+        for &k in dirty {
+            is_dirty[k] = true;
+        }
+        let old_cols = self.cols.clone();
+        // Columns: a new table sharing the clean chunks with the old one.
+        {
+            let cols = Arc::make_mut(&mut self.cols);
+            let (w, d, nx) = (cols.width, cols.depth, cols.nx);
+            for &k in dirty {
+                let (cx, cz) = (k as u32 % nx, k as u32 / nx);
+                cols.chunks[k] = Arc::new(ChunkCols::build(w, d, cx, cz, &mut |x, z| view.supports_in_column(i64::from(x), z)));
+            }
+            cols.rebase();
+        }
+        let all: Vec<(usize, Lineage)> = self.lineages.iter().copied().enumerate().collect();
+        // Nodes (each chunk's own faces), then edges (which read the neighbours' nodes).
+        let parts = {
+            let (cols, all) = (&*self.cols, &all);
+            let jobs: Vec<crate::par::Job<'_, (Vec<u16>, Vec<u16>)>> =
+                dirty.iter().map(|&k| -> crate::par::Job<'_, (Vec<u16>, Vec<u16>)> { Box::new(move || nodes_of(view, cols, k, all)) }).collect();
+            crate::par::run(threads, jobs)
+        };
+        let mut old_ann = Vec::with_capacity(dirty.len());
+        for (&k, (node, wide)) in dirty.iter().zip(parts) {
+            let n = node.len();
+            let fresh = ChunkAnn { node, wide, step_off: vec![0; n + 1], climb_off: vec![0; n + 1], ..ChunkAnn::default() };
+            old_ann.push(std::mem::replace(&mut self.ann[k], fresh));
+        }
+        let parts = {
+            let (cols, ann, all) = (&*self.cols, &self.ann, &all);
+            let jobs: Vec<crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)>> =
+                dirty.iter().map(|&k| -> crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)> { Box::new(move || edges_of(view, cols, ann, k, all)) }).collect();
+            crate::par::run(threads, jobs)
+        };
+        for (&k, (steps, climbs)) in dirty.iter().zip(parts) {
+            let a = &mut self.ann[k];
+            let n = a.node.len();
+            a.step_off = offsets(&steps, n);
+            a.steps = steps;
+            a.climb_off = offsets(&climbs, n);
+            a.climbs = climbs;
+        }
+        // Clean chunks' edges into a rebuilt chunk: the same far face, renumbered. Within one
+        // owner and direction the far faces share a column, so renumbering keeps their order.
+        let cols = &*self.cols;
+        let renumber = |e: &mut Edge| {
+            let fk = e.far_chunk as usize;
+            if is_dirty[fk] {
+                let old = &old_cols.chunks[fk];
+                let c = u32::from(old.colof[e.far as usize]);
+                e.far = cols.chunks[fk].find(c, old.ys[e.far as usize]).expect("a clean edge's far face is a face still");
+            }
+        };
+        for k in 0..nk {
+            if is_dirty[k] || !self.neighbours(k).iter().any(|&j| is_dirty[j]) {
+                continue;
+            }
+            let a = &mut self.ann[k];
+            a.steps.iter_mut().for_each(renumber);
+            a.climbs.iter_mut().for_each(renumber);
+        }
+        // Which slots changed, by site.
+        let mut changed = 0u16;
+        for (i, &k) in dirty.iter().enumerate() {
+            for slot in 0..self.lineages.len() {
+                let bit = 1u16 << slot;
+                if changed & bit == 0 && slot_view(&old_cols, &old_ann[i], k, bit) != slot_view(&self.cols, &self.ann[k], k, bit) {
+                    changed |= bit;
+                }
+            }
+        }
+        // The key order: the clean chunks' faces as they were, the rebuilt chunks' merged in.
+        let mut fresh: Vec<(u64, u32, u32)> = Vec::new();
+        for &k in dirty {
+            let ch = &self.cols.chunks[k];
+            fresh.extend((0..ch.len()).map(|l| (crate::encounter::site_key(ch.site(l)), k as u32, l)));
+        }
+        fresh.sort_unstable();
+        let old_order = std::mem::take(&mut self.order);
+        let mut order = Vec::with_capacity(old_order.len() + fresh.len());
+        let mut fresh = fresh.into_iter().peekable();
+        for (k, l) in old_order.into_iter().filter(|&(k, _)| !is_dirty[k as usize]) {
+            let key = crate::encounter::site_key(self.cols.chunks[k as usize].site(l));
+            while let Some(&(_, fc, fl)) = fresh.peek().filter(|f| f.0 < key) {
+                order.push((fc, fl));
+                fresh.next();
+            }
+            order.push((k, l));
+        }
+        order.extend(fresh.map(|(_, k, l)| (k, l)));
+        self.order = order;
+        debug_assert_eq!(self.order.len(), self.cols.len(), "every face once in the key order");
+        changed
+    }
+
+    /// Chunk `k`'s four neighbours (x wrapped over the seam; none past the depth edges).
+    fn neighbours(&self, k: usize) -> Vec<usize> {
+        let cols = &*self.cols;
+        let (nx, nz) = (cols.nx as usize, cols.depth.div_ceil(CHUNK) as usize);
+        let (cx, cz) = (k % nx, k / nx);
+        let mut out = vec![cz * nx + (cx + 1) % nx, cz * nx + (cx + nx - 1) % nx];
+        if cz + 1 < nz {
+            out.push((cz + 1) * nx + cx);
+        }
+        if cz > 0 {
+            out.push((cz - 1) * nx + cx);
+        }
+        out
+    }
+
     fn flat(&self, k: u32, local: u32) -> u32 {
         self.cols.base[k as usize] + local
     }
@@ -429,6 +656,152 @@ impl SharedL0 {
             .sum::<usize>()
             + self.order.capacity() * 8
             + self.cols.bytes()
+    }
+}
+
+/// **PATH-S3: the share of the chunks past which an edit batch is rebuilt whole** (plan
+/// §3.5): more than a quarter of them dirty, and a whole build (on the pool) costs about as
+/// much as the patch.
+pub const GLOBAL_FRACTION_DENOM: usize = 4;
+
+/// **PATH-S3: a shared L0 kept current across terrain edits** (plan §3): built whole once,
+/// then patched chunk by chunk from the world's edit log ([`VoxelView::solid_changes_since`]),
+/// rebuilt whole when the log has lost changes, the world is another one, or a batch dirties
+/// more than a quarter of the chunks. After every update each lineage's graph read off it
+/// ([`RouteL0::terrain`]) equals a fresh build's.
+#[derive(Clone, Debug)]
+pub struct RouteL0 {
+    l0: SharedL0,
+    /// The world and solid version it reflects ([`VoxelView::solid_cache_key`]); `None` when
+    /// built off a view with no key (terrain alone), which is never patched.
+    key: Option<(u64, u64)>,
+    /// The key of its last whole build.
+    built: Option<(u64, u64)>,
+    /// Per slot, the solid version its graph last changed at (its whole build, its late
+    /// annotation, or a patch that changed it).
+    changed_at: Vec<u64>,
+}
+
+/// What [`RouteL0::update`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteUpdate {
+    /// The terrain is still the one it reflects.
+    Unchanged,
+    /// Patched: `chunks` of the L0's rebuilt; the slots (bit per slot) whose graph changed.
+    Local { chunks: usize, changed: u16 },
+    /// Rebuilt whole, and why.
+    Global(Rebuild),
+}
+
+/// Why an update rebuilt the L0 whole (plan §3.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rebuild {
+    /// The view has no key, or the L0 was built off one without (terrain alone).
+    NoKey,
+    /// Another world (a load, a swap, a clone).
+    World,
+    /// The edit log has dropped flips since the L0's version.
+    Overflow,
+    /// The flips dirty more than the limit of chunks.
+    Spread,
+}
+
+impl RouteL0 {
+    /// The L0 of `view`'s terrain annotated for `lineages`, on the pool when `threads > 1`.
+    pub(crate) fn build(view: &VoxelView<'_>, lineages: &[Lineage], threads: usize) -> RouteL0 {
+        let mut l0 = SharedL0::new(view);
+        l0.annotate(view, lineages, threads);
+        let key = view.solid_cache_key();
+        RouteL0 { l0, key, built: key, changed_at: vec![key.map_or(0, |k| k.1); lineages.len()] }
+    }
+
+    /// **The walking terrain L0 of every lineage in `phys`** (the clearances of
+    /// [`crate::RouteTerrain::for_walking`]), slot `k` lineage `phys[k]`.
+    pub fn for_walking(view: &VoxelView<'_>, phys: &[&crate::FounderPhysiology], clearance_m: f64, line_clearance_m: f64, threads: usize) -> RouteL0 {
+        let v = view.config.voxel_m;
+        let lins: Vec<Lineage> = phys.iter().map(|p| Lineage::of(p, v, clearance_m, line_clearance_m, f64::INFINITY)).collect();
+        Self::build(view, &lins, threads)
+    }
+
+    /// Annotate one more lineage; its slot.
+    pub(crate) fn annotate_one(&mut self, view: &VoxelView<'_>, lineage: Lineage) -> usize {
+        debug_assert_eq!(view.solid_cache_key(), self.key, "the L0's terrain");
+        let s = self.l0.annotate(view, &[lineage], 1)[0];
+        self.changed_at.push(self.key.map_or(0, |k| k.1));
+        s
+    }
+
+    /// The key of the terrain it reflects.
+    pub fn key(&self) -> Option<(u64, u64)> {
+        self.key
+    }
+
+    /// The number of chunks.
+    pub fn chunk_count(&self) -> usize {
+        self.l0.chunk_count()
+    }
+
+    /// Bytes held (the readout's memory figure).
+    pub fn bytes(&self) -> usize {
+        self.l0.bytes()
+    }
+
+    /// **Bring it to `view`'s terrain by patching** (module docs, [`RouteL0`]): `Ok` when it
+    /// was current or the patch did it (at most `limit` chunks), `Err` why it must be
+    /// rebuilt whole (and it is left as it was).
+    pub(crate) fn patch(&mut self, view: &VoxelView<'_>, threads: usize, limit: usize) -> Result<RouteUpdate, Rebuild> {
+        let now = view.solid_cache_key().ok_or(Rebuild::NoKey)?;
+        let was = self.key.ok_or(Rebuild::NoKey)?;
+        if was == now {
+            return Ok(RouteUpdate::Unchanged);
+        }
+        if was.0 != now.0 {
+            return Err(Rebuild::World);
+        }
+        let cells = view.solid_changes_since(was.1).ok_or(Rebuild::Overflow)?;
+        let dirty = self.l0.dirty_chunks(view.config, cells, limit).ok_or(Rebuild::Spread)?;
+        let changed = self.l0.rebuild_chunks(view, &dirty, threads);
+        for (slot, at) in self.changed_at.iter_mut().enumerate() {
+            if changed & 1 << slot != 0 {
+                *at = now.1;
+            }
+        }
+        self.key = Some(now);
+        Ok(RouteUpdate::Local { chunks: dirty.len(), changed })
+    }
+
+    /// **Bring it to `view`'s terrain**: patched when it can be with at most `limit` chunks
+    /// dirty, rebuilt whole (same lineages, on the pool when `threads > 1`) otherwise.
+    pub fn update_with_limit(&mut self, view: &VoxelView<'_>, threads: usize, limit: usize) -> RouteUpdate {
+        match self.patch(view, threads, limit) {
+            Ok(u) => u,
+            Err(why) => {
+                let lineages = self.l0.lineages().to_vec();
+                *self = Self::build(view, &lineages, threads);
+                RouteUpdate::Global(why)
+            }
+        }
+    }
+
+    /// [`RouteL0::update_with_limit`] with the plan's limit: a quarter of the chunks.
+    pub fn update(&mut self, view: &VoxelView<'_>, threads: usize) -> RouteUpdate {
+        let limit = self.chunk_count() / GLOBAL_FRACTION_DENOM;
+        self.update_with_limit(view, threads, limit)
+    }
+
+    /// Whether slot `slot`'s graph is the one it was on the terrain keyed `key`: the same
+    /// world, no whole build since, and no patch since that changed it.
+    pub(crate) fn unchanged_since(&self, slot: usize, key: (u64, u64)) -> bool {
+        self.key.is_some_and(|now| now.0 == key.0 && key.1 <= now.1)
+            && self.built.is_some_and(|b| b.0 == key.0 && b.1 <= key.1)
+            && self.changed_at.get(slot).is_some_and(|&at| at <= key.1)
+    }
+
+    /// **Slot `slot`'s terrain graph** ([`crate::RouteTerrain::for_walking`]'s, node for node),
+    /// for `phys`' adult's wade depth. `view` must be the terrain it reflects.
+    pub fn terrain(&self, view: &VoxelView<'_>, slot: usize, phys: &crate::FounderPhysiology) -> crate::RouteTerrain {
+        debug_assert_eq!(view.solid_cache_key(), self.key, "the L0's terrain");
+        crate::RouteTerrain::from_l0(view, &self.l0, slot, phys.wade_depth_m(&phys.adult_body()))
     }
 }
 
@@ -596,6 +969,25 @@ fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, ne
         }
     }
     (steps, climbs)
+}
+
+/// What chunk `k`'s annotation (`a`, its faces in `cols`) gives lineage `bit`, by site: its
+/// nodes with their line bit, and the edges they own, (owner, direction, far face, line
+/// bit), step edges then climbs, in key order. Two annotations of one chunk that give a
+/// lineage equal views give it the same graph there (PATH-S3's change test).
+#[allow(clippy::type_complexity)]
+fn slot_view(cols: &Columns, a: &ChunkAnn, k: usize, bit: u16) -> (Vec<(Site, bool)>, Vec<(Site, u8, Site, bool)>) {
+    let ch = &cols.chunks[k];
+    let nodes = (0..ch.len()).filter(|&l| a.node[l as usize] & bit != 0).map(|l| (ch.site(l), a.wide[l as usize] & bit != 0)).collect();
+    let edges = a
+        .steps
+        .iter()
+        .map(|e| (e, false))
+        .chain(a.climbs.iter().map(|e| (e, true)))
+        .filter(|(e, _)| e.mask & bit != 0)
+        .map(|(e, climb)| (ch.site(e.owner), e.dir + if climb { 2 } else { 0 }, cols.chunks[e.far_chunk as usize].site(e.far), e.line & bit != 0))
+        .collect();
+    (nodes, edges)
 }
 
 /// Two edge lists sorted by key, one list: an edge in both carries both's bits.

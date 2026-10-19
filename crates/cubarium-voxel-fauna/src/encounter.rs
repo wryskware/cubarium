@@ -744,7 +744,7 @@ impl RawGraph {
 /// column the face the step rule takes it to, which is its end node's or the walk ends on
 /// another layer and the edge is refused either way. Between two wadeable nodes it reads no
 /// water past its wade depth, so it judges the edge as the terrain does.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RouteTerrain {
     raw: RawGraph,
     /// The cell over each node (`Config::index`), whose free water is its depth's first.

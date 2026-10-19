@@ -639,13 +639,13 @@ fn routes_carry_the_asked_set_and_build_each_lineage_once_per_change() {
             }
             asked |= bit(f);
             let l = fauna.route_l0.as_ref().expect("an L0 after an ask");
-            assert_eq!(l.key, key, "round {round}: the L0 is the current terrain's");
-            let ptr = Arc::as_ptr(&l.l0.cols);
+            assert_eq!(l.l0.key(), Some(key), "round {round}: the L0 is the current terrain's");
+            let ptr = Arc::as_ptr(&l.l0.l0.cols);
             assert!(cols_ptr.is_none_or(|p| p == ptr), "round {round}: one L0 per terrain");
             cols_ptr = Some(ptr);
             let have: u32 = Founder::ALL.iter().filter(|g| l.slots[g.index()].is_some()).fold(0, |m, g| m | bit(*g));
             assert_eq!(have, annotated, "round {round} after {f:?}: the lineages annotated (want {annotated:#b}, have {have:#b})");
-            assert_eq!(l.l0.lineages.len(), annotated.count_ones() as usize, "round {round}: each lineage annotated once");
+            assert_eq!(l.l0.l0.lineages.len(), annotated.count_ones() as usize, "round {round}: each lineage annotated once");
             let slots: HashSet<usize> = l.slots.iter().flatten().copied().collect();
             assert_eq!(slots.len(), annotated.count_ones() as usize, "round {round}: distinct slots");
             assert_eq!(l.asked, asked, "round {round}: the asked set is who asked on this terrain");
