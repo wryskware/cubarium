@@ -563,12 +563,13 @@ struct Scene {
     guarded: BTreeSet<LarvaHost>,
     /// Every colony's id and nest site.
     nests: Vec<(u64, Site)>,
-    /// Which colony holds each host ([`territories`] over every colony).
+    /// Which colony holds each host ([`territories`] over the colonies not lost this step,
+    /// as [`hunts`] reads them).
     owner: BTreeMap<LarvaHost, u64>,
 }
 
 impl Scene {
-    fn of(fauna: &Fauna, fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>) -> Scene {
+    fn of(fauna: &Fauna, fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>, lost: &BTreeSet<u64>) -> Scene {
         let v = view.config.voxel_m;
         let ring = f64::from(view.config.width) * v;
         let vines = vine_leaf(fv);
@@ -585,7 +586,7 @@ impl Scene {
         let homes: Vec<(u64, LarvaHost, Site)> = fauna
             .animals
             .iter()
-            .filter(|a| is_colony(a))
+            .filter(|a| is_colony(a) && !lost.contains(&a.id))
             .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
             .collect();
         let owner = territories(&homes, hosts.iter().map(|(k, s)| (*k, *s)), t, v, ring);
@@ -988,7 +989,7 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
     // 2. The samples, on the colony's controller period.
     let mut released: BTreeSet<u64> = BTreeSet::new();
     if sample_due(fauna, s) {
-        let scene = Scene::of(fauna, &flora.view(), view, &t, &guarded);
+        let scene = Scene::of(fauna, &flora.view(), view, &t, &guarded, &lost);
         for i in 0..fauna.animals.len() {
             let a = &fauna.animals[i];
             if !is_colony(a) || lost.contains(&a.id) {
