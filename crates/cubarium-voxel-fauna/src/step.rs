@@ -7358,7 +7358,7 @@ pub(crate) fn shallows_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>,
     // own body's way back onto it (`RouteGraph::way_on`: its disc, its step, water no deeper
     // than it stands in) is the way out of the water, where one is within reach.
     {
-        let graph = fauna.routes(view, founder, fauna.config.teachers.route_refresh_s);
+        let graph = fauna.routes(view, founder);
         let own = (r / v).ceil().max(0.0) as u32;
         if graph.node_near(a.site, (a.pose.x, a.pose.z), own).is_none() {
             let cols = if reach.is_finite() && reach > 0.0 { (reach / v).ceil() as u32 } else { 0 };

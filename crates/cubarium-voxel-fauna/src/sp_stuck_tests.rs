@@ -205,7 +205,7 @@ fn no_way_on_up_a_step_the_motor_refuses_from_where_the_body_stands() {
     let mut fauna = Fauna::new(config());
     let (r, headroom, step, wade, own) = geometry(&fauna);
     let view = world.view();
-    let g = fauna.routes(&view, SP, 1e6);
+    let g = fauna.routes(&view, SP);
     let n = Site { x: 21, y: T + 2, z: SZ + 1 };
     let (nx, nz) = centre(21, SZ + 1);
     let mid = (nx, f64::from(SZ + 1) * V);
@@ -222,7 +222,7 @@ fn no_way_on_up_a_step_the_motor_refuses_from_where_the_body_stands() {
     let (world, _) = wide_step(2);
     let view = world.view();
     let mut fauna = Fauna::new(config());
-    let g = fauna.routes(&view, SP, 1e6);
+    let g = fauna.routes(&view, SP);
     let on = g.node_under(&view, shelf(), pressed(), r, headroom, step, wade, own);
     let way = g.way_on(&view, shelf(), pressed(), r, headroom, step, wade, own, 32);
     assert!(on.is_some() || way.is_some_and(|f| f.z == SZ + 1), "behind a real step it is on its graph or its way is the step ({on:?}, {way:?})");
@@ -314,7 +314,7 @@ fn a_body_on_open_ground_is_on_its_graph_and_never_drops() {
     let ids: Vec<u64> = spots.iter().map(|&(s, at)| place(&mut fauna, &world, s, at, NORTH)).collect();
     for (&(site, at), &id) in spots.iter().zip(&ids) {
         let view = world.view();
-        let g = fauna.routes(&view, SP, 1e6);
+        let g = fauna.routes(&view, SP);
         let plain = g.node_near(site, at, own);
         assert!(plain.is_some(), "fixture: a node under {site:?}");
         assert_eq!(g.node_under(&view, site, at, r, headroom, step, wade, own), plain, "the same node");

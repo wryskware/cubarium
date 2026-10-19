@@ -598,7 +598,7 @@ fn assert_off_graph_pocket(fauna: &mut Fauna, world: &World, sp: u64) {
     let r = body.footprint_radius();
     let own = (r / V).ceil() as u32;
     let wv = world.view();
-    let g = fauna.routes(&wv, SP, 1e6);
+    let g = fauna.routes(&wv, SP);
     assert!(g.node_near(a.site, (a.pose.x, a.pose.z), own).is_none(), "fixture: the ledge is off the route graph");
     assert!(g.way_on(&wv, a.site, (a.pose.x, a.pose.z), r, body.headroom_voxels(V), p.step_limits(V), p.wade_depth_m(&body), own, 64).is_none(), "fixture: no walking way back on");
 }
