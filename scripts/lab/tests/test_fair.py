@@ -76,7 +76,7 @@ class FairTests(unittest.TestCase):
     def test_equal_priorities_keep_fifo(self):
         self.task("busy", "busy", state="running", threads=6, est_h=1)
         self.task("first", "first", priority=2, jp=3, threads=8)
-        self.task("later", "later", submitted=2, priority=5, threads=2, est_h=.1)
+        self.task("later", "later", submitted=2, priority=5, threads=2, est_h=2)
         self.d.schedule()
         self.assertEqual(self.launched, [])
         self.d.store.update("tasks", dict(job="busy", name="busy"), state="done")
@@ -107,6 +107,48 @@ class FairTests(unittest.TestCase):
         self.task("sims", "short", priority=2, threads=2, est_h=.5)
         self.d.schedule()
         self.assertEqual(self.launched, [("sims", "short", "desktop")])
+
+    def test_external_memory_wait_does_not_reserve_idle_threads(self):
+        host = self.d.host("desktop")
+        host.max_mem_gb, host.reserve_mem_gb = 64, 2
+        # Submission order is not scheduling order: the memory-heavy task has higher priority.
+        self.task("oldest", "run", jp=-10, threads=6, mem_gb=16, est_h=10)
+        self.task("memory", "test", submitted=2, threads=8, mem_gb=40, est_h=.6)
+        self.task("ready", "run", submitted=3, threads=4, mem_gb=16, est_h=1.5)
+        with patch("labkit.daemon.mem_available_gb", return_value=24):
+            self.d.schedule()
+        self.assertEqual(self.launched, [("ready", "run", "desktop")])
+        reason = self.d.store.one("SELECT reason FROM tasks WHERE job='memory'")["reason"]
+        self.assertIn("live memory", reason)
+        self.assertNotIn("reserved", reason)
+
+    def test_memory_released_by_running_tasks_keeps_reservation(self):
+        host = self.d.host("desktop")
+        host.reserve_mem_gb = 2
+        self.task("busy", "busy", state="running", threads=4, mem_gb=8, est_h=1)
+        self.task("first", "large", threads=4, mem_gb=12)
+        self.task("later", "small", submitted=2, threads=2, mem_gb=2, est_h=2)
+        with patch("labkit.daemon.mem_available_gb", return_value=8):
+            self.d.schedule()
+        self.assertEqual(self.launched, [])
+        reason = self.d.store.one("SELECT reason FROM tasks WHERE job='first'")["reason"]
+        self.assertIn("reserved", reason)
+
+    def test_equal_priority_backfill_must_finish_by_reserved_start(self):
+        self.task("busy", "busy", state="running", threads=6, est_h=1)
+        self.task("first", "large", threads=8)
+        self.task("later", "short", submitted=2, threads=2, est_h=1)
+        self.d.schedule()
+        self.assertEqual(self.launched, [("later", "short", "desktop")])
+
+    def test_live_memory_is_charged_for_each_launch_in_a_pass(self):
+        host = self.d.host("desktop")
+        host.max_mem_gb, host.reserve_mem_gb = 64, 2
+        self.task("first", "run", threads=2, mem_gb=8)
+        self.task("second", "run", submitted=2, threads=2, mem_gb=8)
+        with patch("labkit.daemon.mem_available_gb", return_value=16):
+            self.d.schedule()
+        self.assertEqual(self.launched, [("first", "run", "desktop")])
 
     def test_unknown_or_overdue_running_estimate_blocks_backfill(self):
         for estimate in (None, .1):
@@ -163,10 +205,10 @@ class FairTests(unittest.TestCase):
         self.assertEqual(self.launched, [])
         self.assertIn("on desktop (reserved)", self.d.store.one("SELECT reason FROM tasks WHERE job='build'")["reason"])
 
-    def test_fifo_also_applies_below_an_existing_reservation(self):
+    def test_backfill_finishes_before_all_existing_reservations(self):
         self.task("busy", "busy", state="running", threads=6, est_h=1)
         self.task("build", "build", priority=10, threads=8)
         self.task("sims", "first", threads=2, est_h=2)
         self.task("sims", "second", threads=2, est_h=.1)
         self.d.schedule()
-        self.assertEqual(self.launched, [])
+        self.assertEqual(self.launched, [("sims", "second", "desktop")])
