@@ -455,13 +455,11 @@ fn s0_scratch_canonical_rules_answer_as_the_index_rules() {
     assert_eq!(t.rows_resorted, 0, "rows re-sorted by row_entry_key differ from today's");
 }
 
-/// Build-time readout, `S0_WIDE=1` only: per lineage on one wide world, the whole walking
+/// Build-time readout, run with `--ignored`: per lineage on one wide world, the whole walking
 /// build, and the components pass alone, canonical (`from_raw`) against the pre-S0 walk.
 #[test]
+#[ignore = "PATH-S0 cost readout"]
 fn s0_scratch_build_time() {
-    if std::env::var("S0_WIDE").is_err() {
-        return;
-    }
     let cfg = config();
     let world = world(3, 512, 72);
     let view = world.view();
