@@ -7,9 +7,19 @@ slow-timeout = { period = "2s" }
 # GPU renderer tests run one at a time. A fresh build has no driver shader cache, and
 # several renderers compiling cold at once beside the rest of the suite can take more
 # than a minute to show a first picture; one at a time, only the first pays the compile.
+# Devices built side by side under a loaded run have also failed validation outright
+# ("Texture with 'figure atlas depth' label is invalid").
+#
+# The group is every test that opens a device, found by where it lives, so a new test
+# joins by being put in the right place:
+# - anything in cubarium-gpu;
+# - cubarium's unit tests under `sink::gpu::`;
+# - cubarium's integration-test files named `tests/gpu_*.rs`. An integration test that
+#   opens a device (`VoxelGpuSink`, `Gpu::open`, the figure_capture fixture) goes in a
+#   `gpu_` file; one that does not stays out, so the rest still run in parallel.
 [test-groups]
 gpu = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(cubarium-gpu) | test(/sink::gpu::/)'
+filter = 'package(cubarium-gpu) | test(/sink::gpu::/) | (package(cubarium) & kind(test) & binary(/^gpu_/))'
 test-group = 'gpu'

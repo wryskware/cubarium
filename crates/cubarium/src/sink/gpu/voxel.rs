@@ -3937,7 +3937,7 @@ mod tests {
     }
 
     /// Terrain, a roof, standing water, pore water, two stands (one across the seam) and
-    /// a grazer — the small world `tests/voxel_gpu.rs` draws on both renderers.
+    /// a grazer — the small world `tests/gpu_voxel.rs` draws on both renderers.
     fn world(c: &Config) -> World {
         let mut world = World::empty(c.clone());
         let v = c.voxel_volume();
