@@ -9,6 +9,7 @@ import shutil
 import time
 
 from .hosts import Host, Inventory, lane
+from .preempt import frozen_info
 from .store import Store, TERMINAL
 from .stops import rule_labels
 
@@ -196,11 +197,12 @@ class Dashboard:
                                 reserve_cpus=cfg.get('reserve_cpus', 1))
         for name, host in hosts.items():
             probe = self.store.kv_get(f'host:{name}', {})
-            running = [json.loads(t['spec']) for t in tasks if t['state'] == 'running' and t['host'] == name]
+            mine = [t for t in tasks if t['state'] == 'running' and t['host'] == name]
+            running = [json.loads(t['spec']) for t in mine if not frozen_info(t)]  # frozen: memory only
             used = sum(t.get('threads', 1) for t in running)
             build, quick = (sum(t.get('threads', 1) for t in running if lane(t) == which)
                             for which in ('build', 'quick'))
-            mem = sum(t.get('mem_gb', 1) for t in running)
+            mem = sum(json.loads(t['spec']).get('mem_gb', 1) for t in mine)
             load = os.getloadavg()[0] if host.kind == 'local' else probe.get('load')
             up = host.kind == 'local' or probe.get('up') or (name == 'ec2' and ec2.get('state') == 'up')
             load_label = f'{load:.1f}' if isinstance(load, (int, float)) else '?'
@@ -241,7 +243,7 @@ class Dashboard:
                 if row['state'] == 'running':
                     label = self.task(job, row, now).label()
                     location = f"{row['host']}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
-                    prefix = f"  {location} {row['name']}"
+                    prefix = f"  {location} {row['name']}" + (" FROZEN" if frozen_info(row) else "")
                     lines.append(f'{prefix[:max(10, width - len(label) - 1)]} {label}')
         incoming = self.paths.state / 'incoming'
         for spec in sorted(incoming.glob('*.json')):
