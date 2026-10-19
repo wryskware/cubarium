@@ -7616,6 +7616,9 @@ mod shredder_nest_tests;
 #[path = "shred_nest_tests.rs"]
 mod shred_nest_tests;
 #[cfg(test)]
+#[path = "nest_index_off_tests.rs"]
+mod nest_index_off_tests;
+#[cfg(test)]
 #[path = "generation_tests.rs"]
 mod generation_tests;
 #[cfg(test)]

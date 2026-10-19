@@ -284,3 +284,7 @@ pub mod profile {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "nest_index_tests.rs"]
+mod tests;
