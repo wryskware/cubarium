@@ -150,6 +150,13 @@ pub(crate) const DOMAIN_OVERTOP: u64 = 10;
 /// The burr pass's streams: pickup draws and retention draws.
 pub(crate) const DOMAIN_BURR: u64 = 13;
 pub(crate) const DOMAIN_BURR_HOLD: u64 = 14;
+/// The ground-cover field's streams (GROUNDCOVER-2, [`crate::groundcover_spread`]): a
+/// package's runner-or-seed draw, a runner's receiver and its room draw, a seed's
+/// establishment draw, and where in a field cell a woody seed lies (`seeds::germinate`).
+pub(crate) const DOMAIN_FIELD_CLONAL: u64 = 15;
+pub(crate) const DOMAIN_FIELD_RUNNER: u64 = 16;
+pub(crate) const DOMAIN_FIELD_ESTABLISH: u64 = 17;
+pub(crate) const DOMAIN_FIELD_LANDING: u64 = 18;
 
 pub(crate) use cubarium_voxel::{KeyedRng as Rng, mix};
 
@@ -286,6 +293,8 @@ pub struct PlantStep {
     field_reads: Vec<crate::groundcover::FieldRead>,
     field_receivers: Vec<Stand>,
     field_light: Vec<f64>,
+    /// Each field receiver's cover, for the field's shade on stands (GROUNDCOVER-2).
+    field_covers: Vec<f64>,
 }
 
 impl std::fmt::Debug for PlantStep {
@@ -359,6 +368,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
         let reads = crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
         (reads, crate::groundcover::receivers(config, field))
     });
+    let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
     PlantStep {
         span,
         climate,
@@ -373,6 +383,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
         field_reads,
         field_receivers,
         field_light: Vec::new(),
+        field_covers,
     }
 }
 
@@ -389,6 +400,7 @@ impl PlantStep {
                 world,
                 &self.film_sites,
                 &self.field_receivers,
+                &self.field_covers,
                 threads,
             )
         });
@@ -459,6 +471,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     }
     cubarium_voxel::voxel_phase!(SeedBank, { crate::seeds::seed_bank(flora, world, span) });
     cubarium_voxel::voxel_phase!(Propagate, { crate::seeds::propagate(flora, world, dt) });
+    // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
+    cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe.
     cubarium_voxel::voxel_phase!(Crowns, { flora.refresh_crowns(Some(world)) });
@@ -885,7 +899,7 @@ pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: 
 ///
 /// A stand never shades itself.
 pub(crate) fn founder_light(config: &FloraConfig, stands: &[Stand], world: &World) -> Vec<f64> {
-    light_per_stand(config, stands, &mut Vec::new(), world, &[], &[], 1).0
+    light_per_stand(config, stands, &mut Vec::new(), world, &[], &[], &[], 1).0
 }
 
 fn light_per_stand(
@@ -895,6 +909,7 @@ fn light_per_stand(
     world: &World,
     film: &[Site],
     field: &[Stand],
+    field_cover: &[f64],
     threads: usize,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let view = world.view();
@@ -957,10 +972,35 @@ fn light_per_stand(
     // The sky first, in one pass: it is the one read that fills a cache.
     let open: Vec<f64> = sky_all(sky, &view, stands, threads);
     let stands = &stands[..];
+    // **The ground-cover field as shade on the stands of its faces** (GROUNDCOVER-2, plan
+    // 3.3.8): each field receiver's layers at its face, their optical depth times the
+    // stock's cover (Beer–Lambert on the face's mean leaf area), in face order. A stand on a
+    // field cell — a woody recruit — is shaded by the sward in every layer the sward's band
+    // reaches, by the same band law as any taller layer, and not once its crown is above
+    // it; the field never shades another cell or itself.
+    let mut field_shade: Vec<(Site, Shade)> = Vec::new();
+    if field_cover.len() == field.len() {
+        let mut one: Vec<Shade> = Vec::new();
+        for (r, &c) in field.iter().zip(field_cover) {
+            one.clear();
+            shade_layers_into(config, r, voxel_m, &mut one);
+            let c = c.clamp(0.0, 1.0);
+            field_shade.extend(one.drain(..).map(|l| (r.site, Shade { depth: l.depth * c, ..l })));
+        }
+    }
+    let field_shade = &field_shade[..];
     // The light on one receiver's own layers `mine`, from the open sky `open` and every
     // other stand's taller layers over it; `skip` is the receiver's own index among
-    // `stands` (none for a field receiver, which is no stand).
+    // `stands` (none for a field receiver, which is no stand). A stand also reads the
+    // field's layers on its own face.
     let shaded = |stand: &Stand, mine: &[Shade], open: f64, skip: usize, saprotroph: bool| -> f64 {
+        let on_face = if skip == usize::MAX || field_shade.is_empty() {
+            &field_shade[..0]
+        } else {
+            let lo = field_shade.partition_point(|(s, _)| *s < stand.site);
+            let hi = lo + field_shade[lo..].partition_point(|(s, _)| *s == stand.site);
+            &field_shade[lo..hi]
+        };
         let near = index.near(stand.site);
         let total: f64 = mine.iter().map(|l| l.stock).sum();
         let weight_by_stock = total > 0.0;
@@ -1002,6 +1042,15 @@ fn light_per_stand(
                     if dx * dx + dz * dz > above.radius * above.radius {
                         continue;
                     }
+                    depth += f * above.depth;
+                }
+            }
+            for (_, above) in on_face {
+                if above.top < layer.top {
+                    continue;
+                }
+                let f = shade_share(above.band(), layer.band());
+                if f > 0.0 {
                     depth += f * above.depth;
                 }
             }
@@ -5535,7 +5584,7 @@ mod tests {
             let mut reference = flora.clone();
             let full = light_full_sweep(&mut reference, &world);
             for threads in [1, 4] {
-                let bucketed = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], &[], threads).0;
+                let bucketed = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], &[], &[], threads).0;
                 assert_eq!(bucketed, full, "{width}x{depth}, {threads} threads");
             }
             assert!(

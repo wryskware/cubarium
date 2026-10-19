@@ -37,7 +37,7 @@ use cubarium_voxel::{DT, VoxelView, World};
 
 use crate::step::{
     DOMAIN_ATTRITION, DOMAIN_BURR, DOMAIN_BURR_HOLD, DOMAIN_CLONAL, DOMAIN_DISPERSAL, DOMAIN_GERMINATION,
-    DOMAIN_OVERTOP, DOMAIN_RUNNER, DOMAIN_SPORES, DOMAIN_WATER, DOMAIN_WIND, Establish, Rng, add_litter_cap, die, establishes,
+    DOMAIN_FIELD_LANDING, DOMAIN_OVERTOP, DOMAIN_RUNNER, DOMAIN_SPORES, DOMAIN_WATER, DOMAIN_WIND, Establish, Rng, add_litter_cap, die, establishes,
     establishment_gates_with_sky, mix, provisioned_slot, pull_mineral, standing_water_beside, substrate_pools_in_box,
 };
 use crate::{
@@ -361,8 +361,10 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
         bank_wheel,
         attempts,
         death_log,
+        field,
         ..
     } = flora;
+    let field = &*field;
     let mut attempts = attempts.as_deref_mut();
     let world_seed = view.config.seed;
     let period = check_period(config);
@@ -393,12 +395,12 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
             .collect();
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log,
+            attempts.as_deref_mut(), death_log, field,
         );
     } else {
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log,
+            attempts.as_deref_mut(), death_log, field,
         );
     }
     for &gi in &due {
@@ -476,10 +478,12 @@ fn germinate(
     daylight: f64,
     mut trace: Option<&mut AttemptTrace>,
     death_log: &mut Vec<DeathRecord>,
+    field: &crate::GroundCover,
 ) {
     let traced = trace.as_ref().map(|t| t.species);
-    // (site, winner, the ground cover it comes up through)
-    let mut winners: Vec<(Site, Species, Option<Species>)> = Vec::new();
+    // (site, winner, the ground cover it comes up through, whether that cover is the
+    // ground-cover field's)
+    let mut winners: Vec<(Site, Species, Option<Species>, bool)> = Vec::new();
     for &gi in tested {
         let site = ground[gi].site;
         // Each place on the face ([`FaceLayer`]) runs its own lottery among its own
@@ -496,6 +500,21 @@ fn germinate(
             continue;
         }
         let cover = match find_stand(config, stands, site, place) {
+            // **The ground-cover field in the cover's role** (GROUNDCOVER-2, plan 3.3.8): a
+            // plant seed on a field cell lies under a species' cover with probability that
+            // cover (one keyed draw per check), and is then held to today's rule for coming
+            // up through a cover stand; on the free share the face is bare.
+            Err(_) if place == FaceLayer::Plant => field.cell_at(site).and_then(|cell| {
+                let key = view.config.index(site.x as i64, site.y, site.z) as u64;
+                let mut u = Rng::keyed(DOMAIN_FIELD_LANDING, world_seed, key, tick).unit();
+                cell.stocks.iter().find_map(|s| {
+                    if u < s.cover {
+                        return Some(s.species);
+                    }
+                    u -= s.cover;
+                    None
+                })
+            }),
             Err(_) => None,
             Ok(si) if config.species(stands[si].species).ground_cover => Some(stands[si].species),
             Ok(_) => {
@@ -503,6 +522,7 @@ fn germinate(
                 continue;
             }
         };
+        let field_cover = cover.is_some() && find_stand(config, stands, site, place).is_err();
         let under_cover = cover.is_some();
         let mut counts = [0u64; Species::COUNT];
         for c in &ground[gi].seeds {
@@ -611,7 +631,7 @@ fn germinate(
             r.arm_lost += rec.arm_lost;
         }
         if let Some(species) = now {
-            winners.push((site, species, cover));
+            winners.push((site, species, cover, field_cover));
         }
         }
     }
@@ -619,7 +639,7 @@ fn germinate(
     // own (a face's plant and fungus are two places), so no two births share one. A
     // ground cover a winner comes up through leaves `stands` first.
     let mut born: Vec<Stand> = Vec::with_capacity(winners.len());
-    for (site, species, cover) in winners {
+    for (site, species, cover, field_cover) in winners {
         let sc = config.species(species);
         let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) else {
             continue;
@@ -633,7 +653,8 @@ fn germinate(
         let same = beneath_free
             && match (held, cover) {
                 (Err(_), None) => true,
-                (Ok(si), Some(c)) => stands[si].species == c && may_overtop(config, species, c),
+                (Ok(si), Some(c)) => !field_cover && stands[si].species == c && may_overtop(config, species, c),
+                (Err(_), Some(c)) => field_cover && may_overtop(config, species, c),
                 _ => false,
             };
         if !same {
@@ -641,7 +662,10 @@ fn germinate(
         }
         // **CONTEST** (Wrysk 2026-10-05): a seedling that is not itself a ground cover — a
         // woody seed — comes up *beside* the cover, a recruit in the place beneath, and
-        // the cover lives on; only a cover coming up through a cover replaces it.
+        // the cover lives on; only a cover coming up through a cover replaces it. On a
+        // field cell the recruit holds the face's plant place and shares the face with the
+        // field, which shades it until its crown rises above the sward and is shaded by it
+        // after (`step::light_per_stand`): it is never killed or killing at sprouting.
         let recruit = held.is_ok() && !sc.ground_cover;
         let Some((organic, mineral)) = spend_seed(&mut ground[gi], species, package_of(sc)) else {
             continue;
@@ -668,6 +692,8 @@ fn germinate(
         let mut b = newborn(config, ledger, site, species, organic, mineral);
         if recruit {
             b.place = FaceLayer::Under;
+            ledger.recruits[species.index()] += 1;
+        } else if field_cover {
             ledger.recruits[species.index()] += 1;
         }
         born.push(b);
@@ -1627,11 +1653,14 @@ fn walked(a: &CarrierMark, c: &Carrier, ring_m: f64) -> f64 {
 }
 
 /// Drop one burr into the bank at `site`: the arrival bin of this tick, the site on the
-/// check wheel, a receipt ([`Via::Burr`]).
+/// check wheel, a receipt ([`Via::Burr`]). A field species' burr (GROUNDCOVER-2) lands as
+/// the face's seed density instead.
+#[allow(clippy::too_many_arguments)]
 fn drop_burr(
     config: &FloraConfig,
     tick: u64,
     ground: &mut Vec<Ground>,
+    field: &mut crate::GroundCover,
     ledger: &mut FloraLedger,
     bank_wheel: &mut [Vec<Site>],
     deliveries: &mut Vec<DeliveryReceipt>,
@@ -1640,11 +1669,15 @@ fn drop_burr(
 ) {
     let sc = config.species(burr.species);
     let gi = provisioned_slot(config, ground, site, ledger);
-    if ground[gi].seeds.is_empty() && !bank_wheel.is_empty() {
-        let period = bank_wheel.len() as u64;
-        bank_wheel[check_phase(site, period) as usize].push(site);
+    if crate::groundcover::in_field(config, burr.species) {
+        crate::groundcover_spread::add_seed(field, site, burr.species, burr.organic, burr.mineral);
+    } else {
+        if ground[gi].seeds.is_empty() && !bank_wheel.is_empty() {
+            let period = bank_wheel.len() as u64;
+            bank_wheel[check_phase(site, period) as usize].push(site);
+        }
+        add_cohort(&mut ground[gi], burr.species, burr.organic, burr.mineral, tick, sc);
     }
-    add_cohort(&mut ground[gi], burr.species, burr.organic, burr.mineral, tick, sc);
     ledger.seeds_landed[burr.species.index()] += 1;
     deliveries.push(DeliveryReceipt {
         tick,
@@ -1691,6 +1724,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         bank_wheel,
         burrs,
         burr_marks,
+        field,
         ..
     } = flora;
     let tick = *tick;
@@ -1713,7 +1747,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             let k = b.species.index();
             ledger.burrs_dropped_at_carcass[k] += 1;
             ledger.burr_carcass_organic[k] += b.organic;
-            drop_burr(config, tick, ground, ledger, bank_wheel, deliveries, &b, site);
+            drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, site);
         }
         *burrs = kept;
     }
@@ -1748,7 +1782,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
                     let k = b.species.index();
                     ledger.burrs_dropped[k] += 1;
                     ledger.burr_dropped_organic[k] += b.organic;
-                    drop_burr(config, tick, ground, ledger, bank_wheel, deliveries, &b, c.site);
+                    drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, c.site);
                 } else {
                     kept.push(b);
                 }
@@ -1767,6 +1801,41 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             .filter_map(|p| find_stand(config, stands, c.site, p).ok())
             .find(|&si| config.species(stands[si].species).burr_pickup > 0.0)
         else {
+            // The ground-cover field's donor (GROUNDCOVER-2): a green stock over
+            // `donor_min` per face sheds a burr with `burr_pickup · coat · cover`.
+            let Some((j, cover)) = crate::groundcover_spread::burr_donor(config, field, c.site) else {
+                continue;
+            };
+            let species = field.cell_at(c.site).map(|cell| cell.stocks[j].species);
+            let Some(sc) = species.map(|s| config.species(s)) else {
+                continue;
+            };
+            let mut rng = Rng::keyed(DOMAIN_BURR, world_seed, c.id, tick);
+            if rng.unit() >= (sc.burr_pickup * c.coat * cover).min(1.0) {
+                continue;
+            }
+            let (mean, shape) = (sc.burr_retention_mean_m, sc.burr_retention_shape);
+            let Some((species, organic, mineral)) =
+                crate::groundcover_spread::burr_package(config, field, ledger, c.site, j)
+            else {
+                continue;
+            };
+            let k = species.index();
+            ledger.burrs_picked[k] += 1;
+            ledger.burr_picked_organic[k] += organic;
+            let site_index = view.config.index(c.site.x as i64, c.site.y, c.site.z) as u64;
+            let mut hold = Rng::keyed(DOMAIN_BURR_HOLD, world_seed, c.id ^ site_index.rotate_left(32), tick);
+            burrs.push(Burr {
+                carrier: c.id,
+                species,
+                organic,
+                mineral,
+                donor: u64::MAX,
+                from: c.site,
+                picked_tick: tick,
+                hold_m: retention_distance(&mut hold, mean, shape),
+                walked_m: 0.0,
+            });
             continue;
         };
         let sc = config.species(stands[si].species);

@@ -81,6 +81,7 @@ fn stock(c: &FloraConfig, species: Species, cover: f64, faces: u32, fill: f64) -
         light: 0.0,
         moisture: 0.0,
         water_m3: 0.0,
+        parcel: 0.0,
     }
 }
 
