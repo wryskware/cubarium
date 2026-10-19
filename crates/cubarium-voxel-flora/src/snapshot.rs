@@ -79,7 +79,10 @@ use cubarium_voxel::World;
 // 43: GROUNDCOVER-1 — `Flora::field` (the ground-cover field, empty unless
 //     `FloraConfig::groundcover_field`), `FloraLedger::{cover_founded, cover_lost,
 //     cover_extinct}`.
-pub const SCHEMA: u32 = 43;
+// 44: GROUNDCOVER-2 — `CoverStock::parcel`, `GroundCover::seeds` (the field species'
+//     seed density), `FloraLedger::{cover_removed, cover_runner, cover_seeded,
+//     field_seed_decayed}`: a state layout change. No new knobs.
+pub const SCHEMA: u32 = 44;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

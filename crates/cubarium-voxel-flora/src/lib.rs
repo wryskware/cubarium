@@ -75,6 +75,9 @@ mod canopy_establish_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
+/// The ground-cover field's spread, seeds and succession (GROUNDCOVER-2): see
+/// [`groundcover_spread`].
+pub mod groundcover_spread;
 #[cfg(test)]
 mod groundcover_tests;
 pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
@@ -102,7 +105,7 @@ pub use layers::{
     Layer, LayerKind, MAX_FOLIAGE_LAYERS, Profile, StandLayer, disc_offset, shade_share, trunk_offsets,
 };
 pub use step::upkeep_factor;
-pub use groundcover::{CoverStock, CoverTotals, FieldCell, GroundCover};
+pub use groundcover::{CoverStock, CoverTotals, FieldCell, GroundCover, SeedDensity};
 pub use step::pollinated_share;
 /// The germination predicate the model itself uses, gate by gate, for a caller outside a
 /// tick (a harness picking founder columns, a diagnosis of which gate is shut):
@@ -4281,6 +4284,21 @@ pub struct FloraLedger {
     pub cover_lost: [[f64; Species::COUNT]; DeathCause::COUNT],
     #[serde(default)]
     pub cover_extinct: [u64; Species::COUNT],
+    /// **The field's slice 2** ([`groundcover_spread`]), diagnostics in no `expected_*`
+    /// total, per species: cover taken by a Clear or a terrain edit (faces: the cause line
+    /// those edits lacked); cover gained by runners and by seed establishment (faces); and
+    /// the seed density's first-order decay to litter (organic). The stands' counters
+    /// carry the field's events too: `runner_kept`, `runner_canopy_refused`,
+    /// `seeds_landed`, `seeds_lost`, `seeds_died`, `seeds_germinated`, `canopy_refused`,
+    /// `propagule_*`, the burr counters and `recruits`.
+    #[serde(default)]
+    pub cover_removed: [f64; Species::COUNT],
+    #[serde(default)]
+    pub cover_runner: [f64; Species::COUNT],
+    #[serde(default)]
+    pub cover_seeded: [f64; Species::COUNT],
+    #[serde(default)]
+    pub field_seed_decayed: [f64; Species::COUNT],
 }
 
 impl FloraLedger {
@@ -6605,6 +6623,11 @@ impl Flora {
         self.ledger.deposited_mineral_in += mineral;
         self.ledger.deposited_energy_in += energy;
         self.ledger.heat_out += energy - held;
+        if groundcover::in_field(&self.config, species) {
+            // A field species' seed is the face's seed density (GROUNDCOVER-2).
+            groundcover_spread::add_seed(&mut self.field, site, species, organic, mineral);
+            return true;
+        }
         let fresh = self.ground[gi].seeds.is_empty();
         seeds::add_cohort(&mut self.ground[gi], species, organic, mineral, self.tick, sc);
         if fresh {

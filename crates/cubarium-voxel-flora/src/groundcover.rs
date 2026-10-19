@@ -73,11 +73,12 @@
 //! litter and dead wood on the cell's ground, `foliage_built`, `shed_organic`,
 //! `stand_respired`, the cure counters; organic, mineral and energy conserve exactly.
 //!
-//! **Not in this slice** (plan §7): vegetative spread, seed density and establishment,
-//! burrs, cover-over-cover displacement, woody recruits against the field (slice 2); bites,
-//! cones, occupancy, habitat reach (slice 3); drawing (slice 4). A cell's cover only shrinks
-//! here. [`CoverStock::defence`] and [`GroundCover::cover_window`] are the hooks those slices
-//! read.
+//! **Slice 2** (GROUNDCOVER-2) lives in [`crate::groundcover_spread`]: vegetative spread,
+//! seed density and establishment, burrs from the field, turf-over-pad displacement; woody
+//! recruits on field cells come up through `seeds::germinate` and the field shades them in
+//! `step::light_per_stand`. Not here (plan §7): bites, cones, occupancy, habitat reach
+//! (slice 3); drawing (slice 4). [`CoverStock::defence`] and [`GroundCover::cover_window`]
+//! are the hooks those slices read.
 
 use cubarium_voxel::organism::{Budget, settle_mineral, tissue_funded};
 use cubarium_voxel::{Material, VoxelView};
@@ -116,13 +117,30 @@ pub struct CoverStock {
     pub light: f64,
     pub moisture: f64,
     pub water_m3: f64,
+    /// Propagule material paid for and saved toward the next whole package (GROUNDCOVER-2,
+    /// [`crate::groundcover_spread`]), organic units, as [`Stand::parcel`]: its mineral
+    /// stays in [`CoverStock::mineral`] until a package leaves.
+    #[serde(default)]
+    pub parcel: f64,
 }
 
 impl CoverStock {
-    /// Organic matter the stock holds.
+    /// Organic matter the stock holds, its saved parcel included (as `Stand::material`).
     pub fn organic(&self) -> f64 {
-        self.wood + self.foliage + self.reserve
+        self.wood + self.foliage + self.reserve + self.parcel
     }
+}
+
+/// **Ground-cover seed density** on one face for one species (GROUNDCOVER-2, plan §3.2 and
+/// 3.3.6): the seed bank of a field species as a scalar of organic matter and its mineral,
+/// in place of [`crate::SeedCohort`] bins. It decays first-order and establishes as cover
+/// ([`crate::groundcover_spread`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeedDensity {
+    pub site: Site,
+    pub species: Species,
+    pub organic: f64,
+    pub mineral: f64,
 }
 
 /// One cell of the field: a support face (D6: one cell per face today) and the cover
@@ -153,6 +171,10 @@ impl FieldCell {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GroundCover {
     pub(crate) cells: Vec<FieldCell>,
+    /// The field species' seed density, sorted by `(site, species)` (GROUNDCOVER-2). A
+    /// face may hold seed with no cell on it.
+    #[serde(default)]
+    pub(crate) seeds: Vec<SeedDensity>,
     /// Bumped by every change to which stocks exist: the access cache's key.
     #[serde(skip)]
     generation: u64,
@@ -180,6 +202,7 @@ impl GroundCover {
     pub fn none() -> &'static GroundCover {
         static NONE: GroundCover = GroundCover {
             cells: Vec::new(),
+            seeds: Vec::new(),
             generation: 0,
             access: AccessCache { key: None, start: Vec::new(), entries: Vec::new() },
         };
@@ -188,6 +211,16 @@ impl GroundCover {
 
     pub fn cells(&self) -> &[FieldCell] {
         &self.cells
+    }
+
+    /// The field species' seed density, sorted by `(site, species)`.
+    pub fn seeds(&self) -> &[SeedDensity] {
+        &self.seeds
+    }
+
+    /// Mark a change to which stocks exist (the access cache's key).
+    pub(crate) fn bump(&mut self) {
+        self.generation += 1;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -261,7 +294,7 @@ impl GroundCover {
         t
     }
 
-    /// Organic matter, mineral and energy the field holds.
+    /// Organic matter, mineral and energy the field holds, its seed density included.
     pub fn stocks(&self, config: &FloraConfig) -> (f64, f64, f64) {
         let (mut o, mut m, mut e) = (0.0, 0.0, 0.0);
         for c in &self.cells {
@@ -271,6 +304,11 @@ impl GroundCover {
                 m += s.mineral;
                 e += config.species(s.species).energy_density * org;
             }
+        }
+        for d in &self.seeds {
+            o += d.organic;
+            m += d.mineral;
+            e += config.species(d.species).energy_density * d.organic;
         }
         (o, m, e)
     }
@@ -335,6 +373,7 @@ pub(crate) fn found(
         light: 0.0,
         moisture: 0.0,
         water_m3: 0.0,
+        parcel: 0.0,
     };
     let k = cell.stocks.partition_point(|s| s.species < species);
     cell.stocks.insert(k, stock);
@@ -348,9 +387,21 @@ pub(crate) fn found(
 
 // ------------------------------------------------------------------ prep
 
-/// Cells whose face is no longer a support: every stock booked out as removed.
+/// Cells whose face is no longer a support: every stock booked out as removed, its cover
+/// under [`FloraLedger::cover_removed`]; seed density on such a face goes out with it.
 pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>) {
     let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z);
+    if !field.seeds.iter().all(|d| supported(&d.site)) {
+        field.seeds.retain(|d| {
+            if supported(&d.site) {
+                return true;
+            }
+            ledger.removed_organic_out += d.organic;
+            ledger.removed_mineral_out += d.mineral;
+            ledger.removed_energy_out += config.species(d.species).energy_density * d.organic;
+            false
+        });
+    }
     if field.cells.iter().all(|c| supported(&c.site)) {
         return;
     }
@@ -358,15 +409,23 @@ pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut 
         if supported(&c.site) {
             return true;
         }
-        for s in &c.stocks {
-            let o = s.organic();
-            ledger.removed_organic_out += o;
-            ledger.removed_mineral_out += s.mineral;
-            ledger.removed_energy_out += config.species(s.species).energy_density * o;
-        }
+        remove_stocks(config, ledger, c);
         false
     });
     field.generation += 1;
+}
+
+/// Book every stock of `cell` out as removed by an edit (organic, mineral, energy), its
+/// cover under [`FloraLedger::cover_removed`] (the cause line Clear and prune lacked).
+fn remove_stocks(config: &FloraConfig, ledger: &mut FloraLedger, cell: &FieldCell) {
+    let faces = f64::from(cell.faces);
+    for s in &cell.stocks {
+        let o = s.organic();
+        ledger.removed_organic_out += o;
+        ledger.removed_mineral_out += s.mineral;
+        ledger.removed_energy_out += config.species(s.species).energy_density * o;
+        ledger.cover_removed[s.species.index()] += s.cover.max(0.0) * faces;
+    }
 }
 
 /// A `Clear` on `site`: its cell's stocks booked out as removed. Whether there was one.
@@ -374,12 +433,8 @@ pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut 
     let Ok(i) = field.cells.binary_search_by_key(&site, |c| c.site) else {
         return false;
     };
-    for s in field.cells.remove(i).stocks {
-        let o = s.organic();
-        ledger.removed_organic_out += o;
-        ledger.removed_mineral_out += s.mineral;
-        ledger.removed_energy_out += config.species(s.species).energy_density * o;
-    }
+    let cell = field.cells.remove(i);
+    remove_stocks(config, ledger, &cell);
     field.generation += 1;
     true
 }
@@ -889,7 +944,7 @@ fn book_respired(ledger: &mut FloraLedger, si: usize, organic: f64, heat: f64) {
 }
 
 /// `amount` of base to the cell's dead wood, with its mineral and energy.
-fn dieback(s: &mut CoverStock, g: &mut Ground, amount: f64, e_v: f64) {
+pub(crate) fn dieback(s: &mut CoverStock, g: &mut Ground, amount: f64, e_v: f64) {
     let d = s.wood.min(amount).max(0.0);
     if !(d > 0.0) {
         return;
@@ -903,7 +958,7 @@ fn dieback(s: &mut CoverStock, g: &mut Ground, amount: f64, e_v: f64) {
 }
 
 /// The mineral of `moved` units out of a stock of `before`, pro rata (`step::pull_mineral`).
-fn pull(mineral: &mut f64, before: f64, moved: f64) -> f64 {
+pub(crate) fn pull(mineral: &mut f64, before: f64, moved: f64) -> f64 {
     if moved <= 0.0 || before <= 0.0 || *mineral <= 0.0 {
         return 0.0;
     }
@@ -912,18 +967,19 @@ fn pull(mineral: &mut f64, before: f64, moved: f64) -> f64 {
     out
 }
 
-/// `share` of every stock to the ground: base to dead wood, foliage and reserve to litter,
-/// the mineral with each by organic share. Cover is the caller's.
-fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Ground, ledger: &mut FloraLedger, share: f64) {
+/// `share` of every stock to the ground: base to dead wood, foliage, reserve and parcel to
+/// litter, the mineral with each by organic share. Cover is the caller's.
+pub(crate) fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Ground, ledger: &mut FloraLedger, share: f64) {
     let share = share.clamp(0.0, 1.0);
     let e_v = config.species(s.species).energy_density;
-    let (w, rest) = (s.wood * share, (s.foliage + s.reserve) * share);
+    let (w, rest) = (s.wood * share, (s.foliage + s.reserve + s.parcel) * share);
     let total = s.organic();
     let m = if share >= 1.0 { s.mineral } else { s.mineral * share };
     let wm = if total > 0.0 { cubarium_voxel::pro_rata(m, s.wood, total) } else { 0.0 };
     s.wood -= w;
     s.foliage -= s.foliage * share;
     s.reserve -= s.reserve * share;
+    s.parcel -= s.parcel * share;
     s.mineral -= m;
     g.dead_wood += w;
     g.dead_wood_mineral += wm;
@@ -934,7 +990,7 @@ fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Ground, ledger: 
 /// **The viability rule**: every stock of `cell` under `groundcover_cover_min` (or with no
 /// base left) dies whole to the cell's ground, under `causes[j]` for the cell's `j`-th
 /// stock. Returns whether any stock went.
-fn settle_viability(
+pub(crate) fn settle_viability(
     config: &FloraConfig,
     cell: &mut FieldCell,
     ground: &mut Vec<Ground>,
@@ -967,7 +1023,7 @@ fn settle_viability(
 
 /// The ground slot of `site`, created empty if missing (a cell always has one from its
 /// founding; empty is the only creation that books nothing).
-fn ground_slot(ground: &mut Vec<Ground>, site: Site) -> usize {
+pub(crate) fn ground_slot(ground: &mut Vec<Ground>, site: Site) -> usize {
     match ground.binary_search_by_key(&site, |g| g.site) {
         Ok(i) => i,
         Err(i) => {

@@ -184,6 +184,11 @@ const MEADOW_PATCH_MIN_FACES: usize = 25;
 /// [`cubarium::voxel::patches`]): the meadow, the groves and the forest.
 const PATCH_SPECIES: [(Plant, &str); 3] = [(Plant::Springturf, "meadow"), (Plant::Lanternberry, "grove"), (Plant::Vaulttree, "forest")];
 
+/// With the ground-cover field on (GROUNDCOVER-2, plan 3.4), a face counts as held for a
+/// patch when its field cover of the patch species is at least this. A readout number, not
+/// a sim one: half a face.
+const FIELD_PATCH_COVER_MIN: f64 = 0.5;
+
 /// Arguments that only shape a fresh world: `resume=` leaves them out (the checkpoint
 /// carries the world). A bare word matches exactly; `k=` matches a prefix.
 const FOUNDING_ONLY: &[&str] = &[
@@ -1948,32 +1953,36 @@ impl SeedWindow {
         // ground covers the woody seedlings overtopped.
         let woody = [Plant::Bloomcrown, Plant::Vaulttree, Plant::Lanternberry];
         let cover = [Plant::Springturf, Plant::Velvetpad, Plant::Stonecushion];
-        let (mut n, mut nw, mut nc) = (0usize, 0usize, 0usize);
+        let (mut n, mut nw, mut nc) = (0.0f64, 0.0f64, 0.0f64);
         let (mut p, mut pw, mut pc) = (0.0f64, 0.0f64, 0.0f64);
         for st in f.stands {
-            n += 1;
+            n += 1.0;
             p += st.foliage;
             if woody.contains(&st.species) {
-                nw += 1;
+                nw += 1.0;
                 pw += st.foliage;
             }
             if cover.contains(&st.species) {
-                nc += 1;
+                nc += 1.0;
                 pc += st.foliage;
             }
         }
-        // The ground-cover field's foliage counts as cover foliage (GROUNDCOVER-1).
+        // The ground-cover field's foliage counts as cover foliage (GROUNDCOVER-1), and its
+        // cover in faces as one-face cover stands (GROUNDCOVER-2: stand-equivalents).
         let field_p: f64 = cover.iter().map(|&s| f.field.totals(s).foliage).sum();
+        let field_n: f64 = cover.iter().map(|&s| f.field.totals(s).faces).sum();
         p += field_p;
         pc += field_p;
+        n += field_n;
+        nc += field_n;
         let share = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
         eprintln!(
-            "succession: h={:.2} stands={n} woody={:.3} woody_foliage={:.3} cover={:.3} \
+            "succession: h={:.2} stands={n:.0} woody={:.3} woody_foliage={:.3} cover={:.3} \
              cover_foliage={:.3} overtopped={}",
             tick as f64 / (3600.0 * f64::from(TICK_HZ)),
-            share(nw as f64, n as f64),
+            share(nw, n),
             share(pw, p),
-            share(nc as f64, n as f64),
+            share(nc, n),
             share(pc, p),
             overtopped(l),
         );
@@ -2182,6 +2191,13 @@ fn print_header() {
         header.push_str(&format!(",cover_faces_{n},cover_m2_{n},cover_foliage_{n},cured_faces_{n}"));
     }
     header.push_str(",field_cells,flora_res_organic,flora_res_mineral,flora_res_energy");
+    // GROUNDCOVER-2 (2026-10-19), per cover species: field cover gained by runners and by
+    // seed and lost to every cause (faces, cumulative), and the seed density standing now
+    // (organic).
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",cover_runner_{n},cover_seeded_{n},cover_lost_{n},seed_density_{n}"));
+    }
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2485,7 +2501,16 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         let (drained, drained_water) = patches::drained_ground_water(&view, f.config);
         row.push(drained.to_string());
         for (s, _) in PATCH_SPECIES {
-            let p = patches::patches(&patches::held_faces(f.stands, s), view.config.width, patch_min);
+            let mut held = patches::held_faces(f.stands, s);
+            // The field's faces holding the species (GROUNDCOVER-2, plan 3.4).
+            held.extend(
+                f.field
+                    .cells()
+                    .iter()
+                    .filter(|c| c.stock(s).is_some_and(|st| st.cover >= FIELD_PATCH_COVER_MIN))
+                    .map(|c| c.site),
+            );
+            let p = patches::patches(&held, view.config.width, patch_min);
             row.push(p.largest.to_string());
             row.push(format!("{:.4}", p.largest as f64 / drained.max(1) as f64));
             row.push(p.at_least.to_string());
@@ -2654,6 +2679,15 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         let r = staged::Residuals::of(sim.world(), sim.flora(), sim.fauna());
         for v in r.flora {
             row.push(format!("{v:.3e}"));
+        }
+        for s in GC_SPECIES {
+            let k = s.index();
+            let l = f.ledger;
+            row.push(format!("{:.3}", l.cover_runner[k]));
+            row.push(format!("{:.3}", l.cover_seeded[k]));
+            row.push(format!("{:.3}", l.cover_lost.iter().map(|c| c[k]).sum::<f64>()));
+            let seed: f64 = field.seeds().iter().filter(|d| d.species == s).map(|d| d.organic).sum();
+            row.push(format!("{seed:.4}"));
         }
     }
     row.push(sim.world().config().seed.to_string());
