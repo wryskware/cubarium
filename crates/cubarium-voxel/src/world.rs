@@ -267,6 +267,15 @@ impl<'a> VoxelView<'a> {
         }
         true
     }
+
+    /// PATH-S5: the two masks [`VoxelView::wet_over_solid`] reads, one word per column
+    /// (`z · width + x`, bit `y` for layer `y`): the wet set's and the solid cells'. `None`
+    /// exactly when [`VoxelView::wet_over_solid`] returns false.
+    pub fn wet_solid_masks(&self) -> Option<(&'a [u128], &'a [u128])> {
+        let cols = self.wet.and_then(|set| set.columns())?;
+        let plane = self.config.width as usize * self.config.depth as usize;
+        (self.solid.len() == plane && cols.len() == plane).then_some((cols, self.solid))
+    }
 }
 
 /// The tallest world whose columns [`SolidColumns`] keeps as one bit mask each. Taller

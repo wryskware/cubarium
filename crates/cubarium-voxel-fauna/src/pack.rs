@@ -461,7 +461,7 @@ pub(crate) fn den_way(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>) -> bool {
     let phys = fauna.config.founder(founder);
     let Some(graph) = fauna.pack_routes.get(&founder.index()).map(crate::RouteCache::graph) else { return false };
     let Some(to) = graph.face(den) else { return false };
-    let Some(path) = fauna.den_paths.get(&m.pack).filter(|p| std::sync::Arc::ptr_eq(&p.graph, graph) && p.goal == to) else {
+    let Some(path) = fauna.den_paths.get(&m.pack).filter(|p| p.holds(graph, to)) else {
         return false;
     };
     home_node(view, graph, phys, &t, a).is_some_and(|(from, _)| path.field.contains_key(&from))
@@ -477,11 +477,10 @@ pub(crate) fn warm_den_paths(fauna: &mut Fauna) {
         let (id, lineage, den) = (fauna.packs[k].id, fauna.packs[k].lineage, fauna.packs[k].den);
         let Some(graph) = fauna.pack_routes.get(&lineage.index()).map(|c| c.graph().clone()) else { continue };
         let Some(goal) = graph.face(den) else { continue };
-        if fauna.den_paths.get(&id).is_some_and(|p| std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal) {
+        if fauna.den_paths.get(&id).is_some_and(|p| p.holds(&graph, goal)) {
             continue;
         }
-        let field = std::sync::Arc::new(graph.distances(goal, u32::MAX));
-        fauna.den_paths.insert(id, crate::PackPath { graph, goal, steps: u32::MAX, field });
+        fauna.route_field(crate::FieldCache::Den, &graph, id, goal, u32::MAX);
     }
 }
 
@@ -832,7 +831,7 @@ fn pack_pup_wade_m(fauna: &Fauna, pack: u64, phys: &crate::FounderPhysiology) ->
 }
 
 /// Whether node `k`'s face holds water no deeper than `wade_m`.
-fn face_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, k: usize, wade_m: f64) -> bool {
+pub(crate) fn face_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, k: usize, wade_m: f64) -> bool {
     let s = graph.faces[k];
     view.water_depth_m(i64::from(s.x), s.y, s.z) <= wade_m
 }
@@ -841,15 +840,34 @@ fn face_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, k: usi
 /// ([`crate::encounter::RouteGraph::neighbours`]) through only the faces whose water is no
 /// deeper than `wade_m` (the start itself always); a node it does not hold has no such way.
 pub(crate) fn wading_field(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, to: usize, wade_m: f64) -> rustc_hash::FxHashMap<usize, u32> {
+    wading_field_judged(view, graph, to, wade_m, None)
+}
+
+/// [`wading_field`], with every node it judged by its water (the goal aside) pushed onto
+/// `judged` with whether the water admitted it (a refused node once per look): PATH-S5's
+/// record of what the field read ([`crate::Fauna::pup_den_path`]).
+pub(crate) fn wading_field_judged(
+    view: &VoxelView<'_>,
+    graph: &crate::encounter::RouteGraph,
+    to: usize,
+    wade_m: f64,
+    mut judged: Option<&mut Vec<(u32, bool)>>,
+) -> rustc_hash::FxHashMap<usize, u32> {
     let mut field = rustc_hash::FxHashMap::default();
     field.insert(to, 0u32);
     let mut queue = std::collections::VecDeque::from([to]);
     while let Some(k) = queue.pop_front() {
         let d = field[&k];
         for j in graph.neighbours(k) {
-            if !field.contains_key(&j) && face_wades(view, graph, j, wade_m) {
-                field.insert(j, d.saturating_add(1));
-                queue.push_back(j);
+            if !field.contains_key(&j) {
+                let wades = face_wades(view, graph, j, wade_m);
+                if let Some(judged) = judged.as_deref_mut() {
+                    judged.push((j as u32, wades));
+                }
+                if wades {
+                    field.insert(j, d.saturating_add(1));
+                    queue.push_back(j);
+                }
             }
         }
     }

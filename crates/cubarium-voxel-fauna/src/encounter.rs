@@ -620,10 +620,16 @@ pub struct RouteGraph {
     width: u32,
     depth: u32,
     voxel_m: f64,
+    /// PATH-S5: its versions, when [`crate::Fauna::routes`] handed it out ([`route_ver`]);
+    /// `None` for a graph built from the world or derived and not yet stamped.
+    pub(crate) stamp: Option<Arc<route_ver::Stamp>>,
 }
 
 #[path = "route_wet.rs"]
 pub mod route_wet;
+
+#[path = "route_ver.rs"]
+pub(crate) mod route_ver;
 
 /// Adjacency lists packed end to end (ROUTE-GRAPH): row `i` is `to[off[i]..off[i + 1]]`,
 /// in the order its entries were pushed.
@@ -781,34 +787,13 @@ pub struct RouteWater {
     over: f64,
     /// The depth past which the last read stopped summing ([`RouteWater::read`]).
     cap: f64,
-    /// The wet cells' buffer, kept between reads.
-    scratch: Vec<usize>,
-}
-
-/// [`VoxelView::water_depth_m`] on face `f`, its walk up the column stopped once the depth
-/// passes `cap`: the same sum in the same order, so equal to it up to `cap` and past `cap`
-/// whenever it is.
-fn depth_until(view: &VoxelView<'_>, f: Site, cap: f64) -> f64 {
-    let c = view.config;
-    if f.z >= c.depth {
-        return 0.0;
-    }
-    let x = i64::from(f.x);
-    let mut depth = 0.0;
-    for yy in f.y + 1..c.height {
-        if view.material_at(x, yy, f.z).is_solid() {
-            break;
-        }
-        let w = view.free_at(x, yy, f.z);
-        if !(w > 0.0) {
-            break;
-        }
-        depth += w;
-        if depth * c.voxel_m > cap {
-            break;
-        }
-    }
-    depth * c.voxel_m
+    /// PATH-S5: per route chunk ([`route_ver::chunk_at`]), the deepest water the last
+    /// read found on any of its support faces, metres (summed only until past `cap`, as
+    /// listed; 0 where none): what a pup's cached field checks its chunks against
+    /// ([`crate::Fauna::pup_den_path`]).
+    chunk_max: Vec<f64>,
+    /// The route chunks across the map (`width` over [`crate::route_l0::CHUNK`], rounded up).
+    chunks_x: usize,
 }
 
 impl RouteWater {
@@ -828,16 +813,21 @@ impl RouteWater {
             }
         }
         let index = faces.iter().enumerate().map(|(u, &f)| (f, u as u32)).collect();
-        RouteWater { faces, cells, col, index, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, scratch: Vec::new() }
+        let chunks_x = route_ver::chunks_across(c.width);
+        let chunk_max = vec![0.0; route_ver::chunk_count(c.width, c.depth)];
+        RouteWater { faces, cells, col, index, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, chunk_max, chunks_x }
     }
 
     /// Read the water: every face under water deeper than `over` metres, with its depth
     /// (`VoxelView::water_depth_m`), in face order.
     ///
     /// **PATH-S4, event-driven**: read off the world's wet set
-    /// ([`VoxelView::wet_over_solid`]: the cells holding free water over a solid cell, a mask
-    /// word per column), each naming the support face under it, instead of looking at the
-    /// cell over every support face. A face with no free water in the cell over it has none
+    /// ([`VoxelView::wet_over_solid`]'s masks, [`VoxelView::wet_solid_masks`]: the cells
+    /// holding free water over a solid cell, a mask word per column), each naming the support
+    /// face under it, instead of looking at the cell over every support face. PATH-S5: the
+    /// face found by its rank among its column's support rows and its depth summed down the
+    /// column's cells with the solid mask's stops, so no cell costs a search, a division or an
+    /// index wrap (the S4 read was slower than the scan on big wet maps). A face with no free water in the cell over it has none
     /// standing on it, so the faces listed are the scan's. The faces that held water at the
     /// last read and hold none now are the ones the next diff of each lineage's deep nodes
     /// drops ([`RouteTerrain::deep_nodes`]). A view with no trusted wet set (a world loaded
@@ -849,31 +839,96 @@ impl RouteWater {
     /// sum, which every wade depth up to `cap` judges as it judges the whole
     /// ([`RouteTerrain::deep_nodes`]).
     pub fn read(&mut self, view: &VoxelView<'_>, over: f64, cap: f64) {
-        let mut cells = std::mem::take(&mut self.scratch);
-        if !view.wet_over_solid(&mut cells) {
-            self.scratch = cells;
+        let Some((wet, solid)) = view.wet_solid_masks() else {
             self.read_scan(view, over);
             return;
-        }
+        };
+        let c = view.config;
+        let (width, depth, height) = (c.width as usize, c.depth as usize, c.height);
+        let plane = width * depth;
+        debug_assert_eq!(self.col.len(), plane + 1, "a face list of this terrain");
         self.wet.clear();
         self.over = over;
         self.cap = cap;
-        let plane = self.col.len() - 1;
-        // The cells come column by column, each column's ascending, as the faces are
-        // numbered: the faces listed are in order.
-        for &cell in &cells {
-            let (c, y) = (cell % plane, (cell / plane) as u32);
-            let Some(u) = (self.col[c]..self.col[c + 1]).find(|&u| self.faces[u as usize].y + 1 == y) else { continue };
-            if view.free.get(cell).is_some_and(|&w| w > 0.0) {
-                let f = self.faces[u as usize];
-                let d = depth_until(view, f, cap);
-                if d > over {
-                    self.wet.push((u, d));
+        self.chunk_max.fill(0.0);
+        let (free, voxel_m) = (view.free, c.voxel_m);
+        // PATH-S5: the support faces of a column are the solid rows with a void row over them,
+        // below the top row (`VoxelView::supports_in_column`), numbered in the face list in
+        // ascending layer, so a face's number is its column's first plus the support rows
+        // under it: no search, no division, no index wrap.
+        let below_top = match height {
+            0 | 1 => 0,
+            h if h - 1 >= 128 => u128::MAX,
+            h => (1u128 << (h - 1)) - 1,
+        };
+        for (z, (wet_row, solid_row)) in wet.chunks_exact(width).zip(solid.chunks_exact(width)).enumerate() {
+            let chunk_row = (z >> route_ver::CHUNK_SHIFT) * self.chunks_x;
+            let firsts = &self.col[z * width..(z + 1) * width];
+            for (x, &wet_col) in wet_row.iter().enumerate() {
+                // Most columns hold no water: one word read and passed.
+                if wet_col == 0 {
+                    continue;
+                }
+                let col = z * width + x;
+                let s = solid_row[x];
+                // A wet cell is void, so a wet bit over a solid one marks a support face's
+                // cell (the faces listed are the scan's; `VoxelView::wet_over_solid`).
+                let mut m = wet_col & (s << 1);
+                if m == 0 {
+                    continue;
+                }
+                let supports = s & !(s >> 1) & below_top;
+                let first = firsts[x];
+                let k = chunk_row + (x >> route_ver::CHUNK_SHIFT);
+                while m != 0 {
+                    let y = m.trailing_zeros();
+                    m &= m - 1;
+                    let fy = y - 1;
+                    if (supports >> fy) & 1 == 0 {
+                        continue;
+                    }
+                    let mut cell = y as usize * plane + col;
+                    if !(free[cell] > 0.0) {
+                        continue;
+                    }
+                    // `VoxelView::water_depth_m`'s walk on the face, stopped once the depth
+                    // passes `cap`: the same cells summed in the same order, so equal to it up
+                    // to `cap` and past `cap` whenever it is. The walk stops at the first
+                    // solid or dry cell; the wet set holds every void cell with free water and
+                    // no solid one, so that is at the end of the column's run of wet bits
+                    // from the face's cell at the latest, and no dry cell past it is read.
+                    let run = (!(wet_col >> y)).trailing_zeros();
+                    let mut sum = 0.0;
+                    let mut t = 0;
+                    while t < run {
+                        let w = free[cell];
+                        if !(w > 0.0) {
+                            break;
+                        }
+                        sum += w;
+                        if sum * voxel_m > cap {
+                            break;
+                        }
+                        t += 1;
+                        cell += plane;
+                    }
+                    debug_assert!(
+                        t < run || y + t >= height || (s >> (y + t)) & 1 != 0 || !(free[cell] > 0.0),
+                        "the wet set holds every void cell with free water"
+                    );
+                    let d = sum * voxel_m;
+                    if d > self.chunk_max[k] {
+                        self.chunk_max[k] = d;
+                    }
+                    if d > over {
+                        let u = first + (supports & ((1u128 << fy) - 1)).count_ones();
+                        debug_assert_eq!(self.faces[u as usize], Site { x: x as u32, y: fy, z: z as u32 }, "the face's number");
+                        self.wet.push((u, d));
+                    }
                 }
             }
         }
         debug_assert!(self.wet.windows(2).all(|p| p[0].0 < p[1].0), "faces in order");
-        self.scratch = cells;
     }
 
     /// [`RouteWater::read`] by the scan before PATH-S4: the cell over every support face
@@ -882,14 +937,26 @@ impl RouteWater {
         self.wet.clear();
         self.over = over;
         self.cap = f64::INFINITY;
+        self.chunk_max.fill(0.0);
         for (u, (&cell, f)) in self.cells.iter().zip(&self.faces).enumerate() {
             if view.free.get(cell).is_some_and(|&w| w > 0.0) {
                 let d = view.water_depth_m(i64::from(f.x), f.y, f.z);
+                let k = route_ver::chunk_at(self.chunks_x, f.x, f.z);
+                if d > self.chunk_max[k] {
+                    self.chunk_max[k] = d;
+                }
                 if d > over {
                     self.wet.push((u as u32, d));
                 }
             }
         }
+    }
+
+    /// PATH-S5: the deepest water the last read found on a support face of route chunk `k`
+    /// ([`route_ver::chunk_at`]), metres; 0 where it found none. Summed only until
+    /// past [`RouteWater::cap`], so it bounds every face's depth only up to that.
+    pub(crate) fn chunk_max(&self, k: usize) -> f64 {
+        self.chunk_max[k]
     }
 
     /// The faces the last read listed, with their depths (in face order).
@@ -994,6 +1061,66 @@ impl RouteTerrain {
             let u = *water.index.get(f).expect("every node is a support face");
             self.node_of[u as usize] = k as u32;
         }
+    }
+
+    /// **PATH-S5: what changed from terrain graph `old` to this one**, each with the nodes its
+    /// live graph masks (`old_deep`, `deep`: sorted node lists), for the versioned caches
+    /// ([`route_ver`]): into `dirty`, the route chunk of every node one has and the other lacks,
+    /// and of every node both have whose row (as faces) or mask bit differs; returned, `None`
+    /// when the two number the same faces the same, else each old node's node here
+    /// (`u32::MAX`: gone). `Err` when the two cannot be compared (another map, or nodes out of
+    /// key order): the caller starts fresh versions.
+    pub(crate) fn changes_from(&self, old: &RouteTerrain, old_deep: &[u32], deep: &[u32], dirty: &mut Vec<usize>) -> Result<Option<Vec<u32>>, ()> {
+        let (a, b) = (&old.shape, &self.shape);
+        if !(a.sorted && b.sorted) || a.width != b.width || a.depth != b.depth {
+            return Err(());
+        }
+        let across = route_ver::chunks_across(b.width);
+        let chunk = |f: Site| route_ver::chunk_at(across, f.x, f.z);
+        // Whether node `i` is in the sorted list `list`, walking `at` forward.
+        let holds = |list: &[u32], at: &mut usize, i: usize| {
+            while *at < list.len() && (list[*at] as usize) < i {
+                *at += 1;
+            }
+            list.get(*at).is_some_and(|&k| k as usize == i)
+        };
+        let same_row = |i: usize, j: usize| {
+            let (ra, rb) = (&a.adj[i], &b.adj[j]);
+            ra.len() == rb.len() && ra.iter().zip(rb).all(|(&p, &q)| a.faces[p] == b.faces[q])
+        };
+        let mut map = vec![u32::MAX; a.faces.len()];
+        let mut moved = a.faces.len() != b.faces.len();
+        let (mut i, mut j, mut da, mut db) = (0, 0, 0, 0);
+        while i < a.faces.len() || j < b.faces.len() {
+            match (a.faces.get(i).map(|&f| site_key(f)), b.faces.get(j).map(|&f| site_key(f))) {
+                (Some(x), Some(y)) if x == y => {
+                    map[i] = j as u32;
+                    moved |= i != j;
+                    if holds(old_deep, &mut da, i) != holds(deep, &mut db, j) || !same_row(i, j) {
+                        dirty.push(chunk(b.faces[j]));
+                    }
+                    i += 1;
+                    j += 1;
+                }
+                (Some(x), Some(y)) if x < y => {
+                    moved = true;
+                    dirty.push(chunk(a.faces[i]));
+                    i += 1;
+                }
+                (Some(_), None) => {
+                    moved = true;
+                    dirty.push(chunk(a.faces[i]));
+                    i += 1;
+                }
+                (_, Some(_)) => {
+                    moved = true;
+                    dirty.push(chunk(b.faces[j]));
+                    j += 1;
+                }
+                (None, None) => unreachable!(),
+            }
+        }
+        Ok(moved.then_some(map))
     }
 
     /// Into `out`, in node order: the nodes under water deeper than the adult wades, as
@@ -1301,6 +1428,7 @@ impl RouteGraph {
             width,
             depth,
             voxel_m,
+            stamp: None,
         }
     }
 
@@ -1639,6 +1767,15 @@ impl RouteGraph {
             .filter(|&(dj, _, _)| dj < d)
             .min()
             .map(|(_, _, j)| j)
+    }
+
+    /// The map's width and depth in columns.
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// PATH-S0: node `i`'s canonical key ([`site_key`] of its face), which every tie among
