@@ -459,7 +459,7 @@ pub(crate) fn den_way(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>) -> bool {
         return true;
     }
     let phys = fauna.config.founder(founder);
-    let Some((_, graph)) = fauna.pack_routes.get(&founder.index()) else { return false };
+    let Some(graph) = fauna.pack_routes.get(&founder.index()).map(crate::RouteCache::graph) else { return false };
     let Some(to) = graph.face(den) else { return false };
     let Some(path) = fauna.den_paths.get(&m.pack).filter(|p| std::sync::Arc::ptr_eq(&p.graph, graph) && p.goal == to) else {
         return false;
@@ -475,7 +475,7 @@ pub(crate) fn den_way(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>) -> bool {
 pub(crate) fn warm_den_paths(fauna: &mut Fauna) {
     for k in 0..fauna.packs.len() {
         let (id, lineage, den) = (fauna.packs[k].id, fauna.packs[k].lineage, fauna.packs[k].den);
-        let Some(graph) = fauna.pack_routes.get(&lineage.index()).map(|(_, g)| g.clone()) else { continue };
+        let Some(graph) = fauna.pack_routes.get(&lineage.index()).map(|c| c.graph().clone()) else { continue };
         let Some(goal) = graph.face(den) else { continue };
         if fauna.den_paths.get(&id).is_some_and(|p| std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal) {
             continue;
@@ -558,7 +558,7 @@ pub fn den_reach_census(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<(u64, u64, b
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
         let m = a.pack.expect("a pack member");
         let Some(rec) = fauna.pack(m.pack) else { continue };
-        let graph = fauna.pack_routes.get(&rec.lineage.index()).map(|(_, g)| g.clone());
+        let graph = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone());
         let node = graph.as_ref().and_then(|g| anchor_node(fauna, g, a, v));
         let with_den = match (&graph, node) {
             (Some(g), Some(n)) => g.face(rec.den).is_some_and(|d| g.components[d] == g.components[n]),
@@ -580,7 +580,7 @@ pub fn den_reach_components(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<String> 
     let mut out = Vec::new();
     for rec in fauna.packs() {
         let Some(t) = fauna.config.founder(rec.lineage).pack else { continue };
-        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|(_, g)| g.clone()) else { continue };
+        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone()) else { continue };
         let phys = *fauna.config.founder(rec.lineage);
         let mut adults: Vec<Animal> = fauna.animals.iter()
             .filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && !m.pup)).copied().collect();
@@ -622,7 +622,7 @@ pub fn den_reach_map(fauna: &Fauna, view: &VoxelView<'_>, cols: u32) -> Vec<Stri
     let mut out = Vec::new();
     for rec in fauna.packs() {
         let Some(t) = fauna.config.founder(rec.lineage).pack else { continue };
-        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|(_, g)| g.clone()) else { continue };
+        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone()) else { continue };
         let phys = *fauna.config.founder(rec.lineage);
         let c = i64::from(cols);
         let mut cells: std::collections::BTreeMap<(i64, i64), Vec<String>> = Default::default();
@@ -654,7 +654,7 @@ pub fn den_reach_member_components(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<(
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
         let Some(rec) = fauna.pack(a.pack.expect("a member").pack) else { continue };
-        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|(_, g)| g.clone()) else { continue };
+        let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone()) else { continue };
         let k = anchor_node(fauna, &graph, a, v).map(|n| graph.components[n]);
         out.push((a.id, k, a.site, (a.pose.x, a.pose.z), format!("{:?}/{:?}", a.mobility, a.state)));
     }
@@ -684,7 +684,7 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         adults.sort_by_key(|a| (Some(a.id) != rec.breeder, a.id));
         let phys = *fauna.config.founder(rec.lineage);
         let wet = flooded(view, &phys, &t, rec.den);
-        let mut graph = fauna.pack_routes(view, rec.lineage);
+        let graph = fauna.pack_routes(view, rec.lineage);
         // VH-LITTER: the den is where the litter is. A litter with no pup in the den radius
         // gets nothing at the den, so the den goes to it.
         if let Some(den) = litter_den(fauna, view, glowcap, &graph, &rec, &t, &phys) {
@@ -694,18 +694,11 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         let on_graph = |fauna: &Fauna, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
             adults.iter().filter_map(|a| anchor_node(fauna, graph, a, v).map(|i| (*a, i))).collect()
         };
-        let mut on = on_graph(fauna, &graph);
-        // With no adult on the graph there is no replacement search to run. Keep the
-        // normal route refresh cadence instead of rebuilding the whole world every
-        // tick for a persistently wet den. Once anchored, a flood still gets a fresh
-        // graph immediately, and the anchors must also belong to that fresh graph.
+        let on = on_graph(fauna, &graph);
+        // With no adult on the graph there is no replacement search to run. The graph is
+        // current (ROUTE-GRAPH: it reads this tick's water), so a flooded den needs no
+        // rebuild of its own.
         if on.is_empty() { continue; }
-        if wet {
-            fauna.pack_routes.remove(&rec.lineage.index());
-            graph = fauna.pack_routes(view, rec.lineage);
-            on = on_graph(fauna, &graph);
-            if on.is_empty() { continue; }
-        }
         let den_component = if wet { None } else { graph.face(rec.den).map(|i| graph.components[i]) };
         let held_by = |k: usize| on.iter().filter(|(_, n)| graph.components[*n] == k).count();
         let share = t.den_reach_share;
@@ -775,7 +768,7 @@ fn litter_den(
         return None;
     }
     // A litter on its way home keeps the den (PIT: a pup away walks home round a pit). Read
-    // at the route refresh, the graph's own cadence, not every tick.
+    // at the litter cadence (`Pack::route_refresh_s`), not every tick.
     let every = cubarium_voxel::ticks_at_least_one(t.route_refresh_s);
     if fauna.tick % every != 0 || litter_walks_home(view, graph, rec.den, &pups, phys) {
         return None;

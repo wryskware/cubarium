@@ -894,9 +894,9 @@ pub struct Pack {
     /// born where they live. False: it gives birth wherever it is.
     #[serde(default = "pack_whelp_at_den")]
     pub whelp_at_den: bool,
-    /// A pack takes only prey standing in its own walking route component; the
-    /// lineage's components are rebuilt from the terrain at most this often, seconds (a
-    /// placeholder: the terrain and its water change slowly). 60.
+    /// How often a litter away from its den is read for a den nearer it (VH-LITTER),
+    /// seconds. The lineage's walking route components a pack takes prey in are kept
+    /// current (ROUTE-GRAPH, [`crate::Fauna::routes`]), not rebuilt on this clock. 60.
     #[serde(default = "pack_route_refresh_s")]
     pub route_refresh_s: f64,
     /// **DEN-FLOOD**: a den counts as flooded (left for a dry site, and not walked home to)

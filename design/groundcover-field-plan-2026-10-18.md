@@ -693,9 +693,30 @@ specify behaviour, not tuned numbers:
   the water table lands, because it ties the vine to the hydrology and gives a dry-season
   food refuge. The choice is his.
 
+  - **DECIDED by Wrysk 2026-10-18 (D8 + D9):** vine keeps its biology now with the event-driven
+    face pass (my call, unvetoed); then the rock-seep drinker: "i like the rock-seep drinker. we
+    can start it after." (after WATER-TABLE (b) lands).
+
 **Conflict flags.**
 - V4 (host-tapper) works against "vault trees to spread for sure" unless it is weak.
 - Option (b) or a coarse grid changes the look, which is his call.
 
 Nothing in this plan slows the plant clock, touches display water, or stops woody plants
 overtaking grass.
+
+## 9. Astra's challenges to resolve in the build (2026-10-18)
+
+From `design/7_Research/astra-scalability-2026-10-18.md` §5.1. These are plan details, not
+changes to Wrysk's decisions; the build brief must settle each with a test.
+- **Root access:** one column's top bucket is not the same as today's lateral root footprint.
+  Use explicit, precomputed root-access weights over neighbouring bucket columns (rock-supported
+  cover drawing from adjacent soil; cover beside a wet pocket). Test adjacent wet/dry columns and
+  rock/soil boundaries.
+- **Field units:** define once whether foliage/base/reserve stocks are cell totals or densities on
+  occupied area; derive cover-dependent capacities from the integrated mass. Refinement test: the
+  same patch as one cell or four gives the same income and capacity.
+- **Extinction tails:** continuous cover and first-order seed density can leave immortal remnants.
+  Keep an explicit viability/extinction rule returning residual organic/mineral stock to its pool.
+  Test patch removal with no immigration, and recolonisation from a real neighbour.
+- **Grazing distribution:** equal foliage totals don't guarantee equal intake; check local
+  depletion, travel and resource-seeking in the paired comparison, not totals alone.

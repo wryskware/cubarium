@@ -285,7 +285,7 @@ fn drop_prefers_the_smallest_fall_when_two_heights_reach_the_graph() {
     let b = p.body_at(a.body);
     let r = b.footprint_radius();
     let own = (r / V).ceil() as u32;
-    let g = f.routes(&w.view(), SP, 0.0);
+    let g = f.routes(&w.view(), SP);
     let low = Site { x: 20, y: 2, z: 6 };
     assert!(
         g.node_near(

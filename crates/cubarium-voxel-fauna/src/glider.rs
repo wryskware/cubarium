@@ -1797,9 +1797,8 @@ pub(crate) fn roost_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
                 + climb_m.max(0.0) / climb
                     * (phys.core.maintenance_per_s + phys.motor_respiration_per_s * phys.wall_climb_cost_factor))
     };
-    let tc = fauna.config.teachers;
     let shunned = fauna.walk_shunned(a.id, founder);
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let own = (s.r / v).ceil().max(0.0) as u32;
     let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own)?;
     let reach = ((s.r + 0.5 * v) / v).floor().max(1.0) as u32;
@@ -2732,7 +2731,7 @@ pub(crate) fn off_graph_exit(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &Flora
     let Some(founder) = a.founder else { return OffGraph::On };
     let tc = fauna.config.teachers;
     let phys = *fauna.config.founder(founder);
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let v = view.config.voxel_m;
     let body = phys.body_at(a.body);
     let r = body.footprint_radius();
@@ -2813,7 +2812,7 @@ pub(crate) fn walk_target(
     if cands.is_empty() {
         return None;
     }
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let body = phys.body_at(a.body);
     let r = body.footprint_radius();
     let own = (r / v).ceil().max(0.0) as u32;

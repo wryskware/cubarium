@@ -126,7 +126,7 @@ fn graph_reachable(fauna: &mut Fauna, world: &World, id: u64, site: Site) -> boo
     let r = body.footprint_radius();
     let own = (r / V).ceil() as u32;
     let wv = world.view();
-    let g = fauna.routes(&wv, SP, 1e6);
+    let g = fauna.routes(&wv, SP);
     let c = centre(i64::from(site.x), site.z);
     g.node_near(site, c, own).is_some() || g.way_on(&wv, site, c, r, body.headroom_voxels(V), p.step_limits(V), p.wade_depth_m(&body), own, 64).is_some()
 }
@@ -140,7 +140,7 @@ fn assert_off_graph(fauna: &mut Fauna, world: &World, id: u64, way: bool) {
     let r = body.footprint_radius();
     let own = (r / V).ceil() as u32;
     let wv = world.view();
-    let g = fauna.routes(&wv, SP, 1e6);
+    let g = fauna.routes(&wv, SP);
     assert!(g.node_near(a.site, (a.pose.x, a.pose.z), own).is_none(), "fixture: the ledge is off the route graph");
     let w = g.way_on(&wv, a.site, (a.pose.x, a.pose.z), r, body.headroom_voxels(V), p.step_limits(V), p.wade_depth_m(&body), own, 64);
     assert_eq!(w.is_some(), way, "fixture: a walking way back on is {way}");
@@ -318,7 +318,7 @@ fn the_route_planner_never_uses_a_drop() {
     }
     let mut fauna = Fauna::new(c);
     let wv = world.view();
-    let g = fauna.routes(&wv, SP, 1e6);
+    let g = fauna.routes(&wv, SP);
     let on_top = g.node_near(Site { x: 15, y: FLOOR + k, z: 7 }, centre(15, 7), 0).expect("fixture: a node on the plateau");
     let on_floor = g.node_near(Site { x: 30, y: FLOOR, z: 7 }, centre(30, 7), 0).expect("fixture: a node on the floor");
     assert_ne!(g.components[on_top], g.components[on_floor], "the drop joins no component");

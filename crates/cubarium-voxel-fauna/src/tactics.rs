@@ -2132,7 +2132,7 @@ pub(crate) fn reach(fauna: &Fauna, i: usize, view: &VoxelView<'_>, prey: &Track,
     let way = fauna
         .pack_routes
         .get(&founder.index())
-        .is_some_and(|(_, routes)| reachable_on(fauna, routes, view.config.voxel_m, founder, &pk, &geometry, &h, a, prey));
+        .is_some_and(|c| reachable_on(fauna, c.graph(), view.config.voxel_m, founder, &pk, &geometry, &h, a, prey));
     [den, f64::from(way), f64::from(memory(fauna, a.id).shuns(prey.id, fauna.tick))]
 }
 

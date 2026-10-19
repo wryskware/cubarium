@@ -603,7 +603,7 @@ fn route_start(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Rout
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let v = view.config.voxel_m;
-    let graph = fauna.routes(view, founder, cfg.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let geometry = phys.body_at(a.body);
     let cols = |m: f64| if m.is_finite() && v > 0.0 { (m / v).ceil().max(0.0) as u32 } else { 0 };
     let own_r = cols(geometry.footprint_radius());
@@ -845,7 +845,7 @@ fn travel_point(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<(f6
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let v = view.config.voxel_m;
-    let graph = fauna.routes(view, founder, cfg.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let goal = graph.face(Site { x, y, z })?;
     let own_r = (phys.body_at(a.body).footprint_radius() / v).ceil().max(0.0) as u32;
     let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
