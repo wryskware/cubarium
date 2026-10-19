@@ -214,7 +214,9 @@ use crate::{Fauna, FaunaConfig};
 //     `FounderPhysiology::temperament` is named config.
 // 91: BW-INHERIT — `larva::Cohort::mother` and `larva::ReadyPool::mother` (each cohort's and
 //     pool's one mother, so bellwing young inherit): a state layout change.
-pub const SCHEMA: u32 = 91;
+// 92: GC-PERCH — `PerchAnchor::Field` (a perch on a ground-cover field cell's layer, keyed by
+//     cell site and species): a saved perch may hold a variant older builds cannot read.
+pub const SCHEMA: u32 = 92;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

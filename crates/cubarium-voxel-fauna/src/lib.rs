@@ -1002,6 +1002,10 @@ pub enum PerchAnchor {
     /// The foliage-bearing layer `layer` (its index among the stand's foliage layers) of
     /// the stand rooted on `site`: its top ([`PerchKind::CrownTop`]) or its underside.
     Stand { site: Site, layer: u8 },
+    /// The foliage-bearing layer `layer` of `species`' cover on the ground-cover field cell
+    /// keyed by `site` (GC-PERCH): its top or its underside, as a stand of that species and
+    /// per-face size on that face would hold ([`cubarium_voxel_flora::stock_layers`]).
+    Field { site: Site, species: cubarium_voxel_flora::Species, layer: u8 },
     /// A latticevine-covered face: [`PerchKind::VineFace`].
     Vine(cubarium_voxel_flora::Face),
     /// The solid cell `(x, y, z)` overhead (an overhang's underside).

@@ -653,6 +653,7 @@ fn glide_motion(
     let cx = (pose.x / v).floor() as i64;
     let crown = flight::crown_layers_at(view, fv, cx, cz)
         .into_iter()
+        .filter_map(|(owner, l)| owner.stand().map(|site| (site, l)))
         .filter(|(site, _)| fv.stand_at(*site).is_some_and(|st| climbable(fv, st, glider)))
         .map(|(site, l)| ((l.cell + 1) as f64 * v, site, l))
         .filter(|&(top, _, _)| top < y0 - EPS && top >= y - EPS && top >= floor_top - EPS)
@@ -789,6 +790,7 @@ fn glide_tick(
         let cz = (a.pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32;
         let rest = flight::crown_layers_at(view, &fv, (a.pose.x / v).floor() as i64, cz)
             .into_iter()
+            .filter_map(|(owner, l)| owner.stand().map(|site| (site, l)))
             .filter(|(site, _)| fv.stand_at(*site).is_some_and(|st| climbable(&fv, st, &glider)))
             .find(|(_, l)| (((l.cell + 1) as f64 * v) - a.pose.y_m).abs() <= 1e-6);
         if let Some((site, l)) = rest {

@@ -204,7 +204,7 @@ fn visits(fauna: &mut Fauna, view: &VoxelView<'_>) {
         if a.attached.is_none() {
             if phys.glider.is_some() && a.mobility.mode == MobilityMode::Perched {
                 used[0] = a.mobility.perch.map(|p| match p.anchor {
-                    PerchAnchor::Stand { site, .. } | PerchAnchor::Face(site) => {
+                    PerchAnchor::Stand { site, .. } | PerchAnchor::Field { site, .. } | PerchAnchor::Face(site) => {
                         Point::site(view, site)
                     }
                     PerchAnchor::Vine(_) | PerchAnchor::Rock { .. } => Point::pose(a.pose),

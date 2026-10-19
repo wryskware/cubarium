@@ -3285,6 +3285,8 @@ struct VineLog {
     /// bellwing-seconds in all.
     bw_perch: [u64; 4],
     bw_s: u64,
+    /// GC-PERCH: bellwing-seconds perched on a ground-cover field cell's cover.
+    bw_field: u64,
 }
 
 fn face_key(f: &cubarium_voxel_flora::Face) -> (u32, u32, u32, u8) {
@@ -3312,6 +3314,7 @@ impl VineLog {
             sp: [0; 6],
             bw_perch: [0; 4],
             bw_s: 0,
+            bw_field: 0,
         }
     }
 
@@ -3422,6 +3425,7 @@ impl VineLog {
             if a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched {
                 if let Some(p) = a.mobility.perch {
                     self.bw_perch[p.kind.index()] += 1;
+                    self.bw_field += u64::from(matches!(p.anchor, cubarium_voxel_fauna::PerchAnchor::Field { .. }));
                 }
             }
         }
@@ -3484,7 +3488,7 @@ impl VineLog {
         let bs = self.bw_s.max(1) as f64;
         eprintln!(
             "nest: bellwing clutches={} on_vine={} eggs_laid={} eggs_waiting={} hatched={} eggs_lost={} \
-             nest_holds={} nest_searches={} alive_end={} perched_share face/crown_top/vine_face/underside={:.3}/{:.3}/{:.3}/{:.3}",
+             nest_holds={} nest_searches={} alive_end={} perched_share face/crown_top/vine_face/underside={:.3}/{:.3}/{:.3}/{:.3} on_field_cover={:.3}",
             l.clutches_by_founder[b],
             l.vine_clutches_by_founder[b],
             l.eggs_laid_by_founder[b],
@@ -3498,6 +3502,7 @@ impl VineLog {
             self.bw_perch[1] as f64 / bs,
             self.bw_perch[2] as f64 / bs,
             self.bw_perch[3] as f64 / bs,
+            self.bw_field as f64 / bs,
         );
     }
 }
