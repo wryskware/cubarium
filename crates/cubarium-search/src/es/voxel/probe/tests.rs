@@ -32,6 +32,20 @@ fn lineage() -> ProbeLineage {
     ProbeLineage::new(F, net, kin)
 }
 
+/// The same "clone" with its top layer's weights scaled up: a sharp proposal that, on its own
+/// rule, leaves an intent it does not prefer once the world's hold allows.
+fn sharp_lineage(scale: f64) -> ProbeLineage {
+    let heads = MenuHeads { kick: false, call_kinds: 0, rest: false, top_hidden: 8, pointer_width: 4 };
+    let shape = TwoLayerShape::menu_from_manifest(&F.manifest(), heads);
+    let mut theta = initial_center(&shape, 17);
+    for i in crate::es::voxel::two_layer::TwoLayerLayout::new(&shape).range(crate::es::voxel::two_layer::Layer::Top) {
+        theta[i] *= scale;
+    }
+    let net = Arc::new(TwoLayerNet::new(shape, theta).unwrap());
+    let kin = LineageKin { shares: KinShares::uniform(0.5), ..Default::default() };
+    ProbeLineage::new(F, net, kin)
+}
+
 fn knobs(horizons_s: Vec<f64>) -> ProbeKnobs {
     ProbeKnobs { horizons_s, water_every: 1, ..ProbeKnobs::default() }
 }
@@ -284,4 +298,112 @@ fn fullness_sets_the_probed_lineages_stores_and_no_one_elses() {
     assert!(probed > 0 && others > 0, "the scene has the lineage and another");
     let refused = ProbeKnobs { fullness: Some(1.5), ..ProbeKnobs::default() };
     assert!(refused.resolve(F).is_err());
+}
+
+/// HUNT-HOLD: with `force_hold_s` = H, a forced arm's focal body holds the forced intent in the
+/// fauna's record at every tick from its decision until H has passed, its hold growing (the
+/// record's hold start does not move), unless its lock is released; a released lock is
+/// recorded before H, and the branch result carries it. H is past the world's own hold, and
+/// the same forcing without the lock leaves some forced intent before H (the check bites).
+#[test]
+fn a_held_force_keeps_the_forced_intent_in_the_world_until_its_hold_passes() {
+    let l = sharp_lineage(20.0);
+    let trunk = world(&l);
+    let hold_s = trunk.fauna().config().founder(F).brain.hold_s + 5.0;
+    let k = ProbeKnobs { force_hold_s: hold_s, ..knobs(vec![hold_s + 1.0]) };
+    let id = focal(&trunk);
+    let start = SimStart::capture(&trunk, &[F]);
+    let base = run_branch(&start, &l, id, Arm::Baseline, &k, &k.horizon_ticks(), 0).unwrap().decision.expect("a decision");
+    let valid: Vec<usize> = base.valid.iter().enumerate().filter(|v| *v.1).map(|(i, _)| i).collect();
+    assert!(valid.len() > 1, "the scene offers a choice");
+    let period = F.manifest().controller_period_s;
+    let per_s = f64::from(cubarium_voxel_fauna::TICK_HZ);
+    let mut kept_through = 0;
+    for &want in &valid {
+        let mut sim = start.open(1, k.water_every).unwrap();
+        l.install(&mut sim);
+        let log = l.put_probe(&mut sim, id, Arm::Forced(want), &k, 0).unwrap();
+        let d = until_decided(&mut sim, &log);
+        assert_eq!(d.held, want);
+        let Some(a) = sim.fauna().view().animal(id).copied() else { continue };
+        let since = a.intent.since_tick;
+        let decided_at = sim.fauna().tick();
+        let mut released = None;
+        loop {
+            let elapsed = (sim.fauna().tick() - decided_at) as f64 / per_s;
+            // The lock ends at the first decision whose hold age reaches H.
+            if elapsed + period > hold_s {
+                break;
+            }
+            if let Some(r) = log.lock().unwrap().lock_released_s {
+                assert!(r < hold_s, "a release comes before the hold has passed: {r}");
+                released = Some(r);
+                break;
+            }
+            let Some(a) = sim.fauna().view().animal(id).copied() else { break };
+            assert_eq!(usize::from(a.intent.held), want, "{elapsed} s after the decision the forced intent is held");
+            assert_eq!(a.intent.since_tick, since, "the hold grows; it does not restart");
+            sim.step();
+        }
+        if released.is_none() {
+            kept_through += 1;
+        }
+        let r = run_branch(&start, &l, id, Arm::Forced(want), &k, &k.horizon_ticks(), 0).unwrap();
+        match released {
+            Some(x) => assert_eq!(r.lock_released_s, Some(x), "the branch records the release"),
+            // A release in the last sample period before H is past the loop above.
+            None => assert!(r.lock_released_s.is_none_or(|s| s + period + 1e-9 >= hold_s), "{:?}", r.lock_released_s),
+        }
+        if r.lock_released_s.is_none() {
+            assert!(r.held_s.is_none_or(|h| h + 1e-9 >= hold_s), "a kept lock holds at least H: {:?}", r.held_s);
+        }
+    }
+    assert!(kept_through > 0, "some forced intent runs its whole lock in this scene");
+    // Unlocked, the brain's own rule leaves some forced intent within H.
+    let k0 = ProbeKnobs { force_hold_s: 0.0, ..k.clone() };
+    let left = valid.iter().any(|&want| {
+        let r = run_branch(&start, &l, id, Arm::Forced(want), &k0, &k0.horizon_ticks(), 0).unwrap();
+        r.held_s.is_some_and(|h| h + 1e-9 < hold_s)
+    });
+    assert!(left, "without the lock some forced intent is left before H");
+}
+
+/// HUNT-HOLD: the baseline, perturbed and repeat arms behave the same for any
+/// `force_hold_s`, and never record a lock.
+#[test]
+fn the_unforced_arms_do_not_see_force_hold_s() {
+    let l = lineage();
+    let trunk = world(&l);
+    let id = focal(&trunk);
+    let start = SimStart::capture(&trunk, &[F]);
+    let k0 = ProbeKnobs { perturb_sigmas: vec![0.1], ..knobs(vec![3.0]) };
+    for arm in [Arm::Baseline, Arm::Perturbed(0), Arm::Repeat] {
+        let a = run_branch(&start, &l, id, arm, &k0, &k0.horizon_ticks(), 7).unwrap();
+        for h in [2.0, 60.0] {
+            let k = ProbeKnobs { force_hold_s: h, ..k0.clone() };
+            let b = run_branch(&start, &l, id, arm, &k, &k.horizon_ticks(), 7).unwrap();
+            assert_eq!(a.decision, b.decision, "{arm:?} at force_hold_s {h}: the same decision");
+            assert_eq!((a.held_s, a.lock_released_s), (b.held_s, b.lock_released_s), "{arm:?}");
+            assert_eq!(a.trace, b.trace, "{arm:?} at force_hold_s {h}: the same path");
+            assert_eq!(
+                (&a.reading.judge, &a.reading.teacher, &a.reading.own, &a.reading.lineage_judge),
+                (&b.reading.judge, &b.reading.teacher, &b.reading.own, &b.reading.lineage_judge),
+                "{arm:?}"
+            );
+            assert_eq!(b.lock_released_s, None);
+        }
+    }
+}
+
+/// HUNT-HOLD: a negative or non-finite `force_hold_s` refuses the knobs at `resolve`, naming
+/// it; 0 and a positive count resolve.
+#[test]
+fn a_negative_or_nan_force_hold_s_is_refused_by_name() {
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        let e = ProbeKnobs { force_hold_s: bad, ..ProbeKnobs::default() }.resolve(F).unwrap_err();
+        assert!(e.contains("force_hold_s"), "{e}");
+    }
+    for ok in [0.0, 20.0] {
+        assert!(ProbeKnobs { force_hold_s: ok, ..ProbeKnobs::default() }.resolve(F).is_ok());
+    }
 }

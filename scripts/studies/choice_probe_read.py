@@ -29,6 +29,10 @@ lineage and horizon it prints:
   Printed at the clone's own distribution (temperature x1) and at higher exploration
   (pi^(1/T) renormalised over the valid intents), with each level's mean entropy.
 
+With force_hold_s set (HUNT-HOLD: a forced intent kept that long unless released), one more
+header line gives the forced arms' holds (median, p90; "inf" held to the branch's end) and
+how many locks were released early, so the read shows the choices were kept.
+
 Reproduction lines: repeat - baseline (the same bytes run twice) and the trunk-vs-branch gap
 of the fork decision's probabilities (how lossless a save is).
 """
@@ -137,6 +141,8 @@ def main():
         # Reproduction and the fork decision.
         rep, gaps, live, held_s, forced_ok, forced_n = [], [], 0, [], 0, 0
         ent = []
+        lock_s = max((r.get("force_hold_s", 0.0) for r in rows), default=0.0)
+        kept, released = [], []
         for r in rows:
             b = {(x["arm"], x.get("k")): x for x in r["branches"]}
             base = b.get(("baseline", None))
@@ -153,12 +159,20 @@ def main():
                     forced_ok += bool(x.get("forced_held"))
                     if d["argmax"] != x["k"]:
                         held_s.append(x["held_s"] if x["held_s"] is not None else math.inf)
+                    if x.get("forced_held"):
+                        kept.append(x["held_s"] if x["held_s"] is not None else math.inf)
+                        if x.get("lock_released_s") is not None:
+                            released.append(x["lock_released_s"])
         print(f"reproduction: repeat-baseline max |d| {fmt(max(rep) if rep else None)} over {len(rep)} repeats; "
               f"trunk-vs-branch decision probs gap max {fmt(max(gaps) if gaps else None)}")
         print(f"decisions: clone entropy mean {mean(ent):.3f} nats; {live / len(rows):.0%} past the hold "
               f"(a proposal could act); forced intent held after its decision {forced_ok}/{forced_n}; "
               f"a non-argmax forced intent lasted median {fmt(pct(held_s, 0.5), 4).strip()} s "
               f"(p90 {fmt(pct(held_s, 0.9), 4).strip()} s)")
+        if lock_s > 0:
+            print(f"held force: lock {lock_s:g} s; forced holds median {fmt(pct(kept, 0.5), 4).strip()} s "
+                  f"(p90 {fmt(pct(kept, 0.9), 4).strip()} s) over {len(kept)} forced arms; "
+                  f"{len(released)} locks released early (median at {fmt(pct(released, 0.5), 4).strip()} s)")
         print(f"\n{'horizon':>8} {'n':>4} {'sigma':>9} {'floor':>9} {'|P-B|50':>9} {'|P-B|90':>9} "
               f"{'best-worst':>10} {'(median)':>9} {'null rng':>9} {'best-base':>9} {'(median)':>9} {'beats':>6} {'null':>5} "
               f"{'margin':>9} {'p(better)':>9} " + " ".join(f"N@T{'inf' if t == math.inf else f'{t:g}'}".rjust(9) for t in temps))

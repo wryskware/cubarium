@@ -110,6 +110,8 @@ impl TwoLayerNet {
             answer: BrainAnswer::new(s),
             explore: None,
             force: None,
+            lock: None,
+            lock_released_s: None,
         }
     }
 }
@@ -268,9 +270,22 @@ pub struct TwoLayerBrain {
     /// Training-only exploration (PG-PILOT); `None` everywhere else, and then the top's
     /// proposal is the masked argmax exactly as before.
     explore: Option<Box<Explore>>,
-    /// CHOICE-PROBE only ([`TwoLayerBrain::force_next`]): the intent the next decision takes;
-    /// `None` everywhere else.
-    force: Option<usize>,
+    /// CHOICE-PROBE only ([`TwoLayerBrain::force_next`]): the intent the next decision takes
+    /// and the seconds its lock lasts (0: no lock); `None` everywhere else.
+    force: Option<(usize, f64)>,
+    /// HUNT-HOLD only ([`TwoLayerBrain::force_next_held`]): the forced intent's lock while it
+    /// runs; `None` everywhere else.
+    lock: Option<HoldLock>,
+    /// HUNT-HOLD only: the hold age at which the last lock ended early (`None`: it ran its
+    /// length, or there was none).
+    lock_released_s: Option<f64>,
+}
+
+/// HUNT-HOLD's lock on a forced intent ([`TwoLayerBrain::force_next_held`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HoldLock {
+    intent: usize,
+    hold_s: f64,
 }
 
 /// **Training-only exploration** (PG-PILOT, `design/handoffs/pg-pilot-2026-10-14.md`): a
@@ -363,7 +378,34 @@ impl TwoLayerBrain {
     /// one on the brain holds and switches by its own rule. Memory (a save, a restore)
     /// carries no force.
     pub fn force_next(&mut self, intent: usize) {
-        self.force = Some(intent);
+        self.force_next_held(intent, 0.0);
+    }
+
+    /// **HUNT-HOLD only** (`design/handoffs/hunt-hold-2026-10-18.md`): as
+    /// [`TwoLayerBrain::force_next`], and then the forced intent and its subject stay held for
+    /// `hold_s` simulated seconds of hold age after the forced decision, whatever the proposal
+    /// and the margin say. The hold age grows as in any hold (the time-in-intent input stays
+    /// honest); nothing is re-forced. The lock ends early, and the brain decides by its own
+    /// rule from that sample on, when the rule would end the hold for a reason other than
+    /// preference: the intent masked, its subject gone or invalid, or an early end told
+    /// ([`TwoLayerBrain::lock_released_s`] then gives the hold age at that sample). `hold_s`
+    /// 0 is [`TwoLayerBrain::force_next`]; a forced intent invalid at its decision is dropped
+    /// with its lock. Memory (a save, a restore) carries no lock.
+    pub fn force_next_held(&mut self, intent: usize, hold_s: f64) {
+        self.force = Some((intent, hold_s));
+    }
+
+    /// HUNT-HOLD: seconds after the forced decision at which its lock ended early (`None`:
+    /// it ran to its length, is still running, or there was none).
+    pub fn lock_released_s(&self) -> Option<f64> {
+        self.lock_released_s
+    }
+
+    /// HUNT-HOLD: whether a forced intent's lock is running.
+    pub fn locked(&self) -> bool {
+        self.lock.is_some_and(|l| {
+            self.state.held.is_some_and(|h| h.intent == l.intent) && self.state.hold_age_s + 1e-9 < l.hold_s
+        })
     }
 
     /// Whether a force is still waiting for its decision.
@@ -586,7 +628,9 @@ impl TwoLayerBrain {
         );
         let argmax = masked_argmax(&self.top.logits, &self.valid).unwrap_or(0);
         // CHOICE-PROBE: a forced intent replaces the proposal at this one decision.
-        let force = self.force.take().filter(|&f| self.valid.get(f).copied().unwrap_or(false));
+        let force = self.force.take().filter(|&(f, _)| self.valid.get(f).copied().unwrap_or(false));
+        let lock_on = self.locked();
+        let (force, force_hold_s) = (force.map(|f| f.0), force.map_or(0.0, |f| f.1));
         let intent = match (force, self.explore.as_deref_mut()) {
             (Some(f), _) => f,
             (None, None) => argmax,
@@ -666,8 +710,22 @@ impl TwoLayerBrain {
             hold_age_s: self.state.hold_age_s,
         });
         let settled = match force {
-            Some(_) => Settle::Take(HoldChange::Forced),
-            None => settle(&cfg, hold, forced, &view),
+            Some(_) => {
+                // HUNT-HOLD: a fresh lock on the forced intent, when one is asked for.
+                self.lock = (force_hold_s > 0.0).then_some(HoldLock { intent, hold_s: force_hold_s });
+                self.lock_released_s = None;
+                Settle::Take(HoldChange::Forced)
+            }
+            // HUNT-HOLD: while locked, preference keeps the forced hold; any other end of the
+            // hold releases the lock and the brain's own rule takes over at this sample.
+            None if lock_on && forced.is_none() => Settle::Keep,
+            None => {
+                if lock_on {
+                    self.lock_released_s = Some(self.state.hold_age_s);
+                }
+                self.lock = None;
+                settle(&cfg, hold, forced, &view)
+            }
         };
         if let Settle::Take(reason) = settled {
             if held.is_none_or(|h| h.intent != intent) {

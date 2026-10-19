@@ -9,7 +9,8 @@
 //!     [perturb_sigmas=0.01,0.01] [repeat_every=4] [peek_ticks=40]
 //!     [water_every=20] [seed=1] [held_only=NAME[,NAME…]: fork only bodies holding these]
 //!     [fullness=F: the lineage's stores set to F at each start] [info=1: load and check the
-//!     clone and the starts, run nothing]
+//!     clone and the starts, run nothing] [force_hold_s=S: a forced intent kept S s after
+//!     its decision unless released (0: one decision)]
 //! ```
 //!
 //! `lineage` is the code name (`lanternjaw`, `loftstrider`, `chorister` for the Veilhound).
@@ -62,8 +63,10 @@ fn main() {
         held_only: arg(&args, "held_only")
             .map_or(Vec::new(), |s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()),
         fullness: arg(&args, "fullness").map(|s| s.parse().unwrap_or_else(|e| panic!("fullness: {e}"))),
+        force_hold_s: arg(&args, "force_hold_s").map_or(d.force_hold_s, |s| s.parse().unwrap_or_else(|e| panic!("force_hold_s: {e}"))),
     };
-    // An unknown intent name or a fullness outside 0..=1 refuses at startup, by name.
+    // An unknown intent name, a fullness outside 0..=1 or a negative or non-finite
+    // force_hold_s refuses at startup, by name.
     if let Err(e) = knobs.resolve(founder) {
         eprintln!("# {e}");
         std::process::exit(2);
