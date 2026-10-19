@@ -54,7 +54,7 @@ pub fn restore(fauna: &mut Fauna, policy: &[Founder]) -> Result<(), String> {
 /// Decode three layers and [`restore`] the animals' drivers.
 pub fn decode(world: &[u8], flora: &[u8], fauna: &[u8], policy: &[Founder]) -> Result<(World, Flora, Fauna), String> {
     let world = World::load(world).map_err(|e| format!("world: {e:#}"))?;
-    let flora = cubarium_voxel_flora::snapshot::decode(flora).map_err(|e| format!("flora: {e:#}"))?;
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(flora, &world).map_err(|e| format!("flora: {e:#}"))?;
     let mut fauna = Fauna::load(fauna).map_err(|e| format!("fauna: {e:#}"))?;
     restore(&mut fauna, policy)?;
     Ok((world, flora, fauna))

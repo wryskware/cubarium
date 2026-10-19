@@ -987,3 +987,31 @@ fn edits_reply_as_json_and_a_save_keeps_what_is_held() {
     let picked = session.query("pick", &json!({"x_m": a.pose.x, "y_m": a.pose.y_m, "z_m": a.pose.z, "radius_m": 0.5})).unwrap();
     assert!(picked["animals"].as_array().unwrap().iter().any(|p| p["id"].as_u64() == Some(id)), "{picked}");
 }
+
+#[test]
+fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
+    use cubarium_voxel::{Command as WorldCommand, Config, Material, World};
+    use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species};
+    let dir = Scratch::new("crown-load");
+    let mut world = World::empty(Config { width: 8, height: 24, depth: 3, ..Config::default() });
+    world.apply(WorldCommand::SetMaterial { x: 0, y: 1, z: 1, material: Material::Soil });
+    let mut flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+    assert!(flora.apply(&world, FloraCommand::Seed {
+        x: 0, z: 1, species: Species::Vaulttree, wood: flora.config().vaulttree.wood_max,
+    }));
+    let fauna = cubarium_voxel_fauna::Fauna::new(Default::default());
+    store::save_whole(&dir.0, &world, &flora, &fauna).unwrap();
+    let loaded = store::load_save(&dir.0).unwrap();
+    let layers = store::load_layers(&dir.0, world.tick(), &world).unwrap();
+    let resumed = store::resume(&dir.0).unwrap().unwrap().3.unwrap();
+    let c = world.config();
+    for back in [&loaded.flora, &layers.0, &resumed.0] {
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                let expected = flora.view().stands_near(x, z, c.width, c.depth).unwrap();
+                assert_eq!(back.view().stands_near(x, z, c.width, c.depth), Some(expected));
+            }
+        }
+        assert_eq!(cubarium_voxel_flora::snapshot::encode(back), cubarium_voxel_flora::snapshot::encode(&flora));
+    }
+}

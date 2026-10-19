@@ -4057,7 +4057,7 @@ width = 64
         let world_file = target.join(format!("world-{}.voxel", world.tick()));
         let loaded = World::load(&std::fs::read(&world_file).unwrap()).unwrap();
         assert_eq!(loaded.tick(), world.tick());
-        let (f, a) = load_layers(&target, loaded.tick()).expect("the layers load back");
+        let (f, a) = load_layers(&target, loaded.tick(), &loaded).expect("the layers load back");
         assert_eq!(f.view().stands.len(), stands);
         assert_eq!(a.view().animals.len(), animals);
 

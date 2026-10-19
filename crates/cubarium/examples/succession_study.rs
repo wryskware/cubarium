@@ -1741,7 +1741,7 @@ fn fauna_run(arm: &str, hours: f64, params: &Params, sim: &mut Sim, minute0: u64
 fn read_save(dir: &Path) -> (World, Flora) {
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_else(|e| panic!("{}/{n}: {e}", dir.display()));
     let world = World::load(&read("world.bin")).expect("world");
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")).expect("flora");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).expect("flora");
     (world, flora)
 }
 
