@@ -242,6 +242,11 @@ fn main() -> Result<(), String> {
         st.wakes,
         st.sleeps
     );
+    println!(
+        "solver sleep: looked at {:.1} % of asleep substeps; skipped cells {:.1} % of wet cells",
+        100.0 * st.looked as f64 / st.asleep.max(1) as f64,
+        100.0 * st.skipped_cells as f64 / st.wet_cells.max(1) as f64
+    );
     for (k, name) in ["film columns", "pool columns"].iter().enumerate() {
         let c = class[k];
         let n = c[0].max(1) as f64;

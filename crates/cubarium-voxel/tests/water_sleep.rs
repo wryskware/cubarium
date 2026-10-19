@@ -342,13 +342,12 @@ fn roofed_passage(sleep: WaterSleep) -> World {
 ///    is not level after 400 substeps either). Sleep on must end within the sleepers' slack
 ///    of it: four faces between five wet columns, 4 `eps` per column.
 ///
-///    DEFECT (SLEEPING-WATER, df0710c4): sleep on stalls with the near reservoir about 0.33
-///    of a cell above the far one, every column asleep, while the awake run carries the head
-///    through and the reservoirs come within about 0.01 of each other. The full passage
-///    columns count as at rest while water flows through them, fall asleep, and nothing
-///    compares two adjacent sleepers.
+///    Was a DEFECT at df0710c4 (sleep on stalled with the near reservoir about 0.33 of a cell
+///    above the far one: the full passage columns counted as at rest while water flowed
+///    through them, and nothing compared two adjacent sleepers). Fixed by SLEEPING-WATER-R2:
+///    at rest now means the exchange proposed nothing out of or into a column, and a sleeper
+///    with confined rows is looked at every substep.
 #[test]
-#[ignore = "DEFECT: sleepers in a full roofed passage stall a head difference (see doc)"]
 fn a_roofed_passage_carries_head_to_a_sleeping_reservoir() {
     let mut on = roofed_passage(sleep_on());
     let mut off = roofed_passage(WaterSleep {
@@ -660,13 +659,9 @@ fn a_clone_between_substeps_steps_exactly_like_its_original() {
 /// 8. The same, cloned between a substep's fall and its exchange (the phases are public and
 ///    the schedule calls them one by one).
 ///
-///    DEFECT (SLEEPING-WATER, df0710c4, minor): `SleepCache::clone` clears `checked`, so a
-///    clone taken after a fall runs its next exchange with every column awake (no walls, no
-///    `update`) while the original keeps its walls: the first exchange already moves
-///    different water (0.05 of a cell here). The cache's doc promises a clone steps exactly
-///    as its original would. Only clones taken mid-substep are affected.
+///    Was a DEFECT at df0710c4 (`SleepCache::clone` cleared `checked`, so the clone's next
+///    exchange ran every column awake). Fixed by SLEEPING-WATER-R2: the clone keeps it.
 #[test]
-#[ignore = "DEFECT: a clone taken between fall and exchange drops the sleep walls for one exchange"]
 fn a_clone_between_fall_and_exchange_steps_exactly_like_its_original() {
     let mut a = dam(sleep_on());
     settle_until_asleep(&mut a, 7, 8 * REST as usize);

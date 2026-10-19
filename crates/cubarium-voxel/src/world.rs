@@ -1662,6 +1662,14 @@ impl World {
         self.water_sleep.state.reset();
     }
 
+    /// Set the exchange's deadband (`Config::free_flow_deadband`, SLEEPING-WATER-R2) on a
+    /// built world, and wake every water column. A numerics switch: what a paired probe
+    /// flips on one of two clones.
+    pub fn set_free_flow_deadband(&mut self, cells: f64) {
+        self.config.free_flow_deadband = cells;
+        self.water_sleep.state.reset();
+    }
+
     /// How many ticks one water step stands for: `1` except in a training world.
     pub fn water_every(&self) -> u32 {
         self.water_every

@@ -109,6 +109,7 @@ impl Pond {
 const P: Params = Params {
     min_spread: 1e-6,
     transfer_cap: 0.0,
+    deadband: 0.0,
 };
 
 #[test]

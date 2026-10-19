@@ -104,6 +104,13 @@ pub struct Config {
     /// may apply, so a filling region can be watched travelling. Zero (the default)
     /// disables the cap and a region settles to its level in one substep.
     pub free_transfer_cap: f64,
+    /// **The exchange's deadband** (SLEEPING-WATER-R2), cells of head: a horizontal offer
+    /// moves water only across a head difference larger than this. It makes level water an
+    /// exact fixed point (without it a lake relaxes forever, trading slivers of 1e-6 cells
+    /// across every face), so settled water can sleep without changing anything; a lake
+    /// stays level to within this per column. Zero is the old rule. Applied the same with
+    /// sleeping on or off.
+    pub free_flow_deadband: f64,
     /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
     /// skipped by the fall and the exchange until something changes it.
     pub water_sleep: WaterSleep,
@@ -135,23 +142,26 @@ pub struct Config {
 }
 
 /// **Sleeping water columns** (SLEEPING-WATER, Wrysk 2026-10-18: "camera decides drawing
-/// only"; `cubarium_rules::water::sleep`). A wet column whose water has stopped changing, and
-/// whose neighbours' has too, is skipped by the fall and the exchange until something changes
-/// it: a neighbour, rain, infiltration, a seep, a drink, the pressure through it, a terrain
+/// only"; `cubarium_rules::water::sleep`). A wet column at rest — the exchange moved nothing
+/// out of it or into it and the fall has nothing left in it — for `rest_substeps` in a row is
+/// skipped by the fall and the exchange until something changes it: water proposed into it,
+/// a neighbour moving so that it would propose, rain, infiltration, a seep, a drink, a terrain
 /// edit. Moving water runs at full rate everywhere; nothing here depends on the camera.
-/// Numerics, not ecology: the water ends up where it would have, to within `eps`.
+/// Numerics, not ecology: with nothing outside the exchange and the fall touching a sleeper the
+/// water moves exactly as awake; what does touch one moves it at most `eps` before it wakes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterSleep {
-    /// The switch. Off, every column runs every substep, as before SLEEPING-WATER.
+    /// The switch. Off, every column runs every substep, as before SLEEPING-WATER. **Off by
+    /// default** (SLEEPING-WATER-R2, 2026-10-19): once only roofed water carries head through
+    /// submerged cells, water at rest is already cheap to step (its offers stop at the drop
+    /// test), the terrarium lakes carry a real through-flow (the stream in, the floor drain
+    /// and seeps out), and on the wide and 512 worlds sleeping saved nothing (it cost up to a
+    /// tenth more).
     pub enabled: bool,
-    /// Cells of water, the one tolerance of the rule: an exchange that moves a column's total
-    /// by more than this, or room under its water of more than this after the fall, is
-    /// motion; a sleeper wakes once its own water has moved this far from where it fell
-    /// asleep, or when an awake neighbour's surface stands this far above or below its own.
-    /// Placeholder (SLEEPING-WATER probe, 2026-10-19: on the settled wide world 1e-3 left
-    /// about two thirds of the wet columns asleep and the lake within a few millimetres of
-    /// the awake run; 3e-4 about two fifths).
+    /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
+    /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
+    /// level lake excepted) may move a sleeper's total before it wakes.
     pub eps: f64,
     /// Substeps in a row a column must stay at rest before it sleeps.
     pub rest_substeps: u32,
@@ -160,8 +170,8 @@ pub struct WaterSleep {
 impl Default for WaterSleep {
     fn default() -> WaterSleep {
         WaterSleep {
-            enabled: true,
-            eps: 1e-3,
+            enabled: false,
+            eps: 1e-6,
             rest_substeps: 8,
         }
     }
@@ -195,6 +205,7 @@ impl Default for Config {
             reentry_floor_head_m: 0.0,
             lake_drain_m2_per_s: 0.0,
             free_transfer_cap: 0.0,
+            free_flow_deadband: 1e-6,
             water_sleep: WaterSleep::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,

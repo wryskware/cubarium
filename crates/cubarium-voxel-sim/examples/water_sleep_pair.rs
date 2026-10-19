@@ -27,6 +27,7 @@ fn main() -> Result<(), String> {
     let mut config = p.world;
     config.seed = num("seed=", 1)?;
     let on = config.water_sleep;
+    let _ = &on;
     let off = cubarium_voxel::WaterSleep { enabled: false, ..on };
     config.water_sleep = off;
     let threads = num("threads=", 8)? as usize;
@@ -44,7 +45,34 @@ fn main() -> Result<(), String> {
         a.step_with(threads);
     }
     let mut b = a.clone();
-    b.set_water_sleep(on);
+    // `b=sleep` (the default): B sleeps. `b=control`: B stays awake and gets a 1e-12-cell
+    // nudge in one pool cell, so |A-B| shows how far two awake runs drift apart on their own.
+    let mode = get("b=").unwrap_or("sleep");
+    let mut on = on;
+    if let Some(e) = get("eps=") {
+        on.eps = e.parse().map_err(|e| format!("eps: {e}"))?;
+    }
+    if let Some(r) = get("rest=") {
+        on.rest_substeps = r.parse().map_err(|e| format!("rest: {e}"))?;
+    }
+    if let Some(d) = get("deadband=") {
+        let d: f64 = d.parse().map_err(|e| format!("deadband: {e}"))?;
+        a.set_free_flow_deadband(d);
+        b.set_free_flow_deadband(d);
+    }
+    match mode {
+        "sleep" => b.set_water_sleep(on),
+        "control" => {
+            let v = b.view();
+            let i = v.free.iter().position(|&f| f > 0.3 && f < 0.9).ok_or("no pool cell to nudge")?;
+            let (plane, w) = (v.config.width as usize * v.config.depth as usize, v.config.width as usize);
+            let (y, col) = (i / plane, i % plane);
+            let vol = 1e-12 * v.config.voxel_volume();
+            b.apply(Command::AddWater { x: (col % w) as i64, y: y as u32, z: (col / w) as u32, volume_m3: vol });
+            println!("control: B awake, nudged by 1e-12 cell at ({}, {y}, {})", col % w, col / w);
+        }
+        m => return Err(format!("b={m}: sleep or control")),
+    }
     let c = a.config().clone();
     println!(
         "== {file} seed {}: {}x{}x{}, settle {} ticks (converged {}), split after {:.1} s; B: eps {:e} rest {} substeps",
