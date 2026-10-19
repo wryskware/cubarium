@@ -343,7 +343,7 @@ fn start_faces_follow_the_verdicts_walk_graph_labels_not_the_plain_route_map() {
             faces.sort_unstable_by_key(|s| (s.x, s.y, s.z));
             faces
         };
-        let by_graph = select(plain.faces.iter().map(|&f| graph.component_of(f)).collect());
+        let by_graph = select(plain.faces.iter().map(|&f| graph.component_of(f).map(|c| c.label())).collect());
         let by_plain = select(plain.faces.iter().map(|&f| plain.component_of(f)).collect());
         labels_differ |= by_graph != by_plain;
         assert!(!by_graph.is_empty(), "{founder:?}: a pool to draw from");
@@ -354,7 +354,7 @@ fn start_faces_follow_the_verdicts_walk_graph_labels_not_the_plain_route_map() {
         );
         // Every founder the verdict placed in a judged component stands in the pool.
         for a in founded.fauna.view().animals.iter().filter(|a| a.founder == Some(founder)) {
-            if graph.component_of(a.site).is_some_and(|c| judged.contains(&c)) {
+            if graph.component_of(a.site).is_some_and(|c| judged.contains(&c.label())) {
                 assert!(start.contains(&a.site), "{founder:?}: founder at {:?} is in the pool", a.site);
             }
         }

@@ -72,8 +72,8 @@ fn main() -> Result<(), String> {
         let key = (a.site, format!("{:?}", a.state));
         if last.as_ref() != Some(&key) {
             let (node, comp, len, island) = match g.as_ref().and_then(|(g, side)| g.face(a.site).map(|i| (g, side, i))) {
-                Some((g, side, i)) => (true, g.components[i], g.component_len(i), g.island(i, *side)),
-                None => (false, 0, 0, false),
+                Some((g, side, i)) => (true, g.components[i].to_string(), g.component_len(i), g.island(i, *side)),
+                None => (false, "-".to_string(), 0, false),
             };
             writeln!(
                 moves,
