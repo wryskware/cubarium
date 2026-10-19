@@ -2394,10 +2394,9 @@ mod ls_slow_tests;
 #[path = "route_graph_tests.rs"]
 mod route_graph_tests;
 
-// PATH-S0: temporary equality harness; the S0 test pass may replace it.
 #[cfg(test)]
-#[path = "s0_scratch.rs"]
-mod s0_scratch;
+#[path = "path_s0_tests.rs"]
+mod path_s0_tests;
 
 #[cfg(test)]
 mod tests {
