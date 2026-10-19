@@ -336,6 +336,20 @@ pub(crate) fn stand_cue(fv: &FloraView<'_>, st: &cubarium_voxel_flora::Stand, fo
     if on { 1.0 } else { 0.0 }
 }
 
+/// **A ground-cover field cell's cue** (GROUNDCOVER-3): presence of foliage above its covers'
+/// grazing floors ([`cubarium_voxel_flora::GroundCover::edible_at`]) for a diet that takes
+/// foliage, as [`stand_cue`] reads a stand — the cell is one face, as a turf stand was.
+pub(crate) fn field_cue(fv: &FloraView<'_>, cell: &cubarium_voxel_flora::FieldCell, food: Food) -> f64 {
+    if food != Food::Foliage {
+        return 0.0;
+    }
+    let on = cell.stocks.iter().any(|s| {
+        fv.config.species(s.species).trophic != Trophic::Saprotroph
+            && cubarium_voxel_flora::stock_reach(fv.config, cell.site, cell.faces, s, None).0 > 0.0
+    });
+    if on { 1.0 } else { 0.0 }
+}
+
 /// **Choose the next patch** for the hunter at `i`: the centre of the best open square
 /// of its prey's food within the scan, or (exploring, or with none) a drawn one. Books the
 /// choice.
@@ -423,6 +437,20 @@ pub(crate) fn choose_patch(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
             cues[k] = diet.foods().map(|food| stand_cue(fv, st, food)).sum();
         }
         add(st.site, &cues, &mut squares);
+    }
+    let foliage = lineages.iter().any(|f| fauna.config.founder(*f).diet.eats(Food::Foliage));
+    for cell in fv.field.cells().iter().filter(|_| foliage) {
+        // Out of the scan, `add` drops it: skip the cue's layer read.
+        let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        if dx * dx + dz * dz > scan * scan {
+            continue;
+        }
+        for (k, f) in lineages.iter().enumerate() {
+            let diet = fauna.config.founder(*f).diet;
+            cues[k] = diet.foods().map(|food| field_cue(fv, cell, food)).sum();
+        }
+        add(cell.site, &cues, &mut squares);
     }
     // Each lineage's cue against its own best square, weighted by its preference.
     let mut best = vec![0.0f64; lineages.len()];

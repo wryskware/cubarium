@@ -476,6 +476,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe.
     cubarium_voxel::voxel_phase!(Crowns, { flora.refresh_crowns(Some(world)) });
+    // The field's showing likewise, its changed cells onto the consumers' dirty list.
+    cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown(&flora.config, &mut flora.field) });
     #[cfg(feature = "profile")]
     {
         use cubarium_voxel::profile::{Count, add};

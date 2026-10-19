@@ -105,7 +105,9 @@ pub use layers::{
     Layer, LayerKind, MAX_FOLIAGE_LAYERS, Profile, StandLayer, disc_offset, shade_share, trunk_offsets,
 };
 pub use step::upkeep_factor;
-pub use groundcover::{CoverStock, CoverTotals, FieldCell, GroundCover, SeedDensity};
+pub use groundcover::{
+    CoverStock, CoverTotals, FieldCell, FieldCursor, GroundCover, SeedDensity, Shown, stock_reach,
+};
 pub use step::pollinated_share;
 /// The germination predicate the model itself uses, gate by gate, for a caller outside a
 /// tick (a harness picking founder columns, a diagnosis of which gate is shut):
@@ -6387,6 +6389,24 @@ impl Flora {
     /// its ceiling, and the defence answers a browser's bites.
     pub fn take_foliage_by_insects(&mut self, site: Site, want: f64) -> Option<TakenFoliage> {
         self.withdraw_foliage(site, FaceLayer::Plant, want, None, false)
+    }
+
+    /// **A grazer's bite of the ground-cover field** (GROUNDCOVER-3, `Meal::Field`, Wrysk's
+    /// D4): up to `want` of `species`' foliage on the field cell `site`, from the layers
+    /// whose cell lies in `layers` (the mouth's band), above their grazing floors and after
+    /// the stock's induced defence, which the bite then raises ([`groundcover`]'s `bite`).
+    /// Booked exactly as a stand's bite: `consumed_*_out` and `foliage_taken`. `None`,
+    /// booking nothing, when there is nothing to take.
+    pub fn take_field_foliage(
+        &mut self,
+        site: Site,
+        species: Species,
+        want: f64,
+        layers: &std::ops::RangeInclusive<i64>,
+    ) -> Option<Taken> {
+        let (organic, mineral, energy) = groundcover::bite(&self.config, &mut self.field, site, species, want, layers)?;
+        self.ledger.foliage_taken[species.index()] += organic;
+        Some(self.book_consumed(Taken { organic, mineral, energy }))
     }
 
     /// Take exposed living mycelium from the fungal place, with mineral pro rata.
