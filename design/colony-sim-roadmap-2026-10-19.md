@@ -389,11 +389,14 @@ Asked one at a time; recommendations are provisional.
 - **Lore (Wrysk, 2026-10-19, "fyi for lore"):** "this is gonna be like a weird astroid belt around a
   red dwarf so we can think of each asteroid as its own micro world. and somehow theres gravity and
   atmosphere.. lol". Each map is one asteroid, a world of its own.
-- **Q2 in discussion (2026-10-19):** he'd pictured humans, but sees that smaller fits this world and
-  keeps the animals dangerous: "like if frondgraders are kinda cow sized.. and veilhounds liek
-  saberteeth... loftstriders as mammoths. where would 1m, or 8 vox tall land them?" Sim heights
-  today: frondgrazer 0.375 m (0.75 m long), Veilhound 0.6 m (1.4 m long), loftstrider 3.4 m,
-  seedporter 0.2 m (0.5 m long).
+- **Q2, size (2026-10-19): about 1 m, 8 voxels tall.** He'd pictured humans, but sees that smaller fits
+  this world and keeps the animals dangerous: "like if frondgraders are kinda cow sized.. and veilhounds
+  liek saberteeth... loftstriders as mammoths. where would 1m, or 8 vox tall land them?" Then, on the
+  drawn models: "seedporter models are more than 2 voxels high? liek their heads alone are 2 voxels. 1m
+  seems about right to me then." Drawn model heights (0.125 m voxels): frondgrazer 4, Veilhound 6,
+  lanternjaw 5, perched seedporter 9 (incl. tail), loftstrider 28; the sim's body boxes are smaller
+  (seedporter 0.2 m). Colonists are humanoid settlers by his picture; the look is his (a rough model and
+  lineup were requested, COLONIST-ROUGH). At ~13 kg, 100 colonists eat roughly what 30 people would.
 
 ## 9. Risks, and what not to build
 
