@@ -6,10 +6,11 @@
 //! shared phase, sense or rule of another body sees it ([`crate::anchored`]).
 //!
 //! COLONY C2 is its physiology, a three-line budget on the larva field's clock (plan §3):
-//! - **kills**: every colony reaching a larva host has a per-larva hazard ([`hazards`], the
-//!   Holling form the model was calibrated on); the host loses `1 − exp(−Σh·dt)` of every
-//!   cohort, eggs included ([`crate::larva::colony_take`]), split among the colonies by
-//!   hazard, so the step is order-free;
+//! - **kills**: the colony whose territory holds a larva host ([`territories`]) has a
+//!   per-larva hazard on it ([`hazards`], the Holling form the model was calibrated on); the
+//!   host loses `1 − exp(−Σh·dt)` of every cohort, eggs included
+//!   ([`crate::larva::colony_take`]), split among the colonies by hazard, so the step is
+//!   order-free;
 //! - **brood**: `colony_yield` of a kill's organic matter (and the top-up) enters a 3-stage
 //!   brood of `brood_s / 3` each, whose last stage becomes workers; what a kill does not make
 //!   brood goes to the host's litter;
@@ -31,7 +32,7 @@
 //! seedporters are never deterred ([`guard_of`]).
 //!
 //! COLONY C5 is its mind: the phase builds its own observation (the manifest's 76 inputs,
-//! Host slots nearest first with the home host first), samples its controller on its period
+//! Host slots of its territory nearest first with the home host first), samples its controller on its period
 //! (a brain's [`crate::Controller::decide`] with the Host slots as place rows, or
 //! [`crate::ColonyKeeper`]), writes its intent record, and gates each action by the held
 //! intent: `focus` under forage ([`hunts`]), `defend` under defend, the release under bud
@@ -66,7 +67,8 @@ pub struct ColonyTable {
     pub brood_s: f64,
     /// The sap or fruit top-up, workers per leaf square metre of the home host.
     pub sap_workers_per_m2: f64,
-    /// Its reach: every larva host within this many metres of the nest, wrapped horizontally.
+    /// Its reach: every larva host within this many metres of the nest, wrapped horizontally,
+    /// that no nearer colony holds ([`territories`]).
     pub forage_m: f64,
     /// Its efficiency on a host in reach other than its own.
     pub vine_efficiency: f64,
@@ -385,9 +387,39 @@ fn nearest_unguarded(
         .map(|(_, h)| h)
 }
 
+/// **Territories** (Wrysk 2026-10-19: "ants are pretty territorial normally"; the plan's
+/// model hunts each host by its nearest nest): which of `nests` (id, home, nest site) hunts
+/// each of `hosts`. A colony's home is its own; any other host goes to the nearest nest within
+/// `forage_m` of its site (ties to the lower id), or to none. So no larva host is hunted by
+/// two colonies at once, and overlapping reaches split the ground instead of stacking hazard.
+fn territories(
+    nests: &[(u64, LarvaHost, Site)],
+    hosts: impl IntoIterator<Item = (LarvaHost, Site)>,
+    t: &ColonyTable,
+    voxel_m: f64,
+    ring: f64,
+) -> BTreeMap<LarvaHost, u64> {
+    let mut out = BTreeMap::new();
+    for (k, s) in hosts {
+        let owner = nests.iter().filter(|n| n.1 == k).map(|n| n.0).min().or_else(|| {
+            nests
+                .iter()
+                .map(|&(id, _, at)| (site_distance(at, s, voxel_m, ring), id))
+                .filter(|(d, _)| *d <= t.forage_m)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|(_, id)| id)
+        });
+        if let Some(id) = owner {
+            out.insert(k, id);
+        }
+    }
+    out
+}
+
 /// **Each colony's hazards** (plan §3), at the layer's state now: for colony body `i`, every
-/// larva host in its reach (site within `forage_m` of its nest) and its per-larva hazard per
-/// second, `h = eff · a · W / (LA + a · Th · Σ eff·L)` — the plan's
+/// larva host in its territory ([`territories`] over the colonies not in `skip`: its home,
+/// and every host within `forage_m` of its nest no nearer colony holds) and its per-larva
+/// hazard per second, `h = eff · a · W / (LA + a · Th · Σ eff·L)` — the plan's
 /// `eff · a · W / LA / (1 + a · Th · Σ eff·L / LA)` multiplied through by `LA`, so a
 /// stripped home (`LA` 0) leaves it handling-bound and finite. `eff` is 1 on its own host
 /// and `vine_efficiency` on any other, `W` its workers, `LA` its home host's leaf area
@@ -413,6 +445,13 @@ fn hunts(fauna: &Fauna, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize,
     } else {
         BTreeMap::new()
     };
+    let nests: Vec<(u64, LarvaHost, Site)> = fauna
+        .animals
+        .iter()
+        .filter(|a| is_colony(a) && !skip.contains(&a.id))
+        .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
+        .collect();
+    let owner = territories(&nests, hosts.iter().map(|&(k, s, _)| (k, s)), &t, v, ring);
     let mut out = Vec::new();
     for (i, a) in fauna.animals.iter().enumerate() {
         let Some(Anchor { host: home }) = a.anchor else { continue };
@@ -422,7 +461,7 @@ fn hunts(fauna: &Fauna, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize,
         let w = workers(&fauna.config, a);
         let reach: Vec<(LarvaHost, f64, f64)> = hosts
             .iter()
-            .filter(|(_, s, _)| site_distance(a.site, *s, v, ring) <= t.forage_m)
+            .filter(|(k, _, _)| owner.get(k) == Some(&a.id))
             .map(|&(k, _, n)| (k, if k == home { 1.0 } else { t.vine_efficiency.max(0.0) }, n))
             .collect();
         if reach.is_empty() {
@@ -448,8 +487,8 @@ fn hunts(fauna: &Fauna, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize,
     out
 }
 
-/// Each colony reaching `host` and its per-larva hazard `h_c` per second (plan §3), at the
-/// current state: what the colony step takes `1 − exp(−Σ h_c · dt)` of every cohort on `host`
+/// The colony hunting `host` (at most one: [`territories`]) and its per-larva hazard `h_c`
+/// per second (plan §3), at the current state: what the colony step takes `1 − exp(−Σ h_c · dt)` of every cohort on `host`
 /// by, split by `h_c / Σ h_c`.
 pub fn hazards(fauna: &Fauna, fv: &FloraView<'_>, host: LarvaHost) -> Vec<(u64, f64)> {
     hunts(fauna, fv, &BTreeSet::new())
@@ -524,6 +563,8 @@ struct Scene {
     guarded: BTreeSet<LarvaHost>,
     /// Every colony's id and nest site.
     nests: Vec<(u64, Site)>,
+    /// Which colony holds each host ([`territories`] over every colony).
+    owner: BTreeMap<LarvaHost, u64>,
 }
 
 impl Scene {
@@ -541,6 +582,13 @@ impl Scene {
         for (k, h) in fauna.larvae.hosts() {
             hosts.entry(*k).or_insert(h.site);
         }
+        let homes: Vec<(u64, LarvaHost, Site)> = fauna
+            .animals
+            .iter()
+            .filter(|a| is_colony(a))
+            .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
+            .collect();
+        let owner = territories(&homes, hosts.iter().map(|(k, s)| (*k, *s)), t, v, ring);
         Scene {
             ring,
             v,
@@ -549,19 +597,21 @@ impl Scene {
             targets: guardable(fv, t, &vines),
             guarded: guarded.clone(),
             nests: fauna.animals.iter().filter(|a| is_colony(a)).map(|a| (a.id, a.site)).collect(),
+            owner,
         }
     }
 
-    /// A colony's Host slots: its home first (distance 0), then every other host within
-    /// `forage_m` of its nest, nearest first (ties by host), at most `n`.
-    fn slots(&self, home: LarvaHost, site: Site, t: &ColonyTable, n: usize) -> Vec<(LarvaHost, Site, f64)> {
+    /// Colony `id`'s Host slots: its home first (distance 0), then every other host of its
+    /// territory ([`territories`]: within `forage_m` of its nest, no nearer colony's),
+    /// nearest first (ties by host), at most `n`. So its forage focus only ever falls on
+    /// ground it hunts.
+    fn slots(&self, id: u64, home: LarvaHost, site: Site, n: usize) -> Vec<(LarvaHost, Site, f64)> {
         let mut out = vec![(home, site, 0.0)];
         let mut rest: Vec<(LarvaHost, Site, f64)> = self
             .hosts
             .iter()
-            .filter(|(h, _)| **h != home)
+            .filter(|(h, _)| **h != home && self.owner.get(*h) == Some(&id))
             .map(|(h, s)| (*h, *s, site_distance(site, *s, self.v, self.ring)))
-            .filter(|(_, _, d)| *d <= t.forage_m)
             .collect();
         rest.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
         out.extend(rest);
@@ -655,6 +705,8 @@ fn observe(
                     proximity(d, t.forage_m),
                     level(larvae_of(h, false), 1.0),
                     c01(foliage_fraction(fv, h).unwrap_or(0.0)),
+                    // Always 0 under territories (another colony's home is never in this
+                    // one's slots); kept for the manifest's layout.
                     f64::from(h != home && scene.guarded.contains(&h)),
                     f64::from(matches!(h, LarvaHost::Vine(_))),
                 ]);
@@ -710,7 +762,7 @@ fn sample(fauna: &mut Fauna, flora: &Flora, i: usize, scene: &Scene) -> bool {
     let menu = intent::menu_of(Founder::Colony);
     let n_body = (manifest.kin_slots + manifest.threat_slots + manifest.prey_slots) as usize;
     let n_slots = manifest.place_slots as usize;
-    let slots = scene.slots(home, a.site, &t, n_slots);
+    let slots = scene.slots(a.id, home, a.site, n_slots);
     let bud = nearest_unguarded(&scene.targets, &scene.guarded, a.site, &t, scene.v, scene.ring)
         .and_then(|h| scene.targets.iter().find(|x| x.0 == h).map(|x| (h, x.1)));
     let bud_valid = pool_full(&t, swarm_pool(&a)) && bud.is_some();
