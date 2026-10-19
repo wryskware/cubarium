@@ -1195,7 +1195,11 @@ an already isolated prey). The heuristics add local memory:
     - Read: the top layer has nothing to find at random or hunting moments, which fits PG-V3
       learning nothing. The brain's 4–8 a body deficit at the checks has to come from the bottom
       layer (how the learned body runs a chase), or from the checks repeating the same seeds.
-      Next: split the deficit with a check arm of the clone's top over the rules' movement.
+    - The checks, split by seed: the gap is eating. The rules kill a frondgrazer on seeds 24 and
+      26 and eat 257 and 159 of them. Over the 12 checks the brain made about 30 kills
+      (frondgrazers, bellwings, seedporters) and ate about 0. VH-FEED
+      (`design/handoffs/vh-feed-2026-10-18.md`) asks why the brain-driven hounds kill and don't
+      eat.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
