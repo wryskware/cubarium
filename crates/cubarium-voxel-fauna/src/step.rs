@@ -310,7 +310,10 @@ pub(crate) fn read(
         // BRAIN-NEXT: the dry-run teachers read the layer as it stands before the stage,
         // after it, on a copy (`crate::dry`); the stage itself runs as without them.
         let before = crate::dry::before(fauna);
+        // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
+        fauna.nest.open();
         controllers(fauna, &view, flora, senses, &start.sky, threads, None);
+        fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
         }
@@ -965,8 +968,10 @@ fn circadian(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora:
         {
             let a = &mut fauna.animals[i];
             if leaning {
-                let p = phys.rhythm.chance(fauna.horizon, dark_face);
-                let left = crate::rhythm::advance(&phys.rhythm, a.rest_ticks, p, hours, seed, a.id, tick);
+                // TEMPERAMENT: a restless body's bouts are shorter.
+                let rhythm = crate::temperament::Dials::of(&fauna.config, a).rhythm(&phys.rhythm);
+                let p = rhythm.chance(fauna.horizon, dark_face);
+                let left = crate::rhythm::advance(&rhythm, a.rest_ticks, p, hours, seed, a.id, tick);
                 if a.rest_ticks == 0 && left > 0 {
                     fauna.ledger.rest_bouts_by_founder[founder.index()] += 1;
                 }
@@ -2603,7 +2608,8 @@ pub(crate) fn pace(fauna: &mut Fauna, i: usize, seed: u64, src: crate::Steer, ac
     let Some(founder) = a.founder else {
         return actions;
     };
-    let cadence = fauna.config.founder(founder).cadence;
+    // TEMPERAMENT: a restless body pauses less.
+    let cadence = crate::temperament::Dials::of(&fauna.config, a).cadence(&fauna.config.founder(founder).cadence);
     let own = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave);
     let footed = matches!(a.mobility.mode, crate::MobilityMode::Ground | crate::MobilityMode::Wall | crate::MobilityMode::Climb);
     let moving = actions.forward > fauna.config.teachers.forage_stay_forward.max(0.0);
@@ -5542,6 +5548,9 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     let mut newborns: Vec<Animal> = Vec::new();
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
+    // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
+    // appends a clutch.
+    fauna.nest.open();
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -5553,6 +5562,7 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
             crate::BirthMode::Eggs => lay(fauna, i, view, flora, &sc, &rule),
         }
     }
+    fauna.nest.close();
     hatch(fauna, view, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     crate::larva::step_field(fauna, view, flora, &mut newborns);
@@ -5712,6 +5722,7 @@ fn gestate(
         r.organic_given[f.index()] += e.organic;
     }
     let (site, species, pose, founder, pack, mother) = (a.site, a.species, a.pose, a.founder, a.pack, a.id);
+    let dials = a.temperament;
     // A litter's parcel is split evenly; the last young takes what division left, so the
     // parcels sum to the escrow exactly.
     let young = e.young.max(1);
@@ -5741,6 +5752,7 @@ fn gestate(
             sc.body_min,
             share,
             sc.lifespan_median_s,
+            Some(dials),
         );
         // SP-NURSE: the young knows its mother ([`crate::nurse`]).
         n.mother = Some(mother);
@@ -5792,7 +5804,7 @@ pub(crate) fn whelp(fauna: &mut Fauna, view: &VoxelView<'_>, pack: u64, young: u
     if let (Some(r), Some(f)) = (&mut fauna.census_readout, a.founder) {
         r.organic_given[f.index()] += paid.organic;
     }
-    let (species, founder, mut pose) = (a.species, a.founder, a.pose);
+    let (species, founder, mut pose, dials) = (a.species, a.founder, a.pose, a.temperament);
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(den, v);
     pose.x = x;
@@ -5802,7 +5814,7 @@ pub(crate) fn whelp(fauna: &mut Fauna, view: &VoxelView<'_>, pack: u64, young: u
     let f = 1.0 / f64::from(young);
     for _ in 0..young {
         let share = Taken { organic: paid.organic * f, mineral: paid.mineral * f, energy: paid.energy * f };
-        let mut n = newborn(fauna, (species, founder), (den, pose), sc.body_min, share, sc.lifespan_median_s);
+        let mut n = newborn(fauna, (species, founder), (den, pose), sc.body_min, share, sc.lifespan_median_s, Some(dials));
         n.pack = Some(crate::PackMember { pack, pup: true, calling_ticks: 0 });
         n.mother = Some(breeder);
         ids.push(n.id);
@@ -5930,8 +5942,15 @@ pub(crate) fn newborn(
     body_min: f64,
     parcel: Taken,
     lifespan_median_s: f64,
+    mother: Option<crate::Temperament>,
 ) -> Animal {
     let id = fauna.ledger.births;
+    // TEMPERAMENT: its mother's dials (or its clutch's) with a nudge, or fresh blood.
+    let salt = crate::lifespan_salt(site, fauna.tick);
+    let temperament = match founder {
+        Some(f) => crate::temperament::at_birth(&fauna.config.founder(f).temperament, mother, id, salt),
+        None => crate::Temperament::NEUTRAL,
+    };
     fauna.ledger.births += 1;
     fauna.ledger.born += 1;
     if let Some(f) = founder {
@@ -5989,6 +6008,7 @@ pub(crate) fn newborn(
         bout: None,
         hunt: crate::HuntMemory::default(),
         mother: None,
+        temperament,
         intent: crate::IntentRecord::default(),
         kick: crate::kick::KickState::default(),
         stance: 0,
@@ -6007,7 +6027,7 @@ mod birth_accounting_tests {
         let site = Site { x: 1, y: 1, z: 1 };
         let a = newborn(&mut fauna, (crate::Species::Frondgrazer, Some(founder)),
             (site, crate::Pose::at_site(site, 0.25)), 0.01,
-            Taken { organic: 0.02, mineral: 0.001, energy: 0.1 }, 100.0);
+            Taken { organic: 0.02, mineral: 0.001, energy: 0.1 }, 100.0, None);
         assert_eq!(a.founder, Some(founder));
         assert!(fauna.view().animals.is_empty(), "creation counter is independent of survivors");
         assert_eq!(fauna.born_by_founder()[founder.index()], 1);
@@ -6407,6 +6427,7 @@ fn lay(
     a.reproduction.surplus_ticks = 0;
     a.reproduction.window.reset();
     a.reproduction.clutch_wait_ticks = 0;
+    let dials = Some(a.temperament);
     let laid_tick = fauna.tick;
     if let Some(at) = larva_at {
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy });
@@ -6440,6 +6461,7 @@ fn lay(
                 wet_ticks: 0,
                 dry_ticks: 0,
                 face: None,
+                temperament: dials,
             });
             fauna.ledger.eggs_laid += 1;
         }
@@ -6456,6 +6478,7 @@ fn lay(
             wet_ticks: 0,
             dry_ticks: 0,
             face: vine.map(|(f, _)| f),
+            temperament: dials,
         });
         fauna.ledger.eggs_laid += u64::from(eggs);
     }
@@ -6959,24 +6982,8 @@ fn nest_crowded_at(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, view: &
     if !(r > 0.0) {
         return false;
     }
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    let near = |x: f64, z: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
-        dx * dx + dz * dz <= r * r
-    };
-    let mut n: u64 = fauna
-        .animals
-        .iter()
-        .filter(|a| a.id != me && a.founder == Some(f) && near(a.pose.x, a.pose.z))
-        .count() as u64;
-    for c in fauna.clutches.iter().filter(|c| c.lineage == f && c.dormancy.is_none()) {
-        let (x, z) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
-        if near(x, z) {
-            n += u64::from(c.count);
-        }
-    }
-    n > u64::from(rule.nest_crowd_max)
+    // NEST-INDEX: the lineage's bucket grid inside the tick's windows, else the scan.
+    crate::nest_index::count(fauna, me, f, px, pz, r, view) > u64::from(rule.nest_crowd_max)
 }
 
 /// A clutch whose face the terrain took away, or that standing water has covered deeper
@@ -7128,6 +7135,7 @@ fn hatchling(
         body_min,
         parcel,
         lifespan_median_s,
+        c.temperament,
     );
     if let Some((face, _)) = cling {
         young.mobility.mode = crate::MobilityMode::Perched;
@@ -7624,6 +7632,9 @@ mod shredder_nest_tests;
 #[cfg(test)]
 #[path = "shred_nest_tests.rs"]
 mod shred_nest_tests;
+#[cfg(test)]
+#[path = "nest_index_off_tests.rs"]
+mod nest_index_off_tests;
 #[cfg(test)]
 #[path = "generation_tests.rs"]
 mod generation_tests;

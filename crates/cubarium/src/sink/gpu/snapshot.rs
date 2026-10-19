@@ -42,9 +42,10 @@ use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, Fl
 /// the grid once every this many snapshots.
 pub const PORE_SWEEP: u32 = 16;
 
-/// The copier copies the soil buckets on one fill in this many: a wide world's are about
-/// 12 MB, and the pack's own sweep already lets soil wetness on screen trail the world by
-/// [`PORE_SWEEP`] ticks. Presentation only.
+/// The copier copies the soil buckets on one fill in this many, or in every `sweep` fills
+/// when its pore sweep is shorter: a wide world's are about 12 MB, and the pack's own sweep
+/// already lets soil wetness on screen trail the world by that many ticks, so a sweep of 1
+/// still draws exactly what the world draws. Presentation only.
 pub const SOIL_EVERY: u64 = 4;
 
 /// One tick's world as the pack reads it ([`self`]).
@@ -194,6 +195,8 @@ pub struct SnapshotCopier {
     whole: bool,
     /// Fills so far ([`SOIL_EVERY`]).
     fills: u64,
+    /// The soil buckets are copied on one fill in this many: [`SOIL_EVERY`], at most `sweep`.
+    soil_every: u64,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -211,6 +214,7 @@ impl SnapshotCopier {
             last_tick: None,
             whole: true,
             fills: 0,
+            soil_every: SOIL_EVERY.min(u64::from(sweep.max(1))),
         }
     }
 
@@ -265,7 +269,7 @@ impl SnapshotCopier {
         } else {
             snap.pore_ranges.clear();
         }
-        let copy_soil = self.whole || self.fills.is_multiple_of(SOIL_EVERY) || snap.soil_copy == 0;
+        let copy_soil = self.whole || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
         self.fills += 1;
         if self.whole || n == 0 {
             snap.pore_ranges.clear();

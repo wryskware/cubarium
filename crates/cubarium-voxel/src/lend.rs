@@ -39,8 +39,9 @@ impl World {
     /// **The start of an overlapped tick**: make this world, a **read copy**, read exactly
     /// as `live` does through a [`crate::VoxelView`] — without copying the water. `live`'s
     /// free and pore arrays are **swapped** in, which costs nothing, and every other field
-    /// a view reads is copied: the stores, the clock, the ledger, the named cells, and —
-    /// when `terrain_version` says it moved — the terrain with its solid-column mask. That
+    /// a view reads is copied: the stores, the clock, the ledger, the named cells, the wet
+    /// set, and — when `terrain_version` says it moved — the terrain with its solid-column
+    /// mask and edit log. That
     /// is the trust flora's sky cache already places in `terrain_version`.
     ///
     /// `live` is left holding this copy's **stale** water until
@@ -69,6 +70,13 @@ impl World {
             self.material.clone_from(&live.material);
             self.solid.bits.clone_from(&live.solid.bits);
         }
+        if self.solid_log.version() != live.solid_log.version() || terrain {
+            self.solid_log.clone_from(&live.solid_log);
+        }
+        // The wet set describes the free water swapped in below, so it travels with it: a
+        // view of this copy answers `wet_cells` for the water it holds, not the water of
+        // the tick it was cloned on.
+        self.wet.copy_from(&live.wet);
         std::mem::swap(&mut self.free, &mut live.free);
         std::mem::swap(&mut self.soil, &mut live.soil);
 

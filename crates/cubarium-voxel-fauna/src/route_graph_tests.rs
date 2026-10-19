@@ -286,3 +286,68 @@ fn a_route_field_lasts_until_its_graph_changes() {
     assert!(!Arc::ptr_eq(&field1, &field0), "a changed graph recomputes the field");
     assert_eq!(*field1, g1.distances(goal1, 40), "the field is the new graph's");
 }
+
+/// PATH-S1: the terrain graph keys on solidity (`VoxelView::solid_cache_key`), not on every
+/// material change. Soil turned to rock (and back), and same-material writes, move the
+/// terrain version and rebuild no terrain graph — and the kept graph is still the fresh build,
+/// so solidity really is all the graph reads. One cell dug out rebuilds each lineage's
+/// terrain graph exactly once. A cloned world and a decoded world read under keys of their
+/// own: each rebuilds every lineage, and its graph is its own fresh build. Catches the route
+/// cache still keyed on `terrain_version` (rebuilding on soil ↔ rock), a solid key that misses
+/// a flip (a stale graph after the dig), and a key shared across worlds.
+#[test]
+fn the_terrain_graph_is_rebuilt_exactly_when_solidity_moves() {
+    let (mut world, pond) = world(5);
+    let mut fauna = Fauna::new(config());
+    let mut last: Vec<Option<(Arc<RouteGraph>, RouteGraph)>> = (0..Founder::COUNT).map(|_| None).collect();
+    let mut tally = Tally::default();
+    let lineages = Founder::COUNT as u64;
+    check(&mut fauna, &world, &mut last, &mut tally, "start");
+    let builds = fauna.route_stats().terrain_builds;
+    assert_eq!(builds, lineages, "one terrain graph per lineage");
+    // Non-flips: every top soil cell of a band across the strip to rock, then half of them
+    // back to soil, written twice, and one back to rock.
+    let (solid0, terrain0) = (world.solid_version(), world.terrain_version());
+    let top = |world: &World, x: u32, z: u32| (1..H).rev().find(|&y| world.view().is_solid(i64::from(x), y, z));
+    let band: Vec<(u32, u32, u32)> = (0..W)
+        .flat_map(|x| (0..D).step_by(3).map(move |z| (x, z)))
+        .filter_map(|(x, z)| top(&world, x, z).map(|y| (x, y, z)))
+        .filter(|&(x, y, z)| world.view().material_at(i64::from(x), y, z) == Material::Soil)
+        .collect();
+    assert!(band.len() > W as usize, "fixture: a band of top soil ({} cells)", band.len());
+    for &(x, y, z) in &band {
+        set(&mut world, x, y, z, Material::Rock);
+    }
+    for &(x, y, z) in band.iter().step_by(2) {
+        set(&mut world, x, y, z, Material::Soil);
+        set(&mut world, x, y, z, Material::Soil);
+    }
+    let (x0, y0, z0) = band[1];
+    set(&mut world, x0, y0, z0, Material::Rock);
+    check(&mut fauna, &world, &mut last, &mut tally, "rock back to soil, and repeats");
+    assert!(world.terrain_version() > terrain0, "fixture: the terrain version moved");
+    assert_eq!(world.solid_version(), solid0, "no write flipped solidity");
+    assert_eq!(fauna.route_stats().terrain_builds, builds, "soil ↔ rock rebuilds no terrain graph");
+    // One flip: a cell dug out of the ground beside the pond.
+    let (dx, dz) = ((pond.x0 + pond.w / 2) % W, pond.z0 + pond.d + 1);
+    let dy = top(&world, dx, dz).expect("fixture: ground beside the pond");
+    set(&mut world, dx, dy, dz, Material::Air);
+    assert_eq!(world.solid_version(), solid0 + 1, "fixture: one flip");
+    check(&mut fauna, &world, &mut last, &mut tally, "dig");
+    assert_eq!(fauna.route_stats().terrain_builds, builds + lineages, "one flip rebuilds each lineage once");
+    // A clone and a decoded copy: same terrain, their own keys.
+    for (name, other) in [("clone", world.clone()), ("decoded", World::load(&world.save()).expect("round trip"))] {
+        let before = fauna.route_stats().terrain_builds;
+        fauna.tick += 1;
+        let view = other.view();
+        for f in Founder::ALL {
+            let graph = fauna.routes(&view, f);
+            // The same terrain and water as `world`, whose kept graph was checked fresh above.
+            let (_, fresh) = last[f.index()].as_ref().expect("checked");
+            if let Some(d) = graph.differs_from(fresh) {
+                panic!("{name}: {f:?}'s graph is not the original world's: {d}");
+            }
+        }
+        assert_eq!(fauna.route_stats().terrain_builds, before + lineages, "a {name} world rebuilds every lineage");
+    }
+}

@@ -104,6 +104,10 @@ mod gait;
 pub use gait::Sprint;
 pub mod rhythm;
 pub use rhythm::{Cadence, Horizon, Pace, Rhythm};
+pub mod temperament;
+pub use temperament::{Temperament, TemperamentTable};
+#[cfg(test)]
+mod temperament_tests;
 pub use step::jump::{DropRule, WadeRule};
 pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
@@ -118,6 +122,10 @@ mod registry;
 pub use registry::registry;
 mod senses;
 mod snapshot;
+mod nest_index;
+/// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
+#[cfg(feature = "profile")]
+pub use nest_index::profile as nest_profile;
 mod step;
 mod still;
 pub use still::{still_reason, still_reason_of};
@@ -1245,6 +1253,10 @@ pub struct Animal {
     /// while the young is dependent and the mother is alive.
     #[serde(default)]
     pub mother: Option<u64>,
+    /// **Its temperament** (TEMPERAMENT, [`crate::temperament`]): its three dials, drawn once at
+    /// birth or introduction and fixed for life. The rules read it as the body's own state.
+    #[serde(default)]
+    pub temperament: Temperament,
     /// **Its intent record** (CONTRACTS, [`crate::intent`]): the proposal, the held intent,
     /// its subject and hold, the executed actions and any physical override. Records only:
     /// no rule reads it.
@@ -1822,6 +1834,11 @@ pub struct Clutch {
     /// fall. `None` for a clutch on its support face.
     #[serde(default)]
     pub face: Option<cubarium_voxel_flora::Face>,
+    /// **The layer's temperament** (TEMPERAMENT, [`crate::temperament`]): the scores of the
+    /// body that laid it, which its hatchlings inherit; `None` for eggs placed or buried by
+    /// hand (their hatchlings draw fresh).
+    #[serde(default)]
+    pub temperament: Option<Temperament>,
 }
 
 impl Clutch {
@@ -4703,6 +4720,10 @@ pub struct Fauna {
     /// state: not saved.
     #[serde(skip)]
     pub(crate) nest_trips: FxHashMap<u64, NestTrip>,
+    /// NEST-INDEX: the nest-site brake's crowd grid and the window it may be read in
+    /// ([`nest_index::NestWindow`]). Not saved.
+    #[serde(skip)]
+    pub(crate) nest: nest_index::NestWindow,
     /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
@@ -4970,7 +4991,8 @@ pub const SEED_VOID_LOG_MAX: usize = 65_536;
 /// ROUTE-GRAPH: one lineage's walking graph and what keeps it current ([`Fauna::routes`]).
 #[derive(Clone, Debug)]
 pub(crate) struct RouteCache {
-    /// The world and terrain version the terrain graph was built on.
+    /// The world and solid version the terrain graph was built on
+    /// ([`VoxelView::solid_cache_key`]).
     terrain_key: (u64, u64),
     terrain: std::sync::Arc<encounter::RouteTerrain>,
     /// Per terrain node, whether the adult waded its water at the last check.
@@ -5091,8 +5113,9 @@ impl Fauna {
     /// [`FaunaConfig::walking_graph`] builds from `view`, kept rather than rebuilt. One cache
     /// per lineage, whichever asks ([`RouteCache`]):
     ///
-    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when the terrain
-    ///   changes (`VoxelView::terrain_cache_key`: the world and its `terrain_version`);
+    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when solidity
+    ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
+    ///   rock change reads the same to every node and edge test, PATH-S1);
     /// - once a tick (the world's and this layer's), the nodes' water is read against the
     ///   adult's wade depth, and the graph is re-derived only when a node's wadeability
     ///   changed.
@@ -5104,7 +5127,7 @@ impl Fauna {
     /// tick. A view with no terrain key (terrain alone) is built afresh every call.
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
         let now = (view.tick, self.tick);
-        let Some(key) = view.terrain_cache_key() else {
+        let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };
@@ -5406,6 +5429,7 @@ impl Fauna {
             flushes: FxHashMap::default(),
             wade_outs: [0; Founder::COUNT],
             nest_trips: FxHashMap::default(),
+            nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_quests: std::collections::BTreeMap::new(),
             host_switch: HostSwitchTally::default(),
@@ -6370,6 +6394,7 @@ impl Fauna {
                 wet_ticks: 0,
                 dry_ticks: 0,
                 face: None,
+                temperament: None,
             });
             self.ledger.eggs_buried += 1;
             self.ledger.introduced_organic_in += organic;
@@ -6501,6 +6526,8 @@ impl Fauna {
             bout: None,
             hunt: crate::HuntMemory::default(),
             mother: None,
+            // TEMPERAMENT: a founder or an arrival draws its dials fresh over the whole range.
+            temperament: crate::temperament::fresh(self.ledger.births, lifespan_salt(site, self.tick)),
             intent: IntentRecord::default(),
             kick: kick::KickState::default(),
             stance: 0,

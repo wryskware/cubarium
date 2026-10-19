@@ -931,6 +931,9 @@ fn run(
     let mut steer_log = SteerLog::from_env(sim);
     let mut shredder_probe = sp_shredder_probe::Probe::new(sim);
     let mut tick_log = TickLog::from_env();
+    // TEMPERAMENT: each living lineage's dials (count, then mean and sd per trait) at the run's
+    // start, every world-hour and at its end. A dev log only.
+    temperament_lines(sim, "start");
     while tick < total_ticks {
         lj.before(sim);
         let attached_before = sim.fauna().view().ledger.riders_attached;
@@ -975,6 +978,9 @@ fn run(
                 vitals_time += start.elapsed();
             }
             print_row(minute, sim, ms, timing.patch_min);
+            if minute % 60 == 0 {
+                temperament_lines(sim, &format!("minute={minute}"));
+            }
             if let Some(t) = tick_log.as_mut() {
                 t.minute(minute, sim);
             }
@@ -1036,6 +1042,7 @@ fn run(
     forage_summary(sim);
     herd.summary(sim);
     rhythm_summary(sim, summary_start);
+    temperament_lines(sim, "end");
     let ledger = summary_start.fauna(sim.fauna().view().ledger);
     let shredder_intake: f64 = ledger.eaten_by_founder_food[Founder::Blind.index()].iter().sum();
     eprintln!("decay probe: shredder_intake_organic={shredder_intake:.6}");
@@ -1044,6 +1051,14 @@ fn run(
         "{}",
         lay_refusal_line(sim.fauna().lay_refusals_by_founder(), &ledger.nest_refusals_by_founder, &sim.fauna().nest_seek_tally())
     );
+}
+
+/// TEMPERAMENT's readout (never scored, never on the display): one `temperament:` line per
+/// living lineage at `at` ([`cubarium_voxel_fauna::temperament::lines`]).
+fn temperament_lines(sim: &Sim, at: &str) {
+    for line in cubarium_voxel_fauna::temperament::lines(sim.fauna().view().animals, at) {
+        eprintln!("{line}");
+    }
 }
 
 /// ROLES5's readout of why egg-layers did not lay (never scored), one line: per lineage

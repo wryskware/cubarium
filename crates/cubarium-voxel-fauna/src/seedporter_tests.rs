@@ -1053,7 +1053,9 @@ fn a_seedporter_gliding_off_a_vine_face_lands_once_and_does_not_relaunch() {
 fn a_hungry_seedporter_sees_vine_fruit_climbs_to_it_and_eats() {
     let (world, mut flora, faces) = vine_wall_in_fruit();
     assert!(flora.view().stands.is_empty(), "fixture: no stand fruit to distract it");
-    let cfg = FaunaConfig::default();
+    let mut cfg = FaunaConfig::default();
+    // TEMPERAMENT: today's rules (a restless loner's walk can outlast the 300 ticks).
+    crate::temperament::inert_all(&mut cfg);
     let body = cfg.founder(SP).adult_body();
     // Keep the nearest beads above a ground mouth, so eating requires a climb.
     for &face in &faces {

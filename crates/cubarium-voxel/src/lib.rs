@@ -31,6 +31,7 @@ pub mod config;
 /// live loop's chiplet. Execution only.
 pub mod cpus;
 /// Hydraulic erosion on a heightfield. Generation only; geological time is iterations.
+pub mod edit_log;
 pub mod erosion;
 pub mod generate;
 pub mod genome;

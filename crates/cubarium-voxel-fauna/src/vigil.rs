@@ -1154,8 +1154,10 @@ fn herd(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, r
     let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
-    let vg = phys.vigilance;
-    let hk = phys.hunker;
+    // TEMPERAMENT: its own flight, calm and hunker distances, its dials on the lineage's.
+    let dials = crate::temperament::Dials::of(&fauna.config, &a);
+    let vg = dials.vigilance(&phys.vigilance);
+    let hk = dials.hunker(&phys.hunker);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;
@@ -1392,7 +1394,7 @@ fn arboreal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
     let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
-    let vg = phys.vigilance;
+    let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&phys.vigilance);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;
@@ -1495,7 +1497,7 @@ pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: 
 fn freeze(fauna: &mut Fauna, i: usize, ring: f64) -> Option<Actions> {
     let a = fauna.animals[i];
     let founder = a.founder?;
-    let vg = fauna.config.founder(founder).vigilance;
+    let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&fauna.config.founder(founder).vigilance);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;

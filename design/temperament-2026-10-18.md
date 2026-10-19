@@ -92,7 +92,7 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
 
 - **Bold–shy:**
   - Veilhound: +`test_m`, −`commit_value`, +`give_up_wound`, +stall/give-up time, −`wound_cost`,
-    −`lie_up_wound`;
+    +`lie_up_wound` (corrected 2026-10-18: a bold hound lies up later; left unwired, §2);
   - loftstrider: −`flee_start_m`, −`keep_m`, +`w_guard`, −`w_move_off`, +`charge_m`,
     −`calm_margin_m`;
   - prey: −`flee_start_m`; frondgrazer: +`hunker.enter_m`;
@@ -147,3 +147,22 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
 - **Memory:**
   - wound memory: lying up (tactics.rs:962), kicker memory (`kick_memory_s`);
   - lanternjaw confidence: `hunt.success_boost` / `success_memory_s` (knobs.rs:862).
+
+## 2. As built (merged d9edf7b3, 2026-10-18)
+
+- `crates/cubarium-voxel-fauna/src/temperament.rs`: `Animal::temperament`, `Clutch::temperament`,
+  fauna SCHEMA 90. `effect` is the one place a score becomes a number; `Dials::<table>()`
+  overrides at each read site; config tables untouched. Knobs `temperament.{amplitude.*,
+  nudge_sd, fresh_share, inherit, scale.*}` per founder.
+- A knob two traits move (a hound's `give_up_stall_s`: bold up, restless down) adds the two
+  shifts and caps the sum at one amplitude (`Dials::mul2`), so call 3's ±40 % holds per number.
+- Left unwired: `lie_up_wound` (its `hunt_again_wound` pair and a raw read at tactics.rs ~988
+  would go out of step), `pack.chase_give_up_s` (old path, off under tactics), `test_floor`,
+  `deep_alone_scale`, `attack_explore`, and the fits-no-axis knobs.
+- Known gaps:
+  - **Bellwing young don't inherit.** They emerge from the larva field, which carries no
+    mother, so each draws fresh. Fixing it needs scores on the larva field (a layout change).
+  - Lanternjaw founders are buried eggs, so their hatchlings draw fresh, as founders do; later
+    clutches carry the layer's scores.
+- Check: `config/lab/specs/temperament-ab.toml` (8 seeds × 2 h, wide terrarium, on vs all
+  amplitudes 0), job 1018-234721-temperament-ab-4362.
