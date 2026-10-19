@@ -693,6 +693,10 @@ specify behaviour, not tuned numbers:
   the water table lands, because it ties the vine to the hydrology and gives a dry-season
   food refuge. The choice is his.
 
+  - **DECIDED by Wrysk 2026-10-18 (D8 + D9):** vine keeps its biology now with the event-driven
+    face pass (my call, unvetoed); then the rock-seep drinker: "i like the rock-seep drinker. we
+    can start it after." (after WATER-TABLE (b) lands).
+
 **Conflict flags.**
 - V4 (host-tapper) works against "vault trees to spread for sure" unless it is weak.
 - Option (b) or a coarse grid changes the look, which is his call.
