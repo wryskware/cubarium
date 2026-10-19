@@ -786,6 +786,10 @@ Each of these could consume the same edit log (§3.1) and per-chunk revisions.
 
 ## 11. Open decisions for Wrysk
 
+**DECIDED by Wrysk 2026-10-18 (D4):** "k i guess lets do (A)": build the exact slices S0–S7 after
+ROUTE-GRAPH merges; S8 (HPA* for unbounded queries) and its D1 wait for big-map work. He has
+questions on the hierarchy (ground + mesa in one chunk; terrain-sized zones) to settle before S2.
+
 Bring these to him one at a time.
 
 - **D1. Long-range distances.** Should unbounded queries (den homing, follow the leader,
