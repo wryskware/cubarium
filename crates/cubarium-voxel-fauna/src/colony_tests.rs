@@ -73,9 +73,13 @@
 //!   &FaunaConfig, a: &Animal) -> f64` (`body / worker_organic`), `colony::energy(a: &Animal)
 //!   -> f64` (`body + brood + swarm_pool`, organic units: the trainer's `E`).
 //! - `colony::hazards(fauna: &Fauna, fv: &FloraView<'_>, host: LarvaHost) -> Vec<(u64, f64)>`:
-//!   each colony reaching `host` and its per-larva hazard `h_c` (per second) at the current
+//!   the colony hunting `host` and its per-larva hazard `h_c` (per second) at the current
 //!   state, as §3's table defines it; the step takes `1 − exp(−Σ h_c · dt)` of every cohort
-//!   on `host` and splits it by `h_c / Σ h_c`.
+//!   on `host` and splits it by `h_c / Σ h_c`. **Territories** (Wrysk 2026-10-19) make that
+//!   at most one colony: a home is its own colony's; any other host the nearest nest's within
+//!   `forage_m` (ties to the lower id), or none; a colony dying for host loss in the step
+//!   owns nothing. A colony's Host slots are its territory (law 4 and the territory laws
+//!   after it).
 //! - `larva::colony_take(fauna: &mut Fauna, host: LarvaHost, fraction: f64) -> Option<Taken>`:
 //!   `fraction` of every cohort, eggs included; booked `LarvaLedger::eaten_colony` (count) and
 //!   `LarvaLedger::eaten_colony_out` (`Books`).
@@ -650,36 +654,77 @@ fn a_fed_colony_grows_only_after_its_brood_lag() {
     assert!(colony::brood(&a) < 0.05 * input, "in the end the brood is body: {} left of {input}", colony::brood(&a));
 }
 
-// ------------------------------------------------------------------ 4. order-free takes
+// ------------------------------------------------------------------ 4. order-free takes, territories
 
-/// Two crowned vaulttrees within `forage_m` of each other, larvae (hatched and eggs) on the
-/// first only; colonies of `w_a` and `w_b` workers on them, introduced in `order` (so their
-/// places in `animals` swap). Each colony's take of the shared host in one step (from its
-/// stores: turnover and top-up off) and the host's count before and after.
-fn shared_take(order: [usize; 2], w: [f64; 2]) -> ([f64; 2], f64, f64, [f64; 2], f64) {
+/// **fixture:** the reach the territory cases are laid out against, metres (16 voxels), so
+/// their geometry holds whatever the tuned `forage_m`.
+const REACH_M: f64 = 4.0;
+
+/// **fixture:** the colony's flows off but the attack (no worker death, no top-up, no swarm),
+/// its reach [`REACH_M`], and the larvae frozen, so a colony's stores change only by its kills.
+fn territory_config() -> FaunaConfig {
     let mut cfg = with_colony(|t| {
         t.worker_death_per_s = 0.0;
         t.sap_workers_per_m2 = 0.0;
         t.swarm_per_h = 0.0;
+        t.forage_m = REACH_M;
     });
     frozen_larvae(&mut cfg);
-    let world = world(40, 64, 16);
+    cfg
+}
+
+/// The organic matter of every cohort on `host`.
+fn host_organic(fauna: &Fauna, host: LarvaHost) -> f64 {
+    fauna.view().larvae.host(host).map_or(0.0, |h| h.organic())
+}
+
+/// The share of a kill's organic matter that enters the colony's brood.
+fn kill_yield(fauna: &Fauna) -> f64 {
+    table(fauna).colony_yield.clamp(0.0, 1.0)
+}
+
+/// What one colony step does on two crowned vaulttrees `nests` (colonies of `w` workers,
+/// introduced in `order`, so their ids and places in `animals` swap) and a third tree, the
+/// shared host, 1 m from the first nest and 2 m from the second, both within reach. Larvae
+/// (hatched and eggs) are on the shared host only.
+struct Shared {
+    /// The colonies' ids, by nest.
+    ids: [u64; 2],
+    /// `colony::hazards` on the shared host before the step.
+    hz: Vec<(u64, f64)>,
+    /// The shared host's larvae before and after the step.
+    n0: f64,
+    n1: f64,
+    /// Its organic matter taken in the step.
+    taken: f64,
+    /// Each colony's stored organic matter before the step and its gain over it, by nest.
+    e0: [f64; 2],
+    gain: [f64; 2],
+    dt: f64,
+    y: f64,
+}
+
+fn shared_take(order: [usize; 2], w: [f64; 2]) -> Shared {
+    let world = world(48, 64, 16);
     let mut flora = Flora::new(flora_config());
-    let trees = [vaulttree(&mut flora, &world, 18, 8), vaulttree(&mut flora, &world, 24, 8)];
-    let mut fauna = Fauna::new(cfg);
-    assert!(site_distance(&world, trees[0].0, trees[1].0) < table(&fauna).forage_m, "fixture: each reaches the other's tree");
-    let shared = LarvaHost::Stand(trees[0].1);
+    let nests = [vaulttree(&mut flora, &world, 18, 8), vaulttree(&mut flora, &world, 30, 8)];
+    let tree = vaulttree(&mut flora, &world, 22, 8);
+    let mut fauna = Fauna::new(territory_config());
+    let reach = table(&fauna).forage_m;
+    let d = nests.map(|n| site_distance(&world, n.0, tree.0));
+    assert!(d[0] < d[1] && d[1] < reach, "fixture: the shared host is nearer the first nest, and in both reaches: {d:?}");
+    let shared = LarvaHost::Stand(tree.1);
     let body = larva_body(&fauna);
-    larvae(&mut fauna, shared, trees[0].0, 120.0, body);
-    eggs(&mut fauna, shared, trees[0].0, 60.0);
+    larvae(&mut fauna, shared, tree.0, 120.0, body);
+    eggs(&mut fauna, shared, tree.0, 60.0);
     let mut ids = [0u64; 2];
     for &k in &order {
-        ids[k] = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(trees[k].1), w[k], 0.0);
+        ids[k] = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(nests[k].1), w[k], 0.0);
     }
-    let h = colony::hazards(&fauna, &flora.view(), shared);
-    let hz = ids.map(|id| h.iter().find(|(c, _)| *c == id).map_or(0.0, |(_, v)| *v));
+    let hz = colony::hazards(&fauna, &flora.view(), shared);
     let e0 = ids.map(|id| stores(&animal(&fauna, id))[0]);
     let n0 = host_count(&fauna, shared);
+    let o0 = host_organic(&fauna, shared);
     let cohorts0: Vec<f64> = fauna.view().larvae.host(shared).expect("larvae").cohorts.iter().map(|c| c.count).collect();
     colony_step(&mut fauna, &world, &mut flora);
     let n1 = host_count(&fauna, shared);
@@ -690,32 +735,279 @@ fn shared_take(order: [usize; 2], w: [f64; 2]) -> ([f64; 2], f64, f64, [f64; 2],
     for (a, b) in cohorts0.iter().zip(&cohorts1) {
         close(1.0 - b / a, f, "every cohort, eggs included, loses the same fraction");
     }
-    let y = fauna.config().colony.colony_yield;
     let after = ids.map(|id| stores(&animal(&fauna, id))[0]);
-    let took = [0, 1].map(|k| (after[k] - e0[k]) / y);
-    (took, n0, n1, hz, dt_colony(&fauna))
+    Shared {
+        ids,
+        hz,
+        n0,
+        n1,
+        taken: o0 - host_organic(&fauna, shared),
+        e0,
+        gain: [after[0] - e0[0], after[1] - e0[1]],
+        dt: dt_colony(&fauna),
+        y: kill_yield(&fauna),
+    }
 }
 
-/// **Law 4: colony takes are order-free** (§10.4, §3). Two colonies whose reaches share a
-/// host take the same total whatever their order in `animals`, the host loses `1 − exp(−Σh·dt)`
-/// of every cohort (eggs too), and the take splits by each colony's hazard.
+/// A gain of nothing, against the colony's stores (the brood's maturing moves matter between
+/// a colony's stores, so its sum may move by rounding).
+fn gains_nothing(gain: f64, e0: f64, what: &str) {
+    assert!(gain.abs() <= 1e-9 * e0.abs().max(1e-12), "{what}: gained {gain} of {e0}");
+}
+
+/// **Law 4: colony takes are order-free, and an overlap goes to the nearer colony** (§10.4,
+/// §3; territories, Wrysk 2026-10-19). Two colonies whose reaches overlap on a host take the
+/// same whatever their order in `animals`; only the nearer one hunts the host, so the host
+/// loses `1 − exp(−h·dt)` of every cohort (eggs too) at the owner's hazard `h` alone, the
+/// owner gains the whole kill's yield, and the farther colony gains nothing. Catches: both
+/// hunting it (the old stacked rule), the farther or the larger colony owning it, and the
+/// owner chosen by id or by order in `animals`.
 #[test]
 fn colony_takes_are_order_free() {
-    // fixture: unequal colonies, so the split is not even.
+    // fixture: the nearer colony is the smaller, and in the second order it has the higher
+    // id, so neither "the strongest" nor "the lowest id" picks it.
     let w = [60.0, 140.0];
-    let (ab, n0, n1, hz, dt) = shared_take([0, 1], w);
-    let (ba, m0, m1, _, _) = shared_take([1, 0], w);
-    close(n0, m0, "fixture: the same larvae");
-    close(n1, m1, "the same total taken whatever the order");
-    for k in 0..2 {
-        close(ab[k], ba[k], "each colony takes the same whatever the order");
+    let ab = shared_take([0, 1], w);
+    let ba = shared_take([1, 0], w);
+    assert!(ab.ids[0] < ab.ids[1] && ba.ids[0] > ba.ids[1], "fixture: the orders swap the ids");
+    close(ab.n0, ba.n0, "fixture: the same larvae");
+    assert!(ab.n1 < ab.n0, "fixture: the step takes larvae");
+    close(ab.n1, ba.n1, "the same total taken whatever the order");
+    close(ab.gain[0], ba.gain[0], "the nearer colony takes the same whatever the order");
+    for s in [&ab, &ba] {
+        assert_eq!(s.hz.len(), 1, "one colony hunts the shared host: {:?}", s.hz);
+        assert_eq!(s.hz[0].0, s.ids[0], "the nearer colony hunts it: {:?} of {:?}", s.hz, s.ids);
+        let h = s.hz[0].1;
+        assert!(h > 0.0, "the owner hunts it: {h}");
+        close(1.0 - s.n1 / s.n0, -(-h * s.dt).exp_m1(), "the host loses 1 − exp(−h·dt) at the owner's hazard");
+        close(s.gain[0], s.y * s.taken, "the owner gets the whole kill's yield");
+        gains_nothing(s.gain[1], s.e0[1], "the farther colony takes nothing from the shared host");
     }
-    let sum: f64 = hz.iter().sum();
-    assert!(hz.iter().all(|h| *h > 0.0), "both reach the shared host: {hz:?}");
-    close(1.0 - n1 / n0, 1.0 - (-sum * dt).exp(), "the host loses 1 − exp(−Σh·dt)");
-    let total = ab[0] + ab[1];
-    for k in 0..2 {
-        close(ab[k] / total, hz[k] / sum, "the take splits by hazard");
+}
+
+/// A 16 m ring with four crowned vaulttrees on one row: nest A at `x = 16`, nest B at
+/// `x = 24` (2 m apart, each in the other's reach), a host H at `x = 30` (3.5 m from A, 1.5 m
+/// from B) and a far host F at `x = 50` (beyond both reaches, wrapped). Colonies of 140
+/// workers on A (introduced first: the lower id) and 60 on B (fixture: so neither the larger
+/// nor the lower-id colony is H's nearer one). No larvae yet. Trees: `[A, B, H, F]`.
+fn territory_world() -> (World, Flora, Fauna, [u64; 2], [(Site, u64); 4]) {
+    let world = world(64, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let trees = [16, 24, 30, 50].map(|x| vaulttree(&mut flora, &world, x, 8));
+    let mut fauna = Fauna::new(territory_config());
+    let reach = table(&fauna).forage_m;
+    let d = |i: usize, j: usize| site_distance(&world, trees[i].0, trees[j].0);
+    assert!(d(0, 1) < reach && d(0, 2) < reach, "fixture: A reaches B's home and H");
+    assert!(d(1, 2) < d(0, 2), "fixture: H is nearer B");
+    assert!(d(3, 0) > reach && d(3, 1) > reach, "fixture: F is beyond every reach");
+    let a = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(trees[0].1), 140.0, 0.0);
+    let b = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(trees[1].1), 60.0, 0.0);
+    assert!(a < b, "fixture: A has the lower id");
+    (world, flora, fauna, [a, b], trees)
+}
+
+/// **Territories: every host has at most one hunter, the right one, at the unchanged hazard**
+/// (Wrysk 2026-10-19). In [`territory_world`] with larvae and eggs on every tree: each home is
+/// hunted by its own colony alone though it lies in the other's reach; H, in both reaches, by
+/// B (the nearer) alone; F, beyond both, by none. B's hazard on H is `vine_efficiency` of its
+/// hazard on its home (one Holling denominator, `eff` 1 at home). Over one step each host
+/// loses `1 − exp(−h·dt)` at its one hunter's hazard and F loses nothing; A gains the yield of
+/// its home's kill only, B of its home's and H's; both layers' books close.
+#[test]
+fn each_host_is_hunted_by_its_nearest_colony_alone() {
+    let (world, mut flora, mut fauna, [a, b], trees) = territory_world();
+    let hosts = trees.map(|t| LarvaHost::Stand(t.1));
+    let body = larva_body(&fauna);
+    for (k, t) in trees.iter().enumerate() {
+        larvae(&mut fauna, hosts[k], t.0, 80.0 + 20.0 * k as f64, body);
+        eggs(&mut fauna, hosts[k], t.0, 40.0);
+    }
+    let hz: Vec<Vec<(u64, f64)>> = hosts.iter().map(|&h| colony::hazards(&fauna, &flora.view(), h)).collect();
+    let only = |k: usize, id: u64, what: &str| -> f64 {
+        assert_eq!(hz[k].len(), 1, "{what}: one hunter: {:?}", hz[k]);
+        assert_eq!(hz[k][0].0, id, "{what}: {:?} (A {a}, B {b})", hz[k]);
+        assert!(hz[k][0].1 > 0.0, "{what}: a positive hazard: {:?}", hz[k]);
+        hz[k][0].1
+    };
+    let h = [only(0, a, "A's home is A's"), only(1, b, "B's home is B's"), only(2, b, "H goes to the nearer B")];
+    assert!(hz[3].is_empty(), "F, beyond every reach, has no hunter: {:?}", hz[3]);
+    let eff = table(&fauna).vine_efficiency;
+    assert!(eff > 0.0, "fixture: a colony hunts off its home");
+    close(h[2] / h[1], eff, "an owned host off the home is hunted at vine_efficiency of the home's rate");
+
+    let n0 = hosts.map(|k| host_count(&fauna, k));
+    let o0 = hosts.map(|k| host_organic(&fauna, k));
+    let e0 = [a, b].map(|id| stores(&animal(&fauna, id))[0]);
+    colony_step(&mut fauna, &world, &mut flora);
+    let dt = dt_colony(&fauna);
+    for k in 0..3 {
+        close(1.0 - host_count(&fauna, hosts[k]) / n0[k], -(-h[k] * dt).exp_m1(), "each host loses 1 − exp(−h·dt) at its one hunter's hazard");
+    }
+    assert_eq!(host_count(&fauna, hosts[3]), n0[3], "F loses nothing");
+    let taken = [0, 1, 2].map(|k| o0[k] - host_organic(&fauna, hosts[k]));
+    let y = kill_yield(&fauna);
+    let gain = [a, b].map(|id| stores(&animal(&fauna, id))[0]);
+    close(gain[0] - e0[0], y * taken[0], "A gains its home's kill only");
+    close(gain[1] - e0[1], y * (taken[1] + taken[2]), "B gains its home's kill and H's");
+    layers_close(&fauna, &flora, "a step with neighbouring colonies");
+}
+
+/// **A neighbour's ground does not dilute a colony's search** (territories). In
+/// [`territory_world`], larvae added to H (B's) leave A's hazard on its home unchanged, though
+/// H lies in A's reach, while B's hazard on its home falls (H's larvae join B's handling
+/// load). Catches a territory that gates the take but still counts every host in reach in the
+/// Holling denominator.
+#[test]
+fn a_neighbours_ground_does_not_dilute_a_colonys_search() {
+    let (_world, flora, mut fauna, [a, b], trees) = territory_world();
+    let hosts = trees.map(|t| LarvaHost::Stand(t.1));
+    let body = larva_body(&fauna);
+    larvae(&mut fauna, hosts[0], trees[0].0, 100.0, body);
+    larvae(&mut fauna, hosts[1], trees[1].0, 100.0, body);
+    let rate = |fauna: &Fauna, k: usize, id: u64| {
+        colony::hazards(fauna, &flora.view(), hosts[k]).iter().find(|(c, _)| *c == id).map(|(_, h)| *h).expect("the home's colony hunts it")
+    };
+    let before = (rate(&fauna, 0, a), rate(&fauna, 1, b));
+    // fixture: many larvae, so B's handling load moves its rate well past rounding.
+    larvae(&mut fauna, hosts[2], trees[2].0, 2000.0, body);
+    let after = (rate(&fauna, 0, a), rate(&fauna, 1, b));
+    close(after.0, before.0, "A's rate on its home ignores larvae on B's ground");
+    assert!(after.1 < before.1, "fixture: H's larvae load its owner B: {} → {}", before.1, after.1);
+}
+
+/// **A host equidistant from two nests has one hunter: the lower colony id** (territories,
+/// ties to the lower id). Nests at `x = 16` and `x = 28`, the host at `x = 22` (1.5 m from
+/// each); in either introduction order (which swaps the ids) the host has exactly one hunter,
+/// the colony with the lower id, and loses `1 − exp(−h·dt)` at its hazard alone. Catches a
+/// tie that both colonies hunt, or none.
+#[test]
+fn an_equidistant_host_goes_to_the_lower_colony_id() {
+    for order in [[0usize, 1], [1, 0]] {
+        let world = world(48, 64, 16);
+        let mut flora = Flora::new(flora_config());
+        let nests = [vaulttree(&mut flora, &world, 16, 8), vaulttree(&mut flora, &world, 28, 8)];
+        let tree = vaulttree(&mut flora, &world, 22, 8);
+        let mut fauna = Fauna::new(territory_config());
+        let d = nests.map(|n| site_distance(&world, n.0, tree.0));
+        assert!(d[0] == d[1] && d[0] < table(&fauna).forage_m, "fixture: equidistant and in reach: {d:?}");
+        let host = LarvaHost::Stand(tree.1);
+        let body = larva_body(&fauna);
+        larvae(&mut fauna, host, tree.0, 120.0, body);
+        let mut ids = [0u64; 2];
+        for &k in &order {
+            ids[k] = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(nests[k].1), 100.0, 0.0);
+        }
+        let hz = colony::hazards(&fauna, &flora.view(), host);
+        assert_eq!(hz.len(), 1, "order {order:?}: one hunter on a tie: {hz:?}");
+        assert_eq!(hz[0].0, ids[0].min(ids[1]), "order {order:?}: the lower id: {hz:?} of {ids:?}");
+        let n0 = host_count(&fauna, host);
+        colony_step(&mut fauna, &world, &mut flora);
+        close(1.0 - host_count(&fauna, host) / n0, -(-hz[0].1 * dt_colony(&fauna)).exp_m1(), "taken at the one hunter's hazard");
+    }
+}
+
+/// **A colony that dies for host loss owns nothing: the next-nearest colony in reach takes its
+/// ground in that step** (territories, `lost`). Nest X at `x = 18` (too small to abscond),
+/// nest Y at `x = 30`, a host H at `x = 22` nearer X, larvae on H only. With X's tree standing
+/// X owns H and Y gains nothing; with X's tree cleared, X dies for its host in the step and Y
+/// hunts H in that same step, gaining the yield of all H loses. Catches a dying colony's
+/// territory left unhunted (or still hunted by it).
+#[test]
+fn a_colony_lost_with_its_host_passes_its_ground_to_the_next_nearest() {
+    let arm = |clear: bool| {
+        let world = world(48, 64, 16);
+        let mut flora = Flora::new(flora_config());
+        let x = vaulttree(&mut flora, &world, 18, 8);
+        let y = vaulttree(&mut flora, &world, 30, 8);
+        let tree = vaulttree(&mut flora, &world, 22, 8);
+        let mut fauna = Fauna::new(territory_config());
+        let t = table(&fauna);
+        let (dx, dy) = (site_distance(&world, x.0, tree.0), site_distance(&world, y.0, tree.0));
+        assert!(dx < dy && dy < t.forage_m, "fixture: H is nearer X, in both reaches: {dx} {dy}");
+        let host = LarvaHost::Stand(tree.1);
+        let body = larva_body(&fauna);
+        larvae(&mut fauna, host, tree.0, 120.0, body);
+        // fixture: X under found_workers (it dies with its host), above its floor.
+        let wx = 0.5 * (t.min_workers + t.found_workers);
+        let xid = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(x.1), wx, 0.0);
+        let yid = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(y.1), 100.0, 0.0);
+        let hz = colony::hazards(&fauna, &flora.view(), host);
+        assert_eq!(hz.iter().map(|(c, _)| *c).collect::<Vec<_>>(), vec![xid], "fixture: X owns H while it lives");
+        if clear {
+            assert!(flora.apply(&world, FloraCommand::Clear { x: 18, z: 8 }), "fixture: X's tree is cleared");
+        }
+        let e0 = stores(&animal(&fauna, yid))[0];
+        let o0 = host_organic(&fauna, host);
+        colony_step(&mut fauna, &world, &mut flora);
+        let gain = stores(&animal(&fauna, yid))[0] - e0;
+        (gain, e0, o0 - host_organic(&fauna, host), kill_yield(&fauna), fauna.view().ledger.colony.died_host_lost)
+    };
+    let (gain, e0, taken, _, lost) = arm(false);
+    assert_eq!(lost, 0, "fixture: X's host stands");
+    assert!(taken > 0.0, "X hunts H");
+    gains_nothing(gain, e0, "Y gains nothing from X's ground");
+    let (gain, _, taken, y, lost) = arm(true);
+    assert_eq!(lost, 1, "fixture: X dies with its host");
+    assert!(taken > 0.0, "H is still hunted in the step X dies");
+    close(gain, y * taken, "Y takes over H and gains its whole kill");
+}
+
+/// The key of a Host place row at `site`, as the colony's samples write it.
+fn host_key(site: Site) -> u64 {
+    crate::subjects::subject_key(intent::Subject::Place {
+        kind: PlaceKind::Host,
+        x: (f64::from(site.x) + 0.5) * V,
+        z: (f64::from(site.z) + 0.5) * V,
+        y_m: 0.0,
+        seen_tick: 0,
+    })
+}
+
+/// **A colony's Host slots are exactly the ground it hunts** (territories, COLONY C5): in
+/// [`territory_world`] with larvae on every tree, each colony's valid Host rows hold the
+/// hosts `colony::hazards` lists it on, and no other: A's its home only (not B's home nor H,
+/// both in its reach), B's its home and H (not A's home, in its reach, nor F). So a forage
+/// focus subject, a row of these, always lies on ground the colony hunts.
+#[test]
+fn a_colonys_host_slots_are_exactly_the_ground_it_hunts() {
+    let (world, mut flora, mut fauna, ids, trees) = territory_world();
+    let hosts = trees.map(|t| LarvaHost::Stand(t.1));
+    let body = larva_body(&fauna);
+    for (k, t) in trees.iter().enumerate() {
+        larvae(&mut fauna, hosts[k], t.0, 100.0, body);
+    }
+    let hunted: Vec<Vec<u64>> = ids
+        .iter()
+        .map(|&id| {
+            let mut keys: Vec<u64> = (0..4)
+                .filter(|&k| colony::hazards(&fauna, &flora.view(), hosts[k]).iter().any(|(c, _)| *c == id))
+                .map(|k| host_key(trees[k].0))
+                .collect();
+            keys.sort_unstable();
+            keys
+        })
+        .collect();
+    assert_eq!(hunted[0], vec![host_key(trees[0].0)], "fixture: A hunts its home alone");
+    let mut b_ground = vec![host_key(trees[1].0), host_key(trees[2].0)];
+    b_ground.sort_unstable();
+    assert_eq!(hunted[1], b_ground, "fixture: B hunts its home and H");
+    let holds = ids.map(|id| {
+        let h = Hold::new("forage", None, BodyActions::default());
+        hold(&mut fauna, id, &h);
+        h
+    });
+    for _ in 0..24 {
+        if holds.iter().all(|h| !h.seen.lock().unwrap().is_empty()) {
+            break;
+        }
+        colony_step(&mut fauna, &world, &mut flora);
+    }
+    for (c, h) in holds.iter().enumerate() {
+        let seen = h.seen.lock().unwrap();
+        let s = seen.first().expect("fixture: each colony samples within 24 steps");
+        let mut slotted: Vec<u64> = (0..s.valid.len()).filter(|&r| s.valid[r] > 0.0).map(|r| s.keys[r]).collect();
+        slotted.sort_unstable();
+        assert_eq!(slotted, hunted[c], "colony {}: its Host slots are its territory", ids[c]);
     }
 }
 
