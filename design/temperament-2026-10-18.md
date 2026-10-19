@@ -26,8 +26,8 @@ model is trained on its answers. Paid API calls need his go when it comes up.
 |---|---|---|
 | 1 | Where an animal's temperament comes from | **inherited with a small random change** (Wrysk, 2026-10-18: "go with A for temperment"). Young copy their mother's dials (births have one parent) plus a small nudge; founders draw around the species average. Families drift toward what works in their world; on the display world drift shows over weeks. Hatchlings carry the dials on `Clutch` |
 | 2 | Which traits | **three shared traits: bold–shy, social–loner, restless–patient** (Wrysk, 2026-10-18: "3 traits is a fine start"). Curiosity folds into the loner end (strays and loners are the same knobs, §1.2). Each species maps the three onto its own rule numbers (§1.2); the lanternjaw's global `hunt.*` knobs are scaled at their read sites |
-| 3 | How strong (subtle vs clearly visible) | asked 2026-10-18 |
-| 4 | Do age and state (hunger, wounds) shift it | — |
+| 3 | How strong | **clearly visible, extremes about ±40%** (Wrysk, 2026-10-18: "works for me"). Each trait is a score in −1..+1 per animal (0 = today's rules) that scales its species' rule numbers up to ±40% (e.g. a hound's chase give-up 12–28 s around 20; a loftstrider's move-off 5–11 m around 8). My calls, his veto: founders spread over the whole range; a pup's nudge from its mother is about a tenth of the range. Both are knobs |
+| 4 | Do age and state (hunger, wounds) shift it | asked 2026-10-18 |
 | 5 | Guard rails so the web holds | — |
 
 ## 1. What the rules have today (TEMPER-MAP, 2026-10-18)
