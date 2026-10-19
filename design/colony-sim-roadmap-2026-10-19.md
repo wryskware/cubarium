@@ -386,6 +386,14 @@ Asked one at a time; recommendations are provisional.
   dozen colonists; the count should scale toward ~100 (scale lane SC5). Option A as put to him:
   colonists eat from the same web as the wildlife, can be taken by the pack, sleep and die like
   everything else; a job system per colonist.
+- **Lore (Wrysk, 2026-10-19, "fyi for lore"):** "this is gonna be like a weird astroid belt around a
+  red dwarf so we can think of each asteroid as its own micro world. and somehow theres gravity and
+  atmosphere.. lol". Each map is one asteroid, a world of its own.
+- **Q2 in discussion (2026-10-19):** he'd pictured humans, but sees that smaller fits this world and
+  keeps the animals dangerous: "like if frondgraders are kinda cow sized.. and veilhounds liek
+  saberteeth... loftstriders as mammoths. where would 1m, or 8 vox tall land them?" Sim heights
+  today: frondgrazer 0.375 m (0.75 m long), Veilhound 0.6 m (1.4 m long), loftstrider 3.4 m,
+  seedporter 0.2 m (0.5 m long).
 
 ## 9. Risks, and what not to build
 
