@@ -1,0 +1,31 @@
+# TEMPERAMENT A/B, the off arm (design/handoffs/temperament-2026-10-18.md, deliverable 6): the wide
+# terrarium with every lineage's dials inert (amplitude 0 on all three traits), which is
+# today's rules exactly. Bodies still draw and inherit scores; nothing reads them.
+base = "../../desktop/terrarium-wide.toml"
+
+[fauna.founders.littershredder]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.frondgrazer]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.lanternjaw]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.capgnawer]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.loftstrider]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders."ripple-snail"]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.bellwing]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.seedporter]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
+
+[fauna.founders.chorister]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }
