@@ -1637,7 +1637,7 @@ impl Delta {
 
     /// Compare porous run `j`'s cells `lo..hi` (world indices, inside the run) against the
     /// bytes they were packed with, and mark every texel whose byte moved.
-    fn pore_run(&mut self, pore: &[f64], j: usize, lo: usize, hi: usize) {
+    fn pore_run(&mut self, view: &VoxelView<'_>, j: usize, lo: usize, hi: usize) {
         let (src, dst, _) = self.porous[j];
         let (src, dst) = (src as usize, dst as usize);
         let k = self.porous_at[j] as usize;
@@ -1645,8 +1645,8 @@ impl Delta {
         let mut at = lo;
         while at < hi {
             let n = (hi - at).min(run.len());
-            for (b, &p) in run[..n].iter_mut().zip(&pore[at..at + n]) {
-                *b = pore_byte(p);
+            for (q, b) in run[..n].iter_mut().enumerate() {
+                *b = pore_byte(view.pore(at + q));
             }
             let off = at - src;
             let held = &mut self.pore[k + off..k + off + n];
@@ -2630,7 +2630,7 @@ impl Packer {
                 Some(_) => appearance::animal_emissive_glyph(beast.glyph()),
                 None => beast.glyph(),
             };
-            let mut t = texel_of(mats, m, view.free[src], view.pore[src], PART_ANIMAL_INTERIM, glyph.0, 0);
+            let mut t = texel_of(mats, m, view.free[src], view.pore(src), PART_ANIMAL_INTERIM, glyph.0, 0);
             // The sleep pose's class and entry (0: not posing; `voxel::sleep`).
             t.0[2] = self.animals.pose_at(xi, i64::from(y), z);
             return Some((t, Some(key)));
@@ -2641,7 +2641,7 @@ impl Packer {
         // cell, where no plant is (`sleep::is_soft_mark`).
         let under = if beasts { self.animals.pose_at(xi, i64::from(y), z) } else { 0 };
         if under != 0 && (!sleep::is_soft_mark(under) || appearance::plant_class(p) == PART_NONE) {
-            let mut t = texel_of(mats, m, view.free[src], view.pore[src], PART_ANIMAL_INTERIM, 0, 0);
+            let mut t = texel_of(mats, m, view.free[src], view.pore(src), PART_ANIMAL_INTERIM, 0, 0);
             t.0[2] = under;
             return Some((t, None));
         }
@@ -2651,7 +2651,7 @@ impl Packer {
             if !self.ease_holds.is_empty()
                 && let Some(&Hold::Ghost(g, key)) = self.ease_holds.get(&(i as u32))
             {
-                let mut t = texel_of(mats, m, view.free[src], view.pore[src], g.part(), g.glyph(), 0);
+                let mut t = texel_of(mats, m, view.free[src], view.pore(src), g.part(), g.glyph(), 0);
                 t.0[2] = g.0[2];
                 return Some((t, key));
             }
@@ -2664,7 +2664,7 @@ impl Packer {
                 && let Some((g, key)) = t.ghost(i as u32)
                 && !self.vine_at.contains_key(&(i as u32))
             {
-                let mut t = texel_of(mats, m, view.free[src], view.pore[src], g.part(), g.glyph(), 0);
+                let mut t = texel_of(mats, m, view.free[src], view.pore(src), g.part(), g.glyph(), 0);
                 t.0[2] = g.0[2];
                 return t.dry().then_some((t, key));
             }
@@ -2710,7 +2710,7 @@ impl Packer {
         {
             emit[3] = (emit[3] & 1) | u32::from(curve) << 1;
         }
-        let mut t = texel_of(mats, m, view.free[src], view.pore[src], class, glyph.0, 0);
+        let mut t = texel_of(mats, m, view.free[src], view.pore(src), class, glyph.0, 0);
         if let Some(l) = &self.light {
             let crown = matches!(p, Part::Crown { .. });
             t.0[2] = l.canopy.plant_byte(owner, crown, x, y, z);
@@ -2844,9 +2844,8 @@ impl Packer {
                 let dst = (z * hu + y) * wu;
                 let material = &view.material[src..src + wu];
                 let free = &view.free[src..src + wu];
-                let pore = &view.pore[src..src + wu];
                 for (x, texel) in master[dst..dst + wu].iter_mut().enumerate() {
-                    *texel = texel_of(mats, material[x], free[x], pore[x], PART_NONE, 0, 0);
+                    *texel = texel_of(mats, material[x], free[x], view.pore(src + x), PART_NONE, 0, 0);
                 }
             }
         }
@@ -2912,7 +2911,7 @@ impl Packer {
                         let dst = (z * hu + y) * wu + start;
                         delta.porous.push(((row + start) as u32, dst as u32, (x - start) as u32));
                         delta.porous_at.push(delta.pore.len() as u32);
-                        delta.pore.extend((start..x).map(|x| pore_byte(view.pore[row + x])));
+                        delta.pore.extend((start..x).map(|x| pore_byte(view.pore(row + x))));
                     } else {
                         x += 1;
                     }
@@ -2989,7 +2988,7 @@ impl Packer {
             None => {
                 for j in 0..delta.porous.len() {
                     let (src, _, len) = delta.porous[j];
-                    delta.pore_run(view.pore, j, src as usize, src as usize + len as usize);
+                    delta.pore_run(view, j, src as usize, src as usize + len as usize);
                 }
             }
             Some(ranges) => {
@@ -3003,7 +3002,7 @@ impl Packer {
                         if src >= end {
                             break;
                         }
-                        delta.pore_run(view.pore, j, src.max(start), (src + l).min(end));
+                        delta.pore_run(view, j, src.max(start), (src + l).min(end));
                     }
                 }
             }
@@ -3084,7 +3083,7 @@ impl Packer {
             let (x, rest) = (iu % wu, iu / wu);
             let (y, z) = (rest % hu, rest / hu);
             let src = (y * du + z) * wu + x;
-            let base = texel_of(mats, view.material[src], view.free[src], view.pore[src], PART_NONE, 0, 0);
+            let base = texel_of(mats, view.material[src], view.free[src], view.pore(src), PART_NONE, 0, 0);
             let (mut t, key) = self.overlay(view, iu, w, h).unwrap_or((base, None));
             if let Some(c) = self.vine_at.get(&i)
                 && let Some(v) = Packer::with_vine(t, c, self.vine_fades.drawn(i))
@@ -4676,7 +4675,7 @@ mod tests {
         }
         mirror.apply(&mut snap);
         let owed = mirror.hint(&snap).pore.expect("windows, not the whole grid").to_vec();
-        let n = world.view().pore.len();
+        let n = world.view().material.len();
         let mut seen = vec![false; n];
         for (start, len) in owed {
             seen[start..start + len].iter_mut().for_each(|s| *s = true);

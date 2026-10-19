@@ -67,7 +67,9 @@ class Relay(Kind):
         return f"relayed {(job.tasks['second'].out / 'word.txt').read_text()} checked={job.state.get('checked')}"
 
 
-def wait_for(predicate, timeout=30, step=None):
+def wait_for(predicate, timeout=120, step=None):
+    """Poll until predicate is truthy. The deadline only bounds a hang: a passing test returns as soon
+    as the condition holds, so a slow (loaded) machine makes it slower, never red."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if step:
@@ -132,7 +134,7 @@ class LabCase(unittest.TestCase):
         row = daemon.store.one("SELECT state, reason FROM jobs WHERE id=?", job_id)
         return (row["state"], row["reason"]) if row else (None, None)
 
-    def finished(self, daemon, job_id, timeout=30):
+    def finished(self, daemon, job_id, timeout=120):
         wait_for(lambda: self.state(daemon, job_id)[0] in ("done", "aborted", "cancelled", "failed", "rejected"),
                  timeout, daemon.step)
         return self.state(daemon, job_id)
@@ -278,7 +280,8 @@ class RestartTests(LabCase):
         hosts = self.root / "hosts.toml"
         return subprocess.Popen([sys.executable, str(HERE / "lab"), "--state", str(self.paths.state), "--cache",
                                  str(self.paths.cache), "--runs", str(self.paths.runs), "--hosts", str(hosts),
-                                 "daemon", "--tick", "0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                 "daemon", "--tick", "0.1"], stdout=subprocess.DEVNULL,
+                                stderr=(self.root / "labd.log").open("ab"))  # a PIPE nobody reads can fill and block it
 
     def test_daemon_restart_reconciles_running_task(self):
         (self.root / "hosts.toml").write_text(
@@ -371,11 +374,13 @@ class WaitTests(LabCase):
         first = self.submit(dict(kind="command", argv=["true"]))
         self.finished(daemon, first)
         waiter = subprocess.Popen([sys.executable, str(HERE / "lab"), "--state", str(self.paths.state), "wait",
-                                   "--any-new", "--interval", "0.1", "--timeout", "60"], stdout=subprocess.PIPE, text=True)
-        time.sleep(0.5)
+                                   "--any-new", "--interval", "0.1", "--timeout", "120"], stdout=subprocess.PIPE, text=True)
+        # Ready once it took its events offset and sleeps in its poll loop (a fixed sleep raced
+        # interpreter start-up on a loaded machine: a late waiter never saw the second job end).
+        wait_for(lambda: waiter.poll() is not None or "nanosleep" in Path(f"/proc/{waiter.pid}/wchan").read_text())
         second = self.submit(dict(kind="command", argv=["true"]))
         self.finished(daemon, second)
-        out, _ = waiter.communicate(timeout=20)
+        out, _ = waiter.communicate(timeout=120)
         self.assertEqual(json.loads(out)["job"], second)
 
 

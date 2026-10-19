@@ -962,11 +962,12 @@ fn route_away(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &A
     let best = graph
         .neighbours(from)
         .iter()
-        .map(|&j| (d_of(graph.centre(j)), j))
-        .filter(|&(d, _)| d > here)
+        .map(|&j| (d_of(graph.centre(j)), graph.node_key(j), j))
+        .filter(|&(d, _, _)| d > here)
+        // PATH-S0: a tie goes to the lower key, not the lower index.
         .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)));
     Some(match best {
-        Some((_, j)) => {
+        Some((_, _, j)) => {
             let (cx, cz) = graph.centre(j);
             let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
             head(a, dx.atan2(dz), 1.0, 0.0)

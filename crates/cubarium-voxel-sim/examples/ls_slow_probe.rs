@@ -12,7 +12,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use cubarium_voxel_fauna::{RouteGraph, TICK_HZ};
+use cubarium_voxel_fauna::{ComponentId, RouteGraph, TICK_HZ};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
 fn main() -> Result<(), String> {
@@ -56,12 +56,13 @@ fn main() -> Result<(), String> {
 }
 
 /// Each component's node count and extent in columns (x wrapped about its first node).
-fn extents(g: &RouteGraph, width: u32) -> std::collections::HashMap<usize, (usize, i64, i64)> {
+fn extents(g: &RouteGraph, width: u32) -> std::collections::HashMap<ComponentId, (usize, i64, i64)> {
     let w = i64::from(width);
-    let mut b: std::collections::HashMap<usize, (usize, i64, i64, i64, i64, i64)> = Default::default();
+    let mut b: std::collections::HashMap<ComponentId, (usize, i64, i64, i64, i64, i64)> = Default::default();
+    let mut first: std::collections::HashMap<ComponentId, cubarium_voxel_flora::Site> = Default::default();
     for (i, f) in g.faces.iter().enumerate() {
         let k = g.components[i];
-        let o = g.faces[k];
+        let o = *first.entry(k).or_insert(*f);
         let dx = (i64::from(f.x) - i64::from(o.x)).rem_euclid(w);
         let dx = if dx > w / 2 { dx - w } else { dx };
         let dz = i64::from(f.z) - i64::from(o.z);
@@ -141,7 +142,7 @@ fn read(sim: &Sim, id: u64, full: bool, trace: &mut std::fs::File, t: u64) -> Re
         drop.map(|d| (d.land, d.from))
     );
     // The nodes within `own` columns and the step of its layer, with their components.
-    let mut near: std::collections::BTreeMap<usize, (usize, i64, i64, usize)> = Default::default();
+    let mut near: std::collections::BTreeMap<ComponentId, (usize, i64, i64, usize)> = Default::default();
     for (i, f) in g.faces.iter().enumerate() {
         let dx = {
             let d = (i64::from(f.x) - i64::from(a.site.x)).rem_euclid(i64::from(wc.width));
@@ -158,8 +159,7 @@ fn read(sim: &Sim, id: u64, full: bool, trace: &mut std::fs::File, t: u64) -> Re
     }
     for (k, (n, ex, ez, here)) in &near {
         eprintln!(
-            "  COMPONENT {k} root {:?} nodes {n} extent {ex}x{ez} cols, {here} within {cols} cols / 6 layers; island for side {side}: {}",
-            g.faces[*k],
+            "  COMPONENT {k} (its lowest face) nodes {n} extent {ex}x{ez} cols, {here} within {cols} cols / 6 layers; island for side {side}: {}",
             *ex <= i64::from(side) - 1 && *ez <= i64::from(side) - 1
         );
     }

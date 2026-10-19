@@ -3701,7 +3701,7 @@ impl WaterRule {
 /// no pores, and on a view with no water).
 pub(crate) fn ground_moisture(view: &VoxelView<'_>, x: i64, y: u32, z: u32) -> f64 {
     let c = view.config;
-    if z >= c.depth || y >= c.height || view.pore.is_empty() {
+    if z >= c.depth || y >= c.height || !view.has_pore() {
         return 0.0;
     }
     if view.water_depth_m(x, y, z) > 0.0 {

@@ -588,6 +588,130 @@ fn fall_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     total
 }
 
+/// [`column::fall`] over every column of **free water alone**: the form of [`fall`] for a
+/// host whose pore water is not kept per cell (`cubarium-voxel`'s soil buckets,
+/// WATER-TABLE (b)). `wet` is the free water's per-column row masks, updated in place; the
+/// return is the change in the number of wet cells.
+pub fn fall_free<G: Fn(usize) -> Ground + Sync>(
+    exec: Exec<'_>,
+    grid: Grid,
+    voxel: f64,
+    free: &mut [f64],
+    wet: &mut [u128],
+    ground: &G,
+) -> isize {
+    by_layout!(grid, fall_free_in(exec, grid, voxel, free, wet, ground))
+}
+
+fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
+    layout: L,
+    exec: Exec<'_>,
+    grid: Grid,
+    voxel: f64,
+    free: &mut [f64],
+    wet: &mut [u128],
+    ground: &G,
+) -> isize {
+    let plane = grid.plane();
+    let words = layout.words();
+    assert!(free.len() == grid.cells() && wet.len() == plane * words);
+    let free = F64s::new(free);
+    let mut total = 0;
+    for d in exec.columns_with_one(plane, words, wet, |cols, wet| {
+        let mut delta = 0;
+        for (k, col) in cols.enumerate() {
+            let own = &mut wet[k * words..(k + 1) * words];
+            if own.iter().all(|&m| m == 0) {
+                continue;
+            }
+            let (mut f, mut none) = (free, NoPore);
+            let mut sets = WetWords { words: own, delta: 0 };
+            let mut c = Cells {
+                free: &mut f,
+                pore: &mut none,
+                sets: &mut sets,
+                voxel,
+                plane,
+            };
+            // Bottom-up transfers only change this word or an earlier one. Taking each word
+            // just before visiting it preserves the phase's snapshot, as in [`fall`].
+            for w in 0..words {
+                let word = c.sets.words[w];
+                column::fall(&mut c, col, Rows(word).map(|y| w * MASK_ROWS + y), ground);
+            }
+            delta += sets.delta;
+        }
+        delta
+    }) {
+        total += d;
+    }
+    total
+}
+
+/// The pore store of a host that keeps none per cell: [`fall_free`] never touches it.
+struct NoPore;
+
+impl Store for NoPore {
+    #[inline(always)]
+    fn get(&self, _: usize) -> f64 {
+        0.0
+    }
+    #[inline(always)]
+    fn set(&mut self, _: usize, _: f64) {}
+}
+
+/// One column's wet words, and how many members the set gained.
+struct WetWords<'s> {
+    words: &'s mut [u128],
+    delta: isize,
+}
+
+impl Sets for WetWords<'_> {
+    #[inline(always)]
+    fn wet(&mut self, _: usize, y: usize, member: bool) {
+        let word = &mut self.words[y / MASK_ROWS];
+        let bit = 1u128 << (y % MASK_ROWS);
+        if member != (*word & bit != 0) {
+            if member {
+                *word |= bit;
+                self.delta += 1;
+            } else {
+                *word &= !bit;
+                self.delta -= 1;
+            }
+        }
+    }
+    #[inline(always)]
+    fn damp(&mut self, _: usize, _: usize, _: bool) {}
+    #[inline(always)]
+    fn drainable(&mut self, _: usize, _: usize, _: bool) {}
+}
+
+impl Exec<'_> {
+    /// `f` over every column, in chunks, each handed its own columns' words of one set
+    /// array; the chunks' results in column order.
+    fn columns_with_one<R: Send>(
+        &self,
+        plane: usize,
+        words: usize,
+        set: &mut [u128],
+        f: impl Fn(Range<usize>, &mut [u128]) -> R + Sync,
+    ) -> Vec<R> {
+        #[cfg(feature = "par")]
+        if let Some(pool) = self.pool {
+            use rayon::prelude::*;
+            return pool.install(|| {
+                set.par_chunks_mut(GRAIN * words)
+                    .enumerate()
+                    .map(|(c, w)| f(c * GRAIN..c * GRAIN + w.len() / words, w))
+                    .collect()
+            });
+        }
+        debug_assert_eq!(set.len(), plane * words);
+        vec![f(0..plane, set)]
+    }
+}
+
 /// [`column::infiltrate`] over every column, from its wet rows at the start of the call.
 /// `ground`'s flux is over the substep. Returns the sets' count changes.
 pub fn infiltrate<G: Fn(usize) -> Ground + Sync>(
@@ -649,18 +773,39 @@ fn drain_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     table: f64,
 ) -> ([isize; 3], f64) {
     let (sh, sets) = w.split(layout);
+    // The saturated zone is skipped by `column::drain` row by row; `submerged` is monotone
+    // in `y`, so its rows are a prefix of every column and are masked out of the words
+    // here instead of being visited (WATER-TABLE (a)): the band's cells are full, and so
+    // drainable, but have nowhere to go.
+    let band = super::column::Table::new(table, voxel_m, sh.height).band;
+    let above = |k: usize| -> u128 {
+        let lo = k * MASK_ROWS;
+        if band <= lo {
+            u128::MAX
+        } else if band >= lo + MASK_ROWS {
+            0
+        } else {
+            u128::MAX << (band - lo)
+        }
+    };
     let mut total = ([0; 3], 0.0);
     for (d, gained) in
         exec.columns_with_sets(sh.plane, sh.layout.words(), sets, |cols, mut sets| {
             let (mut delta, mut gained) = ([0; 3], 0.0);
             for (k, col) in cols.enumerate() {
-                if sh.layout.column(sets[2], k).iter().all(|&m| m == 0) {
+                if sh
+                    .layout
+                    .column(sets[2], k)
+                    .iter()
+                    .enumerate()
+                    .all(|(word, &m)| m & above(word) == 0)
+                {
                     continue;
                 }
                 let (g, d) = sh.column(words_at(&mut sets, k, sh.layout.words()), |c| {
                     let mut gained = 0.0;
                     for k in 0..sh.layout.words() {
-                        let word = c.sets.word(2, k);
+                        let word = c.sets.word(2, k) & above(k);
                         gained += column::drain(
                             c,
                             col,

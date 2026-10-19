@@ -30,6 +30,7 @@ $L hosts                    # inventory and load
 $L wait --any-new           # the one agent waiter: exits on any job end or approval request
 $L wait --job ID            # exits when that job ends (0 done, 2 aborted/cancelled)
 $L cancel ID
+$L priority ID N [--preempt]  # change a job's priority; --preempt: may freeze lower work (Preemption)
 $L approve ec2 REQUEST --max-hours H --max-usd D [--type c6g.16xlarge]
 $L events -n 50             # tail of events.jsonl
 $L kinds                    # registered kinds
@@ -291,6 +292,73 @@ most-free-threads order.
   numbers never go to eidolon: a task carries a group index, and `taskwrap.py` resolves it
   on the host.
 
+### Preemption
+
+Wrysk, 2026-10-18: "can you get the water table runs to preempt long jobs?", then "lets make
+the change. this has come up a few times before". Code: `labkit/preempt.py`; tests:
+`tests/test_preempt.py`.
+
+A waiting task of a job that may preempt, and that fits no host as things are, freezes enough
+running tasks of **strictly lower priority** (job + task priority) on one host to fit, runs, and
+the frozen tasks are thawed when capacity returns. The simulators count ticks, not wall time,
+so a frozen run's results do not change; it only finishes later.
+
+- **Opt-in.** `preempt = true` on a job spec, or `lab priority JOB N --preempt` for a job
+  already queued (it also sets the priority; `--no-preempt` takes it back). Each preempting
+  task needs `0 < est_h <= [lab] preempt_max_est_h` (default 2), so long work never freezes
+  long work; a task outside that waits normally, with `preempt refused: ...` in its reason.
+  `preemptible = false` on a job spec protects its tasks.
+- **Never frozen:** builds and cargo-tests (a build holds its snapshot tree's lock; a frozen
+  test suite would hit its own timeouts), quick tasks (time-capped minutes), EC2 tasks, tasks
+  of jobs that are not running, and systemd tasks with a `timeout_h`: the unit's RuntimeMaxSec
+  counts frozen wall time and systemd 262 refuses to change it on a running unit (tested), so
+  such a task would be killed for time it spent frozen. Setsid tasks have no wall timeout and
+  may be frozen with one.
+- **Mechanism.** Local systemd units: `systemctl --user freeze/thaw` (the cgroup v2 freezer;
+  the state is read back from `FreezerState`). Eidolon (setsid): SIGSTOP/SIGCONT to the
+  child's whole session (`pkill -s`; taskwrap starts the child as a session leader) over the
+  usual ssh path; a setsid task sits in its ssh session's root-owned scope, so the cgroup
+  freezer is not available there. taskwrap itself keeps running (it only waits on the child).
+  Every launcher's stop thaws first: systemd refuses to stop a frozen unit, and a stopped
+  process acts on SIGTERM only once continued.
+- **Accounting.** A frozen task stays `running`. Its memory stays charged everywhere. Its
+  threads stay charged for every task except a preempting task of higher priority than it, so
+  no other work can take the threads it is waiting to get back, and jobs that do not opt in see
+  exactly the old capacity. A preempting task first uses threads of tasks already frozen below
+  it, and freezes more only when that is not enough. External load: the desktop measures it
+  from cgroup CPU use, where a frozen unit uses none; a remote host's loadavg-based figure
+  counts a frozen task's threads as labd's with a weight that decays over a minute, as the
+  1-minute load average forgets a task that stopped being runnable.
+- **Victim choice.** On each eligible host (not EC2, no waiting reservation ahead of the task,
+  upload slot free), victims are added lowest priority first; then tasks not nearly done
+  (known remaining time above `[lab] preempt_nearly_done_min`, default 15) before nearly done
+  ones; then the largest (fewest tasks); then the most time left (unknown counts as most). The
+  set is pruned of any victim not needed, so L3 placement frees threads in the group the task
+  lands in. Across hosts the set with the lowest top priority, then fewest tasks, wins.
+  Memory never improves by freezing, so a task that does not fit memory freezes nothing.
+  A failed freeze thaws that attempt's victims and pauses new preemption on the host for
+  `[lab] preempt_retry_s` (default 300).
+- **Clocks.** Liveness is not checked while frozen, and a thaw moves the stall timer's
+  `since` on by the frozen time. Quick time caps subtract frozen time. A task frozen for
+  `[lab] max_freeze_h` (default 3) in all is thawed regardless, may not be frozen again, and
+  the job that froze it gets a `preempt-expired` event (`lab wait --any-new` wakes on it).
+- **Thaw.** Each schedule pass places waiting tasks first, then thaws frozen tasks in priority
+  order (then the longest frozen first). While the task that froze it still runs, a frozen task
+  thaws only when it fits by real capacity, external load included. Once that task has ended
+  (any outcome: done, failed, cancelled, lost), the frozen task is a paused running task and
+  thaws as soon as labd's own tasks leave room for it in its group; a later preempting task
+  placed in its threads takes over the claim.
+- **State and restart.** The record is in the task row's `live` JSON (`frozen` = at / by /
+  reason while frozen, `frozen_s` = earlier frozen seconds of this attempt), written before a
+  freeze and cleared after a thaw. On start labd re-asserts every recorded freeze and thaws every
+  other running task (a no-op for a running one), so no task can stay frozen without a record.
+- **Visibility.** `lab status` marks `FROZEN <time> by JOB/TASK` on running tasks and counts
+  frozen threads per host; `lab top` marks them too. Events: `task-frozen`, `task-thawed`
+  (`reason`: capacity returned, the preempting task ended, max freeze, stopped while frozen),
+  `freeze-failed`, `thaw-failed`, `preempt-expired`, `frozen-reconciled`, `priority-changed`.
+- Use it for short checks (minutes to an hour or so) that would otherwise wait hours behind
+  long studies; never for long studies.
+
 ## Execution, restart, reconcile
 
 Every task runs `labkit/taskwrap.py LAUNCH.json`, which:
@@ -435,6 +503,9 @@ One JSON object per line, appended by the daemon only:
 | `approval-granted` / `approval-withdrawn` | `instance_type`, `max_hours`, `max_usd` |
 | `ec2-launching`, `ec2-limit`, `ec2-auth-expired`, `ec2-down-failed`, `ec2-error`, `ec2-orphan` | details |
 | `ec2-s3` / `s3-checkpoint` | `instance`, `bucket`, `capable`, `detail` / `task`, `checkpoints` ({run: mNNNNNN}) |
+| `task-frozen` / `task-thawed` | `task`, `host`, `by_job`, `by_task`, `priority`, `reason` / `reason`, `frozen_s` |
+| `freeze-failed` / `thaw-failed` / `preempt-expired` | `task`, `host` / `reason` / (the freezer's `job`, `task`) `victim_job`, `victim_task`, `reason` |
+| `frozen-reconciled`, `priority-changed` | `host`, `tasks` / `priority`, `was`, `preempt` |
 | `control-error`, `tree-pruned` | |
 
 `lab wait --any-new` wakes on the terminal job events, `approval-needed`,

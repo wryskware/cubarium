@@ -30,6 +30,16 @@ pub struct Config {
     pub evaporation_m_per_s: f64,
     /// Water substeps per tick for the free-water solver.
     pub water_substeps: u32,
+    /// **Soil buckets** (WATER-TABLE (b), [`crate::soil`]): rows in the top layer of every
+    /// soil run. The second layer has as many again; each deeper one is
+    /// [`Config::soil_layer_growth`] times the one above. Numerics, not ecology: how finely
+    /// the pore water near a run's top is kept, which is what the wet band after a shower and
+    /// the shallow roots read.
+    pub soil_layer_first_rows: u32,
+    /// Each soil layer below the second is this many times as deep as the one above it.
+    pub soil_layer_growth: f64,
+    /// Layers per soil run; the last takes every row below the others.
+    pub soil_layer_max: u32,
     /// Spring conductance from the aquifer into the spring cell, square metres per
     /// second: `Q = spring_k_m2_per_s * max(head - h_spring, 0)`.
     pub spring_k_m2_per_s: f64,
@@ -133,6 +143,9 @@ impl Default for Config {
             rain_m_per_s: 0.0,
             evaporation_m_per_s: 0.0,
             water_substeps: 4,
+            soil_layer_first_rows: 1,
+            soil_layer_growth: 2.0,
+            soil_layer_max: 6,
             spring_k_m2_per_s: 0.02,
             aquifer_porosity: 0.35,
             initial_aquifer_head_m: 0.0,

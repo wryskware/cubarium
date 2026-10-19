@@ -290,7 +290,7 @@ fn band_columns(world: &World, spec: &ViabilitySpec) -> (usize, Vec<BandResult>)
                 if v.material_at(x, y, z) != Material::Soil {
                     break;
                 }
-                sum += v.pore[c.index(x, y, z)];
+                sum += v.pore(c.index(x, y, z));
                 n += 1;
                 if y == 0 {
                     break;

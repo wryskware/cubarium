@@ -330,9 +330,10 @@ fn measure_sets(world: &World, flora: &Flora, fauna: &Fauna) -> Sets {
                         }
                     }
                 }
-                if v.pore[i] > 0.0 {
+                let pore = v.pore(i);
+                if pore > 0.0 {
                     s.pore_any += 1;
-                    if v.pore[i] > c.materials.field_capacity(m) {
+                    if pore > c.materials.field_capacity(m) {
                         s.pore_over_field += 1;
                     }
                 }

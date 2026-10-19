@@ -143,3 +143,71 @@ fn an_event_under_way_when_the_season_opens_runs_on() {
     assert!(w.in_dry_season());
     assert_eq!(w.weather().mode(), RainMode::Downpour, "still falling inside the season");
 }
+
+/// **WATER-TABLE (b), qualitative: through a dry season, dry hills read drier root water than
+/// wet lowlands.** A ring half hill and half lowland, the water table standing in the
+/// lowland's soil and far under the hill's, a dry season with no rain at all, and roots
+/// drinking the same steady ration from the top rows of every column. After an hour the mean
+/// pore fill of the root rows is lower on the hill than in the lowland. A sign, not a value.
+#[test]
+fn through_a_dry_season_dry_hills_read_drier_root_water_than_wet_lowlands() {
+    let c = seasonal(1.0, 1.0, 0.0, 0.0);
+    let mut w = World::empty(Config {
+        width: 16,
+        height: 24,
+        depth: 3,
+        voxel_m: 0.125,
+        closed_water_budget: true,
+        initial_atmosphere_m3: 0.0,
+        initial_aquifer_head_m: 0.45,
+        rain_m_per_s: 1e-2,
+        day: DayClock { mode: DayMode::Off, length_min: 120.0, ..DayClock::default() },
+        climate: c,
+        ..Config::default()
+    });
+    let top = |x: i64| if x < 8 { 18u32 } else { 5 };
+    for x in 0..16i64 {
+        for z in 0..3 {
+            for y in 1..=top(x) {
+                w.apply(crate::Command::SetMaterial { x, y, z, material: crate::Material::Soil });
+            }
+        }
+    }
+    // Every row starts at field capacity, the state drained ground is in.
+    let fc = w.config.materials.field_capacity(crate::Material::Soil);
+    let unit = w.config.materials.pore_capacity(crate::Material::Soil) * w.config.voxel_volume();
+    let cells: Vec<usize> = (0..w.config.cells()).collect();
+    for &i in &cells {
+        let want = (fc - w.view().pore(i)).max(0.0) * unit;
+        if want > 0.0 && w.material[i] == crate::Material::Soil {
+            w.add_pore_at(i, want);
+            w.ledger.user_in += want;
+        }
+    }
+    let root_rows = 4u32;
+    let roots: Vec<usize> = (0..16i64)
+        .flat_map(|x| (0..3u32).map(move |z| (x, z)))
+        .flat_map(|(x, z)| (top(x) + 1 - root_rows..=top(x)).map(move |y| (x, y, z)))
+        .map(|(x, y, z)| w.config.index(x, y, z))
+        .collect();
+    assert!(w.in_dry_season(), "fixture: the season is open");
+    let mut gave = Vec::new();
+    for _ in 0..60 * MIN {
+        let batch: Vec<(usize, f64)> = roots.iter().map(|&i| (i, 2e-9)).collect();
+        w.withdraw_pores(&batch, &mut gave);
+        w.step_with(1);
+    }
+    assert!(w.view().total_residual().abs() < 1e-9, "residual {}", w.view().total_residual());
+    let mean = |hill: bool| {
+        let v = w.view();
+        let picked: Vec<f64> = roots
+            .iter()
+            .filter(|&&i| (w.config.coords(i).0 < 8) == hill)
+            .map(|&i| v.pore(i))
+            .collect();
+        picked.iter().sum::<f64>() / picked.len() as f64
+    };
+    let (hill, lowland) = (mean(true), mean(false));
+    assert!(hill < lowland, "hill root water {hill} is not drier than the lowland's {lowland}");
+    assert_eq!(w.view().ledger.rain_in, 0.0, "fixture: not a drop fell");
+}

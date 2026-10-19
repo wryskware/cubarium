@@ -88,7 +88,7 @@ fn the_batch_gives_what_the_per_cell_commands_give_and_leaves_the_same_world() {
         assert!(batched.iter().any(|&g| g == 0.0), "no ask was refused or empty");
         assert_eq!(a.view().ledger, b.view().ledger, "the water ledger");
         assert_eq!(a.view().atmosphere_m3.to_bits(), b.view().atmosphere_m3.to_bits());
-        assert_eq!(a.view().pore, b.view().pore, "the pore water the pack diffs");
+        assert_eq!(a.view().soil(), b.view().soil(), "the pore water the pack diffs");
         // Every field, the damp and drainable sets included.
         assert!(a == b, "the worlds differ after the same withdrawals (closed {closed})");
         // And the world steps on identically from there.

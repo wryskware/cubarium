@@ -928,7 +928,7 @@ fn place_at(fauna: &mut Fauna, i: usize, s: Site) {
     a.pose.y_m = crate::surface_m(s.y, V);
 }
 
-fn component(fauna: &mut Fauna, world: &World, s: Site) -> usize {
+fn component(fauna: &mut Fauna, world: &World, s: Site) -> crate::ComponentId {
     let graph = fauna.pack_routes(&world.view(), C);
     graph.components[graph.face(s).expect("on the graph")]
 }

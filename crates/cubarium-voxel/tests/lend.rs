@@ -8,7 +8,8 @@ use cubarium_voxel::{Command, Config, WaterLend, World};
 fn same_water(live: &World, copy: &World, what: &str) {
     let (a, b) = (live.view(), copy.view());
     let free = a.free.iter().zip(b.free).filter(|(x, y)| x != y).count();
-    let pore = a.pore.iter().zip(b.pore).filter(|(x, y)| x != y).count();
+    // Pore water is the soil buckets: the same buckets or not.
+    let pore = usize::from(a.soil() != b.soil());
     assert_eq!(
         (free, pore),
         (0, 0),

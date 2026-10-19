@@ -102,7 +102,7 @@ pub(crate) fn classify(view: &VoxelView<'_>, c: &FloraConfig, x: i64, y: u32, z:
         return (FilmWet::Under(d), 0.0);
     }
     let cfg = view.config;
-    if d > c.film_max_depth_m || z >= cfg.depth || y >= cfg.height || view.pore.is_empty() {
+    if d > c.film_max_depth_m || z >= cfg.depth || y >= cfg.height || !view.has_pore() {
         return (FilmWet::Dry, 0.0);
     }
     let m = view.pore_at(x, y, z);

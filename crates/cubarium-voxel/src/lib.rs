@@ -1,5 +1,6 @@
 //! The voxel ringworld core: a horizontally periodic strip of fixed-size voxels with
-//! materials, free water, soil pore water and an aquifer, stepped at a fixed rate.
+//! materials, free water, soil pore water (in buckets per soil run, [`soil`]) and an
+//! aquifer, stepped at a fixed rate.
 //!
 //! This crate never draws and never reads the clock. A frontend calls [`World::step`],
 //! sends [`Command`]s, and reads [`World::view`]. Save/load is plain bytes.
@@ -56,6 +57,8 @@ pub mod terrarium;
 /// The two-voxel rule: no one-voxel fins, slots, sheets or slits.
 pub mod tidy;
 mod sparse;
+/// Soil water as buckets per (column, soil run, layer): the pore store.
+pub mod soil;
 /// Is this world's water cycle one a habitat could live in? Reports, never rejects.
 pub mod viability;
 pub mod walk;
