@@ -4,11 +4,12 @@
 # end the hold for a reason other than preference (intent masked, subject gone or invalid, an early end
 # told); each forced branch records that as lock_released_s. design/handoffs/hunt-hold-2026-10-18.md.
 # Same 8 starts (CALF-ROAM settled wide saves at m240, s1-s8), 12 forks a start, held_only hunting
-# intents, every Veilhound's stores at 0.3; every fork reads 10, 30, 60, 120 and 300 s (no 600 s:
-# HUNT-PROBE showed it is chaos). Overnight at low priority (queue priority -10).
-# Size: 96 decisions x ~15 branches x 300 s = ~8.8 M branch ticks (1.67x HUNT-PROBE's 180 s average).
+# intents, every Veilhound's stores at 0.3; every fork reads 10, 30, 60 and 120 s, every 2nd fork also
+# 300 s (no 600 s: HUNT-PROBE showed it is chaos). Overnight at low priority (queue priority -10).
+# Size: 96 decisions x ~15 branches x 210 s average = ~6.2 M branch ticks (parent resized from 300 s on
+# every fork, ~23 h on 8 threads, to fit one night).
 # Smoke (1 start, 1 fork, force_hold_s=20, 10/30 s, 8 threads, desktop): 76 ms/tick a branch with
-# 8 branches running -> ~185 thread-h, ~23 h on 8 threads (20-26 h).
+# 8 branches running; HUNT-PROBE ran 47 ms/tick at 12 threads -> ~80-130 thread-h, ~7-11 h on 12.
 # A start with no hunting body for a minute skips that fork; fewer than 96 lines is expected.
 #   scripts/lab/lab submit config/lab/specs/hunt-hold-vh.toml
 # Read: python3 -I scripts/studies/choice_probe_read.py <out>/probe [--by-situation] [--score teacher]
@@ -27,7 +28,7 @@ argv = [
   "forks=12",
   "warmup_s=60",
   "spacing_s=60",
-  "long_every=0",
+  "long_every=2",
   "short_s=120",
   "horizons_s=10,30,60,120,300",
   "perturb_sigmas=0.01,0.01",
@@ -35,15 +36,15 @@ argv = [
   "fullness=0.3",
   "held_only=search,stalk,test,drive,cut_off,intercept,encircle,harry,give_up",
   "force_hold_s=60",
-  "threads=8",
+  "threads=12",
   "seed=1",
 ]
 cwd = "/home/wrysk/wryskware/cubarium"
 hosts = ["desktop"]
-threads = 8
+threads = 12
 priority = -10
 mem_gb = 16
-est_h = 23
-timeout_h = 40
+est_h = 10
+timeout_h = 24
 liveness = { stall_min = 120, paths = ["probe/status", "probe/forks.jsonl"] }
 done_marker = "probe/DONE"
