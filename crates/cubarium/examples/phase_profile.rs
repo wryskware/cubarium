@@ -1652,6 +1652,7 @@ fn prof(args: &[String]) {
     let a0 = sim.fauna().view().animals.len();
     let s0 = sim.flora().view().stands.len();
     profile::reset();
+    cubarium_voxel_fauna::nest_profile::reset();
     let t0 = std::time::Instant::now();
     let mut ticks = 0u64;
     let mut worst = 0f64;
@@ -1681,4 +1682,13 @@ fn prof(args: &[String]) {
         }
         println!("phase,{:?},{:.4},{},{:.1}%,{}", p, ns as f64 / 1e6 / ticks as f64, profile::calls(p), 100.0 * ns as f64 / 1e9 / wall, p.name().trim());
     }
+    // NEST-INDEX: the nest-site brake's crowd queries (CUBARIUM_NEST_CHECK=1 also times the
+    // scan on the same queries and counts disagreements).
+    let [q, indexed, q_ns, scan_ns, checked, mismatches] = cubarium_voxel_fauna::nest_profile::counts();
+    println!(
+        "nest,queries={q},indexed={indexed},per_tick={:.2},query_ms_per_tick={:.5},scan_ms_per_tick={:.5},checked={checked},mismatches={mismatches}",
+        q as f64 / ticks as f64,
+        q_ns as f64 / 1e6 / ticks as f64,
+        scan_ns as f64 / 1e6 / ticks as f64,
+    );
 }
