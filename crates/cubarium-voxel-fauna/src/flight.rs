@@ -240,9 +240,41 @@ pub(crate) fn clear_height(view: &VoxelView<'_>, x: f64, z: f64, base: f64, cap:
     cap
 }
 
+/// Whose foliage layer a crown read found ([`crown_layers_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CrownOwner {
+    /// The stand rooted on this site.
+    Stand(Site),
+    /// `species`' cover on the ground-cover field cell keyed by `site` (GC-PERCH).
+    Field { site: Site, species: cubarium_voxel_flora::Species },
+}
+
+impl CrownOwner {
+    /// The stand's site, `None` for a field cell's cover (no fruit, no stem to climb).
+    pub(crate) fn stand(self) -> Option<Site> {
+        match self {
+            CrownOwner::Stand(site) => Some(site),
+            CrownOwner::Field { .. } => None,
+        }
+    }
+
+    /// The anchor of a perch on `layer` of this owner.
+    pub(crate) fn anchor(self, layer: &StandLayer) -> PerchAnchor {
+        let layer = foliage_layer_index(layer);
+        match self {
+            CrownOwner::Stand(site) => PerchAnchor::Stand { site, layer },
+            CrownOwner::Field { site, species } => PerchAnchor::Field { site, species, layer },
+        }
+    }
+}
+
 /// Every foliage-bearing layer holding foliage of a stand whose disc covers column
-/// `(cx, cz)`: `(the stand's site, the layer)`.
-pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64, cz: u32) -> Vec<(Site, StandLayer)> {
+/// `(cx, cz)`, then of a ground-cover field cell's cover whose disc covers it (GC-PERCH): a
+/// cover's layers are those a stand of its species and per-face size on the cell's face has
+/// ([`cubarium_voxel_flora::stock_layers`]), tested with the stands' own disc
+/// ([`crate::body::disc_covers`]), so a flyer lands, perches and shelters on field cover as on
+/// a stand of it. `(whose layer, the layer)`.
+pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64, cz: u32) -> Vec<(CrownOwner, StandLayer)> {
     let c = view.config;
     let wx = wrap(cx, c.width);
     let mut out = Vec::new();
@@ -262,7 +294,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
                 continue;
             }
             if ((dx * dx + dz * dz) as f64) <= layer.radius_v * layer.radius_v {
-                out.push((stand.site, layer));
+                out.push((CrownOwner::Stand(stand.site), layer));
             }
         }
     };
@@ -278,6 +310,22 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
             }
         }
     }
+    let (w, d) = (i64::from(c.width), i64::from(c.depth));
+    crate::body::each_field_cell_near_column(fv, c.width, c.depth, wx, cz, |cell| {
+        let (sx, sz) = (i64::from(cell.site.x), i64::from(cell.site.z));
+        for s in cell.stocks.iter().filter(|s| s.foliage > 0.0) {
+            for layer in cubarium_voxel_flora::stock_layers(fv.config, cell.site, cell.faces, s) {
+                if !layer.kind.bears_foliage() || !(layer.stock > 0.0) {
+                    continue;
+                }
+                let r = layer.radius_v.max(0.0);
+                if crate::body::disc_covers(sx, sz, r.floor() as i64, r * r, w, d, wx, cz) {
+                    out.push((CrownOwner::Field { site: cell.site, species: s.species }, layer));
+                }
+            }
+        }
+        true
+    });
     out
 }
 
@@ -311,6 +359,15 @@ fn anchored_layer(fv: &FloraView<'_>, site: Site, layer: u8) -> Option<StandLaye
     })
 }
 
+/// The layer a field anchor names, now (GC-PERCH): `None` when the cell, the species' cover
+/// on it or the layer is gone or holds no foliage.
+fn anchored_field_layer(fv: &FloraView<'_>, site: Site, species: cubarium_voxel_flora::Species, layer: u8) -> Option<StandLayer> {
+    let cell = fv.field.cell_at(site)?;
+    let s = cell.stock(species).filter(|s| s.foliage > 0.0)?;
+    cubarium_voxel_flora::stock_layers(fv.config, cell.site, cell.faces, s)
+        .find(|l| l.foliage_index == Some(usize::from(layer)) && l.stock > 0.0)
+}
+
 /// Whether a perched body's perch still holds it (§3.4): the face is still a support face
 /// under no more standing water than `puddle_m` (the body stands on the water's top: the
 /// caller follows it); the stand's layer still holds foliage at the height the body is
@@ -326,8 +383,13 @@ pub(crate) fn perch_holds(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, 
             view.is_support(i64::from(site.x), site.y, site.z)
                 && view.standing_depth_m(i64::from(site.x), site.y, site.z) <= puddle_m
         }
-        PerchAnchor::Stand { site, layer } => {
-            let Some(l) = anchored_layer(fv, site, layer) else {
+        PerchAnchor::Stand { .. } | PerchAnchor::Field { .. } => {
+            let l = match perch.anchor {
+                PerchAnchor::Stand { site, layer } => anchored_layer(fv, site, layer),
+                PerchAnchor::Field { site, species, layer } => anchored_field_layer(fv, site, species, layer),
+                _ => None,
+            };
+            let Some(l) = l else {
                 return false;
             };
             match perch.kind {
@@ -558,17 +620,14 @@ pub(crate) fn move_through_air(
         // The first leafy layer top crossed on the way down, at the centre's column.
         let crown = crown_layers_at(view, fv, cx, cz)
             .into_iter()
-            .map(|(site, l)| ((l.cell + 1) as f64 * v, site, l))
+            .map(|(owner, l)| ((l.cell + 1) as f64 * v, owner, l))
             .filter(|&(top, _, _)| top <= y0 + EPS && top > y + EPS && top >= floor_h - EPS)
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((top, site, l)) = crown {
+        if let Some((top, owner, l)) = crown {
             y = top;
             out.landed = Some(Perch {
                 kind: PerchKind::CrownTop,
-                anchor: PerchAnchor::Stand {
-                    site,
-                    layer: foliage_layer_index(&l),
-                },
+                anchor: owner.anchor(&l),
             });
         } else if let Some((top, face, water)) = floor {
             // A face under no more water than a puddle the body stands in is a landing;
@@ -606,17 +665,14 @@ pub(crate) fn move_through_air(
         }
         let crown = crown_layers_at(view, fv, cx, cz)
             .into_iter()
-            .map(|(site, l)| (l.cell as f64 * v, site, l))
+            .map(|(owner, l)| (l.cell as f64 * v, owner, l))
             .filter(|&(bottom, _, _)| bottom >= top0 - EPS && bottom < y + shape.h - EPS)
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((bottom, site, l)) = crown {
+        if let Some((bottom, owner, l)) = crown {
             y = bottom - shape.h;
             out.landed = Some(Perch {
                 kind: PerchKind::Underside,
-                anchor: PerchAnchor::Stand {
-                    site,
-                    layer: foliage_layer_index(&l),
-                },
+                anchor: owner.anchor(&l),
             });
         } else if let Some((bottom, (rx, ry, rz))) = roof {
             if y + shape.h >= bottom - EPS {
@@ -1216,7 +1272,7 @@ pub(crate) fn fruit_at_hit(
     }
     crown_layers_at(view, fv, x, z)
         .iter()
-        .any(|(site, l)| l.cell == y && fv.stand_at(*site).is_some_and(|s| s.fruit > 0.0))
+        .any(|(owner, l)| l.cell == y && owner.stand().and_then(|site| fv.stand_at(site)).is_some_and(|s| s.fruit > 0.0))
 }
 
 /// **The nearest fruit within `reach` of `p`** (F3): a foliage cell of a stand hanging

@@ -655,6 +655,14 @@ fn stand_in(config: &FloraConfig, site: Site, faces: u32, s: &CoverStock) -> Sta
     st
 }
 
+/// **Every layer of one stock**, trunks included, bottom-up (GC-PERCH): the layers a stand of
+/// its species at the stock's per-occupied-face base on the cell's face has ([`stand_in`]),
+/// discs, cells and per-face stocks alike. What a flyer lands, perches and shelters on, as on
+/// a stand's crown.
+pub fn stock_layers<'c>(config: &'c FloraConfig, site: Site, faces: u32, s: &CoverStock) -> crate::LayerIter<'c> {
+    crate::layer_iter(config, &stand_in(config, site, faces, s), config.voxel_m)
+}
+
 // ------------------------------------------------------------------ consumers
 
 /// **What a mouth can take from one stock** (GROUNDCOVER-3, plan §3.5, Wrysk's D4: a bite

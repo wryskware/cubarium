@@ -111,7 +111,7 @@ pub use layers::{
 pub use step::upkeep_factor;
 pub use groundcover::{
     CoverStock, CoverTotals, FieldCell, FieldCursor, GroundCover, SeedDensity, Shown, field_reach_span,
-    reach_span, stock_reach, stock_reach_where,
+    reach_span, stock_layers, stock_reach, stock_reach_where,
 };
 pub use step::pollinated_share;
 /// The germination predicate the model itself uses, gate by gate, for a caller outside a
