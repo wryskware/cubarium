@@ -276,6 +276,22 @@ impl Dials {
         effect(base, Kind::Mul, self.table.amplitude.of(t), sign, self.scores.score(t))
     }
 
+    /// A multiplicative knob two traits move: their shifts add, and the sum stays within the
+    /// larger of the two amplitudes, so the knob keeps call 3's bound (two ±40 % factors would
+    /// compound to 0.36–1.96).
+    pub fn mul2(&self, (t1, s1): (Trait, Sign), (t2, s2): (Trait, Sign), base: f64) -> f64 {
+        let amp = |t: Trait| {
+            let a = self.table.amplitude.of(t);
+            if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 }
+        };
+        let cap = amp(t1).max(amp(t2));
+        if cap == 0.0 {
+            return base;
+        }
+        let shift = |t: Trait, s: Sign| effect(1.0, Kind::Mul, amp(t), s, self.scores.score(t)) - 1.0;
+        effect(base, Kind::Mul, cap, Sign::Up, (shift(t1, s1) + shift(t2, s2)) / cap)
+    }
+
     /// An additive knob ([`Kind::Add`]) of `scale`.
     pub fn add(&self, t: Trait, sign: Sign, base: f64, scale: f64) -> f64 {
         effect(base, Kind::Add(scale), self.table.amplitude.of(t), sign, self.scores.score(t))
@@ -285,7 +301,8 @@ impl Dials {
     /// - bold: + `test_m`, − `commit_value` and − `give_up_value` (additive), + `give_up_wound`,
     ///   + `give_up_stall_s`, − `wound_cost`;
     /// - social: − `follow_m` (a howl nearer than this is not worth walking to);
-    /// - restless: − `commit_s`, − `give_up_stall_s`.
+    /// - restless: − `commit_s`, − `give_up_stall_s` (its two shifts add within one amplitude,
+    ///   [`Dials::mul2`]).
     pub fn tactics(&self, t: &Tactics) -> Tactics {
         use {Sign::*, Trait::*};
         let s = self.table.scale;
@@ -294,7 +311,7 @@ impl Dials {
             commit_value: self.add(Bold, Down, t.commit_value, s.commit_value),
             give_up_value: self.add(Bold, Down, t.give_up_value, s.give_up_value),
             give_up_wound: self.mul(Bold, Up, t.give_up_wound),
-            give_up_stall_s: self.mul(Restless, Down, self.mul(Bold, Up, t.give_up_stall_s)),
+            give_up_stall_s: self.mul2((Bold, Up), (Restless, Down), t.give_up_stall_s),
             wound_cost: self.mul(Bold, Down, t.wound_cost),
             follow_m: self.mul(Social, Down, t.follow_m),
             commit_s: self.mul(Restless, Down, t.commit_s),

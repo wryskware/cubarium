@@ -370,8 +370,9 @@ fn a_multiplicative_knob_stays_within_its_amplitude() {
         let t = d.tactics(&tac);
         assert!(t.test_m >= tac.test_m * 0.6 - 1e-12 && t.test_m <= tac.test_m * 1.4 + 1e-12);
         assert!(t.commit_s >= tac.commit_s * 0.6 - 1e-12 && t.commit_s <= tac.commit_s * 1.4 + 1e-12);
-        // Two traits on one knob: the product of two bounded factors.
-        assert!(t.give_up_stall_s >= tac.give_up_stall_s * 0.36 - 1e-12 && t.give_up_stall_s <= tac.give_up_stall_s * 1.96 + 1e-12);
+        // Two traits on one knob (bold up, restless down; here both push the same way at the
+        // ends): still within the one amplitude, never compounded.
+        assert!(t.give_up_stall_s >= tac.give_up_stall_s * 0.6 - 1e-12 && t.give_up_stall_s <= tac.give_up_stall_s * 1.4 + 1e-12, "{s}: {}", t.give_up_stall_s);
     }
 }
 
