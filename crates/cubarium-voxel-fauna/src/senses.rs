@@ -1033,20 +1033,30 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
                 )
             }).map(|layer| layer_class(&layer, self.threshold))
         };
-        // A ground-cover field cell's rows (GROUNDCOVER-3): its edible stock against the
-        // threshold, as a stand's layer is. Stands claim a cell first, as they are laid first.
+        // A ground-cover field cell's rows over its disc (GROUNDCOVER-3; disc
+        // GROUNDCOVER-PARITY): its edible stock against the threshold, as a stand's layer is.
+        // Stands claim a cell first, as they are laid first; among the field cells, the first
+        // in field order whose showing covers the cell, as the lay keeps the first claim.
         let at_field = || {
-            self.flora.field.column(x as u32).iter().filter(|c| c.site.z == z).find_map(|c| {
-                let shown = cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c)?;
-                (shown.rows.0 <= y && y <= shown.rows.1).then(|| {
-                    let edible: f64 = c
-                        .stocks
-                        .iter()
-                        .map(|s| cubarium_voxel_flora::stock_reach(self.flora.config, c.site, c.faces, s, None).0)
-                        .sum();
-                    if edible > self.threshold { Fine::FoliageCrown } else { Fine::StrippedCrown }
-                })
-            })
+            // The neighbourhood of one column comes by ascending site: the first cell that
+            // covers this one is the one the lay let claim it.
+            let mut first: Option<Fine> = None;
+            crate::body::each_field_cell_near_column(self.flora, self.width, self.depth, x as i64, z, |c| {
+                let Some(shown) = cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c) else {
+                    return true;
+                };
+                if !(shown.rows.0 <= y && y <= shown.rows.1) || !field_shows_over_dims(self.width, self.depth, &shown, x as i64, z) {
+                    return true;
+                }
+                let edible: f64 = c
+                    .stocks
+                    .iter()
+                    .map(|s| cubarium_voxel_flora::stock_reach(self.flora.config, c.site, c.faces, s, None).0)
+                    .sum();
+                first = Some(if edible > self.threshold { Fine::FoliageCrown } else { Fine::StrippedCrown });
+                false
+            });
+            first
         };
         // A hand-built flora view may have no index; it uses the identical ordered scan.
         match self.flora.stands_near(x as i64, z, self.width, self.depth) {
@@ -1299,6 +1309,37 @@ pub(crate) fn field_code(shown: &cubarium_voxel_flora::Shown) -> u8 {
     if shown.foliage { ENV_FOLIAGE } else { ENV_STRIPPED }
 }
 
+/// **A field cell's showing as the disc it lays** (GROUNDCOVER-PARITY): its rows over the
+/// integer disc of its widest layer ([`cubarium_voxel_flora::Shown::reach2`]) around the
+/// cell's own column — the cells a stand's layer of that radius on that face claims.
+fn field_disc(shown: &cubarium_voxel_flora::Shown) -> LayerDisc {
+    LayerDisc {
+        x: i64::from(shown.site.x),
+        z: i64::from(shown.site.z),
+        rows: shown.rows,
+        span: shown.span(),
+        r2: f64::from(shown.reach2),
+        code: field_code(shown),
+        stand: u32::MAX,
+        layer: u32::MAX,
+    }
+}
+
+/// Whether a field cell's showing claims the column `(cx, cz)` of a `width × depth` strip: its disc
+/// ([`field_disc`]) covers it, the stands' disc rule.
+pub(crate) fn field_shows_over_dims(width: u32, depth: u32, shown: &cubarium_voxel_flora::Shown, cx: i64, cz: u32) -> bool {
+    crate::body::disc_covers(
+        i64::from(shown.site.x),
+        i64::from(shown.site.z),
+        shown.span(),
+        f64::from(shown.reach2),
+        i64::from(width),
+        i64::from(depth),
+        cx,
+        cz,
+    )
+}
+
 /// Every stand's layer discs in the order [`Band::lay_stands`] lays them — the
 /// foliage-bearing layers of every stand (stand order, then layer order), then the
 /// trunks likewise — sorted into the bands that own their layers. Read once per stage
@@ -1416,25 +1457,23 @@ impl<'a> Band<'a> {
     }
 
     /// **The field cells' classes** ([`field_shows`]), after every stand's discs and before
-    /// the pools: each cell's rows on its own column, wherever no stand claimed the cell
-    /// first. A field cell is one face: no disc.
+    /// the pools: each cell's rows over its disc ([`field_disc`], GROUNDCOVER-PARITY: the
+    /// columns a stand of its cover on its face claims), in field order, wherever nothing
+    /// claimed the cell first.
     fn lay_field(&mut self, view: &VoxelView<'_>, shows: &[cubarium_voxel_flora::Shown], window: Option<&[bool]>) {
         let c = view.config;
+        let Band { rows, owns, plane, .. } = self;
         for sh in shows {
-            if !column_seen(c, window, i64::from(sh.site.x)) || sh.site.z >= c.depth || sh.site.x >= c.width {
+            if sh.site.z >= c.depth || sh.site.x >= c.width {
                 continue;
             }
-            let code = field_code(sh);
-            for y in sh.rows.0.max(1)..=sh.rows.1.min(i64::from(c.height) - 1) {
-                if !self.owns[y as usize] {
-                    continue;
-                }
-                let cell = c.index(i64::from(sh.site.x), y as u32, sh.site.z);
-                let b = Band::byte(&mut self.rows, self.plane, cell, y as u32);
+            let d = field_disc(sh);
+            for_each_disc_cell(c, &d, window, owns, |cell, y| {
+                let b = Band::byte(rows, *plane, cell, y);
                 if *b & ENV_MASK == 0 {
-                    *b |= code;
+                    *b |= d.code;
                 }
-            }
+            });
         }
     }
 

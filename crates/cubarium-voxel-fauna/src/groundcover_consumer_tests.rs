@@ -19,9 +19,14 @@ const V: f64 = 0.25;
 const H: u32 = 12;
 const TURF: Plant = Plant::Springturf;
 const REFUGE: f64 = 0.4;
+/// The covers' crown radius in metres: half a cell, so every layer disc (GROUNDCOVER-PARITY:
+/// a field cell reaches what a stand's disc of its radius reaches) stays on the cell's own
+/// column and these hand-built cases read one cell per column.
+const CROWN_R: f64 = 0.5 * V;
 
 /// The field on; the covers one mat layer a quarter-cell tall (its disc in the row over the
-/// support), refuge 0.4, no curing, no seed; `rise` the defence per bite.
+/// support, half a cell wide: its own column), refuge 0.4, no curing, no seed; `rise` the
+/// defence per bite.
 fn flora_config(field: bool, rise: f64) -> FloraConfig {
     let mut c = FloraConfig { groundcover_field: field, voxel_m: V, ..FloraConfig::default() };
     for s in [Plant::Springturf, Plant::Velvetpad, Plant::Stonecushion] {
@@ -29,6 +34,7 @@ fn flora_config(field: bool, rise: f64) -> FloraConfig {
         sc.graze_refuge = REFUGE;
         sc.defence_per_bite = rise;
         sc.crown_height_m = [0.0625, 0.0625];
+        sc.crown_radius_m = [CROWN_R, CROWN_R];
         sc.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.3)]);
         sc.cure_after_s = 0.0;
         sc.cure_max_s = 0.0;
@@ -187,7 +193,7 @@ fn habitat_reach_of_a_field_cell_is_the_faces_whose_live_mouth_takes_it() {
         let site = seed(&mut flora, &world, x, z, TURF, wood);
         let fv = flora.view();
         let cell = fv.field.cell_at(site).expect("the cell").clone();
-        let mut reach = map.faces_reaching_field(&fv, &cell, diet);
+        let mut reach = map.faces_reaching_field(&fv, &view, &cell, diet);
         reach.sort_unstable();
         let mut live: Vec<usize> = Vec::new();
         for (i, face) in map.faces.iter().enumerate() {
