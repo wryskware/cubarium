@@ -2765,3 +2765,7 @@ mod testpass4_pup_unit_tests;
 #[cfg(test)]
 #[path = "herding_pack_tests.rs"]
 mod herding_pack_tests;
+
+#[cfg(test)]
+#[path = "path_s67_pack_tests.rs"]
+mod path_s67_pack_tests;

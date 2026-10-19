@@ -1401,3 +1401,7 @@ fn catch_foray(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView
 #[cfg(test)]
 #[path = "lazy_route_tests.rs"]
 mod lazy_route_tests;
+
+#[cfg(test)]
+#[path = "path_s6_hunt_tests.rs"]
+mod path_s6_hunt_tests;

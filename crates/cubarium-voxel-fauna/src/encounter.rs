@@ -3114,6 +3114,10 @@ mod path_s4_tests;
 mod path_s5_tests;
 
 #[cfg(test)]
+#[path = "path_s67_tests.rs"]
+mod path_s67_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::body::{mouth_foliage_stand, mouth_foliage_stands};
