@@ -1962,6 +1962,10 @@ impl SeedWindow {
                 pc += st.foliage;
             }
         }
+        // The ground-cover field's foliage counts as cover foliage (GROUNDCOVER-1).
+        let field_p: f64 = cover.iter().map(|&s| f.field.totals(s).foliage).sum();
+        p += field_p;
+        pc += field_p;
         let share = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
         eprintln!(
             "succession: h={:.2} stands={n} woody={:.3} woody_foliage={:.3} cover={:.3} \
@@ -1975,6 +1979,10 @@ impl SeedWindow {
         );
     }
 }
+
+/// The ground-cover species (GROUNDCOVER-1's census columns), named as the succession line
+/// names them.
+const GC_SPECIES: [Plant; 3] = [Plant::Springturf, Plant::Velvetpad, Plant::Stonecushion];
 
 /// Ground covers overtopped so far (package SU's ledger counter).
 fn overtopped(l: &cubarium_voxel_flora::FloraLedger) -> u64 {
@@ -2163,6 +2171,17 @@ fn print_header() {
     for f in Founder::ALL {
         header.push_str(&format!(",n_absorbed_{0},n_built_{0}", f.name()));
     }
+    // GROUNDCOVER-1 (2026-10-18): the ground covers' standing foliage, stands and field
+    // together (comparable across the switch); per cover species the field's cover in faces
+    // (comparable with one-face stand counts) and m², its foliage and its cured faces; the
+    // field's cells; and the plant layer's ledger residuals (organic, mineral, energy),
+    // relative as `staged::Residuals` takes them.
+    header.push_str(",gc_foliage");
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",cover_faces_{n},cover_m2_{n},cover_foliage_{n},cured_faces_{n}"));
+    }
+    header.push_str(",field_cells,flora_res_organic,flora_res_mineral,flora_res_energy");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2227,7 +2246,9 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
     // Production and offtake, cumulative: consumed / fixed is the herbivores' share.
     row.push(format!("{:.4}", f.ledger.fixed_in));
     row.push(format!("{:.4}", f.ledger.consumed_organic_out));
-    let foliage: f64 = f.stands.iter().map(|st| st.foliage).sum();
+    // Stands and the ground-cover field (GROUNDCOVER-1) together.
+    let foliage: f64 = f.stands.iter().map(|st| st.foliage).sum::<f64>()
+        + GC_SPECIES.iter().map(|&s| f.field.totals(s).foliage).sum::<f64>();
     row.push(format!("{foliage:.4}"));
     for s in Plant::ALL {
         let donor_min = f.config.species(s).donor_min;
@@ -2616,6 +2637,25 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(format!("{:.6e}", a.ledger.n_built_by_founder[k.index()]));
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
+    {
+        let field = f.field;
+        let stand_gc: f64 = f.stands.iter().filter(|st| GC_SPECIES.contains(&st.species)).map(|st| st.foliage).sum();
+        let field_gc: f64 = GC_SPECIES.iter().map(|&s| field.totals(s).foliage).sum();
+        row.push(format!("{:.4}", stand_gc + field_gc));
+        let face_m2 = sim.world().config().cell_area();
+        for s in GC_SPECIES {
+            let t = field.totals(s);
+            row.push(format!("{:.3}", t.faces));
+            row.push(format!("{:.4}", t.faces * face_m2));
+            row.push(format!("{:.4}", t.foliage));
+            row.push(format!("{:.3}", t.cured_faces));
+        }
+        row.push(field.cells().len().to_string());
+        let r = staged::Residuals::of(sim.world(), sim.flora(), sim.fauna());
+        for v in r.flora {
+            row.push(format!("{v:.3e}"));
+        }
+    }
     row.push(sim.world().config().seed.to_string());
     println!("{}", row.join(","));
 }

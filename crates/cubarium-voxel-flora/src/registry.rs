@@ -453,6 +453,14 @@ fn rows() -> Vec<Row> {
         r("flora.film_seed_per_m2", "org-units per m2", nonneg, "glassfilm: founding film per square metre"),
         r("flora.film_n_tissue", "mineral per org-unit", nonneg, "glassfilm: mineral per unit of film tissue, from the site's pool"),
         r("flora.film_energy_density", "energy per org-unit", nonneg, "glassfilm: energy per unit of film tissue"),
+        r("flora.groundcover_cover_min", "fraction of a cell", fraction, "ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants)")
+            .search(0.01, 0.2).log(),
+        r("flora.groundcover_drown_per_s", "/s", nonneg, "ground-cover field: share of a stock's cover (and stocks) per second that standing water deeper than its drown_depth_m kills")
+            .search(1.0 / 600.0, 0.2).log(),
+        r("flora.groundcover_root_side_weight", "weight vs own column", nonneg, "ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share)")
+            .search(0.0, 1.0),
+        r("flora.groundcover_founder_cover", "fraction of a face", fraction, "ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill")
+            .search(0.25, 1.0),
     ]);
     rows
 }
