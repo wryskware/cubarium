@@ -649,18 +649,39 @@ fn drain_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     table: f64,
 ) -> ([isize; 3], f64) {
     let (sh, sets) = w.split(layout);
+    // The saturated zone is skipped by `column::drain` row by row; `submerged` is monotone
+    // in `y`, so its rows are a prefix of every column and are masked out of the words
+    // here instead of being visited (WATER-TABLE (a)): the band's cells are full, and so
+    // drainable, but have nowhere to go.
+    let band = super::column::Table::new(table, voxel_m, sh.height).band;
+    let above = |k: usize| -> u128 {
+        let lo = k * MASK_ROWS;
+        if band <= lo {
+            u128::MAX
+        } else if band >= lo + MASK_ROWS {
+            0
+        } else {
+            u128::MAX << (band - lo)
+        }
+    };
     let mut total = ([0; 3], 0.0);
     for (d, gained) in
         exec.columns_with_sets(sh.plane, sh.layout.words(), sets, |cols, mut sets| {
             let (mut delta, mut gained) = ([0; 3], 0.0);
             for (k, col) in cols.enumerate() {
-                if sh.layout.column(sets[2], k).iter().all(|&m| m == 0) {
+                if sh
+                    .layout
+                    .column(sets[2], k)
+                    .iter()
+                    .enumerate()
+                    .all(|(word, &m)| m & above(word) == 0)
+                {
                     continue;
                 }
                 let (g, d) = sh.column(words_at(&mut sets, k, sh.layout.words()), |c| {
                     let mut gained = 0.0;
                     for k in 0..sh.layout.words() {
-                        let word = c.sets.word(2, k);
+                        let word = c.sets.word(2, k) & above(k);
                         gained += column::drain(
                             c,
                             col,

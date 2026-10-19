@@ -805,6 +805,12 @@ pub struct World {
     pub(crate) free: Vec<f64>,
     pub(crate) pore: Vec<f64>,
     pub(crate) aquifer_m3: f64,
+    /// **The saturated zone by rule** (WATER-TABLE (a)): every permeable porous cell in
+    /// rows `0..sat_rows` holds a full pore store, and the water table keeps it so by moving
+    /// water only when its head crosses a row — never by re-filling the band every step
+    /// ([`crate::water::water_table`]). State, not a cache: the rows the table last
+    /// saturated, which the head alone cannot say once it has moved since.
+    pub(crate) sat_rows: u32,
     /// The lumped atmosphere: water aloft, with no position in the world. Filled by
     /// evaporation, transpiration and the outlet's export under a closed budget
     /// ([`Config::closed_water_budget`]) and emptied by showers; always zero under the
@@ -877,6 +883,11 @@ pub struct World {
     /// without any.
     #[serde(skip)]
     pub(crate) water_scratch: crate::water::ExchangeScratch,
+    /// **A cache, not state:** the cells the water table can seep into — void cells over
+    /// permeable porous ground — in index order, for the terrain version they were read at
+    /// ([`crate::water::SeepSites`]).
+    #[serde(skip)]
+    pub(crate) seep_sites: crate::water::SeepSites,
 }
 
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
@@ -1172,6 +1183,7 @@ impl World {
             free: vec![0.0; n],
             pore: vec![0.0; n],
             aquifer_m3: 0.0,
+            sat_rows: 0,
             atmosphere_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
@@ -1190,6 +1202,7 @@ impl World {
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
+            seep_sites: crate::water::SeepSites::default(),
             config,
         };
         let report = crate::generate::landform(&mut world);
@@ -1239,6 +1252,7 @@ impl World {
             free: vec![0.0; n],
             pore: vec![0.0; n],
             aquifer_m3: 0.0,
+            sat_rows: 0,
             atmosphere_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
@@ -1257,6 +1271,7 @@ impl World {
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
+            seep_sites: crate::water::SeepSites::default(),
             material,
             config,
         };
@@ -1562,6 +1577,7 @@ impl World {
     /// `material` directly ends here, and so does a decoded world.
     pub(crate) fn rebuild_active_sets(&mut self) {
         self.solid.rebuild(&self.config, &self.material);
+        self.seep_sites = crate::water::SeepSites::default();
         let n = self.config.cells();
         let plane = self.config.width as usize * self.config.depth as usize;
         let height = self.config.height as usize;
@@ -1711,6 +1727,12 @@ impl World {
                 self.pore[i]
             );
         }
+        ensure!(
+            self.sat_rows <= self.config.height,
+            "the saturated zone covers {} rows of a world {} tall",
+            self.sat_rows,
+            self.config.height
+        );
         ensure!(
             self.aquifer_m3.is_finite() && self.aquifer_m3 >= 0.0,
             "the aquifer store is {}, not a volume",

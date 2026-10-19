@@ -39,12 +39,15 @@ use crate::{Config, World};
 /// **23: SAVE-EXTENSIBLE** — the config moved out of the positional state into a named-field
 /// document beside it.
 ///
+/// **24: WATER-TABLE (a)** — `World::sat_rows`, the rows the water table holds saturated by
+/// rule, joined the state.
+///
 /// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
 /// carries names, so an older save takes the new knob's default.
-pub const SCHEMA: u32 = 23;
+pub const SCHEMA: u32 = 24;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

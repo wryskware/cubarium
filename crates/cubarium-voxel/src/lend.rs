@@ -60,6 +60,7 @@ impl World {
             || self.material.len() != live.material.len();
         self.config.clone_from(&live.config);
         self.aquifer_m3 = live.aquifer_m3;
+        self.sat_rows = live.sat_rows;
         self.atmosphere_m3 = live.atmosphere_m3;
         self.weather.clone_from(&live.weather);
         self.outlet_open = live.outlet_open;
