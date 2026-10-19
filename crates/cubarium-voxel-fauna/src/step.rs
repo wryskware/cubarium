@@ -5184,6 +5184,15 @@ fn founder_feed(
     // The bite this body, this stock and this stomach's room allow.
     let bite = gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * strip * handling, stock);
     if !(bite > 0.0) {
+        // Complete deterrence still costs the colony when this mouth could otherwise bite.
+        if let Some((k, factor)) = guard
+            && factor < 1.0
+        {
+            let (open_strip, open_handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, 1.0);
+            if gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * open_strip * open_handling, stock) > 0.0 {
+                crate::colony::note_bite(fauna, k, factor);
+            }
+        }
         return false;
     }
     // The mouth's own cell range, handed to the plant layer: a foliage bite comes out
@@ -7709,6 +7718,9 @@ fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
 #[allow(dead_code)]
 #[path = "colony_tests.rs"]
 mod colony_tests;
+#[cfg(test)]
+#[path = "colony_fix_tests.rs"]
+mod colony_fix_tests;
 #[cfg(test)]
 #[path = "capgnawer_tests.rs"]
 mod capgnawer_tests;

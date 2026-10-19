@@ -1276,7 +1276,7 @@ pub struct ColonyCensus {
     pub pool: f64,
     /// Colonies defending now ([`defending`]).
     pub defending: usize,
-    /// Crowned vaulttrees with leaf ([`crate::larva::stand_hosts`]) and those a colony guards.
+    /// Standing crowned vaulttrees, including stripped crowns, and those a colony guards.
     pub crowned: usize,
     pub crowned_guarded: usize,
     /// Big vines (the founding rule's, [`full_crown_leaf`]) and those a colony guards.
@@ -1305,17 +1305,15 @@ pub fn census(fauna: &Fauna, fv: &FloraView<'_>) -> ColonyCensus {
         c.pool += swarm_pool(a);
         c.defending += usize::from(defending(a));
     }
+    // Guarded share counts standing crowns even when stripped below settlement eligibility.
+    for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
+        c.crowned += 1;
+        c.crowned_guarded += usize::from(guarded.contains(&LarvaHost::Stand(s.id)));
+    }
     for (h, _, _) in guardable(fv, &fauna.config.colony, &vine_leaf(fv)) {
-        let g = guarded.contains(&h);
-        match h {
-            LarvaHost::Stand(_) => {
-                c.crowned += 1;
-                c.crowned_guarded += usize::from(g);
-            }
-            LarvaHost::Vine(_) => {
-                c.big_vines += 1;
-                c.big_vines_guarded += usize::from(g);
-            }
+        if let LarvaHost::Vine(_) = h {
+            c.big_vines += 1;
+            c.big_vines_guarded += usize::from(guarded.contains(&h));
         }
     }
     c

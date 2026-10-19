@@ -1082,6 +1082,10 @@ fn knob_rows() -> Vec<Row> {
 /// The cross-field rules no single row can state: the body thresholds in an order that
 /// builds a living animal, and an egg-layer's clutch that can build a hatchling.
 pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
+    let host_slots = Founder::Colony.manifest().modules.iter().filter(|m| m.name.starts_with("Host(")).count();
+    if c.founder(Founder::Colony).intent.place_slots as usize != host_slots {
+        return Err(format!("fauna.founders.colony.intent.place_slots must match the manifest's {host_slots} Host slots"));
+    }
     species_rules("fauna.frondgrazer", &c.frondgrazer, false)?;
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.

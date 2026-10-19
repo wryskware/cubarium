@@ -243,6 +243,7 @@ struct EnvelopeIn {
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
 pub fn encode(fauna: &Fauna) -> Vec<u8> {
+    assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&fauna.config),
