@@ -128,13 +128,19 @@ fn rows_of(species: Species) -> Vec<i64> {
 }
 
 /// What the layers in `band` hold above their floors, by hand.
+/// Per layer in the band above its floor, capped by the whole stock above its floors: the
+/// field keeps one foliage scalar re-binned bottom-up, so a stock bitten to its floors can
+/// show stock above the low layer's own floor, and that is not food (plan §3.5).
 fn edible_by_hand(c: &FloraConfig, s: &CoverStock, band: Option<&std::ops::RangeInclusive<i64>>) -> f64 {
-    layers_by_hand(c, s)
+    let layers = layers_by_hand(c, s);
+    let whole: f64 = layers.iter().map(|&(_, stock, floor)| stock - floor).sum();
+    let in_band: f64 = layers
         .into_iter()
         .zip(rows_of(s.species))
         .filter(|(_, row)| band.is_none_or(|b| b.contains(row)))
         .map(|((_, stock, floor), _)| (stock - floor).max(0.0))
-        .sum()
+        .sum();
+    in_band.min(whole.max(0.0))
 }
 
 fn close(a: f64, b: f64, rel: f64) -> bool {
@@ -165,14 +171,15 @@ impl Rng {
 // ------------------------------------------------------------------ reach
 
 /// **A stock's reach is what its layers in the band hold above their floors, in cell
-/// totals** (plan §3.5: `max(0, P − refuge · cap)` per layer in the mouth's band). By hand,
+/// totals** (plan §3.5: `max(0, P − refuge · cap)` per layer in the mouth's band, capped by
+/// the whole stock's `P − refuge · cap`). By hand,
 /// for the mat and the two-layer cushion, at full, part and floor-level foliage, whole cells
 /// and part-covered four-face cells, bands holding every row, the low row, the high row,
 /// rows over the crown and an empty band. `full` is the same sum at full foliage.
 ///
 /// Catches: per-occupied-face stocks returned without the area factor; the band test
 /// skipped or applied to the wrong row; the floor taken off the whole stock instead of per
-/// layer; foliage binned top-down.
+/// layer, or the whole stock's floor not capping the band; foliage binned top-down.
 #[test]
 fn a_stock_reaches_what_its_layers_in_the_band_hold_above_their_floors() {
     let c = config();

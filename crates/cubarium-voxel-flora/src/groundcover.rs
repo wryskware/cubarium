@@ -620,15 +620,22 @@ pub fn stock_reach(
         return (0.0, 0.0);
     }
     let st = stand_in(config, site, faces, s);
-    let (mut edible, mut full) = (0.0, 0.0);
+    let (mut edible, mut full, mut whole) = (0.0, 0.0, 0.0);
     for l in crate::layer_iter(config, &st, config.voxel_m).filter(|l| l.kind.bears_foliage()) {
+        whole += l.stock - l.floor;
         if band.is_some_and(|b| !b.contains(&l.cell)) {
             continue;
         }
         edible += l.edible();
         full += (l.capacity - l.floor).max(0.0);
     }
-    (edible * a, full * a)
+    // The stock keeps one foliage scalar, re-binned bottom-up after every bite, so a layer
+    // can show stock above its own floor while the stock as a whole sits at its floors
+    // (a two-layer cover bitten down leaves it all in the low layer). The whole stock's
+    // floor caps what any band offers: `max(0, P − refuge · alpha · W)`, plan §3.5. Float
+    // residue at the floors is dust, as a layer's is.
+    let whole = if whole > crate::layers::EDIBLE_DUST { whole } else { 0.0 };
+    (edible.min(whole) * a, full * a)
 }
 
 /// **How the occupancy shows one cell** (plan §3.6): the rows its covers' foliage layers
