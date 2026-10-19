@@ -7637,6 +7637,9 @@ mod circadian_tests;
 #[path = "den_rest_birth_tests.rs"]
 mod den_rest_birth_tests;
 #[cfg(test)]
+#[path = "pup_home_tests.rs"]
+mod pup_home_tests;
+#[cfg(test)]
 #[path = "detritivore_tests.rs"]
 mod detritivore_tests;
 #[cfg(test)]
