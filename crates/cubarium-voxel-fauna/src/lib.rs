@@ -4970,7 +4970,8 @@ pub const SEED_VOID_LOG_MAX: usize = 65_536;
 /// ROUTE-GRAPH: one lineage's walking graph and what keeps it current ([`Fauna::routes`]).
 #[derive(Clone, Debug)]
 pub(crate) struct RouteCache {
-    /// The world and terrain version the terrain graph was built on.
+    /// The world and solid version the terrain graph was built on
+    /// ([`VoxelView::solid_cache_key`]).
     terrain_key: (u64, u64),
     terrain: std::sync::Arc<encounter::RouteTerrain>,
     /// Per terrain node, whether the adult waded its water at the last check.
@@ -5091,8 +5092,9 @@ impl Fauna {
     /// [`FaunaConfig::walking_graph`] builds from `view`, kept rather than rebuilt. One cache
     /// per lineage, whichever asks ([`RouteCache`]):
     ///
-    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when the terrain
-    ///   changes (`VoxelView::terrain_cache_key`: the world and its `terrain_version`);
+    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when solidity
+    ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
+    ///   rock change reads the same to every node and edge test, PATH-S1);
     /// - once a tick (the world's and this layer's), the nodes' water is read against the
     ///   adult's wade depth, and the graph is re-derived only when a node's wadeability
     ///   changed.
@@ -5104,7 +5106,7 @@ impl Fauna {
     /// tick. A view with no terrain key (terrain alone) is built afresh every call.
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
         let now = (view.tick, self.tick);
-        let Some(key) = view.terrain_cache_key() else {
+        let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };

@@ -83,6 +83,20 @@ impl PartialEq for CellSet {
 }
 
 impl CellSet {
+    /// Become a copy of `other`, reusing this set's buffers (the read copy's per-tick wet
+    /// set, [`crate::World::take_readable_from`]). `derive(Clone)`'s `clone_from` would
+    /// allocate afresh.
+    pub(crate) fn copy_from(&mut self, other: &CellSet) {
+        self.cells.clone_from(&other.cells);
+        self.slot.clone_from(&other.slot);
+        self.cols.clone_from(&other.cols);
+        self.plane = other.plane;
+        self.words = other.words;
+        self.n = other.n;
+        self.count = other.count;
+        self.dirty = other.dirty;
+    }
+
     /// Whether this set has to be rebuilt before it is trusted: a fresh or decoded world,
     /// or one whose cell count no longer matches.
     pub(crate) fn needs_rebuild(&self, n: usize) -> bool {
