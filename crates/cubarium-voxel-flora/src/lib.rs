@@ -4654,9 +4654,24 @@ pub struct CrownCache {
     col_start: Vec<u32>,
     /// Stand indices, ascending within each column.
     near: Vec<u32>,
+    /// [`CrownCache::generation`]: 0 until the first refresh.
+    generation: u64,
 }
 
+/// The source of [`CrownCache::generation`]: unique across every flora in the process.
+static CROWN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl CrownCache {
+    /// **Which refresh this is** (REFLEX-FIX): a number unique in the process, drawn
+    /// afresh at every refresh — the end of every plant step and of every command, and a
+    /// snapshot's decode — and 0 for a cache never refreshed ([`CrownCache::none`], a
+    /// default). Between two refreshes the layer has run no plant step and no command:
+    /// its stocks moved only by consumers' withdrawals. A reader may key a derived cache
+    /// on it; 0 promises nothing.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// No crowns and no index, for a view built by hand: every reader computes.
     pub fn none() -> &'static CrownCache {
         static NONE: CrownCache = CrownCache {
@@ -4666,6 +4681,7 @@ impl CrownCache {
             indexed: None,
             col_start: Vec::new(),
             near: Vec::new(),
+            generation: 0,
         };
         &NONE
     }
@@ -4676,6 +4692,7 @@ impl CrownCache {
     /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
     /// hand, and the index is then dropped.
     fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<(u32, u32)>) {
+        self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let voxel_bits = config.voxel_m.to_bits();
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
         let mut moved = self.crowns.len() != stands.len();

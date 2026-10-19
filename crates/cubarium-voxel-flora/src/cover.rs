@@ -421,6 +421,11 @@ pub struct CoveredFace {
 }
 
 impl CoveredFace {
+    /// In flower holding nectar: a flower of [`Cover::flowers`].
+    pub fn in_flower(&self) -> bool {
+        self.spur == SpurPhase::Flower && self.nectar > 0.0
+    }
+
     fn organic(&self, vc: &VineConfig) -> f64 {
         self.leafiness * vc.leaf_mass + vc.runner_mass + self.nectar + self.fruit
     }
@@ -576,7 +581,18 @@ impl Cover {
     /// flower holding nectar, in no particular order — what a flyer's light sense and its
     /// floral smell read, without the copy and sort of [`Cover::faces`].
     pub fn flowers(&self) -> impl Iterator<Item = &CoveredFace> + '_ {
-        self.faces.iter().filter(|c| c.spur == SpurPhase::Flower && c.nectar > 0.0)
+        self.faces.iter().filter(|c| c.in_flower())
+    }
+
+    /// [`Cover::flowers`], each with its storage slot ([`Cover::in_slot`]).
+    pub fn flowers_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
+        self.faces.iter().enumerate().filter(|(_, c)| c.in_flower())
+    }
+
+    /// The covered face in storage slot `slot` ([`Cover::iter`]'s order), `None` past
+    /// the end. A slot names a face only until a face is added or removed.
+    pub fn in_slot(&self, slot: usize) -> Option<&CoveredFace> {
+        self.faces.get(slot)
     }
 
     /// How many faces are covered.
