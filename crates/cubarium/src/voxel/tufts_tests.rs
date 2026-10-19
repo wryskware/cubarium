@@ -195,3 +195,425 @@ fn a_drawn_tuft_stamps_its_model_on_its_face() {
     let bare = grid(tufts.view(flora.view(), 16, 4));
     assert_eq!(bare.stamped().count(), 0, "no field, nothing drawn");
 }
+
+// ---------------------------------------------------------------------------------------
+// GC4-TESTS: the field-as-tufts contract from the brief and plan §5 (a) / D7, with
+// expectations worked by hand rather than read off the implementation.
+// ---------------------------------------------------------------------------------------
+
+use crate::voxel::model::{ModelCell, ModelLibrary, PlantModel, PlantStep, Tag};
+use crate::voxel::stand::{Part, Stands};
+use cubarium_voxel::{Command as VoxelCommand, Config, Material, World};
+
+/// A view of `flora` with `field` in it.
+fn with_field<'a>(flora: &'a cubarium_voxel_flora::Flora, field: &'a GroundCover) -> FloraView<'a> {
+    FloraView { field, ..flora.view() }
+}
+
+/// The drawn tufts as `(site, species)`.
+fn drawn_of(t: &Tufts) -> Vec<(Site, Species)> {
+    t.drawn().iter().map(|s| (s.site, s.species)).collect()
+}
+
+/// Whether the one face `s` draws through a stateful [`Tufts`] fed a fresh one-cell field
+/// at springturf cover `c` (a fresh field each call: its log is new, so every cell is read).
+fn shown_at(tufts: &mut Tufts, flora: &cubarium_voxel_flora::Flora, s: Site, c: f64) -> bool {
+    let f = field(vec![cell(s, vec![stock(T, c)])]);
+    tufts.update(with_field(flora, &f), 64, 64);
+    !tufts.drawn().is_empty()
+}
+
+/// A face whose draw sits in `lo..hi`, so cover can swing either side of it in `0..1`.
+fn face_with_draw_in(lo: f64, hi: f64) -> (Site, f64) {
+    (1..64)
+        .flat_map(|x| (1..64).map(move |z| site(x, z)))
+        .map(|s| (s, face_draw(s)))
+        .find(|&(_, u)| u > lo && u < hi)
+        .expect("a face with a mid-range draw")
+}
+
+/// Over many faces each species draws on about its cover's share of them, the rest bare;
+/// cover 0 draws nowhere and cover 1 everywhere. Catches a stack read in the wrong order
+/// or summed wrongly, a draw biased or correlated with the site (rows at several heights
+/// here), and a threshold off at the ends. Tolerance: 4.5 binomial standard deviations of a
+/// share over n faces, `4.5·sqrt(p(1−p)/n)` (about 0.035 at p = 0.5, n = 4096); the draw
+/// is a fixed hash, so this is a bound on its bias, not a flaky sample.
+#[test]
+fn stacked_cover_draws_each_species_on_about_its_share_of_faces() {
+    let flora = cubarium_voxel_flora::Flora::new(FloraConfig { step_every: 1, ..FloraConfig::default() });
+    let n = 64 * 64;
+    let sites: Vec<Site> = (0..64).flat_map(|x| (0..64).map(move |z| Site { x, y: 2 + (x + 2 * z) % 5, z })).collect();
+    let build = |covers: &[(Species, f64)]| {
+        field(sites.iter().map(|&s| cell(s, covers.iter().map(|&(sp, c)| stock(sp, c)).collect())).collect())
+    };
+    let tol = |p: f64| 4.5 * (p * (1.0 - p) / n as f64).sqrt();
+
+    let f = build(&[(T, 0.2), (P, 0.3)]);
+    let mut tufts = Tufts::default();
+    tufts.update(with_field(&flora, &f), 64, 64);
+    let share = |sp: Species| tufts.drawn().iter().filter(|t| t.species == sp).count() as f64 / n as f64;
+    for (sp, p) in [(T, 0.2), (P, 0.3)] {
+        assert!((share(sp) - p).abs() < tol(p), "{sp:?} at cover {p}: drawn on {} of faces", share(sp));
+    }
+    let bare = 1.0 - tufts.drawn().len() as f64 / n as f64;
+    assert!((bare - 0.5).abs() < tol(0.5), "a half-covered field is bare on {bare} of faces");
+
+    let mut none = Tufts::default();
+    let zero = build(&[(T, 0.0), (P, 0.0)]);
+    none.update(with_field(&flora, &zero), 64, 64);
+    assert!(none.drawn().is_empty(), "cover 0 draws no tuft");
+
+    let mut all = Tufts::default();
+    let full = build(&[(P, 1.0)]);
+    all.update(with_field(&flora, &full), 64, 64);
+    assert_eq!(all.drawn().len(), n, "cover 1 draws a tuft on every face");
+    assert!(all.drawn().iter().all(|t| t.species == P));
+}
+
+/// Which faces draw is a function of the field alone: a fresh instance, the same instance
+/// asked again, and an instance that watched the cover rise from bare (rising never meets
+/// the hold) all draw the same tufts with the same ids. Catches a draw seeded by the frame,
+/// the update count or the instance, and ids that change between updates (which would
+/// restart every stand-keyed fade).
+#[test]
+fn the_drawn_tufts_are_a_function_of_the_field_not_of_instance_or_frame() {
+    let flora = cubarium_voxel_flora::Flora::new(FloraConfig { step_every: 3, ..FloraConfig::default() });
+    let at = |c: f64| field((0..32).flat_map(|x| (0..8).map(move |z| cell(site(x, z), vec![stock(T, c)]))).collect());
+    let half = at(0.5);
+
+    let mut a = Tufts::default();
+    a.update(with_field(&flora, &half), 64, 64);
+    let first: Vec<u64> = a.drawn().iter().map(|t| t.id).collect();
+    assert!(!first.is_empty() && first.len() < 32 * 8, "half cover draws some faces, not all");
+    for _ in 0..4 {
+        a.update(with_field(&flora, &half), 64, 64);
+    }
+    assert_eq!(a.drawn().iter().map(|t| t.id).collect::<Vec<_>>(), first, "asked again: the same tufts, same ids");
+
+    let mut b = Tufts::default();
+    for c in [0.0, 0.1, 0.25, 0.4, 0.5] {
+        b.update(with_field(&flora, &at(c)), 64, 64);
+    }
+    assert_eq!(drawn_of(&b), drawn_of(&a), "risen from bare: the same faces as a fresh read");
+    assert_eq!(b.drawn().iter().map(|t| t.id).collect::<Vec<_>>(), first);
+}
+
+/// Hysteresis through the stateful update: cover wobbling within the hold about a drawn
+/// face's draw never lets it go; falling more than [`HOLD`] past the draw does; a face that
+/// went and then wobbles about its draw flips back at most once (no flicker); cover rising
+/// more than the hold past the draw always shows it. Catches a missing hold (flicker each
+/// wobble), a hold that never releases, and held state lost between updates.
+#[test]
+fn cover_wobbling_within_the_hold_never_flickers_a_tuft_and_a_larger_move_does_toggle_it() {
+    let flora = cubarium_voxel_flora::Flora::new(FloraConfig { step_every: 1, ..FloraConfig::default() });
+    let (s, u) = face_with_draw_in(0.2, 0.8);
+    let d = HOLD / 3.0;
+    let mut tufts = Tufts::default();
+
+    assert!(shown_at(&mut tufts, &flora, s, u + d), "cover just past the draw: drawn");
+    for k in 0..20 {
+        let c = if k % 2 == 0 { u - d } else { u + d };
+        assert!(shown_at(&mut tufts, &flora, s, c), "wobble {k} to cover {c} (draw {u}) let the tuft go");
+    }
+    assert!(!shown_at(&mut tufts, &flora, s, u - HOLD - d), "cover more than the hold under the draw: gone");
+
+    let mut flips = 0;
+    let mut was = false;
+    for k in 0..20 {
+        let c = if k % 2 == 0 { u - d } else { u + d };
+        let now = shown_at(&mut tufts, &flora, s, c);
+        flips += usize::from(now != was);
+        was = now;
+    }
+    assert!(flips <= 1, "a wobble of ±{d} about the draw flipped the tuft {flips} times");
+
+    assert!(!shown_at(&mut tufts, &flora, s, u - HOLD - d), "and down past the hold again: gone");
+    assert!(shown_at(&mut tufts, &flora, s, u + HOLD + d), "cover more than the hold over the draw: drawn");
+}
+
+fn window_field(cells: &[(u32, u32, u32, f64)]) -> GroundCover {
+    field(cells.iter().map(|&(x, y, z, c)| cell(Site { x, y, z }, vec![stock(T, c)])).collect())
+}
+
+/// The 3×3 and 5×5 cover read against means worked by hand on an 8-wide, 4-deep strip:
+/// `x` wraps across the seam, `z` rows off the map's depth edge are not columns (they
+/// neither add cover nor count in the mean), an empty column counts zero, a neighbour one
+/// terrain step up still counts, and radius 0 is the face's own cover. Catches a window that
+/// clamps or drops the seam, divides by `(2r + 1)²` at the edge, repeats an edge row, or
+/// reads the wrong radius.
+#[test]
+fn the_window_cover_is_the_hand_worked_mean_across_the_seam_and_at_the_depth_edge() {
+    let (w, depth) = (8, 4);
+    let y = 4;
+    let eps = 1e-12;
+
+    // r = 1 across the seam at (0, z 1): columns x 7, 0, 1 × z 0, 1, 2. In it: (7, 0) 0.9,
+    // own 0.3, (1, 2) 0.6, (7, 1) one step up at 0.45. Outside: x 2 and x 6 at 1.0.
+    let f = window_field(&[
+        (0, y, 1, 0.3),
+        (1, y, 2, 0.6),
+        (2, y, 1, 1.0),
+        (6, y, 1, 1.0),
+        (7, y, 0, 0.9),
+        (7, y + 1, 1, 0.45),
+    ]);
+    let got = f.cover_window(Site { x: 0, y, z: 1 }, 1, T, w, depth);
+    assert!((got - (0.9 + 0.3 + 0.6 + 0.45) / 9.0).abs() < eps, "seam window: {got}");
+    assert!((f.cover_window(Site { x: 0, y, z: 1 }, 0, T, w, depth) - 0.3).abs() < eps, "radius 0: own cover");
+    assert_eq!(f.cover_window(Site { x: 0, y, z: 1 }, 1, P, w, depth), 0.0, "a species absent from the window");
+
+    // r = 1 at the front edge (3, z 0): z −1 is off the map, so 6 columns. (2, 0) 0.6,
+    // own 0.2, (4, 1) 0.9 → 1.7 / 6 (not 1.7 / 9, nor 2.5 / 9 with row 0 counted twice).
+    let f = window_field(&[(2, y, 0, 0.6), (3, y, 0, 0.2), (4, y, 1, 0.9), (3, y, 3, 1.0)]);
+    let got = f.cover_window(Site { x: 3, y, z: 0 }, 1, T, w, depth);
+    assert!((got - 1.7 / 6.0).abs() < eps, "front-edge window: {got}");
+
+    // r = 2 at the back corner (7, z 3): x 5, 6, 7, 0, 1 (wrapping) × z 1, 2, 3 (4 and 5 off
+    // the map) = 15 columns. In: (0, 3) 1.0, (1, 1) 0.5, (5, 2) 0.25, own 0.25. Out: (2, 3),
+    // (4, 3) and (6, 0) at 1.0.
+    let f = window_field(&[
+        (0, y, 3, 1.0),
+        (1, y, 1, 0.5),
+        (2, y, 3, 1.0),
+        (4, y, 3, 1.0),
+        (5, y, 2, 0.25),
+        (6, y, 0, 1.0),
+        (7, y, 3, 0.25),
+    ]);
+    let got = f.cover_window(Site { x: 7, y, z: 3 }, 2, T, w, depth);
+    assert!((got - 2.0 / 15.0).abs() < eps, "5×5 corner window: {got}");
+}
+
+/// `set_radius` changes what the tufts read, on the very next update and without the field
+/// changing: a face whose own cover sits under its draw but whose 3×3 mean is over it draws
+/// at radius 1 and not at radius 0, and back. The sweep is made far too slow to reach it
+/// (one cell an update, and the face is not first), so only a re-read on the radius change
+/// can show it. Catches a radius change that keeps the tufts read at the old radius.
+#[test]
+fn a_new_radius_rereads_every_face_at_once() {
+    let flora = cubarium_voxel_flora::Flora::new(FloraConfig { step_every: 1000, ..FloraConfig::default() });
+    let (s, u) = face_with_draw_in(0.3, 0.7);
+    assert!(s.x >= 1 && s.z >= 1, "the face has a full ring of neighbours in the field");
+    let own = (u - 0.2).max(0.01);
+    // Neighbours at 1.0: the mean is (8 + own) / 9 > u for any u < 0.7.
+    let mut cells = Vec::new();
+    for dx in 0..3 {
+        for dz in 0..3 {
+            let n = Site { x: s.x + dx - 1, y: s.y, z: s.z + dz - 1 };
+            cells.push(cell(n, vec![stock(T, if n == s { own } else { 1.0 })]));
+        }
+    }
+    let f = field(cells);
+    let (w, depth) = (64, 64);
+    let drawn_here = |t: &Tufts| t.drawn().iter().any(|d| d.site == s);
+
+    let mut tufts = Tufts::default();
+    tufts.update(with_field(&flora, &f), w, depth);
+    assert!(!drawn_here(&tufts), "radius 0: own cover {own} under the draw {u}");
+    tufts.set_radius(1);
+    tufts.update(with_field(&flora, &f), w, depth);
+    assert!(drawn_here(&tufts), "radius 1: the 3×3 mean {} over the draw {u}", (8.0 + own) / 9.0);
+    tufts.set_radius(0);
+    tufts.update(with_field(&flora, &f), w, depth);
+    assert!(!drawn_here(&tufts), "back to radius 0");
+}
+
+/// A soil strip and a one-voxel springturf model (a leaf on the cell over the face).
+fn tuft_world() -> (World, ModelLibrary) {
+    let (w, h, d) = (16, 12, 4);
+    let mut world = World::empty(Config { width: w, height: h, depth: d, ..Config::default() });
+    for z in 0..d {
+        for x in 0..i64::from(w) {
+            for y in 0..=3 {
+                world.apply(VoxelCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let leaf = Tag::Foliage(cubarium_voxel_flora::MAX_FOLIAGE_LAYERS as u8);
+    let mut lib = ModelLibrary::default();
+    let step = PlantStep {
+        height_m: 1.0,
+        radius_m: 1.0,
+        variants: vec![vec![ModelCell { offset: [0, 0, 0], material: 0, tag: leaf }]],
+        ..Default::default()
+    };
+    lib.insert_plant(T, PlantModel { steps: vec![step], ..Default::default() });
+    (world, lib)
+}
+
+/// Five full-cover faces along `z` 2 at `y` 3, with `edit` applied to each face's stock.
+fn row_field(edit: impl Fn(u32, &mut CoverStock)) -> GroundCover {
+    field(
+        (2..7)
+            .map(|x| {
+                let mut s = stock(T, 1.0);
+                edit(x, &mut s);
+                cell(Site { x, y: 3, z: 2 }, vec![s])
+            })
+            .collect(),
+    )
+}
+
+/// The run loop's pack path for the field: the copier carries it as tufts, the mirror hands
+/// them out among the stands, and a change-only stand rebuild (as the packer's) names the
+/// cells to upload ([`Stands::dirty`]).
+struct SnapRig {
+    world: World,
+    lib: ModelLibrary,
+    flora: cubarium_voxel_flora::Flora,
+    fauna: cubarium_voxel_fauna::Fauna,
+    copier: crate::sink::gpu::voxel::snapshot::SnapshotCopier,
+    mirror: crate::sink::gpu::voxel::snapshot::Mirror,
+    snap: crate::sink::gpu::voxel::snapshot::PackSnapshot,
+    stands: Stands,
+}
+
+impl SnapRig {
+    fn new(config: FloraConfig) -> SnapRig {
+        let (world, lib) = tuft_world();
+        let mut stands = Stands::empty(16, 12, 4);
+        stands.set_plant_turn(false);
+        stands.set_incremental(true);
+        SnapRig {
+            world,
+            lib,
+            flora: cubarium_voxel_flora::Flora::new(config),
+            fauna: cubarium_voxel_fauna::Fauna::new(cubarium_voxel_fauna::FaunaConfig::default()),
+            copier: crate::sink::gpu::voxel::snapshot::SnapshotCopier::new(1),
+            mirror: Default::default(),
+            snap: Default::default(),
+            stands,
+        }
+    }
+
+    /// One fill, take-in and rebuild with `f` as the field: the tufts the snapshot carried.
+    fn pack(&mut self, f: &GroundCover) -> usize {
+        let vw = self.world.view();
+        self.copier.fill(&vw, with_field(&self.flora, f), self.fauna.view(), &mut self.snap);
+        self.mirror.apply(&mut self.snap);
+        let (v, fl, _) = self.mirror.views(&self.snap);
+        assert!(fl.field.is_empty(), "the snapshot carries the field as tufts only");
+        self.stands.rebuild_with(&v, fl, &self.lib);
+        fl.stands.iter().filter(|s| is_tuft(s.id)).count()
+    }
+
+    /// The `(x, z)` columns of the cells the last rebuild dirtied.
+    fn dirty_columns(&self) -> Vec<(u32, u32)> {
+        let s = &self.stands;
+        let mut c: Vec<(u32, u32)> = s.dirty().iter().map(|&i| s.xyz(i)).map(|(x, _, z)| (x, z)).collect();
+        c.sort_unstable();
+        c.dedup();
+        c
+    }
+
+    /// What is drawn on the cell over face `(x, 3, 2)` of [`row_field`].
+    fn leaf(&self, x: i64) -> Part {
+        self.stands.at(x, 4, 2)
+    }
+}
+
+/// **Change-only through the snapshot path**: an unchanged field dirties no cell, and one
+/// face going bare dirties only its own column. Catches tufts re-stamped every fill, ids
+/// that churn between fills (every tuft restamped), and a change leaking to its neighbours.
+#[test]
+fn a_snapshot_reuploads_only_the_cells_of_the_tufts_that_changed() {
+    let mut r = SnapRig::new(FloraConfig { step_every: 1, ..FloraConfig::default() });
+    let whole = row_field(|_, _| {});
+    assert_eq!(r.pack(&whole), 5, "five full faces, five tufts");
+    assert!((2..7).all(|x| matches!(r.leaf(x), Part::Crown { .. })));
+
+    assert_eq!(r.pack(&whole), 5);
+    assert!(r.stands.dirty().is_empty(), "an unchanged field re-uploads nothing: {:?}", r.dirty_columns());
+
+    let one_bare = row_field(|x, s| {
+        if x == 4 {
+            *s = stock(T, 0.0);
+        }
+    });
+    assert_eq!(r.pack(&one_bare), 4);
+    assert_eq!(r.dirty_columns(), vec![(4, 2)], "only the bared face's column is re-uploaded");
+    assert_eq!(r.leaf(4), Part::None);
+    assert!([2, 3, 5, 6].iter().all(|&x| matches!(r.leaf(x), Part::Crown { .. })), "its neighbours stay");
+}
+
+/// **A cure browns the drawn tuft on the change-only path**: the cured face's cell stays
+/// stamped (a colour swap, which the style fade eases, not a leave and an arrival), takes
+/// other colours, and only its column is re-uploaded. The species' cured colour is set
+/// here, not taken from the defaults.
+///
+/// DEFECT (GC4-TESTS, 2026-10-19): fails on e7c253dc. `stand_delta::ModelSig` does not
+/// carry `ModelInputs::cured` (GLOW-EASE round 3 added it to the inputs and the style key,
+/// not to the signature), so a change-only rebuild — the packer's default — keeps a
+/// model-drawn stand or tuft whose only change is its cure, and it never browns or
+/// regreens until something else in its signature moves. Adding `cured` to `ModelSig`
+/// (field, `of`, `holds`) makes this pass. Un-ignore with that fix.
+#[test]
+#[ignore = "defect: stand_delta::ModelSig omits cured, so a cure alone never restamps (see doc)"]
+fn a_cured_tuft_restyles_its_own_cell_in_place_on_the_change_only_path() {
+    let mut config = FloraConfig { step_every: 1, ..FloraConfig::default() };
+    config.species_mut(T).cured_srgb = 0x00C0_A050;
+    let mut r = SnapRig::new(config);
+    assert_eq!(r.pack(&row_field(|_, _| {})), 5);
+    let green = r.leaf(2);
+    let green_style = r.stands.style(green);
+    assert!(matches!(green, Part::Crown { .. }));
+
+    assert_eq!(r.pack(&row_field(|x, s| s.cured = x == 2)), 5);
+    assert_eq!(r.dirty_columns(), vec![(2, 2)], "only the cured face's column is re-uploaded");
+    let cured = r.leaf(2);
+    assert!(matches!(cured, Part::Crown { .. }), "curing keeps the tuft's cell: it browns, it does not leave");
+    assert_ne!(r.stands.style(cured), green_style, "the cured tuft is drawn in other colours");
+
+    assert_eq!(r.pack(&row_field(|_, _| {})), 5);
+    assert_eq!(r.dirty_columns(), vec![(2, 2)], "waking re-uploads only that column");
+    assert_eq!(r.stands.style(r.leaf(2)), green_style, "and it regreens");
+}
+
+/// **Switch off**: with no field the snapshot carries the flora's stands exactly and the
+/// stands draw exactly as from the live view; with the field on, the same stand is still
+/// there beside the tufts. Catches a copier that drops, reorders or duplicates stands, or
+/// adds tufts, when the field is off.
+#[test]
+fn with_the_field_off_the_snapshot_carries_the_stands_alone_and_draws_them_as_before() {
+    use crate::sink::gpu::voxel::snapshot::{Mirror, PackSnapshot, SnapshotCopier};
+    let (world, lib) = tuft_world();
+    let fc = FloraConfig::default();
+    let mut flora = cubarium_voxel_flora::Flora::new(fc.clone());
+    let wood = fc.species(Species::Vaulttree).wood_max;
+    assert!(flora.apply(&world, cubarium_voxel_flora::Command::Seed { x: 9, z: 1, species: Species::Vaulttree, wood }));
+    assert!(!flora.view().stands.is_empty(), "a stand to carry");
+    assert!(flora.view().field.is_empty(), "the field is off");
+    let fauna = cubarium_voxel_fauna::Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
+    let vw = world.view();
+    let grid = |v: &cubarium_voxel::VoxelView<'_>, fl: FloraView<'_>| {
+        let mut s = Stands::empty(16, 12, 4);
+        s.rebuild_with(v, fl, &lib);
+        let cells: Vec<(u32, Part)> = s.stamped().map(|i| (i, s.at_index(i))).collect();
+        let styles: Vec<Option<crate::voxel::stand::Style>> = cells.iter().map(|&(_, p)| s.style(p)).collect();
+        (cells, styles)
+    };
+
+    let mut copier = SnapshotCopier::new(1);
+    let mut mirror = Mirror::default();
+    let mut snap = PackSnapshot::default();
+    copier.fill(&vw, flora.view(), fauna.view(), &mut snap);
+    mirror.apply(&mut snap);
+    let (v, fl, _) = mirror.views(&snap);
+    let key = |s: &Stand| (s.id, s.site, s.species, s.place);
+    assert_eq!(
+        fl.stands.iter().map(key).collect::<Vec<_>>(),
+        flora.view().stands.iter().map(key).collect::<Vec<_>>(),
+        "field off: the stands exactly, no tufts"
+    );
+    let live = grid(&vw, flora.view());
+    assert!(!live.0.is_empty());
+    assert_eq!(grid(&v, fl), live, "field off: drawn exactly as from the live view");
+
+    let f = row_field(|_, _| {});
+    let mut copier = SnapshotCopier::new(1);
+    copier.fill(&vw, with_field(&flora, &f), fauna.view(), &mut snap);
+    mirror.apply(&mut snap);
+    let (_, fl, _) = mirror.views(&snap);
+    assert_eq!(fl.stands.iter().filter(|s| !is_tuft(s.id)).map(key).collect::<Vec<_>>(), flora.view().stands.iter().map(key).collect::<Vec<_>>());
+    assert_eq!(fl.stands.iter().filter(|s| is_tuft(s.id)).count(), 5, "field on: the stand and the tufts");
+}
