@@ -551,6 +551,9 @@ latticevine is built.
     (walls dry only to ~0.7 of field capacity in 2 h, mostly by drainage and weather; founding fills every
     rock pore to field capacity, so all walls start wet and vines don't concentrate on wet ones). Open for
     Wrysk: flip as is, or first found rock at a drier, weather-set moisture so wet cliffs stand out.
+  - **DECIDED by Wrysk 2026-10-19: found rock drier first, then switch it on.** "yeah probably try B
+    for the vines, am curious." Building as ROCK-FOUNDING (drier founding as the default, seep drinker
+    on by default, paired read of the wet-cliff map).
 - **V4. Host-tapper** (dodder-like).
   - The vine climbs woody crowns as well as rock, and draws reserve from vaulttree or
     lanternberry stands through a link per host.
