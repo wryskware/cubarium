@@ -75,6 +75,8 @@ mod canopy_establish_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
+#[cfg(test)]
+mod groundcover_tests;
 pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
