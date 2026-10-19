@@ -82,6 +82,8 @@ pub mod groundcover_spread;
 mod groundcover_tests;
 #[cfg(test)]
 mod groundcover_consumer_tests;
+#[cfg(test)]
+mod groundcover_parity_tests;
 pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
