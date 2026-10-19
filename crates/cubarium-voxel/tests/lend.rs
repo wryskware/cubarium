@@ -3,7 +3,7 @@
 //! cells that cannot differ — through rain, a pulse, a withdrawal, an addition and a
 //! skipped lend.
 
-use cubarium_voxel::{Command, Config, WaterLend, World};
+use cubarium_voxel::{Command, Config, Material, WaterLend, World};
 
 fn same_water(live: &World, copy: &World, what: &str) {
     let (a, b) = (live.view(), copy.view());
@@ -135,5 +135,148 @@ fn wet_views_return_cell_indices_from_every_mask_word() {
         assert!(view.wet_cells(&mut found));
         found.sort_unstable();
         assert_eq!(found, expected, "height {height}");
+    }
+}
+
+/// PATH-S1: the read copy's wet set is the water it was lent, at every lend — not the water
+/// of the tick the copy was cloned on. Water poured high falls a row a tick, so the wet set
+/// moves every tick; after each `take_readable_from` the copy's `wet_cells` is exactly the
+/// cells the live world held free water in before the lend (the hand-computed truth: nonzero
+/// `free`), and the copy's own nonzero `free`. One mask word (a short world) and several (a
+/// world taller than 128 rows, with water crossing the word boundary). Catches the copy's wet
+/// set left frozen at the clone, or copied from the live world's buffers after the swap.
+#[test]
+fn the_read_copy_carries_the_wet_set_it_was_lent() {
+    for (height, pour_y) in [(12u32, 10u32), (140, 131)] {
+        let mut live = World::empty(Config {
+            width: 4,
+            depth: 3,
+            height,
+            voxel_m: 1.0,
+            rain_m_per_s: 0.0,
+            evaporation_m_per_s: 0.0,
+            initial_aquifer_head_m: 0.0,
+            ..Config::default()
+        });
+        live.apply(Command::AddWater {
+            x: 1,
+            y: pour_y,
+            z: 1,
+            volume_m3: 0.4,
+        });
+        cubarium_voxel::water::begin(&mut live);
+        let mut copy = live.clone();
+        let mut lend = WaterLend::default();
+        let nonzero = |free: &[f64]| -> Vec<usize> {
+            free.iter()
+                .enumerate()
+                .filter_map(|(i, &f)| (f > 0.0).then_some(i))
+                .collect()
+        };
+        let at_clone = nonzero(live.view().free);
+        let mut moved = 0;
+        for tick in 0..6u32 {
+            let at = format!("height {height}, tick {tick}");
+            let truth = nonzero(live.view().free);
+            assert!(!truth.is_empty(), "{at}: fixture holds water");
+            moved += usize::from(truth != at_clone);
+            copy.take_readable_from(&mut live, &mut lend);
+            let view = copy.view();
+            let mut wet = Vec::new();
+            assert!(
+                view.wet_cells(&mut wet),
+                "{at}: the copy's wet set is trusted"
+            );
+            wet.sort_unstable();
+            assert_eq!(
+                wet, truth,
+                "{at}: the copy's wet cells are the water it was lent"
+            );
+            assert_eq!(
+                nonzero(view.free),
+                truth,
+                "{at}: the copy holds the lent water"
+            );
+            live.restore_water_from(&copy, &mut lend, 1);
+            // A new pour each tick in another column, then the tick: everything falls a row.
+            live.apply(Command::AddWater {
+                x: i64::from(tick % 4),
+                y: pour_y,
+                z: tick % 3,
+                volume_m3: 0.3,
+            });
+            live.step_with(1);
+            cubarium_voxel::water::begin(&mut live);
+        }
+        assert!(
+            moved >= 4,
+            "fixture: height {height}: the wet set moved after the clone ({moved} ticks)"
+        );
+    }
+}
+
+/// PATH-S1: the read copy is what the plants and animals read in an overlapped tick, so its
+/// solid version and edit log follow the live world's at every lend — through a flip, a
+/// soil ↔ rock change (terrain moves, solidity does not) and a lend with nothing changed —
+/// and its solid key moves exactly when the live world's solidity does. Catches a copy whose
+/// log is copied only on a terrain change it does not see, or never: its route graph would
+/// then never rebuild after a dig.
+#[test]
+fn the_read_copy_follows_the_solid_version() {
+    let mut live = World::empty(Config {
+        width: 4,
+        depth: 3,
+        height: 8,
+        voxel_m: 1.0,
+        rain_m_per_s: 0.0,
+        evaporation_m_per_s: 0.0,
+        initial_aquifer_head_m: 0.0,
+        ..Config::default()
+    });
+    cubarium_voxel::water::begin(&mut live);
+    let mut copy = live.clone();
+    let mut lend = WaterLend::default();
+    // (edits in row 2, z 1 before the lend, whether they flip solidity)
+    let script: [(&[(i64, Material)], bool); 5] = [
+        (&[(1, Material::Soil)], true),
+        (&[], false),
+        (&[(1, Material::Rock)], false),
+        (&[(2, Material::Soil), (3, Material::Soil)], true),
+        (&[(2, Material::Air)], true),
+    ];
+    let mut key = None;
+    for (k, (edits, flips)) in script.iter().enumerate() {
+        for &(x, material) in edits.iter() {
+            live.apply(Command::SetMaterial {
+                x,
+                y: 2,
+                z: 1,
+                material,
+            });
+        }
+        live.step_with(1);
+        cubarium_voxel::water::begin(&mut live);
+        copy.take_readable_from(&mut live, &mut lend);
+        let at = format!("lend {k}");
+        assert_eq!(
+            copy.solid_version(),
+            live.solid_version(),
+            "{at}: solid version"
+        );
+        let (a, b): (Option<Vec<usize>>, Option<Vec<usize>>) = (
+            copy.solid_log().since(0).map(Iterator::collect),
+            live.solid_log().since(0).map(Iterator::collect),
+        );
+        assert_eq!(a, b, "{at}: the copy's log is the live log");
+        let now = copy.view().solid_cache_key().expect("key");
+        if let Some(before) = key {
+            assert_eq!(
+                now != before,
+                *flips,
+                "{at}: the copy's solid key moves exactly on a flip"
+            );
+        }
+        key = Some(now);
+        live.restore_water_from(&copy, &mut lend, 1);
     }
 }

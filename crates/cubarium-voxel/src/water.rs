@@ -2621,10 +2621,13 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
                 return 0.0;
             }
             let i = world.config.index(x, y, z);
-            let changed = world.material[i] != material;
+            let was = world.material[i];
             set_material(world, i, material);
-            if changed {
+            if was != material {
                 world.terrain_version += 1;
+            }
+            if was.is_solid() != material.is_solid() {
+                world.solid_log.record(i);
             }
             0.0
         }

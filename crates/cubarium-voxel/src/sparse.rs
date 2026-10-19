@@ -83,6 +83,20 @@ impl PartialEq for CellSet {
 }
 
 impl CellSet {
+    /// Become a copy of `other`, reusing this set's buffers (the read copy's per-tick wet
+    /// set, [`crate::World::take_readable_from`]). `derive(Clone)`'s `clone_from` would
+    /// allocate afresh.
+    pub(crate) fn copy_from(&mut self, other: &CellSet) {
+        self.cells.clone_from(&other.cells);
+        self.slot.clone_from(&other.slot);
+        self.cols.clone_from(&other.cols);
+        self.plane = other.plane;
+        self.words = other.words;
+        self.n = other.n;
+        self.count = other.count;
+        self.dirty = other.dirty;
+    }
+
     /// Whether this set has to be rebuilt before it is trusted: a fresh or decoded world,
     /// or one whose cell count no longer matches.
     pub(crate) fn needs_rebuild(&self, n: usize) -> bool {
@@ -359,6 +373,58 @@ mod tests {
                 masks.columns().unwrap().len(),
                 plane * height.div_ceil(crate::world::MASK_ROWS)
             );
+        }
+    }
+
+    /// PATH-S1's `copy_from` (the read copy's wet set, every lend): whatever storage the
+    /// destination held, it becomes the source — the same members, count, storage and
+    /// trust — and stays a working set of its own afterwards. Catches a field left behind
+    /// (a stale storage mode, member count, word count or dirty flag) and buffers shared
+    /// with the source.
+    #[test]
+    fn copy_from_becomes_the_source_in_every_storage() {
+        fn list(n: usize, members: &[usize]) -> CellSet {
+            let mut s = CellSet::default();
+            s.reset(n);
+            members.iter().for_each(|&i| s.insert(i));
+            s
+        }
+        fn masks(n: usize, plane: usize, members: &[usize]) -> CellSet {
+            let mut s = CellSet::default();
+            s.reset_columns(n, plane);
+            members.iter().for_each(|&i| s.insert(i));
+            s
+        }
+        let sets = || {
+            vec![
+                ("list", list(200, &[150, 3, 64, 199, 0])),
+                ("one word", masks(7 * 128, 7, &[0, 6, 300, 127 * 7 + 6])),
+                ("three words", masks(3 * 300, 3, &[1, 127 * 3, 128 * 3 + 2, 299 * 3 + 1])),
+                ("stale", CellSet::default()),
+            ]
+        };
+        for (sname, src) in sets() {
+            for (dname, mut dst) in sets() {
+                let at = format!("{dname} <- {sname}");
+                dst.copy_from(&src);
+                assert_eq!(dst.needs_rebuild(src.n), src.needs_rebuild(src.n), "{at}: trust");
+                if src.dirty {
+                    continue;
+                }
+                assert_eq!(dst.columns().is_some(), src.columns().is_some(), "{at}: storage");
+                assert_eq!(dst.len(), src.len(), "{at}: count");
+                assert_eq!(dst.members(), src.members(), "{at}: members");
+                assert!((0..src.n).all(|i| dst.contains(i) == src.contains(i)), "{at}: membership");
+                // The copy is its own set: editing it leaves the source as it was.
+                let before = src.members();
+                let fresh = (0..src.n).find(|&i| !src.contains(i)).expect("room");
+                let gone = before[0];
+                dst.insert(fresh);
+                dst.remove(gone);
+                assert_eq!(dst.len(), src.len(), "{at}: one in, one out");
+                assert!(dst.contains(fresh) && !dst.contains(gone), "{at}: the copy edits");
+                assert_eq!(src.members(), before, "{at}: the source is untouched");
+            }
         }
     }
 }
