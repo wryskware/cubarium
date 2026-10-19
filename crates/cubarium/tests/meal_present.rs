@@ -10,7 +10,6 @@
 //! often meals happen; that is the paired capture's job.
 
 use cubarium_surface::Topology;
-use std::path::Path;
 
 use cubarium::art::ArtPack;
 use cubarium::art_present::{
@@ -29,7 +28,7 @@ use cube_proto::{FACE_SIZE, Face};
 const PRODUCER_MAX: f64 = 10.0;
 
 fn atelier() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

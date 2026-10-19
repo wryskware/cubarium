@@ -1936,6 +1936,10 @@ fn food_faces(
             );
         }
     }
+    // The ground-cover field's cells (GROUNDCOVER-3): reach reads the cells themselves.
+    for cell in fv.field.cells() {
+        faces.extend(map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.faces[i]));
+    }
     for g in fv.ground.iter() {
         if (diet.eats(Food::Litter) && g.litter > 0.0)
             || (diet.eats(Food::Carrion) && g.carrion > 0.0)
@@ -2114,6 +2118,40 @@ fn food_on(
             }
         }
     }
+    // The ground-cover field (GROUNDCOVER-3): each cell a mouth reaches is one stock of
+    // its accepted covers' edible foliage, counted once per component, as a stand is.
+    for cell in fv.field.cells() {
+        let accepted = |s: &&cubarium_voxel_flora::CoverStock| diet.accepts(fv.config.species(s.species).trophic);
+        if !cell.stocks.iter().any(|s| accepted(&s) && s.foliage > 0.0) {
+            continue;
+        }
+        let comps: std::collections::BTreeSet<usize> =
+            map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.components[i]).collect();
+        if comps.is_empty() {
+            continue;
+        }
+        let edible: f64 = cell
+            .stocks
+            .iter()
+            .filter(accepted)
+            .map(|s| cubarium_voxel_flora::stock_reach(fv.config, cell.site, cell.faces, s, None).0)
+            .sum();
+        let production: f64 = cell
+            .stocks
+            .iter()
+            .filter(accepted)
+            .map(|s| fv.config.species(s.species).foliage_rate * s.wood * 3600.0)
+            .sum();
+        for c in comps {
+            let f = food.entry(c).or_default();
+            f.stock += edible;
+            f.stands += 1;
+            if reached_produce {
+                f.producers += 1;
+                f.production_per_h += production;
+            }
+        }
+    }
     let (litter, carrion) = (diet.eats(Food::Litter), diet.eats(Food::Carrion));
     if litter || carrion {
         for g in fv.ground.iter() {
@@ -2163,6 +2201,22 @@ fn food_on(
             let f = food.entry(c).or_default();
             f.producers += 1;
             f.production_per_h += sc.senescence * stand.foliage.max(0.0) * 3600.0;
+        }
+        // The field's cells likewise: a cell rooted in the component renews its food.
+        for cell in fv.field.cells() {
+            let Some(c) = map.component_of(cell.site) else {
+                continue;
+            };
+            for s in &cell.stocks {
+                let sc = fv.config.species(s.species);
+                let sheds = litter && sc.senescence > 0.0 && s.foliage > 0.0;
+                if !(sheds || diet.accepts(sc.trophic)) {
+                    continue;
+                }
+                let f = food.entry(c).or_default();
+                f.producers += 1;
+                f.production_per_h += sc.senescence * s.foliage.max(0.0) * 3600.0;
+            }
         }
     }
     food

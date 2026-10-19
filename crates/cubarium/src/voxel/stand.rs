@@ -1999,6 +1999,7 @@ mod tests {
             cover: &cubarium_voxel_flora::Cover::default(),
             crowns: cubarium_voxel_flora::CrownCache::none(),
             burrs: &[],
+            field: cubarium_voxel_flora::GroundCover::none(),
         };
         let view = world.view();
         let mut stands = Stands::empty(32, 16, 4);

@@ -184,6 +184,11 @@ const MEADOW_PATCH_MIN_FACES: usize = 25;
 /// [`cubarium::voxel::patches`]): the meadow, the groves and the forest.
 const PATCH_SPECIES: [(Plant, &str); 3] = [(Plant::Springturf, "meadow"), (Plant::Lanternberry, "grove"), (Plant::Vaulttree, "forest")];
 
+/// With the ground-cover field on (GROUNDCOVER-2, plan 3.4), a face counts as held for a
+/// patch when its field cover of the patch species is at least this. A readout number, not
+/// a sim one: half a face.
+const FIELD_PATCH_COVER_MIN: f64 = 0.5;
+
 /// Arguments that only shape a fresh world: `resume=` leaves them out (the checkpoint
 /// carries the world). A bare word matches exactly; `k=` matches a prefix.
 const FOUNDING_ONLY: &[&str] = &[
@@ -659,7 +664,8 @@ struct SteerLog {
 
 /// ROUTE-GRAPH's measurement: `CUB_TICK_LOG=FILE` writes one row a simulated minute — the
 /// ticks' wall time (mean, max, how many over 100 ms), the ticks it rained, and the walking
-/// graphs' cumulative cost (`Fauna::route_stats`).
+/// graphs' cumulative cost (`Fauna::route_stats`; PATH-S5: with the route-field caches'
+/// searches, fields kept and the searches the keys before would have run).
 struct TickLog {
     out: std::io::BufWriter<std::fs::File>,
     ms: Vec<f64>,
@@ -671,7 +677,11 @@ impl TickLog {
         use std::io::Write as _;
         let path = std::env::var("CUB_TICK_LOG").ok()?;
         let mut out = std::io::BufWriter::new(std::fs::File::create(&path).expect("the tick log"));
-        writeln!(out, "minute,ticks,ms_mean,ms_max,ticks_over_100ms,raining_ticks,terrain_builds,terrain_s,terrain_max_s,checks,check_s,derives,derive_s")
+        // PATH-S5: per route-field cache (hunt, pack, den, pup), the searches run, the
+        // fields served unchanged on a later graph (`kept`) and the searches the keys before
+        // PATH-S5 would have run; cumulative like the rest.
+        let fields = ["hunt", "pack", "den", "pup"].map(|c| format!("{c}_builds,{c}_build_s,{c}_kept,{c}_renumbered,{c}_old_builds,{c}_checked")).join(",");
+        writeln!(out, "minute,ticks,ms_mean,ms_max,ticks_over_100ms,raining_ticks,terrain_builds,terrain_s,terrain_max_s,checks,check_s,derives,derive_s,water_reads,{fields}")
             .expect("the tick log");
         Some(TickLog { out, ms: Vec::new(), raining: 0 })
     }
@@ -688,9 +698,12 @@ impl TickLog {
         let max = self.ms.iter().copied().fold(0.0, f64::max);
         let over = self.ms.iter().filter(|&&m| m > 100.0).count();
         let r = sim.fauna().route_stats();
+        let fields = [r.hunt_fields, r.pack_fields, r.den_fields, r.pup_fields]
+            .map(|f| format!("{},{:.4},{},{},{},{}", f.builds, f.build_s, f.kept, f.renumbered, f.old_builds, f.checked))
+            .join(",");
         let _ = writeln!(
             self.out,
-            "{minute},{},{mean:.3},{max:.3},{over},{},{},{:.4},{:.4},{},{:.4},{},{:.4}",
+            "{minute},{},{mean:.3},{max:.3},{over},{},{},{:.4},{:.4},{},{:.4},{},{:.4},{},{fields}",
             self.ms.len(),
             self.raining,
             r.terrain_builds,
@@ -699,7 +712,8 @@ impl TickLog {
             r.checks,
             r.check_s,
             r.derives,
-            r.derive_s
+            r.derive_s,
+            r.water_reads
         );
         let _ = self.out.flush();
         self.ms.clear();
@@ -931,6 +945,11 @@ fn run(
     let mut steer_log = SteerLog::from_env(sim);
     let mut shredder_probe = sp_shredder_probe::Probe::new(sim);
     let mut tick_log = TickLog::from_env();
+    // PATH-S5's check: `CUB_ROUTE_FIELD_CHECK=1` recomputes every route field the caches serve
+    // and panics on a difference (`Fauna::set_route_field_check`).
+    if std::env::var("CUB_ROUTE_FIELD_CHECK").is_ok_and(|v| v == "1") {
+        sim.fauna_mut().set_route_field_check(true);
+    }
     // TEMPERAMENT: each living lineage's dials (count, then mean and sd per trait) at the run's
     // start, every world-hour and at its end. A dev log only.
     temperament_lines(sim, "start");
@@ -1948,33 +1967,45 @@ impl SeedWindow {
         // ground covers the woody seedlings overtopped.
         let woody = [Plant::Bloomcrown, Plant::Vaulttree, Plant::Lanternberry];
         let cover = [Plant::Springturf, Plant::Velvetpad, Plant::Stonecushion];
-        let (mut n, mut nw, mut nc) = (0usize, 0usize, 0usize);
+        let (mut n, mut nw, mut nc) = (0.0f64, 0.0f64, 0.0f64);
         let (mut p, mut pw, mut pc) = (0.0f64, 0.0f64, 0.0f64);
         for st in f.stands {
-            n += 1;
+            n += 1.0;
             p += st.foliage;
             if woody.contains(&st.species) {
-                nw += 1;
+                nw += 1.0;
                 pw += st.foliage;
             }
             if cover.contains(&st.species) {
-                nc += 1;
+                nc += 1.0;
                 pc += st.foliage;
             }
         }
+        // The ground-cover field's foliage counts as cover foliage (GROUNDCOVER-1), and its
+        // cover in faces as one-face cover stands (GROUNDCOVER-2: stand-equivalents).
+        let field_p: f64 = cover.iter().map(|&s| f.field.totals(s).foliage).sum();
+        let field_n: f64 = cover.iter().map(|&s| f.field.totals(s).faces).sum();
+        p += field_p;
+        pc += field_p;
+        n += field_n;
+        nc += field_n;
         let share = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
         eprintln!(
-            "succession: h={:.2} stands={n} woody={:.3} woody_foliage={:.3} cover={:.3} \
+            "succession: h={:.2} stands={n:.0} woody={:.3} woody_foliage={:.3} cover={:.3} \
              cover_foliage={:.3} overtopped={}",
             tick as f64 / (3600.0 * f64::from(TICK_HZ)),
-            share(nw as f64, n as f64),
+            share(nw, n),
             share(pw, p),
-            share(nc as f64, n as f64),
+            share(nc, n),
             share(pc, p),
             overtopped(l),
         );
     }
 }
+
+/// The ground-cover species (GROUNDCOVER-1's census columns), named as the succession line
+/// names them.
+const GC_SPECIES: [Plant; 3] = [Plant::Springturf, Plant::Velvetpad, Plant::Stonecushion];
 
 /// Ground covers overtopped so far (package SU's ledger counter).
 fn overtopped(l: &cubarium_voxel_flora::FloraLedger) -> u64 {
@@ -2194,6 +2225,41 @@ fn print_header() {
             header.push_str(&format!(",out_{r}_{n}"));
         }
     }
+    // GROUNDCOVER-1 (2026-10-18): the ground covers' standing foliage, stands and field
+    // together (comparable across the switch); per cover species the field's cover in faces
+    // (comparable with one-face stand counts) and m², its foliage and its cured faces; the
+    // field's cells; and the plant layer's ledger residuals (organic, mineral, energy),
+    // relative as `staged::Residuals` takes them.
+    header.push_str(",gc_foliage");
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",cover_faces_{n},cover_m2_{n},cover_foliage_{n},cured_faces_{n}"));
+    }
+    header.push_str(",field_cells,flora_res_organic,flora_res_mineral,flora_res_energy");
+    // GROUNDCOVER-2 (2026-10-19), per cover species: field cover gained by runners and by
+    // seed and lost to every cause (faces, cumulative), and the seed density standing now
+    // (organic).
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",cover_runner_{n},cover_seeded_{n},cover_lost_{n},seed_density_{n}"));
+    }
+    // GROUNDCOVER-3 (2026-10-19): per cover species its foliage eaten (stands and field
+    // alike, cumulative) and the bites taken of it; the field cells grazed to their floors
+    // (shown stripped) and the field stocks' mean induced defence: local depletion.
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",eaten_{n},bites_{n}"));
+    }
+    header.push_str(",field_stripped_cells,field_defence_mean");
+    // VINE-SEEP (2026-10-19): vines dormant now; covered faces by the water of the wall cell
+    // each clings to (available water at or above the vine's wet_water, below its dry_water,
+    // and saturated: pore full, under the water table) and that water's mean over the faces;
+    // water the vines drew this session through root boxes and through wall cells (m3; the
+    // second only with flora.latticevine.seep_drinker on); glassfilm sites holding film and
+    // the film's organic; and the world's transpiration less the plant layer's (m3, the water
+    // ledgers' agreement, 0 when they close).
+    header.push_str(",vines_dormant,vine_faces_wet,vine_faces_dry,vine_faces_sat,vine_wall_water");
+    header.push_str(",vine_root_m3,vine_seep_m3,film_sites,film_organic,transpired_gap_m3");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2258,7 +2324,9 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
     // Production and offtake, cumulative: consumed / fixed is the herbivores' share.
     row.push(format!("{:.4}", f.ledger.fixed_in));
     row.push(format!("{:.4}", f.ledger.consumed_organic_out));
-    let foliage: f64 = f.stands.iter().map(|st| st.foliage).sum();
+    // Stands and the ground-cover field (GROUNDCOVER-1) together.
+    let foliage: f64 = f.stands.iter().map(|st| st.foliage).sum::<f64>()
+        + GC_SPECIES.iter().map(|&s| f.field.totals(s).foliage).sum::<f64>();
     row.push(format!("{foliage:.4}"));
     for s in Plant::ALL {
         let donor_min = f.config.species(s).donor_min;
@@ -2495,7 +2563,16 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         let (drained, drained_water) = patches::drained_ground_water(&view, f.config);
         row.push(drained.to_string());
         for (s, _) in PATCH_SPECIES {
-            let p = patches::patches(&patches::held_faces(f.stands, s), view.config.width, patch_min);
+            let mut held = patches::held_faces(f.stands, s);
+            // The field's faces holding the species (GROUNDCOVER-2, plan 3.4).
+            held.extend(
+                f.field
+                    .cells()
+                    .iter()
+                    .filter(|c| c.stock(s).is_some_and(|st| st.cover >= FIELD_PATCH_COVER_MIN))
+                    .map(|c| c.site),
+            );
+            let p = patches::patches(&held, view.config.width, patch_min);
             row.push(p.largest.to_string());
             row.push(format!("{:.4}", p.largest as f64 / drained.max(1) as f64));
             row.push(p.at_least.to_string());
@@ -2712,6 +2789,75 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
                 row.push(if x.is_finite() { format!("{x:.3}") } else { String::new() });
             }
         }
+    }
+    {
+        let field = f.field;
+        let stand_gc: f64 = f.stands.iter().filter(|st| GC_SPECIES.contains(&st.species)).map(|st| st.foliage).sum();
+        let field_gc: f64 = GC_SPECIES.iter().map(|&s| field.totals(s).foliage).sum();
+        row.push(format!("{:.4}", stand_gc + field_gc));
+        let face_m2 = sim.world().config().cell_area();
+        for s in GC_SPECIES {
+            let t = field.totals(s);
+            row.push(format!("{:.3}", t.faces));
+            row.push(format!("{:.4}", t.faces * face_m2));
+            row.push(format!("{:.4}", t.foliage));
+            row.push(format!("{:.3}", t.cured_faces));
+        }
+        row.push(field.cells().len().to_string());
+        let r = staged::Residuals::of(sim.world(), sim.flora(), sim.fauna());
+        for v in r.flora {
+            row.push(format!("{v:.3e}"));
+        }
+        for s in GC_SPECIES {
+            let k = s.index();
+            let l = f.ledger;
+            row.push(format!("{:.3}", l.cover_runner[k]));
+            row.push(format!("{:.3}", l.cover_seeded[k]));
+            row.push(format!("{:.3}", l.cover_lost.iter().map(|c| c[k]).sum::<f64>()));
+            let seed: f64 = field.seeds().iter().filter(|d| d.species == s).map(|d| d.organic).sum();
+            row.push(format!("{seed:.4}"));
+        }
+        for s in GC_SPECIES {
+            row.push(format!("{:.4}", f.ledger.foliage_taken[s.index()]));
+            row.push(a.ledger.bites_by_plant[s.index()].to_string());
+        }
+        let stripped = field
+            .cells()
+            .iter()
+            .filter(|c| cubarium_voxel_flora::GroundCover::shown_of(f.config, c).is_some_and(|sh| !sh.foliage))
+            .count();
+        let (mut d, mut n) = (0.0f64, 0usize);
+        for st in field.cells().iter().flat_map(|c| c.stocks.iter()) {
+            d += st.defence;
+            n += 1;
+        }
+        row.push(stripped.to_string());
+        row.push(if n > 0 { format!("{:.4}", d / n as f64) } else { String::new() });
+    }
+    {
+        let view = sim.world().view();
+        let vc = &f.config.latticevine;
+        let (mut wet, mut dry, mut sat, mut sum, mut n) = (0usize, 0usize, 0usize, 0.0f64, 0usize);
+        for cf in f.cover.iter() {
+            let w = cubarium_voxel_flora::Cover::wall_water(&view, cf.face);
+            wet += usize::from(w >= vc.wet_water);
+            dry += usize::from(w < vc.dry_water);
+            let (x, y, z) = (cf.face.x, cf.face.y, cf.face.z);
+            sat += usize::from(view.pore_at(x as i64, y, z) >= 1.0 - 1e-9);
+            sum += w;
+            n += 1;
+        }
+        row.push(f.cover.vines().iter().filter(|v| v.dormant).count().to_string());
+        row.push(wet.to_string());
+        row.push(dry.to_string());
+        row.push(sat.to_string());
+        row.push(if n > 0 { format!("{:.4}", sum / n as f64) } else { String::new() });
+        let (root, seep) = f.cover.session_drink_m3();
+        row.push(format!("{root:.6}"));
+        row.push(format!("{seep:.6}"));
+        row.push(f.ground.iter().filter(|g| g.film > 0.0).count().to_string());
+        row.push(format!("{:.4}", f.ground.iter().map(|g| g.film).sum::<f64>()));
+        row.push(format!("{:.3e}", view.ledger.transpiration_out - f.ledger.transpired_m3));
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
@@ -3251,6 +3397,8 @@ struct VineLog {
     /// bellwing-seconds in all.
     bw_perch: [u64; 4],
     bw_s: u64,
+    /// GC-PERCH: bellwing-seconds perched on a ground-cover field cell's cover.
+    bw_field: u64,
 }
 
 fn face_key(f: &cubarium_voxel_flora::Face) -> (u32, u32, u32, u8) {
@@ -3278,6 +3426,7 @@ impl VineLog {
             sp: [0; 6],
             bw_perch: [0; 4],
             bw_s: 0,
+            bw_field: 0,
         }
     }
 
@@ -3388,6 +3537,7 @@ impl VineLog {
             if a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched {
                 if let Some(p) = a.mobility.perch {
                     self.bw_perch[p.kind.index()] += 1;
+                    self.bw_field += u64::from(matches!(p.anchor, cubarium_voxel_fauna::PerchAnchor::Field { .. }));
                 }
             }
         }
@@ -3450,7 +3600,7 @@ impl VineLog {
         let bs = self.bw_s.max(1) as f64;
         eprintln!(
             "nest: bellwing clutches={} on_vine={} eggs_laid={} eggs_waiting={} hatched={} eggs_lost={} \
-             nest_holds={} nest_searches={} alive_end={} perched_share face/crown_top/vine_face/underside={:.3}/{:.3}/{:.3}/{:.3}",
+             nest_holds={} nest_searches={} alive_end={} perched_share face/crown_top/vine_face/underside={:.3}/{:.3}/{:.3}/{:.3} on_field_cover={:.3}",
             l.clutches_by_founder[b],
             l.vine_clutches_by_founder[b],
             l.eggs_laid_by_founder[b],
@@ -3464,6 +3614,7 @@ impl VineLog {
             self.bw_perch[1] as f64 / bs,
             self.bw_perch[2] as f64 / bs,
             self.bw_perch[3] as f64 / bs,
+            self.bw_field as f64 / bs,
         );
     }
 }

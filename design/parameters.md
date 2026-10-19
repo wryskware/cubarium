@@ -392,7 +392,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1178 rows)
+**`flora.*`** (1183 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1528,6 +1528,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.founder_spacing` | 8 | voxels (not rescaled) | [0, inf) | 2–24 | - | placeholder | the fewest voxels between two founders' roots |
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
+| `flora.latticevine.seep_drinker` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.decomposition` | 0.001 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
 | `flora.litter_fragment_boost` | 0.25 | fraction | [0, inf) |  | - | placeholder | extra local microbial decay after shredder feeding |
@@ -1574,6 +1575,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.film_seed_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
 | `flora.film_n_tissue` | 0.04 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
+| `flora.groundcover_cover_min` | 0.05 | fraction of a cell | [0, 1] | 0.01–0.2 log | - | placeholder | ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants) |
+| `flora.groundcover_drown_per_s` | 0.016666666666666666 | /s | [0, inf) | 0.0016666666666666668–0.2 log | - | placeholder | ground-cover field: share of a stock's cover (and stocks) per second that standing water deeper than its drown_depth_m kills |
+| `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
+| `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
 **`fauna.*`** (5390 rows)
 

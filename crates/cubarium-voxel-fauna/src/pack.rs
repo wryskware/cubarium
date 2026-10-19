@@ -461,7 +461,7 @@ pub(crate) fn den_way(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>) -> bool {
     let phys = fauna.config.founder(founder);
     let Some(graph) = fauna.pack_routes.get(&founder.index()).map(crate::RouteCache::graph) else { return false };
     let Some(to) = graph.face(den) else { return false };
-    let Some(path) = fauna.den_paths.get(&m.pack).filter(|p| std::sync::Arc::ptr_eq(&p.graph, graph) && p.goal == to) else {
+    let Some(path) = fauna.den_paths.get(&m.pack).filter(|p| p.holds(graph, to)) else {
         return false;
     };
     home_node(view, graph, phys, &t, a).is_some_and(|(from, _)| path.field.contains_key(&from))
@@ -477,11 +477,10 @@ pub(crate) fn warm_den_paths(fauna: &mut Fauna) {
         let (id, lineage, den) = (fauna.packs[k].id, fauna.packs[k].lineage, fauna.packs[k].den);
         let Some(graph) = fauna.pack_routes.get(&lineage.index()).map(|c| c.graph().clone()) else { continue };
         let Some(goal) = graph.face(den) else { continue };
-        if fauna.den_paths.get(&id).is_some_and(|p| std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal) {
+        if fauna.den_paths.get(&id).is_some_and(|p| p.holds(&graph, goal)) {
             continue;
         }
-        let field = std::sync::Arc::new(graph.distances(goal, u32::MAX));
-        fauna.den_paths.insert(id, crate::PackPath { graph, goal, steps: u32::MAX, field });
+        fauna.route_field(crate::FieldCache::Den, &graph, id, goal, u32::MAX);
     }
 }
 
@@ -626,7 +625,7 @@ pub fn den_reach_map(fauna: &Fauna, view: &VoxelView<'_>, cols: u32) -> Vec<Stri
         let phys = *fauna.config.founder(rec.lineage);
         let c = i64::from(cols);
         let mut cells: std::collections::BTreeMap<(i64, i64), Vec<String>> = Default::default();
-        for (i, f) in graph.faces.iter().enumerate() {
+        for (i, f) in graph.nodes().map(|i| (i, &graph.faces[i])) {
             let dx = (i64::from(f.x) - i64::from(rec.den.x)).rem_euclid(w);
             let dx = if dx > w / 2 { dx - w } else { dx };
             let dz = i64::from(f.z) - i64::from(rec.den.z);
@@ -725,16 +724,20 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         };
         for k in ranked {
             let Some(&(anchor, _)) = on.iter().find(|(_, n)| graph.components[*n] == k) else { continue };
-            let den = graph.faces.iter().enumerate()
-                .filter(|(i, s)| graph.components[*i] == k
-                    && !flooded(view, &phys, &t, **s)
-                    && distance(&anchor, centre(**s, v).0, centre(**s, v).1, ring) <= t.den_search_m
-                    && !trespass(fauna, rec.id, centre(**s, v).0, centre(**s, v).1, &t, v, ring))
-                .min_by(|(_, a), (_, b)| crate::den_quality(view, glowcap, **a, &t).compare(crate::den_quality(view, glowcap, **b, &t))
-                    .then(distance(&anchor, centre(**a, v).0, centre(**a, v).1, ring)
-                        .total_cmp(&distance(&anchor, centre(**b, v).0, centre(**b, v).1, ring)))
-                    .then(a.cmp(b)))
-                .map(|(_, s)| *s);
+            // PATH-S6: the faces of `k` within `den_search_m` of the anchor, read off the
+            // columns about it, not every face (the pick is a strict order, so the same).
+            let pick = |faces: &mut dyn Iterator<Item = Site>| faces
+                .filter(|s| !flooded(view, &phys, &t, *s)
+                    && distance(&anchor, centre(*s, v).0, centre(*s, v).1, ring) <= t.den_search_m
+                    && !trespass(fauna, rec.id, centre(*s, v).0, centre(*s, v).1, &t, v, ring))
+                .min_by(|a, b| crate::den_quality(view, glowcap, *a, &t).compare(crate::den_quality(view, glowcap, *b, &t))
+                    .then(distance(&anchor, centre(*a, v).0, centre(*a, v).1, ring)
+                        .total_cmp(&distance(&anchor, centre(*b, v).0, centre(*b, v).1, ring)))
+                    .then(a.cmp(b)));
+            let den = pick(&mut graph.nodes_around((anchor.pose.x, anchor.pose.z), t.den_search_m)
+                .filter(|&i| graph.components[i] == k).map(|i| graph.faces[i]));
+            debug_assert_eq!(den, pick(&mut graph.faces.iter().enumerate().filter(|(i, _)| graph.components[*i] == k).map(|(_, s)| *s)),
+                "PATH-S6: the den picked off the columns differs from the scan of every face");
             if let Some(den) = den {
                 fauna.set_den(rec.id, den, crate::den_quality(view, glowcap, den, &t).choice);
                 break;
@@ -773,37 +776,48 @@ fn litter_den(
     if fauna.tick % every != 0 || litter_walks_home(view, graph, rec.den, &pups, phys) {
         return None;
     }
-    let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
-    for &s in &graph.faces {
-        let (x, z) = centre(s, v);
-        let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
-        if !(near <= t.den_radius_m) {
-            continue;
+    let pick = |faces: &mut dyn Iterator<Item = Site>| {
+        let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
+        for s in faces {
+            let (x, z) = centre(s, v);
+            let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
+            if !(near <= t.den_radius_m) {
+                continue;
+            }
+            if flooded(view, phys, t, s) || trespass(fauna, rec.id, x, z, t, v, ring) {
+                continue;
+            }
+            let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
+            let q = crate::den_quality(view, glowcap, s, t);
+            let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
+                held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
+            });
+            if better {
+                best = Some((held, q, near, s));
+            }
         }
-        if flooded(view, phys, t, s) || trespass(fauna, rec.id, x, z, t, v, ring) {
-            continue;
-        }
-        let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
-        let q = crate::den_quality(view, glowcap, s, t);
-        let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
-            held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
-        });
-        if better {
-            best = Some((held, q, near, s));
-        }
-    }
-    best.map(|(_, _, _, s)| s)
+        best.map(|(_, _, _, s)| s)
+    };
+    // PATH-S6: only the nodes within `den_radius_m` of a pup, read off the columns about
+    // each, each once (the pick is a strict order, so the same as the scan of every node).
+    let mut near: Vec<usize> = pups.iter().flat_map(|p| graph.nodes_around((p.pose.x, p.pose.z), t.den_radius_m)).collect();
+    near.sort_unstable();
+    near.dedup();
+    let den = pick(&mut near.into_iter().map(|i| graph.faces[i]));
+    debug_assert_eq!(den, pick(&mut graph.nodes().map(|i| graph.faces[i])), "PATH-S6: the litter's den picked off the columns differs from the scan of every node");
+    den
 }
 
 /// VH-LITTER: whether a pup of `pups` has a walking way to `den` on the lineage's route
 /// `graph` that keeps out of water deeper than a pup wades. The graph is built for the grown
 /// body, which wades twice as deep as a newborn: the probe's pups, routed home across a pond
-/// an adult wades, stopped at its shore for good. The deepest wade among the pups decides;
-/// a pup off the graph has no way.
+/// an adult wades, stopped at its shore for good. The litter's shallowest wade decides
+/// ([`litter_wade_m`], PUP-HOME: the depth its way home keeps to, so a litter that cannot walk
+/// home is the one [`way_home`] stands); a pup off the graph has no way.
 fn litter_walks_home(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, den: Site, pups: &[&Animal], phys: &crate::FounderPhysiology) -> bool {
     let Some(to) = graph.face(den) else { return false };
+    let Some(wade) = litter_wade_m(phys, pups.iter().copied()) else { return false };
     let v = view.config.voxel_m;
-    let wade = pups.iter().map(|p| phys.wade_depth_m(&phys.body_at(p.body))).fold(0.0, f64::max);
     let starts: Vec<usize> = pups
         .iter()
         .filter_map(|p| {
@@ -815,24 +829,103 @@ fn litter_walks_home(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph,
     if starts.is_empty() {
         return false;
     }
-    let wades = |k: usize| {
-        let s = graph.faces[k];
-        view.water_depth_m(i64::from(s.x), s.y, s.z) <= wade
-    };
-    let mut seen = rustc_hash::FxHashSet::default();
+    let field = wading_field(view, graph, to, wade);
+    starts.iter().any(|k| field.contains_key(k))
+}
+
+/// **PUP-HOME, a litter's wade**: the shallowest water any of `pups` wades, metres; `None`
+/// for no pups. One depth per pack, which keeps every pup of it out of water it cannot wade.
+pub(crate) fn litter_wade_m<'a>(phys: &crate::FounderPhysiology, pups: impl IntoIterator<Item = &'a Animal>) -> Option<f64> {
+    pups.into_iter().map(|p| phys.wade_depth_m(&phys.body_at(p.body))).reduce(f64::min)
+}
+
+/// [`litter_wade_m`] of pack `pack`'s pups among `fauna`'s bodies.
+fn pack_pup_wade_m(fauna: &Fauna, pack: u64, phys: &crate::FounderPhysiology) -> Option<f64> {
+    litter_wade_m(phys, fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)))
+}
+
+/// Whether node `k`'s face holds water no deeper than `wade_m`.
+pub(crate) fn face_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, k: usize, wade_m: f64) -> bool {
+    let s = graph.faces[k];
+    view.water_depth_m(i64::from(s.x), s.y, s.z) <= wade_m
+}
+
+/// **PUP-HOME, the field a pup walks home on**: the steps from node `to` over `graph`'s edges
+/// ([`crate::encounter::RouteGraph::neighbours`]) through only the faces whose water is no
+/// deeper than `wade_m` (the start itself always); a node it does not hold has no such way.
+pub(crate) fn wading_field(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, to: usize, wade_m: f64) -> rustc_hash::FxHashMap<usize, u32> {
+    wading_field_judged(view, graph, to, wade_m, None)
+}
+
+/// [`wading_field`], with every node it judged by its water (the goal aside) pushed onto
+/// `judged` with whether the water admitted it (a refused node once per look): PATH-S5's
+/// record of what the field read ([`crate::Fauna::pup_den_path`]).
+pub(crate) fn wading_field_judged(
+    view: &VoxelView<'_>,
+    graph: &crate::encounter::RouteGraph,
+    to: usize,
+    wade_m: f64,
+    mut judged: Option<&mut Vec<(u32, bool)>>,
+) -> rustc_hash::FxHashMap<usize, u32> {
+    let mut field = rustc_hash::FxHashMap::default();
+    field.insert(to, 0u32);
     let mut queue = std::collections::VecDeque::from([to]);
-    seen.insert(to);
     while let Some(k) = queue.pop_front() {
-        if starts.contains(&k) {
-            return true;
-        }
-        for &j in graph.neighbours(k) {
-            if wades(j) && seen.insert(j) {
-                queue.push_back(j);
+        let d = field[&k];
+        for j in graph.neighbours(k) {
+            if !field.contains_key(&j) {
+                let wades = face_wades(view, graph, j, wade_m);
+                if let Some(judged) = judged.as_deref_mut() {
+                    judged.push((j as u32, wades));
+                }
+                if wades {
+                    field.insert(j, d.saturating_add(1));
+                    queue.push_back(j);
+                }
             }
         }
     }
-    false
+    field
+}
+
+/// **PUP-HOME, a line a pup wades**: whether the straight line from node `from` at `(x0, z0)`
+/// to `(x1, z1)`, walked over `graph` as [`crate::encounter::RouteGraph::walk_line`] walks it
+/// (sampled each half voxel; each column it enters reached from the last node by an edge, a
+/// diagonal by two), finds in every column only nodes whose water is no deeper than
+/// `wade_m`. Every node of the column it could step onto must wade (the body steps onto the
+/// support the motor finds, not the one this picks), so it is conservative; the caller asks
+/// the graph's own line test as well.
+fn line_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, from: usize, (x0, z0): (f64, f64), (x1, z1): (f64, f64), wade_m: f64) -> bool {
+    let v = graph.voxel_m();
+    let width = view.config.width;
+    let ring = f64::from(width) * v;
+    let (dx, dz) = crate::pose::wrapped_delta(x0, z0, x1, z1, ring);
+    let n = (((dx * dx + dz * dz).sqrt() / (0.5 * v)).ceil() as usize).max(1);
+    let mut cur = from;
+    for k in 1..=n {
+        let t = k as f64 / n as f64;
+        let (x, z) = (x0 + dx * t, z0 + dz * t);
+        let cz = (z / v).floor();
+        if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+            return false;
+        }
+        let (cx, cz) = (((x / v).floor() as i64).rem_euclid(i64::from(width)) as u32, cz as u32);
+        let f = graph.faces[cur];
+        if f.x == cx && f.z == cz {
+            continue;
+        }
+        let in_col = |j: &usize| graph.faces[*j].x == cx && graph.faces[*j].z == cz;
+        let mut near: Vec<usize> = graph.neighbours(cur).filter(in_col).collect();
+        if near.is_empty() {
+            near = graph.neighbours(cur).flat_map(|j| graph.neighbours(j)).filter(in_col).collect();
+        }
+        let Some(&first) = near.first() else { return false };
+        if !near.iter().all(|&j| face_wades(view, graph, j, wade_m)) {
+            return false;
+        }
+        cur = first;
+    }
+    true
 }
 
 /// The signed angle from `heading` to `want`, in `(-π, π]`.
@@ -1663,12 +1756,27 @@ fn choose(
     let Some(from) = routes.node_near(a.site, (a.pose.x, a.pose.z), own_r) else {
         return (None, prev_score);
     };
-    let field = routes.distances(from, reach_steps(t, cruise_m_per_s, v));
+    let steps = reach_steps(t, cruise_m_per_s, v);
     // STRIKE: reached at a node it could strike it from (its jaw band meeting the body): a
     // prey perched or ledged out of every such face is out of reach.
+    // PATH-S7: within `steps` of `from` — another component never; the first candidate on
+    // `from`'s by a bounded A* that stops at its strike node; any after it on the field from
+    // `from`, searched once (the same answers as the field for all).
+    let mut field: Option<rustc_hash::FxHashMap<usize, u32>> = None;
+    let mut asked = false;
     let best = candidates
         .into_iter()
-        .find(|c| strike_node(&routes, &c.5, height_of(fauna, c.1), geometry, h, v).is_some_and(|j| field.contains_key(&j)))
+        .find(|c| strike_node(&routes, &c.5, height_of(fauna, c.1), geometry, h, v).is_some_and(|j| {
+            if routes.components[j] != routes.components[from] {
+                debug_assert!(!routes.distances_oracle(from, steps).contains_key(&j), "PATH-S7: a strike node on another component is on the field");
+                false
+            } else if !asked {
+                asked = true;
+                routes.reaches(from, j, steps)
+            } else {
+                field.get_or_insert_with(|| routes.distances(from, steps)).contains_key(&j)
+            }
+        }))
         .map(|c| Choice { score: -c.0, id: c.1, site: c.2, modes: c.4 });
     (best, prev_score)
 }
@@ -1845,14 +1953,68 @@ pub(crate) fn way_home(fauna: &mut Fauna, view: &VoxelView<'_>, founder: crate::
             geometry.headroom_voxels(v), phys.step_limits(v), phys.wade_depth_m(geometry), own_r, reach)
             .map_or((goal, false), |(step, _, _)| (centre(step, v), true));
     };
-    if from == to || graph.walk_line_to(from, (a.pose.x, a.pose.z), goal, to) {
+    let xz = (a.pose.x, a.pose.z);
+    // PUP-HOME: a pup keeps to the water its litter wades (the graph is the grown body's).
+    let pup = a.pack.is_some_and(|m| m.pup);
+    let wade = if pup { pack_pup_wade_m(fauna, own, fauna.config.founder(founder)) } else { None };
+    let Some(wade) = wade else {
+        if from == to || graph.walk_line_to(from, xz, goal, to) {
+            return (goal, true);
+        }
+        let (graph, field) = fauna.den_path(view, founder, own, to);
+        return match route_point(fauna, founder, &graph, &field, from, a) {
+            Some(point) => (point, true),
+            None => (goal, false),
+        };
+    };
+    if from == to || (graph.walk_line_to(from, xz, goal, to) && line_wades(view, &graph, from, xz, goal, wade)) {
         return (goal, true);
     }
-    let (graph, field) = fauna.den_path(view, founder, own, to);
-    match route_point(fauna, founder, &graph, &field, from, a) {
+    let (graph, field) = fauna.pup_den_path(view, founder, own, to, wade);
+    match pup_route_point(fauna, view, founder, &graph, &field, from, a, wade) {
         Some(point) => (point, true),
-        None => (goal, false),
+        // No wading way home: it stands where it is, facing as it faces (a point a hair
+        // ahead, walked at the route's pace: no step, no turn), never into the water.
+        None => {
+            let (fx, fz) = a.pose.forward();
+            ((xz.0 + STAND_AHEAD_M * fx, xz.1 + STAND_AHEAD_M * fz), true)
+        }
     }
+}
+
+/// PUP-HOME: how far ahead of a pup with no wading way home the point it is sent to lies,
+/// metres: far enough to give its heading, too near to move it ([`route_go`] walks at the
+/// share of its pace a period's travel this is). Not a tunable: a numerical stand-in for zero.
+const STAND_AHEAD_M: f64 = 1e-9;
+
+/// **PUP-HOME, the point on a pup's route**: [`route_point`] on its litter's wading field
+/// ([`Fauna::pup_den_path`]), with each straight line it steers along also kept to faces it
+/// wades ([`line_wades`]). `None` when the field does not hold its node, or at the goal.
+#[allow(clippy::too_many_arguments)]
+fn pup_route_point(
+    fauna: &Fauna,
+    view: &VoxelView<'_>,
+    founder: crate::Founder,
+    graph: &crate::encounter::RouteGraph,
+    field: &rustc_hash::FxHashMap<usize, u32>,
+    from: usize,
+    a: &Animal,
+    wade_m: f64,
+) -> Option<(f64, f64)> {
+    let m = fauna.config.manifest(founder);
+    let v = graph.voxel_m();
+    let steps = if v > 0.0 { ((m.cruise_m_per_s * m.controller_period_s) / v).ceil().clamp(0.0, 1e6) as u32 + 1 } else { 1 };
+    let xz = (a.pose.x, a.pose.z);
+    let mut at = graph.next_toward(field, from)?;
+    for _ in 1..steps {
+        let Some(j) = graph.next_toward(field, at) else { break };
+        let c = graph.centre(j);
+        if !graph.walk_line_to(from, xz, c, j) || !line_wades(view, graph, from, xz, c, wade_m) {
+            break;
+        }
+        at = j;
+    }
+    Some(graph.centre(at))
 }
 
 /// The pack tactic of [`steer`], before [`out_of_pit`].
@@ -2603,3 +2765,7 @@ mod testpass4_pup_unit_tests;
 #[cfg(test)]
 #[path = "herding_pack_tests.rs"]
 mod herding_pack_tests;
+
+#[cfg(test)]
+#[path = "path_s67_pack_tests.rs"]
+mod path_s67_pack_tests;

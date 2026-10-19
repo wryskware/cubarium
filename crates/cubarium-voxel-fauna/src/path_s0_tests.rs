@@ -59,10 +59,9 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, climb:
         rows[a].push(b);
         rows[b].push(a);
     }
-    let map: FxHashMap<Site, usize> = faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
     RawGraph {
         faces: faces.to_vec(),
-        index: NodeIndex { map: std::sync::Arc::new(map), remap: None },
+        index: NodeIndex::of_faces(width, depth, faces),
         adj: Csr::from_lists(rows),
         lines: None,
         climb,
@@ -99,10 +98,9 @@ fn renumbered(raw: &RawGraph, perm: &[usize], mut scramble: Option<&mut Rng>) ->
     };
     let adj = move_rows(&raw.adj);
     let lines = raw.lines.as_ref().map(&mut move_rows);
-    let map: FxHashMap<Site, usize> = faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
     RawGraph {
+        index: NodeIndex::of_faces(raw.width, raw.depth, &faces),
         faces,
-        index: NodeIndex { map: std::sync::Arc::new(map), remap: None },
         adj,
         lines,
         climb: raw.climb,
@@ -230,14 +228,14 @@ fn extents_and_island_on_hand_components() {
     let mut rng = Rng(0x5100_0002);
     for perm in numberings(faces.len(), &mut rng) {
         let g = RouteGraph::from_raw(renumbered(&base, &perm, Some(&mut rng)));
-        assert_eq!(g.sizes.len(), cases.len());
+        assert_eq!(g.sizes().len(), cases.len());
         for &(name, members, lowest, size, extent, old_x) in &cases {
             let id = ComponentId::of_lowest(lowest);
             for &m in members {
                 assert_eq!(g.component_of(faces[m]), Some(id), "{name}: id");
             }
-            assert_eq!(g.sizes[&id], size, "{name}: size");
-            assert_eq!(g.extents[&id], extent, "{name}: extent");
+            assert_eq!(g.sizes()[&id], size, "{name}: size");
+            assert_eq!(g.extents()[&id], extent, "{name}: extent");
             // `island` against the pre-S0 rule up to half the ring; past it both take the
             // walk, whose answer is: the wrapped x span about the start node (at most the
             // span covering arc, the whole ring reading W - 1) and the z span under `side`.
@@ -259,8 +257,8 @@ fn extents_and_island_on_hand_components() {
     chain(&mut faces, &mut edges, 0, &(0..=10).collect::<Vec<_>>());
     chain(&mut faces, &mut edges, 1, &(0..=11).collect::<Vec<_>>());
     let g = RouteGraph::from_raw(hand(&faces, &edges, 21, 2, 1));
-    assert_eq!(g.extents[&ComponentId::of_lowest(s(0, 1, 0))], (10, 0));
-    assert_eq!(g.extents[&ComponentId::of_lowest(s(0, 1, 1))], (EXTENT_WIDE, 0));
+    assert_eq!(g.extents()[&ComponentId::of_lowest(s(0, 1, 0))], (10, 0));
+    assert_eq!(g.extents()[&ComponentId::of_lowest(s(0, 1, 1))], (EXTENT_WIDE, 0));
     let i = g.face(s(0, 1, 0)).unwrap();
     assert!(!g.island(i, 10), "arc 10 does not fit in 10");
     assert!(g.island(i, 11), "arc 10 fits in 11 (the walk, past half of 21)");
@@ -535,8 +533,8 @@ fn renumbered_builds_answer_face_for_face() {
             }
 
             // Ids, sizes and extents.
-            assert_eq!(p.sizes, base.sizes, "{label}: sizes");
-            assert_eq!(p.extents, base.extents, "{label}: extents");
+            assert_eq!(p.sizes(), base.sizes(), "{label}: sizes");
+            assert_eq!(p.extents(), base.extents(), "{label}: extents");
             for (i, face) in base.faces.iter().enumerate() {
                 assert_eq!(p.component_of(*face), Some(base.components[i]), "{label}: id at {face:?}");
             }
@@ -728,9 +726,9 @@ fn against_pre_s0(g: &RouteGraph, rng: &mut Rng, label: &str) {
         assert_eq!(g.components[i], id, "{label}: id of {:?}", g.faces[i]);
         assert_eq!(g.component_len(i), os[&oc[i]], "{label}: size");
     }
-    assert_eq!(g.sizes.len(), oe.len(), "{label}: component count");
+    assert_eq!(g.sizes().len(), oe.len(), "{label}: component count");
     for (&k, &(ox, oz)) in &oe {
-        let (x, z) = g.extents[&ComponentId::of_lowest(g.faces[k])];
+        let (x, z) = g.extents()[&ComponentId::of_lowest(g.faces[k])];
         assert_eq!(z, oz, "{label}: z extent");
         if u64::from(ox) * 2 >= u64::from(g.width) {
             assert_eq!(x, EXTENT_WIDE, "{label}: a component {ox} wide on {} is wide", g.width);
@@ -788,12 +786,18 @@ fn canonical_rules_answer_as_the_pre_s0_rules() {
             let phys = cfg.founder(f);
             let label = format!("seed {seed} {w}x{d} {f:?}");
             let walk = cfg.walking_graph(&view, phys);
-            wide += walk.extents.values().filter(|e| e.0 == EXTENT_WIDE).count();
+            wide += walk.extents().values().filter(|e| e.0 == EXTENT_WIDE).count();
             against_pre_s0(&walk, &mut rng, &format!("{label} walking"));
             against_pre_s0(&RouteGraph::for_founder(&view, phys, cfg.founding.clearance_margin_m), &mut rng, &format!("{label} founding"));
             let terrain = cfg.walking_terrain(&view, phys);
             let keep: Vec<bool> = (0..terrain.len()).map(|_| rng.below(8) != 0).collect();
-            let derived = terrain.graph(&keep);
+            // PATH-S4: the live derivation masks the terrain graph's nodes; the pre-S0 rules
+            // here walk a compact graph, so they read the compact derivation, which the
+            // masked one must equal.
+            let derived = terrain.oracle_graph(&keep);
+            if let Some(why) = terrain.graph(&keep).differs_from(&derived) {
+                panic!("{label}: the masked derivation is not the compact one: {why}");
+            }
             against_pre_s0(&derived, &mut rng, &format!("{label} derived"));
             let n = derived.faces.len();
             for i in 0..n {
@@ -829,23 +833,20 @@ fn differs_from_sees_ids_extents_and_row_order() {
         // A changed id: the component relabelled by a face of its own that is not its lowest.
         let mut g = RouteGraph::from_raw(raw.clone());
         let (old, new) = (g.components[i], ComponentId::of_lowest(g.faces[i]));
-        for k in g.components.iter_mut().filter(|k| **k == old) {
-            *k = new;
-        }
-        let size = g.sizes.remove(&old).unwrap();
-        g.sizes.insert(new, size);
-        let extent = g.extents.remove(&old).unwrap();
-        g.extents.insert(new, extent);
+        // PATH-S4: a component's id is held once, by its slot; relabelling the slot moves
+        // every node's id, size and extent with it.
+        g.components.relabel_for_test(old, new);
         assert!(g.differs_from(&base).is_some(), "{f:?}: a changed id");
         assert!(base.differs_from(&g).is_some(), "{f:?}: a changed id, the other way");
 
         // A changed extent.
         let mut g = RouteGraph::from_raw(raw.clone());
-        let e = g.extents.get_mut(&old).unwrap();
-        *e = if e.0 == EXTENT_WIDE { (0, e.1) } else { (EXTENT_WIDE, e.1) };
+        let e = g.extents()[&old];
+        let width = g.width;
+        g.components.set_extent_for_test(old, if e.0 == EXTENT_WIDE { (0, e.1) } else { (EXTENT_WIDE, e.1) }, width);
         assert!(g.differs_from(&base).is_some(), "{f:?}: a changed extent");
         let mut g = RouteGraph::from_raw(raw.clone());
-        g.extents.get_mut(&old).unwrap().1 += 1;
+        g.components.set_extent_for_test(old, (e.0, e.1 + 1), width);
         assert!(g.differs_from(&base).is_some(), "{f:?}: a changed z extent");
 
         // A reordered row, and a reordered line row.

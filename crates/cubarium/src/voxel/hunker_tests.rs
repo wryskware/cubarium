@@ -3,7 +3,6 @@
 //! here pins a pixel or a tuned number: the targets are read from the baked models and the
 //! config.
 
-use std::path::Path;
 
 use cubarium_gpu::voxel::{PoseTable, pose_at};
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
@@ -15,7 +14,7 @@ use super::*;
 const S: i32 = 8;
 
 fn library() -> ModelLibrary {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+    let root = crate::manifest_dir().join("../../assets/voxel-models");
     ModelLibrary::load(&root, 0.125).expect("the baked library")
 }
 

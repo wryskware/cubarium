@@ -511,6 +511,12 @@ latticevine is built.
   - Saving: most of the 0.71 ms (est. ½–¾). It scales with change rather than area.
   - Effect: equal in expectation. Tested with the rate tests that already exist
     (`tests/plant_clock_rates.rs`).
+  - **Outcome (2026-10-19): built on branch `vine-v0` (5eeed540 + tests + fix 45809063), not
+    merged.** Ecology equal (8 seeds × 2 h paired: vine faces, flowers, fruits, visits, animals all
+    within seed noise), but no cost gain: cover 0.436 → 0.423 ms/tick on a minute-240 wide world with
+    65k faces, and within noise on the paired runs. Nearly every face is always in some spur phase
+    (bud, flower, fruit, spent), so few faces ever go quiet; the saving would need the spur phases
+    themselves scheduled. Not worth it for ~0.4 ms/tick today.
 - **V1. Base-rooted cover, as now, made explicit.** No change. This is the reference.
 - **V2. Node-rooted cover as a field.**
   - Drop vine individuals and lineages. Each covered face holds leafiness and drinks from
@@ -536,6 +542,15 @@ latticevine is built.
     - It competes with glassfilm for wet land faces, and draws the walls' water down.
     - It ties a new organism trait to an existing system, which the alien direction
       favours.
+  - **Outcome (2026-10-19): built and merged behind `flora.latticevine.seep_drinker` (default off),
+    bada1f90.** Faces drink their wall cell's pore water (a row under the table draws from the aquifer);
+    the root box stays a source. Paired 8 seeds × 2 h (+ 4 dry): vines take ~45 % of their water from
+    walls, carry 12–20 % more faces and ~20 % more flowers, nectar and beads; water conserves exactly; every
+    other plant and animal within seed noise; cost small. **Not seen:** a dry-season refuge (visits and
+    bellwing/seedporter intake unchanged: pollinators, not nectar, are the limit) and wet-cliff mapping
+    (walls dry only to ~0.7 of field capacity in 2 h, mostly by drainage and weather; founding fills every
+    rock pore to field capacity, so all walls start wet and vines don't concentrate on wet ones). Open for
+    Wrysk: flip as is, or first found rock at a drier, weather-set moisture so wet cliffs stand out.
 - **V4. Host-tapper** (dodder-like).
   - The vine climbs woody crowns as well as rock, and draws reserve from vaulttree or
     lanternberry stands through a link per host.
@@ -648,6 +663,23 @@ specify behaviour, not tuned numbers:
 - a woody recruit is shaded by the field and shades it back;
 - a cured cell wakes on water;
 - a burr picked up from turf lands as seed density.
+
+### Paired results (slices 1–3 + parity + perch, 2026-10-19)
+
+Main 92fd5a4c (stands) vs b6f4bcc4 (field on, after PARITY ebb8614c + PERCH d3298bc3), wide 8 seeds × 2 h
+(`runs/lab/1019-063706-gcperch-field-ab-f51f`) and dry season 4 × 2 h (`-gcperch-dry-ab-3864`), all on eidolon.
+Comparable on growth and whole ecology: cover 27.1k vs 28.0k faces at 120 min (springturf 20.9k vs 21.5k,
+velvetpad 6.0k vs 6.2k, stonecushion 237 vs 271), meadow and woody shares, every species' count and intake within
+seed noise, ledger residual ≤ 5e-9. The four gaps of the first pair are closed:
+- frondgrazer intake (60–120 min) 42.4 vs 40.0 (was −25 %); dry 35.8 vs 34.8 (was −31 %);
+- lanternjaw founders 4.6 vs 4.7 (dry 4.0 vs 4.75; was 3.0 vs 5.25);
+- dry-season wake gradual like stands (per seed within ~0.01 cured share each minute; cured at min 60 0.105 vs 0.108);
+- bellwing drownings 0.6 vs 0.4 (dry 0 vs 0); flyers spend ~28 % of perched time on field cells.
+
+Residuals, minor: frondgrazer intake 3–10 % lower late (100–120 min 67.5 vs 60.5; seed 1 −20 %), around when
+stripped field cells peak; cover fills ~9 % slower in the first 20 min (fewer separate meadow patches then, equal by
+min 60); litter ~10 % higher over 60–120 min, equal by 120. Tick 31.4 vs 28.7 ms (fauna 26.3 vs 22.1, flora 4.9 vs
+5.4: field drink 2.9 vs 1.5 ms, seed bank 0.04 vs 0.63 ms). Read scripts: session scratchpad `gcperch-read/`.
 
 ---
 

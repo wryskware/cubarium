@@ -961,8 +961,7 @@ fn route_away(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &A
     let here = d_of(graph.centre(from));
     let best = graph
         .neighbours(from)
-        .iter()
-        .map(|&j| (d_of(graph.centre(j)), graph.node_key(j), j))
+        .map(|j| (d_of(graph.centre(j)), graph.node_key(j), j))
         .filter(|&(d, _, _)| d > here)
         // PATH-S0: a tie goes to the lower key, not the lower index.
         .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)));

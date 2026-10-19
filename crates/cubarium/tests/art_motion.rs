@@ -11,7 +11,7 @@
 //! is gone.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 
 use cubarium::art::{ArtPack, Band, CROWN_TAIL_MIN_ROW, Clip, TallPlant};
@@ -44,7 +44,7 @@ const PRODUCER_MAX: f64 = 10.0;
 const FRAMES_PER_TICK: u64 = 3;
 
 fn atelier() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

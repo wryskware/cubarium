@@ -63,6 +63,7 @@ pub mod save;
 pub mod sleep;
 pub mod stand;
 pub mod textures;
+pub mod tufts;
 pub mod vine;
 
 // The seeded habitat, the authored fixture and the founding loop live in
@@ -3107,7 +3108,7 @@ mod tests {
     /// habitat's depth in the core changes the example without editing it.
     #[test]
     fn the_example_config_parses_and_leaves_the_depth_to_the_core() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("voxel.example.toml");
+        let path = crate::manifest_dir().join("voxel.example.toml");
         let cfg = load_config(&path).unwrap();
         assert_eq!(cfg, VoxelConfig::default());
         assert_eq!(cfg.sim.world.depth, cubarium_voxel::Config::default().depth);
@@ -3134,7 +3135,7 @@ mod tests {
     }
 
     fn tachyon_config_names(file: &str, landform: impl Fn(&cubarium_voxel::Landform) -> bool) {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = crate::manifest_dir()
             .join("../../config/tachyon")
             .join(file)
             .canonicalize()

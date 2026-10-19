@@ -133,6 +133,10 @@ pub struct VoxelView<'a> {
     /// the terrain alone — sky visibility, support faces — recomputes when this moves
     /// and never otherwise.
     pub terrain_version: u64,
+    /// Counts committed **solidity flips** (a cell turning solid or void): the version a
+    /// reader of solidity alone — the route graph — keys on. A soil ↔ rock change moves
+    /// `terrain_version` and not this ([`crate::edit_log`]).
+    pub solid_version: u64,
     pub ledger: &'a Ledger,
     /// Aquifer store in cubic metres.
     pub aquifer_m3: f64,
@@ -157,6 +161,8 @@ pub struct VoxelView<'a> {
     wet: Option<&'a crate::sparse::CellSet>,
     /// The world's sky memo; `None` for a terrain-only view, which computes every time.
     sky_memo: Option<&'a SkyMemo>,
+    /// The world's edit log; `None` for a terrain-only view.
+    solid_log: Option<&'a crate::edit_log::SolidLog>,
 }
 
 impl<'a> VoxelView<'a> {
@@ -164,6 +170,20 @@ impl<'a> VoxelView<'a> {
     /// A clone or decoded world has a fresh identity; a terrain-only view has none.
     pub fn terrain_cache_key(&self) -> Option<(u64, u64)> {
         self.sky_memo.map(|memo| (memo.id, self.terrain_version))
+    }
+
+    /// Runtime world identity and **solid version**, for caches of data derived from
+    /// solidity alone (the route graph): moves exactly when a cell flips between solid and
+    /// void. `None` for a terrain-only view, like [`VoxelView::terrain_cache_key`].
+    pub fn solid_cache_key(&self) -> Option<(u64, u64)> {
+        self.sky_memo.map(|memo| (memo.id, self.solid_version))
+    }
+
+    /// The cells whose solidity flipped after solid version `v`, oldest first, or `None`
+    /// when the log has lost some of them (or this view has no log): rebuild globally
+    /// ([`crate::edit_log::SolidLog::since`]).
+    pub fn solid_changes_since(&self, v: u64) -> Option<impl ExactSizeIterator<Item = usize> + 'a> {
+        self.solid_log?.since(v)
     }
 
     /// The Cubarium year at this view's tick ([`crate::weather::Climate::year`]): what the
@@ -185,6 +205,7 @@ impl<'a> VoxelView<'a> {
             soil: None,
             tick: 0,
             terrain_version: 0,
+            solid_version: 0,
             ledger,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
@@ -195,6 +216,7 @@ impl<'a> VoxelView<'a> {
             solid: &[],
             wet: None,
             sky_memo: None,
+            solid_log: None,
         }
     }
 
@@ -218,6 +240,41 @@ impl<'a> VoxelView<'a> {
             None => out.extend(set.members()),
         }
         true
+    }
+}
+
+impl<'a> VoxelView<'a> {
+    /// PATH-S4: **every cell holding free water over a solid cell** — the cell over a
+    /// support face with water standing on it — into `out` (`Config::index`), column by
+    /// column: the wet set's column mask against the solid mask, one word per column, so the
+    /// water's volume is never listed. False, with `out` empty, when the view has no trusted
+    /// wet set or no solid masks (a world taller than [`SOLID_MASK_ROWS`]): the reader then
+    /// looks at `free` itself.
+    pub fn wet_over_solid(&self, out: &mut Vec<usize>) -> bool {
+        out.clear();
+        let Some(cols) = self.wet.and_then(|set| set.columns()) else { return false };
+        let plane = self.config.width as usize * self.config.depth as usize;
+        if self.solid.len() != plane || cols.len() != plane {
+            return false;
+        }
+        for (col, (&wet, &solid)) in cols.iter().zip(self.solid).enumerate() {
+            // A wet cell is void, so a wet bit over a solid one marks a support face's cell.
+            let mut m = wet & (solid << 1);
+            while m != 0 {
+                out.push(m.trailing_zeros() as usize * plane + col);
+                m &= m - 1;
+            }
+        }
+        true
+    }
+
+    /// PATH-S5: the two masks [`VoxelView::wet_over_solid`] reads, one word per column
+    /// (`z · width + x`, bit `y` for layer `y`): the wet set's and the solid cells'. `None`
+    /// exactly when [`VoxelView::wet_over_solid`] returns false.
+    pub fn wet_solid_masks(&self) -> Option<(&'a [u128], &'a [u128])> {
+        let cols = self.wet.and_then(|set| set.columns())?;
+        let plane = self.config.width as usize * self.config.depth as usize;
+        (self.solid.len() == plane && cols.len() == plane).then_some((cols, self.solid))
     }
 }
 
@@ -925,6 +982,12 @@ pub struct World {
     /// ([`crate::water::SeepSites`]).
     #[serde(skip)]
     pub(crate) seep_sites: crate::water::SeepSites,
+    /// **A cache, not state:** the solid version and the ring of recent solidity flips
+    /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
+    /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
+    /// version 0 under a fresh identity.
+    #[serde(skip)]
+    pub(crate) solid_log: crate::edit_log::SolidLog,
 }
 
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
@@ -1237,6 +1300,7 @@ impl World {
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
             seep_sites: crate::water::SeepSites::default(),
+            solid_log: crate::edit_log::SolidLog::default(),
             config,
         };
         let report = crate::generate::landform(&mut world);
@@ -1306,6 +1370,7 @@ impl World {
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
             seep_sites: crate::water::SeepSites::default(),
+            solid_log: crate::edit_log::SolidLog::default(),
             material,
             config,
         };
@@ -1343,6 +1408,17 @@ impl World {
     /// [`VoxelView::terrain_version`].
     pub fn terrain_version(&self) -> u64 {
         self.terrain_version
+    }
+
+    /// How many solidity flips this world has committed. See
+    /// [`VoxelView::solid_version`].
+    pub fn solid_version(&self) -> u64 {
+        self.solid_log.version()
+    }
+
+    /// The world's edit log ([`crate::edit_log`]).
+    pub fn solid_log(&self) -> &crate::edit_log::SolidLog {
+        &self.solid_log
     }
 
     /// The named outlet cell, if the world has one.
@@ -1393,6 +1469,7 @@ impl World {
             soil: Some(&self.soil),
             tick: self.tick,
             terrain_version: self.terrain_version,
+            solid_version: self.solid_log.version(),
             ledger: &self.ledger,
             aquifer_m3: self.aquifer_m3,
             atmosphere_m3: self.atmosphere_m3,
@@ -1403,6 +1480,7 @@ impl World {
             solid: &self.solid.bits,
             wet: (!self.wet.needs_rebuild(self.free.len())).then_some(&self.wet),
             sky_memo: Some(&self.sky_memo),
+            solid_log: Some(&self.solid_log),
         }
     }
 

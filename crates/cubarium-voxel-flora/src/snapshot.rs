@@ -76,7 +76,13 @@ use cubarium_voxel::World;
 // 42: NUTS — `FloraLedger::fruit_fell` (uneaten fruit fallen, per species; a state layout
 //     change). The vaulttree's nut crop and `SpeciesConfig::{fruit_handling,
 //     fruit_seeds_in_gut, fruit_sight_m}` are named config, not bumps.
-pub const SCHEMA: u32 = 42;
+// 43: GROUNDCOVER-1 — `Flora::field` (the ground-cover field, empty unless
+//     `FloraConfig::groundcover_field`), `FloraLedger::{cover_founded, cover_lost,
+//     cover_extinct}`.
+// 44: GROUNDCOVER-2 — `CoverStock::parcel`, `GroundCover::seeds` (the field species'
+//     seed density), `FloraLedger::{cover_removed, cover_runner, cover_seeded,
+//     field_seed_decayed}`: a state layout change. No new knobs.
+pub const SCHEMA: u32 = 44;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

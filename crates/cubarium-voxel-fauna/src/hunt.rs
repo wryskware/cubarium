@@ -336,6 +336,20 @@ pub(crate) fn stand_cue(fv: &FloraView<'_>, st: &cubarium_voxel_flora::Stand, fo
     if on { 1.0 } else { 0.0 }
 }
 
+/// **A ground-cover field cell's cue** (GROUNDCOVER-3): presence of foliage above its covers'
+/// grazing floors ([`cubarium_voxel_flora::GroundCover::edible_at`]) for a diet that takes
+/// foliage, as [`stand_cue`] reads a stand — the cell is one face, as a turf stand was.
+pub(crate) fn field_cue(fv: &FloraView<'_>, cell: &cubarium_voxel_flora::FieldCell, food: Food) -> f64 {
+    if food != Food::Foliage {
+        return 0.0;
+    }
+    let on = cell.stocks.iter().any(|s| {
+        fv.config.species(s.species).trophic != Trophic::Saprotroph
+            && cubarium_voxel_flora::stock_reach(fv.config, cell.site, cell.faces, s, None).0 > 0.0
+    });
+    if on { 1.0 } else { 0.0 }
+}
+
 /// **Choose the next patch** for the hunter at `i`: the centre of the best open square
 /// of its prey's food within the scan, or (exploring, or with none) a drawn one. Books the
 /// choice.
@@ -423,6 +437,20 @@ pub(crate) fn choose_patch(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
             cues[k] = diet.foods().map(|food| stand_cue(fv, st, food)).sum();
         }
         add(st.site, &cues, &mut squares);
+    }
+    let foliage = lineages.iter().any(|f| fauna.config.founder(*f).diet.eats(Food::Foliage));
+    for cell in fv.field.cells().iter().filter(|_| foliage) {
+        // Out of the scan, `add` drops it: skip the cue's layer read.
+        let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        if dx * dx + dz * dz > scan * scan {
+            continue;
+        }
+        for (k, f) in lineages.iter().enumerate() {
+            let diet = fauna.config.founder(*f).diet;
+            cues[k] = diet.foods().map(|food| field_cue(fv, cell, food)).sum();
+        }
+        add(cell.site, &cues, &mut squares);
     }
     // Each lineage's cue against its own best square, weighted by its preference.
     let mut best = vec![0.0f64; lineages.len()];
@@ -1133,19 +1161,25 @@ fn flower_ambush(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Ac
             route = Some(s.route());
         }
         let goal = if let Some(r) = &route {
-            r.field
-                .keys()
-                .copied()
-                .filter_map(|j| {
-                    let site = r.graph.faces[j];
-                    let (x, z) = r.graph.centre(j);
-                    let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, ring);
-                    let d = dx.hypot(dz);
-                    (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
-                        .then_some((d, r.field[&j], r.graph.node_key(j), j))
-                })
-                .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
-                .map(|(_, _, _, j)| (r.graph.centre(j), Some(j)))
+            let pick = |nodes: &mut dyn Iterator<Item = usize>| {
+                nodes
+                    .filter_map(|j| {
+                        let &fd = r.field.get(&j)?;
+                        let site = r.graph.faces[j];
+                        let (x, z) = r.graph.centre(j);
+                        let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, ring);
+                        let d = dx.hypot(dz);
+                        (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
+                            .then_some((d, fd, r.graph.node_key(j), j))
+                    })
+                    .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
+                    .map(|(_, _, _, j)| j)
+            };
+            // PATH-S6: the field's nodes within `radius` of the flower, read off the columns
+            // about it, not the whole field (the pick is a strict order, so the same).
+            let j = pick(&mut r.graph.nodes_around((b.x, b.z), radius));
+            debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the ambush node picked off the columns differs from the scan of the field");
+            j.map(|j| (r.graph.centre(j), Some(j)))
         } else if !fauna.config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
             Some(((b.x, b.z), None))
         } else {
@@ -1334,14 +1368,20 @@ fn catch_foray(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView
     for (_, target) in targets {
         let reach = (h.jaw_forward_length_fraction + h.strike_reach_length_fraction)*g.length_m;
         let goal = if let Some(r) = &route {
-            r.field.keys().copied().filter_map(|j| {
+            let pick = |nodes: &mut dyn Iterator<Item = usize>| nodes.filter_map(|j| {
+                let &fd = r.field.get(&j)?;
                 let (x, z) = r.graph.centre(j);
                 let (dx, dz) = crate::pose::wrapped_delta(x, z, target.x, target.z, ring);
                 let dy = target.y_m - crate::surface_m(r.graph.faces[j].y, view.config.voxel_m);
                 (dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m
                     && dy.abs() <= h.strike_height_m(&g))
-                    .then_some((r.field[&j], r.graph.node_key(j), j))
-            }).min().map(|(_, _, j)| waypoint(fauna, i, &r.graph, r.from, j, r.steps))
+                    .then_some((fd, r.graph.node_key(j), j))
+            }).min().map(|(_, _, j)| j);
+            // PATH-S6: the field's nodes within the strike's reach of the target, read off
+            // the columns about it, not the whole field (the pick is a strict order).
+            let j = pick(&mut r.graph.nodes_around((target.x, target.z), reach));
+            debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the catch node picked off the columns differs from the scan of the field");
+            j.map(|j| waypoint(fauna, i, &r.graph, r.from, j, r.steps))
         } else if !cfg.reachable_only {
             Some((target.x, target.z))
         } else { None };
@@ -1361,3 +1401,7 @@ fn catch_foray(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView
 #[cfg(test)]
 #[path = "lazy_route_tests.rs"]
 mod lazy_route_tests;
+
+#[cfg(test)]
+#[path = "path_s6_hunt_tests.rs"]
+mod path_s6_hunt_tests;

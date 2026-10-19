@@ -168,6 +168,11 @@ pub struct Cohort {
     /// [`Larva::starve_s`] the cohort dies.
     #[serde(default)]
     pub unfed_s: f64,
+    /// **The cohort's one mother** (BW-INHERIT): the scores of the bellwing that laid it, or,
+    /// after a merge, of one of the merged cohorts' mothers picked in proportion to their
+    /// larvae ([`pick_mother`]), never a blend. A founding cohort carries a fresh draw. Its
+    /// adults are born of her ([`crate::temperament::at_birth`]); `None` draws them fresh.
+    pub mother: Option<crate::Temperament>,
 }
 
 impl Cohort {
@@ -192,7 +197,7 @@ impl Cohort {
         self.mineral -= out.1.mineral;
         self.energy -= out.1.energy;
         if s >= 1.0 {
-            *self = Cohort { age_s: self.age_s, unfed_s: self.unfed_s, ..Cohort::default() };
+            *self = Cohort { age_s: self.age_s, unfed_s: self.unfed_s, mother: self.mother, ..Cohort::default() };
         }
         out
     }
@@ -207,6 +212,9 @@ pub struct ReadyPool {
     pub organic: f64,
     pub mineral: f64,
     pub energy: f64,
+    /// The pool's one mother (BW-INHERIT): picked between the remainder's and a joining
+    /// cohort's in proportion to their larvae ([`pick_mother`]); its adults are born of her.
+    pub mother: Option<crate::Temperament>,
 }
 
 impl ReadyPool {
@@ -463,6 +471,7 @@ pub(crate) fn lay_eggs(
     anchor: Option<VineFace>,
     eggs: u32,
     paid: Taken,
+    mother: Option<crate::Temperament>,
 ) {
     let Some(t) = table(fauna, lineage) else { return };
     let n = fauna.config.founder(lineage).core.n_tissue;
@@ -470,7 +479,7 @@ pub(crate) fn lay_eggs(
     fauna.ledger.larva.eggs_in.add(paid);
     let tissue = if n > 0.0 { paid.organic.min(paid.mineral / n) } else { paid.organic }.max(0.0);
     let energy = if paid.organic > 0.0 { paid.energy * tissue / paid.organic } else { 0.0 };
-    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0 };
+    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother };
     let excess = Taken {
         organic: (paid.organic - cohort.organic).max(0.0),
         mineral: (paid.mineral - cohort.mineral).max(0.0),
@@ -478,6 +487,48 @@ pub(crate) fn lay_eggs(
     };
     insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
     to_litter(fauna, flora, site, excess);
+}
+
+/// The keyed stream's domain for the larva field's mother picks (BW-INHERIT).
+const DOMAIN_LARVA_MOTHER: u64 = 0x1A2_7A05_B3E0_0001;
+
+/// A host as a key for the keyed streams: a vine's id, a stand's id with the top bit set.
+fn host_key(host: LarvaHost) -> u64 {
+    match host {
+        LarvaHost::Vine(id) => id & !(1 << 63),
+        LarvaHost::Stand(id) => id | (1 << 63),
+    }
+}
+
+/// **One mother for two merging groups of larvae** (BW-INHERIT): `b`'s with chance
+/// `nb / (na + nb)`, else `a`'s — a weighted reservoir pick, so each adult's mother is one
+/// real layer, chosen in proportion to her share of the larvae, never an average. A group
+/// with no larvae never wins over one with some; with none on either side, `a`'s (or `b`'s,
+/// when `a` has none). Keyed on `id` (the host's key), `tick` and `stream`.
+pub(crate) fn pick_mother(
+    a: (Option<crate::Temperament>, f64),
+    b: (Option<crate::Temperament>, f64),
+    id: u64,
+    tick: u64,
+    stream: u64,
+) -> Option<crate::Temperament> {
+    let w = |n: f64| if n.is_finite() { n.max(0.0) } else { 0.0 };
+    let (na, nb) = (w(a.1), w(b.1));
+    if a.0.is_none() {
+        return b.0;
+    }
+    if b.0.is_none() {
+        return a.0;
+    }
+    let total = na + nb;
+    if !(total > 0.0) || nb <= 0.0 {
+        return a.0;
+    }
+    if na <= 0.0 {
+        return b.0;
+    }
+    let mut rng = cubarium_voxel::KeyedRng::keyed(DOMAIN_LARVA_MOTHER, id, tick, stream);
+    if rng.unit() < nb / total { b.0 } else { a.0 }
 }
 
 fn insert_cohort(
@@ -497,14 +548,21 @@ fn insert_cohort(
     if anchor.is_some() {
         h.anchor = anchor;
     }
+    // The host's larvae before this insert key its merges' picks, so two layings on one host
+    // in one tick draw apart (as a pool join keys on the pool's count).
+    let before = h.cohorts.iter().map(|c| c.count).sum::<f64>().to_bits();
     h.cohorts.push(cohort);
     // Oldest first; merge the two oldest while there are too many.
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
     let most = t.cohorts_max.max(1) as usize;
+    let tick = fauna.tick;
+    let mut merge = before.rotate_left(17);
     while h.cohorts.len() > most {
         let b = h.cohorts.remove(1);
         let a = &mut h.cohorts[0];
         let n = a.count + b.count;
+        a.mother = pick_mother((a.mother, a.count), (b.mother, b.count), host_key(host), tick, merge);
+        merge = merge.wrapping_add(1);
         a.age_s = if n > 0.0 { (a.age_s * a.count + b.age_s * b.count) / n } else { a.age_s.max(b.age_s) };
         a.unfed_s = if n > 0.0 { (a.unfed_s * a.count + b.unfed_s * b.count) / n } else { a.unfed_s.max(b.unfed_s) };
         a.count = n;
@@ -797,7 +855,11 @@ fn step_host(
         }
         host.cohorts.remove(k);
         {
+            let tick = fauna.tick;
             let pool = fauna.larvae.pool_mut(lineage);
+            // The stream is the pool's count before, so two joins in one tick draw apart.
+            pool.mother =
+                pick_mother((pool.mother, pool.count), (c.mother, c.count), host_key(key), tick, 1 + pool.count.to_bits());
             pool.count += c.count;
             pool.organic += c.organic;
             pool.mineral += c.mineral;
@@ -809,8 +871,10 @@ fn step_host(
                 break;
             }
             let share = if pool.count > 1.0 { 1.0 / pool.count } else { 1.0 };
+            let mother = pool.mother;
             let parcel = pool.take_share(share);
-            let adult = emerge(fauna, view, &flora.view(), lineage, key, &host, emerge_body.min(parcel.organic), parcel);
+            let adult =
+                emerge(fauna, view, &flora.view(), lineage, key, &host, emerge_body.min(parcel.organic), parcel, mother);
             fauna.ledger.larva.emerged += 1;
             fauna.ledger.larva.emerged_out.add(parcel);
             newborns.push(adult);
@@ -878,6 +942,7 @@ fn emerge(
     host: &HostLarvae,
     body: f64,
     parcel: Taken,
+    mother: Option<crate::Temperament>,
 ) -> Animal {
     let phys = *fauna.config.founder(lineage);
     let v = view.config.voxel_m;
@@ -910,7 +975,7 @@ fn emerge(
             }
         }
     }
-    let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan, None);
+    let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan, mother);
     if let Some(face) = cling {
         a.mobility.mode = crate::MobilityMode::Perched;
         a.mobility.perch = Some(crate::Perch { kind: crate::PerchKind::VineFace, anchor: crate::PerchAnchor::Vine(face) });
@@ -1139,6 +1204,8 @@ pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, line
                 energy: sc.energy_density * organic,
                 age_s: age,
                 unfed_s: 0.0,
+                // A founding cohort's mother is a fresh draw, as a founder's scores are.
+                mother: Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ ((c as u64) << 48))),
             };
             added.organic += cohort.organic;
             added.mineral += cohort.mineral;
@@ -1158,8 +1225,14 @@ pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, line
 
 /// Test and edit access: put a cohort on a host as an introduction (booked
 /// `introduced_*` and the field's `founded_in`).
-pub(crate) fn introduce(fauna: &mut Fauna, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, cohort: Cohort) {
+/// A cohort given with no mother gets a fresh draw, as a founding one does; one given with a
+/// mother keeps her.
+pub(crate) fn introduce(fauna: &mut Fauna, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
     let Some(t) = table(fauna, lineage) else { return };
+    if cohort.mother.is_none() {
+        let n = fauna.larvae.hosts.get(&host).map_or(0, |h| h.cohorts.len()) as u64;
+        cohort.mother = Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ (n << 48) ^ (1 << 47)));
+    }
     let l = &mut fauna.ledger;
     l.introduced_organic_in += cohort.organic;
     l.introduced_mineral_in += cohort.mineral;

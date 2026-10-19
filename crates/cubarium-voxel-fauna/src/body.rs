@@ -4582,6 +4582,12 @@ pub(crate) enum Meal {
     Stand { root: Site, place: cubarium_voxel_flora::FaceLayer, food: crate::Food },
     /// Exposed living mycelium on a mouth column, after its edible caps are cropped.
     Mycelium { root: Site },
+    /// A foliage withdrawal from `species`' cover on the ground-cover field cell `cell`
+    /// (GROUNDCOVER-3, Wrysk's D4): the sward under a mouth column, from its layers inside
+    /// the mouth's band, above its grazing floor and after its induced defence
+    /// ([`cubarium_voxel_flora::Flora::take_field_foliage`]). Always foliage: the covers
+    /// are photosynthetic.
+    Field { cell: Site, species: cubarium_voxel_flora::Species },
 }
 
 impl Meal {
@@ -4590,6 +4596,7 @@ impl Meal {
         match self {
             Meal::Pool { food, .. } | Meal::Stand { food, .. } => food,
             Meal::Mycelium { .. } => crate::Food::CapTissue,
+            Meal::Field { .. } => crate::Food::Foliage,
         }
     }
 }
@@ -4697,15 +4704,164 @@ pub(crate) fn mouth_meal_worth(
                     }))
                 })
         };
-        let found = found.map(|(meal, stock, offer)| (meal, stock, weigh.offer(food, stock, offer)));
-        if let Some((meal, stock, offer)) = found
-            && stock > 0.0
-            && best.is_none_or(|(_, _, b)| offer > b)
-        {
-            best = Some((meal, stock, offer));
+        // The ground-cover field's sward under the mouth columns (GROUNDCOVER-3): a stand
+        // the mouth reaches is weighed first, so a field cell must offer strictly more.
+        let field = if food.is_pool() {
+            None
+        } else {
+            mouth_field_offer(fv, view, cols, standing_y, body, crate::Diet::only(food))
+                .map(|(cell, species, stock, offer)| (Meal::Field { cell, species }, stock, offer))
+        };
+        for (meal, stock, offer) in [found, field].into_iter().flatten() {
+            let offer = weigh.offer(food, stock, offer);
+            if stock > 0.0 && best.is_none_or(|(_, _, b)| offer > b) {
+                best = Some((meal, stock, offer));
+            }
         }
     }
     best
+}
+
+/// **The ground-cover field's offer at a mouth** (GROUNDCOVER-3, plan §3.5, Wrysk's D4;
+/// reach GROUNDCOVER-PARITY): the field cells whose cover's layer discs reach a mouth column
+/// of `cols` — each layer's disc around the cell's own column at the radius a stand of that
+/// species and per-face size on that face has ([`field_disc_covers`], the stands' own
+/// [`disc_covers`]) — and of each, the cover the `diet` accepts with the most
+/// `(1 − defence) × edible` inside the mouth band over those layers
+/// ([`cubarium_voxel_flora::GroundCover::offer_in_where`]). The best offer wins, ties to the
+/// smaller `(cell, species)`. Returns `(cell, species, stock, offer)`: the stock a bite
+/// diminishes on and what a bite would get, as [`mouth_foliage_offer`]'s are for a stand.
+pub(crate) fn mouth_field_offer(
+    fv: &FloraView<'_>,
+    view: &VoxelView<'_>,
+    cols: &[(i64, u32)],
+    standing_y: u32,
+    body: &Body,
+    diet: crate::Diet,
+) -> Option<(Site, cubarium_voxel_flora::Species, f64, f64)> {
+    if fv.field.is_empty() {
+        return None;
+    }
+    let layers = mouth_crown_layers(standing_y, body, view.config.voxel_m);
+    let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
+    let mut best: Option<(Site, cubarium_voxel_flora::Species, f64, f64)> = None;
+    each_field_cell_near(fv, view, cols, |c| {
+        // Every layer sits above the support: a cell at or over the band's top is out.
+        if i64::from(c.site.y) >= *layers.end() {
+            return true;
+        }
+        let covers = |r: f64| field_disc_covers(view, c.site, r, cols);
+        let Some((species, stock, offer)) =
+            cubarium_voxel_flora::GroundCover::offer_in_where(fv.config, c, &layers, accept, covers)
+        else {
+            return true;
+        };
+        let better = match best {
+            None => true,
+            Some((site, sp, _, o)) => offer > o || (offer == o && (c.site, species) < (site, sp)),
+        };
+        if better {
+            best = Some((c.site, species, stock, offer));
+        }
+        true
+    });
+    best
+}
+
+/// Whether a field cell's layer disc of radius `radius_v` voxels around the cell's own column
+/// covers one of the mouth columns `cols`: a stand's layer disc on that face and of that
+/// radius ([`disc_covers`]), so a field cell is reached from exactly where such a stand is.
+pub(crate) fn field_disc_covers(view: &VoxelView<'_>, site: Site, radius_v: f64, cols: &[(i64, u32)]) -> bool {
+    let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
+    let (span, r2) = (radius_v.max(0.0).floor() as i64, radius_v * radius_v);
+    let (sx, sz) = (i64::from(site.x), i64::from(site.z));
+    cols.iter().any(|&(cx, cz)| disc_covers(sx, sz, span, r2, width, depth, cx, cz))
+}
+
+/// Every field cell whose disc could reach a mouth column of `cols` — within its covers'
+/// widest reach ([`cubarium_voxel_flora::reach_span`]) of one, `x` wrapped and `z` on the
+/// strip — once each, by ascending `x`, until `f` returns `false`. A cell left out reaches
+/// no mouth column at any size; the caller asks each the exact disc question and breaks ties
+/// itself.
+pub(crate) fn each_field_cell_near(
+    fv: &FloraView<'_>,
+    view: &VoxelView<'_>,
+    cols: &[(i64, u32)],
+    mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
+) {
+    let (width, depth) = (view.config.width, view.config.depth);
+    let (w, d) = (i64::from(width), i64::from(depth));
+    each_field_cell_near_dims(fv, width, depth, cols, |c, span| {
+        let (sx, sz) = (i64::from(c.site.x), i64::from(c.site.z));
+        !cols.iter().any(|&(cx, cz)| within_span(sx, sz, span, w, d, cx, cz)) || f(c)
+    });
+}
+
+/// [`each_field_cell_near`] of the one column `(cx, cz)` of a `width × depth` strip, by
+/// ascending site (one column's neighbourhood: one `z` range per `x`).
+pub(crate) fn each_field_cell_near_column(
+    fv: &FloraView<'_>,
+    width: u32,
+    depth: u32,
+    cx: i64,
+    cz: u32,
+    mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
+) {
+    let (w, d) = (i64::from(width), i64::from(depth));
+    each_field_cell_near_dims(fv, width, depth, &[(cx, cz)], |c, span| {
+        !within_span(i64::from(c.site.x), i64::from(c.site.z), span, w, d, cx, cz) || f(c)
+    });
+}
+
+/// The walk under [`each_field_cell_near`], with no per-cell filter: every field cell on the
+/// columns within [`cubarium_voxel_flora::field_reach_span`] of one of `cols`, by ascending
+/// `x`, each with its covers' widest span, until `f` returns `false`.
+pub(crate) fn each_field_cell_near_dims<'f>(
+    fv: &FloraView<'f>,
+    width: u32,
+    depth: u32,
+    cols: &[(i64, u32)],
+    mut f: impl FnMut(&'f cubarium_voxel_flora::FieldCell, i64) -> bool,
+) {
+    if fv.field.is_empty() {
+        return;
+    }
+    let (width, depth) = (i64::from(width), i64::from(depth));
+    let mut spans = [0i64; cubarium_voxel_flora::Species::COUNT];
+    for &sp in cubarium_voxel_flora::Species::ALL.iter() {
+        spans[sp.index()] = cubarium_voxel_flora::reach_span(fv.config, sp);
+    }
+    let span = cubarium_voxel_flora::field_reach_span(fv.config);
+    // The x columns in reach, and per x the z range: a mouth's columns are a small cluster.
+    let mut xs: Vec<(u32, u32, u32)> = Vec::new();
+    for &(cx, cz) in cols {
+        if !(0..width).contains(&cx) || i64::from(cz) >= depth {
+            continue;
+        }
+        let (z0, z1) = ((i64::from(cz) - span).max(0) as u32, (i64::from(cz) + span).min(depth - 1) as u32);
+        let n = (2 * span + 1).min(width);
+        for k in 0..n {
+            let x = (cx - span.min((width - 1) / 2) + k).rem_euclid(width) as u32;
+            xs.push((x, z0, z1));
+        }
+    }
+    xs.sort_unstable();
+    // Merge each x's z ranges.
+    let mut merged: Vec<(u32, u32, u32)> = Vec::with_capacity(xs.len());
+    for (x, z0, z1) in xs {
+        match merged.last_mut() {
+            Some(m) if m.0 == x && z0 <= m.2.saturating_add(1) => m.2 = m.2.max(z1),
+            _ => merged.push((x, z0, z1)),
+        }
+    }
+    for &(x, z0, z1) in &merged {
+        for c in fv.field.column(x).iter().filter(|c| (z0..=z1).contains(&c.site.z)) {
+            let span_c = c.stocks.iter().map(|s| spans[s.species.index()]).max().unwrap_or(0);
+            if !f(c, span_c) {
+                return;
+            }
+        }
+    }
 }
 
 /// A lineage's step in whole voxels: how many layers up, and how many down, one

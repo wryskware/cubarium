@@ -35,10 +35,10 @@ hosts = ["desktop", "eidolon"]
 
 [arms.off]
 tree = "/home/wrysk/wryskware/cubarium"
-commit = "d9edf7b3"
+commit = "f02542fa"
 config = "/home/wrysk/wryskware/cubarium/config/studies/temperament-ab/terrarium-wide-off.toml"
 
 [arms.on]
 tree = "/home/wrysk/wryskware/cubarium"
-commit = "d9edf7b3"
-config = "/home/wrysk/wryskware/cubarium/config/studies/temperament-ab/terrarium-wide-on.toml"
+commit = "f02542fa"
+# no config: the spec's config_path, the wide terrarium as shipped (temperament on)

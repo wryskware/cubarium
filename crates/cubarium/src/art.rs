@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn the_baked_art_loads_and_move_feed_and_bud_have_visible_animation() {
         let art =
-            ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+            ArtPack::load(&crate::manifest_dir().join("../../assets/atelier"))
                 .unwrap();
         assert_eq!(art.creature_count(), 4);
         assert_eq!(art.clips.len(), 4 * art.creature_count());
@@ -972,7 +972,7 @@ mod tests {
     #[test]
     fn creature_names_are_unique_match_the_clip_rows_and_every_tile_fits_the_budget() {
         let art =
-            ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+            ArtPack::load(&crate::manifest_dir().join("../../assets/atelier"))
                 .unwrap();
         let names = art.creature_names();
         assert_eq!(names, ["lantern", "sail", "mossback", "skimmer"]);
@@ -981,7 +981,7 @@ mod tests {
         // The pack.json rows carry the same names in the same creature-major order.
         let meta: serde_json::Value = serde_json::from_reader(
             std::fs::File::open(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier/pack.json"),
+                crate::manifest_dir().join("../../assets/atelier/pack.json"),
             )
             .unwrap(),
         )
@@ -1022,7 +1022,7 @@ mod tests {
     #[test]
     fn the_baked_plants_have_three_growing_stages_a_band_and_fruit_where_promised() {
         let art =
-            ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+            ArtPack::load(&crate::manifest_dir().join("../../assets/atelier"))
                 .unwrap();
         // name, band, fruit clip, authored growth transitions (pack v5).
         let expected: [(&str, Band, bool, &[(u8, u8)]); 7] = [
@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     fn atelier() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+        crate::manifest_dir().join("../../assets/atelier")
     }
 
     /// Alpha of pixel (x, y) in an RGBA8 image.

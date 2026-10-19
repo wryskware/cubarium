@@ -2107,8 +2107,8 @@ fn reachable_on(fauna: &Fauna, routes: &crate::encounter::RouteGraph, v: f64, fo
     let (own_r, _) = node_radii(geometry, h, v);
     let Some(from) = routes.node_near(a.site, (a.pose.x, a.pose.z), own_r) else { return true };
     let cruise = fauna.config.manifest(founder).cruise_m_per_s;
-    let field = routes.distances(from, reach_steps(pk, cruise, v));
-    strike_node(routes, t, height_of(fauna, t.id), geometry, h, v).is_some_and(|j| field.contains_key(&j))
+    // PATH-S7: one yes or no, by the bounded A* to the strike node, not the whole field.
+    strike_node(routes, t, height_of(fauna, t.id), geometry, h, v).is_some_and(|j| routes.reaches(from, j, reach_steps(pk, cruise, v)))
 }
 
 /// VH-TEACH: **the Veilhound's `Reach` block** for hound `i` and the prey on its `Prey` slot

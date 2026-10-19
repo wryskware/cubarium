@@ -120,6 +120,8 @@ struct ModelSig {
     anchor: (i64, u32, u32),
     wilt: u8,
     lip: colours::Lip,
+    /// The cured colour drawn, if any: a cure or a wake alone restyles the crown.
+    cured: Option<u32>,
     ripe_at: bool,
     foliage: [Band; MAX_FOLIAGE_LAYERS],
     fruit: Band,
@@ -171,6 +173,7 @@ impl ModelSig {
             anchor: (inp.anchor.x, inp.anchor.y, inp.anchor.z),
             wilt: inp.wilt,
             lip: inp.lip,
+            cured: inp.cured,
             ripe_at: inp.ripe >= model::RIPE_AT,
             foliage,
             fruit,
@@ -188,6 +191,7 @@ impl ModelSig {
             && self.anchor == (inp.anchor.x, inp.anchor.y, inp.anchor.z)
             && self.wilt == inp.wilt
             && self.lip == inp.lip
+            && self.cured == inp.cured
             && self.ripe_at == (inp.ripe >= model::RIPE_AT)
             && self.state == inp.state.map(|s| s.track)
             && self

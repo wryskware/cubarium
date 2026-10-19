@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn a_v2_centre_is_refused_against_v3_by_name() {
         let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/centres");
+            crate::manifest_dir().join("../../config/training/centres");
         for file in [
             "r2-frondgrazer-upd160.json",
             "r2-littershredder-upd512.json",

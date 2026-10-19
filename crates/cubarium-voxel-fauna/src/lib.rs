@@ -112,6 +112,8 @@ pub use step::jump::{DropRule, WadeRule};
 pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
 mod par;
+mod route_l0;
+pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
 pub use pack::den_reach_census;
 pub use pack::den_reach_components;
@@ -122,6 +124,10 @@ mod registry;
 pub use registry::registry;
 mod senses;
 mod snapshot;
+mod nest_index;
+/// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
+#[cfg(feature = "profile")]
+pub use nest_index::profile as nest_profile;
 mod step;
 mod still;
 pub use still::{still_reason, still_reason_of};
@@ -134,6 +140,12 @@ pub use step::shore_egg_site;
 
 #[cfg(test)]
 mod cone_speed_tests;
+#[cfg(test)]
+mod groundcover_consumer_tests;
+#[cfg(test)]
+mod groundcover_parity_tests;
+#[cfg(test)]
+mod groundcover_perch_tests;
 #[cfg(test)]
 mod descent_tests;
 #[cfg(test)]
@@ -168,6 +180,8 @@ pub mod larva;
 mod larva_tests;
 /// COLONY: the tree-guard colony, one anchored body per colony (`design/colony-plan-2026-10-18.md`).
 pub mod colony;
+#[cfg(test)]
+mod bw_inherit_tests;
 /// FLUSH (HUNT-ESCAPE): a flyer's escape from a hunter it senses coming.
 pub(crate) mod flush;
 #[cfg(test)]
@@ -199,7 +213,8 @@ pub use predation::{
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
-    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteRule, SightMap, band_crown_layers, band_layers, crown_columns, crown_layer,
+    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
+    route_wet::{Components as RouteComponents, Rewet as RouteRewet}, band_crown_layers, band_layers, crown_columns, crown_layer,
     crown_slab_m, eye_above_surface_m, eye_origin_m, foliage_stands_in_layers, layer_columns,
     mouth_columns_at, mouth_columns_from_face, mouth_crown_layers_at, ray_direction_deg,
     reachable_layers_of, route_components, standable_faces, surface_m, walkable_components,
@@ -996,6 +1011,10 @@ pub enum PerchAnchor {
     /// The foliage-bearing layer `layer` (its index among the stand's foliage layers) of
     /// the stand rooted on `site`: its top ([`PerchKind::CrownTop`]) or its underside.
     Stand { site: Site, layer: u8 },
+    /// The foliage-bearing layer `layer` of `species`' cover on the ground-cover field cell
+    /// keyed by `site` (GC-PERCH): its top or its underside, as a stand of that species and
+    /// per-face size on that face would hold ([`cubarium_voxel_flora::stock_layers`]).
+    Field { site: Site, species: cubarium_voxel_flora::Species, layer: u8 },
     /// A latticevine-covered face: [`PerchKind::VineFace`].
     Vine(cubarium_voxel_flora::Face),
     /// The solid cell `(x, y, z)` overhead (an overhang's underside).
@@ -4548,6 +4567,10 @@ pub struct Fauna {
     /// ([`RouteCache`], ROUTE-GRAPH). Derived from the world, so not saved.
     #[serde(skip)]
     pack_routes: FxHashMap<usize, RouteCache>,
+    /// PATH-S2: the shared L0 the lineages' terrain graphs are read off ([`RouteL0Cache`]).
+    /// Derived from the world, so not saved.
+    #[serde(skip)]
+    route_l0: Option<RouteL0Cache>,
     /// ROUTE-GRAPH: the water on the support faces the walking graphs read once a tick
     /// ([`encounter::RouteWater`]), with the terrain key it was built on and the (world,
     /// layer) tick of its last read. Derived from the world, so not saved.
@@ -4557,15 +4580,27 @@ pub struct Fauna {
     /// ([`Fauna::route_stats`]). Session state: not saved.
     #[serde(skip)]
     route_stats: RouteStats,
+    /// PATH-S5: the per-world counter the walking graphs' versions come from
+    /// ([`encounter::route_ver`]). Session state: not saved.
+    #[serde(skip)]
+    route_versions: encounter::route_ver::Versions,
+    /// PATH-S5's check: every cached route field served is recomputed and compared, and a
+    /// difference panics ([`Fauna::set_route_field_check`]). Session state: not saved.
+    #[serde(skip)]
+    route_field_check: bool,
     /// Per pack id: the route field to its target's face (the graph it was walked on,
-    /// that face, the distances from it), recomputed when the graph is rebuilt or the
-    /// target changes face. Not saved.
+    /// that face, the distances from it), recomputed when the target changes face or what
+    /// its search read changed (PATH-S5, [`Fauna::route_field`]). Not saved.
     #[serde(skip)]
     pack_paths: FxHashMap<u64, PackPath>,
     /// Per pack id (PIT): the route field to its den's node, as `pack_paths` (a member walks
     /// home on it, not straight at the den). Not saved.
     #[serde(skip)]
     den_paths: FxHashMap<u64, PackPath>,
+    /// Per pack id (PUP-HOME): its pups' way home, the den route field over only the faces
+    /// they wade ([`Fauna::pup_den_path`]). Not saved.
+    #[serde(skip)]
+    pup_den_paths: FxHashMap<u64, PupPath>,
     /// Per hunter id (HUNTER-MEAL): the route field to the face it walks to, as
     /// `pack_paths`. Not saved.
     #[serde(skip)]
@@ -4774,6 +4809,10 @@ pub struct Fauna {
     /// state: not saved.
     #[serde(skip)]
     pub(crate) nest_trips: FxHashMap<u64, NestTrip>,
+    /// NEST-INDEX: the nest-site brake's crowd grid and the window it may be read in
+    /// ([`nest_index::NestWindow`]). Not saved.
+    #[serde(skip)]
+    pub(crate) nest: nest_index::NestWindow,
     /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
@@ -5031,6 +5070,32 @@ impl ActionTap {
     }
 }
 
+/// PATH-S4: the nodes that changed between two sorted deep lists, each with whether it is
+/// deep now, in node order.
+fn flips_between(was: &[u32], now: &[u32]) -> Vec<(u32, bool)> {
+    let (mut a, mut b) = (0, 0);
+    let mut out = Vec::new();
+    while a < was.len() || b < now.len() {
+        match (was.get(a), now.get(b)) {
+            (Some(&x), Some(&y)) if x == y => (a, b) = (a + 1, b + 1),
+            (Some(&x), Some(&y)) if x < y => {
+                out.push((x, false));
+                a += 1;
+            }
+            (Some(&x), None) => {
+                out.push((x, false));
+                a += 1;
+            }
+            (_, Some(&y)) => {
+                out.push((y, true));
+                b += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    out
+}
+
 /// The most targets a body keeps given up at once ([`Fauna::walk_shun`]): a memory bound,
 /// not a knob; the soonest to lapse goes first.
 pub(crate) const WALK_SHUN_SLOTS: usize = 8;
@@ -5041,19 +5106,25 @@ pub const SEED_VOID_LOG_MAX: usize = 65_536;
 /// ROUTE-GRAPH: one lineage's walking graph and what keeps it current ([`Fauna::routes`]).
 #[derive(Clone, Debug)]
 pub(crate) struct RouteCache {
-    /// The world and terrain version the terrain graph was built on.
+    /// The world and solid version the terrain graph was built on
+    /// ([`VoxelView::solid_cache_key`]).
     terrain_key: (u64, u64),
     terrain: std::sync::Arc<encounter::RouteTerrain>,
-    /// Per terrain node, whether the adult waded its water at the last check.
-    keep: Vec<bool>,
-    /// The terrain nodes it did not wade, in order (`keep`'s `false`s).
+    /// The terrain nodes the adult did not wade at the last check, in order: the ones
+    /// `graph` masks (PATH-S4).
     deep: Vec<u32>,
     /// The (world tick, layer tick) of the last check.
     checked: (u64, u64),
-    /// The graph on `keep`'s nodes.
+    /// The graph: the terrain graph with `deep` masked (PATH-S4).
     graph: std::sync::Arc<encounter::RouteGraph>,
-    /// The deep nodes and graph before the last change, brought back when the water does.
-    prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>)>,
+    /// PATH-S4: `graph` again on `terrain`'s nodes, when `graph` is an equal graph kept from
+    /// the terrain before (a terrain change only under its masked nodes: the same graph, so
+    /// the same `Arc`, but its node numbers are the old terrain's). The next flip re-wets
+    /// this one.
+    shaped: Option<std::sync::Arc<encounter::RouteGraph>>,
+    /// The deep nodes and graph (with its `shaped` twin) before the last change, brought back
+    /// when the water does.
+    prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>, Option<std::sync::Arc<encounter::RouteGraph>>)>,
 }
 
 impl RouteCache {
@@ -5061,6 +5132,21 @@ impl RouteCache {
     pub(crate) fn graph(&self) -> &std::sync::Arc<encounter::RouteGraph> {
         &self.graph
     }
+}
+
+/// **PATH-S2: the shared L0 of the current terrain** ([`route_l0::SharedL0`]) every
+/// lineage's terrain graph is read off ([`Fauna::routes`]). PATH-S3: kept current across
+/// terrain edits ([`route_l0::RouteL0`]: patched chunk by chunk, rebuilt whole as the plan's
+/// fallback says).
+#[derive(Clone, Debug)]
+pub(crate) struct RouteL0Cache {
+    /// The L0, with the world and solid version it reflects ([`VoxelView::solid_cache_key`]).
+    l0: route_l0::RouteL0,
+    /// Each lineage's slot in it ([`Founder::index`]), once annotated.
+    slots: [Option<usize>; Founder::COUNT],
+    /// The lineages that read their graph on this terrain (bit [`Founder::index`]): the ones
+    /// the next whole build annotates in its first pass.
+    asked: u32,
 }
 
 /// ROUTE-GRAPH: the shared water read ([`encounter::RouteWater`]) and its keys.
@@ -5074,6 +5160,18 @@ pub(crate) struct RouteWaterCache {
 /// ROUTE-GRAPH's readout ([`Fauna::route_stats`]): counts and wall seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RouteStats {
+    /// PATH-S3: terrain changes the shared L0 followed by a patch, the chunks those patches
+    /// rebuilt, and their wall seconds.
+    pub l0_patches: u64,
+    pub l0_patch_chunks: u64,
+    pub l0_patch_s: f64,
+    /// PATH-S3: whole L0 builds (the first, another world, an overflowed log, a batch past
+    /// the limit), and their wall seconds.
+    pub l0_builds: u64,
+    pub l0_build_s: f64,
+    /// PATH-S3: lineages that kept their terrain graph across a terrain change their graph
+    /// did not see (rebound to the new water, no export).
+    pub terrain_kept: u64,
     /// Terrain graphs built (a lineage's first read, or the terrain changed).
     pub terrain_builds: u64,
     pub terrain_s: f64,
@@ -5082,17 +5180,79 @@ pub struct RouteStats {
     /// Per-tick water checks.
     pub checks: u64,
     pub check_s: f64,
-    /// Graphs re-derived because a node's wadeability changed.
+    /// Graphs re-derived because a node's wadeability changed. PATH-S4: re-wetted
+    /// ([`encounter::RouteGraph::rewet`]): the nodes flipped, the nodes the local repairs
+    /// walked, the re-wettings that relabelled the whole graph (too many flips at once), and
+    /// the components relabelled whole after a split search ran past its budget.
     pub derives: u64,
     pub derive_s: f64,
+    pub flips: u64,
+    pub rewet_visited: u64,
+    pub rewet_whole: u64,
+    pub rewet_over: u64,
     /// Changes that brought back the graph before the last one instead of a re-derivation.
     pub reuses: u64,
     /// Shared water reads (once a tick), and the faces they listed in all.
     pub water_reads: u64,
     pub water_wet: u64,
+    /// PATH-S5: the cached route fields, per cache: hunters' (bounded), packs' (bounded, or
+    /// whole-graph from a leader), dens' (whole-graph) and pups' (whole-graph, by water).
+    pub hunt_fields: FieldStats,
+    pub pack_fields: FieldStats,
+    pub den_fields: FieldStats,
+    pub pup_fields: FieldStats,
+    /// PATH-S5: the wall seconds spent finding what a terrain change changed in each graph
+    /// ([`encounter::RouteTerrain::changes_from`], the versions' cost).
+    pub stamp_s: f64,
 }
 
-/// A pack's cached route field to its target ([`Fauna::pack_path`]).
+/// PATH-S5's readout for one route-field cache ([`RouteStats`]): what it served and searched.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FieldStats {
+    /// Searches run (a miss), and their wall seconds.
+    pub builds: u64,
+    pub build_s: f64,
+    /// Served on the same graph `Arc`.
+    pub same: u64,
+    /// Served on another graph whose versions showed it unchanged ([`encounter::route_ver`]).
+    pub kept: u64,
+    /// Of those, renumbered onto a moved node numbering.
+    pub renumbered: u64,
+    /// The searches the keys before PATH-S5 would have run over the same requests (the graph
+    /// `Arc`; for pups also the wade asked and `Pack::route_refresh_s`).
+    pub old_builds: u64,
+    /// Served fields recomputed and compared under [`Fauna::set_route_field_check`].
+    pub checked: u64,
+}
+
+/// PATH-S5: which route-field cache ([`Fauna::route_field`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldCache {
+    /// Hunters' ([`Fauna::hunt_path`]).
+    Hunt,
+    /// Packs' ([`Fauna::pack_path`]).
+    Pack,
+    /// Dens' ([`Fauna::den_path`]).
+    Den,
+}
+
+/// PATH-S5's probe ([`Fauna::probe_route_field`]): which field, and how far.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RouteFieldProbe {
+    /// A hunter's field, out to the steps given.
+    Hunt(u32),
+    /// A pack's field, out to the steps given (`u32::MAX`: the whole graph).
+    Pack(u32),
+    /// A den's field.
+    Den,
+    /// A pups' den field, keeping to the wade depth given, metres.
+    Pup(f64),
+}
+
+/// A cached route field ([`Fauna::pack_path`], [`Fauna::den_path`], [`Fauna::hunt_path`]):
+/// the graph it was last served on, its goal node there, the steps it reaches out to, the
+/// steps from the goal, and what it holds on (PATH-S5, [`encounter::route_ver::FieldKey`]).
 #[derive(Clone, Debug)]
 pub(crate) struct PackPath {
     graph: std::sync::Arc<encounter::RouteGraph>,
@@ -5100,6 +5260,92 @@ pub(crate) struct PackPath {
     /// The steps the field reaches out to.
     steps: u32,
     field: std::sync::Arc<FxHashMap<usize, u32>>,
+    key: encounter::route_ver::FieldKey,
+}
+
+impl PackPath {
+    /// Whether it serves goal node `goal` on `graph` as it stands, without renumbering.
+    pub(crate) fn holds(&self, graph: &std::sync::Arc<encounter::RouteGraph>, goal: usize) -> bool {
+        use encounter::route_ver::Answer;
+        self.goal == goal && matches!(encounter::route_ver::check(&self.key, &self.graph, graph), Answer::Same | Answer::Kept)
+    }
+}
+
+/// PUP-HOME: a pack's pups' den route field ([`Fauna::pup_den_path`]): the graph it was last
+/// served on and the den node there, the steps from the den, what it holds on (the lineage
+/// graph's version, PATH-S5) and the nodes its search judged by their water ([`PupWater`]).
+#[derive(Clone, Debug)]
+pub(crate) struct PupPath {
+    graph: std::sync::Arc<encounter::RouteGraph>,
+    goal: usize,
+    field: std::sync::Arc<FxHashMap<usize, u32>>,
+    key: encounter::route_ver::FieldKey,
+    water: PupWater,
+    /// The rule before PATH-S5, shadowed for [`FieldStats::old_builds`]: the wade and tick it
+    /// would have searched at last.
+    old: (f64, u64),
+}
+
+/// **PATH-S5: the nodes a pup field's search judged by their water** ([`pack::wading_field`]),
+/// by route chunk: the field holds while each one's water still judges the same against the
+/// wade asked. A chunk none of whose nodes was refused, and whose deepest water the shared
+/// read found ([`encounter::RouteWater::chunk_max`]) the wade asked covers, holds without a
+/// look; any other has each of its judged nodes looked at again.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PupWater {
+    /// Per route chunk with judged nodes: the chunk, whether any was refused, and the end of
+    /// its run in `nodes`.
+    chunks: Vec<(u32, bool, u32)>,
+    /// The judged nodes (the goal aside, which the field always holds), chunk by chunk, each
+    /// with whether its water admitted it.
+    nodes: Vec<(u32, bool)>,
+}
+
+impl PupWater {
+    /// `judged` (node, admitted) grouped by route chunk on `graph`.
+    fn of(graph: &encounter::RouteGraph, judged: &[(u32, bool)]) -> PupWater {
+        let across = encounter::route_ver::chunks_across(graph.width());
+        let chunk = |k: u32| {
+            let f = graph.faces[k as usize];
+            encounter::route_ver::chunk_at(across, f.x, f.z)
+        };
+        let n = encounter::route_ver::chunk_count(graph.width(), graph.depth());
+        let mut start = vec![0u32; n + 1];
+        for &(k, _) in judged {
+            start[chunk(k) + 1] += 1;
+        }
+        for c in 0..n {
+            start[c + 1] += start[c];
+        }
+        let mut at = start.clone();
+        let mut nodes = vec![(0u32, false); judged.len()];
+        let mut refused = vec![false; n];
+        for &(k, ok) in judged {
+            let c = chunk(k);
+            nodes[at[c] as usize] = (k, ok);
+            at[c] += 1;
+            refused[c] |= !ok;
+        }
+        let chunks = (0..n).filter(|&c| start[c + 1] > start[c]).map(|c| (c as u32, refused[c], start[c + 1])).collect();
+        PupWater { chunks, nodes }
+    }
+
+    /// Whether every judged node's water still judges the same against `wade_m` on `view`,
+    /// with `water` the shared read of this tick if there is one.
+    fn holds(&self, view: &VoxelView<'_>, graph: &encounter::RouteGraph, wade_m: f64, water: Option<&encounter::RouteWater>) -> bool {
+        let mut from = 0usize;
+        for &(c, refused, end) in &self.chunks {
+            let run = &self.nodes[from..end as usize];
+            from = end as usize;
+            if !refused && water.is_some_and(|w| wade_m <= w.cap() && w.chunk_max(c as usize) <= wade_m) {
+                continue;
+            }
+            if run.iter().any(|&(k, ok)| pack::face_wades(view, graph, k as usize, wade_m) != ok) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// One pack hunt or feast event (the minimal gut's repair 3 measure); not world state.
@@ -5162,23 +5408,55 @@ impl Fauna {
     /// [`FaunaConfig::walking_graph`] builds from `view`, kept rather than rebuilt. One cache
     /// per lineage, whichever asks ([`RouteCache`]):
     ///
-    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when the terrain
-    ///   changes (`VoxelView::terrain_cache_key`: the world and its `terrain_version`);
+    /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when solidity
+    ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
+    ///   rock change reads the same to every node and edge test, PATH-S1);
     /// - once a tick (the world's and this layer's), the nodes' water is read against the
-    ///   adult's wade depth, and the graph is re-derived only when a node's wadeability
-    ///   changed.
+    ///   adult's wade depth (PATH-S4: off the world's wet set, [`encounter::RouteWater::read`]),
+    ///   and only the nodes whose wadeability changed are flipped on the graph's wet mask, its
+    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]).
+    ///
+    /// PATH-S2: every lineage's terrain graph is read off one shared L0 per terrain
+    /// ([`RouteL0Cache`]). The first lineage to ask after a terrain change builds it, in one
+    /// pass for every lineage that read its graph on the terrain before (and itself); a
+    /// lineage asking later is annotated onto it then. Each lineage still takes its terrain
+    /// graph, and reads its water, when it first asks, as before.
     ///
     /// So the graph handed out is a new `Arc` exactly when the graph changed (a terrain change
-    /// that leaves it as it was keeps the old one), and the caches
-    /// keyed on it (hunters' and packs' route fields, `Arc::ptr_eq`) are dropped then and
-    /// never otherwise. Water added between two reads in the same tick is read the next
-    /// tick. A view with no terrain key (terrain alone) is built afresh every call.
+    /// that leaves it as it was keeps the old one). PATH-S5: each graph handed out carries its
+    /// versions ([`encounter::route_ver::Stamp`]: its numbering, its own version and one per
+    /// route chunk, bumped where its nodes, rows or wet mask changed), and the route fields
+    /// cached on it ([`Fauna::route_field`], [`Fauna::pup_den_path`]) hold while what their
+    /// search read keeps its versions. Water added between two reads in the same tick is read
+    /// the next tick. A view with no terrain key (terrain alone) is built afresh every call.
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
         let now = (view.tick, self.tick);
-        let Some(key) = view.terrain_cache_key() else {
+        let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };
+        if let Some(l) = self.route_l0.as_mut().filter(|l| l.l0.key() == Some(key)) {
+            l.asked |= 1 << founder.index();
+        }
+        // PATH-S3: after a terrain change, a lineage whose graph the change did not touch (the
+        // shared L0's patch left its bits in every rebuilt chunk as they were) keeps its
+        // terrain graph and its live graph, rebound to the new terrain's water read.
+        if let Some(was) = self.pack_routes.get(&founder.index()).map(|c| c.terrain_key).filter(|&k| k != key) {
+            self.sync_route_l0(view, founder, key);
+            let l = self.route_l0.as_ref().expect("synced above");
+            if l.slots[founder.index()].is_some_and(|s| l.l0.unchanged_since(s, was)) {
+                if self.route_water.as_ref().is_none_or(|w| w.key != key) {
+                    self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
+                }
+                let w = self.route_water.as_ref().expect("made above");
+                let c = self.pack_routes.get_mut(&founder.index()).expect("found above");
+                std::sync::Arc::make_mut(&mut c.terrain).bind(&w.water);
+                c.terrain_key = key;
+                // Read its water afresh below, as after any terrain change.
+                c.checked = (u64::MAX, u64::MAX);
+                self.route_stats.terrain_kept += 1;
+            }
+        }
         let stats = &mut self.route_stats;
         if let Some(c) = self.pack_routes.get_mut(&founder.index())
             && c.terrain_key == key
@@ -5189,12 +5467,15 @@ impl Fauna {
             c.checked = now;
             let t0 = std::time::Instant::now();
             let wade = c.terrain.wade_m();
-            let mut changed = false;
+            let mut flips: Vec<(u32, bool)> = Vec::new();
             if wade >= 0.0 && let Some(w) = self.route_water.as_mut().filter(|w| w.key == key) {
                 // The shared read, once a tick, past the shallowest wade depth of all.
-                if w.read != Some(now) || w.water.over() > wade {
-                    let over = self.config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0).fold(wade, f64::min);
-                    std::sync::Arc::make_mut(&mut w.water).read(view, over);
+                if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
+                    let wades = || self.config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
+                    let over = wades().fold(wade, f64::min);
+                    // PATH-S4: depths summed only past the deepest finite wade.
+                    let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
+                    std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
                     w.read = Some(now);
                     stats.water_reads += 1;
                     stats.water_wet += w.water.wet_len() as u64;
@@ -5202,62 +5483,98 @@ impl Fauna {
                 let mut deep = Vec::new();
                 c.terrain.deep_nodes(&w.water, &mut deep);
                 if deep != c.deep {
-                    for &k in &c.deep {
-                        c.keep[k as usize] = true;
-                    }
-                    for &k in &deep {
-                        c.keep[k as usize] = false;
-                    }
-                    changed = true;
                     // A node toggling about its wade depth brings back the graph before the
                     // last change: the same nodes, so the same graph.
-                    if let Some((prev_deep, prev_graph)) = c.prev.take_if(|(d, _)| *d == deep) {
-                        let old = (std::mem::replace(&mut c.deep, prev_deep), std::mem::replace(&mut c.graph, prev_graph));
+                    if let Some((prev_deep, prev_graph, prev_shaped)) = c.prev.take_if(|(d, _, _)| *d == deep) {
+                        let old = (
+                            std::mem::replace(&mut c.deep, prev_deep),
+                            std::mem::replace(&mut c.graph, prev_graph),
+                            std::mem::replace(&mut c.shaped, prev_shaped),
+                        );
                         c.prev = Some(old);
-                        changed = false;
                         stats.reuses += 1;
                     } else {
-                        c.prev = Some((std::mem::replace(&mut c.deep, deep), c.graph.clone()));
+                        flips = flips_between(&c.deep, &deep);
+                        c.prev = Some((std::mem::replace(&mut c.deep, deep), c.graph.clone(), c.shaped.clone()));
                     }
                 }
             } else {
                 let mut keep = Vec::new();
                 c.terrain.wadeable(view, &mut keep);
-                if keep != c.keep {
-                    c.deep = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
-                    c.keep = keep;
+                let deep: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
+                if deep != c.deep {
+                    flips = flips_between(&c.deep, &deep);
+                    c.deep = deep;
                     c.prev = None;
-                    changed = true;
                 }
             }
             stats.checks += 1;
             stats.check_s += t0.elapsed().as_secs_f64();
-            if changed {
+            if !flips.is_empty() {
+                // PATH-S4: the changed nodes masked or unmasked on the graph as it was, its
+                // components repaired where they are; no whole-graph remap.
                 let t1 = std::time::Instant::now();
-                c.graph = std::sync::Arc::new(c.terrain.graph(&c.keep));
+                let from = c.shaped.take().unwrap_or_else(|| c.graph.clone());
+                let (mut graph, how) = from.rewet(&flips);
+                // PATH-S5: the flipped nodes' chunks changed, the numbering did not.
+                if let Some(st) = from.stamp.as_deref() {
+                    let dirty = flips.iter().map(|&(k, _)| {
+                        let f = from.faces[k as usize];
+                        encounter::route_ver::chunk_at(st.across, f.x, f.z)
+                    });
+                    graph.stamp = Some(std::sync::Arc::new(st.derived(&mut self.route_versions, dirty, None)));
+                }
+                c.graph = std::sync::Arc::new(graph);
                 stats.derives += 1;
                 stats.derive_s += t1.elapsed().as_secs_f64();
+                stats.flips += how.flips as u64;
+                stats.rewet_visited += how.visited as u64;
+                stats.rewet_whole += u64::from(!how.local);
+                stats.rewet_over += how.over_budget as u64;
             }
             return c.graph.clone();
         }
-        let phys = *self.config.founder(founder);
         let t0 = std::time::Instant::now();
         if self.route_water.as_ref().is_none_or(|w| w.key != key) {
             self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
         }
-        let mut terrain = self.config.walking_terrain(view, &phys);
+        let mut terrain = self.walking_terrain_on_l0(view, founder, key);
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
         }
         let mut keep = Vec::new();
         terrain.wadeable(view, &mut keep);
         let deep: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
-        let mut graph = std::sync::Arc::new(terrain.graph(&keep));
+        let mut graph = terrain.graph(&keep);
+        // PATH-S5: its versions, from the graph before on the terrain before (the chunks
+        // whose nodes, rows or masks changed bumped; a new numbering when the nodes moved), or
+        // fresh.
+        let (w, d) = (view.config.width, view.config.depth);
+        let t_stamp = std::time::Instant::now();
+        let before = self.pack_routes.get(&founder.index()).filter(|old| old.terrain_key.0 == key.0).and_then(|old| {
+            let st = old.shaped.as_ref().unwrap_or(&old.graph).stamp.clone()?;
+            let mut dirty = Vec::new();
+            let moved = terrain.changes_from(&old.terrain, &old.deep, &deep, &mut dirty).ok()?;
+            Some((st, dirty, moved))
+        });
+        let stamp = match before {
+            Some((st, dirty, moved)) => st.derived(&mut self.route_versions, dirty, moved.map(Into::into)),
+            None => encounter::route_ver::Stamp::fresh(&mut self.route_versions, w, d),
+        };
+        graph.stamp = Some(std::sync::Arc::new(stamp));
+        self.route_stats.stamp_s += t_stamp.elapsed().as_secs_f64();
+        let mut graph = std::sync::Arc::new(graph);
+        let mut shaped = None;
         // A terrain change that leaves this lineage's graph as it was keeps its Arc, so the
-        // fields keyed on it stay.
+        // fields keyed on it stay. PATH-S4: on another terrain graph (the change was under
+        // its masked nodes) the new graph is kept beside it, in the numbering the next water
+        // changes are read in.
         if let Some(old) = self.pack_routes.get(&founder.index())
             && old.graph.differs_from(&graph).is_none()
         {
+            if !old.graph.same_shape(&graph) {
+                shaped = Some(graph.clone());
+            }
             graph = old.graph.clone();
         }
         let stats = &mut self.route_stats;
@@ -5265,8 +5582,69 @@ impl Fauna {
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, keep, deep, checked: now, graph: graph.clone(), prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
         graph
+    }
+
+    /// PATH-S2: lineage `founder`'s terrain graph ([`FaunaConfig::walking_terrain`]'s, node
+    /// for node) read off the shared L0 of the terrain keyed `key` ([`Fauna::sync_route_l0`]).
+    fn walking_terrain_on_l0(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) -> encounter::RouteTerrain {
+        self.sync_route_l0(view, founder, key);
+        let l = self.route_l0.as_ref().expect("synced above");
+        let slot = l.slots[founder.index()].expect("annotated above");
+        l.l0.terrain(view, slot, self.config.founder(founder))
+    }
+
+    /// **The shared L0 brought to the terrain keyed `key`, annotated for `founder`.**
+    /// PATH-S3: a terrain change the edit log lists in full and that dirties at most a
+    /// quarter of the chunks is patched chunk by chunk ([`route_l0::RouteL0`]); otherwise
+    /// (the first read, another world, an overflowed log, a wider batch) the L0 is built
+    /// whole, in one pass for the lineages that read their graph on the terrain before and
+    /// `founder` (PATH-S2). A lineage not yet in it is annotated onto it.
+    fn sync_route_l0(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) {
+        let v = view.config.voxel_m;
+        let (clear, line) = (self.config.route_clearance_m, self.config.route_line_clearance_m);
+        let config = &self.config;
+        let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY);
+        let bit = 1u32 << founder.index();
+        let stats = &mut self.route_stats;
+        let stale = self.route_l0.as_ref().is_none_or(|l| l.l0.key() != Some(key));
+        if stale {
+            let t0 = std::time::Instant::now();
+            let patched = self.route_l0.as_mut().is_some_and(|l| {
+                let limit = l.l0.chunk_count() / route_l0::GLOBAL_FRACTION_DENOM;
+                match l.l0.patch(view, 1, limit) {
+                    Ok(u) => {
+                        if let RouteUpdate::Local { chunks, .. } = u {
+                            stats.l0_patches += 1;
+                            stats.l0_patch_chunks += chunks as u64;
+                        }
+                        l.asked = bit;
+                        true
+                    }
+                    Err(_) => false,
+                }
+            });
+            if patched {
+                stats.l0_patch_s += t0.elapsed().as_secs_f64();
+            } else {
+                let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | bit;
+                let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
+                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
+                let mut slots = [None; Founder::COUNT];
+                for (k, f) in founders.iter().enumerate() {
+                    slots[f.index()] = Some(k);
+                }
+                self.route_l0 = Some(RouteL0Cache { l0, slots, asked: bit });
+                stats.l0_builds += 1;
+                stats.l0_build_s += t0.elapsed().as_secs_f64();
+            }
+        }
+        let l = self.route_l0.as_mut().expect("built above");
+        l.asked |= bit;
+        if l.slots[founder.index()].is_none() {
+            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder)));
+        }
     }
 
     /// ROUTE-GRAPH's readout: the terrain builds, water checks and re-derivations the walking
@@ -5276,7 +5654,8 @@ impl Fauna {
     }
 
     /// Hunter `id`'s route field to node `goal` of `graph`, out to `max_steps`: cached
-    /// until the graph is rebuilt or the goal changes (HUNTER-MEAL).
+    /// until the chunks its search read change or the goal changes (HUNTER-MEAL; PATH-S5,
+    /// [`Fauna::route_field`]).
     pub(crate) fn hunt_path(
         &mut self,
         graph: &std::sync::Arc<encounter::RouteGraph>,
@@ -5284,13 +5663,79 @@ impl Fauna {
         goal: usize,
         max_steps: u32,
     ) -> std::sync::Arc<FxHashMap<usize, u32>> {
-        if let Some(p) = self.hunt_paths.get(&id) {
-            if std::sync::Arc::ptr_eq(&p.graph, graph) && p.goal == goal && p.steps >= max_steps {
+        self.route_field(FieldCache::Hunt, graph, id, goal, max_steps)
+    }
+
+    /// **PATH-S5: a cached route field** — `id`'s in cache `which`, the steps from node `goal`
+    /// of `graph` out to `max_steps` (`u32::MAX`: the whole graph), what
+    /// [`encounter::RouteGraph::distances`] finds. Served from the cache when the field there
+    /// was found from the same goal at least that far out and still holds
+    /// ([`encounter::route_ver::check`]: the same graph, or a bounded field whose chunks kept
+    /// their versions, renumbered if only the numbering moved, or an unbounded one on the same
+    /// lineage graph version); else searched and cached.
+    pub(crate) fn route_field(
+        &mut self,
+        which: FieldCache,
+        graph: &std::sync::Arc<encounter::RouteGraph>,
+        id: u64,
+        goal: usize,
+        max_steps: u32,
+    ) -> std::sync::Arc<FxHashMap<usize, u32>> {
+        use encounter::route_ver::{Answer, FieldKey};
+        let (cache, stats) = match which {
+            FieldCache::Hunt => (&mut self.hunt_paths, &mut self.route_stats.hunt_fields),
+            FieldCache::Pack => (&mut self.pack_paths, &mut self.route_stats.pack_fields),
+            FieldCache::Den => (&mut self.den_paths, &mut self.route_stats.den_fields),
+        };
+        if let Some(p) = cache.get_mut(&id).filter(|p| p.steps >= max_steps) {
+            let answer = encounter::route_ver::check(&p.key, &p.graph, graph);
+            if !(answer == Answer::Same && p.goal == goal) {
+                stats.old_builds += 1;
+            }
+            let served = match answer {
+                Answer::Same => p.goal == goal,
+                Answer::Kept if p.goal == goal => {
+                    p.graph = graph.clone();
+                    true
+                }
+                Answer::Renumber => match encounter::route_ver::renumber(graph, p.goal, goal, &p.field) {
+                    Some(field) => {
+                        p.goal = goal;
+                        p.field = std::sync::Arc::new(field);
+                        p.graph = graph.clone();
+                        if let (FieldKey::Bounded { numbering, .. }, Some(st)) = (&mut p.key, graph.stamp.as_deref()) {
+                            *numbering = st.numbering;
+                        }
+                        stats.renumbered += 1;
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            if served {
+                if answer == Answer::Same {
+                    stats.same += 1;
+                } else {
+                    stats.kept += 1;
+                }
+                if self.route_field_check {
+                    let fresh = graph.distances(goal, p.steps);
+                    assert!(*p.field == fresh, "PATH-S5: the {which:?} field cached for {id} ({answer:?}) differs from a fresh search: {} nodes against {}", p.field.len(), fresh.len());
+                    stats.checked += 1;
+                }
                 return p.field.clone();
             }
+        } else {
+            stats.old_builds += 1;
         }
-        let field = std::sync::Arc::new(graph.distances(goal, max_steps));
-        self.hunt_paths.insert(id, PackPath { graph: graph.clone(), goal, steps: max_steps, field: field.clone() });
+        let t0 = std::time::Instant::now();
+        let field = graph.distances(goal, max_steps);
+        let key = FieldKey::of(graph, &field, max_steps);
+        let field = std::sync::Arc::new(field);
+        cache.insert(id, PackPath { graph: graph.clone(), goal, steps: max_steps, field: field.clone(), key });
+        stats.builds += 1;
+        stats.build_s += t0.elapsed().as_secs_f64();
         field
     }
 
@@ -5335,7 +5780,8 @@ impl Fauna {
     }
 
     /// Pack `pack`'s route field to face `goal` on lineage `founder`'s graph, out to
-    /// `max_steps`: cached until the graph is rebuilt or the goal changes.
+    /// `max_steps`: cached until what its search read changes or the goal changes (PATH-S5,
+    /// [`Fauna::route_field`]).
     pub(crate) fn pack_path(
         &mut self,
         view: &VoxelView<'_>,
@@ -5345,18 +5791,13 @@ impl Fauna {
         max_steps: u32,
     ) -> (std::sync::Arc<encounter::RouteGraph>, std::sync::Arc<FxHashMap<usize, u32>>) {
         let graph = self.pack_routes(view, founder);
-        if let Some(p) = self.pack_paths.get(&pack) {
-            if std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal && p.steps >= max_steps {
-                return (graph, p.field.clone());
-            }
-        }
-        let field = std::sync::Arc::new(graph.distances(goal, max_steps));
-        self.pack_paths.insert(pack, PackPath { graph: graph.clone(), goal, steps: max_steps, field: field.clone() });
+        let field = self.route_field(FieldCache::Pack, &graph, pack, goal, max_steps);
         (graph, field)
     }
 
     /// Pack `pack`'s route field to its den's node `goal` on lineage `founder`'s graph (PIT),
-    /// over the whole graph: cached until the graph is rebuilt or the node changes.
+    /// over the whole graph: cached until the lineage graph's version moves or the node
+    /// changes (PATH-S5, [`Fauna::route_field`]).
     pub(crate) fn den_path(
         &mut self,
         view: &VoxelView<'_>,
@@ -5365,14 +5806,101 @@ impl Fauna {
         goal: usize,
     ) -> (std::sync::Arc<encounter::RouteGraph>, std::sync::Arc<FxHashMap<usize, u32>>) {
         let graph = self.pack_routes(view, founder);
-        if let Some(p) = self.den_paths.get(&pack) {
-            if std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal {
+        let field = self.route_field(FieldCache::Den, &graph, pack, goal, u32::MAX);
+        (graph, field)
+    }
+
+    /// **PUP-HOME**: pack `pack`'s pups' route field to its den's node `goal` on lineage
+    /// `founder`'s graph, over only the faces whose water is no deeper than `wade_m`
+    /// ([`pack::wading_field`]): the graph is built for the grown body, which wades about
+    /// twice as deep as a pup. PATH-S5: cached while the lineage graph's version and the node
+    /// hold and every node its search judged by its water still judges the same against
+    /// `wade_m` ([`PupWater`]), so it is what a fresh search finds; no age limit.
+    pub(crate) fn pup_den_path(
+        &mut self,
+        view: &VoxelView<'_>,
+        founder: Founder,
+        pack: u64,
+        goal: usize,
+        wade_m: f64,
+    ) -> (std::sync::Arc<encounter::RouteGraph>, std::sync::Arc<FxHashMap<usize, u32>>) {
+        use encounter::route_ver::Answer;
+        let graph = self.pack_routes(view, founder);
+        let every = self.config.founder(founder).pack.map_or(1, |t| cubarium_voxel::ticks_at_least_one(t.route_refresh_s));
+        let tick = self.tick;
+        // The shared read of this tick, when the graph's water came from one.
+        let water = self
+            .route_water
+            .as_ref()
+            .filter(|w| Some(w.key) == view.solid_cache_key() && w.read == Some((view.tick, self.tick)))
+            .map(|w| w.water.clone());
+        let stats = &mut self.route_stats.pup_fields;
+        let mut old = (wade_m, tick);
+        if let Some(p) = self.pup_den_paths.get_mut(&pack) {
+            let answer = encounter::route_ver::check(&p.key, &p.graph, &graph);
+            // The rule before PATH-S5 (the graph `Arc`, a wade no deeper than asked, younger
+            // than `route_refresh_s`), shadowed for the readout.
+            if answer == Answer::Same && p.goal == goal && p.old.0 <= wade_m && tick.saturating_sub(p.old.1) < every {
+                old = p.old;
+            } else {
+                stats.old_builds += 1;
+            }
+            p.old = old;
+            if p.goal == goal && matches!(answer, Answer::Same | Answer::Kept) && p.water.holds(view, &graph, wade_m, water.as_deref()) {
+                p.graph = graph.clone();
+                if answer == Answer::Same {
+                    stats.same += 1;
+                } else {
+                    stats.kept += 1;
+                }
+                if self.route_field_check {
+                    let fresh = pack::wading_field(view, &graph, goal, wade_m);
+                    assert!(*p.field == fresh, "PATH-S5: the pup field cached for pack {pack} ({answer:?}) differs from a fresh search: {} nodes against {}", p.field.len(), fresh.len());
+                    stats.checked += 1;
+                }
                 return (graph, p.field.clone());
             }
+        } else {
+            stats.old_builds += 1;
         }
-        let field = std::sync::Arc::new(graph.distances(goal, u32::MAX));
-        self.den_paths.insert(pack, PackPath { graph: graph.clone(), goal, steps: u32::MAX, field: field.clone() });
+        let t0 = std::time::Instant::now();
+        let mut judged = Vec::new();
+        let field = pack::wading_field_judged(view, &graph, goal, wade_m, Some(&mut judged));
+        let water = PupWater::of(&graph, &judged);
+        let key = encounter::route_ver::FieldKey::of(&graph, &field, u32::MAX);
+        let field = std::sync::Arc::new(field);
+        self.pup_den_paths.insert(pack, PupPath { graph: graph.clone(), goal, field: field.clone(), key, water, old });
+        stats.builds += 1;
+        stats.build_s += t0.elapsed().as_secs_f64();
         (graph, field)
+    }
+
+    /// **PATH-S5's probe** (the `route_field_check` example): the route field `what` names
+    /// for `id`, to face `goal` on lineage `founder`'s graph, through the caches the
+    /// heuristics read; its node count, `None` when `goal` is no node of the graph.
+    #[doc(hidden)]
+    pub fn probe_route_field(&mut self, view: &VoxelView<'_>, founder: Founder, id: u64, goal: Site, what: RouteFieldProbe) -> Option<usize> {
+        let graph = self.routes(view, founder);
+        let goal = graph.face(goal)?;
+        Some(match what {
+            RouteFieldProbe::Hunt(steps) => self.hunt_path(&graph, id, goal, steps).len(),
+            RouteFieldProbe::Pack(steps) => self.pack_path(view, founder, id, goal, steps).1.len(),
+            RouteFieldProbe::Den => self.den_path(view, founder, id, goal).1.len(),
+            RouteFieldProbe::Pup(wade_m) => self.pup_den_path(view, founder, id, goal, wade_m).1.len(),
+        })
+    }
+
+    /// PATH-S5's probe: set the layer's tick (the probe steps the world alone, and the pups'
+    /// readout shadows a rule that reads this clock). Not for a live run.
+    #[doc(hidden)]
+    pub fn probe_set_tick(&mut self, tick: u64) {
+        self.tick = tick;
+    }
+
+    /// **PATH-S5's check**: while on, every cached route field served (hunters', packs',
+    /// dens', pups') is recomputed from scratch and compared, and a difference panics.
+    pub fn set_route_field_check(&mut self, on: bool) {
+        self.route_field_check = on;
     }
 
     /// The open air under `flight`'s band, rebuilt from `view` when older than its
@@ -5431,11 +5959,15 @@ impl Fauna {
             seed_voids: Vec::new(),
             pack_events: Vec::new(),
             pack_routes: FxHashMap::default(),
+            route_l0: None,
             route_stats: RouteStats::default(),
+            route_versions: Default::default(),
+            route_field_check: false,
             route_water: None,
             open_air: None,
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
+            pup_den_paths: FxHashMap::default(),
             percepts: FxHashMap::default(),
             place_memory: FxHashMap::default(),
             place_cache: FxHashMap::default(),
@@ -5478,6 +6010,7 @@ impl Fauna {
             flushes: FxHashMap::default(),
             wade_outs: [0; Founder::COUNT],
             nest_trips: FxHashMap::default(),
+            nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_quests: std::collections::BTreeMap::new(),
             host_switch: HostSwitchTally::default(),
@@ -5870,8 +6403,10 @@ impl Fauna {
             step::cap_fuel(self, i);
         }
         self.pack_routes.clear();
+        self.route_l0 = None;
         self.pack_paths.clear();
         self.den_paths.clear();
+        self.pup_den_paths.clear();
         self.open_air = None;
         Ok(())
     }

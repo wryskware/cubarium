@@ -285,6 +285,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     last_phases: Vec<(&'static str, f64)>,
     /// The run loop's snapshot packed beside its next step ([`Self::pack_beside`]).
     behind: Option<Box<Behind>>,
+    /// The ground-cover field drawn as tufts when a live view carries it
+    /// ([`crate::voxel::tufts`]); a snapshot carries them among its stands already.
+    tufts: crate::voxel::tufts::Tufts,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -470,6 +473,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             last_pack_ms: 0.0,
             last_phases: Vec::new(),
             behind: None,
+            tufts: Default::default(),
         })
     }
 
@@ -598,8 +602,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         flora: FloraView<'_>,
         fauna: FaunaView<'_>,
     ) -> bool {
+        // GROUNDCOVER-4: a live view's field drawn as tufts among its stands.
+        let mut tufts = std::mem::take(&mut self.tufts);
+        let flora = tufts.view(flora, view.config.width, view.config.depth);
         let (stager, _) = self.stager();
-        stager.stage(view, flora, fauna, Hint::default())
+        let staged = stager.stage(view, flora, fauna, Hint::default());
+        self.tufts = tufts;
+        staged
     }
 
     /// [`VoxelGpuSink::stage_world`] from a [`PackSnapshot`] of the world (H3): the same
@@ -3937,7 +3946,7 @@ mod tests {
     }
 
     /// Terrain, a roof, standing water, pore water, two stands (one across the seam) and
-    /// a grazer — the small world `tests/voxel_gpu.rs` draws on both renderers.
+    /// a grazer — the small world `tests/gpu_voxel.rs` draws on both renderers.
     fn world(c: &Config) -> World {
         let mut world = World::empty(c.clone());
         let v = c.voxel_volume();
@@ -4163,7 +4172,7 @@ mod tests {
 
     /// The repository's baked plant and animal models.
     fn models(c: &Config) -> Arc<ModelLibrary> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = crate::manifest_dir().join("../../assets/voxel-models");
         Arc::new(ModelLibrary::load(&root, c.voxel_m).expect("the baked models"))
     }
 

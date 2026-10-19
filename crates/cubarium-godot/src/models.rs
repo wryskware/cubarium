@@ -500,6 +500,16 @@ impl VoxelModels {
 mod tests {
     use super::*;
 
+    /// This crate's directory: the running checkout's when cargo set `CARGO_MANIFEST_DIR` at
+    /// run time (`cargo test`, `cargo nextest`, `cargo run`), else the one it was built in. A
+    /// test binary cargo did not rebuild keeps the baked path of an older checkout, which may
+    /// be gone.
+    fn manifest_dir() -> std::path::PathBuf {
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+    }
+
     fn palette() -> Vec<String> {
         ["plum", "violet", "a_main"].map(String::from).to_vec()
     }
@@ -637,7 +647,7 @@ mod tests {
     /// step and a cell in it.
     #[test]
     fn the_shipped_library_reads() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = manifest_dir().join("../../assets/voxel-models");
         for mm in ["125", "250"] {
             let dir = root.join(mm);
             let manifest: serde_json::Value =
@@ -718,7 +728,8 @@ mod tests {
     /// on the material names).
     #[test]
     fn the_shipped_models_read_with_the_exported_palette() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let root = manifest_dir().join("../..");
+        let root = root.display();
         let pal = PaletteFile::load(&format!("{root}/game/world/data/palette.json")).unwrap();
         let dir = format!("{root}/assets/voxel-models/125");
         let mut lib = VoxelModels {

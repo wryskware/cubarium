@@ -141,9 +141,14 @@ impl Flora {
             }
             let mineral = sc.n_tissue * organic;
             let gi = self.ground_slot(site);
-            seeds::add_cohort(&mut self.ground[gi], species, organic, mineral, self.tick, &sc);
-            if self.ground[gi].seeds.len() == 1 {
-                seeds::schedule(self, site);
+            if crate::groundcover::in_field(&self.config, species) {
+                // A field species' seed is the face's seed density (GROUNDCOVER-2).
+                crate::groundcover_spread::add_seed(&mut self.field, site, species, organic, mineral);
+            } else {
+                seeds::add_cohort(&mut self.ground[gi], species, organic, mineral, self.tick, &sc);
+                if self.ground[gi].seeds.len() == 1 {
+                    seeds::schedule(self, site);
+                }
             }
             self.ledger.seeded_organic_in += organic;
             self.ledger.seeded_mineral_in += mineral;

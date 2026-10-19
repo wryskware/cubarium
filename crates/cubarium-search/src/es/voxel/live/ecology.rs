@@ -41,7 +41,7 @@ pub fn with_base(base: &toml::Table) -> Result<toml::Table, String> {
     let mut merged = toml::Table::new();
     if let Some(file) = base.get("file") {
         let file = file.as_str().ok_or("[base] file is a path")?;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = crate::manifest_dir().join("../..");
         let path = [std::path::PathBuf::from(file), root.join(file)]
             .into_iter()
             .find(|p| p.exists())

@@ -126,7 +126,7 @@ fn n_tissue(fauna: &Fauna) -> f64 {
 fn cohort(fauna: &Fauna, count: f64, body: f64, age_s: f64) -> Cohort {
     let organic = count * body;
     let sc = fauna.config().founder(BW).core;
-    Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0 }
+    Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0, mother: None }
 }
 
 fn put(fauna: &mut Fauna, host: LarvaHost, site: Site, anchor: Option<Face>, (n, body, age): (f64, f64, f64)) {
@@ -1010,4 +1010,258 @@ fn a_seedporter_eating_near_several_hosts_makes_no_check_walk_and_shuns_nothing(
 
     let (_, _, fauna, _) = seedporter_among_hosts(false, ticks);
     assert!(fauna.check_tally().walks >= 1, "fixture: without food it checks the hosts: {:?}", fauna.check_tally());
+}
+
+// ------------------------------------------------------------------ BW-INHERIT: one mother
+
+use crate::Temperament;
+
+/// Scores far from any fresh draw's chance of matching them exactly.
+const MOTHER_A: Temperament = Temperament { bold: 0.8, social: -0.6, restless: 0.4 };
+const MOTHER_B: Temperament = Temperament { bold: -0.7, social: 0.5, restless: -0.9 };
+const MOTHER_TOP: Temperament = Temperament { bold: 1.0, social: 1.0, restless: 1.0 };
+
+/// No death, no upkeep, and the bellwing's temperament table adjusted.
+fn inherit_config(f: impl Fn(&mut crate::TemperamentTable)) -> FaunaConfig {
+    let mut cfg = with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    });
+    cfg.founders[BW.index()].core.maintenance_per_s = 0.0;
+    f(&mut cfg.founders[BW.index()].temperament);
+    cfg
+}
+
+/// A cohort of `n` ready larvae laid by `mother`.
+fn ready_of(fauna: &Fauna, n: f64, mother: Temperament) -> Cohort {
+    let (_, target) = emerge(fauna);
+    Cohort { mother: Some(mother), ..cohort(fauna, n, target, incubation(fauna) + 1.0) }
+}
+
+/// **A bellwing young is born of its cohort's one mother** (BW-INHERIT): with no nudge and
+/// no fresh share, an adult emerging from a cohort one mother laid has exactly her scores,
+/// and one completed from the ready pool, which only that mother's larvae fed, likewise.
+#[test]
+fn a_bellwing_emerging_from_one_mothers_cohort_or_pool_has_exactly_her_scores() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let tree = vaulttree(&mut flora, &world, 20, 8);
+    let mut fauna = Fauna::new(inherit_config(|t| {
+        t.nudge_sd = 0.0;
+        t.fresh_share = 0.0;
+        t.inherit = true;
+    }));
+    let host = LarvaHost::Stand(tree.1);
+    let c = ready_of(&fauna, 3.0, MOTHER_A);
+    fauna.introduce_larvae(BW, host, tree.0, None, c);
+    let born = field_step(&mut fauna, &world, &mut flora);
+    assert_eq!(born.len(), 3, "fixture: three whole adults");
+    for a in &born {
+        assert_eq!(a.temperament, MOTHER_A, "siblings share their cohort's mother");
+    }
+    assert!(!(fauna.view().larvae.pool_of(BW).count > 1e-9), "fixture: the pool is empty");
+    // Two fractional cohorts of one other mother: the first pools, the second completes it.
+    let c = ready_of(&fauna, 0.6, MOTHER_B);
+    fauna.introduce_larvae(BW, host, tree.0, None, c);
+    assert!(field_step(&mut fauna, &world, &mut flora).is_empty(), "fixture: a remainder only");
+    assert_eq!(fauna.view().larvae.pool_of(BW).mother, Some(MOTHER_B), "the pool takes the mother of what fed it");
+    let c = ready_of(&fauna, 0.6, MOTHER_B);
+    fauna.introduce_larvae(BW, host, tree.0, None, c);
+    let born = field_step(&mut fauna, &world, &mut flora);
+    assert_eq!(born.len(), 1, "fixture: the pool completes one adult");
+    assert_eq!(born[0].temperament, MOTHER_B, "a pool adult has the mother that fed the pool");
+}
+
+/// The mother of the one cohort left on `host` after `older` then `younger` larvae of two
+/// mothers merge (one cohort allowed).
+fn merged_mother(fauna: &mut Fauna, host: LarvaHost, older: (f64, Temperament), younger: (f64, Temperament)) -> Temperament {
+    let site = Site { x: 1, y: 2, z: 1 };
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let a = Cohort { mother: Some(older.1), ..cohort(fauna, older.0, egg, 200.0) };
+    let b = Cohort { mother: Some(younger.1), ..cohort(fauna, younger.0, egg, 100.0) };
+    fauna.introduce_larvae(BW, host, site, None, a);
+    fauna.introduce_larvae(BW, host, site, None, b);
+    let h = fauna.view().larvae.host(host).expect("the host holds larvae");
+    assert_eq!(h.cohorts.len(), 1, "fixture: the two merged");
+    h.cohorts[0].mother.expect("a merged cohort keeps a mother")
+}
+
+/// **A merge keeps one real mother, picked by the counts** (BW-INHERIT): two cohorts of very
+/// different mothers merge into one whose mother is exactly one of them, never a blend; over
+/// many keyed merges the cohort with nine times the larvae wins clearly more often, whether
+/// it is the older or the younger of the two.
+#[test]
+fn a_merged_cohorts_mother_is_one_of_the_two_picked_in_proportion_to_their_larvae() {
+    let cfg = {
+        let mut c = inherit_config(|_| {});
+        let mut t = c.founders[BW.index()].larva.expect("the bellwing's larva table");
+        t.cohorts_max = 1;
+        c.founders[BW.index()].larva = Some(t);
+        c
+    };
+    let trials = 400u64;
+    for big_is_older in [true, false] {
+        let mut fauna = Fauna::new(cfg.clone());
+        let mut big_wins = 0u64;
+        for k in 0..trials {
+            let host = LarvaHost::Stand(1000 + k);
+            let (older, younger) = if big_is_older { ((9.0, MOTHER_A), (1.0, MOTHER_B)) } else { ((1.0, MOTHER_B), (9.0, MOTHER_A)) };
+            let m = merged_mother(&mut fauna, host, older, younger);
+            assert!(m == MOTHER_A || m == MOTHER_B, "one of the two mothers exactly, never a blend: {m:?}");
+            big_wins += u64::from(m == MOTHER_A);
+        }
+        let share = big_wins as f64 / trials as f64;
+        assert!(share > 0.7, "the 9x cohort wins clearly more often (older: {big_is_older}): {share}");
+        assert!(share < 0.99, "the small cohort still wins sometimes (older: {big_is_older}): {share}");
+    }
+}
+
+/// **No inheritance, or all fresh blood: the young do not follow the mother** (BW-INHERIT):
+/// with `inherit` off, or a fresh share of one, many adults emerging from one cohort laid by
+/// a mother at +1 on every trait include some below 0.
+#[test]
+fn with_inheritance_off_or_all_fresh_emerging_scores_do_not_follow_the_mother() {
+    let arms: [(&str, fn(&mut crate::TemperamentTable)); 2] = [
+        ("inherit off", |t| {
+            t.inherit = false;
+            t.nudge_sd = 0.0;
+            t.fresh_share = 0.0;
+        }),
+        ("fresh share 1", |t| {
+            t.inherit = true;
+            t.nudge_sd = 0.0;
+            t.fresh_share = 1.0;
+        }),
+    ];
+    for (name, arm) in arms {
+        let world = world(40, 64, 16);
+        let mut flora = Flora::new(flora_config());
+        let tree = vaulttree(&mut flora, &world, 20, 8);
+        let mut fauna = Fauna::new(inherit_config(arm));
+        let c = ready_of(&fauna, 40.0, MOTHER_TOP);
+        fauna.introduce_larvae(BW, LarvaHost::Stand(tree.1), tree.0, None, c);
+        let born = field_step(&mut fauna, &world, &mut flora);
+        assert_eq!(born.len(), 40, "fixture: forty adults ({name})");
+        for t in [crate::temperament::Trait::Bold, crate::temperament::Trait::Social, crate::temperament::Trait::Restless] {
+            let below = born.iter().filter(|a| a.temperament.score(t) < 0.0).count();
+            assert!(below > 0, "{name}: some young below 0 on {t:?} though their mother is at +1");
+        }
+    }
+}
+
+/// **Founding cohorts draw fresh mothers** (BW-INHERIT): across many founded hosts the
+/// cohorts' mothers do not all share one score.
+#[test]
+fn founding_cohorts_across_many_hosts_do_not_all_share_one_mother() {
+    let world = world(64, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let trees = vaulttrees(&mut flora, &world, &[12, 18, 24, 30, 36, 42, 48]);
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    assert!(fauna.apply(
+        &world,
+        Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
+    ));
+    assert!(fauna.found_larvae(&world, &flora, BW) > 0.0, "founding put larvae down");
+    let f = fauna.view().larvae;
+    let mothers: Vec<Temperament> = trees
+        .iter()
+        .filter_map(|t| f.host(LarvaHost::Stand(t.1)))
+        .flat_map(|h| h.cohorts.iter().map(|c| c.mother.expect("a founding cohort has a mother")))
+        .collect();
+    assert!(mothers.len() >= 3, "fixture: several founded cohorts: {}", mothers.len());
+    assert!(mothers.iter().any(|m| *m != mothers[0]), "the founded mothers are not one score: {mothers:?}");
+    for m in &mothers {
+        for t in [m.bold, m.social, m.restless] {
+            assert!((-1.0..=1.0).contains(&t), "a fresh score lies in -1..+1: {m:?}");
+        }
+    }
+}
+
+/// **A save keeps each cohort's and the pool's mother** (BW-INHERIT), and a save of the
+/// schema before the mothers is refused.
+#[test]
+fn a_save_round_trip_keeps_each_cohorts_mother_and_an_old_schema_is_refused() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let trees = vaulttrees(&mut flora, &world, &[14, 26]);
+    let mut fauna = Fauna::new(inherit_config(|_| {}));
+    // A remainder in the pool, of mother A.
+    let c = ready_of(&fauna, 1.4, MOTHER_A);
+    fauna.introduce_larvae(BW, LarvaHost::Stand(trees[0].1), trees[0].0, None, c);
+    assert_eq!(field_step(&mut fauna, &world, &mut flora).len(), 1, "fixture: one adult and a remainder");
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let b = Cohort { mother: Some(MOTHER_B), ..cohort(&fauna, 10.0, egg, 0.0) };
+    fauna.introduce_larvae(BW, LarvaHost::Stand(trees[1].1), trees[1].0, None, b);
+    let a = Cohort { mother: Some(MOTHER_A), ..cohort(&fauna, 5.0, egg, 50.0) };
+    fauna.introduce_larvae(BW, LarvaHost::Stand(trees[1].1), trees[1].0, None, a);
+    let bytes = crate::snapshot::encode(&fauna);
+    let back = crate::snapshot::decode(&bytes).expect("the current schema loads");
+    assert_eq!(back.view().larvae.pool_of(BW).mother, Some(MOTHER_A), "the pool's mother survives");
+    let mothers = |f: &Fauna| -> Vec<(LarvaHost, Vec<Option<Temperament>>)> {
+        f.view().larvae.hosts().map(|(k, h)| (*k, h.cohorts.iter().map(|c| c.mother).collect())).collect()
+    };
+    assert_eq!(mothers(&back), mothers(&fauna), "every cohort's mother survives");
+    assert!(mothers(&back).iter().flat_map(|(_, m)| m).any(|m| *m == Some(MOTHER_B)), "fixture: mother B is held");
+    let mut older = bytes.clone();
+    older[0] = crate::snapshot::SCHEMA as u8 - 1;
+    let err = format!("{:#}", crate::snapshot::decode(&older).expect_err("the schema before the mothers"));
+    assert!(err.contains("start a fresh world"), "{err}");
+}
+
+/// **The layer is the clutch's mother, end to end** (BW-INHERIT): a ready bellwing laying in a
+/// crown puts a cohort carrying her scores, and with no nudge and no fresh share its young
+/// emerge with exactly them.
+#[test]
+fn a_laying_bellwings_scores_ride_her_cohort_to_her_emerging_young() {
+    let mut cfg = with_larva(|t| {
+        t.period_s = 600.0;
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+        t.vaulttree_share = 1.0;
+    });
+    let tt = &mut cfg.founders[BW.index()].temperament;
+    tt.nudge_sd = 0.0;
+    tt.fresh_share = 0.0;
+    tt.inherit = true;
+    let core = &mut cfg.founders[BW.index()].core;
+    core.reproduction = crate::Reproduction {
+        surplus_hold_s: DT,
+        birth_interval_s: 1.0e6 * DT,
+        incubation_s: 20.0 * DT,
+        clutch_hold_max_s: 0.0,
+        nest_radius_m: 0.0,
+        ..core.reproduction
+    };
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let tree = vaulttree(&mut flora, &world, 20, 8);
+    let (low, _) = crate::larva::crown_band(&flora.view(), flora.view().stand_at(tree.0).expect("tree")).expect("a crown");
+    let mut fauna = Fauna::new(cfg);
+    let (x, z) = ((f64::from(tree.0.x) + 0.5) * V, (f64::from(tree.0.z) + 0.5) * V);
+    assert!(fauna.apply(
+        &world,
+        Command::IntroduceAloft { pose: Pose { x, z, heading_rad: EAST, y_m: low + 0.05 }, founder: BW, stores: StartingStores::FULL },
+    ));
+    let id = fauna.view().ledger.births - 1;
+    let mother = animal(&fauna, id).temperament;
+    assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 0.0 }]))));
+    let mut n = 0;
+    while fauna.view().ledger.clutches_by_founder[BW.index()] == 0 && n < 40 {
+        fauna.step(&world, &mut flora);
+        n += 1;
+    }
+    assert_eq!(fauna.view().ledger.clutches_by_founder[BW.index()], 1, "it laid ({n} ticks)");
+    let h = fauna.view().larvae.host(LarvaHost::Stand(tree.1)).expect("its eggs are larvae on the tree");
+    assert!(h.cohorts.iter().all(|c| c.mother == Some(mother)), "the cohort carries the layer's scores");
+    let births = fauna.view().ledger.births;
+    for _ in 0..(20 * 60 * 15) {
+        fauna.step(&world, &mut flora);
+        if ledger(&fauna).emerged > 0 {
+            break;
+        }
+    }
+    assert!(ledger(&fauna).emerged > 0, "its larvae emerged");
+    for a in fauna.view().animals.iter().filter(|a| a.id >= births) {
+        assert_eq!(a.temperament, mother, "a young bellwing has its mother's scores");
+    }
 }

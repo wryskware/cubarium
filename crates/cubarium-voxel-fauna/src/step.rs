@@ -312,7 +312,10 @@ pub(crate) fn read(
         // BRAIN-NEXT: the dry-run teachers read the layer as it stands before the stage,
         // after it, on a copy (`crate::dry`); the stage itself runs as without them.
         let before = crate::dry::before(fauna);
+        // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
+        fauna.nest.open();
         controllers(fauna, &view, flora, senses, &start.sky, threads, None);
+        fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
         }
@@ -5208,6 +5211,7 @@ fn founder_feed(
     let plant = match meal {
         body::Meal::Stand { root, place, .. } => flora.view().stand_in(root, place).map(|s| s.species),
         body::Meal::Mycelium { root } => flora.view().fungus_at(root).map(|s| s.species),
+        body::Meal::Field { species, .. } => Some(species),
         body::Meal::Pool { .. } => None,
     };
     // The funnel's eaten stage (SENSES-CORE): a bite of a carcass, by the dead body's lineage.
@@ -5221,6 +5225,7 @@ fn founder_feed(
     let bitten = match meal {
         body::Meal::Stand { root, place, .. } => body::bitten_cell(&flora.view(), view, root, place, &cols, &layers),
         body::Meal::Mycelium { root } => Some(Site { y: root.y + 1, ..root }),
+        body::Meal::Field { cell, species } => flora.view().field.bitten_cell(&flora.config(), cell, species, &layers),
         body::Meal::Pool { site, .. } => Some(Site { y: site.y + 1, ..site }),
     };
     // LARVA (decision 4, "b+c"): a bite off a vaulttree host takes its larvae by accident,
@@ -5247,6 +5252,7 @@ fn founder_feed(
             Some(caps)
         },
         body::Meal::Mycelium { root } => flora.take_mycelium(root, bite).inspect(|t| { mycelium = t.organic; }),
+        body::Meal::Field { cell, species } => flora.take_field_foliage(cell, species, bite, &layers),
         body::Meal::Pool { site, food } => match food {
             Food::Litter => {
                 let taken = flora.take_litter(site, bite);
@@ -5337,12 +5343,25 @@ pub(crate) fn browse_factors(
     geometry: &crate::Body,
     deter: f64,
 ) -> (f64, f64) {
+    let handling = if phys.foliage_handling.is_finite() { phys.foliage_handling.clamp(0.0, 1.0) } else { 1.0 };
+    let p = phys.strip_exponent;
+    // A field cell's sward (GROUNDCOVER-3): the same stripping, of the cover's layers in
+    // the mouth's band against what they hold above their floors at full foliage.
+    if let body::Meal::Field { cell, species } = meal {
+        if !(p > 0.0 && p.is_finite()) {
+            return (1.0, handling);
+        }
+        let layers = body::mouth_crown_layers(site_y, geometry, view.config.voxel_m);
+        // Over the layers whose discs reach the mouth, as a stand's reachable layers are.
+        let covers = |r: f64| body::field_disc_covers(view, cell, r, cols);
+        let (edible, full) = fv.field.reach_of_where(fv.config, cell, species, Some(&layers), covers);
+        let share = if full > 0.0 { (edible / full).clamp(0.0, 1.0) } else { 1.0 };
+        return (share.powf(p), handling);
+    }
     let body::Meal::Stand { root, place, food: Food::Foliage } = meal else {
         return (1.0, 1.0);
     };
     let deter = if deter.is_finite() { deter.clamp(0.0, 1.0) } else { 1.0 };
-    let handling = if phys.foliage_handling.is_finite() { phys.foliage_handling.clamp(0.0, 1.0) } else { 1.0 };
-    let p = phys.strip_exponent;
     if !(p > 0.0 && p.is_finite()) {
         return (deter, handling);
     }
@@ -5588,6 +5607,9 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     let mut newborns: Vec<Animal> = Vec::new();
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
+    // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
+    // appends a clutch.
+    fauna.nest.open();
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -5599,6 +5621,7 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
             crate::BirthMode::Eggs => lay(fauna, i, view, flora, &sc, &rule),
         }
     }
+    fauna.nest.close();
     hatch(fauna, view, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     crate::larva::step_field(fauna, view, flora, &mut newborns);
@@ -6472,7 +6495,7 @@ fn lay(
     let dials = Some(a.temperament);
     let laid_tick = fauna.tick;
     if let Some(at) = larva_at {
-        crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy });
+        crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
         fauna.ledger.eggs_laid += u64::from(eggs);
     } else if rule.dormant {
         // One clutch per egg, each with its own dormancy; the last egg takes the
@@ -7024,24 +7047,8 @@ fn nest_crowded_at(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, view: &
     if !(r > 0.0) {
         return false;
     }
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    let near = |x: f64, z: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
-        dx * dx + dz * dz <= r * r
-    };
-    let mut n: u64 = fauna
-        .animals
-        .iter()
-        .filter(|a| a.id != me && a.founder == Some(f) && near(a.pose.x, a.pose.z))
-        .count() as u64;
-    for c in fauna.clutches.iter().filter(|c| c.lineage == f && c.dormancy.is_none()) {
-        let (x, z) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
-        if near(x, z) {
-            n += u64::from(c.count);
-        }
-    }
-    n > u64::from(rule.nest_crowd_max)
+    // NEST-INDEX: the lineage's bucket grid inside the tick's windows, else the scan.
+    crate::nest_index::count(fauna, me, f, px, pz, r, view) > u64::from(rule.nest_crowd_max)
 }
 
 /// A clutch whose face the terrain took away, or that standing water has covered deeper
@@ -7752,6 +7759,9 @@ mod circadian_tests;
 #[path = "den_rest_birth_tests.rs"]
 mod den_rest_birth_tests;
 #[cfg(test)]
+#[path = "pup_home_tests.rs"]
+mod pup_home_tests;
+#[cfg(test)]
 #[path = "detritivore_tests.rs"]
 mod detritivore_tests;
 #[cfg(test)]
@@ -7761,6 +7771,9 @@ mod shredder_nest_tests;
 #[cfg(test)]
 #[path = "shred_nest_tests.rs"]
 mod shred_nest_tests;
+#[cfg(test)]
+#[path = "nest_index_off_tests.rs"]
+mod nest_index_off_tests;
 #[cfg(test)]
 #[path = "generation_tests.rs"]
 mod generation_tests;

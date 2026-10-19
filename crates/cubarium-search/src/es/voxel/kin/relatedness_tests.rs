@@ -2,7 +2,6 @@
 //! and windows. Knob values are the fixture's own; no tuned default is asserted. The
 //! relatedness values asserted (0.5, 0.25) are the definitions of kinship, not tunings.
 
-use std::path::PathBuf;
 
 use cubarium_voxel_fauna::{FOUNDING_PACK_TAG, Founder, founding_mother};
 
@@ -110,7 +109,7 @@ fn the_default_lineage_keeps_todays_shares_at_every_generation() {
         assert_eq!(t, &expect, "body {}", ids[i]);
     }
     // v1 and v2 kin files: the shares mode and no ramp, so they reproduce.
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/training");
+    let dir = crate::manifest_dir().join("../../config/training");
     for file in ["pg-pilot-2026-10-14.toml", "score-v2-2026-10-15.toml"] {
         let c = KinConfig::load(&dir.join(file)).unwrap();
         for f in Founder::ALL {

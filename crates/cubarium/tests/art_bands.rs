@@ -27,7 +27,6 @@ use cubarium_surface::{
 use cubarium_surface::{Scale, Topology};
 use cube_proto::{FACE_SIZE, Face};
 
-use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // fixtures
@@ -36,7 +35,7 @@ use std::path::Path;
 const PRODUCER_MAX: f64 = 10.0;
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("the baked pack at assets/atelier must load")
 }
 

@@ -359,7 +359,7 @@ fn a_centre_is_refused_at_another_mass() {
 #[test]
 fn round_two_centres_are_refused_under_contract_v3() {
     let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/centres");
+        crate::manifest_dir().join("../../config/training/centres");
     for (file, f) in [
         ("r2-frondgrazer-upd160.json", Founder::Browser),
         ("r2-littershredder-upd512.json", Founder::Blind),
@@ -378,7 +378,7 @@ fn round_two_centres_are_refused_under_contract_v3() {
 /// it.
 #[test]
 fn the_check_reads_a_host_world_file() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = crate::manifest_dir()
         .join("../../config/desktop/terrarium.toml");
     let c = super::search::check_world_config(Some(&path)).expect("the desktop terrarium");
     assert!(matches!(c.landform, cubarium_voxel::Landform::Terrarium(_)));

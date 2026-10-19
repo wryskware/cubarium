@@ -1,0 +1,13 @@
+# GROUNDCOVER-4 headless captures (no window: the example renders headless): main (stands,
+# switch off) vs branch (field as tufts, switch on), seed 1 of terrarium-wide, wet and
+# dry-season pairs; sheets + MP4s to the worktree's art/gen/runs/groundcover-2026-10-19/.
+name = "groundcover-4-capture"
+kind = "command"
+argv = ["bash", "/home/wrysk/wryskware/cubarium/.claude/worktrees/groundcover-4/runs/groundcover-4/capture.sh", "{out}"]
+cwd = "/home/wrysk/wryskware/cubarium/.claude/worktrees/groundcover-4"
+hosts = ["desktop"]
+threads = 10
+mem_gb = 16
+est_h = 1.5
+timeout_h = 4
+done_marker = "DONE"

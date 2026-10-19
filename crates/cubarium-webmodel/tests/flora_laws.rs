@@ -2,7 +2,6 @@
 //! sim's own one-stand fixture, the model's ledgers, and config flow. No tuned number is
 //! pinned: every expectation is the sim's own function or the config's own direction.
 
-use std::path::Path;
 
 use cubarium_voxel_flora::study::{ClimateSample, Held, Start, probe, start_stand};
 use cubarium_voxel_flora::{FloraConfig, Species, Trophic};
@@ -15,7 +14,7 @@ use cubarium_webmodel::flora::zones::{Key, Reading, Zone, Zones};
 use cubarium_webmodel::flora::{config, model};
 
 fn resolved() -> (cubarium_voxel_sim::params::Params, FloraConfig) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/scenarios/terrarium.toml");
+    let root = cubarium_webmodel::manifest_dir().join("../../config/scenarios/terrarium.toml");
     let p = config::resolve(&root, &[]).expect("the terrarium resolves");
     let f = config::flora_of(&p);
     (p, f)

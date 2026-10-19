@@ -27,6 +27,7 @@
 
 use rustc_hash::FxHashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraView, Site, Stand};
@@ -568,12 +569,13 @@ pub fn row_entry_key(i: Site, n: Site, width: u32, climb: bool) -> (u64, u8, u32
 /// [`row_entry_key`] holds: each row's step band (its first `step_band[i]` entries) and its
 /// climb band each come in strictly increasing key order. Rings under 3 columns, where a
 /// column's `+x` and `-x` neighbours coincide, are not checked.
-fn debug_assert_row_order(faces: &[Site], rows: &[Vec<usize>], step_band: &[usize], width: u32) {
+fn debug_assert_row_order(faces: &[Site], rows: &Csr, step_band: &[usize], width: u32) {
     if width < 3 {
         return;
     }
-    for (i, row) in rows.iter().enumerate() {
-        let (steps, climbs) = row.split_at(step_band[i]);
+    for (i, &band) in step_band.iter().enumerate() {
+        let row = &rows[i];
+        let (steps, climbs) = row.split_at(band);
         let ok = |band: &[usize], climb: bool| {
             band.windows(2).all(|p| row_entry_key(faces[i], faces[p[0]], width, climb) < row_entry_key(faces[i], faces[p[1]], width, climb))
         };
@@ -585,30 +587,101 @@ fn debug_assert_row_order(faces: &[Site], rows: &[Vec<usize>], step_band: &[usiz
 /// ([`RouteGraph::island`] never reads it: any such component is wider than its square).
 pub const EXTENT_WIDE: u32 = u32::MAX;
 
-#[derive(Debug)]
+/// PATH-S4: a lineage's live walking graph is its terrain graph with the nodes under water
+/// deeper than the adult wades masked ([`RouteGraph::rewet`], `route_wet`): `faces`,
+/// `components` and every node number are the terrain graph's, masked nodes included
+/// ([`RouteGraph::is_node`], [`RouteGraph::nodes`], [`RouteGraph::node_count`]); every query
+/// skips a masked node. A graph built from the world masks none.
+#[derive(Clone, Debug)]
 pub struct RouteGraph {
-    /// The nodes: faces the disc stands clear on, in [`site_key`] order.
-    pub faces: Vec<Site>,
-    /// The walkable component of each node.
-    pub components: Vec<ComponentId>,
-    index: NodeIndex,
-    /// Each node's neighbours (the step edges the disc passes, and a climber's walls).
-    adj: Csr,
-    /// ROUTE-WALK: the edges a straight line may cross ([`RouteGraph::walk_line`]), when
-    /// narrower than `adj`: between nodes where the disc grown by the line margin also
-    /// stands clear, with that disc clear at the midpoint too. `None`: every edge.
-    lines: Option<Csr>,
-    /// The node count of each walkable component, by its id (`components`' values).
-    sizes: FxHashMap<ComponentId, usize>,
-    /// LS-SLOW: each walkable component's extent in columns, by its id:
+    /// The nodes: faces the disc stands clear on, in [`site_key`] order (masked nodes
+    /// included; shared with the terrain graph and every graph derived from it).
+    pub faces: Arc<[Site]>,
+    /// The walkable component of each node (a masked node's is on no component), each
+    /// component's node count and extent ([`route_wet::Components`]). LS-SLOW: the extent is
     /// [`RouteGraph::island`]'s reading without its walk. PATH-S0, canonical: x is the
     /// minimal arc of the ring covering the component's columns ([`covering_arc`]),
     /// [`EXTENT_WIDE`] at half the ring or more; z is `max - min`.
-    extents: FxHashMap<ComponentId, (u32, u32)>,
+    pub components: route_wet::Components,
+    index: Arc<NodeIndex>,
+    /// Each node's neighbours (the step edges the disc passes, and a climber's walls).
+    adj: Arc<Csr>,
+    /// ROUTE-WALK: the edges a straight line may cross ([`RouteGraph::walk_line`]), when
+    /// narrower than `adj`: between nodes where the disc grown by the line margin also
+    /// stands clear, with that disc clear at the midpoint too. `None`: every edge.
+    lines: Option<Arc<Csr>>,
+    /// PATH-S4: the nodes masked for their water, one bit each; `None`: none.
+    wet: Option<route_wet::CowVec<u64>>,
+    /// The nodes not masked.
+    live: usize,
+    /// Whether `faces` ascend in [`site_key`] (the local component repair reads it).
+    sorted: bool,
     climb: u32,
     width: u32,
     depth: u32,
     voxel_m: f64,
+    /// PATH-S5: its versions, when [`crate::Fauna::routes`] handed it out ([`route_ver`]);
+    /// `None` for a graph built from the world or derived and not yet stamped.
+    pub(crate) stamp: Option<Arc<route_ver::Stamp>>,
+}
+
+#[path = "route_wet.rs"]
+pub mod route_wet;
+
+#[path = "route_ver.rs"]
+pub(crate) mod route_ver;
+
+/// **PATH-S7: the route searches' scratch**: per thread, arrays indexed by node that the
+/// bounded searches ([`RouteGraph::distances`], [`RouteGraph::path`],
+/// [`RouteGraph::reaches`]) reuse in place of hash maps. A node's entries count only while
+/// its stamp is the search's own, so a search clears nothing: it takes the next stamp.
+pub(crate) mod search {
+    use std::cell::RefCell;
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    #[derive(Default)]
+    pub(crate) struct Scratch {
+        stamp: u32,
+        /// The stamp of the search that reached each node.
+        pub seen: Vec<u32>,
+        /// Each reached node's steps from the start.
+        pub dist: Vec<u32>,
+        /// Each reached node's parent (A* only).
+        pub parent: Vec<u32>,
+        /// The breadth-first search's visit list, in visit order.
+        pub queue: Vec<u32>,
+        /// The A*'s open list: (bound, steps, key, node).
+        pub open: BinaryHeap<Reverse<(u32, u32, u64, usize)>>,
+    }
+
+    impl Scratch {
+        /// A new search over `n` nodes: its stamp, the lists emptied.
+        pub fn begin(&mut self, n: usize) -> u32 {
+            if self.seen.len() < n {
+                self.seen.resize(n, 0);
+                self.dist.resize(n, 0);
+                self.parent.resize(n, 0);
+            }
+            self.stamp = self.stamp.wrapping_add(1);
+            if self.stamp == 0 {
+                self.seen.fill(0);
+                self.stamp = 1;
+            }
+            self.queue.clear();
+            self.open.clear();
+            self.stamp
+        }
+    }
+
+    thread_local! {
+        static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
+    }
+
+    /// Run `f` on this thread's scratch (no search runs inside another).
+    pub(crate) fn with<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
+        SCRATCH.with_borrow_mut(f)
+    }
 }
 
 /// Adjacency lists packed end to end (ROUTE-GRAPH): row `i` is `to[off[i]..off[i + 1]]`,
@@ -639,21 +712,40 @@ impl std::ops::Index<usize> for Csr {
     }
 }
 
-/// A graph's node index by face (ROUTE-GRAPH): a map shared with the terrain graph it was
-/// derived from, and, for a derived graph, each terrain node's node (`u32::MAX`: none).
+/// A graph's node index by face. PATH-S2: the L0's column table
+/// ([`crate::route_l0::Columns`], shared by every lineage's graph of one terrain and the
+/// graphs derived from them) gives a face's flat id, and `remap` that id's node
+/// (`u32::MAX`: none), in place of a hash map per lineage.
 #[derive(Clone, Debug)]
 struct NodeIndex {
-    map: std::sync::Arc<FxHashMap<Site, usize>>,
-    remap: Option<Vec<u32>>,
+    cols: std::sync::Arc<crate::route_l0::Columns>,
+    remap: Vec<u32>,
 }
 
 impl NodeIndex {
     fn get(&self, site: &Site) -> Option<usize> {
-        let t = *self.map.get(site)?;
-        match &self.remap {
-            None => Some(t),
-            Some(r) => r.get(t).copied().filter(|&i| i != u32::MAX).map(|i| i as usize),
+        let g = self.cols.get(*site)?;
+        self.remap.get(g as usize).copied().filter(|&i| i != u32::MAX).map(|i| i as usize)
+    }
+
+    /// PATH-S6: the nodes on column `(x, z)`'s faces (masked ones too), ascending in layer.
+    fn column(&self, x: u32, z: u32) -> impl Iterator<Item = usize> + '_ {
+        self.cols.column_ids(x, z).filter_map(move |g| self.remap.get(g as usize).copied().filter(|&i| i != u32::MAX).map(|i| i as usize))
+    }
+
+    /// The index of `faces` alone (any order; the monolithic build's).
+    fn of_faces(width: u32, depth: u32, faces: &[Site]) -> NodeIndex {
+        let cols = crate::route_l0::Columns::of_sites(width, depth, faces);
+        let mut remap = vec![u32::MAX; cols.len()];
+        for (i, f) in faces.iter().enumerate() {
+            remap[cols.get(*f).expect("a listed face") as usize] = i as u32;
         }
+        NodeIndex { cols: std::sync::Arc::new(cols), remap }
+    }
+
+    /// Bytes held by this index alone (its share of the column table aside).
+    fn bytes(&self) -> usize {
+        self.remap.capacity() * 4
     }
 }
 
@@ -671,12 +763,47 @@ struct RawGraph {
     voxel_m: f64,
 }
 
+impl RawGraph {
+    /// **PATH-S2**: lineage `slot`'s nodes and edges read off the shared L0
+    /// ([`crate::route_l0::SharedL0::export`]): nodes in key order, rows in the monolithic
+    /// build's push order, the index the L0's column table.
+    fn from_l0(view: &VoxelView<'_>, l0: &crate::route_l0::SharedL0, slot: usize) -> RawGraph {
+        let c = view.config;
+        let e = l0.export(slot);
+        let adj = Csr { off: e.adj.0, to: e.adj.1 };
+        let (lines, line_band) = match e.lines {
+            Some(((off, to), band)) => (Some(Csr { off, to }), band),
+            None => (None, Vec::new()),
+        };
+        if cfg!(debug_assertions) {
+            debug_assert!(e.faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "nodes in key order");
+            debug_assert_row_order(&e.faces, &adj, &e.adj_steps, c.width);
+            if let Some(lines) = &lines {
+                debug_assert_row_order(&e.faces, lines, &line_band, c.width);
+            }
+        }
+        RawGraph {
+            faces: e.faces,
+            index: NodeIndex { cols: e.cols, remap: e.remap },
+            adj,
+            lines,
+            climb: e.climb,
+            width: c.width,
+            depth: c.depth,
+            voxel_m: c.voxel_m,
+        }
+    }
+
+}
+
 /// **ROUTE-GRAPH: a lineage's walking graph on the terrain alone**
 /// ([`RouteTerrain::for_walking`]): [`RouteGraph::for_walking`]'s nodes and edges with no
 /// face refused for its water, and the cell over each node the water stands in. The live
 /// walking graph is this one less the nodes under water deeper than the adult wades
 /// ([`RouteTerrain::wadeable`], [`RouteTerrain::graph`]), so it is rebuilt from the world
-/// only when the terrain changes, and re-derived only when a node's wadeability does.
+/// only when the terrain changes. PATH-S4: the live graph masks those nodes on this one's
+/// nodes and edges, shared, and a change of wadeability flips their bits
+/// ([`RouteGraph::rewet`]).
 ///
 /// Exact: [`RouteGraph::for_walking`] refuses a face only for water deeper than the adult
 /// wades (`standable_faces`); every other test (support, headroom, the disc's clearance, the
@@ -686,9 +813,11 @@ struct RawGraph {
 /// column the face the step rule takes it to, which is its end node's or the walk ends on
 /// another layer and the edge is refused either way. Between two wadeable nodes it reads no
 /// water past its wade depth, so it judges the edge as the terrain does.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RouteTerrain {
-    raw: RawGraph,
+    /// PATH-S4: its nodes and edges, shared behind `Arc`s with every live graph derived from
+    /// it ([`RouteTerrain::graph`], [`RouteGraph::rewet`]): a graph that masks none.
+    shape: RouteGraph,
     /// The cell over each node (`Config::index`), whose free water is its depth's first.
     above: Vec<usize>,
     /// The adult's wade depth, metres.
@@ -704,43 +833,176 @@ pub struct RouteTerrain {
 /// them all; a face with no free water in the cell over it has none standing on it.
 #[derive(Clone, Debug)]
 pub struct RouteWater {
-    /// Every support face, in the order of the cell over it (`Config::index`).
+    /// Every support face, column by column (`z · width + x`), each column's ascending in
+    /// layer (PATH-S4: the wet set's column order), and the cell over each (`Config::index`).
     faces: Vec<Site>,
     cells: Vec<usize>,
+    /// Column `c`'s faces are `col[c]..col[c + 1]`.
+    col: Vec<u32>,
     index: FxHashMap<Site, u32>,
     /// The faces under water deeper than `over` at the last read, with that depth, metres.
     wet: Vec<(u32, f64)>,
     over: f64,
+    /// The depth past which the last read stopped summing ([`RouteWater::read`]).
+    cap: f64,
+    /// PATH-S5: per route chunk ([`route_ver::chunk_at`]), the deepest water the last
+    /// read found on any of its support faces, metres (summed only until past `cap`, as
+    /// listed; 0 where none): what a pup's cached field checks its chunks against
+    /// ([`crate::Fauna::pup_den_path`]).
+    chunk_max: Vec<f64>,
+    /// The route chunks across the map (`width` over [`crate::route_l0::CHUNK`], rounded up).
+    chunks_x: usize,
 }
 
 impl RouteWater {
     /// Every support face of `view`'s terrain; no water read yet.
     pub fn new(view: &VoxelView<'_>) -> RouteWater {
         let c = view.config;
-        let mut faces: Vec<(usize, Site)> = Vec::new();
-        for y in 0..c.height.saturating_sub(1) {
-            for z in 0..c.depth {
-                for x in 0..c.width {
-                    if view.is_support(i64::from(x), y, z) {
-                        faces.push((c.index(i64::from(x), y + 1, z), Site { x, y, z }));
+        let (mut faces, mut cells) = (Vec::new(), Vec::new());
+        let mut col = Vec::with_capacity(c.width as usize * c.depth as usize + 1);
+        col.push(0u32);
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                for y in view.supports_in_column(i64::from(x), z) {
+                    faces.push(Site { x, y, z });
+                    cells.push(c.index(i64::from(x), y + 1, z));
+                }
+                col.push(faces.len() as u32);
+            }
+        }
+        let index = faces.iter().enumerate().map(|(u, &f)| (f, u as u32)).collect();
+        let chunks_x = route_ver::chunks_across(c.width);
+        let chunk_max = vec![0.0; route_ver::chunk_count(c.width, c.depth)];
+        RouteWater { faces, cells, col, index, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, chunk_max, chunks_x }
+    }
+
+    /// Read the water: every face under water deeper than `over` metres, with its depth
+    /// (`VoxelView::water_depth_m`), in face order.
+    ///
+    /// **PATH-S4, event-driven**: read off the world's wet set
+    /// ([`VoxelView::wet_over_solid`]'s masks, [`VoxelView::wet_solid_masks`]: the cells
+    /// holding free water over a solid cell, a mask word per column), each naming the support
+    /// face under it, instead of looking at the cell over every support face. PATH-S5: the
+    /// face found by its rank among its column's support rows and its depth summed down the
+    /// column's cells with the solid mask's stops, so no cell costs a search, a division or an
+    /// index wrap (the S4 read was slower than the scan on big wet maps). A face with no free water in the cell over it has none
+    /// standing on it, so the faces listed are the scan's. The faces that held water at the
+    /// last read and hold none now are the ones the next diff of each lineage's deep nodes
+    /// drops ([`RouteTerrain::deep_nodes`]). A view with no trusted wet set (a world loaded
+    /// and not yet stepped) or no solid masks (a world taller than 128 layers) takes the scan
+    /// ([`RouteWater::read_scan`]).
+    ///
+    /// A face's depth is summed only until it passes `cap` (the deepest finite wade of the
+    /// lineages reading it; `f64::INFINITY`: in full): a depth listed past `cap` is a partial
+    /// sum, which every wade depth up to `cap` judges as it judges the whole
+    /// ([`RouteTerrain::deep_nodes`]).
+    pub fn read(&mut self, view: &VoxelView<'_>, over: f64, cap: f64) {
+        let Some((wet, solid)) = view.wet_solid_masks() else {
+            self.read_scan(view, over);
+            return;
+        };
+        let c = view.config;
+        let (width, depth, height) = (c.width as usize, c.depth as usize, c.height);
+        let plane = width * depth;
+        debug_assert_eq!(self.col.len(), plane + 1, "a face list of this terrain");
+        self.wet.clear();
+        self.over = over;
+        self.cap = cap;
+        self.chunk_max.fill(0.0);
+        let (free, voxel_m) = (view.free, c.voxel_m);
+        // PATH-S5: the support faces of a column are the solid rows with a void row over them,
+        // below the top row (`VoxelView::supports_in_column`), numbered in the face list in
+        // ascending layer, so a face's number is its column's first plus the support rows
+        // under it: no search, no division, no index wrap.
+        let below_top = match height {
+            0 | 1 => 0,
+            h if h - 1 >= 128 => u128::MAX,
+            h => (1u128 << (h - 1)) - 1,
+        };
+        for (z, (wet_row, solid_row)) in wet.chunks_exact(width).zip(solid.chunks_exact(width)).enumerate() {
+            let chunk_row = (z >> route_ver::CHUNK_SHIFT) * self.chunks_x;
+            let firsts = &self.col[z * width..(z + 1) * width];
+            for (x, &wet_col) in wet_row.iter().enumerate() {
+                // Most columns hold no water: one word read and passed.
+                if wet_col == 0 {
+                    continue;
+                }
+                let col = z * width + x;
+                let s = solid_row[x];
+                // A wet cell is void, so a wet bit over a solid one marks a support face's
+                // cell (the faces listed are the scan's; `VoxelView::wet_over_solid`).
+                let mut m = wet_col & (s << 1);
+                if m == 0 {
+                    continue;
+                }
+                let supports = s & !(s >> 1) & below_top;
+                let first = firsts[x];
+                let k = chunk_row + (x >> route_ver::CHUNK_SHIFT);
+                while m != 0 {
+                    let y = m.trailing_zeros();
+                    m &= m - 1;
+                    let fy = y - 1;
+                    if (supports >> fy) & 1 == 0 {
+                        continue;
+                    }
+                    let mut cell = y as usize * plane + col;
+                    if !(free[cell] > 0.0) {
+                        continue;
+                    }
+                    // `VoxelView::water_depth_m`'s walk on the face, stopped once the depth
+                    // passes `cap`: the same cells summed in the same order, so equal to it up
+                    // to `cap` and past `cap` whenever it is. The walk stops at the first
+                    // solid or dry cell; the wet set holds every void cell with free water and
+                    // no solid one, so that is at the end of the column's run of wet bits
+                    // from the face's cell at the latest, and no dry cell past it is read.
+                    let run = (!(wet_col >> y)).trailing_zeros();
+                    let mut sum = 0.0;
+                    let mut t = 0;
+                    while t < run {
+                        let w = free[cell];
+                        if !(w > 0.0) {
+                            break;
+                        }
+                        sum += w;
+                        if sum * voxel_m > cap {
+                            break;
+                        }
+                        t += 1;
+                        cell += plane;
+                    }
+                    debug_assert!(
+                        t < run || y + t >= height || (s >> (y + t)) & 1 != 0 || !(free[cell] > 0.0),
+                        "the wet set holds every void cell with free water"
+                    );
+                    let d = sum * voxel_m;
+                    if d > self.chunk_max[k] {
+                        self.chunk_max[k] = d;
+                    }
+                    if d > over {
+                        let u = first + (supports & ((1u128 << fy) - 1)).count_ones();
+                        debug_assert_eq!(self.faces[u as usize], Site { x: x as u32, y: fy, z: z as u32 }, "the face's number");
+                        self.wet.push((u, d));
                     }
                 }
             }
         }
-        faces.sort_unstable_by_key(|&(cell, _)| cell);
-        let index = faces.iter().enumerate().map(|(u, &(_, f))| (f, u as u32)).collect();
-        let (cells, faces) = faces.into_iter().unzip();
-        RouteWater { faces, cells, index, wet: Vec::new(), over: f64::INFINITY }
+        debug_assert!(self.wet.windows(2).all(|p| p[0].0 < p[1].0), "faces in order");
     }
 
-    /// Read the water: every face under water deeper than `over` metres, with its depth
-    /// (`VoxelView::water_depth_m`).
-    pub fn read(&mut self, view: &VoxelView<'_>, over: f64) {
+    /// [`RouteWater::read`] by the scan before PATH-S4: the cell over every support face
+    /// looked at. The fallback, and the probe's before-cost.
+    pub fn read_scan(&mut self, view: &VoxelView<'_>, over: f64) {
         self.wet.clear();
         self.over = over;
+        self.cap = f64::INFINITY;
+        self.chunk_max.fill(0.0);
         for (u, (&cell, f)) in self.cells.iter().zip(&self.faces).enumerate() {
             if view.free.get(cell).is_some_and(|&w| w > 0.0) {
                 let d = view.water_depth_m(i64::from(f.x), f.y, f.z);
+                let k = route_ver::chunk_at(self.chunks_x, f.x, f.z);
+                if d > self.chunk_max[k] {
+                    self.chunk_max[k] = d;
+                }
                 if d > over {
                     self.wet.push((u as u32, d));
                 }
@@ -748,9 +1010,27 @@ impl RouteWater {
         }
     }
 
+    /// PATH-S5: the deepest water the last read found on a support face of route chunk `k`
+    /// ([`route_ver::chunk_at`]), metres; 0 where it found none. Summed only until
+    /// past [`RouteWater::cap`], so it bounds every face's depth only up to that.
+    pub(crate) fn chunk_max(&self, k: usize) -> f64 {
+        self.chunk_max[k]
+    }
+
+    /// The faces the last read listed, with their depths (in face order).
+    #[doc(hidden)]
+    pub fn wet_faces(&self) -> Vec<(Site, f64)> {
+        self.wet.iter().map(|&(u, d)| (self.faces[u as usize], d)).collect()
+    }
+
     /// The depth past which the last read listed a face.
     pub fn over(&self) -> f64 {
         self.over
+    }
+
+    /// The depth past which the last read stopped summing a face's water.
+    pub fn cap(&self) -> f64 {
+        self.cap
     }
 
     /// The faces the last read listed.
@@ -768,9 +1048,62 @@ impl RouteTerrain {
         line_clearance_m: f64,
     ) -> RouteTerrain {
         let raw = RouteGraph::raw(view, phys, clearance_m, line_clearance_m, f64::INFINITY);
+        Self::of_raw(view, raw, phys.wade_depth_m(&phys.adult_body()))
+    }
+
+    /// **PATH-S2**: the terrain graphs of every lineage in `phys`, read off one shared L0
+    /// built in one pass over the chunks (on the compute pool when `threads > 1`): each one
+    /// [`RouteTerrain::for_walking`]'s, node for node and edge for edge. With the bytes the
+    /// L0 held (the PATH-S2 memory readout).
+    pub fn for_walking_all(
+        view: &VoxelView<'_>,
+        phys: &[&crate::FounderPhysiology],
+        clearance_m: f64,
+        line_clearance_m: f64,
+        threads: usize,
+    ) -> (Vec<RouteTerrain>, usize) {
+        let v = view.config.voxel_m;
+        let mut l0 = crate::route_l0::SharedL0::new(view);
+        let lins: Vec<_> = phys.iter().map(|p| crate::route_l0::Lineage::of(p, v, clearance_m, line_clearance_m, f64::INFINITY)).collect();
+        let slots = l0.annotate(view, &lins, threads);
+        (slots.iter().zip(phys).map(|(&s, p)| Self::from_l0(view, &l0, s, p.wade_depth_m(&p.adult_body()))).collect(), l0.bytes())
+    }
+
+    /// Lineage `slot`'s terrain graph read off `l0` (annotated on the terrain alone), for an
+    /// adult that wades `wade` metres.
+    pub(crate) fn from_l0(view: &VoxelView<'_>, l0: &crate::route_l0::SharedL0, slot: usize, wade: f64) -> RouteTerrain {
+        Self::of_raw(view, RawGraph::from_l0(view, l0, slot), wade)
+    }
+
+    fn of_raw(view: &VoxelView<'_>, raw: RawGraph, wade: f64) -> RouteTerrain {
         let c = view.config;
         let above = raw.faces.iter().map(|f| c.index(i64::from(f.x), f.y + 1, f.z)).collect();
-        RouteTerrain { raw, above, wade: phys.wade_depth_m(&phys.adult_body()), node_of: Vec::new() }
+        RouteTerrain { shape: RouteGraph::unlabelled(raw), above, wade, node_of: Vec::new() }
+    }
+
+    /// **PATH-S2's oracle**: [`RouteTerrain::for_walking`] by the monolithic build (the one
+    /// before the shared L0), kept to check the L0 against. Not for the live path.
+    #[doc(hidden)]
+    pub fn oracle_for_walking(
+        view: &VoxelView<'_>,
+        phys: &crate::FounderPhysiology,
+        clearance_m: f64,
+        line_clearance_m: f64,
+    ) -> RouteTerrain {
+        let raw = RouteGraph::raw_monolithic(view, phys, clearance_m, line_clearance_m, f64::INFINITY);
+        Self::of_raw(view, raw, phys.wade_depth_m(&phys.adult_body()))
+    }
+
+    /// The graph on every terrain node (none dropped for water): what the PATH-S2 check
+    /// compares the L0's terrain graphs by.
+    pub fn whole(&self) -> RouteGraph {
+        self.graph(&vec![true; self.shape.faces.len()])
+    }
+
+    /// Bytes this terrain graph holds (its share of a shared column table aside): the
+    /// PATH-S2 memory readout.
+    pub fn bytes(&self) -> usize {
+        self.shape.bytes() + self.above.capacity() * 8 + self.node_of.capacity() * 4
     }
 
     /// The adult's wade depth, metres.
@@ -782,10 +1115,70 @@ impl RouteTerrain {
     /// reads its nodes off `water`'s reads.
     pub fn bind(&mut self, water: &RouteWater) {
         self.node_of = vec![u32::MAX; water.faces.len()];
-        for (k, f) in self.raw.faces.iter().enumerate() {
+        for (k, f) in self.shape.faces.iter().enumerate() {
             let u = *water.index.get(f).expect("every node is a support face");
             self.node_of[u as usize] = k as u32;
         }
+    }
+
+    /// **PATH-S5: what changed from terrain graph `old` to this one**, each with the nodes its
+    /// live graph masks (`old_deep`, `deep`: sorted node lists), for the versioned caches
+    /// ([`route_ver`]): into `dirty`, the route chunk of every node one has and the other lacks,
+    /// and of every node both have whose row (as faces) or mask bit differs; returned, `None`
+    /// when the two number the same faces the same, else each old node's node here
+    /// (`u32::MAX`: gone). `Err` when the two cannot be compared (another map, or nodes out of
+    /// key order): the caller starts fresh versions.
+    pub(crate) fn changes_from(&self, old: &RouteTerrain, old_deep: &[u32], deep: &[u32], dirty: &mut Vec<usize>) -> Result<Option<Vec<u32>>, ()> {
+        let (a, b) = (&old.shape, &self.shape);
+        if !(a.sorted && b.sorted) || a.width != b.width || a.depth != b.depth {
+            return Err(());
+        }
+        let across = route_ver::chunks_across(b.width);
+        let chunk = |f: Site| route_ver::chunk_at(across, f.x, f.z);
+        // Whether node `i` is in the sorted list `list`, walking `at` forward.
+        let holds = |list: &[u32], at: &mut usize, i: usize| {
+            while *at < list.len() && (list[*at] as usize) < i {
+                *at += 1;
+            }
+            list.get(*at).is_some_and(|&k| k as usize == i)
+        };
+        let same_row = |i: usize, j: usize| {
+            let (ra, rb) = (&a.adj[i], &b.adj[j]);
+            ra.len() == rb.len() && ra.iter().zip(rb).all(|(&p, &q)| a.faces[p] == b.faces[q])
+        };
+        let mut map = vec![u32::MAX; a.faces.len()];
+        let mut moved = a.faces.len() != b.faces.len();
+        let (mut i, mut j, mut da, mut db) = (0, 0, 0, 0);
+        while i < a.faces.len() || j < b.faces.len() {
+            match (a.faces.get(i).map(|&f| site_key(f)), b.faces.get(j).map(|&f| site_key(f))) {
+                (Some(x), Some(y)) if x == y => {
+                    map[i] = j as u32;
+                    moved |= i != j;
+                    if holds(old_deep, &mut da, i) != holds(deep, &mut db, j) || !same_row(i, j) {
+                        dirty.push(chunk(b.faces[j]));
+                    }
+                    i += 1;
+                    j += 1;
+                }
+                (Some(x), Some(y)) if x < y => {
+                    moved = true;
+                    dirty.push(chunk(a.faces[i]));
+                    i += 1;
+                }
+                (Some(_), None) => {
+                    moved = true;
+                    dirty.push(chunk(a.faces[i]));
+                    i += 1;
+                }
+                (_, Some(_)) => {
+                    moved = true;
+                    dirty.push(chunk(b.faces[j]));
+                    j += 1;
+                }
+                (None, None) => unreachable!(),
+            }
+        }
+        Ok(moved.then_some(map))
     }
 
     /// Into `out`, in node order: the nodes under water deeper than the adult wades, as
@@ -795,6 +1188,7 @@ impl RouteTerrain {
     pub fn deep_nodes(&self, water: &RouteWater, out: &mut Vec<u32>) {
         out.clear();
         assert!(water.over <= self.wade && self.wade >= 0.0, "the water read covers this wade depth");
+        assert!(self.wade <= water.cap || self.wade == f64::INFINITY, "the water read summed past this wade depth");
         if self.wade == f64::INFINITY {
             return;
         }
@@ -804,12 +1198,12 @@ impl RouteTerrain {
 
     /// The node count, wadeable or not.
     pub fn len(&self) -> usize {
-        self.raw.faces.len()
+        self.shape.faces.len()
     }
 
     /// Whether it has no nodes.
     pub fn is_empty(&self) -> bool {
-        self.raw.faces.is_empty()
+        self.shape.faces.is_empty()
     }
 
     /// Into `out`, per node: whether the adult wades the water on it now (`standable_faces`'
@@ -820,10 +1214,10 @@ impl RouteTerrain {
         let wade = self.wade;
         let dry = !(0.0 > wade);
         if wade == f64::INFINITY {
-            out.resize(self.raw.faces.len(), true);
+            out.resize(self.shape.faces.len(), true);
             return;
         }
-        out.extend(self.raw.faces.iter().zip(&self.above).map(|(f, &i)| {
+        out.extend(self.shape.faces.iter().zip(&self.above).map(|(f, &i)| {
             if view.free.get(i).is_some_and(|&w| w > 0.0) {
                 !(view.water_depth_m(i64::from(f.x), f.y, f.z) > wade)
             } else {
@@ -832,11 +1226,27 @@ impl RouteTerrain {
         }));
     }
 
-    /// The walking graph on the nodes `keep` marks ([`RouteTerrain::wadeable`]): node for
-    /// node, edge for edge and in the same order what [`RouteGraph::for_walking`] builds
-    /// from the world with the water that marked them.
+    /// **The walking graph on the nodes `keep` marks** ([`RouteTerrain::wadeable`]): the
+    /// terrain graph with the others masked (PATH-S4), its components labelled in one pass.
+    /// Node for node, edge for edge and in the same order what [`RouteGraph::for_walking`]
+    /// builds from the world with the water that marked them ([`RouteGraph::differs_from`]),
+    /// under the terrain's node numbers. A change of marks after it is [`RouteGraph::rewet`].
     pub fn graph(&self, keep: &[bool]) -> RouteGraph {
-        let raw = &self.raw;
+        assert_eq!(keep.len(), self.shape.faces.len(), "one mark per terrain node");
+        let mut g = self.shape.clone();
+        g.wet = route_wet::mask_of(keep);
+        let (components, live) = route_wet::label(&g.faces, &g.adj, g.wet.as_ref(), g.width);
+        g.components = components;
+        g.live = live;
+        g
+    }
+
+    /// **PATH-S4's oracle and before-cost**: the graph on the nodes `keep` marks as the
+    /// derivation before PATH-S4 made it — a compact graph of those nodes alone, its rows
+    /// remapped and its components walked whole. Not for the live path.
+    #[doc(hidden)]
+    pub fn oracle_graph(&self, keep: &[bool]) -> RouteGraph {
+        let raw = &self.shape;
         let n = raw.faces.len();
         assert_eq!(keep.len(), n, "one mark per terrain node");
         let mut remap = vec![u32::MAX; n];
@@ -858,8 +1268,10 @@ impl RouteTerrain {
             Csr { off, to }
         };
         let adj = pick(&raw.adj);
-        let lines = raw.lines.as_ref().map(pick);
-        let index = NodeIndex { map: raw.index.map.clone(), remap: Some(remap) };
+        let lines = raw.lines.as_deref().map(pick);
+        // Each face's terrain node, then that node's node here.
+        let by_face = raw.index.remap.iter().map(|&t| if t == u32::MAX { u32::MAX } else { remap[t as usize] }).collect();
+        let index = NodeIndex { cols: raw.index.cols.clone(), remap: by_face };
         RouteGraph::from_raw(RawGraph { faces, index, adj, lines, climb: raw.climb, width: raw.width, depth: raw.depth, voxel_m: raw.voxel_m })
     }
 }
@@ -896,9 +1308,34 @@ impl RouteGraph {
         Self::from_raw(Self::raw(view, phys, margin_m, line_margin_m, wade))
     }
 
+    /// **PATH-S2's oracle**: [`RouteGraph::for_founder`] by the monolithic build.
+    #[doc(hidden)]
+    pub fn oracle_for_founder(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64) -> RouteGraph {
+        let wade = phys.wade_depth_m(&phys.adult_body());
+        Self::from_raw(Self::raw_monolithic(view, phys, margin_m, margin_m, wade))
+    }
+
+    /// **PATH-S2's oracle**: [`RouteGraph::for_walking`] by the monolithic build.
+    #[doc(hidden)]
+    pub fn oracle_for_walking(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, clearance_m: f64, line_clearance_m: f64) -> RouteGraph {
+        let wade = phys.wade_depth_m(&phys.adult_body());
+        Self::from_raw(Self::raw_monolithic(view, phys, clearance_m, line_clearance_m, wade))
+    }
+
     /// The nodes and edges [`RouteGraph::build`] reads off the world for a body that wades
-    /// `wade` metres (`f64::INFINITY`: the terrain alone, [`RouteTerrain`]).
+    /// `wade` metres (`f64::INFINITY`: the terrain alone, [`RouteTerrain`]). PATH-S2: read off
+    /// a shared L0 ([`crate::route_l0::SharedL0`]) annotated for this one lineage; the same
+    /// graph as [`RouteGraph::raw_monolithic`] builds.
     fn raw(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
+        let mut l0 = crate::route_l0::SharedL0::new(view);
+        let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, line_margin_m, wade);
+        let slot = l0.annotate(view, &[lin], 1)[0];
+        RawGraph::from_l0(view, &l0, slot)
+    }
+
+    /// **The monolithic build** (before PATH-S2): one lineage's nodes and edges straight off
+    /// the world, kept as the oracle the L0 is checked against.
+    fn raw_monolithic(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
         let c = view.config;
         let v = c.voxel_m;
         let body = phys.adult_body();
@@ -997,22 +1434,15 @@ impl RouteGraph {
                 }
             }
         }
+        let adj = Csr::from_lists(adj);
+        let lines = lines.map(Csr::from_lists);
         if cfg!(debug_assertions) {
             debug_assert_row_order(&faces, &adj, &step_band, c.width);
             if let Some(lines) = &lines {
                 debug_assert_row_order(&faces, lines, &line_band, c.width);
             }
         }
-        RawGraph {
-            faces,
-            index: NodeIndex { map: std::sync::Arc::new(index), remap: None },
-            adj: Csr::from_lists(adj),
-            lines: lines.map(Csr::from_lists),
-            climb,
-            width: c.width,
-            depth: c.depth,
-            voxel_m: v,
-        }
+        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, climb, width: c.width, depth: c.depth, voxel_m: v }
     }
 
     /// The graph on `raw`'s nodes and edges: its index, and its components with their sizes
@@ -1029,52 +1459,35 @@ impl RouteGraph {
     /// `L`: the same values for every component under half the ring, the nodes being in key
     /// order.
     fn from_raw(raw: RawGraph) -> RouteGraph {
+        let mut g = Self::unlabelled(raw);
+        let (components, live) = route_wet::label(&g.faces, &g.adj, None, g.width);
+        g.components = components;
+        g.live = live;
+        g
+    }
+
+    /// `raw`'s nodes and edges behind `Arc`s, nothing masked and no component labelled yet
+    /// (PATH-S4: [`RouteTerrain`]'s shape, which its live graphs share).
+    fn unlabelled(raw: RawGraph) -> RouteGraph {
         let RawGraph { faces, index, adj, lines, climb, width, depth, voxel_m } = raw;
-        const UNSEEN: ComponentId = ComponentId(u64::MAX);
-        // A placeholder distinct from every key while a component is walked.
-        const WALKING: ComponentId = ComponentId(u64::MAX - 1);
-        let w = i64::from(width);
-        let mut components: Vec<ComponentId> = vec![UNSEEN; faces.len()];
-        let mut ux: Vec<i64> = vec![0; faces.len()];
-        let mut extents: FxHashMap<ComponentId, (u32, u32)> = FxHashMap::default();
-        let mut sizes: FxHashMap<ComponentId, usize> = FxHashMap::default();
-        let mut stack = Vec::new();
-        let mut members: Vec<usize> = Vec::new();
-        for s0 in 0..faces.len() {
-            if components[s0] != UNSEEN {
-                continue;
-            }
-            members.clear();
-            components[s0] = WALKING;
-            ux[s0] = i64::from(faces[s0].x);
-            let (mut x0, mut x1, mut z0, mut z1) = (ux[s0], ux[s0], faces[s0].z, faces[s0].z);
-            let mut low = site_key(faces[s0]);
-            stack.push(s0);
-            while let Some(i) = stack.pop() {
-                members.push(i);
-                for &j in &adj[i] {
-                    if components[j] == UNSEEN {
-                        components[j] = WALKING;
-                        let d = (i64::from(faces[j].x) - i64::from(faces[i].x)).rem_euclid(w);
-                        ux[j] = ux[i] + if d > w / 2 { d - w } else { d };
-                        (x0, x1) = (x0.min(ux[j]), x1.max(ux[j]));
-                        (z0, z1) = (z0.min(faces[j].z), z1.max(faces[j].z));
-                        low = low.min(site_key(faces[j]));
-                        stack.push(j);
-                    }
-                }
-            }
-            let id = ComponentId(low);
-            for &i in &members {
-                components[i] = id;
-            }
-            let arc = u32::try_from(x1 - x0).unwrap_or(u32::MAX).min(width.saturating_sub(1));
-            debug_assert_eq!(arc, covering_arc(&mut members.iter().map(|&i| faces[i].x).collect::<Vec<_>>(), width), "{id}: the walk's arc");
-            let ex = if u64::from(arc) * 2 >= u64::from(width) { EXTENT_WIDE } else { arc };
-            extents.insert(id, (ex, z1 - z0));
-            sizes.insert(id, members.len());
+        let sorted = faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1]));
+        let live = faces.len();
+        let components = route_wet::label(&[], &Csr { off: vec![0], to: Vec::new() }, None, width).0;
+        RouteGraph {
+            faces: faces.into(),
+            components,
+            index: Arc::new(index),
+            adj: Arc::new(adj),
+            lines: lines.map(Arc::new),
+            wet: None,
+            live,
+            sorted,
+            climb,
+            width,
+            depth,
+            voxel_m,
+            stamp: None,
         }
-        RouteGraph { faces, components, index, adj, lines, sizes, extents, climb, width, depth, voxel_m }
     }
 
     /// **ROUTE-WALK, a diagnostic**: for each support face in column `(x, z)` (layers
@@ -1122,32 +1535,50 @@ impl RouteGraph {
     /// extents — or `None` when they are the same graph. PATH-S0: it compares the canonical
     /// form, component ids being face keys ([`ComponentId`]) and x extents covering arcs.
     pub fn differs_from(&self, other: &RouteGraph) -> Option<String> {
-        if self.faces != other.faces {
-            let only: Vec<&Site> = self.faces.iter().filter(|f| other.face(**f).is_none()).take(4).collect();
-            let gone: Vec<&Site> = other.faces.iter().filter(|f| self.face(**f).is_none()).take(4).collect();
-            return Some(format!("nodes {} vs {}: only here {only:?}, only there {gone:?}", self.faces.len(), other.faces.len()));
+        // PATH-S4: the graphs on their nodes (masked nodes aside), compared through the
+        // nodes' order, so a masked terrain graph and a compact build compare as the same
+        // graph when they hold the same nodes and edges.
+        let (a, b): (Vec<usize>, Vec<usize>) = (self.nodes().collect(), other.nodes().collect());
+        if a.len() != b.len() || a.iter().zip(&b).any(|(&i, &j)| self.faces[i] != other.faces[j]) {
+            let only: Vec<&Site> = a.iter().map(|&i| &self.faces[i]).filter(|f| other.face(**f).is_none()).take(4).collect();
+            let gone: Vec<&Site> = b.iter().map(|&j| &other.faces[j]).filter(|f| self.face(**f).is_none()).take(4).collect();
+            return Some(format!("nodes {} vs {}: only here {only:?}, only there {gone:?}", a.len(), b.len()));
         }
-        let lookup = |g: &RouteGraph| {
-            g.faces.iter().enumerate().all(|(i, f)| g.face(*f) == Some(i))
-                && g.index.map.len() >= g.faces.len()
-                && g.index.map.keys().filter(|s| g.face(**s).is_some()).count() == g.faces.len()
+        let lookup = |g: &RouteGraph, nodes: &[usize]| {
+            nodes.iter().all(|&i| g.face(g.faces[i]) == Some(i))
+                && g.index.remap.iter().filter(|&&i| i != u32::MAX && g.is_node(i as usize)).count() == nodes.len()
         };
-        if !lookup(self) || !lookup(other) {
+        if !lookup(self, &a) || !lookup(other, &b) {
             return Some("node index".into());
         }
-        if let Some(i) = (0..self.faces.len()).find(|&i| self.adj[i] != other.adj[i]) {
-            return Some(format!("edges of node {i} {:?}: {:?} vs {:?}", self.faces[i], &self.adj[i], &other.adj[i]));
+        let rows_differ = |p: &Csr, q: &Csr, i: usize, j: usize| {
+            let x = p[i].iter().filter(|&&k| self.is_node(k)).map(|&k| self.faces[k]);
+            let y = q[j].iter().filter(|&&k| other.is_node(k)).map(|&k| other.faces[k]);
+            !x.eq(y)
+        };
+        if let Some(k) = (0..a.len()).find(|&k| rows_differ(&self.adj, &other.adj, a[k], b[k])) {
+            let (i, j) = (a[k], b[k]);
+            let mine: Vec<Site> = self.row(i).map(|n| self.faces[n]).collect();
+            let theirs: Vec<Site> = other.row(j).map(|n| other.faces[n]).collect();
+            return Some(format!("edges of node {k} {:?}: {mine:?} vs {theirs:?}", self.faces[i]));
         }
-        if self.lines != other.lines {
-            return Some("line edges".into());
+        match (&self.lines, &other.lines) {
+            (None, None) => {}
+            (Some(p), Some(q)) => {
+                if (0..a.len()).any(|k| rows_differ(p, q, a[k], b[k])) {
+                    return Some("line edges".into());
+                }
+            }
+            _ => return Some("line edges".into()),
         }
-        if self.components != other.components {
+        if a.iter().zip(&b).any(|(&i, &j)| self.components[i] != other.components[j]) {
             return Some("components".into());
         }
-        if self.sizes != other.sizes {
+        let (p, q) = (self.components.table(self.width), other.components.table(other.width));
+        if p.iter().any(|(k, v)| q.get(k).is_none_or(|w| w.0 != v.0)) || p.len() != q.len() {
             return Some("component sizes".into());
         }
-        if self.extents != other.extents {
+        if p.iter().any(|(k, v)| q.get(k).is_none_or(|w| w.1 != v.1)) {
             return Some("component extents".into());
         }
         if (self.climb, self.width, self.depth) != (other.climb, other.width, other.depth) || self.voxel_m.to_bits() != other.voxel_m.to_bits() {
@@ -1156,19 +1587,134 @@ impl RouteGraph {
         None
     }
 
-    /// The node count of node `i`'s walkable component (WADE-OUT's pocket test).
-    pub fn component_len(&self, i: usize) -> usize {
-        self.components.get(i).and_then(|k| self.sizes.get(k)).copied().unwrap_or(0)
+    /// Each component's node count, by id (the readout and the checks).
+    pub fn sizes(&self) -> FxHashMap<ComponentId, usize> {
+        self.components.table(self.width).into_iter().map(|(k, (n, _))| (k, n)).collect()
     }
 
-    /// The node on `site`, if the disc stands clear there.
+    /// Each component's extent, by id ([`RouteGraph::island`]'s reading).
+    pub fn extents(&self) -> FxHashMap<ComponentId, (u32, u32)> {
+        self.components.table(self.width).into_iter().map(|(k, (_, e))| (k, e)).collect()
+    }
+
+    /// Whether `other` is built on the same terrain graph: the same faces and rows, masks
+    /// aside (PATH-S4: its node numbers mean the same nodes). Each graph's index answers for
+    /// its own faces, so two indexes over different column tables still agree.
+    pub fn same_shape(&self, other: &RouteGraph) -> bool {
+        let same = |p: &Csr, q: &Csr| p == q;
+        (Arc::ptr_eq(&self.faces, &other.faces) || self.faces == other.faces)
+            && (Arc::ptr_eq(&self.adj, &other.adj) || same(&self.adj, &other.adj))
+            && match (&self.lines, &other.lines) {
+                (None, None) => true,
+                (Some(p), Some(q)) => Arc::ptr_eq(p, q) || same(p, q),
+                _ => false,
+            }
+    }
+
+    /// Bytes this graph holds, its share of a shared column table aside (the PATH-S2
+    /// memory readout): nodes, index, rows, mask and components. PATH-S4: a live graph shares
+    /// all but its mask and components with its terrain graph.
+    pub fn bytes(&self) -> usize {
+        let csr = |r: &Csr| (r.off.capacity() + r.to.capacity()) * std::mem::size_of::<usize>();
+        self.faces.len() * std::mem::size_of::<Site>()
+            + self.index.bytes()
+            + csr(&self.adj)
+            + self.lines.as_deref().map_or(0, csr)
+            + self.wet.as_ref().map_or(0, |w| w.bytes())
+            + self.components.bytes()
+    }
+
+    /// PATH-S4: the bytes a live graph holds beyond its terrain graph's: its mask and its
+    /// components.
+    pub fn own_bytes(&self) -> usize {
+        self.wet.as_ref().map_or(0, |w| w.bytes()) + self.components.bytes()
+    }
+
+    /// The bytes of the shared column table its index reads (once per terrain, whatever
+    /// the number of graphs on it).
+    pub fn columns_bytes(&self) -> usize {
+        self.index.cols.bytes()
+    }
+
+    /// The node count of node `i`'s walkable component (WADE-OUT's pocket test).
+    pub fn component_len(&self, i: usize) -> usize {
+        if i < self.components.len() { self.components.size_of(i) } else { 0 }
+    }
+
+    /// The node on `site`, if the disc stands clear there (and its water does not mask it).
     pub fn face(&self, site: Site) -> Option<usize> {
-        self.index.get(&site)
+        self.index.get(&site).filter(|&i| self.is_node(i))
     }
 
     /// The walkable component of the node on `site`.
     pub fn component_of(&self, site: Site) -> Option<ComponentId> {
         self.face(site).map(|i| self.components[i])
+    }
+
+    /// **PATH-S6: the nodes on the columns within `r` of column `(x, z)`** (a square, x
+    /// wrapping round the ring, z clipped to the map; each column once, the whole ring when
+    /// the square spans it), column by column, each column's nodes ascending in layer. Reads
+    /// only those columns (the graph's column table), not every face.
+    pub fn nodes_in_square(&self, x: i64, z: i64, r: u32) -> std::vec::IntoIter<usize> {
+        let mut out = Vec::new();
+        self.nodes_in_rows(x, z, i64::from(r), |_| i64::from(r), &mut out);
+        out.into_iter()
+    }
+
+    /// **PATH-S6: the nodes whose centre may lie within `radius_m` of the point `(x, z)`**
+    /// (metres, x round the ring), read off only the columns about the point's column that
+    /// could hold one, row by row; a caller filters by the exact distance. A column `o`
+    /// columns across and `p` along from the point's has every point of it at least
+    /// `|o| - 1/2` and `|p| - 1/2` columns from its centre wherever the point lies in its own
+    /// column, so with `R = radius_m / voxel` the rows `max(|p| - 1, 0) ≤ R` and in each
+    /// the columns `|o| ≤ ⌊√(R² - max(|p| - 1, 0)²)⌋ + 1` hold every such node (half a
+    /// column to spare for rounding). None for a radius below 0 or not a number (no
+    /// distance passes it); every node for one past the map.
+    pub fn nodes_around(&self, (x, z): (f64, f64), radius_m: f64) -> std::vec::IntoIter<usize> {
+        let mut out = Vec::new();
+        let v = self.voxel_m;
+        let all = i64::from(self.width) + i64::from(self.depth);
+        if radius_m >= 0.0 {
+            let r = if v > 0.0 { radius_m / v } else { f64::INFINITY };
+            let col = |m: f64| if v > 0.0 { (m / v).floor() as i64 } else { 0 };
+            if r >= all as f64 {
+                self.nodes_in_rows(0, 0, all, |_| all, &mut out);
+            } else {
+                let span = |p: i64| {
+                    let m = (p.abs() - 1).max(0) as f64;
+                    if m > r { -1 } else { (r * r - m * m).sqrt().floor() as i64 + 1 }
+                };
+                let (cx, cz, rows) = (col(x), col(z), r.floor() as i64 + 1);
+                // A column costs about two faces of a scan: past that, scan the nodes.
+                let w = i64::from(self.width);
+                let (z0, z1) = (cz.saturating_sub(rows).max(0), cz.saturating_add(rows).min(i64::from(self.depth) - 1));
+                let cols: i64 = (z0..=z1).map(|z| span(z - cz)).filter(|&s| s >= 0).map(|s| s.saturating_mul(2).saturating_add(1).min(w)).sum();
+                if cols.saturating_mul(2) >= self.faces.len() as i64 {
+                    out.extend(self.nodes());
+                } else {
+                    self.nodes_in_rows(cx, cz, rows, span, &mut out);
+                }
+            }
+        }
+        out.into_iter()
+    }
+
+    /// The nodes on rows `z - r ..= z + r` (clipped to the map), on each row `p` from `z`
+    /// the columns within `span(p)` of `x` round the ring (each once; none for a negative
+    /// span), pushed onto `out` column by column.
+    fn nodes_in_rows(&self, x: i64, z: i64, r: i64, span: impl Fn(i64) -> i64, out: &mut Vec<usize>) {
+        let w = i64::from(self.width);
+        let (z0, z1) = (z.saturating_sub(r).max(0), z.saturating_add(r).min(i64::from(self.depth) - 1));
+        for cz in z0..=z1 {
+            let s = span(cz - z);
+            if s < 0 {
+                continue;
+            }
+            let (x0, x1) = if s.saturating_mul(2).saturating_add(1) >= w { (0, w - 1) } else { (x.saturating_sub(s), x.saturating_add(s)) };
+            for cx in x0..=x1 {
+                out.extend(self.index.column(cx.rem_euclid(w) as u32, cz as u32).filter(|&i| self.is_node(i)));
+            }
+        }
     }
 
     /// The node nearest `(x, z)` within `radius` columns of `site`'s column, within the
@@ -1206,14 +1752,14 @@ impl RouteGraph {
         if u64::from(side) * 2 > u64::from(self.width) {
             return self.island_walk(i, side);
         }
-        let Some(&(ex, ez)) = self.components.get(i).and_then(|k| self.extents.get(k)) else { return false };
+        let Some((ex, ez)) = (i < self.components.len()).then(|| self.components.extent_of(i, self.width)).flatten() else { return false };
         ex < side && ez < side
     }
 
     /// [`RouteGraph::island`] by the walk over node `i`'s component from `i`, x wrapped about
     /// it, stopping at the first node that widens it past `side`.
     pub fn island_walk(&self, i: usize, side: u32) -> bool {
-        let Some(&origin) = self.faces.get(i) else { return false };
+        let Some(&origin) = self.faces.get(i).filter(|_| self.is_node(i)) else { return false };
         let w = i64::from(self.width);
         let side = i64::from(side);
         let (mut x0, mut x1, mut z0, mut z1) = (0i64, 0i64, 0i64, 0i64);
@@ -1229,7 +1775,7 @@ impl RouteGraph {
             if x1 - x0 >= side || z1 - z0 >= side {
                 return false;
             }
-            for &k in &self.adj[j] {
+            for k in self.row(j) {
                 if seen.insert(k) {
                     stack.push(k);
                 }
@@ -1315,7 +1861,45 @@ impl RouteGraph {
 
     /// Route distances in steps from node `from`, out to `max_steps`: a step is one node
     /// to a neighbouring column (one voxel across).
+    ///
+    /// PATH-S7: the breadth-first search runs on this thread's dense scratch arrays
+    /// ([`search::Scratch`], indexed by node and reused between searches), not a hash map;
+    /// the map handed out is filled once from its visit list. Debug builds check it against
+    /// [`RouteGraph::distances_oracle`], the search before PATH-S7.
     pub fn distances(&self, from: usize, max_steps: u32) -> FxHashMap<usize, u32> {
+        let out = search::with(|s| {
+            let e = s.begin(self.faces.len());
+            s.seen[from] = e;
+            s.dist[from] = 0;
+            s.queue.push(from as u32);
+            let mut head = 0;
+            while let Some(&i) = s.queue.get(head) {
+                head += 1;
+                let i = i as usize;
+                let d = s.dist[i];
+                if d >= max_steps {
+                    continue;
+                }
+                for j in self.row(i) {
+                    if s.seen[j] != e {
+                        s.seen[j] = e;
+                        s.dist[j] = d + 1;
+                        s.queue.push(j as u32);
+                    }
+                }
+            }
+            let mut out = FxHashMap::with_capacity_and_hasher(s.queue.len(), Default::default());
+            out.extend(s.queue.iter().map(|&i| (i as usize, s.dist[i as usize])));
+            out
+        });
+        debug_assert!(out == self.distances_oracle(from, max_steps), "PATH-S7: the dense search from node {from} out to {max_steps} differs from the oracle");
+        out
+    }
+
+    /// **PATH-S7's oracle**: [`RouteGraph::distances`] as it was before PATH-S7, on a hash
+    /// map. Kept for the equality checks (debug builds, the `route_query_cost` probe).
+    #[doc(hidden)]
+    pub fn distances_oracle(&self, from: usize, max_steps: u32) -> FxHashMap<usize, u32> {
         let mut dist: FxHashMap<usize, u32> = FxHashMap::default();
         let mut queue = std::collections::VecDeque::new();
         dist.insert(from, 0);
@@ -1325,7 +1909,7 @@ impl RouteGraph {
             if d >= max_steps {
                 continue;
             }
-            for &j in &self.adj[i] {
+            for j in self.row(i) {
                 if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(j) {
                     e.insert(d + 1);
                     queue.push_back(j);
@@ -1340,12 +1924,20 @@ impl RouteGraph {
     /// `None` at the goal or off the field.
     pub fn next_toward(&self, field: &FxHashMap<usize, u32>, i: usize) -> Option<usize> {
         let d = *field.get(&i)?;
-        self.adj[i]
-            .iter()
-            .filter_map(|&j| field.get(&j).map(|&dj| (dj, self.node_key(j), j)))
+        self.row(i)
+            .filter_map(|j| field.get(&j).map(|&dj| (dj, self.node_key(j), j)))
             .filter(|&(dj, _, _)| dj < d)
             .min()
             .map(|(_, _, j)| j)
+    }
+
+    /// The map's width and depth in columns.
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// PATH-S0: node `i`'s canonical key ([`site_key`] of its face), which every tie among
@@ -1985,16 +2577,95 @@ impl RouteGraph {
         (true, pocket)
     }
 
-    /// Node `i`'s neighbours on the graph.
-    pub fn neighbours(&self, i: usize) -> &[usize] {
-        &self.adj[i]
+    /// Node `i`'s neighbours on the graph, in row order (PATH-S4: masked nodes skipped).
+    pub fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        self.row(i)
     }
 
     /// **EDGE: the route from node `from` to node `goal`**, at most `max_steps` steps (one
     /// node to a neighbouring column each): the nodes in order, `from` first and `goal`
     /// last; `None` when the two are in different components or no route is that short.
     /// A* on the columns walked, the wrapped x plus z span to the goal being a lower bound.
+    ///
+    /// PATH-S7: on this thread's dense scratch arrays ([`search::Scratch`]), with the open
+    /// list's order as before (equal entries pop by key), so the route is the one
+    /// [`RouteGraph::path_oracle`] finds; debug builds check that.
     pub fn path(&self, from: usize, goal: usize, max_steps: u32) -> Option<Vec<usize>> {
+        let out = search::with(|s| {
+            self.astar(s, from, goal, max_steps)?;
+            let mut out = vec![goal];
+            let mut k = goal;
+            while k != from {
+                k = s.parent[k] as usize;
+                out.push(k);
+            }
+            out.reverse();
+            Some(out)
+        });
+        debug_assert!(out == self.path_oracle(from, goal, max_steps), "PATH-S7: the dense route from node {from} to {goal} within {max_steps} differs from the oracle");
+        out
+    }
+
+    /// **PATH-S7: whether node `goal` lies within `max_steps` route steps of node `from`**:
+    /// exactly whether `distances(from, max_steps)` holds `goal`, by the bounded A* of
+    /// [`RouteGraph::path`] (no route kept), which stops at the goal and answers at once
+    /// across components, instead of the whole field. Every edge moves one column, so the
+    /// wrapped column span the A* bounds with never falls by more than one a step: no node
+    /// of a route within `max_steps` is pruned, and the goal is reached exactly when such a
+    /// route exists. Debug builds check it against the field.
+    pub fn reaches(&self, from: usize, goal: usize, max_steps: u32) -> bool {
+        let out = search::with(|s| self.astar(s, from, goal, max_steps).is_some());
+        debug_assert!(out == self.distances_oracle(from, max_steps).contains_key(&goal), "PATH-S7: the bounded A* from node {from} to {goal} within {max_steps} differs from the field");
+        out
+    }
+
+    /// The A* of [`RouteGraph::path`] on scratch `s`: `Some(steps)` when it reached `goal`
+    /// within `max_steps`, each reached node's parent in `s.parent` (the start its own).
+    fn astar(&self, s: &mut search::Scratch, from: usize, goal: usize, max_steps: u32) -> Option<u32> {
+        if self.components[from] != self.components[goal] {
+            return None;
+        }
+        let w = i64::from(self.width);
+        let g = self.faces[goal];
+        let h = |i: usize| -> u32 {
+            let f = self.faces[i];
+            let dx = (i64::from(f.x) - i64::from(g.x)).rem_euclid(w);
+            (dx.min(w - dx) + (i64::from(f.z) - i64::from(g.z)).abs()) as u32
+        };
+        if h(from) > max_steps {
+            return None;
+        }
+        let e = s.begin(self.faces.len());
+        s.seen[from] = e;
+        s.dist[from] = 0;
+        s.parent[from] = from as u32;
+        // PATH-S0: equal entries pop by key, not index.
+        s.open.push(std::cmp::Reverse((h(from), 0u32, self.node_key(from), from)));
+        while let Some(std::cmp::Reverse((_, d, _, i))) = s.open.pop() {
+            if s.dist[i] < d {
+                continue;
+            }
+            if i == goal {
+                return Some(d);
+            }
+            for j in self.row(i) {
+                let dj = d + 1;
+                if dj + h(j) > max_steps || (s.seen[j] == e && s.dist[j] <= dj) {
+                    continue;
+                }
+                s.seen[j] = e;
+                s.dist[j] = dj;
+                s.parent[j] = i as u32;
+                s.open.push(std::cmp::Reverse((dj + h(j), dj, self.node_key(j), j)));
+            }
+        }
+        None
+    }
+
+    /// **PATH-S7's oracle**: [`RouteGraph::path`] as it was before PATH-S7, on hash maps.
+    /// Kept for the equality checks (debug builds, the `route_query_cost` probe).
+    #[doc(hidden)]
+    pub fn path_oracle(&self, from: usize, goal: usize, max_steps: u32) -> Option<Vec<usize>> {
         if self.components[from] != self.components[goal] {
             return None;
         }
@@ -2027,7 +2698,7 @@ impl RouteGraph {
                 out.reverse();
                 return Some(out);
             }
-            for &j in &self.adj[i] {
+            for j in self.row(i) {
                 let dj = d + 1;
                 if dj + h(j) > max_steps || best.get(&j).is_some_and(|&(b, _)| b <= dj) {
                     continue;
@@ -2084,7 +2755,8 @@ impl RouteGraph {
         let (dx, dz) = crate::pose::wrapped_delta(x0, z0, x1, z1, ring);
         let len = (dx * dx + dz * dz).sqrt();
         let n = ((len / (0.5 * v)).ceil() as usize).max(1);
-        let adj = self.lines.as_ref().unwrap_or(&self.adj);
+        let adj: &Csr = self.lines.as_deref().unwrap_or(&self.adj);
+        let row = |k: usize| adj[k].iter().copied().filter(move |&j| self.unmasked(j));
         let mut cur = from;
         for k in 1..=n {
             let t = k as f64 / n as f64;
@@ -2098,15 +2770,9 @@ impl RouteGraph {
             if f.x == cx && f.z == cz as u32 {
                 continue;
             }
-            let next = adj[cur]
-                .iter()
-                .copied()
+            let next = row(cur)
                 .find(|&j| self.faces[j].x == cx && self.faces[j].z == cz as u32)
-                .or_else(|| {
-                    adj[cur].iter().find_map(|&k| {
-                        adj[k].iter().copied().find(|&j| self.faces[j].x == cx && self.faces[j].z == cz as u32)
-                    })
-                });
+                .or_else(|| row(cur).find_map(|k| row(k).find(|&j| self.faces[j].x == cx && self.faces[j].z == cz as u32)));
             match next {
                 Some(j) => cur = j,
                 None => return None,
@@ -2371,6 +3037,47 @@ impl RouteMap {
         out
     }
 
+    /// Every face whose mouth takes from the ground-cover field cell `cell`
+    /// (GROUNDCOVER-3; reach GROUNDCOVER-PARITY): from that face's band and over its mouth
+    /// columns, a cover the diet accepts offers foliage above its grazing floor in a layer
+    /// whose disc reaches one of those columns
+    /// ([`cubarium_voxel_flora::GroundCover::offer_in_where`] with
+    /// [`crate::body::field_disc_covers`], the live mouth's own read): the faces a stand of
+    /// the cover's species and size on the cell's face would feed. Ascending face indices.
+    pub fn faces_reaching_field(
+        &self,
+        fv: &FloraView<'_>,
+        view: &VoxelView<'_>,
+        cell: &cubarium_voxel_flora::FieldCell,
+        diet: Diet,
+    ) -> Vec<usize> {
+        let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
+        let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
+        // No disc of the cell's covers reaches past this, at any size.
+        let span = cell.stocks.iter().map(|s| cubarium_voxel_flora::reach_span(fv.config, s.species)).max().unwrap_or(0);
+        let (sx, sz) = (i64::from(cell.site.x), i64::from(cell.site.z));
+        let xs = (2 * span + 1).min(width);
+        let mut judged: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+        let mut out = Vec::new();
+        for z in (sz - span).max(0)..=(sz + span).min(depth - 1) {
+            for k in 0..xs {
+                let x = (sx - span.min((width - 1) / 2) + k).rem_euclid(width);
+                for &i in self.by_column.get(&(x as u32, z as u32)).map(Vec::as_slice).unwrap_or(&[]) {
+                    if !judged.insert(i) {
+                        continue;
+                    }
+                    let band = mouth_crown_layers_at(self.faces[i].y, &self.body, self.voxel_m);
+                    let covers = |r: f64| crate::body::field_disc_covers(view, cell.site, r, &self.columns[i]);
+                    if cubarium_voxel_flora::GroundCover::offer_in_where(fv.config, cell, &band, accept, covers).is_some() {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     /// Every face whose mouth takes from a ground pool (litter, carrion) at `site`: the
     /// live mouth reads a pool at the standing face's own height under one of its
     /// columns (`body::mouth_pool_site`).
@@ -2397,6 +3104,18 @@ mod route_graph_tests;
 #[cfg(test)]
 #[path = "path_s0_tests.rs"]
 mod path_s0_tests;
+
+#[cfg(test)]
+#[path = "path_s4_tests.rs"]
+mod path_s4_tests;
+
+#[cfg(test)]
+#[path = "path_s5_tests.rs"]
+mod path_s5_tests;
+
+#[cfg(test)]
+#[path = "path_s67_tests.rs"]
+mod path_s67_tests;
 
 #[cfg(test)]
 mod tests {

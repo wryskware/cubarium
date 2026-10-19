@@ -145,7 +145,7 @@ fn a_start_without_the_lineage_is_missing_not_zero() {
 
 #[test]
 fn the_shipped_twins_kin_file_parses() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/kin-twins-2026-10-13.toml");
+    let path = crate::manifest_dir().join("../../config/training/kin-twins-2026-10-13.toml");
     let k = KinConfig::load(&path).unwrap();
     for f in [Founder::Lanternjaw, Founder::Seedporter] {
         assert_eq!(k.of(f).comparison, Comparison::Twins);
@@ -333,7 +333,7 @@ fn all_carriers_at_dial_one_is_the_all_sign_twin_bit_for_bit() {
 
 #[test]
 fn the_shipped_twin_mix_kin_file_parses() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/kin-twin-mix-2026-10-13.toml");
+    let path = crate::manifest_dir().join("../../config/training/kin-twin-mix-2026-10-13.toml");
     let k = KinConfig::load(&path).unwrap();
     for f in [Founder::Lanternjaw, Founder::Seedporter] {
         assert_eq!(k.of(f).comparison, Comparison::Twins);

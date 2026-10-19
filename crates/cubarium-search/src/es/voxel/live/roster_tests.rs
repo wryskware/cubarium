@@ -474,7 +474,7 @@ fn replenishment_covers_a_whole_cycle() {
 // --- roster.toml ----------------------------------------------------------------------
 
 fn roster_file() -> EcologyParams {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = crate::manifest_dir()
         .join("../../config/training/search/roster.toml");
     EcologyParams::load(&path).expect("roster.toml loads")
 }
@@ -605,7 +605,7 @@ fn roster_genes_are_the_agreed_set() {
 /// Check expanded gene globs, including neutral and zero-base genes.
 #[test]
 fn every_shipped_search_decodes_and_covers_current_diets() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let dir = crate::manifest_dir()
         .join("../../config/training/search");
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .expect("search directory")
@@ -701,7 +701,7 @@ fn roster_gene_boxes_sit_inside_the_registry_search_intervals() {
 #[ignore = "study: run by name"]
 fn vine_faces_founded_on_the_terrarium() {
     let world = cubarium_voxel::world_config_from_file(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/desktop/terrarium.toml"),
+        &crate::manifest_dir().join("../../config/desktop/terrarium.toml"),
     )
     .expect("the terrarium");
     let e = roster_file();

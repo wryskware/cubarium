@@ -42,9 +42,10 @@ use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, Fl
 /// the grid once every this many snapshots.
 pub const PORE_SWEEP: u32 = 16;
 
-/// The copier copies the soil buckets on one fill in this many: a wide world's are about
-/// 12 MB, and the pack's own sweep already lets soil wetness on screen trail the world by
-/// [`PORE_SWEEP`] ticks. Presentation only.
+/// The copier copies the soil buckets on one fill in this many, or in every `sweep` fills
+/// when its pore sweep is shorter: a wide world's are about 12 MB, and the pack's own sweep
+/// already lets soil wetness on screen trail the world by that many ticks, so a sweep of 1
+/// still draws exactly what the world draws. Presentation only.
 pub const SOIL_EVERY: u64 = 4;
 
 /// One tick's world as the pack reads it ([`self`]).
@@ -194,6 +195,12 @@ pub struct SnapshotCopier {
     whole: bool,
     /// Fills so far ([`SOIL_EVERY`]).
     fills: u64,
+    /// The soil buckets are copied on one fill in this many: [`SOIL_EVERY`], at most `sweep`.
+    soil_every: u64,
+    /// The ground-cover field as tufts (GROUNDCOVER-4, [`crate::voxel::tufts`]), kept
+    /// between fills and changed only where the field did; a snapshot carries them among
+    /// its stands.
+    tufts: crate::voxel::tufts::Tufts,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -211,6 +218,8 @@ impl SnapshotCopier {
             last_tick: None,
             whole: true,
             fills: 0,
+            soil_every: SOIL_EVERY.min(u64::from(sweep.max(1))),
+            tufts: Default::default(),
         }
     }
 
@@ -220,6 +229,7 @@ impl SnapshotCopier {
         self.last_tick = None;
         self.cursor = 0;
         self.whole = true;
+        self.tufts.reset();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -265,7 +275,7 @@ impl SnapshotCopier {
         } else {
             snap.pore_ranges.clear();
         }
-        let copy_soil = self.whole || self.fills.is_multiple_of(SOIL_EVERY) || snap.soil_copy == 0;
+        let copy_soil = self.whole || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
         self.fills += 1;
         if self.whole || n == 0 {
             snap.pore_ranges.clear();
@@ -294,8 +304,14 @@ impl SnapshotCopier {
         let f = &mut snap.flora;
         f.config.clone_from(flora.config);
         f.tick = flora.tick;
-        f.stands.clear();
-        f.stands.extend_from_slice(flora.stands);
+        if flora.field.is_empty() {
+            f.stands.clear();
+            f.stands.extend_from_slice(flora.stands);
+        } else {
+            // The field drawn as tufts among the stands (the view then omits the field).
+            self.tufts.update(flora, view.config.width, view.config.depth);
+            crate::voxel::tufts::merge_into(flora.stands, self.tufts.drawn(), &mut f.stands);
+        }
         f.ground.clone_from_slice_or_extend(flora.ground);
         f.ledger.clone_from(flora.ledger);
         f.cover.clone_from(flora.cover);
@@ -426,6 +442,9 @@ impl Mirror {
             cover: &f.cover,
             crowns: &f.crowns,
             burrs: &f.burrs,
+            // The ground-cover field travels as tufts among the stands (GROUNDCOVER-4,
+            // `SnapshotCopier::fill`), so the copy omits it.
+            field: cubarium_voxel_flora::GroundCover::none(),
         };
         let a = &snap.fauna;
         let fauna = FaunaView {

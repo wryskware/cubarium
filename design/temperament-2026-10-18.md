@@ -29,6 +29,7 @@ model is trained on its answers. Paid API calls need his go when it comes up.
 | 3 | How strong | **clearly visible, extremes about ±40%** (Wrysk, 2026-10-18: "works for me"). Each trait is a score in −1..+1 per animal (0 = today's rules) that scales its species' rule numbers up to ±40% (e.g. a hound's chase give-up 12–28 s around 20; a loftstrider's move-off 5–11 m around 8). My calls, his veto: founders spread over the whole range; a pup's nudge from its mother is about a tenth of the range. Both are knobs |
 | 4 | Do age and state shift it | **fixed for life** (Wrysk, 2026-10-18: "yeah A, fixed for life works."). The scores set each animal's baseline; the rules' existing state effects (hunger, wounds, age roaming, sleeping alone, §1.4) work on top. Learning from experience (a kicked animal turns shyer) is a possible later extra, not now |
 | 5 | Guard rails | **the ±40% cap plus fresh blood** (Wrysk, 2026-10-18: "sg"). Scores never leave −1..+1; about 1 birth in 10 draws a fresh score instead of copying its mother, so small groups like the pack keep variety. Selection otherwise runs free; if the web breaks, fix the world, not the dials. A switch turns inheritance off (every birth fresh) as a fallback. Knobs: fresh share 0.1, the switch |
+| 6 | A pack's single breeder | **one parent for now** (Wrysk, 2026-10-19: "A is fine for now"). Every birth has one parent, so there is no mating and no inbreeding today; the 1 in 10 fresh birth stands in for an outsider. When two-parent mixing comes (each trait from the mother or a mate, plus the nudge; with several packs), Wrysk's constraint: "any way we could not have oedipus incestual lineages in this game?" A mate is never close kin: a breeder pairs only with an outsider (a disperser from another family), as wolves do |
 
 ## 1. What the rules have today (TEMPER-MAP, 2026-10-18)
 
@@ -159,10 +160,27 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
 - Left unwired: `lie_up_wound` (its `hunt_again_wound` pair and a raw read at tactics.rs ~988
   would go out of step), `pack.chase_give_up_s` (old path, off under tactics), `test_floor`,
   `deep_alone_scale`, `attack_explore`, and the fits-no-axis knobs.
+- **Bellwing young inherit through the larva field** (BW-INHERIT, fauna SCHEMA 91). Each
+  larva cohort carries one real mother's scores (`larva::Cohort::mother`), never an average:
+  - `lay_eggs` gives a new cohort its layer's scores.
+  - When two cohorts merge, the merged one keeps b's mother with chance `b.count / (a.count +
+    b.count)`, else a's (`larva::pick_mother`, a weighted reservoir pick keyed on the host, the
+    tick and the merge, domain `DOMAIN_LARVA_MOTHER`). The ready pool (`ReadyPool::mother`)
+    makes the same pick when a ready cohort joins its remainder.
+  - Founding cohorts, and introduced ones given no mother, draw fresh, as founders do.
+  - `emerge` hands the cohort's or pool's mother to `newborn`, so `at_birth`'s nudge,
+    `fresh_share` and `inherit` apply; siblings from one cohort share a mother.
 - Known gaps:
-  - **Bellwing young don't inherit.** They emerge from the larva field, which carries no
-    mother, so each draws fresh. Fixing it needs scores on the larva field (a layout change).
   - Lanternjaw founders are buried eggs, so their hatchlings draw fresh, as founders do; later
     clutches carry the layer's scores.
 - Check: `config/lab/specs/temperament-ab.toml` (8 seeds × 2 h, wide terrarium, on vs all
-  amplitudes 0), job 1018-234721-temperament-ab-4362.
+  amplitudes 0), job 1018-235417-temperament-ab-efe9 (pinned f02542fa, before BW-INHERIT).
+  Result, 2026-10-19: no measurable difference in 2 h.
+  - End populations of every species are within seed noise. Kills by the small hunters
+    (lanternjaw 12 vs 9, seedporter 64 vs 70) are within noise too.
+  - The per-animal spread in moving share, feeding share and metres per awake minute is the
+    same in both arms.
+  - The Veilhounds never struck in either arm. They rested full the whole 2 h, gut fullness
+    ≥ 0.985, so the pack's hunting is untested at this length.
+  - Next: log each animal's scores in the vitals life log, then check score against
+    behaviour within the on arm.

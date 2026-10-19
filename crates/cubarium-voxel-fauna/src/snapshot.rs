@@ -222,7 +222,12 @@ use crate::{Fauna, FaunaConfig};
 //     crown and the observation's memory; `ColonyLedger` gains `defend_out`, the kill counts
 //     and `held_samples`; `FaunaLedger::foliage_bites_by_founder_plant` (state layout changes).
 // 93: COLONY after TEMPERAMENT — colony (90–92) merged onto temperament's 90; both layouts.
-pub const SCHEMA: u32 = 93;
+// 91: BW-INHERIT — `larva::Cohort::mother` and `larva::ReadyPool::mother` (each cohort's and
+//     pool's one mother, so bellwing young inherit): a state layout change.
+// 92: GC-PERCH — `PerchAnchor::Field` (a perch on a ground-cover field cell's layer, keyed by
+//     cell site and species): a saved perch may hold a variant older builds cannot read.
+// 94: COLONY after BW-INHERIT and GC-PERCH — both layouts, including colony state.
+pub const SCHEMA: u32 = 94;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

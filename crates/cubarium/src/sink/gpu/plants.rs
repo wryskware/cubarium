@@ -840,4 +840,82 @@ mod tests {
         let after = held(&mut r.tracker);
         assert!(edges.iter().all(|(_, n)| after.binary_search(n).is_ok()), "each neighbour recomposed");
     }
+
+    /// GROUNDCOVER-4 (GC4-TESTS): a ground-cover tuft is a plant to the tracker, so cover
+    /// crossing a face's draw never pops it: the tuft that appears arrives, nothing of it
+    /// shown at the tick and whole after `foliage_fade_s`; the tuft that goes leaves, still
+    /// shown at the tick and gone after the fade. Catches tuft cells drawn whole the tick
+    /// they appear or dropped the tick they go (no owner, or not tracked as plant cells).
+    #[test]
+    fn a_ground_cover_tuft_grows_in_when_cover_reaches_its_face_and_shrinks_out_when_it_leaves() {
+        use crate::voxel::tufts::Tufts;
+        use cubarium_voxel_flora::{CoverStock, FieldCell, GroundCover, Site};
+        let c = Config { width: 24, height: 32, depth: 8, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        for x in 0..i64::from(c.width) {
+            for z in 0..c.depth {
+                world.apply(Command::SetMaterial { x, y: 0, z, material: Material::Soil });
+            }
+        }
+        let flora = Flora::new(FloraConfig { step_every: 1, ..FloraConfig::default() });
+        let field = |cover: f64| -> GroundCover {
+            let stock = CoverStock {
+                species: Species::Springturf,
+                cover,
+                wood: 0.5 * cover,
+                foliage: 0.5 * cover,
+                reserve: 0.0,
+                mineral: 0.0,
+                aeration_stress: 0.0,
+                cured: false,
+                dry_s: 0.0,
+                defence: 0.0,
+                light: 0.0,
+                moisture: 1.0,
+                water_m3: 0.0,
+                parcel: 0.0,
+            };
+            let cell = FieldCell { site: Site { x: 12, y: 0, z: 4 }, faces: 1, stocks: vec![stock] };
+            serde_json::from_value(serde_json::json!({ "cells": [cell] })).expect("a field")
+        };
+        let mut stands = Stands::empty(c.width, c.height, c.depth);
+        stands.track_owners();
+        let mut tracker = PlantTracker::new(still_order(), FADE, c.width, c.height, c.depth);
+        let mut palette = Palette::new();
+        let master = vec![VoxelTexel::default(); (c.width * c.height * c.depth) as usize];
+        let mut list = PlantList::default();
+        let mut tufts = Tufts::default();
+        let view = world.view();
+        let mut tick = |t: u64, now: f64, cover: f64| -> Vec<(f64, bool)> {
+            let f = field(cover);
+            let fv = tufts.view(FloraView { field: &f, ..flora.view() }, c.width, c.depth);
+            stands.rebuild(&view, fv);
+            tracker.detect(&view, fv, &stands, &master, |_| false, &mut palette, t, now);
+            tracker.build(&mut palette, false, &mut list);
+            let epoch = list.epoch;
+            list.cells
+                .iter()
+                .map(|&cell| {
+                    let (_, _, _, dying, at) = unpack_cell(cell);
+                    (if at == SETTLED { f64::NEG_INFINITY } else { epoch + f64::from(at) }, dying)
+                })
+                .collect()
+        };
+
+        assert!(tick(1, 0.0, 0.0).is_empty(), "bare: no tuft");
+        let t0 = 0.05;
+        let arriving = tick(2, t0, 1.0);
+        assert!(!arriving.is_empty(), "full cover: the tuft is drawn");
+        assert!(arriving.iter().all(|&(at, dying)| !dying && at >= t0), "every cell arrives, from the tick on");
+        assert!(arriving.iter().all(|&(at, _)| scale(t0, at, false) == 0.0), "nothing of it shown at the tick");
+        assert!(arriving.iter().all(|&(at, _)| scale(t0 + FADE + 1e-3, at, false) == 1.0), "whole after the fade");
+
+        let t1 = 5.0;
+        tick(3, t0 + FADE + 0.1, 1.0);
+        let leaving = tick(4, t1, 0.0);
+        assert_eq!(leaving.len(), arriving.len(), "every cell still drawn, leaving");
+        assert!(leaving.iter().all(|&(at, dying)| dying && at >= t1), "every cell leaves, from the tick on");
+        assert!(leaving.iter().all(|&(at, _)| scale(t1, at, true) == 1.0), "all of it still shown at the tick");
+        assert!(leaving.iter().all(|&(at, _)| scale(t1 + FADE + 1e-3, at, true) == 0.0), "gone after the fade");
+    }
 }

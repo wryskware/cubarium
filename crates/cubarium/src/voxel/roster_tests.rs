@@ -17,7 +17,7 @@
 //! How many of each lineage a preset founds is the preset's business, not a test's: the
 //! only preset check here is that every live preset loads and resolves.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
 use cubarium_voxel_fauna::{Command, Fauna, FaunaConfig, Founder, StartingStores};
@@ -30,7 +30,7 @@ use super::model::ModelLibrary;
 const NEW: [Founder; 2] = [Founder::Capgnawer, Founder::Loftstrider];
 
 fn repo(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
+    crate::manifest_dir().join("../..").join(path)
 }
 
 /// A flat plain at 0.125 m with room for a 2.2 m-wide, 3.4 m-tall body.

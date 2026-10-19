@@ -97,6 +97,17 @@ pub struct Limits<'a> {
     pub deadline: Option<Instant>,
 }
 
+/// What a deadline is compared with: the wall clock. A test can put its own clock on its
+/// thread (`tests::set_clock`), one it moves on per read, so a deadline passes at a
+/// chosen check whatever the machine's speed.
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(clock) = tests::CLOCK.get() {
+        return clock();
+    }
+    Instant::now()
+}
+
 impl<'a> Limits<'a> {
     /// No clock, only the flag.
     pub fn new(cancel: &'a AtomicBool) -> Limits<'a> {
@@ -120,7 +131,7 @@ impl<'a> Limits<'a> {
         if self.cancel.load(Ordering::Relaxed) {
             return true;
         }
-        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+        if self.deadline.is_some_and(|d| now() >= d) {
             self.cancel.store(true, Ordering::Relaxed);
             return true;
         }
@@ -801,7 +812,15 @@ fn signed_turn(a: Vec2, b: Vec2) -> f64 {
 mod tests {
     use super::*;
     use crate::es::fixture::training_layouts;
+    use std::cell::Cell;
     use std::time::Duration;
+
+    thread_local!(pub(super) static CLOCK: Cell<Option<fn() -> Instant>> = const { Cell::new(None) });
+
+    /// Read deadlines on this thread against `clock` (`None`: the wall clock again).
+    pub(super) fn set_clock(clock: Option<fn() -> Instant>) {
+        CLOCK.set(clock);
+    }
 
     fn free(cancel: &AtomicBool) -> Limits<'_> {
         Limits::new(cancel)
@@ -884,24 +903,38 @@ mod tests {
     /// Review finding 1, at the episode level: a deadline that passes **while the rollout is
     /// running** must stop it. Before the repair the deadline was only read when a job was
     /// dequeued, so a long episode ran to completion however late it was.
+    ///
+    /// The clock is the test's: each read moves it one step on, and the deadline falls
+    /// between the third and fourth reads. The checks at ticks 0, 128 and 256 see time
+    /// left; the check at tick 384 sees it gone. Setup time on a loaded machine cannot
+    /// spend the budget before the first tick.
     #[test]
     fn a_deadline_that_passes_mid_episode_stops_the_rollout() {
+        use std::sync::OnceLock;
+        const STEP: Duration = Duration::from_secs(1);
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        thread_local!(static READS: Cell<u32> = const { Cell::new(0) });
+        fn stepping_clock() -> Instant {
+            let n = READS.with(|r| r.replace(r.get() + 1));
+            *BASE.get().expect("set") + STEP * n
+        }
+        let base = *BASE.get_or_init(Instant::now);
+        READS.with(|r| r.set(0));
+        set_clock(Some(stepping_clock));
+
         let cancel = AtomicBool::new(false);
         let l = &training_layouts()[0];
-        let started = Instant::now();
-        let limits = Limits::until(&cancel, started + Duration::from_millis(20));
+        let limits = Limits::until(&cancel, base + STEP * 5 / 2);
         let out = run(l, &Driver::Control(Control::NoIntake), 36_000, limits, "t");
+        set_clock(None);
         let err = out.expect_err("the deadline must stop it");
         assert!(err.is_cancelled());
-        assert!(
-            err.ticks() > 0,
-            "it had already simulated work, and that work is counted"
+        assert_eq!(
+            err.ticks(),
+            3 * CANCEL_CHECK_TICKS,
+            "it stops at the first check after the deadline, and the work before it is counted"
         );
-        assert!(err.ticks() < 36_000, "it did not run to the horizon");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "it stopped promptly"
-        );
+        assert_eq!(READS.with(Cell::get), 4, "the clock is read once per check");
         assert!(
             cancel.load(Ordering::Relaxed),
             "and it told the other workers"
