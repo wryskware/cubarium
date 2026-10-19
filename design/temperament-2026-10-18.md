@@ -174,4 +174,13 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
   - Lanternjaw founders are buried eggs, so their hatchlings draw fresh, as founders do; later
     clutches carry the layer's scores.
 - Check: `config/lab/specs/temperament-ab.toml` (8 seeds × 2 h, wide terrarium, on vs all
-  amplitudes 0), job 1018-234721-temperament-ab-4362.
+  amplitudes 0), job 1018-235417-temperament-ab-efe9 (pinned f02542fa, before BW-INHERIT).
+  Result, 2026-10-19: no measurable difference in 2 h.
+  - End populations of every species are within seed noise. Kills by the small hunters
+    (lanternjaw 12 vs 9, seedporter 64 vs 70) are within noise too.
+  - The per-animal spread in moving share, feeding share and metres per awake minute is the
+    same in both arms.
+  - The Veilhounds never struck in either arm. They rested full the whole 2 h, gut fullness
+    ≥ 0.985, so the pack's hunting is untested at this length.
+  - Next: log each animal's scores in the vitals life log, then check score against
+    behaviour within the on arm.
