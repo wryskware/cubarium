@@ -105,10 +105,14 @@ pub enum Phase {
     /// CALLS-REST: the menu lineages' intent records and decision inputs (their subject
     /// candidates), inside the observations (a brain's) and the reflexes (a heuristic's).
     FaunaIntent,
+    /// Inside `FaunaObserve`: the material cones' ray fans, fruit judgement included.
+    FaunaCone,
+    /// Inside `FaunaCone`: a fruit cone's judgement of a hit (`fruit_at_hit`).
+    FaunaConeFruit,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 56] = [
+    pub const ALL: [Phase; 58] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -165,6 +169,8 @@ impl Phase {
         Phase::FaunaLight,
         Phase::FaunaNectar,
         Phase::FaunaIntent,
+        Phase::FaunaCone,
+        Phase::FaunaConeFruit,
     ];
     pub const COUNT: usize = Phase::ALL.len();
 
@@ -243,6 +249,8 @@ impl Phase {
             Phase::FaunaLight => "      light and loom (part of reflexes)",
             Phase::FaunaNectar => "      nectar plume (part of reflexes)",
             Phase::FaunaIntent => "      intent records and subject candidates (part of observe and reflexes)",
+            Phase::FaunaCone => "      material cone ray fans (part of observe)",
+            Phase::FaunaConeFruit => "        fruit judgement at a cone hit (part of the cone)",
         }
     }
 }
@@ -307,10 +315,16 @@ pub enum Count {
     DrainOver,
     /// Of those, the cells it actually moved pore water out of.
     DrainMoved,
+    /// Rays the material cones marched.
+    ConeRays,
+    /// Cells those rays stepped through (the struck cell included).
+    ConeCells,
+    /// Of those, cells of empty air: no terrain, no free water, no occupancy at all.
+    ConeEmptyCells,
 }
 
 impl Count {
-    pub const ALL: [Count; 27] = [
+    pub const ALL: [Count; 30] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -338,6 +352,9 @@ impl Count {
         Count::VoidRunRebuilds,
         Count::DrainOver,
         Count::DrainMoved,
+        Count::ConeRays,
+        Count::ConeCells,
+        Count::ConeEmptyCells,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -374,6 +391,9 @@ impl Count {
             Count::VoidRunRebuilds => "void-run cache rebuilds",
             Count::DrainOver => "drain: damp cells over field capacity",
             Count::DrainMoved => "drain: cells that moved pore water",
+            Count::ConeRays => "cone: rays marched",
+            Count::ConeCells => "cone: cells stepped",
+            Count::ConeEmptyCells => "cone: empty-air cells stepped",
         }
     }
 }

@@ -97,17 +97,17 @@ pub(crate) struct Cache {
 
 /// Querying early must not move the heuristic caches' refresh timestamps. Keep
 /// separate copies, borrowing the existing query implementations by swapping only
-/// their derived caches for the duration of the observation pass.
+/// their derived caches for the duration of the observation pass. The walking route
+/// graphs are shared (ROUTE-GRAPH): they are kept current, not refreshed on a clock, so
+/// reading one early changes nothing a heuristic reads.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct QueryCaches {
-    routes: rustc_hash::FxHashMap<usize, (u64, std::sync::Arc<crate::encounter::RouteGraph>)>,
     air: Option<(u64, std::sync::Arc<crate::flight::OpenAir>)>,
     ledges: (Option<u64>, Vec<crate::Ledge>),
 }
 
 impl QueryCaches {
     fn swap(&mut self, fauna: &mut Fauna) {
-        std::mem::swap(&mut self.routes, &mut fauna.pack_routes);
         std::mem::swap(&mut self.air, &mut fauna.open_air);
         std::mem::swap(&mut self.ledges, &mut fauna.ledges);
     }

@@ -927,15 +927,14 @@ pub(crate) fn along_end(view: &VoxelView<'_>, a: &Animal, r: f64, want: f64, dx:
     }
 }
 
-/// EDGE: a cornered body's step away on its lineage's route graph (`teachers.route_refresh_s`):
+/// EDGE: a cornered body's step away on its lineage's route graph:
 /// toward the neighbour of its node whose centre is farthest from the point it flees, when
 /// that is farther than its own node's; else still. Off its graph, toward the first face of
 /// its own body's way back onto it ([`crate::RouteGraph::way_on`], out to
 /// `teachers.way_on_m`); with none, still.
 fn route_away(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, v: &Vigil, ring: f64) -> Option<Actions> {
     let founder = a.founder?;
-    let tc = fauna.config.teachers;
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let vm = view.config.voxel_m;
     let phys = *fauna.config.founder(founder);
     let body = phys.body_at(a.body);

@@ -2058,10 +2058,34 @@ pub(crate) fn ray_first_hit_cell_in<O: CellOccupancy>(
     dir: (f64, f64, f64),
     range: f64,
 ) -> Option<(f64, Fine, usize)> {
+    march(view, occupancy, observer_id, origin, dir, range, &mut MarchStats::default())
+}
+
+/// What a march stepped through, for the tick profile: cells, and of those the empty
+/// air (no terrain, no free water, no occupancy).
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct MarchStats {
+    pub rays: u64,
+    pub cells: u64,
+    pub empty: u64,
+}
+
+#[inline]
+fn march<O: CellOccupancy>(
+    view: &VoxelView<'_>,
+    occupancy: &O,
+    observer_id: u64,
+    origin: (f64, f64, f64),
+    dir: (f64, f64, f64),
+    range: f64,
+    stats: &mut MarchStats,
+) -> Option<(f64, Fine, usize)> {
     let c = view.config;
     let v = c.voxel_m;
     let (width, height, depth) = (i64::from(c.width), i64::from(c.height), i64::from(c.depth));
+    stats.rays += 1;
     for step in Dda::new(v, origin, dir, range) {
+        stats.cells += 1;
         let t = step.t_in;
         if step.y < 0 || step.y >= height {
             return None; // escaped upward or below the world: clear
@@ -2087,6 +2111,7 @@ pub(crate) fn ray_first_hit_cell_in<O: CellOccupancy>(
             }
         }
         if !occupancy.any(cell) {
+            stats.empty += u64::from(fill <= 0.0);
             continue;
         }
         if occupancy.other_body(cell, observer_id) {
@@ -2343,6 +2368,9 @@ pub(crate) fn cone_readings_in<O: CellOccupancy>(
     let band = manifest
         .cone_banded_to_mouth
         .then(|| body.mouth_layers(standing_y, view.config.voxel_m));
+    #[cfg(feature = "profile")]
+    let _cone = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaCone);
+    let mut stats = MarchStats::default();
     for (si, &centre_deg) in manifest.sector_centres_deg.iter().enumerate() {
         let (mut clear, mut hit, mut hit_prox) = (0u32, 0u32, 0.0f64);
         let (mut fol, mut fol_prox) = (0u32, 0.0f64);
@@ -2350,13 +2378,17 @@ pub(crate) fn cone_readings_in<O: CellOccupancy>(
         for &oyaw in manifest.ray_yaw_offsets_deg {
             for &opitch in manifest.ray_pitch_offsets_deg {
                 let dir = ray_direction(heading, centre_deg, oyaw, opitch);
-                match ray_first_hit_cell(view, occupancy, observer_id, origin, dir, range) {
+                match march(view, occupancy, observer_id, origin, dir, range, &mut stats) {
                     None => clear += 1,
                     Some((dist, fine, cell)) => {
                         let mut class = fine.coarse();
                         if let Some(fv) = fruit {
                             let terrain = fine == Fine::Terrain;
                             if class == Class::Foliage || terrain {
+                                #[cfg(feature = "profile")]
+                                let _fruit = cubarium_voxel::profile::start(
+                                    cubarium_voxel::profile::Phase::FaunaConeFruit,
+                                );
                                 class = if crate::flight::fruit_at_hit(view, fv, cell, terrain, origin, dir, dist) {
                                     Class::Foliage
                                 } else {
@@ -2409,6 +2441,14 @@ pub(crate) fn cone_readings_in<O: CellOccupancy>(
             },
         };
     }
+    #[cfg(feature = "profile")]
+    {
+        use cubarium_voxel::profile::{Count, add};
+        add(Count::ConeRays, stats.rays);
+        add(Count::ConeCells, stats.cells);
+        add(Count::ConeEmptyCells, stats.empty);
+    }
+    let _ = stats;
     ConeReading {
         valid: true,
         sectors,

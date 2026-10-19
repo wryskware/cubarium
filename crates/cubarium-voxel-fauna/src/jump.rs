@@ -230,7 +230,7 @@ pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &Flo
         return None;
     }
     let tc = fauna.config.teachers;
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let r = body.footprint_radius();
     let own = (r / v).ceil().max(0.0) as u32;
     let cols = if tc.way_on_m.is_finite() && tc.way_on_m > 0.0 { (tc.way_on_m / v).ceil() as u32 } else { 0 };
@@ -420,7 +420,7 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     let tc = fauna.config.teachers;
     let body = phys.body_at(a.body);
     let wade = phys.wade_depth_m(&body);
-    let graph = fauna.routes(view, founder, tc.route_refresh_s);
+    let graph = fauna.routes(view, founder);
     let r = body.footprint_radius();
     let own = (r / v).ceil().max(0.0) as u32;
     let headroom = body.headroom_voxels(v);
