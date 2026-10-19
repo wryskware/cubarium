@@ -5536,9 +5536,14 @@ fn n_pool_step(fauna: &mut Fauna) {
 /// factory registered breeds resting bodies, which is the pre-existing behaviour.
 fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
     if !fauna.births_enabled {
-        // COLONY C1: the anchored bodies return for the deaths. COLONY C2: whether the colony
-        // phase runs with births off (the larva field does not).
+        // COLONY C2: the anchored bodies return for their own phase and the deaths. A colony
+        // is a living body, so its phase (takes, brood, top-up, turnover, defence, abscond)
+        // runs with births off as every body's upkeep does; only its buds wait for births
+        // to be on ([`crate::colony::step`]). The larva field itself does not step.
         restore_anchored(fauna);
+        let mut unborn = Vec::new();
+        crate::colony::step(fauna, view, flora, &mut unborn);
+        debug_assert!(unborn.is_empty(), "a colony buds only with births on");
         // A dormant egg still hears, runs out of viability and dies to the litter with
         // births off; only its hatching waits for births to be on.
         let mut none = Vec::new();
@@ -6007,6 +6012,7 @@ pub(crate) fn newborn(
         stance: 0,
         bite: crate::LastBite::default(),
         anchor: None,
+        colony: crate::colony::ColonyStores::default(),
     }
 }
 
@@ -7664,8 +7670,12 @@ fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
                 fauna.ledger.pups_lost_other += 1;
             }
         }
-        // COLONY C2: an anchored body's corpse goes to its host site's litter (no carrion,
-        // no carcass record; colony plan §2). Until then it is buried as any body's.
+        // COLONY C2: an anchored body's corpse, its workers, brood and pool, goes to its host
+        // site's litter: no carrion and no carcass record (colony plan §2).
+        if crate::anchored(a) {
+            crate::colony::bury(fauna, flora, a, *cause);
+            continue;
+        }
         bury_corpse(fauna, flora, a, *cause);
     }
     // A host's riders are freed where it fell, whatever their size (parasite §5).

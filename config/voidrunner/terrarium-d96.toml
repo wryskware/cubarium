@@ -176,7 +176,11 @@ yield_by_food.nectar = 0.95
 # 384-m2 floor), so a world starts settled (was 6).
 founding_count = 36
 # Bellwing crowding (BW-CYCLE), off by default (Wrysk 2026-10-16: eaters should hold numbers;
-# cycles are fine). A switch to hold bellwings steady in unrelated runs: uncomment all three.
+# cycles are fine). A switch to hold bellwings steady in unrelated runs: uncomment all three,
+# and turn the tree-guard colonies off (`[fauna.colony] found_per_host = false`). With the
+# colonies on (COLONY C2, the default) the code's background larval death is 0.3/h
+# (8.3e-5/s) and the colonies carry the rest; a colony-off run without crowding restores the
+# old 0.55/h with `larva.death_per_s = 1.5e-4`.
 # larva.crowd_per_m2 = 0.5
 # larva.death_per_s = 2.78e-5
 # larva.founding_emerge_per_h = 17.0

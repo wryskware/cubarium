@@ -179,11 +179,16 @@ impl Landscape {
                 faces
             })
         });
+        // COLONY C3: the tree-guard colonies the seeder founds per host are left out. A
+        // placement re-places a walker on a face (`populate`, with no plant layer), and a
+        // colony exists only anchored to its host; these static, births-off walker episodes
+        // run without them until the trainer enumerates colonies (COLONY C5).
         let placements = founded
             .fauna
             .view()
             .animals
             .iter()
+            .filter(|a| !cubarium_voxel_fauna::anchored(a))
             .filter_map(|a| {
                 a.founder.map(|founder| Placement {
                     founder,

@@ -1276,6 +1276,12 @@ pub struct Animal {
     /// ([`anchored`]). `None` for every other body.
     #[serde(default)]
     pub anchor: Option<Anchor>,
+    /// **A colony's brood and swarm pool** (COLONY C2/C3, [`colony::ColonyStores`]): what
+    /// its kills and top-up made that is not yet workers, and the workers set aside for its
+    /// next bud. Counted in the stored totals and laid with the corpse. Empty for every
+    /// other body.
+    #[serde(default)]
+    pub colony: colony::ColonyStores,
 }
 
 /// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
@@ -1678,6 +1684,7 @@ impl Animal {
             + self.reproduction.escrow.map_or(0.0, |e| e.organic)
             + self.gut_seeds.total().organic
             + self.stomach.organic()
+            + self.colony.total().organic
     }
 
     /// Mineral in this body, its gut and the escrowed offspring's included.
@@ -1688,6 +1695,7 @@ impl Animal {
             + self.reproduction.escrow.map_or(0.0, |e| e.mineral)
             + self.gut_seeds.total().mineral
             + self.stomach.total().mineral
+            + self.colony.total().mineral
     }
 
     /// Energy in this body, its gut and the escrowed offspring's included.
@@ -1698,6 +1706,7 @@ impl Animal {
             + self.reproduction.escrow.map_or(0.0, |e| e.energy)
             + self.gut_seeds.total().energy
             + self.stomach.total().energy
+            + self.colony.total().energy
     }
 }
 
@@ -5987,9 +5996,8 @@ impl Fauna {
     /// `n_tissue` and `energy_density`, booked `introduced_*_in`, its lifespan drawn as any
     /// introduced body's. Installs no controller. Refused (`None`) when `host` is not a live
     /// larva host (a crowned vaulttree with leaf, or a standing vine), or the body is under
-    /// the colony's floor or not finite.
-    ///
-    /// COLONY C2: a nonzero swarm pool is refused until the pool exists.
+    /// the colony's floor or not finite, or its pool is negative or not finite. A swarm pool
+    /// (`start.pool_workers × worker_organic`) is introduced at the same tissue.
     pub fn introduce_colony(
         &mut self,
         world: &World,
@@ -6000,29 +6008,19 @@ impl Fauna {
         let view = world.view();
         let v = view.config.voxel_m;
         self.world_geometry = Some((f64::from(view.config.width) * v, v));
-        // COLONY C2: the pool.
-        if start.pool_workers != 0.0 {
-            return None;
-        }
         let fv = flora.view();
-        let (site, pose) = match host {
-            larva::LarvaHost::Stand(id) => {
-                let s = fv.stands.iter().find(|s| s.id == id).filter(|s| larva::stand_hosts(&fv, s))?;
-                let (lo, hi) = larva::crown_band(&fv, s)?;
-                let pose = Pose { y_m: 0.5 * (lo + hi), ..Pose::at_site(s.site, v) };
-                (s.site, pose)
-            }
-            larva::LarvaHost::Vine(id) => {
-                let root = fv.cover.vine(id)?.root;
-                (root, Pose::at_site(root, v))
-            }
-        };
+        if let larva::LarvaHost::Stand(id) = host {
+            fv.stands.iter().find(|s| s.id == id).filter(|s| larva::stand_hosts(&fv, s))?;
+        }
+        let (site, pose) = colony::anchor_pose(&fv, host, v)?;
         let founder = Founder::Colony;
         let sc = self.config.founder(founder).core;
         let body = start.workers * self.config.colony.worker_organic;
-        if !(body.is_finite() && body >= sc.body_min) {
+        let pool = start.pool_workers * self.config.colony.worker_organic;
+        if !(body.is_finite() && body >= sc.body_min) || !(pool.is_finite() && pool >= 0.0) {
             return None;
         }
+        let pool = larva::Books { organic: pool, mineral: sc.n_tissue * pool, energy: sc.energy_density * pool };
         let id = self.ledger.births;
         let animal = Animal {
             id,
@@ -6070,15 +6068,16 @@ impl Fauna {
             stance: 0,
             bite: LastBite::default(),
             anchor: Some(Anchor { host }),
+            colony: colony::ColonyStores { pool, ..colony::ColonyStores::default() },
         };
         self.ledger.births += 1;
         self.ledger.introduced += 1;
         if let Some(r) = &mut self.census_readout {
             r.introduced[founder.index()] += 1;
         }
-        self.ledger.introduced_organic_in += body;
-        self.ledger.introduced_mineral_in += animal.mineral;
-        self.ledger.introduced_energy_in += animal.energy;
+        self.ledger.introduced_organic_in += animal.stored_organic();
+        self.ledger.introduced_mineral_in += animal.stored_mineral();
+        self.ledger.introduced_energy_in += animal.stored_energy();
         self.insert(animal);
         Some(id)
     }
@@ -6087,10 +6086,12 @@ impl Fauna {
     /// colony of `world_found_workers` on every crowned vaulttree and every uncovered big
     /// vine; the colonies founded.
     ///
-    /// COLONY C3: founds none yet.
+    /// Hosts already guarded are skipped; a big vine counts as covered when a nest stands
+    /// within `forage_m` of its root, the nests just founded included. Each colony is
+    /// introduced ([`Fauna::introduce_colony`]: native-false, motherless) and given its
+    /// lineage's registered controller.
     pub fn found_colonies(&mut self, world: &World, flora: &Flora) -> usize {
-        let _ = (world, flora);
-        0
+        colony::found(self, world, flora)
     }
 
     pub fn view(&self) -> FaunaView<'_> {
@@ -6503,6 +6504,7 @@ impl Fauna {
             stance: 0,
             bite: LastBite::default(),
             anchor: None,
+            colony: colony::ColonyStores::default(),
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own

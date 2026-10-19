@@ -213,7 +213,9 @@ use crate::{Fauna, FaunaConfig};
 //     (the colony's anchor), `BodyActions::{focus, defend, release}`, `FaunaLedger::colony`
 //     and `LarvaLedger::{eaten_colony, eaten_colony_out}` (state layout changes). Old worlds
 //     are refused: always fresh. `FaunaConfig::colony` is named config.
-pub const SCHEMA: u32 = 90;
+// 91: COLONY C2/C3 — `Animal::colony` (a colony's brood stages and swarm pool, a state
+//     layout change). `ColonyTable::found_per_host` and `Founding::PerHost` are named config.
+pub const SCHEMA: u32 = 91;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -707,6 +709,7 @@ mod tests {
         stance: 0,
             bite: crate::LastBite::default(),
             anchor: None,
+            colony: crate::colony::ColonyStores::default(),
         }
     }
 

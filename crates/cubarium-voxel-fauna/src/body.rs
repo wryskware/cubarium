@@ -1930,6 +1930,11 @@ pub enum Founding {
     /// `founding_count` **packs** (roster R3, the chorister): each `pack_size` adults
     /// ([`Pack`]) with one pack id, the first the breeder, around a covered den.
     Pack,
+    /// **One per host** (COLONY C3, the tree-guard colony, colony plan §4): a colony of
+    /// `fauna.colony.world_found_workers` on every crowned vaulttree and every uncovered big
+    /// latticevine ([`crate::Fauna::found_colonies`]) while `fauna.colony.found_per_host` is
+    /// on; `founding_count` is not read.
+    PerHost,
 }
 
 /// Where a founding body goes ([`FounderPhysiology::founding_site`]). Both read the
@@ -3197,7 +3202,9 @@ impl FounderPhysiology {
             //   `body_max` twice the split (a placeholder ceiling, read by no colony rule);
             // - the life cap (§12.4, the coordinator's call 2026-10-18): a ~48 h median, drawn
             //   ×U[0.8, 1.2] as every body's ([`crate::draw_lifespan_ticks`]);
-            // - `founding_count` 0: no world founds colonies until a preset turns them on (C3).
+            // - founding `PerHost` (C3): one colony per crowned vaulttree and uncovered big
+            //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
+            //   stays 0 and is not read.
             Founder::Colony => {
                 let shredder = FounderPhysiology::placeholder(Founder::Blind);
                 let t = crate::colony::ColonyTable::default();
@@ -3217,6 +3224,7 @@ impl FounderPhysiology {
                     adult_height_m: 0.5,
                     active: crate::Activity::Always,
                     diet: crate::Diet::only(crate::Food::Larva),
+                    founding: crate::Founding::PerHost,
                     founding_count: 0,
                     hunter: None,
                     larva: None,

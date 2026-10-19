@@ -53,10 +53,13 @@ pub struct Larva {
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
     /// hatch-to-adult median (245 min), visible in an 8-h check.
     pub period_s: f64,
-    /// Background death rate, per second, whatever the crowding (parasitoids, disease).
-    /// 1.5e-4 (0.55/h), a constant set so emergence matched the adults of its day. With
-    /// crowding on (BW-CYCLE's steady setting) it is 2.78e-5 (0.1/h) and crowding carries the
-    /// rest.
+    /// Background death rate, per second, whatever the crowding (disease and the parasitoids
+    /// no body plays). 8.3e-5 (0.3/h) since COLONY C2 (`design/colony-plan-2026-10-18.md`
+    /// §3, `runs/bw-colony/read.txt` §6): the tree-guard colonies, on by default
+    /// (`fauna.colony.found_per_host`), take the parasitoid's role and carry the rest of the
+    /// old 1.5e-4 (0.55/h), which was set so emergence matched the adults of its day and is
+    /// the value to restore for a colony-off run. With crowding on (BW-CYCLE's steady
+    /// setting, colonies off) it is 2.78e-5 (0.1/h) and crowding carries the rest.
     pub death_per_s: f64,
     /// **Crowding** (BW-CYCLE): the death rate disease and parasitoids add, per second, when
     /// the lineage's larvae stand at [`Larva::crowd_per_m2`] over the world's floor; linear in
@@ -124,7 +127,7 @@ impl Larva {
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 0.5,
         period_s: 4.0 * 3600.0,
-        death_per_s: 1.5e-4,
+        death_per_s: 8.3e-5,
         crowd_death_per_s: 0.4 / 3600.0,
         crowd_per_m2: 0.0,
         emerge_body_fraction: 1.0,
@@ -356,7 +359,8 @@ impl Books {
 
 /// **The larva field's books** ([`crate::FaunaLedger::larva`]), cumulative. Over any
 /// interval, for each currency: field change = `eggs_in + founded_in + leaf_in −
-/// emerged_out − eaten_seedporter_out − eaten_browser_out − litter_out − respired`
+/// emerged_out − eaten_seedporter_out − eaten_browser_out − eaten_colony_out − litter_out −
+/// respired`
 /// (organic: `respired_out`; energy: `heat_out`; mineral: none respired).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LarvaLedger {
@@ -920,10 +924,34 @@ fn emerge(
 /// included, pro rata in all three currencies; booked `eaten_colony` and `eaten_colony_out`.
 /// `None` when the host holds nothing.
 ///
-/// COLONY C2: not taken yet (no colony kills in C1).
+/// The caller (the colony phase, [`crate::colony::step`]) owns what comes back: it is
+/// larval tissue leaving the field inside this layer, so nothing crosses a boundary here.
 pub fn colony_take(fauna: &mut Fauna, host: LarvaHost, fraction: f64) -> Option<Taken> {
-    let _ = (fauna, host, fraction);
-    None
+    let f = fraction.clamp(0.0, 1.0);
+    if !(f > 0.0) {
+        return None;
+    }
+    let h = fauna.larvae.hosts.get_mut(&host)?;
+    let mut got = Taken::default();
+    let mut count = 0.0;
+    for c in &mut h.cohorts {
+        let (n, t) = c.take_share(f);
+        count += n;
+        got.organic += t.organic;
+        got.mineral += t.mineral;
+        got.energy += t.energy;
+    }
+    h.cohorts.retain(|c| c.count > 1e-12 && c.organic > 0.0);
+    if h.cohorts.is_empty() {
+        fauna.larvae.hosts.remove(&host);
+    }
+    if !(got.organic > 0.0 || got.mineral > 0.0 || got.energy > 0.0) {
+        return None;
+    }
+    let l = &mut fauna.ledger.larva;
+    l.eaten_colony += count;
+    l.eaten_colony_out.add(got);
+    Some(got)
 }
 
 /// **A seedporter's bite of larvae** (LARVA §4): up to `want` organic of `host`'s hatched

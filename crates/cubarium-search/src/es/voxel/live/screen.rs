@@ -672,6 +672,9 @@ fn bodies_at_founding(p: &FounderPhysiology, as_producer: bool) -> f64 {
         Founding::Pack => n * p.pack.map_or(1, |k| k.pack_size) as f64,
         Founding::Clutches if as_producer => n * f64::from(p.core.reproduction.clutch_size.max(1)),
         Founding::Clutches => n,
+        // COLONY C3: the colonies are founded one per host, counted by no founding number;
+        // their corpses go to litter, never carrion, and they eat only larvae.
+        Founding::PerHost => 0.0,
     }
 }
 

@@ -215,7 +215,7 @@ fn founder_rows() -> Vec<Row> {
         r("larva_sight_m", "m", nonneg, "LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae)").prov("decision"),
         r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5)").optional().prov("decision"),
         r("larva.period_s", "s", Range::positive(), "LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h)").optional().log().prov("decision"),
-        r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (parasitoids, disease); 0.55/h, set so emergence matches the adults of its day; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
+        r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
         r("larva.crowd_death_per_s", "1/s", nonneg, "BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers").optional().log(),
         r("larva.crowd_per_m2", "larvae/m2 of floor", nonneg, "BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h)").optional().log(),
         r("larva.emerge_body_fraction", "x body_max", Range::positive(), "LARVA: an adult emerges at this body (adult insects do not grow)").optional().prov("decision"),
@@ -788,8 +788,9 @@ fn knob_rows() -> Vec<Row> {
     let mut rows = Vec::new();
 
     // `fauna.colony.*` (COLONY C1, `design/colony-plan-2026-10-18.md` §3): the tree-guard
-    // colony's numbers, the model's values. Read only by colony bodies. COLONY C2: search
-    // ranges, grades and provenance with the step that reads them.
+    // colony's numbers, the model's values (`runs/bw-colony/recommended.txt`, plan §3),
+    // read by the colony phase (`crate::colony::step`, COLONY C2/C3) and only by colony
+    // bodies.
     let c = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.colony.{path}"), unit, range, what)
     };
@@ -810,10 +811,11 @@ fn knob_rows() -> Vec<Row> {
         c("swarm_per_h", "1/h", nonneg, "COLONY: share of the excess over the split moved to the pool an hour"),
         c("deter_below", "fraction", fraction, "COLONY: the heuristic defends a bitten crown under this foliage fraction"),
         c("deter", "fraction", fraction, "COLONY: share of a foliage bite a defended crown withholds"),
-        c("leaf_m2_per_foliage", "leaf m2 per foliage unit", nonneg, "COLONY: leaf area per unit of edible foliage"),
+        c("leaf_m2_per_foliage", "leaf m2 per foliage unit", nonneg, "COLONY: leaf area per unit of edible foliage (0.42 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 55 m2)").prov("derived"),
         c("bud_range_m", "m", nonneg, "COLONY: how far a bud may go (0: anywhere, nearest first)"),
         c("big_vine_leaf", "x mean crowned vaulttree foliage", nonneg, "COLONY: a vine this leafy is founded on"),
         c("defend_cost", "workers per deterred bite", nonneg, "COLONY: what defending costs"),
+        // `found_per_host` (world founding per host, on by default) is a switch: no row.
     ]);
 
     // `fauna.predation.*`: predation-and-flight §2.

@@ -1106,6 +1106,16 @@ pub(crate) fn seed_pre_rolled_watched(
                 }
                 continue;
             }
+            // COLONY C3 (`design/colony-plan-2026-10-18.md` §4): the tree-guard colonies, one
+            // per crowned vaulttree and uncovered big vine, while `fauna.colony.found_per_host`
+            // is on (the default); `founding_count` is not read. Last in `Founder::ALL`, so the
+            // larvae are already on their hosts.
+            cubarium_voxel_fauna::Founding::PerHost => {
+                if fauna.config().colony.found_per_host {
+                    seeded.founders[founder.index()] += fauna.found_colonies(world, flora);
+                }
+                continue;
+            }
         }
         if want == 0 {
             continue;
@@ -2173,6 +2183,17 @@ pub fn accept(
     let mut out = Acceptance::default();
     for founder in Founder::ALL {
         let phys = *fauna.config().founder(founder);
+        // COLONY C3: a lineage founded per host (the tree-guard colony) is placed on its hosts
+        // and lives on their larvae, not on a walkable component's stock: no verdict to fail.
+        if phys.founding == cubarium_voxel_fauna::Founding::PerHost {
+            out.lineages[founder.index()] = LineageVerdict {
+                placed: av.animals.iter().filter(|a| a.founder == Some(founder)).count(),
+                accepted: true,
+                ratio: f64::INFINITY,
+                ..LineageVerdict::default()
+            };
+            continue;
+        }
         if wanted[founder.index()] == 0 && !av.animals.iter().any(|a| a.founder == Some(founder)) {
             out.lineages[founder.index()] = LineageVerdict {
                 accepted: true,
@@ -2266,7 +2287,8 @@ pub fn accept(
         // hunts stands in it (carrion, its diet, is nowhere at founding).
         let pack = phys.founding == cubarium_voxel_fauna::Founding::Pack;
         let wanted_bodies = match phys.founding {
-            cubarium_voxel_fauna::Founding::Clutches => 0,
+            // A colony is founded per host (COLONY C3), never as a placed body.
+            cubarium_voxel_fauna::Founding::Clutches | cubarium_voxel_fauna::Founding::PerHost => 0,
             cubarium_voxel_fauna::Founding::Pack => {
                 wanted[founder.index()] * phys.pack.map_or(0, |t| t.pack_size)
             }
@@ -3042,6 +3064,13 @@ fn colonies(
 
 #[cfg(test)]
 mod tests {
+
+    /// Bodies founded, the tree-guard colonies left out: they are founded one per host
+    /// whatever a preset's counts (COLONY C3, on by default), so "nothing else was founded"
+    /// reads the lineages a preset counts.
+    fn walkers(got: &Seeded) -> usize {
+        got.founders.iter().enumerate().filter(|(k, _)| *k != Founder::Colony.index()).map(|(_, n)| n).sum()
+    }
     use super::*;
     use cubarium_voxel::Config;
 
@@ -4077,7 +4106,7 @@ mod tests {
         let placed = got.founders[Founder::Capgnawer.index()];
         assert!((1..=6).contains(&placed), "up to the preset's six: {got:?}");
         assert_eq!(
-            got.founders.iter().sum::<usize>(),
+            walkers(&got),
             placed,
             "nothing else was founded: {got:?}"
         );
@@ -4171,7 +4200,7 @@ mod tests {
         let placed = got.founders[snail.index()];
         assert!((1..=8).contains(&placed), "up to the preset's eight: {got:?}");
         assert_eq!(got.shortfall[snail.index()], 8 - placed);
-        assert_eq!(got.founders.iter().sum::<usize>(), placed, "nothing else: {got:?}");
+        assert_eq!(walkers(&got), placed, "nothing else: {got:?}");
         let snails: Vec<Site> = fauna
             .view()
             .animals
@@ -4218,7 +4247,7 @@ mod tests {
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[bw.index()];
         assert!((1..=6).contains(&placed), "up to the preset's six: {got:?}");
-        assert_eq!(got.founders.iter().sum::<usize>(), placed, "nothing else: {got:?}");
+        assert_eq!(walkers(&got), placed, "nothing else: {got:?}");
 
         let fv = flora.view();
         let v = world.config().voxel_m;
@@ -4298,7 +4327,7 @@ mod tests {
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[sp.index()];
         assert!((1..=4).contains(&placed), "up to the preset's four: {got:?}");
-        assert_eq!(got.founders.iter().sum::<usize>(), placed, "nothing else: {got:?}");
+        assert_eq!(walkers(&got), placed, "nothing else: {got:?}");
 
         let fv = flora.view();
         let v = world.config().voxel_m;
@@ -4563,6 +4592,12 @@ mod tests {
             .collect();
         assert_eq!(bodies.len(), seeded.animals(), "every animal is a founder");
         for (id, founder) in bodies {
+            // A tree-guard colony (COLONY C3, founded per host) is no forager of the shared
+            // controller stage: its own phase drives it and its schema opens with its own
+            // `SelfColony`.
+            if founder == Founder::Colony {
+                continue;
+            }
             let intake = founder
                 .manifest()
                 .modules
