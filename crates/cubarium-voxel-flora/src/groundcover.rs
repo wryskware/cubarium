@@ -796,7 +796,9 @@ fn grow_stock(
                 dieback(s, g, sc.dieback * unpaid, e_v);
                 s.dry_s += dt;
                 if sc.cure_max_s > 0.0 && s.dry_s >= sc.cure_max_s {
-                    // The drought outlasted the dormancy: the viability rule takes it.
+                    // The drought outlasted the dormancy: the viability rule takes it. Its
+                    // cover is booked lost here, since the rule books the cover left (none).
+                    ledger.cover_lost[DeathCause::Drought.index()][si] += s.cover.max(0.0) * faces;
                     s.cover = 0.0;
                 }
                 return DeathCause::Drought;
