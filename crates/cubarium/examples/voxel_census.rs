@@ -657,6 +657,56 @@ struct SteerLog {
     tap: bool,
 }
 
+/// ROUTE-GRAPH's measurement: `CUB_TICK_LOG=FILE` writes one row a simulated minute — the
+/// ticks' wall time (mean, max, how many over 100 ms), the ticks it rained, and the walking
+/// graphs' cumulative cost (`Fauna::route_stats`).
+struct TickLog {
+    out: std::io::BufWriter<std::fs::File>,
+    ms: Vec<f64>,
+    raining: u64,
+}
+
+impl TickLog {
+    fn from_env() -> Option<TickLog> {
+        use std::io::Write as _;
+        let path = std::env::var("CUB_TICK_LOG").ok()?;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&path).expect("the tick log"));
+        writeln!(out, "minute,ticks,ms_mean,ms_max,ticks_over_100ms,raining_ticks,terrain_builds,terrain_s,terrain_max_s,checks,check_s,derives,derive_s")
+            .expect("the tick log");
+        Some(TickLog { out, ms: Vec::new(), raining: 0 })
+    }
+
+    fn tick(&mut self, ms: f64, sim: &Sim) {
+        self.ms.push(ms);
+        self.raining += u64::from(sim.world().view().is_raining());
+    }
+
+    fn minute(&mut self, minute: u64, sim: &Sim) {
+        use std::io::Write as _;
+        let n = self.ms.len().max(1) as f64;
+        let mean = self.ms.iter().sum::<f64>() / n;
+        let max = self.ms.iter().copied().fold(0.0, f64::max);
+        let over = self.ms.iter().filter(|&&m| m > 100.0).count();
+        let r = sim.fauna().route_stats();
+        let _ = writeln!(
+            self.out,
+            "{minute},{},{mean:.3},{max:.3},{over},{},{},{:.4},{:.4},{},{:.4},{},{:.4}",
+            self.ms.len(),
+            self.raining,
+            r.terrain_builds,
+            r.terrain_s,
+            r.terrain_max_s,
+            r.checks,
+            r.check_s,
+            r.derives,
+            r.derive_s
+        );
+        let _ = self.out.flush();
+        self.ms.clear();
+        self.raining = 0;
+    }
+}
+
 impl SteerLog {
     fn from_env(sim: &mut Sim) -> Option<SteerLog> {
         let path = std::env::var("CUB_STEER_LOG").ok()?;
@@ -880,6 +930,7 @@ fn run(
     let first_tick = tick;
     let mut steer_log = SteerLog::from_env(sim);
     let mut shredder_probe = sp_shredder_probe::Probe::new(sim);
+    let mut tick_log = TickLog::from_env();
     while tick < total_ticks {
         lj.before(sim);
         let attached_before = sim.fauna().view().ledger.riders_attached;
@@ -887,7 +938,11 @@ fn run(
         if vitals.is_some() && sim.fauna().census_readout().is_none() {
             sim.fauna_mut().set_census_readout(true);
         }
+        let stepped = std::time::Instant::now();
         sim.step();
+        if let Some(t) = tick_log.as_mut() {
+            t.tick(stepped.elapsed().as_secs_f64() * 1e3, sim);
+        }
         lj.after(sim, attached_before);
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
@@ -920,6 +975,9 @@ fn run(
                 vitals_time += start.elapsed();
             }
             print_row(minute, sim, ms, timing.patch_min);
+            if let Some(t) = tick_log.as_mut() {
+                t.minute(minute, sim);
+            }
             herd.minute(sim);
             spells.minute(sim, minute);
             phases.report(minute, sim, ms);

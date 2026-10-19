@@ -4472,6 +4472,10 @@ pub struct Fauna {
     /// [`Pack::route_refresh_s`]. Derived from the terrain, so not saved.
     #[serde(skip)]
     pack_routes: FxHashMap<usize, (u64, std::sync::Arc<encounter::RouteGraph>)>,
+    /// ROUTE-GRAPH's readout: what the walking graphs cost ([`Fauna::route_stats`]).
+    /// Session state: not saved.
+    #[serde(skip)]
+    route_stats: RouteStats,
     /// Per pack id: the route field to its target's face (the graph it was walked on,
     /// that face, the distances from it), recomputed when the graph is rebuilt or the
     /// target changes face. Not saved.
@@ -4953,6 +4957,22 @@ pub(crate) const WALK_SHUN_SLOTS: usize = 8;
 /// The most gut-seed void events [`Fauna`] keeps undrained.
 pub const SEED_VOID_LOG_MAX: usize = 65_536;
 
+/// ROUTE-GRAPH's readout ([`Fauna::route_stats`]): counts and wall seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RouteStats {
+    /// Walking graphs built from the world's terrain (every build, before ROUTE-GRAPH).
+    pub terrain_builds: u64,
+    pub terrain_s: f64,
+    /// The longest single build.
+    pub terrain_max_s: f64,
+    /// Per-tick water checks (kept-current graphs only).
+    pub checks: u64,
+    pub check_s: f64,
+    /// Graphs re-derived because a node's wadeability changed (kept-current graphs only).
+    pub derives: u64,
+    pub derive_s: f64,
+}
+
 /// A pack's cached route field to its target ([`Fauna::pack_path`]).
 #[derive(Clone, Debug)]
 pub(crate) struct PackPath {
@@ -5037,9 +5057,20 @@ impl Fauna {
                 return map.clone();
             }
         }
+        let t0 = std::time::Instant::now();
         let map = std::sync::Arc::new(self.config.walking_graph(view, &phys));
+        let took = t0.elapsed().as_secs_f64();
+        self.route_stats.terrain_builds += 1;
+        self.route_stats.terrain_s += took;
+        self.route_stats.terrain_max_s = self.route_stats.terrain_max_s.max(took);
         self.pack_routes.insert(founder.index(), (tick, map.clone()));
         map
+    }
+
+    /// ROUTE-GRAPH's readout: the walking graph builds (and, kept current, the water checks
+    /// and re-derivations) this session has cost.
+    pub fn route_stats(&self) -> RouteStats {
+        self.route_stats
     }
 
     /// Hunter `id`'s route field to node `goal` of `graph`, out to `max_steps`: cached
@@ -5197,6 +5228,7 @@ impl Fauna {
             seed_voids: Vec::new(),
             pack_events: Vec::new(),
             pack_routes: FxHashMap::default(),
+            route_stats: RouteStats::default(),
             open_air: None,
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
