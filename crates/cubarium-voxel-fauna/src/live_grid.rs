@@ -28,7 +28,7 @@ use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Sit
 
 use super::{
     BODY_BIT, Band, CellOccupancy, ENV_MASK, ENV_TRUNK, Fine, LayerDisc, POOL_BIT, StandDiscs, bands_of,
-    field_code, field_shows, pool_top_m,
+    field_disc, field_shows, pool_top_m,
 };
 
 /// A second body in a v2-cone cell.
@@ -573,17 +573,25 @@ impl LiveGrid {
                 }
             }
         }
-        // The field cells whose showing changed since the last lay: their own columns. A
-        // log that no longer reaches back rebuilds.
+        // The field cells whose showing changed since the last lay: every column their disc
+        // could cover, before or after (GROUNDCOVER-PARITY: a cell shows over its disc, no
+        // wider than the field's widest reach). A log that no longer reaches back rebuilds.
         let Some(changed) = fv.field.changes_since(self.field) else {
             for &col in &dirty {
                 self.mask[col] = false;
             }
             return false;
         };
+        let reach = cubarium_voxel_flora::field_reach_span(fv.config);
         for site in changed {
             if site.x < c.width && site.z < c.depth {
-                mark(&mut self.mask, site.z as usize * width as usize + site.x as usize, &mut dirty);
+                let (x, z, span) = (i64::from(site.x), i64::from(site.z), reach);
+                let (x0, xn) = if 2 * span + 1 >= width { (0, width) } else { (x - span, 2 * span + 1) };
+                for zz in (z - span).max(0)..=(z + span).min(depth - 1) {
+                    for xx in x0..x0 + xn {
+                        mark(&mut self.mask, zz as usize * width as usize + xx.rem_euclid(width) as usize, &mut dirty);
+                    }
+                }
             }
         }
         let env_dirty = dirty.len();
@@ -687,19 +695,23 @@ impl LiveGrid {
                 }
             }
         }
-        // Then the field cells on those columns, after every stand as in the whole build.
-        for &col in &dirty[..env_dirty] {
-            let (x, z) = ((col % width as usize) as u32, (col / width as usize) as u32);
-            for cell in fv.field.column(x).iter().filter(|cell| cell.site.z == z) {
-                let Some(sh) = cubarium_voxel_flora::GroundCover::shown_of(fv.config, cell) else {
-                    continue;
-                };
-                let code = field_code(&sh);
-                for y in sh.rows.0.max(1)..=sh.rows.1.min(height as i64 - 1) {
-                    let b = &mut self.cells[y as usize * plane + col];
-                    if *b & ENV_MASK == 0 {
-                        *b |= code;
-                    }
+        // Then the field cells whose discs may cover those columns, after every stand and in
+        // field order as in the whole build, each laid over the masked columns only.
+        if !fv.field.is_empty() && env_dirty > 0 {
+            let cols: Vec<(i64, u32)> = dirty[..env_dirty]
+                .iter()
+                .map(|&col| ((col % width as usize) as i64, (col / width as usize) as u32))
+                .collect();
+            let mut near: Vec<&cubarium_voxel_flora::FieldCell> = Vec::new();
+            crate::body::each_field_cell_near_dims(fv, c.width, c.depth, &cols, |cell, _| {
+                near.push(cell);
+                true
+            });
+            near.sort_unstable_by_key(|cell| cell.site);
+            near.dedup_by_key(|cell| cell.site);
+            for cell in near {
+                if let Some(sh) = cubarium_voxel_flora::GroundCover::shown_of(fv.config, cell) {
+                    lay_disc_in(c, &field_disc(&sh), &self.mask, &mut self.cells);
                 }
             }
         }

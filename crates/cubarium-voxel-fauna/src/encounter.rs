@@ -2660,27 +2660,44 @@ impl RouteMap {
     }
 
     /// Every face whose mouth takes from the ground-cover field cell `cell`
-    /// (GROUNDCOVER-3): its mouth covers the cell's column and, from that face's band, a
-    /// cover the diet accepts offers foliage above its grazing floor
-    /// ([`cubarium_voxel_flora::GroundCover::offer_in`], the live mouth's own read).
+    /// (GROUNDCOVER-3; reach GROUNDCOVER-PARITY): from that face's band and over its mouth
+    /// columns, a cover the diet accepts offers foliage above its grazing floor in a layer
+    /// whose disc reaches one of those columns
+    /// ([`cubarium_voxel_flora::GroundCover::offer_in_where`] with
+    /// [`crate::body::field_disc_covers`], the live mouth's own read): the faces a stand of
+    /// the cover's species and size on the cell's face would feed. Ascending face indices.
     pub fn faces_reaching_field(
         &self,
         fv: &FloraView<'_>,
+        view: &VoxelView<'_>,
         cell: &cubarium_voxel_flora::FieldCell,
         diet: Diet,
     ) -> Vec<usize> {
         let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
-        self.by_column
-            .get(&(cell.site.x, cell.site.z))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-            .iter()
-            .copied()
-            .filter(|&i| {
-                let band = mouth_crown_layers_at(self.faces[i].y, &self.body, self.voxel_m);
-                cubarium_voxel_flora::GroundCover::offer_in(fv.config, cell, &band, accept).is_some()
-            })
-            .collect()
+        let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
+        // No disc of the cell's covers reaches past this, at any size.
+        let span = cell.stocks.iter().map(|s| cubarium_voxel_flora::reach_span(fv.config, s.species)).max().unwrap_or(0);
+        let (sx, sz) = (i64::from(cell.site.x), i64::from(cell.site.z));
+        let xs = (2 * span + 1).min(width);
+        let mut judged: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+        let mut out = Vec::new();
+        for z in (sz - span).max(0)..=(sz + span).min(depth - 1) {
+            for k in 0..xs {
+                let x = (sx - span.min((width - 1) / 2) + k).rem_euclid(width);
+                for &i in self.by_column.get(&(x as u32, z as u32)).map(Vec::as_slice).unwrap_or(&[]) {
+                    if !judged.insert(i) {
+                        continue;
+                    }
+                    let band = mouth_crown_layers_at(self.faces[i].y, &self.body, self.voxel_m);
+                    let covers = |r: f64| crate::body::field_disc_covers(view, cell.site, r, &self.columns[i]);
+                    if cubarium_voxel_flora::GroundCover::offer_in_where(fv.config, cell, &band, accept, covers).is_some() {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     /// Every face whose mouth takes from a ground pool (litter, carrion) at `site`: the

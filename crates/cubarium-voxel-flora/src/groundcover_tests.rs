@@ -845,25 +845,33 @@ fn idx(world: &World, x: i64, y: u32) -> u32 {
     world.config().index(x, y, 0) as u32
 }
 
-/// **Root access on flat soil and at rock/soil edges** (Astra §9): on flat soil a face
-/// reaches each footprint column's top soil cell, its own at 1 and the others at the side
-/// weight, `x` wrapping at the world's edge; a rock face reaches only the soil column beside
-/// it, at the side weight, and nothing at all with no soil in reach; a neighbour whose soil
-/// tops one row lower (inside the window) is read there, one whose soil lies below the
-/// window is not; a side weight of zero keeps only the own column.
+/// **Root access on flat soil and at rock/soil edges** (Astra §9; GROUNDCOVER-PARITY: the
+/// stand's root box): on flat soil a face reaches every soil cell of each footprint column
+/// inside the window, its own column at 1 and the others at the side weight, `x` wrapping at
+/// the world's edge; a rock face reaches only the soil column beside it, at the side weight,
+/// and nothing at all with no soil in reach; a neighbour whose soil tops one row lower
+/// (inside the window) is read there, one whose soil lies below the window is not; a side
+/// weight of zero keeps only the own column.
 #[test]
-fn root_access_reads_top_soil_in_the_window_across_rock_and_soil_edges() {
+fn root_access_reads_the_root_box_soil_across_rock_and_soil_edges() {
     // Flat soil, 5 wide: the face at x0 wraps to x4.
     let flat = strip(&[Col::Soil(0.5); 5]);
     let got = access(&flat, face(0), 2, 1, 0.5);
-    let mut want = vec![(idx(&flat, 0, 2), 1.0), (idx(&flat, 1, 2), 0.5), (idx(&flat, 4, 2), 0.5)];
+    let mut want = Vec::new();
+    for y in 1..=2 {
+        want.extend([(idx(&flat, 0, y), 1.0), (idx(&flat, 1, y), 0.5), (idx(&flat, 4, y), 0.5)]);
+    }
     want.sort_by_key(|e| e.0);
     assert_eq!(got, want, "flat soil, wrapped footprint");
-    assert_eq!(access(&flat, face(2), 2, 1, 0.0), vec![(idx(&flat, 2, 2), 1.0)], "side weight 0");
+    let mut own = vec![(idx(&flat, 2, 2), 1.0), (idx(&flat, 2, 1), 1.0)];
+    own.sort_by_key(|e| e.0);
+    assert_eq!(access(&flat, face(2), 2, 1, 0.0), own, "side weight 0");
 
     // Rock between soil and void: x0 soil, x1 rock, x2 void, x3 rock, x4 void.
     let edge = strip(&[Col::Soil(0.5), Col::Rock, Col::Void, Col::Rock, Col::Void]);
-    assert_eq!(access(&edge, face(1), 2, 1, 0.5), vec![(idx(&edge, 0, 2), 0.5)], "a rock face drinks from the soil beside it");
+    let mut beside = vec![(idx(&edge, 0, 2), 0.5), (idx(&edge, 0, 1), 0.5)];
+    beside.sort_by_key(|e| e.0);
+    assert_eq!(access(&edge, face(1), 2, 1, 0.5), beside, "a rock face drinks from the soil beside it");
     assert!(access(&edge, face(3), 2, 1, 0.5).is_empty(), "bare rock with no soil in reach: nothing");
 
     // A step: x1's soil tops at y = 1 (one row under the face at y = 2: inside a 2-deep
@@ -874,7 +882,7 @@ fn root_access_reads_top_soil_in_the_window_across_rock_and_soil_edges() {
     }
     fill(&mut step, 1, 1, Material::Soil, 0.3);
     let got = access(&step, face(2), 2, 1, 0.5);
-    let mut want = vec![(idx(&step, 2, 2), 1.0), (idx(&step, 1, 1), 0.5)];
+    let mut want = vec![(idx(&step, 2, 2), 1.0), (idx(&step, 2, 1), 1.0), (idx(&step, 1, 1), 0.5)];
     want.sort_by_key(|e| e.0);
     assert_eq!(got, want, "the lower neighbour read inside the window, the bare one not");
     assert_eq!(access(&step, face(2), 1, 1, 0.5), vec![(idx(&step, 2, 2), 1.0)], "a 1-deep window misses the lower soil");
@@ -909,7 +917,7 @@ fn a_rock_cushion_drinks_from_the_wet_pocket_beside_it_and_from_nothing_on_bare_
     assert!(seed(&mut flora, &world, face(1), CUSHION, c.species(CUSHION).wood_max));
     flora.step(&mut world);
     let s = *flora.field.cell_at(face(1)).unwrap().stock(CUSHION).unwrap();
-    // Reached: x0 top soil (a_wet) and x2 top soil (0), each at weight 0.5.
+    // Reached: x0's soil (a_wet) and x2's (0), every cell at weight 0.5.
     let mean = (0.5 * a_wet + 0.5 * 0.0) / 1.0;
     let want_mu = c.species(CUSHION).moisture_at(mean);
     assert!(close(s.moisture, want_mu, 1e-9), "μ {} from the weighted mean {mean}, want {want_mu}", s.moisture);
@@ -917,7 +925,7 @@ fn a_rock_cushion_drinks_from_the_wet_pocket_beside_it_and_from_nothing_on_bare_
     let v = world.view();
     assert!(v.pore_at(0, 2, 0) < wet_before, "the wet pocket's top cell gave water");
     assert_eq!(v.pore_at(2, 2, 0), dry_before, "nothing from the column at the wilting point");
-    assert_eq!(v.pore_at(0, 1, 0), wet_below, "only the top soil cell of the column is reached");
+    assert!(v.pore_at(0, 1, 0) < wet_below, "the cell under it, in the root box, gave water too");
 
     // Own column weighs 1, the other 0.5: turf on soil at the wilting point beside a wet
     // column and a void reads (1 · 0 + 0.5 · a_wet) / 1.5, not the even mean a_wet / 2.

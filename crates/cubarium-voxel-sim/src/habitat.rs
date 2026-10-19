@@ -1928,7 +1928,7 @@ fn food_faces(
     }
     // The ground-cover field's cells (GROUNDCOVER-3): reach reads the cells themselves.
     for cell in fv.field.cells() {
-        faces.extend(map.faces_reaching_field(fv, cell, diet).into_iter().map(|i| map.faces[i]));
+        faces.extend(map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.faces[i]));
     }
     for g in fv.ground.iter() {
         if (diet.eats(Food::Litter) && g.litter > 0.0)
@@ -2116,7 +2116,7 @@ fn food_on(
             continue;
         }
         let comps: std::collections::BTreeSet<usize> =
-            map.faces_reaching_field(fv, cell, diet).into_iter().map(|i| map.components[i]).collect();
+            map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.components[i]).collect();
         if comps.is_empty() {
             continue;
         }

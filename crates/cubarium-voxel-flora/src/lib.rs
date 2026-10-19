@@ -82,6 +82,8 @@ pub mod groundcover_spread;
 mod groundcover_tests;
 #[cfg(test)]
 mod groundcover_consumer_tests;
+#[cfg(test)]
+mod groundcover_parity_tests;
 pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
@@ -108,7 +110,8 @@ pub use layers::{
 };
 pub use step::upkeep_factor;
 pub use groundcover::{
-    CoverStock, CoverTotals, FieldCell, FieldCursor, GroundCover, SeedDensity, Shown, stock_reach,
+    CoverStock, CoverTotals, FieldCell, FieldCursor, GroundCover, SeedDensity, Shown, field_reach_span,
+    reach_span, stock_reach, stock_reach_where,
 };
 pub use step::pollinated_share;
 /// The germination predicate the model itself uses, gate by gate, for a caller outside a

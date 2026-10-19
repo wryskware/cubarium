@@ -5318,7 +5318,9 @@ pub(crate) fn browse_factors(
             return (1.0, handling);
         }
         let layers = body::mouth_crown_layers(site_y, geometry, view.config.voxel_m);
-        let (edible, full) = fv.field.reach_of(fv.config, cell, species, Some(&layers));
+        // Over the layers whose discs reach the mouth, as a stand's reachable layers are.
+        let covers = |r: f64| body::field_disc_covers(view, cell, r, cols);
+        let (edible, full) = fv.field.reach_of_where(fv.config, cell, species, Some(&layers), covers);
         let share = if full > 0.0 { (edible / full).clamp(0.0, 1.0) } else { 1.0 };
         return (share.powf(p), handling);
     }

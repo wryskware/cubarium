@@ -44,13 +44,14 @@
 //!   water deeper than the species' `drown_depth_m` kills cover at
 //!   [`FloraConfig::groundcover_drown_per_s`] (a rate, not a kill switch); the root reads
 //!   and the drink wants.
-//! - **Drink** (D5, WATER-TABLE (b)): each stock reads the **top soil bucket** its roots
-//!   reach in each column of its footprint through **explicit precomputed root-access
-//!   weights** (Astra §9): for every column within the species' `rooting_radius` of the
-//!   face, the highest `Material::Soil` cell inside the root window (the support row and the
-//!   `rooting_depth − 1` rows under it) names the bucket — the run's top bucket where the run
-//!   tops inside the window, which is the flat and hollow case — at weight 1 for the face's
-//!   own column and [`FloraConfig::groundcover_root_side_weight`] for the others. A
+//! - **Drink** (D5): each stock reads the soil its roots reach in each column of its
+//!   footprint through **explicit precomputed root-access weights** (Astra §9): for every
+//!   column within the species' `rooting_radius` of the face, every `Material::Soil` cell
+//!   inside the root window (the support row and the `rooting_depth − 1` rows under it) — a
+//!   stand's root box on that face (GROUNDCOVER-PARITY; reading only each column's top cell
+//!   cured the field early and woke it in one sweep) — at weight 1 for the face's own column
+//!   and [`FloraConfig::groundcover_root_side_weight`] for the others (1: a stand's equal
+//!   weights). A
 //!   rock-supported cushion thus drinks from the soil pocket beside it and from nothing on
 //!   bare rock; cover beside a wet pocket reads it at its weight. `μ` is the species' ramp of
 //!   the weighted mean available water; the waterlogged share is the weighted share of
@@ -672,6 +673,25 @@ pub fn stock_reach(
     s: &CoverStock,
     band: Option<&std::ops::RangeInclusive<i64>>,
 ) -> (f64, f64) {
+    stock_reach_where(config, site, faces, s, band, |_| true)
+}
+
+/// [`stock_reach`] over only the foliage layers whose **disc** a mouth reaches
+/// (GROUNDCOVER-PARITY): `covers(radius_v)` says whether a layer disc of `radius_v` voxels
+/// around the cell's own column covers one of the mouth's columns — the test a stand's layer
+/// disc of that radius on that face passes (the fauna's `disc_covers`; [`reach_span`] bounds
+/// where to look). The layers' radii are a stand's
+/// at the stock's per-occupied-face base ([`stand_in`]), so a cell is offered to the mouth
+/// positions a stand of its species and size on its face would be. `|_| true` is
+/// [`stock_reach`].
+pub fn stock_reach_where(
+    config: &FloraConfig,
+    site: Site,
+    faces: u32,
+    s: &CoverStock,
+    band: Option<&std::ops::RangeInclusive<i64>>,
+    covers: impl Fn(f64) -> bool,
+) -> (f64, f64) {
     let a = s.cover * f64::from(faces);
     if !(a > 0.0) {
         return (0.0, 0.0);
@@ -680,7 +700,7 @@ pub fn stock_reach(
     let (mut edible, mut full, mut whole) = (0.0, 0.0, 0.0);
     for l in crate::layer_iter(config, &st, config.voxel_m).filter(|l| l.kind.bears_foliage()) {
         whole += l.stock - l.floor;
-        if band.is_some_and(|b| !b.contains(&l.cell)) {
+        if band.is_some_and(|b| !b.contains(&l.cell)) || !covers(l.radius_v) {
             continue;
         }
         edible += l.edible();
@@ -693,6 +713,30 @@ pub fn stock_reach(
     // residue at the floors is dust, as a layer's is.
     let whole = if whole > crate::layers::EDIBLE_DUST { whole } else { 0.0 };
     (edible.min(whole) * a, full * a)
+}
+
+/// **The widest disc span a field stock of `species` reaches** (GROUNDCOVER-PARITY), in whole
+/// cells: `floor` of its widest foliage layer's radius (over every profile stage) at its
+/// widest crown radius (`crown_radius_m`, either end), in voxels of `config.voxel_m`. A stand
+/// of the species never spreads a layer disc wider, at any size, so a consumer looking for
+/// the field cells whose discs may cover a column looks this far around it. 0 for a species
+/// with no foliage layer.
+pub fn reach_span(config: &FloraConfig, species: Species) -> i64 {
+    let sc = config.species(species);
+    let crown = sc.crown_radius_m[0].max(sc.crown_radius_m[1]).max(0.0) / config.voxel_m;
+    sc.profile
+        .iter()
+        .flat_map(|p| p.layers.iter())
+        .filter(|l| l.kind.bears_foliage())
+        .map(|l| (l.radius * crown).max(0.0).floor() as i64)
+        .max()
+        .unwrap_or(0)
+}
+
+/// [`reach_span`] over every species the field holds ([`in_field`]): how far around a
+/// column any field cell's disc may reach. 0 with the switch off.
+pub fn field_reach_span(config: &FloraConfig) -> i64 {
+    Species::ALL.iter().filter(|&&s| in_field(config, s)).map(|&s| reach_span(config, s)).max().unwrap_or(0)
 }
 
 /// **How the occupancy shows one cell** (plan §3.6): the rows its covers' foliage layers
@@ -709,6 +753,26 @@ pub struct Shown {
     pub rows: (i64, i64),
     /// Some cover holds foliage above its grazing floor.
     pub foliage: bool,
+    /// **The disc it shows over** (GROUNDCOVER-PARITY): the columns at offsets `(dx, dz)`
+    /// from the cell's own with `dx² + dz² ≤ reach2`, `floor(r²)` of its widest foliage
+    /// layer's disc radius `r` in voxels — exactly the integer disc a stand's layer of that
+    /// radius on this face covers (0: the cell's own column only). The rows are the union of
+    /// its layers' rows, laid over that one disc.
+    pub reach2: u32,
+}
+
+impl Shown {
+    /// The disc's span in whole cells, `floor(√reach2)`.
+    pub fn span(&self) -> i64 {
+        let mut r = (f64::from(self.reach2)).sqrt() as i64;
+        while r * r > i64::from(self.reach2) {
+            r -= 1;
+        }
+        while (r + 1) * (r + 1) <= i64::from(self.reach2) {
+            r += 1;
+        }
+        r
+    }
 }
 
 /// A consumer's place in a field's change log ([`GroundCover::changes_since`]).
@@ -800,8 +864,21 @@ impl GroundCover {
         species: Species,
         band: Option<&std::ops::RangeInclusive<i64>>,
     ) -> (f64, f64) {
+        self.reach_of_where(config, site, species, band, |_| true)
+    }
+
+    /// [`GroundCover::reach_of`] over only the layers whose disc reaches the mouth
+    /// ([`stock_reach_where`]).
+    pub fn reach_of_where(
+        &self,
+        config: &FloraConfig,
+        site: Site,
+        species: Species,
+        band: Option<&std::ops::RangeInclusive<i64>>,
+        covers: impl Fn(f64) -> bool,
+    ) -> (f64, f64) {
         self.cell_at(site)
-            .and_then(|c| c.stock(species).map(|s| stock_reach(config, c.site, c.faces, s, band)))
+            .and_then(|c| c.stock(species).map(|s| stock_reach_where(config, c.site, c.faces, s, band, &covers)))
             .unwrap_or((0.0, 0.0))
     }
 
@@ -828,9 +905,22 @@ impl GroundCover {
         band: &std::ops::RangeInclusive<i64>,
         accept: impl Fn(Species) -> bool,
     ) -> Option<(Species, f64, f64)> {
+        Self::offer_in_where(config, c, band, accept, |_| true)
+    }
+
+    /// [`GroundCover::offer_in`] over only the layers whose disc reaches the mouth
+    /// (`covers(radius_v)`, [`stock_reach_where`]): a mouth's offer from a cell off its own
+    /// columns, as from a stand on that face.
+    pub fn offer_in_where(
+        config: &FloraConfig,
+        c: &FieldCell,
+        band: &std::ops::RangeInclusive<i64>,
+        accept: impl Fn(Species) -> bool,
+        covers: impl Fn(f64) -> bool,
+    ) -> Option<(Species, f64, f64)> {
         let mut best: Option<(Species, f64, f64)> = None;
         for s in c.stocks.iter().filter(|s| s.foliage > 0.0 && accept(s.species)) {
-            let (edible, _) = stock_reach(config, c.site, c.faces, s, Some(band));
+            let (edible, _) = stock_reach_where(config, c.site, c.faces, s, Some(band), &covers);
             if !(edible > 0.0) {
                 continue;
             }
@@ -867,14 +957,19 @@ impl GroundCover {
     pub fn shown_of(config: &FloraConfig, cell: &FieldCell) -> Option<Shown> {
         let mut rows: Option<(i64, i64)> = None;
         let mut foliage = false;
+        let mut reach2 = 0u32;
         for s in cell.stocks.iter().filter(|s| s.cover > 0.0) {
             let st = stand_in(config, cell.site, cell.faces, s);
             for l in crate::layer_iter(config, &st, config.voxel_m).filter(|l| l.kind.bears_foliage()) {
                 rows = Some(rows.map_or(l.cells, |(lo, hi)| (lo.min(l.cells.0), hi.max(l.cells.1))));
                 foliage |= l.edible() > 0.0;
+                let r2 = (l.radius_v * l.radius_v).floor();
+                if r2.is_finite() && r2 > 0.0 {
+                    reach2 = reach2.max(r2.min(f64::from(u32::MAX)) as u32);
+                }
             }
         }
-        rows.map(|rows| Shown { site: cell.site, rows, foliage })
+        rows.map(|rows| Shown { site: cell.site, rows, foliage, reach2 })
     }
 
     /// The end of the change log: a consumer that has laid every cell as it stands now
@@ -1059,9 +1154,13 @@ fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'
 }
 
 /// **One face's root access** into `out`: for every column within `radius` of `site`
-/// (`x` wrapping, `z` clipped), the highest soil cell in the root window — rows
-/// `site.y + 1 − depth ..= site.y` — names the bucket the roots drink from in that column,
-/// at weight 1 for the face's own column and `side` for the rest. Columns with no soil in
+/// (`x` wrapping, `z` clipped), **every** soil cell in the root window — rows
+/// `site.y + 1 − depth ..= site.y`, top down — at weight 1 for the face's own column and
+/// `side` for the rest. That is a stand's root box on the same face (`step::read_root_box`:
+/// the same cells; at `side` 1 the same equal weights), so the field's moisture, its
+/// saturated share, its drink split and its cure clock read the water a stand there reads
+/// (GROUNDCOVER-PARITY: reading only each column's top soil cell made the field cure early
+/// and wake in one sweep, the top cell drying and wetting first). Columns with no soil in
 /// the window give nothing. Public for the test pass.
 pub fn root_access_into(view: &VoxelView<'_>, site: Site, depth: u32, radius: u32, side: f64, out: &mut Vec<(u32, f64)>) {
     let c = view.config;
@@ -1086,7 +1185,6 @@ pub fn root_access_into(view: &VoxelView<'_>, site: Site, depth: u32, radius: u3
                 let i = c.index(x, y, z as u32);
                 if view.material[i] == Material::Soil {
                     out.push((i as u32, w));
-                    break;
                 }
             }
         }
