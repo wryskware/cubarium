@@ -226,9 +226,6 @@ fn three_equal_layers_merged_on_one_host_each_end_as_mother_about_a_third_of_the
 /// **The same law when the layings fall on one tick** (BW-INHERIT): several bellwings may lay
 /// on one full host in the same tick; each larva's mother should still be equally likely.
 #[test]
-#[ignore = "BW-INHERIT defect: insert_cohort keys every merge on (host, tick, merge index from 0), \
-            so two layings on one host in one tick reuse one draw; A ends as mother ~1/2 and B ~1/6 \
-            instead of 1/3 each"]
 fn three_equal_layers_merged_on_one_host_in_one_tick_each_end_as_mother_about_a_third_of_the_time() {
     let trials = 900;
     let shares = three_way_shares(false, trials);

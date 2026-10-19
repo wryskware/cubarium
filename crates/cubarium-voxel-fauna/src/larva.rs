@@ -539,18 +539,21 @@ fn insert_cohort(
     if anchor.is_some() {
         h.anchor = anchor;
     }
+    // The host's larvae before this insert key its merges' picks, so two layings on one host
+    // in one tick draw apart (as a pool join keys on the pool's count).
+    let before = h.cohorts.iter().map(|c| c.count).sum::<f64>().to_bits();
     h.cohorts.push(cohort);
     // Oldest first; merge the two oldest while there are too many.
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
     let most = t.cohorts_max.max(1) as usize;
     let tick = fauna.tick;
-    let mut merge = 0u64;
+    let mut merge = before.rotate_left(17);
     while h.cohorts.len() > most {
         let b = h.cohorts.remove(1);
         let a = &mut h.cohorts[0];
         let n = a.count + b.count;
         a.mother = pick_mother((a.mother, a.count), (b.mother, b.count), host_key(host), tick, merge);
-        merge += 1;
+        merge = merge.wrapping_add(1);
         a.age_s = if n > 0.0 { (a.age_s * a.count + b.age_s * b.count) / n } else { a.age_s.max(b.age_s) };
         a.unfed_s = if n > 0.0 { (a.unfed_s * a.count + b.unfed_s * b.count) / n } else { a.unfed_s.max(b.unfed_s) };
         a.count = n;
