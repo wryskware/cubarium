@@ -26,15 +26,13 @@ use crate::{Fauna, Founder};
 const CELL_M: f64 = 1.0;
 /// At most this many cells per lineage: the cell grows on a vast floor.
 const MAX_CELLS: f64 = 4096.0;
-/// A clutch entry's `id`: no body's.
-const NO_BODY: u64 = u64::MAX;
-
 #[derive(Clone, Copy, Debug)]
 struct Item {
     x: f64,
     z: f64,
     weight: u32,
-    id: u64,
+    /// The body's id; `None` for a clutch, so no `me` ever excludes eggs.
+    id: Option<u64>,
 }
 
 /// One picture of the lineages' bodies and waiting clutches, bucketed by cell.
@@ -83,12 +81,12 @@ impl NestIndex {
         let mut keyed: Vec<(Founder, usize, Item)> = Vec::with_capacity(fauna.animals.len() + fauna.clutches.len());
         for a in &fauna.animals {
             if let Some(f) = a.founder {
-                keyed.push((f, index.cell_of(a.pose.x, a.pose.z), Item { x: a.pose.x, z: a.pose.z, weight: 1, id: a.id }));
+                keyed.push((f, index.cell_of(a.pose.x, a.pose.z), Item { x: a.pose.x, z: a.pose.z, weight: 1, id: Some(a.id) }));
             }
         }
         for c in fauna.clutches.iter().filter(|c| c.dormancy.is_none()) {
             let (x, z) = clutch_point(c, voxel);
-            keyed.push((c.lineage, index.cell_of(x, z), Item { x, z, weight: c.count, id: NO_BODY }));
+            keyed.push((c.lineage, index.cell_of(x, z), Item { x, z, weight: c.count, id: None }));
         }
         let mut lineages = 0;
         for (f, _, _) in &keyed {
@@ -108,7 +106,7 @@ impl NestIndex {
             starts[k] += starts[k - 1];
         }
         let mut fill = starts.clone();
-        let blank = Item { x: 0.0, z: 0.0, weight: 0, id: NO_BODY };
+        let blank = Item { x: 0.0, z: 0.0, weight: 0, id: None };
         let mut items = vec![blank; keyed.len()];
         for (f, cell, item) in keyed {
             let b = bucket(&index.slot, f, cell);
@@ -157,7 +155,7 @@ impl NestIndex {
                 for col in c0..=c1 {
                     let b = slot * cells + (row * self.cols + col.rem_euclid(self.cols)) as usize;
                     for it in &self.items[self.starts[b] as usize..self.starts[b + 1] as usize] {
-                        if it.id != me && near(it.x, it.z) {
+                        if it.id != Some(me) && near(it.x, it.z) {
                             n += u64::from(it.weight);
                         }
                     }

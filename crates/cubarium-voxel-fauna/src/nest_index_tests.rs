@@ -434,12 +434,8 @@ fn open_and_close_reset_the_grid() {
     f.nest.close();
 }
 
-/// A latent disagreement: a clutch entry in the grid carries `id = u64::MAX`, so a query
-/// whose `me` is `u64::MAX` drops every waiting egg the grid holds, which the scan counts.
-/// No caller passes such an id today (every `me` is a body's id); left ignored for the
-/// parent to decide.
+/// A clutch is nobody's: even `me == u64::MAX` must not drop the grid's waiting eggs.
 #[test]
-#[ignore = "NEST-INDEX: me == u64::MAX drops the grid's clutches; see the report"]
 fn me_of_u64_max_still_counts_clutches() {
     let w = ring12();
     let v = w.view();
