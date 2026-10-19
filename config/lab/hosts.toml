@@ -10,6 +10,11 @@ progress_s = 60       # kind progress cadence and liveness checks
 probe_s = 300         # remote host probes (reachability, load, L3 groups, linger)
 remote_poll_s = 30    # remote task polls
 quick_timeout_min = 15 # quick tasks (quick = true, `lab quick`) are killed past this; a larger timeout_h is capped
+# Preemption (design/lab-daemon.md, Preemption): a job with preempt = true freezes running tasks of
+# strictly lower priority while its short tasks run.
+preempt_max_est_h = 2       # a preempting task needs 0 < est_h <= this: long work never freezes long work
+max_freeze_h = 3            # a task frozen this long in all is thawed regardless and never frozen again
+preempt_nearly_done_min = 15 # tasks with less known time left than this are frozen last
 # Transfers run in worker threads, never on the daemon loop (design/lab-daemon.md, Execution).
 upload_floor_mb_s = 0.5     # an upload may take upload_base_s + its bytes at this floor rate. Note:
                             # Wrysk's upload is under ~2.2 MB/s (2026-10-12); a fixed 600 s cut every

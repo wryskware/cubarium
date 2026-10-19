@@ -15,9 +15,12 @@ and quick tasks (Task.quick) its quick_overcommit_threads. The two pools are sep
 lane's overflow above usable is capped by its own pool (and by its own running threads), so a
 build never takes a quick task's extra threads or the reverse. Normal tasks get neither and
 still need every charged thread to fit inside usable. Memory and L3 limits apply to all.
+
+Frozen tasks (labkit/preempt.py) stay charged in full, except that a preempting task of higher
+priority sees their threads as free (Usage.release); their memory is always charged.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import os
 from pathlib import Path
@@ -138,16 +141,27 @@ class Usage:
     build: float = 0                 # threads of running build-lane tasks
     quick: float = 0                 # threads of running quick-lane tasks
 
-    def add(self, task, group):
-        self.threads += task.threads
+    def add(self, task, group, mem=True):
+        self._threads(task, group, task.threads)
+        if mem:
+            self.mem += task.mem_gb
+
+    def release(self, task, group):
+        """A frozen task gives its threads back; its memory stays charged (labkit/preempt.py)."""
+        self._threads(task, group, -task.threads)
+
+    def _threads(self, task, group, n):
+        self.threads += n
         which = lane(task)
         if which:
-            setattr(self, which, getattr(self, which) + task.threads)
-        self.mem += task.mem_gb
+            setattr(self, which, getattr(self, which) + n)
         if group is None or group < 0:
-            self.floating += task.threads
+            self.floating += n
         else:
-            self.l3[group] = self.l3.get(group, 0) + task.threads
+            self.l3[group] = self.l3.get(group, 0) + n
+
+    def copy(self):
+        return replace(self, l3=dict(self.l3))
 
 
 def mem_available_gb():
@@ -195,6 +209,17 @@ def fits(task, host, usage, live_mem=None):
         if usage.l3.get(g, 0) + task.threads + share <= host.group_cap(g):
             return g
     return None
+
+
+def refits(task, host, usage, group, external=0):
+    """Could a frozen task resume where it was placed: its threads (plus `external` load) inside
+    the host's limit and its own L3 group. Its memory is still held, so memory is not checked."""
+    if not host.threads_fit(task, usage, external):
+        return False
+    if group is None or group < 0 or not host.groups or group >= len(host.groups):
+        return True
+    share = (usage.floating + external) * len(host.groups[group]) / host.cpus
+    return usage.l3.get(group, 0) + task.threads + share <= host.group_cap(group)
 
 
 def could_ever_fit(task, host):

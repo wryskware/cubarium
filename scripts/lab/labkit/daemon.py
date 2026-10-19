@@ -32,6 +32,7 @@ from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_ki
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, fits, mem_available_gb, prefers_local,
                     quick_timeout_h)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
+from .preempt import Preemption, frozen_info, frozen_seconds, own_threads
 from .store import TERMINAL, Events, Store, atomic_write, new_id
 from . import budget
 from .ec2 import Ec2Pool, estimate
@@ -114,6 +115,7 @@ class Daemon:
         self.stopping = False
         budget.migrate(self.store, paths.events)  # past ec2 spend from the event log, once
         self.ec2 = Ec2Pool(self)
+        self.preempt = Preemption(self)
         for host in self.inv.hosts.values():
             self._connect(host)
 
@@ -185,8 +187,8 @@ class Daemon:
                 host.cpus = sum(map(len, host.groups))
             if host.root and host.root.startswith("~") and info.get("home"):
                 host.root = info["home"] + host.root[1:]
-            mine = sum(Task.from_dict(json.loads(r["spec"])).threads
-                       for r in self.store.q("SELECT spec FROM tasks WHERE state='running' AND host=?", host.name))
+            mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
+                                            host.name), self.clock())
             host.external_threads = max(0.0, info.get("load", 0) - mine)
             if "launcher" in info:
                 launcher = self.launchers[host.name]
@@ -223,10 +225,10 @@ class Daemon:
             if host.kind == "local" and host.external_load:
                 external = self.external_cpu()
                 if external is None:
-                    # No CPU sample yet (or no cgroups): loadavg minus labd's declared threads.
-                    mine = sum(Task.from_dict(json.loads(r["spec"])).threads
-                               for r in self.store.q("SELECT spec FROM tasks WHERE state='running' AND host=?",
-                                                     host.name))
+                    # No CPU sample yet (or no cgroups): loadavg minus labd's declared threads
+                    # (a frozen unit uses no CPU, so the cgroup measure above needs no correction).
+                    mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
+                                                    host.name), self.clock())
                     external = max(0.0, os.getloadavg()[0] - mine)
                 host.external_threads = external
 
@@ -328,6 +330,8 @@ class Daemon:
                                  float(command.get("at") or self.clock()))
                     self.events.emit("budget-granted", usd=float(command["usd"]), note=command.get("note"),
                                      budget_left_usd=round(self.ec2.budget()["remaining"], 2))
+                elif command["op"] == "priority":
+                    self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
                 elif command["op"] == "approve" and command.get("what") == "ec2":
                     self.ec2.approve(command["id"], float(command["max_hours"]), float(command["max_usd"]),
                                      command.get("type"))
@@ -336,6 +340,21 @@ class Daemon:
             except Exception as error:  # noqa: BLE001
                 self.events.emit("control-error", file=file.name, reason=str(error))
             file.unlink(missing_ok=True)
+
+    def set_priority(self, job_id, priority, preempt=None):
+        """`lab priority JOB N [--preempt|--no-preempt]`: a queued or running job's priority, and
+        whether its waiting tasks may freeze lower-priority work (labkit/preempt.py)."""
+        row = self.store.one("SELECT state, priority, spec FROM jobs WHERE id=?", job_id)
+        if not row:
+            raise ValueError(f"no job {job_id}")
+        if row["state"] in TERMINAL:
+            raise ValueError(f"job {job_id} already ended ({row['state']})")
+        spec = json.loads(row["spec"] or "{}")
+        if preempt is not None:
+            spec["preempt"] = bool(preempt)
+        self.store.update("jobs", dict(id=job_id), priority=priority, spec=json.dumps(spec))
+        self.events.emit("priority-changed", job=job_id, priority=priority, was=row["priority"],
+                         preempt=bool(spec.get("preempt")))
 
     def cancel(self, job_id):
         row = self.store.one("SELECT state FROM jobs WHERE id=?", job_id)
@@ -361,11 +380,14 @@ class Daemon:
         launcher = self.launchers.get(row["host"])
         if launcher:
             try:
-                launcher.stop(row["unit"], self.lab_dir(row))
+                launcher.stop(row["unit"], self.lab_dir(row))  # every launcher thaws before it stops
             except Exception as error:  # noqa: BLE001
                 reason = f"{reason}; stop failed: {error}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state,
                           reason=reason, finished=self.clock())
+        if frozen_info(row):
+            self.events.emit("task-thawed", job=row["job"], task=row["name"], host=row["host"],
+                             reason=f"stopped while frozen: {reason}")
 
     def lab_dir(self, row):
         host = self.host(row["host"])
@@ -546,7 +568,7 @@ class Daemon:
                     self.task_ended(row, rc)
                 elif not alive:
                     self.task_lost(row, "unit/process gone without rc.json")
-                elif host.kind != "local":
+                elif host.kind != "local" and not frozen_info(row):
                     self.fetch_async(row)  # off the loop; S3 checkpoint copies ride along
 
     def task_ended(self, row, rc):
@@ -580,7 +602,7 @@ class Daemon:
                     self.register_artifact(key, view.out / relative, job.id)
                 except OSError as error:
                     state, reason = "failed", f"artifact {key}: {error}"
-        elapsed = rc.get("ended", self.clock()) - (row["started"] or self.clock())
+        elapsed = rc.get("ended", self.clock()) - (row["started"] or self.clock()) - frozen_seconds(row, self.clock())
         if task.quick and state != "done" and task.timeout_h \
                 and elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
             state, reason = "failed", quick_limit_reason(task, elapsed)  # systemd's RuntimeMaxSec got there first
@@ -743,7 +765,9 @@ class Daemon:
             task = Task.from_dict(json.loads(row["spec"]))
             if not task.quick or not task.timeout_h or row["started"] is None:
                 continue
-            elapsed = now - row["started"]
+            if frozen_info(row):
+                continue  # the clock does not run while frozen
+            elapsed = now - row["started"] - frozen_seconds(row, now)
             if elapsed < task.timeout_h * 3600:
                 continue
             reason = quick_limit_reason(task, elapsed)
@@ -758,6 +782,8 @@ class Daemon:
         out = view.out
         live = json.loads(row["live"] or "{}")
         now = self.clock()
+        if live.get("frozen"):
+            return  # paused: a frozen task cannot grow output; the thaw moves `since` on by the frozen time
         if host and host.kind != "local" and spec.get("minute_file"):
             seen = self.fetch_seen.get((job.id, view.name))
             if seen is None or seen[0][:3] != (row["started"], False, row["host"]) \
@@ -989,12 +1015,14 @@ class Daemon:
         rows = [(row, Task.from_dict(json.loads(row["spec"]))) for row in rows]
         # Tasks planned before kinds marked themselves (build lane) take their job's kind.
         quick_min = self.inv.get("quick_timeout_min", 15)
+        specs = {}
         for row, task in rows:
             task.meta.setdefault("kind", row["jk"])
+            job_spec = specs.setdefault(row["job"], json.loads(row["js"] or "{}"))
             # quick = true on the job spec applies to all its tasks; quick tasks get the time cap.
             # A source archive (a seconds-long `git archive`) takes the quick lane too, so a full
             # desktop never holds the builds and the EC2 instance that wait on it.
-            task.quick = bool(task.quick or json.loads(row["js"] or "{}").get("quick")
+            task.quick = bool(task.quick or job_spec.get("quick")
                               or any(key.startswith("source:") for key in task.produces or {}))
             if task.quick:
                 task.timeout_h = quick_timeout_h(task, quick_min)
@@ -1002,10 +1030,13 @@ class Daemon:
         states = {}
         reservations = {}
         now = self.clock()
+        self.preempt.begin()
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
             priority = row["jp"] + task.priority
+            # None: this task may freeze lower-priority work; False: its job did not opt in.
+            refusal = self.preempt.refusal(specs[row["job"]], task)
             key = dict(job=row["job"], name=row["name"])
             self.store.update("tasks", key, reason=None)
             if row["job"] not in states:
@@ -1021,7 +1052,9 @@ class Daemon:
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
-                group = fits(task, host, usage[host.name], live_mem if host.kind == "local" else None)
+                # A preempting task may use threads of tasks already frozen below its priority.
+                view = self.preempt.view(usage[host.name], host, priority) if refusal is None else usage[host.name]
+                group = fits(task, host, view, live_mem if host.kind == "local" else None)
                 if group is None:
                     continue
                 if host.kind != "local" and self.stage_busy(host.name):
@@ -1036,27 +1069,40 @@ class Daemon:
                         continue
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
+                    if view is not usage[host.name]:
+                        self.preempt.adopt(host, priority, (row["job"], row["name"]))
                 break
             else:
+                note = refusal or None
+                if refusal is None:
+                    placed, note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
+                    if placed:
+                        usage[placed[0].name].add(task, placed[1])
+                        continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
                 if eligible and task.quick:
                     # Quick tasks hold no reservation: their pool turns over within the time cap.
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
-                                      f"{eligible[0].name} (quick pool)")
+                                      f"{eligible[0].name} (quick pool)" + (f"; {note}" if note else ""))
                 elif eligible:
                     host = eligible[0]
                     reservations.setdefault(host.name, []).append(
                         (priority, self.reservation_start(task, host, live_mem, now)))
                     self.store.update("tasks", key,
-                                      reason=f"waiting for {task.threads} threads on {host.name} (reserved)")
+                                      reason=f"waiting for {task.threads} threads on {host.name} (reserved)"
+                                      + (f"; {note}" if note else ""))
+        self.preempt.thaw_pass(self.usage)
 
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; unestimated/overdue tasks and external load stay charged."""
         running = []
-        for row in self.store.q("SELECT spec, grp, started FROM tasks WHERE state='running' AND host=?", host.name):
+        for row in self.store.q("SELECT spec, grp, started, live FROM tasks WHERE state='running' AND host=?",
+                                host.name):
             other = Task.from_dict(json.loads(row["spec"]))
-            end = row["started"] + other.est_h * 3600 if row["started"] is not None and other.est_h else None
+            # A frozen task's end is unknown (it holds its threads for everyone but a preemptor).
+            end = (row["started"] + other.est_h * 3600 + frozen_seconds(row, now)
+                   if row["started"] is not None and other.est_h and not frozen_info(row) else None)
             running.append((other, row["grp"], end if end is not None and end > now else None))
         for end in sorted({end for _, _, end in running if end is not None}):
             remaining = Usage()
@@ -1556,6 +1602,7 @@ class Daemon:
         self.probe_hosts()
         self.ec2.reconcile()
         self.poll_tasks(force=True)
+        self.preempt.reconcile()  # re-assert recorded freezes, thaw anything else
 
     def run(self, until=None, tick=None):
         tick = tick if tick is not None else float(self.inv.get("tick_s", 2))
@@ -1584,7 +1631,8 @@ class Daemon:
         pending = [Task.from_dict(json.loads(r["spec"])) for r in self.store.q(
             "SELECT t.spec FROM tasks t JOIN jobs j ON t.job=j.id WHERE t.state='pending' AND j.state IN "
             "('running','inputs','preflight')")]
-        running = [(Task.from_dict(json.loads(r["spec"])), self.clock() - (r["started"] or self.clock()))
-                   for r in self.store.q("SELECT spec, started FROM tasks WHERE state='running'")]
+        running = [(Task.from_dict(json.loads(r["spec"])),
+                    self.clock() - (r["started"] or self.clock()) - frozen_seconds(r, self.clock()))
+                   for r in self.store.q("SELECT spec, started, live FROM tasks WHERE state='running'")]
         local = [h for h in self.inv.hosts.values() if h.up and h.kind != "ec2"]
         return estimate(pending, running, local)
