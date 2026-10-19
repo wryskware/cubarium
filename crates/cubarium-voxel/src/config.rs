@@ -123,6 +123,9 @@ pub struct Config {
     pub spring_depth_fraction: f64,
     /// What rock and soil hold and how fast they pass water: `[world.materials]`.
     pub materials: crate::material::Materials,
+    /// How a fresh world's rock is wetted: `[world.rock_founding]`
+    /// ([`crate::hydrate::RockFounding`], ROCK-FOUNDING).
+    pub rock_founding: crate::hydrate::RockFounding,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
@@ -165,6 +168,7 @@ impl Default for Config {
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,
             materials: crate::material::Materials::DEFAULT,
+            rock_founding: crate::hydrate::RockFounding::default(),
             landform: Landform::Ridge,
         }
     }
