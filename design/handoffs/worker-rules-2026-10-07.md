@@ -24,8 +24,9 @@ the full rules; this is what matters for these packages.
     left to do once it finishes, the decisions already made. The 5-minute limit covers
     your own commands, not the detached batch.
   - Never poll, sleep-loop, run Monitor or wait on anything.
-- **Your worktree has its own `target/`**, seeded by reflink from main's. Don't point
-  `CARGO_TARGET_DIR` at a shared directory.
+- **Your worktree has its own `target/`**: seed it with `scripts/seed-target.sh <worktree>`
+  from the main checkout (never `cp -a target ...`, which shares main's target through its
+  symlink). Don't point `CARGO_TARGET_DIR` at a shared directory.
 - **Sim runs** go through `chrt -i 0 nice -n 19 scripts/run-study.py --slot N -- <cmd>` (copy
   `scripts/run-study.py` from the main checkout if your branch lacks it). Check `uptime` and
   other jobs first; other workers run in parallel today, so use one slot each unless the

@@ -1,0 +1,12 @@
+# Installed by scripts/host/sweep-build-cache.sh --install; enable it with
+#   systemctl --user enable --now build-cache-sweep.timer
+[Unit]
+Description=Weekly sweep of the build drive's cargo targets
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

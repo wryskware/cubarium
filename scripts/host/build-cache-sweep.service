@@ -1,0 +1,11 @@
+# Installed by scripts/host/sweep-build-cache.sh --install (@SWEEP@ becomes the script path).
+[Unit]
+Description=Sweep stale cargo artifacts on the build drive (/build/targets)
+ConditionPathIsMountPoint=/build
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash @SWEEP@
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
