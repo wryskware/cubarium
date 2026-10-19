@@ -1520,7 +1520,7 @@ fn read_root_coords(
     let volume = view.config.voxel_volume();
     let (mut water, mut band, mut saturated) = (0.0, 0.0, 0);
     for &i in &roots.cells {
-        let pore = view.pore[i];
+        let pore = view.pore(i);
         water += available_water(mats, m, pore) * w;
         band += w;
         saturated += usize::from(pore >= saturated_pore);
@@ -1656,7 +1656,7 @@ pub(crate) fn read_root_box(
             for _ in 0..row_len {
                 let i = row + x;
                 if view.material[i] == Material::Soil {
-                    let pore = view.pore[i];
+                    let pore = view.pore(i);
                     water += available_water(mats, m, pore) * w;
                     band += w;
                     if pore >= saturated_pore {
@@ -2183,7 +2183,7 @@ pub fn available_water(materials: &Materials, material: Material, pore: f64) -> 
 /// Cubic metres of cell `i`'s pore water above its wilting point: what a root may drink.
 fn drinkable_m3(view: &VoxelView<'_>, i: usize) -> f64 {
     let (m, mats) = (view.material[i], &view.config.materials);
-    (view.pore[i] - mats.wilting_point(m)).max(0.0)
+    (view.pore(i) - mats.wilting_point(m)).max(0.0)
         * mats.pore_capacity(m)
         * view.config.voxel_volume()
 }
@@ -2200,7 +2200,7 @@ fn mean_available(view: &VoxelView<'_>, box_: &[usize]) -> Option<f64> {
     for &i in box_ {
         let m = view.material[i];
         let w = (mats.field_capacity(m) - mats.wilting_point(m)).max(0.0) * mats.pore_capacity(m);
-        water += available_water(mats, m, view.pore[i]) * w;
+        water += available_water(mats, m, view.pore(i)) * w;
         band += w;
     }
     if band <= 0.0 {
@@ -2222,7 +2222,7 @@ fn saturated_fraction(view: &VoxelView<'_>, box_: &[usize], sc: &SpeciesConfig) 
     }
     let n = box_
         .iter()
-        .filter(|&&i| view.pore[i] >= sc.saturated_pore)
+        .filter(|&&i| view.pore(i) >= sc.saturated_pore)
         .count();
     n as f64 / box_.len() as f64
 }
@@ -5456,16 +5456,29 @@ mod tests {
         }
     }
 
-    /// The sorted sweep the scratch [`drink`] replaced, verbatim.
+    /// The sorted sweep the scratch [`drink`] replaced, with one change: every voxel's bound
+    /// is read off the world **before** anything is withdrawn, as the scratch drink reads it.
+    /// With the soil buckets (WATER-TABLE (b)) the voxels of one bucket share its water, so a
+    /// bound read after a neighbour's withdrawal would be another plan, not the same one.
     fn drink_sorted_sweep(flora: &mut Flora, world: &mut World) -> Vec<Drink> {
         let mut out = vec![Drink::default(); flora.stands.len()];
         let mut wants: Vec<(usize, usize, f64)> = Vec::new();
+        let before = world.clone();
         {
             let view = world.view();
             for (i, stand) in flora.stands.iter().enumerate() {
                 let sc = flora.config.species(stand.species);
                 let box_ = root_box(&view, stand.site, sc);
-                out[i].moisture = moisture_of(&view, &box_, sc);
+                // The cave damp a dark species reads, as the drink reads it: the fixture's
+                // glowcaps meet it once the buckets have mixed their soil's fills.
+                out[i].moisture = if sc.dark_sky_max > 0.0 {
+                    let site = stand.site;
+                    let darkness = sc.darkness(view.sky_visibility(site.x as i64, site.y, site.z));
+                    sc.damp_available(mean_available(&view, &box_), darkness)
+                        .map_or(0.0, |a| sc.moisture_at(a))
+                } else {
+                    moisture_of(&view, &box_, sc)
+                };
                 if sc.water_depth_min_m > 0.0
                     && standing_water_beside(&view, stand.site) < sc.water_depth_min_m
                 {
@@ -5500,7 +5513,7 @@ mod tests {
                 end += 1;
             }
             let (x, y, z) = world.config().coords(voxel);
-            let volume = total.min(drinkable_m3(&world.view(), voxel));
+            let volume = total.min(drinkable_m3(&before.view(), voxel));
             let accepted = if volume > 0.0 {
                 -world.apply(WorldCommand::WithdrawPore {
                     x: x as i64,
@@ -5547,7 +5560,7 @@ mod tests {
                     );
                 }
                 assert_eq!(flora.ledger.transpired_m3, ref_flora.ledger.transpired_m3);
-                assert_eq!(world.view().pore, ref_world.view().pore, "the same withdrawals");
+                assert_eq!(world.view().soil(), ref_world.view().soil(), "the same withdrawals");
                 assert_eq!(
                     world.view().ledger.transpiration_out,
                     ref_world.view().ledger.transpiration_out
@@ -5592,8 +5605,8 @@ mod tests {
             settle_drink(&mut one, &mut wa);
             settle_drink(&mut split, &mut wb);
             assert_eq!(
-                wa.view().pore,
-                wb.view().pore,
+                wa.view().soil(),
+                wb.view().soil(),
                 "{threads} threads: the same withdrawals"
             );
             assert_eq!(one.ledger.transpired_m3, split.ledger.transpired_m3);

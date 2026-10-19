@@ -165,7 +165,9 @@ pub fn nursing_of(founder: Founder) -> Nursing {
 
 /// The nursing table of body `i`'s lineage, when on.
 fn table_of(fauna: &Fauna, i: usize) -> Option<Nursing> {
-    let t = fauna.config.founder(fauna.animals.get(i)?.founder?).nursing;
+    let a = fauna.animals.get(i)?;
+    // TEMPERAMENT: a loner's leash is longer.
+    let t = crate::temperament::Dials::of(&fauna.config, a).nursing(&fauna.config.founder(a.founder?).nursing);
     t.on().then_some(t)
 }
 

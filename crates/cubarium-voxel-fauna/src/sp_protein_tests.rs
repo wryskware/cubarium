@@ -247,6 +247,8 @@ mod walled {
             p.herding = crate::Herding::default();
         }
         c.teachers.press_replan_s = 1e9;
+        // TEMPERAMENT: today's rules (the walking bound is checked against the config's).
+        crate::temperament::inert_all(&mut c);
         c
     }
 

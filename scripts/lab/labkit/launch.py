@@ -113,10 +113,14 @@ class Launcher:
         """entries: [(unit, lab_dir)] -> {unit: (rc dict or None, alive bool)}"""
         if not entries:
             return {}
+        # Liveness first, rc.json second: taskwrap writes rc.json before it exits, so a task
+        # that was dead at the check has its rc.json by the time we look. Checking rc.json
+        # first raced a task ending between the two checks into a false "gone without rc.json".
         lines = ["for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
+                 f"  a=$({self.alive_check('$u', '$d')})",
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
-                 f"  {self.alive_check('$u', '$d')}",
+                 '  echo "$a"',
                  "done"]
         done = self.transport.run("\n".join(lines) + "\n", timeout=60)
         if done.returncode:
@@ -156,8 +160,41 @@ class SystemdLauncher(Launcher):
                 f'*) echo "{unit} DEAD";; esac')
 
     def stop(self, unit, lab_dir):
-        self.transport.run(f"systemctl --user stop {shlex.quote(unit)}.service 2>/dev/null; "
-                           f"systemctl --user reset-failed {shlex.quote(unit)}.service 2>/dev/null; true\n")
+        # systemd refuses to stop a frozen unit ("Cannot perform operation on frozen unit"), so thaw first.
+        q = shlex.quote(unit)
+        self.transport.run(f"systemctl --user thaw {q}.service 2>/dev/null; "
+                           f"systemctl --user stop {q}.service 2>/dev/null; "
+                           f"systemctl --user reset-failed {q}.service 2>/dev/null; true\n")
+
+    def freeze(self, entries):
+        """cgroup v2 freezer through systemd. entries: [(unit, lab_dir)] -> {unit: frozen now}."""
+        return self._freezer(entries, "freeze")
+
+    def thaw(self, entries):
+        """-> {unit: nothing of it is frozen any more} (a unit that is gone counts as thawed)."""
+        return self._freezer(entries, "thaw")
+
+    def _freezer(self, entries, verb):
+        if not entries:
+            return {}
+        lines = []
+        for unit, _ in entries:
+            q = shlex.quote(f"{unit}.service")
+            lines.append(f"systemctl --user {verb} {q} >/dev/null 2>&1; "
+                         f"s=$(systemctl --user show -p FreezerState --value {q} 2>/dev/null); "
+                         f"a=$(systemctl --user is-active {q} 2>/dev/null); "
+                         f'echo {shlex.quote(unit)} "${{s:-none}}" "${{a:-none}}"')
+        done = self.transport.run("\n".join(lines) + "\n", timeout=60)
+        if done.returncode:
+            raise RuntimeError(f"{verb} failed: {done.stderr.strip()[-300:]}")
+        result = {}
+        for line in done.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 3:
+                unit, state, active = parts
+                live = active in ("active", "activating", "deactivating", "reloading")
+                result[unit] = (state == "frozen" and live) if verb == "freeze" else (state != "frozen" or not live)
+        return result
 
 
 class SetsidLauncher(Launcher):
@@ -188,10 +225,56 @@ class SetsidLauncher(Launcher):
             f'for i in $(seq 50); do [ -f {q}/pid.json ] && break; [ -f {q}/rc.json ] && break; sleep 0.1; done; '
             f'p=$(sed -n \'s/.*"wrapper": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
             f'c=$(sed -n \'s/.*"child": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
+            # A frozen (SIGSTOPped) task only acts on SIGTERM once continued.
+            f'[ -n "$c" ] && {{ {SESSION_SIGNAL.format(sig="CONT")}; }}; '
             '[ -n "$p" ] && kill -TERM "$p" 2>/dev/null; '
             'for i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null || break; sleep 0.5; done; '
             '[ -n "$c" ] && kill -KILL -- -"$c" 2>/dev/null; [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; true\n')
 
+
+    def freeze(self, entries):
+        """SIGSTOP the child's whole session (taskwrap starts it with start_new_session, so the
+        session id is the child pid). The wrapper keeps running: it is only waiting on the child,
+        and stays able to receive a stop. Cgroup freezing is not available here: a setsid task
+        lives in its ssh session's root-owned scope. -> {unit: stopped now}."""
+        return self._signal(entries, "STOP")
+
+    def thaw(self, entries):
+        """SIGCONT the session. -> {unit: not stopped any more} (a finished task counts as thawed)."""
+        return self._signal(entries, "CONT")
+
+    def _signal(self, entries, sig):
+        if not entries:
+            return {}
+        stopped = '[ "$st" = T ]' if sig == "STOP" else '[ "$st" != T ]'
+        lines = []
+        for unit, lab_dir in entries:
+            q, u = shlex.quote(str(lab_dir)), shlex.quote(unit)
+            lines.append(
+                f'p=$(sed -n \'s/.*"wrapper": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
+                f'c=$(sed -n \'s/.*"child": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
+                f'if [ -f {q}/rc.json ] || [ -z "$c" ] || [ -z "$p" ] || ! grep -q taskwrap /proc/$p/cmdline 2>/dev/null; '
+                f'then echo {u} GONE; else {SESSION_SIGNAL.format(sig=sig)}; '
+                f'for i in 1 2 3 4 5 6 7 8 9 10; do st=$(sed "s/.*) //" /proc/$c/stat 2>/dev/null | cut -d" " -f1); '
+                f'{stopped} && break; sleep 0.05; done; echo {u} STATE "${{st:-none}}"; fi')
+        done = self.transport.run("\n".join(lines) + "\n", timeout=60)
+        if done.returncode:
+            raise RuntimeError(f"signal {sig} failed: {done.stderr.strip()[-300:]}")
+        result = {}
+        for line in done.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                unit, word, state = parts[0], parts[1], (parts[2] if len(parts) > 2 else "none")
+                if word == "GONE":
+                    result[unit] = sig == "CONT"
+                elif word == "STATE":
+                    result[unit] = (state == "T") if sig == "STOP" else (state != "T")
+        return result
+
+
+# Signal every process in session $c (pkill -s; a plain process-group kill where pkill is missing).
+SESSION_SIGNAL = ('if command -v pkill >/dev/null 2>&1; then pkill -{sig} -s "$c" 2>/dev/null; '
+                  'else kill -{sig} -- -"$c" 2>/dev/null; fi')
 
 LAUNCHERS = {"systemd": SystemdLauncher, "setsid": SetsidLauncher}
 

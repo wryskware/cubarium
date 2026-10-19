@@ -4777,7 +4777,7 @@ fn shore_census(sim: &Sim) -> [ShoreBand; 4] {
                 }
             }
             let Some(b) = SHORE_EDGES.iter().position(|&e| best <= e + 1e-9) else { continue };
-            let pore = if view.pore.is_empty() { 0.0 } else { view.pore_at(x, y, z) };
+            let pore = if !view.has_pore() { 0.0 } else { view.pore_at(x, y, z) };
             let s = cubarium_voxel_flora::Site { x: x as u32, y, z };
             let o = &mut out[b];
             o.faces += 1;

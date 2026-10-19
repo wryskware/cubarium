@@ -478,12 +478,119 @@ impl DropWay {
     }
 }
 
+/// **PATH-S0: a face's canonical key**, packed `(y, x, z)`: it orders faces exactly as a
+/// graph numbers its nodes today (`standable_faces`' loop order), and it does not depend on
+/// how a graph numbers them. Every pick among equal candidates on a route graph breaks the
+/// tie by this key, never by node index, so a graph numbered another way (a chunked build)
+/// gives the same answers.
+pub fn site_key(site: Site) -> u64 {
+    debug_assert!(site.x < 1 << 21 && site.y < 1 << 21 && site.z < 1 << 21, "{site:?} fits the packed key");
+    (u64::from(site.y) << 42) | (u64::from(site.x) << 21) | u64::from(site.z)
+}
+
+/// **PATH-S0: a walkable component's id**: the canonical key ([`site_key`]) of its lowest
+/// `(y, x, z)` face. Opaque: compare, hash and order ids; never index by one. It orders as
+/// the node index of that face did (the id before PATH-S0), so maps keyed by component
+/// iterate in the same order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ComponentId(u64);
+
+const _: () = assert!(usize::BITS >= 64, "a component label holds a packed site key");
+
+impl ComponentId {
+    /// The id of the component whose lowest face is `site`.
+    pub fn of_lowest(site: Site) -> ComponentId {
+        ComponentId(site_key(site))
+    }
+
+    /// The id as a plain label, for the maps keyed by `usize` that a [`RouteMap`] relabelled
+    /// by a route graph's components shares (`habitat::route_map_on_graph`). Canonical like
+    /// the id; never `usize::MAX` (those maps' sentinel).
+    pub fn label(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl std::fmt::Display for ComponentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (y, x, z) = (self.0 >> 42, (self.0 >> 21) & ((1 << 21) - 1), self.0 & ((1 << 21) - 1));
+        write!(f, "c({x},{y},{z})")
+    }
+}
+
+/// **PATH-S0: the minimal arc of a ring `width` columns round covering the columns `cols`**
+/// (any order, repeats allowed; sorted in place), in columns: the ring less its largest gap
+/// between occupied columns. 0 for one column, `width - 1` for every column.
+pub fn covering_arc(cols: &mut [u32], width: u32) -> u32 {
+    if cols.is_empty() {
+        return 0;
+    }
+    cols.sort_unstable();
+    let gap = cols.windows(2).map(|p| p[1] - p[0]).max().unwrap_or(0).max(cols[0] + width - cols[cols.len() - 1]);
+    width - gap
+}
+
+/// **PATH-S0, row order** (plan §8.2): the key an entry `n` of row `i` was pushed under, from
+/// Sites alone, so a build that numbers nodes another way can sort its rows into today's.
+///
+/// - **Step band** (`climb` false): `(key(p), dir, far.y)`, `p` the end that has the other
+///   as its `+x` (dir 0, across the ring's seam) or `+z` (dir 1) neighbour and `far` the
+///   other end: `raw` walks the nodes in key order, each one's `+x` then `+z` column,
+///   ascending layer, pushing the edge into both ends' rows.
+/// - **Climb band** (`climb` true), after every step entry: `(key(p), dir)`, `p` the wall's
+///   foot (the lower end) and `dir` its index in `+x, -x, +z, -z` toward the top.
+///
+/// Rows of a derived graph ([`RouteTerrain::graph`]) keep the order, less the dropped nodes.
+pub fn row_entry_key(i: Site, n: Site, width: u32, climb: bool) -> (u64, u8, u32) {
+    let next = |a: u32| (a + 1) % width.max(1);
+    if climb {
+        let (p, q) = if i.y < n.y { (i, n) } else { (n, i) };
+        let dir = if q.z == p.z {
+            if q.x == next(p.x) { 0 } else { 1 }
+        } else if q.z > p.z {
+            2
+        } else {
+            3
+        };
+        return (site_key(p), dir, 0);
+    }
+    if n.z == i.z && n.x == next(i.x) {
+        (site_key(i), 0, n.y)
+    } else if n.x == i.x && n.z == i.z + 1 {
+        (site_key(i), 1, n.y)
+    } else if i.z == n.z && i.x == next(n.x) {
+        (site_key(n), 0, i.y)
+    } else {
+        (site_key(n), 1, i.y)
+    }
+}
+
+/// [`row_entry_key`] holds: each row's step band (its first `step_band[i]` entries) and its
+/// climb band each come in strictly increasing key order. Rings under 3 columns, where a
+/// column's `+x` and `-x` neighbours coincide, are not checked.
+fn debug_assert_row_order(faces: &[Site], rows: &[Vec<usize>], step_band: &[usize], width: u32) {
+    if width < 3 {
+        return;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let (steps, climbs) = row.split_at(step_band[i]);
+        let ok = |band: &[usize], climb: bool| {
+            band.windows(2).all(|p| row_entry_key(faces[i], faces[p[0]], width, climb) < row_entry_key(faces[i], faces[p[1]], width, climb))
+        };
+        debug_assert!(ok(steps, false) && ok(climbs, true), "row {i} {:?} out of PATH-S0 order: {row:?}", faces[i]);
+    }
+}
+
+/// [`RouteGraph`]'s x extent of a component spanning half the ring or more
+/// ([`RouteGraph::island`] never reads it: any such component is wider than its square).
+pub const EXTENT_WIDE: u32 = u32::MAX;
+
 #[derive(Debug)]
 pub struct RouteGraph {
-    /// The nodes: faces the disc stands clear on.
+    /// The nodes: faces the disc stands clear on, in [`site_key`] order.
     pub faces: Vec<Site>,
     /// The walkable component of each node.
-    pub components: Vec<usize>,
+    pub components: Vec<ComponentId>,
     index: NodeIndex,
     /// Each node's neighbours (the step edges the disc passes, and a climber's walls).
     adj: Csr,
@@ -492,11 +599,12 @@ pub struct RouteGraph {
     /// stands clear, with that disc clear at the midpoint too. `None`: every edge.
     lines: Option<Csr>,
     /// The node count of each walkable component, by its id (`components`' values).
-    sizes: FxHashMap<usize, usize>,
-    /// LS-SLOW: each walkable component's extent in columns (`max - min` across x, the ring
-    /// unwrapped along its edges, and across z), by its id: [`RouteGraph::island`]'s reading
-    /// without its walk.
-    extents: FxHashMap<usize, (u32, u32)>,
+    sizes: FxHashMap<ComponentId, usize>,
+    /// LS-SLOW: each walkable component's extent in columns, by its id:
+    /// [`RouteGraph::island`]'s reading without its walk. PATH-S0, canonical: x is the
+    /// minimal arc of the ring covering the component's columns ([`covering_arc`]),
+    /// [`EXTENT_WIDE`] at half the ring or more; z is `max - min`.
+    extents: FxHashMap<ComponentId, (u32, u32)>,
     climb: u32,
     width: u32,
     depth: u32,
@@ -810,6 +918,8 @@ impl RouteGraph {
             })
             .filter(|f| clear((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, f.y))
             .collect();
+        // PATH-S0: the nodes are numbered in key order (`standable_faces`' loop order).
+        debug_assert!(faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "nodes in key order");
         let index: FxHashMap<Site, usize> = faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); faces.len()];
         let wide: Vec<bool> = match r_line {
@@ -858,6 +968,10 @@ impl RouteGraph {
                 }
             }
         }
+        // PATH-S0, row order (§8.2): where each row's climb entries start, for the check below.
+        let step_band: Vec<usize> = if cfg!(debug_assertions) { adj.iter().map(Vec::len).collect() } else { Vec::new() };
+        let line_band: Vec<usize> =
+            if cfg!(debug_assertions) { lines.as_ref().map_or_else(Vec::new, |l| l.iter().map(Vec::len).collect()) } else { Vec::new() };
         if phys.climbs_walls {
             for (i, f) in faces.iter().enumerate() {
                 for dir in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
@@ -883,6 +997,12 @@ impl RouteGraph {
                 }
             }
         }
+        if cfg!(debug_assertions) {
+            debug_assert_row_order(&faces, &adj, &step_band, c.width);
+            if let Some(lines) = &lines {
+                debug_assert_row_order(&faces, lines, &line_band, c.width);
+            }
+        }
         RawGraph {
             faces,
             index: NodeIndex { map: std::sync::Arc::new(index), remap: None },
@@ -897,42 +1017,62 @@ impl RouteGraph {
 
     /// The graph on `raw`'s nodes and edges: its index, and its components with their sizes
     /// and extents.
+    ///
+    /// PATH-S0: canonical whatever order the nodes come in. A component's id is its lowest
+    /// face's key ([`ComponentId`]), its x extent the minimal arc covering its columns
+    /// ([`covering_arc`]), neither depending on the walk's order. The arc is read off the
+    /// walk all the same: every edge joins neighbouring columns, so x unwrapped along the
+    /// walk takes every value between its least and greatest, `L` apart; under the whole ring
+    /// those values are the occupied columns, one arc of `L`, and from the whole ring on every
+    /// column is occupied, an arc of `width - 1`. So the arc is `min(L, width - 1)` whichever
+    /// node the walk starts from. Before PATH-S0 the id was the first node's index and x was
+    /// `L`: the same values for every component under half the ring, the nodes being in key
+    /// order.
     fn from_raw(raw: RawGraph) -> RouteGraph {
         let RawGraph { faces, index, adj, lines, climb, width, depth, voxel_m } = raw;
-        // Components over the edges, each with its extent: x unwrapped along the walk (every
-        // edge joins neighbouring columns, so its step is the wrapped difference), so a
-        // component across the ring's seam measures its own width, and one round the whole
-        // ring at least the ring.
+        const UNSEEN: ComponentId = ComponentId(u64::MAX);
+        // A placeholder distinct from every key while a component is walked.
+        const WALKING: ComponentId = ComponentId(u64::MAX - 1);
         let w = i64::from(width);
-        let mut components: Vec<usize> = vec![usize::MAX; faces.len()];
+        let mut components: Vec<ComponentId> = vec![UNSEEN; faces.len()];
         let mut ux: Vec<i64> = vec![0; faces.len()];
-        let mut extents: FxHashMap<usize, (u32, u32)> = FxHashMap::default();
-        let mut sizes: FxHashMap<usize, usize> = FxHashMap::default();
+        let mut extents: FxHashMap<ComponentId, (u32, u32)> = FxHashMap::default();
+        let mut sizes: FxHashMap<ComponentId, usize> = FxHashMap::default();
         let mut stack = Vec::new();
+        let mut members: Vec<usize> = Vec::new();
         for s0 in 0..faces.len() {
-            if components[s0] != usize::MAX {
+            if components[s0] != UNSEEN {
                 continue;
             }
-            components[s0] = s0;
+            members.clear();
+            components[s0] = WALKING;
             ux[s0] = i64::from(faces[s0].x);
             let (mut x0, mut x1, mut z0, mut z1) = (ux[s0], ux[s0], faces[s0].z, faces[s0].z);
-            let mut size = 1;
+            let mut low = site_key(faces[s0]);
             stack.push(s0);
             while let Some(i) = stack.pop() {
+                members.push(i);
                 for &j in &adj[i] {
-                    if components[j] == usize::MAX {
-                        components[j] = s0;
+                    if components[j] == UNSEEN {
+                        components[j] = WALKING;
                         let d = (i64::from(faces[j].x) - i64::from(faces[i].x)).rem_euclid(w);
                         ux[j] = ux[i] + if d > w / 2 { d - w } else { d };
                         (x0, x1) = (x0.min(ux[j]), x1.max(ux[j]));
                         (z0, z1) = (z0.min(faces[j].z), z1.max(faces[j].z));
-                        size += 1;
+                        low = low.min(site_key(faces[j]));
                         stack.push(j);
                     }
                 }
             }
-            extents.insert(s0, (u32::try_from(x1 - x0).unwrap_or(u32::MAX), z1 - z0));
-            sizes.insert(s0, size);
+            let id = ComponentId(low);
+            for &i in &members {
+                components[i] = id;
+            }
+            let arc = u32::try_from(x1 - x0).unwrap_or(u32::MAX).min(width.saturating_sub(1));
+            debug_assert_eq!(arc, covering_arc(&mut members.iter().map(|&i| faces[i].x).collect::<Vec<_>>(), width), "{id}: the walk's arc");
+            let ex = if u64::from(arc) * 2 >= u64::from(width) { EXTENT_WIDE } else { arc };
+            extents.insert(id, (ex, z1 - z0));
+            sizes.insert(id, members.len());
         }
         RouteGraph { faces, components, index, adj, lines, sizes, extents, climb, width, depth, voxel_m }
     }
@@ -977,9 +1117,10 @@ impl RouteGraph {
         out
     }
 
-    /// ROUTE-GRAPH's check: where this graph differs from `other` — nodes, the node index,
-    /// edges and line edges (in order), components with their sizes and extents — or `None`
-    /// when they are the same graph.
+    /// ROUTE-GRAPH's check: where this graph differs from `other` — nodes (in order), the node
+    /// index, edges and line edges (row by row, in order), components with their sizes and
+    /// extents — or `None` when they are the same graph. PATH-S0: it compares the canonical
+    /// form, component ids being face keys ([`ComponentId`]) and x extents covering arcs.
     pub fn differs_from(&self, other: &RouteGraph) -> Option<String> {
         if self.faces != other.faces {
             let only: Vec<&Site> = self.faces.iter().filter(|f| other.face(**f).is_none()).take(4).collect();
@@ -1026,7 +1167,7 @@ impl RouteGraph {
     }
 
     /// The walkable component of the node on `site`.
-    pub fn component_of(&self, site: Site) -> Option<usize> {
+    pub fn component_of(&self, site: Site) -> Option<ComponentId> {
         self.face(site).map(|i| self.components[i])
     }
 
@@ -1162,7 +1303,8 @@ impl RouteGraph {
                     let (cx, cz) = self.centre(j);
                     let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, ring);
                     let d = ddx * ddx + ddz * ddz;
-                    if best.is_none_or(|(b, bj)| d < b || (d == b && j < bj)) {
+                    // PATH-S0: a tie goes to the lower key, not the lower index.
+                    if best.is_none_or(|(b, bj)| d < b || (d == b && self.node_key(j) < self.node_key(bj))) {
                         best = Some((d, j));
                     }
                 }
@@ -1194,16 +1336,22 @@ impl RouteGraph {
     }
 
     /// The neighbour of node `i` one step nearer the goal of `field` (a
-    /// [`RouteGraph::distances`] from the goal), the lowest index among equals; `None` at
-    /// the goal or off the field.
+    /// [`RouteGraph::distances`] from the goal), the lowest key ([`site_key`]) among equals;
+    /// `None` at the goal or off the field.
     pub fn next_toward(&self, field: &FxHashMap<usize, u32>, i: usize) -> Option<usize> {
         let d = *field.get(&i)?;
         self.adj[i]
             .iter()
-            .filter_map(|&j| field.get(&j).map(|&dj| (dj, j)))
-            .filter(|&(dj, _)| dj < d)
+            .filter_map(|&j| field.get(&j).map(|&dj| (dj, self.node_key(j), j)))
+            .filter(|&(dj, _, _)| dj < d)
             .min()
-            .map(|(_, j)| j)
+            .map(|(_, _, j)| j)
+    }
+
+    /// PATH-S0: node `i`'s canonical key ([`site_key`] of its face), which every tie among
+    /// nodes breaks on instead of the node's index.
+    pub fn node_key(&self, i: usize) -> u64 {
+        site_key(self.faces[i])
     }
 
     /// The voxel's size the graph was built at, metres.
@@ -1863,8 +2011,9 @@ impl RouteGraph {
         let mut best: FxHashMap<usize, (u32, usize)> = FxHashMap::default();
         let mut open = std::collections::BinaryHeap::new();
         best.insert(from, (0, from));
-        open.push(std::cmp::Reverse((h(from), 0u32, from)));
-        while let Some(std::cmp::Reverse((_, d, i))) = open.pop() {
+        // PATH-S0: equal entries pop by key, not index.
+        open.push(std::cmp::Reverse((h(from), 0u32, self.node_key(from), from)));
+        while let Some(std::cmp::Reverse((_, d, _, i))) = open.pop() {
             if best.get(&i).is_some_and(|&(b, _)| b < d) {
                 continue;
             }
@@ -1884,7 +2033,7 @@ impl RouteGraph {
                     continue;
                 }
                 best.insert(j, (dj, i));
-                open.push(std::cmp::Reverse((dj + h(j), dj, j)));
+                open.push(std::cmp::Reverse((dj + h(j), dj, self.node_key(j), j)));
             }
         }
         None
@@ -2244,6 +2393,10 @@ mod ls_slow_tests;
 #[cfg(test)]
 #[path = "route_graph_tests.rs"]
 mod route_graph_tests;
+
+#[cfg(test)]
+#[path = "path_s0_tests.rs"]
+mod path_s0_tests;
 
 #[cfg(test)]
 mod tests {
