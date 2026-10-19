@@ -517,6 +517,10 @@ fn germinate(
             }
             let n = counts[species.index()];
             let sc = config.species(species);
+            // With the ground-cover field on, a cover species is never a stand.
+            if crate::groundcover::in_field(config, species) {
+                continue;
+            }
             let mine = traced == Some(species) && n > 0;
             if mine {
                 rec.bank_checks += 1;

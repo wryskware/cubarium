@@ -1,0 +1,990 @@
+//! **The ground-cover field** (GROUNDCOVER-1, `design/groundcover-field-plan-2026-10-18.md`
+//! slice 1, behind [`FloraConfig::groundcover_field`], default off): the species that carry
+//! [`SpeciesConfig::ground_cover`] — springturf, velvetpad and stonecushion today — live as a
+//! **cover field** on support faces instead of as individual stands (Wrysk's D1–D4, D6).
+//! With the switch on they are never stands: founders of those species land in the field,
+//! their seeds never germinate stands, and nothing else changes for the individual species.
+//!
+//! # State and units
+//!
+//! A [`FieldCell`] is keyed by its support face ([`Site`]) and holds `faces` faces of area
+//! (one at face resolution; a coarser grid later sets more, keyed by a column block and a
+//! surface run, D6). Per ground-cover species present it holds a [`CoverStock`]:
+//!
+//! - `cover`, the fraction of the cell's area the species occupies, `0..=1`, the
+//!   species' covers summing to at most 1;
+//! - its foliage `P`, base `W` (rhizome, mat or cushion tissue: a stand's wood), reserve `Q`
+//!   and mineral inventory as **cell totals** — organic units the cell holds, not densities.
+//!
+//! **Every capacity is derived from the integrated stocks and the occupied area**, never
+//! from a per-cell constant: with `A = cover · faces` the occupied area in faces, the base
+//! fills to `A · wood_max` (one full-cover face carries one adult stand's wood: today a stand
+//! holds one face), foliage to `alpha · W`, reserve to `reserve_cap · W`; maintenance,
+//! growth rates and transpiration are proportional to `W` and `P`; the mineral Monod term
+//! reads the cell's pool **per face**. So the rules are linear in the totals and in `A`, and
+//! the **refinement property** holds: one cell of four faces holding totals `S` earns and
+//! carries exactly what four one-face cells holding `S / 4` each do under the same light,
+//! water and mineral per face. Intensive tests (curing's break-even, the layer bands the
+//! light is read at) read per-occupied-face values `W / A`, `P / A`.
+//!
+//! # Viability (no immortal remnants)
+//!
+//! A stock whose base falls below `A · alive_min` cannot hold its whole area alive: its
+//! cover **retreats** to `W / (faces · alive_min)`, the area its base still holds, booked as
+//! cover lost under the cause ([`FloraLedger::cover_lost`]). A stock whose cover falls below
+//! [`FloraConfig::groundcover_cover_min`] (or a dormant one past `cure_max_s`, or one whose
+//! base is gone) **dies whole**: base to the cell's dead wood, foliage and reserve to its
+//! litter, its mineral split between them by organic share — a stand's death
+//! (`step::die`) — so nothing is left as an exponential sliver and the residual stock
+//! returns to the ground pools it came from.
+//!
+//! # One plant step
+//!
+//! - **Prep**: cells on a face the terrain took away are booked out (`removed_*`); standing
+//!   water deeper than the species' `drown_depth_m` kills cover at
+//!   [`FloraConfig::groundcover_drown_per_s`] (a rate, not a kill switch); the root reads
+//!   and the drink wants.
+//! - **Drink** (D5, WATER-TABLE (b)): each stock reads the **top soil bucket** its roots
+//!   reach in each column of its footprint through **explicit precomputed root-access
+//!   weights** (Astra §9): for every column within the species' `rooting_radius` of the
+//!   face, the highest `Material::Soil` cell inside the root window (the support row and the
+//!   `rooting_depth − 1` rows under it) names the bucket — the run's top bucket where the run
+//!   tops inside the window, which is the flat and hollow case — at weight 1 for the face's
+//!   own column and [`FloraConfig::groundcover_root_side_weight`] for the others. A
+//!   rock-supported cushion thus drinks from the soil pocket beside it and from nothing on
+//!   bare rock; cover beside a wet pocket reads it at its weight. `μ` is the species' ramp of
+//!   the weighted mean available water; the waterlogged share is the weighted share of
+//!   reached buckets at `saturated_pore`; the demand `transpiration · P · μ` is shared over
+//!   the reached cells by weight times drinkable water and joins the stands' and vines'
+//!   per-voxel split (one withdrawal per voxel, proportional shares).
+//! - **Light** from the **individual** crowns only (`step::light_per_stand`): the sky over
+//!   the face times every taller foliage layer of every stand over it, read at the species'
+//!   own layer bands for its per-face base. Cells do not shade each other or themselves (a
+//!   stand never shades itself either), and the field shades nothing in this slice.
+//! - **Growth**, after the stands' own: a stand's budget per stock — aeration stress,
+//!   curing and dormancy (`cure_step`, per species per cell), income
+//!   (`photosynthesis` on lit foliage, `μ`, aeration and Monod, capped by the pool's draw
+//!   rate, the tissue it can fund and the spend), maintenance from income then reserve,
+//!   reserve share, foliage, base, the reserve's rest, the day-gated and night-budgeted
+//!   reflush, the mineral settle, senescence to litter, dieback to dead wood, the induced
+//!   defence's decay — then the viability rule above.
+//!
+//! The ledger lines are the stands': `fixed_in`, `light_in`, `respired_out`, `heat_out`,
+//! litter and dead wood on the cell's ground, `foliage_built`, `shed_organic`,
+//! `stand_respired`, the cure counters; organic, mineral and energy conserve exactly.
+//!
+//! **Not in this slice** (plan §7): vegetative spread, seed density and establishment,
+//! burrs, cover-over-cover displacement, woody recruits against the field (slice 2); bites,
+//! cones, occupancy, habitat reach (slice 3); drawing (slice 4). A cell's cover only shrinks
+//! here. [`CoverStock::defence`] and [`GroundCover::cover_window`] are the hooks those slices
+//! read.
+
+use cubarium_voxel::organism::{Budget, settle_mineral, tissue_funded};
+use cubarium_voxel::{Material, VoxelView};
+use serde::{Deserialize, Serialize};
+
+use crate::step::{
+    Climate, CureRead, CureStep, add_litter_cap, cure_step, decay_share, photosynthesis,
+};
+use crate::{DeathCause, FloraConfig, FloraLedger, Ground, Site, Species, Stand, Trophic};
+
+/// One ground-cover species in one [`FieldCell`]: its share of the cell's area and its
+/// stocks as **cell totals** (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoverStock {
+    pub species: Species,
+    /// Fraction of the cell's area this species occupies, `0..=1`.
+    pub cover: f64,
+    /// `W`, base tissue (rhizome, mat, cushion), organic units in the cell.
+    pub wood: f64,
+    /// `P`, foliage, organic units in the cell.
+    pub foliage: f64,
+    /// `Q`, reserve, organic units in the cell.
+    pub reserve: f64,
+    /// The mineral the stock's tissue holds: an inventory, as [`Stand::mineral`].
+    pub mineral: f64,
+    /// Waterlogging stress of the root zone, `0..=1`, as [`Stand::aeration_stress`].
+    pub aeration_stress: f64,
+    /// Dormant in drought ([`SpeciesConfig::cure_after_s`]), as [`Stand::cured`].
+    pub cured: bool,
+    /// Seconds dry while green, seconds dormant once cured, as [`Stand::dry_s`].
+    pub dry_s: f64,
+    /// Induced grazing defence, `0..1`, decaying at the species' half-life: the hook the
+    /// consumers' slice raises.
+    pub defence: f64,
+    /// Light response, moisture `μ` and pore water taken at the last step: inspection.
+    pub light: f64,
+    pub moisture: f64,
+    pub water_m3: f64,
+}
+
+impl CoverStock {
+    /// Organic matter the stock holds.
+    pub fn organic(&self) -> f64 {
+        self.wood + self.foliage + self.reserve
+    }
+}
+
+/// One cell of the field: a support face (D6: one cell per face today) and the cover
+/// stocks on it, sorted by species, at most one per species.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FieldCell {
+    /// The cell's key: its support face. A coarser grid keys by column block and surface
+    /// run, with its ground pools summed.
+    pub site: Site,
+    /// The cell's area in support faces.
+    pub faces: u32,
+    pub stocks: Vec<CoverStock>,
+}
+
+impl FieldCell {
+    /// Cover not held by any species, `0..=1`: the room spread will fill (slice 2).
+    pub fn free(&self) -> f64 {
+        (1.0 - self.stocks.iter().map(|s| s.cover).sum::<f64>()).max(0.0)
+    }
+
+    pub fn stock(&self, species: Species) -> Option<&CoverStock> {
+        self.stocks.iter().find(|s| s.species == species)
+    }
+}
+
+/// The field: every cell, sorted by key. Its root-access weights are derived and cached,
+/// not saved.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GroundCover {
+    cells: Vec<FieldCell>,
+    /// Bumped by every change to which stocks exist: the access cache's key.
+    #[serde(skip)]
+    generation: u64,
+    #[serde(skip)]
+    access: AccessCache,
+}
+
+/// Totals of one species over the field, for a census.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoverTotals {
+    /// Σ cover · faces: comparable with a count of one-face stands.
+    pub faces: f64,
+    pub foliage: f64,
+    pub wood: f64,
+    pub reserve: f64,
+    /// Σ cover · faces of cured stocks.
+    pub cured_faces: f64,
+    /// Stocks present (cells holding the species).
+    pub cells: usize,
+}
+
+impl GroundCover {
+    /// An empty field, for a view built by hand (a renderer's copy that does not carry the
+    /// field yet).
+    pub fn none() -> &'static GroundCover {
+        static NONE: GroundCover = GroundCover {
+            cells: Vec::new(),
+            generation: 0,
+            access: AccessCache { key: None, start: Vec::new(), entries: Vec::new() },
+        };
+        &NONE
+    }
+
+    pub fn cells(&self) -> &[FieldCell] {
+        &self.cells
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The cell on `site`, if any.
+    pub fn cell_at(&self, site: Site) -> Option<&FieldCell> {
+        self.cells.binary_search_by_key(&site, |c| c.site).ok().map(|i| &self.cells[i])
+    }
+
+    /// One species' cover on `site`, `0..=1`.
+    pub fn cover_at(&self, site: Site, species: Species) -> f64 {
+        self.cell_at(site).and_then(|c| c.stock(species)).map_or(0.0, |s| s.cover)
+    }
+
+    /// **Per-face cover a renderer averages** (D7: tufts placed by cover over a 3×3 or
+    /// 5×5 area): the mean of `species`' cover over the `(2r + 1)²` columns around `site`
+    /// (`x` wrapping at `width`, `z` clipped), each column read at its cell nearest `site.y`
+    /// within `r` rows, an empty column counting zero.
+    pub fn cover_window(&self, site: Site, r: u32, species: Species, width: u32, depth: u32) -> f64 {
+        let r = i64::from(r);
+        let mut sum = 0.0;
+        let mut n = 0usize;
+        for dz in -r..=r {
+            let z = i64::from(site.z) + dz;
+            if z < 0 || z >= i64::from(depth) {
+                continue;
+            }
+            for dx in -r..=r {
+                let x = (i64::from(site.x) + dx).rem_euclid(i64::from(width.max(1))) as u32;
+                n += 1;
+                let lo = Site { x, y: site.y.saturating_sub(r as u32), z: 0 };
+                let start = self.cells.partition_point(|c| c.site < lo);
+                let mut best: Option<(u32, f64)> = None;
+                for c in &self.cells[start..] {
+                    if c.site.x != x || c.site.y > site.y + r as u32 {
+                        break;
+                    }
+                    if i64::from(c.site.z) != z {
+                        continue;
+                    }
+                    let d = c.site.y.abs_diff(site.y);
+                    let v = c.stock(species).map_or(0.0, |s| s.cover);
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, v));
+                    }
+                }
+                sum += best.map_or(0.0, |b| b.1);
+            }
+        }
+        if n == 0 { 0.0 } else { sum / n as f64 }
+    }
+
+    /// Totals of `species` over the field.
+    pub fn totals(&self, species: Species) -> CoverTotals {
+        let mut t = CoverTotals::default();
+        for c in &self.cells {
+            if let Some(s) = c.stock(species) {
+                let a = s.cover * f64::from(c.faces);
+                t.faces += a;
+                t.foliage += s.foliage;
+                t.wood += s.wood;
+                t.reserve += s.reserve;
+                if s.cured {
+                    t.cured_faces += a;
+                }
+                t.cells += 1;
+            }
+        }
+        t
+    }
+
+    /// Organic matter, mineral and energy the field holds.
+    pub fn stocks(&self, config: &FloraConfig) -> (f64, f64, f64) {
+        let (mut o, mut m, mut e) = (0.0, 0.0, 0.0);
+        for c in &self.cells {
+            for s in &c.stocks {
+                let org = s.organic();
+                o += org;
+                m += s.mineral;
+                e += config.species(s.species).energy_density * org;
+            }
+        }
+        (o, m, e)
+    }
+
+    /// Every stock in field order, flat: what the step's per-stock vectors index.
+    fn flat_len(&self) -> usize {
+        self.cells.iter().map(|c| c.stocks.len()).sum()
+    }
+}
+
+// ------------------------------------------------------------------ founding
+
+/// **A founder in the field** (plan §3.8): `cover` of the face `site` for `species`, its
+/// stocks at a founder stand's equilibrium fill per occupied face — base `wood`, full foliage
+/// `alpha · wood`, full reserve `reserve_cap · wood` — and its mineral at `n_tissue`, all
+/// booked as seeded. Refused when the cover would not fit beside what the cell already holds,
+/// when the species is already on the face, or when the per-face base is below `alive_min`.
+pub(crate) fn found(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    ledger: &mut FloraLedger,
+    site: Site,
+    species: Species,
+    wood: f64,
+) -> bool {
+    let sc = config.species(species);
+    let cover = config.groundcover_founder_cover.clamp(0.0, 1.0);
+    if !(wood.is_finite() && wood >= sc.alive_min) || !(cover > 0.0) || cover < config.groundcover_cover_min {
+        return false;
+    }
+    let at = match field.cells.binary_search_by_key(&site, |c| c.site) {
+        Ok(i) => i,
+        Err(i) => {
+            field.cells.insert(i, FieldCell { site, faces: 1, stocks: Vec::new() });
+            i
+        }
+    };
+    let cell = &mut field.cells[at];
+    if cell.stock(species).is_some() || cell.free() + 1e-12 < cover {
+        if cell.stocks.is_empty() {
+            field.cells.remove(at);
+        }
+        return false;
+    }
+    let area = cover * f64::from(cell.faces);
+    let w = wood * area;
+    let p = sc.alpha * w;
+    let q = sc.reserve_cap * w;
+    let organic = w + p + q;
+    let mineral = sc.n_tissue * organic;
+    let stock = CoverStock {
+        species,
+        cover,
+        wood: w,
+        foliage: p,
+        reserve: q,
+        mineral,
+        aeration_stress: 0.0,
+        cured: false,
+        dry_s: 0.0,
+        defence: 0.0,
+        light: 0.0,
+        moisture: 0.0,
+        water_m3: 0.0,
+    };
+    let k = cell.stocks.partition_point(|s| s.species < species);
+    cell.stocks.insert(k, stock);
+    field.generation += 1;
+    ledger.seeded_organic_in += organic;
+    ledger.seeded_mineral_in += mineral;
+    ledger.seeded_energy_in += sc.energy_density * organic;
+    ledger.cover_founded[species.index()] += area;
+    true
+}
+
+// ------------------------------------------------------------------ prep
+
+/// Cells whose face is no longer a support: every stock booked out as removed.
+pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>) {
+    let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z);
+    if field.cells.iter().all(|c| supported(&c.site)) {
+        return;
+    }
+    field.cells.retain(|c| {
+        if supported(&c.site) {
+            return true;
+        }
+        for s in &c.stocks {
+            let o = s.organic();
+            ledger.removed_organic_out += o;
+            ledger.removed_mineral_out += s.mineral;
+            ledger.removed_energy_out += config.species(s.species).energy_density * o;
+        }
+        false
+    });
+    field.generation += 1;
+}
+
+/// A `Clear` on `site`: its cell's stocks booked out as removed. Whether there was one.
+pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, site: Site) -> bool {
+    let Ok(i) = field.cells.binary_search_by_key(&site, |c| c.site) else {
+        return false;
+    };
+    for s in field.cells.remove(i).stocks {
+        let o = s.organic();
+        ledger.removed_organic_out += o;
+        ledger.removed_mineral_out += s.mineral;
+        ledger.removed_energy_out += config.species(s.species).energy_density * o;
+    }
+    field.generation += 1;
+    true
+}
+
+/// **Drowning as a rate**: standing water over a cell deeper than a species'
+/// `drown_depth_m` kills `decay_share(groundcover_drown_per_s, dt)` of its cover and the
+/// same share of each stock (base to dead wood, the rest to litter), cause
+/// [`DeathCause::Drowned`]; the viability rule then finishes a remnant.
+pub(crate) fn drown(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    ground: &mut Vec<Ground>,
+    ledger: &mut FloraLedger,
+    view: &VoxelView<'_>,
+    dt: f64,
+) {
+    let share = decay_share(config.groundcover_drown_per_s, dt);
+    if !(share > 0.0) {
+        return;
+    }
+    let mut changed = false;
+    for cell in field.cells.iter_mut() {
+        let site = cell.site;
+        let depth = view.water_depth_m(i64::from(site.x), site.y, site.z);
+        if !(depth > 0.0) {
+            continue;
+        }
+        let faces = f64::from(cell.faces);
+        let mut hit = false;
+        for s in cell.stocks.iter_mut() {
+            let sc = config.species(s.species);
+            if depth <= sc.drown_depth_m {
+                continue;
+            }
+            hit = true;
+            let gi = ground_slot(ground, site);
+            let lost_cover = s.cover * share;
+            kill_share(config, s, &mut ground[gi], ledger, share);
+            s.cover -= lost_cover;
+            ledger.cover_lost[DeathCause::Drowned.index()][s.species.index()] += lost_cover * faces;
+        }
+        if hit {
+            changed |= settle_viability(config, cell, ground, ledger, &[DeathCause::Drowned; Species::COUNT]);
+        }
+    }
+    if changed {
+        field.cells.retain(|c| !c.stocks.is_empty());
+        field.generation += 1;
+    }
+}
+
+/// What one stock's roots read before any withdrawal.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FieldRead {
+    pub(crate) moisture: f64,
+    pub(crate) available: f64,
+    pub(crate) saturated: f64,
+}
+
+/// The per-stock root reads and the drink wants: `(voxel, flat stock index, wanted)` into
+/// `wants`, and each stock's `(site, species)` into `ids` (who a planned drink's indices
+/// name). Refreshes the access cache first.
+pub(crate) fn drink_wants(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    view: &VoxelView<'_>,
+    wants: &mut Vec<(u32, u32, f64)>,
+    ids: &mut Vec<(Site, Species)>,
+    dt: f64,
+) -> Vec<FieldRead> {
+    wants.clear();
+    ids.clear();
+    sync_access(config, field, view);
+    let mut reads = Vec::with_capacity(field.flat_len());
+    let mats = &view.config.materials;
+    let m = Material::Soil;
+    let (wp, cap) = (mats.wilting_point(m), mats.pore_capacity(m));
+    let volume = view.config.voxel_volume();
+    let acc = &field.access;
+    let mut k = 0usize;
+    for cell in &field.cells {
+        for s in &cell.stocks {
+            let sc = config.species(s.species);
+            let entries = &acc.entries[acc.start[k] as usize..acc.start[k + 1] as usize];
+            let (mut water, mut band, mut sat, mut stock) = (0.0, 0.0, 0.0, 0.0);
+            for &(v, w) in entries {
+                let pore = view.pore(v as usize);
+                water += w * crate::step::available_water(mats, m, pore);
+                band += w;
+                if pore >= sc.saturated_pore {
+                    sat += w;
+                }
+                stock += w * (pore - wp).max(0.0) * cap * volume;
+            }
+            let mean = (band > 0.0).then(|| water / band);
+            let available = sc.damp_available(mean, 0.0);
+            let mut read = FieldRead {
+                available: available.unwrap_or(0.0),
+                moisture: available.map_or(0.0, |a| sc.moisture_at(a)),
+                saturated: if band > 0.0 { sat / band } else { 0.0 },
+            };
+            if sc.water_depth_min_m > 0.0
+                && crate::step::standing_water_beside(view, cell.site) < sc.water_depth_min_m
+            {
+                read.moisture = 0.0;
+            }
+            let demand = (sc.transpiration_m3_per_s * s.foliage * read.moisture * dt).max(0.0);
+            if demand > 0.0 && stock > 0.0 {
+                for &(v, w) in entries {
+                    let d = w * (view.pore(v as usize) - wp).max(0.0) * cap * volume;
+                    let share = demand * d / stock;
+                    if share > 0.0 {
+                        wants.push((v, k as u32, share));
+                    }
+                }
+            }
+            ids.push((cell.site, s.species));
+            reads.push(read);
+            k += 1;
+        }
+    }
+    reads
+}
+
+/// Credit each stock what the split gave it, `got[k]` for flat stock `k`.
+pub(crate) fn credit(field: &mut GroundCover, got: &[f64]) {
+    let mut k = 0usize;
+    for cell in field.cells.iter_mut() {
+        for s in cell.stocks.iter_mut() {
+            s.water_m3 = got.get(k).copied().unwrap_or(0.0);
+            k += 1;
+        }
+    }
+}
+
+/// A planned drink's shortfall, off the stock that asked.
+pub(crate) fn debit(field: &mut GroundCover, site: Site, species: Species, d: f64) {
+    if let Ok(i) = field.cells.binary_search_by_key(&site, |c| c.site)
+        && let Some(s) = field.cells[i].stocks.iter_mut().find(|s| s.species == species)
+    {
+        s.water_m3 = (s.water_m3 - d).max(0.0);
+    }
+}
+
+/// The light phase's receivers: per stock in field order, a stand-shaped stand-in on the
+/// cell's face carrying the per-occupied-face base and foliage (what the species' layer
+/// bands are read at), its foliage binned into the layers bottom-up as a stand's is.
+pub(crate) fn receivers(config: &FloraConfig, field: &GroundCover) -> Vec<Stand> {
+    let mut out = Vec::with_capacity(field.flat_len());
+    for cell in &field.cells {
+        for s in &cell.stocks {
+            let sc = config.species(s.species);
+            let a = (s.cover * f64::from(cell.faces)).max(f64::MIN_POSITIVE);
+            let mut st = Stand {
+                id: u64::MAX,
+                site: cell.site,
+                species: s.species,
+                stage: crate::Stage::Alive,
+                wood: s.wood / a,
+                foliage: s.foliage / a,
+                reserve: 0.0,
+                light: 0.0,
+                moisture: 0.0,
+                water_m3: 0.0,
+                mineral: 0.0,
+                aeration_stress: 0.0,
+                parcel: 0.0,
+                layer_stock: [0.0; crate::MAX_FOLIAGE_LAYERS],
+                profile_stage: 0,
+                defence: 0.0,
+                nectar: 0.0,
+                fruit: 0.0,
+                fruit_age_s: 0.0,
+                fruit_rest_s: 0.0,
+                crop: crate::Crop::default(),
+                cured: false,
+                dry_s: 0.0,
+                support: None,
+                place: crate::FaceLayer::Plant,
+            };
+            st.bin_foliage(sc, config.voxel_m);
+            out.push(st);
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ root access
+
+/// **The explicit root-access weights** (Astra §9), per stock in field order:
+/// `entries[start[k]..start[k + 1]]` are `(voxel, weight)`. Keyed by the world's terrain
+/// identity and revision, its dimensions, the field's generation and the knobs that shape
+/// it; rebuilt whole when any moves.
+#[derive(Default)]
+struct AccessCache {
+    key: Option<AccessKey>,
+    start: Vec<u32>,
+    entries: Vec<(u32, f64)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct AccessKey {
+    terrain: (u64, u64),
+    dims: (u32, u32, u32),
+    generation: u64,
+    side: u64,
+    roots: Vec<(u32, u32)>,
+}
+
+impl Clone for AccessCache {
+    fn clone(&self) -> AccessCache {
+        AccessCache::default()
+    }
+}
+
+impl std::fmt::Debug for AccessCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccessCache")
+    }
+}
+
+fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'_>) {
+    let c = view.config;
+    let key = view.terrain_cache_key().map(|terrain| AccessKey {
+        terrain,
+        dims: (c.width, c.height, c.depth),
+        generation: field.generation,
+        side: config.groundcover_root_side_weight.to_bits(),
+        roots: Species::ALL
+            .iter()
+            .map(|&s| (config.species(s).rooting_depth, config.species(s).rooting_radius))
+            .collect(),
+    });
+    if key.is_some() && field.access.key == key {
+        return;
+    }
+    let side = config.groundcover_root_side_weight.max(0.0);
+    let mut start = Vec::with_capacity(field.flat_len() + 1);
+    let mut entries = Vec::new();
+    start.push(0u32);
+    for cell in &field.cells {
+        for s in &cell.stocks {
+            let sc = config.species(s.species);
+            root_access_into(view, cell.site, sc.rooting_depth, sc.rooting_radius, side, &mut entries);
+            start.push(entries.len() as u32);
+        }
+    }
+    field.access = AccessCache { key, start, entries };
+}
+
+/// **One face's root access** into `out`: for every column within `radius` of `site`
+/// (`x` wrapping, `z` clipped), the highest soil cell in the root window — rows
+/// `site.y + 1 − depth ..= site.y` — names the bucket the roots drink from in that column,
+/// at weight 1 for the face's own column and `side` for the rest. Columns with no soil in
+/// the window give nothing. Public for the test pass.
+pub fn root_access_into(view: &VoxelView<'_>, site: Site, depth: u32, radius: u32, side: f64, out: &mut Vec<(u32, f64)>) {
+    let c = view.config;
+    let span = depth.min(site.y + 1);
+    if span == 0 {
+        return;
+    }
+    let r = i64::from(radius);
+    let y_lo = site.y + 1 - span;
+    for dz in -r..=r {
+        let z = i64::from(site.z) + dz;
+        if z < 0 || z >= i64::from(c.depth) {
+            continue;
+        }
+        for dx in -r..=r {
+            let x = (i64::from(site.x) + dx).rem_euclid(i64::from(c.width));
+            let w = if dx == 0 && dz == 0 { 1.0 } else { side };
+            if !(w > 0.0) {
+                continue;
+            }
+            for y in (y_lo..=site.y).rev() {
+                let i = c.index(x, y, z as u32);
+                if view.material[i] == Material::Soil {
+                    out.push((i as u32, w));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ growth
+
+/// **The field's growth** for one plant step, after the stands': every stock's budget, then
+/// the viability rule. `light[k]` and `reads[k]` are flat stock `k`'s from this step's reads.
+pub(crate) fn grow(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    ground: &mut Vec<Ground>,
+    ledger: &mut FloraLedger,
+    light: &[f64],
+    reads: &[FieldRead],
+    climate: Climate,
+) {
+    let mut k = 0usize;
+    let mut changed = false;
+    for cell in field.cells.iter_mut() {
+        let gi = ground_slot(ground, cell.site);
+        let faces = f64::from(cell.faces);
+        let mut causes = [DeathCause::Starved; Species::COUNT];
+        for (j, s) in cell.stocks.iter_mut().enumerate() {
+            let l = light.get(k).copied().unwrap_or(0.0);
+            let r = reads.get(k).copied().unwrap_or_default();
+            k += 1;
+            causes[j] = grow_stock(config, s, faces, &mut ground[gi], l, r, climate, ledger);
+        }
+        // Cover retreats to what its base holds alive, then a remnant dies whole.
+        for (j, s) in cell.stocks.iter_mut().enumerate() {
+            let cause = causes[j];
+            let sc = config.species(s.species);
+            let holds = s.wood.max(0.0) / (faces * sc.alive_min.max(f64::MIN_POSITIVE));
+            if holds < s.cover {
+                ledger.cover_lost[cause.index()][s.species.index()] += (s.cover - holds) * faces;
+                s.cover = holds;
+            }
+        }
+        changed |= settle_viability(config, cell, ground, ledger, &causes);
+    }
+    if changed {
+        field.cells.retain(|c| !c.stocks.is_empty());
+        field.generation += 1;
+    }
+}
+
+/// One stock's budget: a stand's (`step::grow_stand_cause`) on cell totals, with no crop,
+/// nectar, fruit or layers. Returns the cause any cover lost this step is booked under
+/// (drought while dormant, starvation otherwise).
+#[allow(clippy::too_many_arguments)]
+fn grow_stock(
+    config: &FloraConfig,
+    s: &mut CoverStock,
+    faces: f64,
+    g: &mut Ground,
+    l_eff: f64,
+    read: FieldRead,
+    climate: Climate,
+    ledger: &mut FloraLedger,
+) -> DeathCause {
+    let Climate { daylight, upkeep, night, to_dawn_s, dt, .. } = climate;
+    let sc = config.species(s.species);
+    let si = s.species.index();
+    let e_v = sc.energy_density;
+    let mu = read.moisture;
+    s.light = l_eff;
+    s.moisture = mu;
+
+    // The induced defence relaxes at its half-life.
+    if s.defence > 0.0 && sc.defence_half_life_s > 0.0 {
+        s.defence *= 0.5f64.powf(dt / sc.defence_half_life_s);
+        if s.defence < 1e-12 {
+            s.defence = 0.0;
+        }
+    }
+
+    // Aeration stress, closing on its target first-order (the stand's rule).
+    let tol = sc.establish_saturated_max;
+    let target = if tol >= 1.0 { 0.0 } else { ((read.saturated - tol) / (1.0 - tol)).clamp(0.0, 1.0) };
+    let was = s.aeration_stress;
+    let stress = if target > was {
+        (was + decay_share(sc.stress_rate_per_s, dt) * (target - was)).clamp(0.0, 1.0)
+    } else if target < was {
+        (was - decay_share(sc.relax_rate_per_s, dt) * (was - target)).clamp(0.0, 1.0)
+    } else {
+        was
+    };
+    s.aeration_stress = stress;
+
+    let n0 = g.mineral;
+    let n_face = n0.max(0.0) / faces;
+    let night = if sc.trophic == Trophic::Photo { night } else { 1.0 };
+
+    // Curing, per species per cell.
+    if sc.cure_after_s > 0.0 && sc.trophic == Trophic::Photo {
+        let r = CureRead {
+            available: read.available,
+            moisture: mu,
+            light_eff: l_eff,
+            stress,
+            mineral: n_face,
+            wood: s.wood,
+            foliage: s.foliage,
+        };
+        let step = cure_step(sc, s.cured, &mut s.dry_s, &r, dt);
+        match step {
+            CureStep::Green => {}
+            CureStep::Wake => {
+                s.cured = false;
+                ledger.cure_wakes[si] += 1;
+            }
+            CureStep::Cure | CureStep::Dormant => {
+                if step == CureStep::Cure {
+                    let shed = (sc.cure_shed.clamp(0.0, 1.0) * s.foliage).max(0.0);
+                    let before = s.organic();
+                    s.foliage -= shed;
+                    let m = pull(&mut s.mineral, before, shed);
+                    add_litter_cap(config.litter_energy_cap, g, shed, m, e_v * shed, ledger);
+                    ledger.shed_organic[si] += shed;
+                    ledger.cure_shed_organic[si] += shed;
+                    ledger.cures[si] += 1;
+                    s.cured = true;
+                    s.dry_s = 0.0;
+                }
+                // Dormant: `cure_upkeep` of maintenance from the reserve, dieback on what
+                // it cannot pay; the clock runs.
+                let m = (sc.maintenance * upkeep * night * sc.cure_upkeep * s.wood * dt).max(0.0);
+                let mut budget = Budget::new(0.0, 0.0);
+                let unpaid = budget.upkeep(&mut s.reserve, m).unpaid;
+                let respired = budget.close();
+                book_respired(ledger, si, respired, e_v * respired);
+                dieback(s, g, sc.dieback * unpaid, e_v);
+                s.dry_s += dt;
+                if sc.cure_max_s > 0.0 && s.dry_s >= sc.cure_max_s {
+                    // The drought outlasted the dormancy: the viability rule takes it.
+                    s.cover = 0.0;
+                }
+                return DeathCause::Drought;
+            }
+        }
+    }
+
+    // ---- income and demands, linear in the totals; capacities from the occupied area
+    let (w0, p0, q0) = (s.wood, s.foliage, s.reserve);
+    let area = s.cover * faces;
+    let p_cap = sc.alpha * w0;
+    let q_max = sc.reserve_cap * w0;
+    let w_cap = sc.wood_max * area;
+    let m = sc.maintenance * upkeep * night * w0 * dt;
+    let d_p = (p_cap - p0).max(0.0).min(sc.foliage_rate * w0 * dt);
+    let d_w = (w_cap - w0).max(0.0).min(sc.wood_rate * w0 * dt);
+    let d_q = (q_max - q0).max(0.0);
+    let monod = if n_face + sc.nutrient_half > 0.0 { n_face / (n_face + sc.nutrient_half) } else { 0.0 };
+    let a = photosynthesis(sc.assimilation, l_eff * p0, daylight, mu, (1.0 - stress) * monod, dt)
+        .min(sc.nutrient_draw_max * n0 * dt)
+        .min(tissue_funded(n0, sc.n_tissue))
+        .max(0.0)
+        .min(m + (1.0 + sc.build) * (d_p + d_w) + d_q);
+    ledger.fixed_in += a;
+    ledger.light_in += e_v * a;
+
+    let mut budget = Budget::new(a, tissue_funded(n0.max(0.0), sc.n_tissue));
+    let unpaid = budget.upkeep(&mut s.reserve, m).unpaid;
+    let dq_s = budget.store((sc.reserve_share * budget.income).min(d_q));
+    s.reserve += dq_s;
+    let dp_a = budget.build(d_p, sc.build);
+    let mut night_left = match (sc.trophic, to_dawn_s) {
+        (Trophic::Photo, Some(t)) => {
+            let hold = m / dt * t + sc.night_floor * q_max;
+            Some((s.reserve - hold).max(0.0) / t.max(sc.night_min_s) * dt)
+        }
+        _ => None,
+    };
+    let flush_light = if night_left.is_none() && sc.trophic == Trophic::Photo { daylight } else { 1.0 };
+    let flush_to = sc.reflush_below * sc.reflush_cap(w0 / area.max(f64::MIN_POSITIVE)) * area;
+    let dp_q = if p0 < flush_to {
+        let mut want = ((d_p - dp_a) * flush_light).min((flush_to - p0 - dp_a).max(0.0));
+        if let Some(left) = night_left {
+            want = want.min(left / (1.0 + sc.build));
+        }
+        let x = budget.build_from(&mut s.reserve, want, sc.build);
+        if let Some(left) = night_left.as_mut() {
+            let cost = (1.0 + sc.build) * x;
+            *left = (*left - cost).max(0.0);
+            ledger.night_spend[si][0] += cost;
+        }
+        x
+    } else {
+        0.0
+    };
+    s.foliage += dp_a + dp_q;
+    ledger.foliage_built[si] += dp_a + dp_q;
+    let dw = budget.build(d_w, sc.build);
+    s.wood += dw;
+    let dq_r = budget.store((d_q - dq_s).max(0.0));
+    s.reserve += dq_r;
+    let respired = budget.close();
+    book_respired(ledger, si, respired, e_v * respired);
+
+    // The new tissue's mineral, from the cell's pool.
+    let need = (sc.n_tissue * (dq_s + dp_a + dw + dq_r)).max(0.0);
+    let settled = settle_mineral(0.0, need, g.mineral);
+    s.mineral += settled.drawn - settled.released;
+    g.mineral += settled.released - settled.drawn;
+
+    // Senescence to litter, dieback to dead wood.
+    let shed = (sc.senescence * night * s.foliage * dt).min(s.foliage).max(0.0);
+    if shed > 0.0 {
+        let before = s.organic();
+        s.foliage -= shed;
+        let sm = pull(&mut s.mineral, before, shed);
+        add_litter_cap(config.litter_energy_cap, g, shed, sm, e_v * shed, ledger);
+        ledger.shed_organic[si] += shed;
+    }
+    dieback(s, g, sc.dieback * unpaid, e_v);
+    DeathCause::Starved
+}
+
+fn book_respired(ledger: &mut FloraLedger, si: usize, organic: f64, heat: f64) {
+    ledger.respired_out += organic;
+    ledger.heat_out += heat;
+    ledger.stand_respired[si] += organic;
+}
+
+/// `amount` of base to the cell's dead wood, with its mineral and energy.
+fn dieback(s: &mut CoverStock, g: &mut Ground, amount: f64, e_v: f64) {
+    let d = s.wood.min(amount).max(0.0);
+    if !(d > 0.0) {
+        return;
+    }
+    let before = s.organic();
+    s.wood -= d;
+    let m = pull(&mut s.mineral, before, d);
+    g.dead_wood += d;
+    g.dead_wood_mineral += m;
+    g.dead_wood_energy += e_v * d;
+}
+
+/// The mineral of `moved` units out of a stock of `before`, pro rata (`step::pull_mineral`).
+fn pull(mineral: &mut f64, before: f64, moved: f64) -> f64 {
+    if moved <= 0.0 || before <= 0.0 || *mineral <= 0.0 {
+        return 0.0;
+    }
+    let out = if moved >= before { *mineral } else { cubarium_voxel::pro_rata(*mineral, moved, before) };
+    *mineral -= out;
+    out
+}
+
+/// `share` of every stock to the ground: base to dead wood, foliage and reserve to litter,
+/// the mineral with each by organic share. Cover is the caller's.
+fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Ground, ledger: &mut FloraLedger, share: f64) {
+    let share = share.clamp(0.0, 1.0);
+    let e_v = config.species(s.species).energy_density;
+    let (w, rest) = (s.wood * share, (s.foliage + s.reserve) * share);
+    let total = s.organic();
+    let m = if share >= 1.0 { s.mineral } else { s.mineral * share };
+    let wm = if total > 0.0 { cubarium_voxel::pro_rata(m, s.wood, total) } else { 0.0 };
+    s.wood -= w;
+    s.foliage -= s.foliage * share;
+    s.reserve -= s.reserve * share;
+    s.mineral -= m;
+    g.dead_wood += w;
+    g.dead_wood_mineral += wm;
+    g.dead_wood_energy += e_v * w;
+    add_litter_cap(config.litter_energy_cap, g, rest, (m - wm).max(0.0), e_v * rest, ledger);
+}
+
+/// **The viability rule**: every stock of `cell` under `groundcover_cover_min` (or with no
+/// base left) dies whole to the cell's ground, under `causes[j]` for the cell's `j`-th
+/// stock. Returns whether any stock went.
+fn settle_viability(
+    config: &FloraConfig,
+    cell: &mut FieldCell,
+    ground: &mut Vec<Ground>,
+    ledger: &mut FloraLedger,
+    causes: &[DeathCause; Species::COUNT],
+) -> bool {
+    let floor = config.groundcover_cover_min;
+    let viable = |s: &CoverStock| s.cover >= floor && s.cover > 0.0 && s.wood > 0.0;
+    if cell.stocks.iter().all(viable) {
+        return false;
+    }
+    let faces = f64::from(cell.faces);
+    let site = cell.site;
+    let before = cell.stocks.len();
+    let mut keep = Vec::with_capacity(before);
+    for (j, mut s) in cell.stocks.drain(..).enumerate() {
+        if viable(&s) {
+            keep.push(s);
+            continue;
+        }
+        let cause = causes[j.min(Species::COUNT - 1)];
+        let gi = ground_slot(ground, site);
+        ledger.cover_lost[cause.index()][s.species.index()] += s.cover.max(0.0) * faces;
+        ledger.cover_extinct[s.species.index()] += 1;
+        kill_share(config, &mut s, &mut ground[gi], ledger, 1.0);
+    }
+    cell.stocks = keep;
+    cell.stocks.len() != before
+}
+
+/// The ground slot of `site`, created empty if missing (a cell always has one from its
+/// founding; empty is the only creation that books nothing).
+fn ground_slot(ground: &mut Vec<Ground>, site: Site) -> usize {
+    match ground.binary_search_by_key(&site, |g| g.site) {
+        Ok(i) => i,
+        Err(i) => {
+            ground.insert(i, Ground::new(site, 0.0));
+            i
+        }
+    }
+}
+
+/// The light the field's receivers get, through [`crate::step::light_response`].
+pub(crate) fn respond(config: &FloraConfig, receivers: &[Stand], open: Vec<f64>) -> Vec<f64> {
+    receivers
+        .iter()
+        .zip(open)
+        .map(|(r, l)| crate::step::light_response(config.species(r.species), l))
+        .collect()
+}
+
+/// Whether ground-cover species run in the field (and never as stands).
+pub(crate) fn in_field(config: &FloraConfig, species: Species) -> bool {
+    config.groundcover_field && config.species(species).ground_cover
+}

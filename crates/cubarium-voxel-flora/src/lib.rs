@@ -73,6 +73,8 @@ mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;
 mod film;
+/// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
+pub mod groundcover;
 pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
@@ -98,6 +100,7 @@ pub use layers::{
     Layer, LayerKind, MAX_FOLIAGE_LAYERS, Profile, StandLayer, disc_offset, shade_share, trunk_offsets,
 };
 pub use step::upkeep_factor;
+pub use groundcover::{CoverStock, CoverTotals, FieldCell, GroundCover};
 pub use step::pollinated_share;
 /// The germination predicate the model itself uses, gate by gate, for a caller outside a
 /// tick (a harness picking founder columns, a diagnosis of which gate is shut):
@@ -3555,6 +3558,52 @@ pub struct FloraConfig {
     /// Default **false**, so co-training worlds do not change; the live presets set it.
     /// Not a number, so it has no registry row.
     pub seed_film_at_founding: bool,
+    /// **The ground-cover field** (GROUNDCOVER-1, `design/groundcover-field-plan-2026-10-18.md`
+    /// slice 1; [`groundcover`]): when `true`, every species with
+    /// [`SpeciesConfig::ground_cover`] lives as per-face cover instead of as stands —
+    /// founders land in the field and its seeds never germinate stands. Default **false**:
+    /// default runs are unchanged. A switch, not a number, so it has no registry row (the
+    /// convention `seed_film_at_founding` set); its numbers below each have one.
+    #[serde(default)]
+    pub groundcover_field: bool,
+    /// **The field's viability floor** (no immortal remnants): a cover stock holding less
+    /// than this fraction of its cell's area dies whole, its stocks to the cell's dead wood
+    /// and litter. Plausible, untuned: a twentieth of a face.
+    #[serde(default = "default_groundcover_cover_min")]
+    pub groundcover_cover_min: f64,
+    /// **Drowning as a rate**: per second, the share of a cover stock's area (and of its
+    /// stocks) that standing water deeper than its species' `drown_depth_m` kills (a stand
+    /// dies whole the step it is over). Plausible, untuned: an e-folding minute, so a
+    /// passing flood thins a sward and a lasting pool clears it.
+    #[serde(default = "default_groundcover_drown_per_s")]
+    pub groundcover_drown_per_s: f64,
+    /// **Root access off the face's own column** (Astra §9): the weight a field stock's
+    /// roots give each other column of its `rooting_radius` footprint against 1 for its own,
+    /// in its moisture read and its share of the drink. 1 weighs the footprint evenly, as a
+    /// stand's root box does.
+    #[serde(default = "default_groundcover_root_side_weight")]
+    pub groundcover_root_side_weight: f64,
+    /// **A field founder's cover**: the fraction of its face one founder fills, its stocks
+    /// at a founder stand's per-face fill. 1: a founder stand holds one face, so founding
+    /// cover in faces equals the founder stands it replaces.
+    #[serde(default = "default_groundcover_founder_cover")]
+    pub groundcover_founder_cover: f64,
+}
+
+fn default_groundcover_cover_min() -> f64 {
+    0.05
+}
+
+fn default_groundcover_drown_per_s() -> f64 {
+    1.0 / 60.0
+}
+
+fn default_groundcover_root_side_weight() -> f64 {
+    1.0
+}
+
+fn default_groundcover_founder_cover() -> f64 {
+    1.0
 }
 
 impl Default for FloraConfig {
@@ -3638,6 +3687,11 @@ impl Default for FloraConfig {
             film_n_tissue: 0.04,
             film_energy_density: SpeciesConfig::springturf().energy_density,
             seed_film_at_founding: false,
+            groundcover_field: false,
+            groundcover_cover_min: default_groundcover_cover_min(),
+            groundcover_drown_per_s: default_groundcover_drown_per_s(),
+            groundcover_root_side_weight: default_groundcover_root_side_weight(),
+            groundcover_founder_cover: default_groundcover_founder_cover(),
         }
     }
 }
@@ -4215,6 +4269,16 @@ pub struct FloraLedger {
     pub film_respired: f64,
     pub film_to_litter: f64,
     pub film_consumed: f64,
+    /// **The ground-cover field** ([`groundcover`]), diagnostics in no `expected_*` total:
+    /// cover founded, in faces (`cover · faces`), per species; cover lost by cause
+    /// (`[cause][species]`, faces: a retreat to what the base holds, drowning, a remnant
+    /// dying whole); and stocks that died whole.
+    #[serde(default)]
+    pub cover_founded: [f64; Species::COUNT],
+    #[serde(default)]
+    pub cover_lost: [[f64; Species::COUNT]; DeathCause::COUNT],
+    #[serde(default)]
+    pub cover_extinct: [u64; Species::COUNT],
 }
 
 impl FloraLedger {
@@ -4415,6 +4479,8 @@ pub struct FloraView<'a> {
     pub crowns: &'a CrownCache,
     /// The seeds riding animals' coats ([`Burr`]).
     pub burrs: &'a [Burr],
+    /// The ground-cover field ([`groundcover`]): empty with the switch off.
+    pub field: &'a GroundCover,
 }
 
 /// Every layer of `stand`, bottom-up, with its geometry resolved and its stock read.
@@ -5034,6 +5100,7 @@ impl<'a> FloraView<'a> {
     /// included. The site's mineral pool is not organic matter and is not in here.
     pub fn organic(&self) -> f64 {
         self.burrs.iter().map(|b| b.organic).sum::<f64>()
+            + self.field.stocks(self.config).0
             + self.cover.organic(&self.config.latticevine)
             + self.stands.iter().map(|s| s.material()).sum::<f64>()
             + self
@@ -5054,6 +5121,7 @@ impl<'a> FloraView<'a> {
     /// and the seed banks, and the mineral standing in living tissue.
     pub fn mineral(&self) -> f64 {
         self.burrs.iter().map(|b| b.mineral).sum::<f64>()
+            + self.field.stocks(self.config).1
             + self.stands.iter().map(|s| s.mineral).sum::<f64>()
             + self.cover.vines().iter().map(|v| v.mineral).sum::<f64>()
             + self
@@ -5248,6 +5316,7 @@ impl<'a> FloraView<'a> {
             .iter()
             .map(|b| self.config.species(b.species).energy_density * b.organic)
             .sum::<f64>()
+            + self.field.stocks(self.config).2
             + self.config.latticevine.energy_density * self.cover.organic(&self.config.latticevine)
             + self
                 .stands
@@ -5580,6 +5649,10 @@ pub struct Flora {
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
     pub(crate) since_step: u32,
+    /// **The ground-cover field** ([`groundcover`]): empty unless
+    /// [`FloraConfig::groundcover_field`] is on.
+    #[serde(default)]
+    pub(crate) field: GroundCover,
 }
 
 impl Flora {
@@ -5677,6 +5750,7 @@ impl Flora {
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
+            field: GroundCover::default(),
         }
     }
 
@@ -5761,6 +5835,7 @@ impl Flora {
             cover: &self.cover,
             crowns: &self.crowns,
             burrs: &self.burrs,
+            field: &self.field,
         }
     }
 
@@ -5952,6 +6027,7 @@ impl Flora {
                     || site.y + 1 >= c.height
                     || !view.is_support(i64::from(site.x), site.y, site.z)
                     || self.config.face_layer(species) != FaceLayer::Plant
+                    || groundcover::in_field(&self.config, species)
                     || find_stand(&self.config, &self.stands, site, FaceLayer::Plant).is_err()
                 {
                     return false;
@@ -5966,10 +6042,11 @@ impl Flora {
                 let Some(site) = highest_support(&view, x, z) else {
                     return false;
                 };
-                // Both places: a `Clear` removes every stand the site held.
+                // Both places: a `Clear` removes every stand the site held, and its field cell.
+                let cleared = groundcover::clear(&self.config, &mut self.field, &mut self.ledger, site);
                 let run = on_site(&self.stands, site);
                 if run.is_empty() {
-                    return false;
+                    return cleared;
                 }
                 for s in self.stands.drain(run).collect::<Vec<_>>() {
                     // The parcel goes out with the stand: it is organic matter this layer
@@ -6014,6 +6091,17 @@ impl Flora {
     /// Plant a founder stand on `site`, a support face the caller has resolved: the one
     /// body [`Command::Seed`] and [`Command::SeedOnFace`] share.
     fn seed_founder(&mut self, site: Site, species: Species, wood: f64) -> bool {
+        // With the field on, a ground cover's founder is cover on the face (plan §3.8).
+        if groundcover::in_field(&self.config, species) {
+            if !groundcover::found(&self.config, &mut self.field, &mut self.ledger, site, species, wood) {
+                return false;
+            }
+            if let Err(g) = self.ground.binary_search_by_key(&site, |g| g.site) {
+                self.ledger.seeded_mineral_in += self.config.initial_mineral;
+                self.ground.insert(g, Ground::new(site, self.config.initial_mineral));
+            }
+            return true;
+        }
         // Only its own place: a glowcap founder goes under a plant, a plant over a glowcap.
         let place = self.config.face_layer(species);
         self.seed_founder_in(site, species, wood, place)

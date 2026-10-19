@@ -426,6 +426,8 @@ impl Mirror {
             cover: &f.cover,
             crowns: &f.crowns,
             burrs: &f.burrs,
+            // The ground-cover field is not drawn yet (plan slice 4): the copy omits it.
+            field: cubarium_voxel_flora::GroundCover::none(),
         };
         let a = &snap.fauna;
         let fauna = FaunaView {

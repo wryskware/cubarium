@@ -281,6 +281,11 @@ pub struct PlantStep {
     film_open: Vec<f64>,
     /// Per stand, from the drink's close.
     moisture: Vec<Drink>,
+    /// The ground-cover field's per-stock root reads (prep) and light (reads), and its
+    /// light receivers, in field order ([`crate::groundcover`]).
+    field_reads: Vec<crate::groundcover::FieldRead>,
+    field_receivers: Vec<Stand>,
+    field_light: Vec<f64>,
 }
 
 impl std::fmt::Debug for PlantStep {
@@ -314,6 +319,12 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
     cubarium_voxel::voxel_phase!(SkyCache, { refresh_sky_cache(flora, world) });
     cubarium_voxel::voxel_phase!(Cover, { crate::cover::prep(flora, world) });
     cubarium_voxel::voxel_phase!(Drown, { drown(flora, world, threads) });
+    {
+        let Flora { config, field, ground, ledger, .. } = &mut *flora;
+        cubarium_voxel::voxel_phase!(Drown, {
+            crate::groundcover::drown(config, field, ground, ledger, &world.view(), dt)
+        });
+    }
 
     let climate = Climate {
         dt,
@@ -341,6 +352,13 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
         } = &mut scratch;
         crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
     });
+    let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
+        let view = world.view();
+        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
+        let Flora { config, field, .. } = &mut *flora;
+        let reads = crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
+        (reads, crate::groundcover::receivers(config, field))
+    });
     PlantStep {
         span,
         climate,
@@ -352,6 +370,9 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
         light: Vec::new(),
         film_open: Vec::new(),
         moisture: Vec::new(),
+        field_reads,
+        field_receivers,
+        field_light: Vec::new(),
     }
 }
 
@@ -360,18 +381,20 @@ impl PlantStep {
     /// totals and per-voxel bounds (the plan). Reads the layer through `&Flora` and writes
     /// only this step: the sky cache it carries and the drink scratch.
     pub(crate) fn read(&mut self, flora: &Flora, world: &World, threads: usize) {
-        let (light, film_open) = cubarium_voxel::voxel_phase!(Light, {
+        let (light, film_open, field_light) = cubarium_voxel::voxel_phase!(Light, {
             light_per_stand(
                 &flora.config,
                 &flora.stands,
                 &mut self.sky,
                 world,
                 &self.film_sites,
+                &self.field_receivers,
                 threads,
             )
         });
         self.light = light;
         self.film_open = film_open;
+        self.field_light = field_light;
         cubarium_voxel::voxel_phase!(Drink, {
             drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt)
         });
@@ -402,6 +425,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         light,
         film_open,
         moisture,
+        field_reads,
+        field_light,
         ..
     } = step;
     let dt = climate.dt;
@@ -418,6 +443,12 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         grow(flora, world, &light, climate, &moisture, &substrate, threads)
     });
     cubarium_voxel::voxel_phase!(Cover, { crate::cover::grow(flora, world, climate, span) });
+    if !flora.field.is_empty() {
+        let Flora { config, field, ground, ledger, .. } = &mut *flora;
+        cubarium_voxel::voxel_phase!(Grow, {
+            crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate)
+        });
+    }
     cubarium_voxel::voxel_phase!(Decompose, { decompose(flora, &pre, dt) });
     if film_steps > 0 {
         let open: Vec<(Site, f64)> = film_sites.into_iter().zip(film_open).collect();
@@ -524,9 +555,11 @@ fn prune_unsupported(flora: &mut Flora, world: &World) {
         stands,
         ground,
         ledger,
+        field,
         ..
     } = flora;
     let view = world.view();
+    crate::groundcover::prune(config, field, ledger, &view);
     let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z);
 
     // Nearly every tick every site is still supported: then nothing is copied at all.
@@ -852,7 +885,7 @@ pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: 
 ///
 /// A stand never shades itself.
 pub(crate) fn founder_light(config: &FloraConfig, stands: &[Stand], world: &World) -> Vec<f64> {
-    light_per_stand(config, stands, &mut Vec::new(), world, &[], 1).0
+    light_per_stand(config, stands, &mut Vec::new(), world, &[], &[], 1).0
 }
 
 fn light_per_stand(
@@ -861,8 +894,9 @@ fn light_per_stand(
     sky: &mut Vec<(Site, f64)>,
     world: &World,
     film: &[Site],
+    field: &[Stand],
     threads: usize,
-) -> (Vec<f64>, Vec<f64>) {
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let view = world.view();
     let voxel_m = view.config.voxel_m;
     // Every stand's foliage layers, flat: stand `j`'s are `layers[span[j].0..span[j].1]`.
@@ -923,19 +957,11 @@ fn light_per_stand(
     // The sky first, in one pass: it is the one read that fills a cache.
     let open: Vec<f64> = sky_all(sky, &view, stands, threads);
     let stands = &stands[..];
-    let receive = |i: usize| -> f64 {
-        let stand = &stands[i];
-        let open = open[i];
-        // A saprotroph earns nothing from light, so what it reads is its **exposure**
-        // (GLOWCAP-2, [`SpeciesConfig::sun_mycelium_loss_per_s`]): the share of the open sun
-        // that reaches its cap, raw, with its own face's plant over it as well — a cap
-        // under the leaves of the plant it shares a face with is in that plant's shade.
-        let saprotroph = config.species(stand.species).trophic == Trophic::Saprotroph;
-        let mine = &layers[span[i].0 as usize..span[i].1 as usize];
+    // The light on one receiver's own layers `mine`, from the open sky `open` and every
+    // other stand's taller layers over it; `skip` is the receiver's own index among
+    // `stands` (none for a field receiver, which is no stand).
+    let shaded = |stand: &Stand, mine: &[Shade], open: f64, skip: usize, saprotroph: bool| -> f64 {
         let near = index.near(stand.site);
-        // The weights: where this stand's tissue is. A stand with no foliage left has
-        // no tissue to weight, so it is assessed at its layers' capacities instead —
-        // its income is zero either way (`A ∝ P`), and this keeps the number defined.
         let total: f64 = mine.iter().map(|l| l.stock).sum();
         let weight_by_stock = total > 0.0;
         let mut l = 0.0;
@@ -949,16 +975,11 @@ fn light_per_stand(
             if !(w > 0.0) {
                 continue;
             }
-            // Optical depth over this layer, summed: `exp` of the sum is the product of
-            // every occluder's transmission.
             let mut depth = 0.0;
             for c in near {
-                if c.j as usize == i || c.top < layer.top {
+                if c.j as usize == skip || c.top < layer.top {
                     continue;
                 }
-                // A face's plant and its fungus never shade each other (`FaceLayer`): the
-                // cap grows under the plant's leaves, and earns nothing from light. A face's
-                // two plants do, by the same law as any other pair (CONTEST).
                 if stands[c.j as usize].site == stand.site
                     && !saprotroph
                     && !same_face_shades(&stands[c.j as usize], stand)
@@ -988,7 +1009,22 @@ fn light_per_stand(
             l += w * here;
             weighed += w;
         }
-        let l = if weighed > 0.0 { l / weighed } else { open };
+        if weighed > 0.0 { l / weighed } else { open }
+    };
+    let receive = |i: usize| -> f64 {
+        let stand = &stands[i];
+        let open = open[i];
+        // A saprotroph earns nothing from light, so what it reads is its **exposure**
+        // (GLOWCAP-2, [`SpeciesConfig::sun_mycelium_loss_per_s`]): the share of the open sun
+        // that reaches its cap, raw, with its own face's plant over it as well — a cap
+        // under the leaves of the plant it shares a face with is in that plant's shade.
+        // A face's plant and its fungus never shade each other otherwise (`FaceLayer`); a
+        // face's two plants do, by the same law as any other pair (CONTEST). The weights
+        // are where this stand's tissue is; a stand with no foliage left is assessed at its
+        // layers' capacities instead (its income is zero either way, `A ∝ P`).
+        let saprotroph = config.species(stand.species).trophic == Trophic::Saprotroph;
+        let mine = &layers[span[i].0 as usize..span[i].1 as usize];
+        let l = shaded(stand, mine, open, i, saprotroph);
         if saprotroph {
             l
         } else {
@@ -1003,11 +1039,35 @@ fn light_per_stand(
         |r, _| r.map(receive).collect::<Vec<f64>>(),
     )
     .concat();
+    // The ground-cover field's receivers ([`crate::groundcover`]): each read at its own
+    // layer bands like a stand, shaded by every stand's taller layers (the individual
+    // crowns), never by another cell or itself. The sky is read once per distinct face.
+    let field_lit = if field.is_empty() {
+        Vec::new()
+    } else {
+        let mut faces: Vec<Site> = field.iter().map(|r| r.site).collect();
+        faces.dedup();
+        let face_sky = sky_sites(sky, &view, faces.len(), |i| faces[i], threads);
+        let mut k = 0;
+        let mut mine: Vec<Shade> = Vec::new();
+        let raw: Vec<f64> = field
+            .iter()
+            .map(|r| {
+                while faces[k] != r.site {
+                    k += 1;
+                }
+                mine.clear();
+                shade_layers_into(config, r, voxel_m, &mut mine);
+                shaded(r, &mine, face_sky[k], usize::MAX, false)
+            })
+            .collect();
+        crate::groundcover::respond(config, field, raw)
+    };
     // Glassfilm (`film.rs`): the open sky over each film site times what every foliage
     // layer above the face and over it lets through, the same sweep a stand's layer gets.
     // The film lies on the face: a layer shades it when its top is above `site.y`.
     if film.is_empty() {
-        return (lit, Vec::new());
+        return (lit, Vec::new(), field_lit);
     }
     let film_sky = sky_sites(sky, &view, film.len(), |i| film[i], threads);
     let film_open = film
@@ -1043,7 +1103,7 @@ fn light_per_stand(
             open * (-depth).exp()
         })
         .collect();
-    (lit, film_open)
+    (lit, film_open, field_lit)
 }
 
 /// Columns per side of one [`ShadeIndex`] bucket.
@@ -1364,6 +1424,11 @@ pub(crate) struct DrinkScratch {
     vine_wants: Vec<(u32, u32, f64)>,
     vine_box: Vec<usize>,
     vine_drinkable: Vec<f64>,
+    /// The ground-cover field's (voxel, flat stock index, wanted), in field order, and who
+    /// each index names (`(site, species)`), read in the step's prep; what each got.
+    field_wants: Vec<(u32, u32, f64)>,
+    field_ids: Vec<(Site, crate::Species)>,
+    field_got: Vec<f64>,
     /// A planned drink is waiting for [`settle_drink`].
     pub(crate) pending: bool,
     /// Under a plan, who the stand and vine indices in the wants were when it was made:
@@ -1792,6 +1857,7 @@ fn drink_reads(
         chunks,
         used,
         vine_wants,
+        field_wants,
         ..
     } = scratch;
     let n = flora.stands.len();
@@ -1815,8 +1881,8 @@ fn drink_reads(
             }
         });
     }
-    // The vines' wants, read in the step's prep.
-    for &(v, _, share) in vine_wants.iter() {
+    // The vines' and the field's wants, read in the step's prep.
+    for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
         let v = v as usize;
         touched[v / 64] |= 1 << (v % 64);
         cell[v][0] += share;
@@ -1861,6 +1927,9 @@ fn drink_settle(
         vine_ids,
         batch,
         gave,
+        field_wants,
+        field_ids,
+        field_got,
         ..
     } = scratch;
     let n = flora.stands.len();
@@ -1899,6 +1968,13 @@ fn drink_settle(
         crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total));
     }
     crate::cover::drink_done(flora);
+    field_got.clear();
+    field_got.resize(field_ids.len(), 0.0);
+    for &(v, k, want) in field_wants.iter() {
+        let [total, got] = cell[v as usize];
+        field_got[k as usize] += split_proportional(got, want, total);
+    }
+    crate::groundcover::credit(&mut flora.field, field_got);
     let mut out = Vec::with_capacity(n);
     for chunk in chunks.iter().take(*used) {
         out.extend_from_slice(&chunk.out);
@@ -1932,6 +2008,12 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
             ..
         } = &mut scratch;
         crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+    }
+    {
+        let view = target.world().view();
+        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
+        let Flora { config, field, .. } = &mut *flora;
+        crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
     }
     let sky = std::mem::take(&mut flora.sky);
     drink_reads(flora, &sky, target.world(), threads, &mut scratch, dt);
@@ -2045,6 +2127,8 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         vine_ids,
         short,
         receipts,
+        field_wants,
+        field_ids,
         ..
     } = &mut scratch;
     *pending = false;
@@ -2076,6 +2160,11 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         for &(v, vine, want) in vine_wants.iter() {
             let Some(d) = debit(v, want) else { continue };
             crate::cover::drink_debit(flora, vine_ids[vine as usize], d);
+        }
+        for &(v, k, want) in field_wants.iter() {
+            let Some(d) = debit(v, want) else { continue };
+            let (site, species) = field_ids[k as usize];
+            crate::groundcover::debit(&mut flora.field, site, species, d);
         }
         short.clear();
     }
@@ -5446,7 +5535,7 @@ mod tests {
             let mut reference = flora.clone();
             let full = light_full_sweep(&mut reference, &world);
             for threads in [1, 4] {
-                let bucketed = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], threads).0;
+                let bucketed = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], &[], threads).0;
                 assert_eq!(bucketed, full, "{width}x{depth}, {threads} threads");
             }
             assert!(
