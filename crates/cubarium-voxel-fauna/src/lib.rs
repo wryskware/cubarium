@@ -174,6 +174,8 @@ mod flight;
 pub mod larva;
 #[cfg(test)]
 mod larva_tests;
+#[cfg(test)]
+mod bw_inherit_tests;
 /// FLUSH (HUNT-ESCAPE): a flyer's escape from a hunter it senses coming.
 pub(crate) mod flush;
 #[cfg(test)]

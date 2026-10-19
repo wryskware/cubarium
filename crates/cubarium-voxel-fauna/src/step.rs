@@ -6444,7 +6444,7 @@ fn lay(
     let dials = Some(a.temperament);
     let laid_tick = fauna.tick;
     if let Some(at) = larva_at {
-        crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy });
+        crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
         fauna.ledger.eggs_laid += u64::from(eggs);
     } else if rule.dormant {
         // One clutch per egg, each with its own dormancy; the last egg takes the

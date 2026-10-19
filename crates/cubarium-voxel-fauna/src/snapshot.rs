@@ -212,7 +212,9 @@ use crate::{Fauna, FaunaConfig};
 // 90: TEMPERAMENT — `Animal::temperament` (each body's three dials) and `Clutch::temperament`
 //     (the layer's dials for its hatchlings): a state layout change.
 //     `FounderPhysiology::temperament` is named config.
-pub const SCHEMA: u32 = 90;
+// 91: BW-INHERIT — `larva::Cohort::mother` and `larva::ReadyPool::mother` (each cohort's and
+//     pool's one mother, so bellwing young inherit): a state layout change.
+pub const SCHEMA: u32 = 91;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
