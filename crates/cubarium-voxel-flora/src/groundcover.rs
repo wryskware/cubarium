@@ -1419,3 +1419,20 @@ pub(crate) fn respond(config: &FloraConfig, receivers: &[Stand], open: Vec<f64>)
 pub(crate) fn in_field(config: &FloraConfig, species: Species) -> bool {
     config.groundcover_field && config.species(species).ground_cover
 }
+
+/// **One stock as a drawable stand** (read-only accessor for GROUNDCOVER-4's tufts): the
+/// stand-shaped stand-in the light phase and the consumers read ([`stand_in`]: the
+/// per-occupied-face base and foliage, binned into the species' layers), carrying the
+/// stock's moisture, cure and per-occupied-face parcel, which a model's wilt, cured colour
+/// and ripe accents read. Its id is the caller's to set.
+pub fn drawn_stand(config: &FloraConfig, cell: &FieldCell, stock: &CoverStock) -> Stand {
+    let mut st = stand_in(config, cell.site, cell.faces, stock);
+    let a = (stock.cover * f64::from(cell.faces)).max(f64::MIN_POSITIVE);
+    st.moisture = stock.moisture;
+    st.light = stock.light;
+    st.cured = stock.cured;
+    st.dry_s = stock.dry_s;
+    st.parcel = stock.parcel / a;
+    st.defence = stock.defence;
+    st
+}
