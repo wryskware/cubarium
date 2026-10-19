@@ -25,8 +25,8 @@ model is trained on its answers. Paid API calls need his go when it comes up.
 | # | Topic | State |
 |---|---|---|
 | 1 | Where an animal's temperament comes from | **inherited with a small random change** (Wrysk, 2026-10-18: "go with A for temperment"). Young copy their mother's dials (births have one parent) plus a small nudge; founders draw around the species average. Families drift toward what works in their world; on the display world drift shows over weeks. Hatchlings carry the dials on `Clutch` |
-| 2 | Which traits (shared axes vs per species) | asked 2026-10-18 |
-| 3 | How strong (subtle vs clearly visible) | — |
+| 2 | Which traits | **three shared traits: bold–shy, social–loner, restless–patient** (Wrysk, 2026-10-18: "3 traits is a fine start"). Curiosity folds into the loner end (strays and loners are the same knobs, §1.2). Each species maps the three onto its own rule numbers (§1.2); the lanternjaw's global `hunt.*` knobs are scaled at their read sites |
+| 3 | How strong (subtle vs clearly visible) | asked 2026-10-18 |
 | 4 | Do age and state (hunger, wounds) shift it | — |
 | 5 | Guard rails so the web holds | — |
 
