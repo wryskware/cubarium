@@ -416,8 +416,9 @@ pub struct TeacherConfig {
     /// How long a target given up that way stays given up, seconds.
     #[serde(default = "press_shun_s")]
     pub press_shun_s: f64,
-    /// **EDGE, walks on the route graph**: the walking route graph a reflex's walk plans on
-    /// (the lineage's own, shared with its pack or patrol) is rebuilt after this, seconds.
+    /// **EDGE**: how long a trapped body's reading of its way off its route graph, its drop
+    /// plan and a glider's roost ledges stand before they are read again, seconds. The
+    /// walking route graph itself is kept current (ROUTE-GRAPH, [`crate::Fauna::routes`]).
     #[serde(default = "route_refresh_s")]
     pub route_refresh_s: f64,
     /// A target counts as in reach when its route is at most this many times the reflex's
@@ -851,8 +852,9 @@ pub struct HuntConfig {
     /// where the straight line is not walkable. Off, main's rule: squares by horizontal
     /// distance, walked straight at.
     pub reachable_only: bool,
-    /// How long a lineage's walking route graph stands before it is rebuilt (terrain and
-    /// water change slowly), seconds. 60 s, the Veilhound's.
+    /// Not read since ROUTE-GRAPH (2026-10-18): the walking route graph is kept current
+    /// ([`crate::Fauna::routes`]) instead of being rebuilt after this many seconds. Kept so
+    /// the configs that name it load. 60.
     pub route_refresh_s: f64,
     /// **Kills raise a place's appeal** (HUNTER-MEAL): a kill marks its place productive in
     /// the killer's memory for this long, seconds, and the patrol's choice favours it (and

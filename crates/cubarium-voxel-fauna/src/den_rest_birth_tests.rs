@@ -415,7 +415,7 @@ fn a_flooded_den_moves_to_a_dry_roof_and_a_usable_den_stays_put() {
 }
 
 #[test]
-fn an_off_graph_pack_with_a_wet_den_keeps_the_route_refresh_cadence() {
+fn an_off_graph_pack_with_a_wet_den_rebuilds_no_graph() {
     use std::sync::Arc;
     let mut world = plain();
     let den = site(6, 6);
@@ -441,12 +441,14 @@ fn an_off_graph_pack_with_a_wet_den_keeps_the_route_refresh_cadence() {
         assert_eq!(fauna.pack(pack).unwrap().den, den);
         fauna.tick += 1;
     }
+    // ROUTE-GRAPH: the graph is kept current, not refreshed on a clock: with the world
+    // unchanged it is the same graph past the old refresh interval too.
     let every = fauna.config.founder(C).pack.unwrap().route_refresh_s;
     fauna.tick = cubarium_voxel::ticks_at_least_one(every);
     crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
-    assert!(!Arc::ptr_eq(&graph, &fauna.pack_routes(&world.view(), C)));
-    // Returning to the graph restores immediate relocation, even within the cache's
-    // refresh interval: the wet den is replaced by a dry reachable face.
+    assert!(Arc::ptr_eq(&graph, &fauna.pack_routes(&world.view(), C)));
+    // Returning to the graph restores immediate relocation: the wet den is replaced by a
+    // dry reachable face.
     place(&mut fauna, site(7, 6));
     crate::pack::renew_dens(&mut fauna, &world.view(), glowcap);
     let next = fauna.pack(pack).unwrap().den;

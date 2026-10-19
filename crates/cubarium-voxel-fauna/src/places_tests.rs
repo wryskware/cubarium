@@ -508,14 +508,13 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     let before: Vec<_> = f
         .pack_routes
         .iter()
-        .map(|(&k, (t, g))| (k, *t, std::sync::Arc::clone(g)))
+        .map(|(&k, c)| (k, std::sync::Arc::clone(c.graph())))
         .collect();
     let flora = Flora::new(FloraConfig::default());
     f.start_tap();
     sense(&mut f, &w, &flora, id);
-    for (k, tick, graph) in before {
-        assert_eq!(f.pack_routes[&k].0, tick);
-        assert!(std::sync::Arc::ptr_eq(&f.pack_routes[&k].1, &graph));
+    for (k, graph) in before {
+        assert!(std::sync::Arc::ptr_eq(f.pack_routes[&k].graph(), &graph));
     }
     let b = block(&f, &w, id, "shore");
     let frame =

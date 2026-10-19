@@ -333,7 +333,7 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let a = fauna.animals[index(&fauna, id)];
     assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "fixture: cornered on the upper shelf");
     let own = (r / V).ceil() as u32;
-    let g = fauna.routes(&view, SP, 1e6);
+    let g = fauna.routes(&view, SP);
     let way = g.drop_way(&view, upper, at, r, head, step, reach, wade, own, 32).expect("a way down");
     assert_eq!(way.land.y, LOW, "its jump lands on the lower shelf: {way:?}");
     let m = c.manifest(SP);

@@ -141,7 +141,7 @@ fn a_body_pressed_into_the_corner_of_a_one_column_perch_jumps_down_and_walks_on(
     );
     let reach = crate::body::step_voxels(p.drop.reach_m(p, &body), V);
     let own = (r / V).ceil() as u32;
-    let g = fauna.routes(&view, SP, 1e6);
+    let g = fauna.routes(&view, SP);
     let way = g.drop_way(&view, a.site, (a.pose.x, a.pose.z), r, headroom, step, reach, wade, own, 32);
     assert!(way.is_some(), "a jump is on offer from where it stands");
     let bound = drop_bound_s(&c);
