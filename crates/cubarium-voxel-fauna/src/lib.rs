@@ -113,6 +113,7 @@ pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
 mod par;
 mod route_l0;
+pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
 pub use pack::den_reach_census;
 pub use pack::den_reach_components;
@@ -203,7 +204,7 @@ pub use predation::{
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
-    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteRule, SightMap, band_crown_layers, band_layers, crown_columns, crown_layer,
+    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap, band_crown_layers, band_layers, crown_columns, crown_layer,
     crown_slab_m, eye_above_surface_m, eye_origin_m, foliage_stands_in_layers, layer_columns,
     mouth_columns_at, mouth_columns_from_face, mouth_crown_layers_at, ray_direction_deg,
     reachable_layers_of, route_components, standable_faces, surface_m, walkable_components,
@@ -5022,16 +5023,17 @@ impl RouteCache {
 }
 
 /// **PATH-S2: the shared L0 of the current terrain** ([`route_l0::SharedL0`]) every
-/// lineage's terrain graph is read off ([`Fauna::routes`]).
+/// lineage's terrain graph is read off ([`Fauna::routes`]). PATH-S3: kept current across
+/// terrain edits ([`route_l0::RouteL0`]: patched chunk by chunk, rebuilt whole as the plan's
+/// fallback says).
 #[derive(Clone, Debug)]
 pub(crate) struct RouteL0Cache {
-    /// The world and solid version it was built on ([`VoxelView::solid_cache_key`]).
-    key: (u64, u64),
-    l0: route_l0::SharedL0,
+    /// The L0, with the world and solid version it reflects ([`VoxelView::solid_cache_key`]).
+    l0: route_l0::RouteL0,
     /// Each lineage's slot in it ([`Founder::index`]), once annotated.
     slots: [Option<usize>; Founder::COUNT],
     /// The lineages that read their graph on this terrain (bit [`Founder::index`]): the ones
-    /// the next terrain's L0 annotates in its first pass.
+    /// the next whole build annotates in its first pass.
     asked: u32,
 }
 
@@ -5046,6 +5048,18 @@ pub(crate) struct RouteWaterCache {
 /// ROUTE-GRAPH's readout ([`Fauna::route_stats`]): counts and wall seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RouteStats {
+    /// PATH-S3: terrain changes the shared L0 followed by a patch, the chunks those patches
+    /// rebuilt, and their wall seconds.
+    pub l0_patches: u64,
+    pub l0_patch_chunks: u64,
+    pub l0_patch_s: f64,
+    /// PATH-S3: whole L0 builds (the first, another world, an overflowed log, a batch past
+    /// the limit), and their wall seconds.
+    pub l0_builds: u64,
+    pub l0_build_s: f64,
+    /// PATH-S3: lineages that kept their terrain graph across a terrain change their graph
+    /// did not see (rebound to the new water, no export).
+    pub terrain_kept: u64,
     /// Terrain graphs built (a lineage's first read, or the terrain changed).
     pub terrain_builds: u64,
     pub terrain_s: f64,
@@ -5158,8 +5172,27 @@ impl Fauna {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };
-        if let Some(l) = self.route_l0.as_mut().filter(|l| l.key == key) {
+        if let Some(l) = self.route_l0.as_mut().filter(|l| l.l0.key() == Some(key)) {
             l.asked |= 1 << founder.index();
+        }
+        // PATH-S3: after a terrain change, a lineage whose graph the change did not touch (the
+        // shared L0's patch left its bits in every rebuilt chunk as they were) keeps its
+        // terrain graph and its live graph, rebound to the new terrain's water read.
+        if let Some(was) = self.pack_routes.get(&founder.index()).map(|c| c.terrain_key).filter(|&k| k != key) {
+            self.sync_route_l0(view, founder, key);
+            let l = self.route_l0.as_ref().expect("synced above");
+            if l.slots[founder.index()].is_some_and(|s| l.l0.unchanged_since(s, was)) {
+                if self.route_water.as_ref().is_none_or(|w| w.key != key) {
+                    self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
+                }
+                let w = self.route_water.as_ref().expect("made above");
+                let c = self.pack_routes.get_mut(&founder.index()).expect("found above");
+                std::sync::Arc::make_mut(&mut c.terrain).bind(&w.water);
+                c.terrain_key = key;
+                // Read its water afresh below, as after any terrain change.
+                c.checked = (u64::MAX, u64::MAX);
+                self.route_stats.terrain_kept += 1;
+            }
         }
         let stats = &mut self.route_stats;
         if let Some(c) = self.pack_routes.get_mut(&founder.index())
@@ -5251,36 +5284,64 @@ impl Fauna {
     }
 
     /// PATH-S2: lineage `founder`'s terrain graph ([`FaunaConfig::walking_terrain`]'s, node
-    /// for node) read off the shared L0 of the terrain keyed `key`: built now (in one pass for
-    /// the lineages that asked on the terrain before, and `founder`) when the terrain moved,
-    /// annotated with `founder` when it is not yet.
+    /// for node) read off the shared L0 of the terrain keyed `key` ([`Fauna::sync_route_l0`]).
     fn walking_terrain_on_l0(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) -> encounter::RouteTerrain {
+        self.sync_route_l0(view, founder, key);
+        let l = self.route_l0.as_ref().expect("synced above");
+        let slot = l.slots[founder.index()].expect("annotated above");
+        l.l0.terrain(view, slot, self.config.founder(founder))
+    }
+
+    /// **The shared L0 brought to the terrain keyed `key`, annotated for `founder`.**
+    /// PATH-S3: a terrain change the edit log lists in full and that dirties at most a
+    /// quarter of the chunks is patched chunk by chunk ([`route_l0::RouteL0`]); otherwise
+    /// (the first read, another world, an overflowed log, a wider batch) the L0 is built
+    /// whole, in one pass for the lineages that read their graph on the terrain before and
+    /// `founder` (PATH-S2). A lineage not yet in it is annotated onto it.
+    fn sync_route_l0(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) {
         let v = view.config.voxel_m;
         let (clear, line) = (self.config.route_clearance_m, self.config.route_line_clearance_m);
         let config = &self.config;
         let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY);
-        if self.route_l0.as_ref().is_none_or(|l| l.key != key) {
-            let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | 1 << founder.index();
-            let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
-            let mut l0 = route_l0::SharedL0::new(view);
-            let got = l0.annotate(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
-            let mut slots = [None; Founder::COUNT];
-            for (f, s) in founders.iter().zip(got) {
-                slots[f.index()] = Some(s);
+        let bit = 1u32 << founder.index();
+        let stats = &mut self.route_stats;
+        let stale = self.route_l0.as_ref().is_none_or(|l| l.l0.key() != Some(key));
+        if stale {
+            let t0 = std::time::Instant::now();
+            let patched = self.route_l0.as_mut().is_some_and(|l| {
+                let limit = l.l0.chunk_count() / route_l0::GLOBAL_FRACTION_DENOM;
+                match l.l0.patch(view, 1, limit) {
+                    Ok(u) => {
+                        if let RouteUpdate::Local { chunks, .. } = u {
+                            stats.l0_patches += 1;
+                            stats.l0_patch_chunks += chunks as u64;
+                        }
+                        l.asked = bit;
+                        true
+                    }
+                    Err(_) => false,
+                }
+            });
+            if patched {
+                stats.l0_patch_s += t0.elapsed().as_secs_f64();
+            } else {
+                let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | bit;
+                let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
+                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
+                let mut slots = [None; Founder::COUNT];
+                for (k, f) in founders.iter().enumerate() {
+                    slots[f.index()] = Some(k);
+                }
+                self.route_l0 = Some(RouteL0Cache { l0, slots, asked: bit });
+                stats.l0_builds += 1;
+                stats.l0_build_s += t0.elapsed().as_secs_f64();
             }
-            self.route_l0 = Some(RouteL0Cache { key, l0, slots, asked: 1 << founder.index() });
         }
         let l = self.route_l0.as_mut().expect("built above");
-        let slot = match l.slots[founder.index()] {
-            Some(s) => s,
-            None => {
-                let s = l.l0.annotate(view, &[lineage(founder)], 1)[0];
-                l.slots[founder.index()] = Some(s);
-                s
-            }
-        };
-        let phys = self.config.founder(founder);
-        encounter::RouteTerrain::from_l0(view, &l.l0, slot, phys.wade_depth_m(&phys.adult_body()))
+        l.asked |= bit;
+        if l.slots[founder.index()].is_none() {
+            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder)));
+        }
     }
 
     /// ROUTE-GRAPH's readout: the terrain builds, water checks and re-derivations the walking
