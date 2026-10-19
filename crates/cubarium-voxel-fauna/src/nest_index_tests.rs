@@ -77,6 +77,7 @@ fn clutch(f: &mut Fauna, lineage: Founder, sx: u32, sz: u32, count: u32, dormant
         wet_ticks: 0,
         dry_ticks: 0,
         face: None,
+        temperament: None,
     });
 }
 
