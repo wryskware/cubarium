@@ -4520,6 +4520,10 @@ pub struct Fauna {
     /// home on it, not straight at the den). Not saved.
     #[serde(skip)]
     den_paths: FxHashMap<u64, PackPath>,
+    /// Per pack id (PUP-HOME): its pups' way home, the den route field over only the faces
+    /// they wade ([`Fauna::pup_den_path`]). Not saved.
+    #[serde(skip)]
+    pup_den_paths: FxHashMap<u64, PupPath>,
     /// Per hunter id (HUNTER-MEAL): the route field to the face it walks to, as
     /// `pack_paths`. Not saved.
     #[serde(skip)]
@@ -5088,6 +5092,17 @@ pub(crate) struct PackPath {
     field: std::sync::Arc<FxHashMap<usize, u32>>,
 }
 
+/// PUP-HOME: a pack's pups' den route field ([`Fauna::pup_den_path`]): the graph and den node
+/// it was walked on, the wade depth it keeps to, the tick it was built, the steps from the den.
+#[derive(Clone, Debug)]
+pub(crate) struct PupPath {
+    graph: std::sync::Arc<encounter::RouteGraph>,
+    goal: usize,
+    wade_m: f64,
+    built: u64,
+    field: std::sync::Arc<FxHashMap<usize, u32>>,
+}
+
 /// One pack hunt or feast event (the minimal gut's repair 3 measure); not world state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PackEvent {
@@ -5450,6 +5465,33 @@ impl Fauna {
         (graph, field)
     }
 
+    /// **PUP-HOME**: pack `pack`'s pups' route field to its den's node `goal` on lineage
+    /// `founder`'s graph, over only the faces whose water is no deeper than `wade_m`
+    /// ([`pack::wading_field`]): the graph is built for the grown body, which wades about
+    /// twice as deep as a pup. Cached until the graph is rebuilt, the node changes, a wade
+    /// shallower than the one it kept to is asked for, or it is older than the lineage's
+    /// `Pack::route_refresh_s` (water moves without the graph changing).
+    pub(crate) fn pup_den_path(
+        &mut self,
+        view: &VoxelView<'_>,
+        founder: Founder,
+        pack: u64,
+        goal: usize,
+        wade_m: f64,
+    ) -> (std::sync::Arc<encounter::RouteGraph>, std::sync::Arc<FxHashMap<usize, u32>>) {
+        let graph = self.pack_routes(view, founder);
+        let every = self.config.founder(founder).pack.map_or(1, |t| cubarium_voxel::ticks_at_least_one(t.route_refresh_s));
+        let tick = self.tick;
+        if let Some(p) = self.pup_den_paths.get(&pack) {
+            if std::sync::Arc::ptr_eq(&p.graph, &graph) && p.goal == goal && p.wade_m <= wade_m && tick.saturating_sub(p.built) < every {
+                return (graph, p.field.clone());
+            }
+        }
+        let field = std::sync::Arc::new(pack::wading_field(view, &graph, goal, wade_m));
+        self.pup_den_paths.insert(pack, PupPath { graph: graph.clone(), goal, wade_m, built: tick, field: field.clone() });
+        (graph, field)
+    }
+
     /// The open air under `flight`'s band, rebuilt from `view` when older than its
     /// `egg_air_refresh_s` (or never built).
     pub(crate) fn open_air(&mut self, view: &VoxelView<'_>, flight: &Flight) -> std::sync::Arc<flight::OpenAir> {
@@ -5511,6 +5553,7 @@ impl Fauna {
             open_air: None,
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
+            pup_den_paths: FxHashMap::default(),
             percepts: FxHashMap::default(),
             place_memory: FxHashMap::default(),
             place_cache: FxHashMap::default(),
@@ -5949,6 +5992,7 @@ impl Fauna {
         self.route_l0 = None;
         self.pack_paths.clear();
         self.den_paths.clear();
+        self.pup_den_paths.clear();
         self.open_air = None;
         Ok(())
     }
