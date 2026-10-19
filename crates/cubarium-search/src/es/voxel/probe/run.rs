@@ -271,6 +271,8 @@ struct ForkLine<'a> {
     trunk_subject: &'a Option<ForkSubject>,
     hold_s: f64,
     switch_margin: f64,
+    /// HUNT-HOLD: the forced arms' lock ([`ProbeKnobs::force_hold_s`]; 0: one decision).
+    force_hold_s: f64,
     branches: Vec<BranchLine<'a>>,
     errors: Vec<String>,
 }
@@ -364,6 +366,7 @@ pub fn run(lineage: &ProbeLineage, starts: &[StartDir], knobs: &ProbeKnobs, thre
             trunk_subject: &fork.trunk_subject,
             hold_s: fork.hold_s,
             switch_margin: fork.switch_margin,
+            force_hold_s: knobs.force_hold_s,
             branches,
             errors,
         };

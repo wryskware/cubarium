@@ -143,6 +143,7 @@ fn saved_fixture() -> Fauna {
             wet_ticks: 3,
             dry_ticks: 4,
             face: None,
+            temperament: None,
         });
     }
     // The fixture's extra stores are introduced, just as manually founding them is.

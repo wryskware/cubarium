@@ -24,7 +24,7 @@ fn main() {
     let min: usize = args.get(2).map_or(40, |a| a.parse().expect("min_faces"));
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_else(|e| panic!("{n}: {e}"));
     let world = World::load(&read("world.bin")).expect("world");
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")).expect("flora");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).expect("flora");
     let view = world.view();
     let c = view.config;
     let vc = &flora.config().latticevine;

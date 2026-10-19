@@ -137,7 +137,7 @@ fn world_digest(world: &cubarium_voxel::World) -> u64 {
     let mut d = Digest::new();
     let material: Vec<u8> = v.material.iter().map(|m| *m as u8).collect();
     d.bytes(&material);
-    for f in v.free.iter().chain(v.pore) {
+    for f in v.free.iter().copied().chain((0..v.material.len()).map(|i| v.pore(i))) {
         d.word(f.to_bits());
     }
     d.word(v.aquifer_m3.to_bits());

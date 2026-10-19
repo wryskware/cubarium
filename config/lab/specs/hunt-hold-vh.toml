@@ -1,0 +1,50 @@
+# HUNT-HOLD (Veilhound, the clone PG-V3 started from): HUNT-PROBE again, but each forced intent is
+# kept for 60 s (force_hold_s=60) instead of one decision, so a branch tests a different plan kept up
+# through a hunt, not a one-second detour. The lock ends early only when the brain's own rule would
+# end the hold for a reason other than preference (intent masked, subject gone or invalid, an early end
+# told); each forced branch records that as lock_released_s. design/handoffs/hunt-hold-2026-10-18.md.
+# Same 8 starts (CALF-ROAM settled wide saves at m240, s1-s8), 12 forks a start, held_only hunting
+# intents, every Veilhound's stores at 0.3; every fork reads 10, 30, 60 and 120 s, every 2nd fork also
+# 300 s (no 600 s: HUNT-PROBE showed it is chaos). Overnight at low priority (queue priority -10).
+# Size: 96 decisions x ~15 branches x 210 s average = ~6.2 M branch ticks (parent resized from 300 s on
+# every fork, ~23 h on 8 threads, to fit one night).
+# Smoke (1 start, 1 fork, force_hold_s=20, 10/30 s, 8 threads, desktop): 76 ms/tick a branch with
+# 8 branches running; HUNT-PROBE ran 47 ms/tick at 12 threads -> ~80-130 thread-h, ~7-11 h on 12.
+# A start with no hunting body for a minute skips that fork; fewer than 96 lines is expected.
+#   scripts/lab/lab submit config/lab/specs/hunt-hold-vh.toml
+# Read: python3 -I scripts/studies/choice_probe_read.py <out>/probe [--by-situation] [--score teacher]
+# Its "held force:" line gives the forced holds' median and p90 and the early releases: the forced
+# choices should mostly last 60 s (or to a release) before reading the horizons as plan outcomes.
+name = "hunt-hold-vh"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium", commit = "436ececa", name = "choice_probe", package = "cubarium-search", example = "choice_probe" }
+argv = [
+  "{bin}",
+  "lineage=chorister",
+  "centre=/home/wrysk/wryskware/cubarium/runs/lab/1016-143426-vh-brain-deaths-56e7/run/run/clone/chorister-two-layer.json",
+  "starts=/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s1/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s1-2-6478/batch-task/batch/settle/s2/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s3/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s3-4-17e2/batch-task/batch/settle/s4/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s5/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s5-6-8344/batch-task/batch/settle/s6/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s7/run/ckpt/m000240,/home/wrysk/wryskware/cubarium/runs/lab/1015-080850-calf-roam-saves-s7-8-c875/batch-task/batch/settle/s8/run/ckpt/m000240",
+  "kin=/home/wrysk/wryskware/cubarium/runs/choice-probe-2026-10-15/inputs/kin.toml",
+  "out={out}/probe",
+  "forks=12",
+  "warmup_s=60",
+  "spacing_s=60",
+  "long_every=2",
+  "short_s=120",
+  "horizons_s=10,30,60,120,300",
+  "perturb_sigmas=0.01,0.01",
+  "repeat_every=4",
+  "fullness=0.3",
+  "held_only=search,stalk,test,drive,cut_off,intercept,encircle,harry,give_up",
+  "force_hold_s=60",
+  "threads=12",
+  "seed=1",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+hosts = ["desktop"]
+threads = 12
+priority = -10
+mem_gb = 16
+est_h = 10
+timeout_h = 24
+liveness = { stall_min = 120, paths = ["probe/status", "probe/forks.jsonl"] }
+done_marker = "probe/DONE"

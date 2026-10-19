@@ -47,7 +47,7 @@ fn main() -> Result<(), String> {
         world::top_up(&mut sim, world::TopUp { founder: f, bodies, fullness });
         let (mut sum_stranded, mut sum_no_way, mut samples) = (0usize, 0usize, 0usize);
         let moves = arg(&args, "moves").is_some_and(|v| v == "1");
-        let mut last: std::collections::HashMap<u64, (Option<usize>, String)> = Default::default();
+        let mut last: std::collections::HashMap<u64, (Option<cubarium_voxel_fauna::ComponentId>, String)> = Default::default();
         for tick in 1..=seconds * per_s {
             sim.step();
             if moves {

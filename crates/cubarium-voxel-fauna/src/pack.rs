@@ -590,7 +590,7 @@ pub fn den_reach_components(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<String> 
         let den_k = graph.face(rec.den).map(|i| graph.components[i]);
         let mut line = format!("pack={} den=({},{},{}) den_k={:?} wet={} pups={pups} on={}",
             rec.id, rec.den.x, rec.den.y, rec.den.z, den_k, flooded(view, &phys, &t, rec.den), on.len());
-        let mut ks: Vec<usize> = Vec::new();
+        let mut ks: Vec<crate::encounter::ComponentId> = Vec::new();
         for (_, n) in &on {
             let k = graph.components[*n];
             if !ks.contains(&k) { ks.push(k); }
@@ -649,7 +649,7 @@ pub fn den_reach_map(fauna: &Fauna, view: &VoxelView<'_>, cols: u32) -> Vec<Stri
 
 /// **DEN-REACH, a diagnostic**: each grown pack member's walking component on its lineage's
 /// route graph as last built (`None` off it), with its site, centre and mobility. Read only.
-pub fn den_reach_member_components(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<(u64, Option<usize>, Site, (f64, f64), String)> {
+pub fn den_reach_member_components(fauna: &Fauna, view: &VoxelView<'_>) -> Vec<(u64, Option<crate::encounter::ComponentId>, Site, (f64, f64), String)> {
     let v = view.config.voxel_m;
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
@@ -700,9 +700,9 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         // rebuild of its own.
         if on.is_empty() { continue; }
         let den_component = if wet { None } else { graph.face(rec.den).map(|i| graph.components[i]) };
-        let held_by = |k: usize| on.iter().filter(|(_, n)| graph.components[*n] == k).count();
+        let held_by = |k: crate::encounter::ComponentId| on.iter().filter(|(_, n)| graph.components[*n] == k).count();
         let share = t.den_reach_share;
-        let ranked: Vec<usize> = if share > 0.0 {
+        let ranked: Vec<crate::encounter::ComponentId> = if share > 0.0 {
             let held = den_component.map_or(0, held_by);
             let need = ((share.min(1.0) * on.len() as f64).ceil() as usize).max(1);
             if den_component.is_some() && held >= need { continue; }
@@ -710,7 +710,7 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
             if den_component.is_some() && fauna.animals.iter().any(|a| a.pack.is_some_and(|m| m.pack == rec.id && m.pup)) {
                 continue;
             }
-            let mut ks: Vec<usize> = Vec::new();
+            let mut ks: Vec<crate::encounter::ComponentId> = Vec::new();
             for (_, n) in &on {
                 let k = graph.components[*n];
                 if !ks.contains(&k) && held_by(k) > held { ks.push(k); }

@@ -569,6 +569,7 @@ impl Fauna {
             wet_ticks: 0,
             dry_ticks: 0,
             face: None,
+            temperament: None,
         });
         self.ledger.eggs_buried += 1;
         self.ledger.introduced_organic_in += organic;

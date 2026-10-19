@@ -1,4 +1,4 @@
-"""lab: submit, quick, status, top, hosts, cancel, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, approve, budget, wait, events, kinds, install, daemon."""
 
 import argparse
 import json
@@ -16,11 +16,13 @@ from .core import Context, SpecError, load_kinds
 from .top import cmd_top
 from .ec2 import fill_label
 from .hosts import Inventory, lane
+from .preempt import frozen_info, frozen_seconds
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
-WAKE = set(TERMINAL) | {"approval-needed", "approval-refused", "ec2-auth-expired", "ec2-down-failed", "ec2-limit"}
+WAKE = set(TERMINAL) | {"approval-needed", "approval-refused", "ec2-auth-expired", "ec2-down-failed", "ec2-limit",
+                        "preempt-expired"}
 
 
 def read_spec(path):
@@ -105,15 +107,21 @@ def cmd_status(args, paths):
             print(f"  {label}")
     for stem in spooled:
         print(f"{stem[:34]:34} {'?':10} {'spooled':10} {'-':17} {'':>6}  waiting for labd")
-    running = store.q("SELECT job, name, host, grp, started, spec FROM tasks WHERE state='running' ORDER BY started")
+    running = store.q("SELECT job, name, host, grp, started, spec, live FROM tasks WHERE state='running' ORDER BY started")
     if running:
         print("\nrunning tasks:")
+        now = time.time()
         for row in running:
             est = json.loads(row["spec"]).get("est_h")
-            elapsed = (time.time() - (row["started"] or time.time())) / 3600
+            elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
             eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
+            frozen = frozen_info(row)
+            note = ""
+            if frozen:
+                by = frozen.get("by") or ["?", "?"]
+                note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
-                  f"  up {fmt_h(elapsed)}  left {eta}")
+                  f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
                       "ORDER BY job, seq")
     if waiting:
@@ -173,7 +181,8 @@ def print_hosts(store, paths, brief=False):
     except OSError as error:
         print(f"hosts: cannot read {paths.hosts}: {error}")
         return
-    running = store.q("SELECT host, grp, spec FROM tasks WHERE state='running'")
+    every = store.q("SELECT host, grp, spec, live FROM tasks WHERE state='running'")
+    running = [r for r in every if not frozen_info(r)]   # a frozen task's threads are idle; its memory is not
     print("\nhosts:" if brief else f"{'HOST':10} {'KIND':6} {'ARCH':8} {'STATE':6} {'THREADS':>12} {'MEM GB':>10}  GROUPS / NOTES")
     for name, host in inventory.hosts.items():
         probe = store.kv_get(f"host:{name}", {})
@@ -182,7 +191,8 @@ def print_hosts(store, paths, brief=False):
         threads = sum(json.loads(r["spec"])["threads"] for r in mine)
         build, quick = (sum(json.loads(r["spec"])["threads"] for r in mine if lane(json.loads(r["spec"])) == which)
                         for which in ("build", "quick"))
-        mem = sum(json.loads(r["spec"])["mem_gb"] for r in mine)
+        frozen = [r for r in every if r["host"] == name and frozen_info(r)]
+        mem = sum(json.loads(r["spec"])["mem_gb"] for r in mine + frozen)
         groups = probe.get("groups") or host.groups or []
         per = []
         for index, group in enumerate(groups):
@@ -190,6 +200,8 @@ def print_hosts(store, paths, brief=False):
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
             per.append(f"g{index} {used}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
+        if frozen:
+            notes += f"; {len(frozen)} frozen ({sum(json.loads(r['spec'])['threads'] for r in frozen)} threads)"
         if probe.get("launcher"):
             notes += f"; launcher {probe['launcher']}"
         if probe.get("load") is not None:
@@ -220,6 +232,31 @@ def cmd_hosts(args, paths):
 def cmd_cancel(args, paths):
     spool(paths, "control", dict(op="cancel", job=args.job), f"{time.time():.6f}-cancel")
     print(f"cancel queued for {args.job}")
+
+
+def cmd_priority(args, paths):
+    """Raise (or lower) a job's priority; --preempt lets its waiting tasks freeze lower-priority work."""
+    store = Store(paths, readonly=True)
+    row = store.one("SELECT state FROM jobs WHERE id=?", args.job)
+    if row is None and not (paths.state / "incoming" / f"{args.job}.json").exists():
+        raise SpecError(f"no job {args.job}")
+    if row is not None and row["state"] in TERMINAL:
+        raise SpecError(f"job {args.job} already ended ({row['state']})")
+    preempt = True if args.preempt else False if args.no_preempt else None
+    if preempt:
+        try:
+            cap = float(Inventory.load(paths.hosts).get("preempt_max_est_h", 2.0))
+        except OSError:
+            cap = 2.0
+        for task in store.q("SELECT name, spec FROM tasks WHERE job=? AND state='pending'", args.job):
+            est = json.loads(task["spec"]).get("est_h")
+            if not isinstance(est, (int, float)) or est <= 0 or est > cap:
+                print(f"warning: {task['name']} has est_h {est}; only tasks with 0 < est_h <= {cap:g} may preempt",
+                      file=sys.stderr)
+    spool(paths, "control", dict(op="priority", job=args.job, priority=args.priority, preempt=preempt),
+          f"{time.time():.6f}-priority")
+    flag = {True: " and may preempt", False: " and may not preempt", None: ""}[preempt]
+    print(f"priority {args.priority}{flag} queued for {args.job}")
 
 
 def cmd_approve(args, paths):
@@ -348,6 +385,14 @@ def main(argv=None):
     sub.add_parser("hosts")
     p = sub.add_parser("cancel")
     p.add_argument("job")
+    p = sub.add_parser("priority", help="lab priority JOB N [--preempt|--no-preempt]: set a job's priority; "
+                       "--preempt lets its waiting tasks (est_h within [lab] preempt_max_est_h) freeze running "
+                       "tasks of strictly lower priority until they finish")
+    p.add_argument("job")
+    p.add_argument("priority", type=int)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--preempt", action="store_true")
+    group.add_argument("--no-preempt", action="store_true")
     p = sub.add_parser("approve", help="lab approve ec2 ID --max-hours H --max-usd D [--type T]")
     p.add_argument("what")
     p.add_argument("id")

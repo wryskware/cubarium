@@ -732,6 +732,15 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.whelp_leave_hunger", "fraction", fraction, "VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it)").optional(),
         r("pack.tactics.whelp_join_hunt", "switch", fraction, "VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only)").optional(),
         r("pack.tactics.whelp_leave_deg", "deg", nonneg, "VH-HOLD: ...a packmate heading within this of straight away from the den is leaving").optional(),
+        // TEMPERAMENT (`temperament::TemperamentTable`, design/temperament-2026-10-18.md §0);
+        // `temperament.inherit` is a switch: no row.
+        r("temperament.amplitude.bold", "share of the knob", fraction, "TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert)").prov("decision"),
+        r("temperament.amplitude.social", "share of the knob", fraction, "TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert)").prov("decision"),
+        r("temperament.amplitude.restless", "share of the knob", fraction, "TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert)").prov("decision"),
+        r("temperament.nudge_sd", "score (-1..+1)", nonneg, "TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy)").prov("decision"),
+        r("temperament.fresh_share", "chance per birth", fraction, "TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh)").prov("decision"),
+        r("temperament.scale.commit_value", "meals", nonneg, "TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound"),
+        r("temperament.scale.give_up_value", "meals", nonneg, "TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound"),
         // The counter-strike (`Counter`, HUNT-ESCAPE): the lanternjaw's only, `None` on the others.
         r("counter.reach", "m", nonneg, "HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint").optional(),
         r("counter.damage", "wound at equal size", nonneg, "HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour)").optional(),

@@ -421,6 +421,11 @@ pub struct CoveredFace {
 }
 
 impl CoveredFace {
+    /// In flower holding nectar: a flower of [`Cover::flowers`].
+    pub fn in_flower(&self) -> bool {
+        self.spur == SpurPhase::Flower && self.nectar > 0.0
+    }
+
     fn organic(&self, vc: &VineConfig) -> f64 {
         self.leafiness * vc.leaf_mass + vc.runner_mass + self.nectar + self.fruit
     }
@@ -506,9 +511,10 @@ struct VineAux {
 #[derive(Clone, Debug, Default)]
 struct Runtime {
     built: bool,
-    /// Wall-face geometry by x column, shared by immutable queries. Invalidated only
-    /// when a face is added or removed; ownership and stocks do not change geometry.
-    wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<Face>>>,
+    /// Wall-face slots in `Cover::faces` by x column, shared by immutable queries.
+    /// Invalidated whenever a face is added or removed (the only moves of a slot);
+    /// ownership and stocks change neither geometry nor slots.
+    wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
     extra: Vec<FaceExtra>,
@@ -576,7 +582,18 @@ impl Cover {
     /// flower holding nectar, in no particular order — what a flyer's light sense and its
     /// floral smell read, without the copy and sort of [`Cover::faces`].
     pub fn flowers(&self) -> impl Iterator<Item = &CoveredFace> + '_ {
-        self.faces.iter().filter(|c| c.spur == SpurPhase::Flower && c.nectar > 0.0)
+        self.faces.iter().filter(|c| c.in_flower())
+    }
+
+    /// [`Cover::flowers`], each with its storage slot ([`Cover::in_slot`]).
+    pub fn flowers_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
+        self.faces.iter().enumerate().filter(|(_, c)| c.in_flower())
+    }
+
+    /// The covered face in storage slot `slot` ([`Cover::iter`]'s order), `None` past
+    /// the end. A slot names a face only until a face is added or removed.
+    pub fn in_slot(&self, slot: usize) -> Option<&CoveredFace> {
+        self.faces.get(slot)
     }
 
     /// How many faces are covered.
@@ -596,11 +613,20 @@ impl Cover {
         &'a self,
         keep: impl Fn(u32) -> bool + 'a,
     ) -> impl Iterator<Item = Face> + 'a {
+        self.wall_covered_in_columns(keep).map(|cf| cf.face)
+    }
+
+    /// [`Cover::wall_faces_in_columns`] as the covered records themselves, read at their
+    /// slots (no face lookup; REFLEX-FIX), in no particular order.
+    pub fn wall_covered_in_columns<'a>(
+        &'a self,
+        keep: impl Fn(u32) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a CoveredFace> + 'a {
         let columns = self.rt.wall_columns.get_or_init(|| {
-            let mut columns: FxHashMap<u32, Vec<Face>> = FxHashMap::default();
-            for cf in &self.faces {
+            let mut columns: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for (s, cf) in self.faces.iter().enumerate() {
                 if !cf.face.dir.is_underside() {
-                    columns.entry(cf.face.x).or_default().push(cf.face);
+                    columns.entry(cf.face.x).or_default().push(s as u32);
                 }
             }
             columns
@@ -608,7 +634,7 @@ impl Cover {
         columns
             .iter()
             .filter(move |(x, _)| keep(**x))
-            .flat_map(|(_, faces)| faces.iter().copied())
+            .flat_map(move |(_, slots)| slots.iter().map(move |&s| &self.faces[s as usize]))
     }
 
     /// Every covered face, sorted by face.

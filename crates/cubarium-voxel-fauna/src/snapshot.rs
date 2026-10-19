@@ -209,6 +209,9 @@ use crate::{Fauna, FaunaConfig};
 // 89: N-POOL — `Animal::n_pool` (the absorbed-nitrogen pool, a state layout change).
 //     `FounderPhysiology::protein_digestibility` and `SpeciesConfig::{n_pool_half_life_s,
 //     n_pool_cap}` are named config.
+// 90: TEMPERAMENT — `Animal::temperament` (each body's three dials) and `Clutch::temperament`
+//     (the layer's dials for its hatchlings): a state layout change.
+//     `FounderPhysiology::temperament` is named config.
 // 90: COLONY C1 — `Founder::Colony` (every per-founder array gains an entry), `Animal::anchor`
 //     (the colony's anchor), `BodyActions::{focus, defend, release}`, `FaunaLedger::colony`
 //     and `LarvaLedger::{eaten_colony, eaten_colony_out}` (state layout changes). Old worlds
@@ -218,7 +221,8 @@ use crate::{Fauna, FaunaConfig};
 // 92: COLONY C4/C5/C6 — `ColonyStores` gains the executed focus/defend, the bites at the
 //     crown and the observation's memory; `ColonyLedger` gains `defend_out`, the kill counts
 //     and `held_samples`; `FaunaLedger::foliage_bites_by_founder_plant` (state layout changes).
-pub const SCHEMA: u32 = 92;
+// 93: COLONY after TEMPERAMENT — colony (90–92) merged onto temperament's 90; both layouts.
+pub const SCHEMA: u32 = 93;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -708,6 +712,7 @@ mod tests {
             bout: None,
             hunt: crate::HuntMemory::default(),
             mother: None,
+            temperament: crate::Temperament::NEUTRAL,
             intent: crate::IntentRecord::default(),
         kick: crate::kick::KickState::default(),
         stance: 0,

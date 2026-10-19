@@ -42,6 +42,7 @@ Evidence:
 | 8 | How often the pack should win | **a rare feast** (Wrysk, 2026-10-12: "(a) makes sense"): about one loftstrider a world-year, mostly strayed calves; an adult once in several years (lone, lame or old); a standoff every 1–2 h that usually ends with the pack giving up; a hound killed by kicks about once in a few years. A target the knobs are turned to bracket, not a gate (§6). **Accepted for now** (Wrysk, 2026-10-13: "accept loftstrider hunt results for now (option 1)"): 16 eight-hour wide worlds with the defence on had no loftstrider wounded or killed and one hound kicked dead; no knob changes; a 20-world-hour run on 8 seeds reads the first calves and strays |
 | 9 | Look of the new poses (kick, guard stance, calf tucked in, hound crouch) | when there is something to show |
 | 10 | How training compares animals, so the family benefit survives scoring (Astra review #1–3) | **matched copies of the staged encounters, kept open** (Wrysk, 2026-10-12: "i guess (a) but hard to say and we might want to keep the options open or revise once we start training"). A staged scene runs twice from one start, one animal on `+ε` and `−ε`, all else identical; live windows keep today's per-body comparison for everyday skills. The comparison is a switch, not a commitment: the shared family variant and matched copies of whole live worlds stay available, and the first signal read decides whether to revise (§11.7). **Revised 2026-10-13:** live training uses whole-lineage twin worlds (Wrysk: "accept twin world training"), kin `comparison = "twins"` (§11.7) |
+| 11 | Keep training brains, or park them | **parked** (Wrysk, 2026-10-18: "yeah i think its probably time we park them. maybe we could reinvest towards temperment affecting the rules choices?"). The evidence: clones copy the rules; choice probes at random and at hungry hunting moments found no menu choice that beats the copied one past the noise (but only as 1-second detours; see the HUNT-PROBE caveat, §11.7); PG-V3-HUNGRY learned nothing in 118 generations; brain-driven hounds did worse (kicked dead, then kills left uneaten). The rules drive every animal. Brain code, clones and specs stay in the repo; no brain training runs. VH-FEED stopped before any change. Effort moves to temperament: per-animal traits that shift the rules' choices (design to follow, one topic at a time) |
 
 ## 1. What happens today
 
@@ -1175,6 +1176,42 @@ an already isolated prey). The heuristics add local memory:
         rules took frondgrazers every time.
       - Next: the hunting-moments probe (is there any top choice at a hunting moment that
         pays?), and why the clone's prey choice differs from its teacher's.
+  - **Hunting-moments probe: no headroom there either (HUNT-PROBE, 2026-10-18).** The choice
+    probe with `held_only` (the nine hunting intents) and `fullness=0.3`, on the 56e7 clone and
+    the 8 CALF-ROAM starts (job 1018-162530-hunt-probe-vh-203b, merged ce6278c1; 91 of 96 forks,
+    5 skipped for no hunting body within a minute, 0 errors, 4 h).
+    - Where the forks landed: hunger .71–.86. The clone held search 62, give up 22, test 4,
+      drive 2, stalk 1. Prey was in sight (the chase intents valid) at 43 forks.
+    - The clone's choice was beaten past the noise floor at 3% (10 s), 5% (30 s), 7% (2 min)
+      and 8% (5 min) of forks, against noise's 14–15%. Deterministic repeats differed by 0.
+    - At the 43 prey-in-sight forks, forcing any chase intent scored within the noise of the
+      clone's choice at 2 min (mean −5.8 to +1.2 against a floor of 13.5). At 5–10 min (6 long
+      forks) a 1% nudge to the brain alone moved the pack's score by up to ~2,900, so the long
+      horizons are chaos and say nothing.
+    - Prey choice at the moment of choosing matches the teacher. Forced chases named a
+      frondgrazer 121 times, a bellwing 37 and a seedporter 30; the clone's own 7 chases named
+      frondgrazers 5 times. So the diet gap in the checks (brain bellwings or seedporters, rules
+      frondgrazers) comes after the choice, plausibly from which chases the learned bottom
+      layer finishes. The teacher-subject branch isn't needed.
+    - **Caveat (Wrysk, 2026-10-18: "how long did you track the new decision trees? cuz a single
+      cycle wouldnt give much data").** A forced alternative was held only for the minimum hold
+      (`hold_s` 1 s): 90% of the 623 forced non-clone choices lasted exactly 1 s before the brain
+      went back to its own pick, whose holds ran a median 15.5 s. So both probes tested 1-second
+      detours, not a different strategy held through a hunt. "No headroom" holds only for single
+      decisions. That is also PG-V3's unit, so its failure may be the decision size rather than
+      a lack of better hunts. A sustained-choice probe (hold the forced intent for its natural
+      length or a fixed stretch) has not been run. Wrysk: "yeah run the test overnight i guess.
+      can we give it a lower priority? ... i wouldnt let this block us from moving on either":
+      HUNT-HOLD (`design/handoffs/hunt-hold-2026-10-18.md`), forced choices kept 60 s, read to
+      5 min, queue priority −10; temperament work goes ahead meanwhile.
+    - Read: the top layer has nothing to find at random or hunting moments, which fits PG-V3
+      learning nothing. The brain's 4–8 a body deficit at the checks has to come from the bottom
+      layer (how the learned body runs a chase), or from the checks repeating the same seeds.
+    - The checks, split by seed: the gap is eating. The rules kill a frondgrazer on seeds 24 and
+      26 and eat 257 and 159 of them. Over the 12 checks the brain made about 30 kills
+      (frondgrazers, bellwings, seedporters) and ate about 0. VH-FEED
+      (`design/handoffs/vh-feed-2026-10-18.md`) asks why the brain-driven hounds kill and don't
+      eat.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.

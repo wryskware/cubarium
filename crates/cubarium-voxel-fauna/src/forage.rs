@@ -155,7 +155,9 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
     let founder = a.founder?;
     let id = a.id;
     let now = fauna.tick;
-    let fraction = fauna.config.founder(founder).give_up_fraction.unwrap_or(tc.give_up_fraction);
+    // TEMPERAMENT: a restless body leaves a patch sooner.
+    let fraction = crate::temperament::Dials::of(&fauna.config, &a)
+        .give_up_fraction(fauna.config.founder(founder).give_up_fraction.unwrap_or(tc.give_up_fraction));
     let vs_memory = fauna.config.founder(founder).give_up_vs_memory.max(0.0);
     let remembers = vs_memory > 0.0 && tc.give_up_memory_s > 0.0;
     let on = fraction > 0.0 || remembers;

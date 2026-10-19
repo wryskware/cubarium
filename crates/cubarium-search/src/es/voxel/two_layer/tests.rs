@@ -1302,3 +1302,140 @@ fn the_check_diet_reads_prey_and_food_shares() {
     // The window is the difference: the same reading twice is an empty diet.
     assert!(diet(&after, &after, Founder::Lanternjaw).is_empty());
 }
+
+// ---------------------------------------------------------------------------------------
+// HUNT-HOLD: a forced intent kept for a while (`TwoLayerBrain::force_next_held`).
+// ---------------------------------------------------------------------------------------
+
+/// A brain on [`flip_net`] with subjects, deciding every sample, no hold of its own: its top
+/// prefers intent 0 while observation channel 0 is positive, so on its own rule it leaves a
+/// forced intent 1 at its next decision.
+fn hold_lock_fixture() -> (super::brain::TwoLayerBrain, f64) {
+    let shape = full_shape();
+    let net = flip_net(&shape);
+    let period = 0.1;
+    let cfg = IntentArbitration { intent_hz: 1.0 / period, ..test_arbitration(0.0, 0.05) };
+    (net.brain(cfg, period), period)
+}
+
+const LOCK_FEATS: [[f64; 2]; 2] = [[0.3, 0.6], [0.8, 0.2]];
+const LOCK_VALID: [bool; 3] = [true, true, true];
+
+fn lock_rows() -> Vec<CandidateRow<'static>> {
+    (0..2)
+        .map(|k| CandidateRow { key: 10 + k as u64, kind: SubjectKind::Body, features: &LOCK_FEATS[k], valid_for: &LOCK_VALID })
+        .collect()
+}
+
+/// Steps the fixture to its first decision, then forces intent 1 with a lock of `hold_s`
+/// and steps the forced decision. Returns the brain.
+fn forced_one(hold_s: f64) -> (super::brain::TwoLayerBrain, f64) {
+    let (mut brain, period) = hold_lock_fixture();
+    let rows = lock_rows();
+    let obs = [1.0, 0.0, 0.0, 0.0, 0.0];
+    let s = DecisionSample { observation: &obs, intent_valid: &[true; 3], candidates: &rows, early_end: None };
+    for _ in 0..3 {
+        brain.step(&s);
+    }
+    assert_eq!(brain.answer().intent, 0, "the fixture's own choice is intent 0");
+    brain.force_next_held(1, hold_s);
+    let a = brain.step(&s);
+    assert_eq!((a.intent, a.change), (1, Some(HoldChange::Forced)));
+    assert!(a.subject_ref.is_some(), "the forced intent holds a subject");
+    (brain, period)
+}
+
+/// With a lock of H, the forced intent is held at every sample from its decision until H
+/// has passed, against the brain's own preference; its hold age grows sample to sample and
+/// never restarts; at the first decision past H the brain's own rule takes over.
+#[test]
+fn a_held_force_keeps_its_intent_until_its_hold_has_passed() {
+    let hold_s = 1.0;
+    let (mut brain, period) = forced_one(hold_s);
+    let rows = lock_rows();
+    let obs = [1.0, 0.0, 0.0, 0.0, 0.0];
+    let s = DecisionSample { observation: &obs, intent_valid: &[true; 3], candidates: &rows, early_end: None };
+    let subject = brain.answer().subject_ref;
+    let mut age = brain.state().hold_age_s;
+    let mut n = 1;
+    while (n as f64) * period + 1e-9 < hold_s {
+        let a = brain.step(&s).clone();
+        assert!(a.decided, "the brain decides every sample");
+        assert_eq!((a.intent, a.subject_ref, a.change), (1, subject, None), "sample {n} keeps the forced hold");
+        let next = brain.state().hold_age_s;
+        assert!(next > age, "the hold age grows: {age} then {next}");
+        age = next;
+        n += 1;
+    }
+    assert!(n > 2, "the lock spans several decisions");
+    assert_eq!(brain.lock_released_s(), None);
+    let a = brain.step(&s);
+    assert_eq!((a.intent, a.change), (0, Some(HoldChange::Outscored)), "past the hold the brain's own rule decides");
+    assert_eq!(brain.lock_released_s(), None, "the lock ran to its length");
+}
+
+/// Without a lock (0) a forced intent lasts one decision: the next decision is the
+/// brain's own.
+#[test]
+fn a_force_without_a_hold_lasts_one_decision() {
+    for (mut brain, _) in [forced_one(0.0), {
+        let (mut b, p) = hold_lock_fixture();
+        let rows = lock_rows();
+        let obs = [1.0, 0.0, 0.0, 0.0, 0.0];
+        let s = DecisionSample { observation: &obs, intent_valid: &[true; 3], candidates: &rows, early_end: None };
+        b.step(&s);
+        b.force_next(1);
+        assert_eq!(b.step(&s).intent, 1);
+        (b, p)
+    }] {
+        let rows = lock_rows();
+        let obs = [1.0, 0.0, 0.0, 0.0, 0.0];
+        let s = DecisionSample { observation: &obs, intent_valid: &[true; 3], candidates: &rows, early_end: None };
+        let a = brain.step(&s);
+        assert_eq!((a.intent, a.change), (0, Some(HoldChange::Outscored)));
+        assert_eq!(brain.lock_released_s(), None);
+    }
+}
+
+/// If the forced intent is masked, or its subject goes, or an early end is told during the
+/// lock, the brain is released at that sample: it does not keep the forced hold, the release
+/// is recorded at that hold age, and from then on the brain decides by its own rule.
+#[test]
+fn a_held_force_is_released_when_its_hold_ends_for_another_reason() {
+    let rows = lock_rows();
+    let obs = [1.0, 0.0, 0.0, 0.0, 0.0];
+    let all = [true; 3];
+    let masked = [true, false, true];
+    for case in ["masked", "subject gone", "told"] {
+        let (mut brain, _) = forced_one(30.0);
+        let held_subject = brain.answer().subject_ref.unwrap();
+        let s = DecisionSample { observation: &obs, intent_valid: &all, candidates: &rows, early_end: None };
+        for _ in 0..3 {
+            assert_eq!(brain.step(&s).intent, 1, "{case}: locked");
+        }
+        let age = brain.state().hold_age_s;
+        let others: Vec<CandidateRow<'_>> = rows.iter().filter(|r| r.key != held_subject.key).cloned().collect();
+        let release = match case {
+            "masked" => DecisionSample { intent_valid: &masked, ..s },
+            "subject gone" => DecisionSample { candidates: &others, ..s },
+            _ => DecisionSample { early_end: Some(EarlyEnd::Emergency), ..s },
+        };
+        let a = brain.step(&release).clone();
+        let want = match case {
+            "masked" => HoldChange::IntentMasked,
+            "subject gone" => HoldChange::SubjectGone,
+            _ => HoldChange::Told(EarlyEnd::Emergency),
+        };
+        assert_eq!(a.change, Some(want), "{case}: the brain's own rule ends the hold");
+        assert_eq!(a.intent, 0, "{case}: the brain takes its own choice");
+        if case == "masked" {
+            assert!(release.intent_valid[a.intent], "never an invalid intent");
+        }
+        assert_eq!(brain.lock_released_s(), Some(age), "{case}: released at that sample's hold age");
+        assert!(!brain.locked(), "{case}: the lock is gone");
+        // From then on the brain's own rule; the forced intent comes back only if it wins.
+        for _ in 0..5 {
+            assert_eq!(brain.step(&s).intent, 0, "{case}: its own rule");
+        }
+    }
+}

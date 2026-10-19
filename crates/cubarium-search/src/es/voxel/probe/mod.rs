@@ -13,8 +13,9 @@
 //! - **baseline**: the clone as it is;
 //! - **forced `k`**, one per intent valid at the focal body's fork decision: its next
 //!   decision takes intent `k` as a fresh hold ([`TwoLayerBrain::force_next`]); from the next
-//!   decision on it holds and switches by its own rule, and every other body runs the
-//!   baseline;
+//!   decision on it holds and switches by its own rule (HUNT-HOLD: after
+//!   [`ProbeKnobs::force_hold_s`] of hold, or a release, [`TwoLayerBrain::force_next_held`]),
+//!   and every other body runs the baseline;
 //! - **perturbed `j`** (the noise floor): the baseline's own decision, then the focal body's
 //!   GRU state nudged by a Gaussian of sd [`ProbeKnobs::perturb_sigma`] per unit right after
 //!   it. The sim has no free random stream to reseed (its draws are keyed), so the smallest
@@ -93,6 +94,13 @@ pub struct ProbeKnobs {
     /// ([`crate::es::voxel::two_layer::check::set_lineage_fullness`]); every other lineage
     /// keeps the save's. `None`: the save's own stores. A fraction in `0..=1`.
     pub fullness: Option<f64>,
+    /// HUNT-HOLD: simulated seconds a forced arm's brain keeps its forced intent (and subject)
+    /// after its fork decision, whatever its proposal and margin say
+    /// ([`TwoLayerBrain::force_next_held`]); the lock ends early when the brain's own rule would
+    /// end the hold for another reason than preference (intent masked, subject gone or
+    /// invalid, an early end told). 0: the forced intent lasts one decision (CHOICE-PROBE's
+    /// forcing). Baseline, perturbed and repeat arms never lock. Finite and not negative.
+    pub force_hold_s: f64,
 }
 
 impl Default for ProbeKnobs {
@@ -111,6 +119,7 @@ impl Default for ProbeKnobs {
             seed: 1,
             held_only: Vec::new(),
             fullness: None,
+            force_hold_s: 0.0,
         }
     }
 }
@@ -118,8 +127,12 @@ impl Default for ProbeKnobs {
 impl ProbeKnobs {
     /// Check the knobs against `founder`'s lineage before a run: [`ProbeKnobs::held_only`]
     /// as intent indices into its menu (empty: any). Refused, by name: the first name the
-    /// menu does not have, or a [`ProbeKnobs::fullness`] outside `0..=1`.
+    /// menu does not have, a [`ProbeKnobs::fullness`] outside `0..=1`, or a negative or
+    /// non-finite [`ProbeKnobs::force_hold_s`].
     pub fn resolve(&self, founder: Founder) -> Result<Vec<usize>, String> {
+        if !(self.force_hold_s.is_finite() && self.force_hold_s >= 0.0) {
+            return Err(format!("force_hold_s {} is not a finite count of seconds >= 0", self.force_hold_s));
+        }
         if let Some(f) = self.fullness
             && !(0.0..=1.0).contains(&f)
         {
@@ -249,6 +262,9 @@ pub struct ProbeLog {
     /// Samples after that decision until the held intent first changed (`None`: held to
     /// the branch's end, or never decided).
     pub held_samples: Option<u64>,
+    /// HUNT-HOLD: seconds after that decision at which the forced intent's lock ended early
+    /// (`None`: it ran to [`ProbeKnobs::force_hold_s`], or there was no lock).
+    pub lock_released_s: Option<f64>,
 }
 
 /// splitmix64.
@@ -277,13 +293,21 @@ pub struct ProbeBrain {
     arm: Arm,
     perturb_sigma: f64,
     perturb_seed: u64,
+    /// HUNT-HOLD: a forced arm's lock, seconds ([`ProbeKnobs::force_hold_s`]).
+    force_hold_s: f64,
     log: Arc<Mutex<ProbeLog>>,
 }
 
 impl ProbeBrain {
     pub fn new(brain: TwoLayerBrain, arm: Arm, perturb_sigma: f64, perturb_seed: u64) -> (ProbeBrain, Arc<Mutex<ProbeLog>>) {
         let log = Arc::new(Mutex::new(ProbeLog::default()));
-        (ProbeBrain { brain, arm, perturb_sigma, perturb_seed, log: Arc::clone(&log) }, log)
+        (ProbeBrain { brain, arm, perturb_sigma, perturb_seed, force_hold_s: 0.0, log: Arc::clone(&log) }, log)
+    }
+
+    /// HUNT-HOLD: a forced arm keeps its intent `force_hold_s` seconds ([`ProbeKnobs::force_hold_s`]).
+    pub fn with_force_hold(mut self, force_hold_s: f64) -> ProbeBrain {
+        self.force_hold_s = force_hold_s;
+        self
     }
 
     fn perturb(&mut self) {
@@ -309,7 +333,7 @@ impl Controller for ProbeBrain {
         let pending = self.log.lock().expect("probe log").decision.is_none();
         let before = self.brain.state();
         if pending && let Arm::Forced(k) = self.arm {
-            self.brain.force_next(k);
+            self.brain.force_next_held(k, self.force_hold_s);
         }
         let out = Controller::decide(&mut self.brain, observation, input);
         let answer = self.brain.answer();
@@ -334,11 +358,13 @@ impl Controller for ProbeBrain {
             if let Arm::Perturbed(_) = self.arm {
                 self.perturb();
             }
-        } else if let Some(d) = &log.decision
-            && log.held_samples.is_none()
-            && answer.intent != d.held
-        {
-            log.held_samples = Some(sample - d.sample);
+        } else if let Some(d) = &log.decision {
+            if log.held_samples.is_none() && answer.intent != d.held {
+                log.held_samples = Some(sample - d.sample);
+            }
+            if log.lock_released_s.is_none() {
+                log.lock_released_s = self.brain.lock_released_s();
+            }
         }
         out
     }
@@ -392,6 +418,7 @@ impl ProbeLineage {
             _ => 0.0,
         };
         let (probe, log) = ProbeBrain::new(brain, arm, sigma, perturb_seed);
+        let probe = probe.with_force_hold(knobs.force_hold_s);
         sim.fauna_mut().set_controller(id, Box::new(probe));
         Some(log)
     }
@@ -479,6 +506,9 @@ pub struct BranchResult {
     pub subject: Option<ForkSubject>,
     /// Seconds the decision's held intent lasted (`None`: to the branch's end).
     pub held_s: Option<f64>,
+    /// HUNT-HOLD: seconds after the decision at which the forced intent's lock ended early
+    /// (`None`: it ran to [`ProbeKnobs::force_hold_s`], or no lock).
+    pub lock_released_s: Option<f64>,
     #[serde(flatten)]
     pub reading: BranchReading,
     /// The focal body's pose hash once a second (dropped from the output: where branches
@@ -545,6 +575,7 @@ pub fn run_branch(
             _ => None,
         },
         held_s: log.held_samples.map(|n| n as f64 * period),
+        lock_released_s: log.lock_released_s,
         subject: subject.flatten(),
         decision: log.decision,
         reading,

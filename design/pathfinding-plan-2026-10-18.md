@@ -790,6 +790,11 @@ Each of these could consume the same edit log (§3.1) and per-chunk revisions.
 ROUTE-GRAPH merges; S8 (HPA* for unbounded queries) and its D1 wait for big-map work. He has
 questions on the hierarchy (ground + mesa in one chunk; terrain-sized zones) to settle before S2.
 
+**SETTLED by Wrysk 2026-10-18 (regions):** "it sounded pretty settled that your original plan was gonna
+work best." Chunks stay a fixed 32×32-column bookkeeping grid. The hierarchy's units are regions:
+connected walkable pieces inside a chunk (ground, mesa top, cave, ledge are separate regions unless a
+ramp joins them inside the chunk), each with its own border entrances (§2). No terrain-sized zones.
+
 Bring these to him one at a time.
 
 - **D1. Long-range distances.** Should unbounded queries (den homing, follow the leader,

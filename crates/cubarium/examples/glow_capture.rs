@@ -230,7 +230,7 @@ fn load_or_found(a: &Args, cfg: &VoxelConfig) -> Result<Sim> {
         Some(dir) if a.fresh_fauna => {
             let world = cubarium_voxel::World::load(&std::fs::read(dir.join("world.voxel"))?)
                 .map_err(|e| anyhow::anyhow!("world: {e:#}"))?;
-            let flora = cubarium_voxel_flora::snapshot::decode(&std::fs::read(dir.join("flora.bin"))?)
+            let flora = cubarium_voxel_flora::snapshot::decode_in_world(&std::fs::read(dir.join("flora.bin"))?, &world)
                 .map_err(|e| anyhow::anyhow!("flora: {e:#}"))?;
             let params = params_of(cfg, &[])?;
             let f = found_habitat(

@@ -801,6 +801,10 @@ pub struct FounderPhysiology {
     /// numbers ([`Pack`]). `None` for every other lineage.
     #[serde(default)]
     pub pack: Option<Pack>,
+    /// **Its temperament table** (TEMPERAMENT, [`crate::temperament`]): the dial strengths and
+    /// the inheritance knobs. Every lineage ships the same calls.
+    #[serde(default)]
+    pub temperament: crate::TemperamentTable,
 }
 
 /// A pack lineage's table ([`FounderPhysiology::pack`], roster R3; the chorister's numbers
@@ -2472,6 +2476,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                temperament: crate::TemperamentTable::default(),
             },
             Founder::Browser => FounderPhysiology {
                 fruit_bite_half_stock: None,
@@ -2583,6 +2588,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                temperament: crate::TemperamentTable::default(),
             },
             // The lanternjaw (`design/predation-and-flight-2026-09-28.md` §2.12): a slim
             // scorpid ambusher, 1.0 × 0.25 × 0.45 m, its daily need two thirds of the grazer's (the minimal gut).
@@ -2743,6 +2749,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                temperament: crate::TemperamentTable::default(),
             },
             // The capgnawer (roster R1, `design/handoffs/voxel-roster-2026-10-01.md`): the
             // glowcap's grazer, built from the littershredder by **body volume**, the way
@@ -3228,6 +3235,9 @@ impl FounderPhysiology {
                     founding_count: 0,
                     hunter: None,
                     larva: None,
+                    // TEMPERAMENT: a colony's dials are off (it is a nest, not a body with a
+                    // character); its bodies carry `Temperament::NEUTRAL`.
+                    temperament: crate::TemperamentTable::inert(),
                     ..shredder
                 }
             }
@@ -3744,7 +3754,7 @@ impl WaterRule {
 /// no pores, and on a view with no water).
 pub(crate) fn ground_moisture(view: &VoxelView<'_>, x: i64, y: u32, z: u32) -> f64 {
     let c = view.config;
-    if z >= c.depth || y >= c.height || view.pore.is_empty() {
+    if z >= c.depth || y >= c.height || !view.has_pore() {
         return 0.0;
     }
     if view.water_depth_m(x, y, z) > 0.0 {

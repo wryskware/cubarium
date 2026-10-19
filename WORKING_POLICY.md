@@ -86,10 +86,37 @@ engineering. Iteration speed is priority one. Clean code, fast and dirty process
 ### Agent Rust builds are gentle — Wrysk, 2026-10-10
 
 "can our rust builds maybe not run at like -j 32? my machine gets bombed with rust-lld and it
-hammers IO and gets less responsive." `~/.local/bin/cargo` wraps cargo for agent shells (CLAUDECODE,
-CODEX_*, labd's LABD_TASK): at most 8 jobs (`CARGO_BUILD_JOBS`, unless set), SCHED_IDLE, nice 19 and
-the idle IO class, all inherited by rustc and rust-lld. labd's `[build] threads` is 8. Don't pass a
-larger `-j`. A human shell gets plain cargo.
+hammers IO and gets less responsive." Since 2026-10-18 this uses Cargo's own hooks, not a PATH
+wrapper (Wrysk: "do we need a cargo wrapper? ... so we dont break on updates"), installed by
+`scripts/host/install-cargo-hooks.sh`: `~/.cargo/config.toml` sets `[build] jobs = 4`,
+`build.rustc-wrapper = ~/.local/bin/rustc-gentle` (every rustc, and the linker it spawns, at
+SCHED_IDLE, niceness 19 and the idle IO class) and the x86_64 target `runner =
+~/.local/bin/run-gentle` (run/test binaries likewise). `WRYSK_CARGO_FOREGROUND=1` skips the
+priority change. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
+`background-build.slice` is retired: builds write to `/build`, so its IO caps on the system drive
+guarded nothing.
+
+### Build drive and worktree targets — Wrysk, 2026-10-18
+
+"go on build caching, but we should use nvme2, the sabrent drive." Cargo targets live on the
+build drive, a btrfs mounted at `/build`, not on the system drive. Each tree's `target` is a
+symlink to its own `/build/targets/cubarium/<main | worktree-name>`, so `target/...` paths
+keep working. labd's cache is `/build/labd`: reflinks only work within one filesystem.
+
+- **Seed a new worktree's target with `scripts/seed-target.sh <worktree> [--from <tree>]`**,
+  run from the main checkout. It reflinks main's (or `--from`'s) target, without
+  `incremental/` and `examples/`, and aligns the source mtimes so cargo rebuilds what differs.
+  Without `/build` mounted, it seeds a real `target/` directory as before.
+- **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
+  one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
+  `.wrysk-tree` marker names another tree. A
+  trailing slash (`cp -a target/ ...`) copies the data across filesystems instead.
+- `scripts/host/migrate-build-targets.sh` moved the existing trees. A weekly user timer
+  (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) deletes the targets of
+  removed worktrees, incremental sessions older than 7 days and artifacts unchanged for 14
+  days. Whatever it deletes rebuilds.
+- Dev builds carry line tables only (`[profile.dev] debug = "line-tables-only"`, none for
+  dependencies). Backtraces keep file:line for our crates.
 
 ### Simulation study CPU placement — Wrysk, 2026-10-06
 
@@ -160,6 +187,10 @@ and build job goes through `scripts/lab/lab submit SPEC`.
   on a spec or task. It runs in its own overcommit pool, never waits behind a big task's
   reservation, prefers the desktop, and is killed at `[lab] quick_timeout_min` (15) with a
   reason saying it was not quick. Don't mark long work quick.
+- **Preempting short checks (Wrysk, 2026-10-18):** a short check (est_h at most 2) that would
+  wait hours behind long studies may run with `preempt = true` and a higher `priority`, or
+  `lab priority JOB N --preempt` once queued. It freezes running tasks of lower priority and
+  they resume when it ends. Never for long studies.
 - **EC2:** each launch still needs Wrysk's go, given as
   `lab approve ec2 ID --max-hours H --max-usd D`, and labd tears the host down when the
   queue drains.

@@ -4641,8 +4641,8 @@ impl Crown {
 /// Derived, never saved, refreshed with the crowns: an entry is recomputed when its stand
 /// no longer [`matches`](Crown::matches) it, and the index rebuilt when a stand is added
 /// or removed or a crown's site or widest span moves. The index needs the world's width
-/// and depth, so it is built by a tick or a command and is absent after a decode until
-/// the next of either; [`FloraView::stands_near`] says so, and the caller scans.
+/// and depth, so loaders use [`snapshot::decode_in_world`] to build it immediately.
+/// A worldless decode leaves it absent; [`FloraView::stands_near`] says so, and the caller scans.
 #[derive(Clone, Debug, Default)]
 pub struct CrownCache {
     crowns: Vec<Crown>,
@@ -4654,9 +4654,24 @@ pub struct CrownCache {
     col_start: Vec<u32>,
     /// Stand indices, ascending within each column.
     near: Vec<u32>,
+    /// [`CrownCache::generation`]: 0 until the first refresh.
+    generation: u64,
 }
 
+/// The source of [`CrownCache::generation`]: unique across every flora in the process.
+static CROWN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl CrownCache {
+    /// **Which refresh this is** (REFLEX-FIX): a number unique in the process, drawn
+    /// afresh at every refresh — the end of every plant step and of every command, and a
+    /// snapshot's decode — and 0 for a cache never refreshed ([`CrownCache::none`], a
+    /// default). Between two refreshes the layer has run no plant step and no command:
+    /// its stocks moved only by consumers' withdrawals. A reader may key a derived cache
+    /// on it; 0 promises nothing.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// No crowns and no index, for a view built by hand: every reader computes.
     pub fn none() -> &'static CrownCache {
         static NONE: CrownCache = CrownCache {
@@ -4666,6 +4681,7 @@ impl CrownCache {
             indexed: None,
             col_start: Vec::new(),
             near: Vec::new(),
+            generation: 0,
         };
         &NONE
     }
@@ -4674,8 +4690,9 @@ impl CrownCache {
     /// computing the rest (both lists are sorted by `(site, place)`, so an insertion or a removal in
     /// the middle moves no other entry out of reach), and rebuild the reach index for a
     /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
-    /// hand, and the index is then dropped.
+    /// hand; reuse the previously indexed dimensions when known.
     fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<(u32, u32)>) {
+        self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let voxel_bits = config.voxel_m.to_bits();
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
         let mut moved = self.crowns.len() != stands.len();
@@ -4700,6 +4717,7 @@ impl CrownCache {
                 self.crowns.push(crown);
             }
         }
+        let dims = dims.or_else(|| self.indexed.map(|_| (self.width, self.depth)));
         match dims {
             None => self.indexed = None,
             Some((w, d)) => {
@@ -5664,7 +5682,8 @@ impl Flora {
 
     /// Bring every stand's cached [`Crown`] up to date, and the reach index for `world`'s
     /// columns: after anything that can add, remove, move or regrow a stand. With no
-    /// world in hand (a decode) the index is dropped until the next tick or command.
+    /// world in hand, reuse its previously indexed dimensions if known; a worldless
+    /// decode has none until the next plant step or command.
     pub(crate) fn refresh_crowns(&mut self, world: Option<&World>) {
         let dims = world.map(|w| (w.config().width, w.config().depth));
         self.crowns.refresh(&self.config, &self.stands, dims);
@@ -5704,6 +5723,9 @@ impl Flora {
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
+        // Config changes can alter geometry without changing the stand or voxel size.
+        // Invalidate the crowns, retaining the known world dimensions for the rebuild.
+        self.crowns.crowns.clear();
         self.refresh_crowns(None);
         Ok(())
     }

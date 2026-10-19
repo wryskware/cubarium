@@ -962,11 +962,12 @@ fn route_away(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &A
     let best = graph
         .neighbours(from)
         .iter()
-        .map(|&j| (d_of(graph.centre(j)), j))
-        .filter(|&(d, _)| d > here)
+        .map(|&j| (d_of(graph.centre(j)), graph.node_key(j), j))
+        .filter(|&(d, _, _)| d > here)
+        // PATH-S0: a tie goes to the lower key, not the lower index.
         .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)));
     Some(match best {
-        Some((_, j)) => {
+        Some((_, _, j)) => {
             let (cx, cz) = graph.centre(j);
             let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
             head(a, dx.atan2(dz), 1.0, 0.0)
@@ -1153,8 +1154,10 @@ fn herd(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, r
     let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
-    let vg = phys.vigilance;
-    let hk = phys.hunker;
+    // TEMPERAMENT: its own flight, calm and hunker distances, its dials on the lineage's.
+    let dials = crate::temperament::Dials::of(&fauna.config, &a);
+    let vg = dials.vigilance(&phys.vigilance);
+    let hk = dials.hunker(&phys.hunker);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;
@@ -1391,7 +1394,7 @@ fn arboreal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
     let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
-    let vg = phys.vigilance;
+    let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&phys.vigilance);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;
@@ -1494,7 +1497,7 @@ pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: 
 fn freeze(fauna: &mut Fauna, i: usize, ring: f64) -> Option<Actions> {
     let a = fauna.animals[i];
     let founder = a.founder?;
-    let vg = fauna.config.founder(founder).vigilance;
+    let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&fauna.config.founder(founder).vigilance);
     let now = fauna.tick;
     let p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let mut v = p.vigil;

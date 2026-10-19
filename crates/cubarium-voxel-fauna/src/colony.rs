@@ -1143,7 +1143,10 @@ pub fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns
             parcel.organic,
             taken_of(parcel),
             core.lifespan_median_s,
+            None,
         );
+        // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
+        d.temperament = crate::Temperament::NEUTRAL;
         d.anchor = Some(Anchor { host: to });
         d.mother = Some(mother);
         newborns.push(d);

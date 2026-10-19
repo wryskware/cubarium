@@ -910,7 +910,7 @@ fn emerge(
             }
         }
     }
-    let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan);
+    let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan, None);
     if let Some(face) = cling {
         a.mobility.mode = crate::MobilityMode::Perched;
         a.mobility.perch = Some(crate::Perch { kind: crate::PerchKind::VineFace, anchor: crate::PerchAnchor::Vine(face) });

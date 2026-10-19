@@ -159,7 +159,7 @@ pub const SOIL_DEPTH_MAX: u32 = 32;
 pub fn read_save(dir: &Path) -> Result<(World, Flora), String> {
     let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| format!("{}/{n}: {e}", dir.display()));
     let world = World::load(&read("world.bin")?).map_err(|e| format!("world: {e:#}"))?;
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")?).map_err(|e| format!("flora: {e:#}"))?;
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin")?, &world).map_err(|e| format!("flora: {e:#}"))?;
     Ok((world, flora))
 }
 

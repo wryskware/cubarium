@@ -134,7 +134,7 @@ fn founding_glowcaps_use_shaded_faces_and_report_their_actual_light() {
         let component = graph
             .component_of(body.site)
             .expect("founder stands on the walk graph");
-        let mut sizes = std::collections::BTreeMap::<usize, usize>::new();
+        let mut sizes = std::collections::BTreeMap::<cubarium_voxel_fauna::ComponentId, usize>::new();
         for c in &graph.components { *sizes.entry(*c).or_default() += 1; }
         assert!(sizes[&component] < *sizes.values().max().unwrap(), "food is outside the largest component");
         assert!(

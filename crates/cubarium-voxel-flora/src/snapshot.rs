@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::{Flora, FloraConfig};
+use cubarium_voxel::World;
 
 /// The plant layer's state format.
 ///
@@ -101,8 +102,19 @@ pub fn encode(flora: &Flora) -> Vec<u8> {
 }
 
 /// Read a plant layer back. A payload tagged with another state schema is refused with the
-/// tag it carries: start a fresh world.
+/// tag it carries: start a fresh world. Without a world the reach index is absent;
+/// loaders with a world should use [`decode_in_world`].
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Flora> {
+    decode_with_world(bytes, None)
+}
+
+/// Read a plant layer beside its world, rebuilding the derived crown reach index
+/// before any reader or simulation tick can query it.
+pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
+    decode_with_world(bytes, Some(world))
+}
+
+fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
     let (tag, _): (u32, &[u8]) =
         postcard::take_from_bytes(bytes).context("reading the flora snapshot's schema tag")?;
     let mut flora = match tag {
@@ -134,7 +146,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Flora> {
         anyhow::anyhow!("the saved flora config is not one a plant can live under: {e}")
     })?;
     // The crowns are derived and not saved.
-    flora.refresh_crowns(None);
+    flora.refresh_crowns(world);
     Ok(flora)
 }
 

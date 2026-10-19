@@ -2135,7 +2135,10 @@ fn fruit_offers(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
     let (fx, fz) = a.pose.forward();
     let mut seen: Vec<Offer> = Vec::new();
     if range > 0.0 {
-        for stand in fv.stands.iter().filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
+        // REFLEX-FIX: only the stands in the columns within `range` (every stand farther
+        // across is beyond it); the offers are sorted by distance and unique key below, so
+        // the order they are gathered in changes nothing.
+        for stand in stands_in_columns(fv, view, a.pose.x, range).filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
             let sx = (f64::from(stand.site.x) + 0.5) * v;
             let sz = (f64::from(stand.site.z) + 0.5) * v;
             let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
@@ -2157,7 +2160,12 @@ fn fruit_offers(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
     // REACH-HEIGHTS: fruit on a vine is food too. Sight is at the bead face, while
     // the walking destination is the accessible foot of the wall it must climb.
     if range > 0.0 {
-        for fruit in fv.cover.iter().filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
+        // REFLEX-FIX: the covered wall faces in the columns within `range` and one more
+        // (a face's front voxel is at most a column off it), read at their slots (a face
+        // lookup per wall face cost more than main's scan of every face).
+        let col_m = |x: u32| crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, a.pose.z, ring).0.abs();
+        let walls = fv.cover.wall_covered_in_columns(|x| col_m(x) <= range + v);
+        for fruit in walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
             let face = fruit.face;
             let Some((x, y, z)) = face.front(view) else { continue };
             let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
@@ -2312,7 +2320,8 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
     use crate::treecheck::Host;
     let a = fauna.animals[i];
     let phys = *fauna.config.founder(a.founder?);
-    let glider = phys.glider?;
+    // TEMPERAMENT: a loner (curious) checks trees farther off.
+    let glider = crate::temperament::Dials::of(&fauna.config, &a).glider(&phys.glider?);
     let search = glider.check_search_m;
     if !(search > 0.0) {
         return None;
@@ -2647,9 +2656,8 @@ fn stands_within(
 ) -> Vec<(f64, u64, Site)> {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
-    let mut out: Vec<(f64, u64, Site)> = fv
-        .stands
-        .iter()
+    // REFLEX-FIX: only the columns within `search_m`; sorted by distance and id below.
+    let mut out: Vec<(f64, u64, Site)> = stands_in_columns(fv, view, a.pose.x, search_m)
         .filter(|s| keep(s))
         .filter_map(|s| {
             let sx = (f64::from(s.site.x) + 0.5) * v;
@@ -2661,6 +2669,37 @@ fn stands_within(
         .collect();
     out.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     out
+}
+
+/// **The stands rooted in the columns within `reach_m` of `x_m`** across the ring (each
+/// column's centre within it; REFLEX-FIX): the view's stands are sorted by site, so by
+/// column, and each column's run is found by bisection. Every stand whose column centre
+/// lies within `reach_m` is among them (a margin of a column each way); column by column,
+/// in stand order within each.
+fn stands_in_columns<'a>(
+    fv: &FloraView<'a>,
+    view: &VoxelView<'_>,
+    x_m: f64,
+    reach_m: f64,
+) -> impl Iterator<Item = &'a cubarium_voxel_flora::Stand> + 'a {
+    let stands: &'a [cubarium_voxel_flora::Stand] = fv.stands;
+    let width = i64::from(view.config.width);
+    let v = view.config.voxel_m;
+    let (lo, hi) = if reach_m.is_finite() && x_m.is_finite() && v > 0.0 && width > 0 {
+        (((x_m - reach_m) / v - 0.5).floor() as i64 - 1, ((x_m + reach_m) / v - 0.5).ceil() as i64 + 1)
+    } else {
+        (0, width - 1)
+    };
+    let columns: Vec<u32> = if hi - lo + 1 >= width {
+        (0..width as u32).collect()
+    } else {
+        (lo..=hi).map(|c| c.rem_euclid(width) as u32).collect()
+    };
+    columns.into_iter().flat_map(move |c| {
+        let start = stands.partition_point(|s| s.site.x < c);
+        let end = start + stands[start..].partition_point(|s| s.site.x <= c);
+        stands[start..end].iter()
+    })
 }
 
 /// The nodes ahead on a route a walk's waypoint looks along: a cost bound, not a knob.
@@ -2889,3 +2928,7 @@ impl Fauna {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "seedporter_index_tests.rs"]
+mod seedporter_index_tests;

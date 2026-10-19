@@ -17,6 +17,8 @@ fn kind_of_reads_prey_threat_and_other_per_observer() {
         // The reading on grown grazers: the lanternjaw's diet rules off (LANTERNJAW-DIET).
         let mut c = FaunaConfig::default();
         no_diet(&mut c);
+        // TEMPERAMENT: today's rules (a shy hunter's size window is smaller).
+        crate::temperament::inert_all(&mut c);
         c
     });
     let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores::FULL);

@@ -505,6 +505,7 @@ fn seal_lake_bed(world: &mut World, b: &Basin, budget: f64) -> f64 {
         .copied()
         .filter(|&i| c.coords(i).1 == b.floor_y)
         .collect();
+    world.soil.ensure(&world.config, &world.material);
     for i in floor {
         let mut below = i;
         while below >= plane {
@@ -513,12 +514,11 @@ fn seal_lake_bed(world: &mut World, b: &Basin, budget: f64) -> f64 {
             if cap <= 0.0 {
                 continue;
             }
-            let add = ((1.0 - world.pore[below]).max(0.0) * cap * unit).min(budget - used);
+            let add = ((1.0 - world.view().pore(below)).max(0.0) * cap * unit).min(budget - used);
             if add <= 0.0 {
                 return used;
             }
-            world.pore[below] += add / (cap * unit);
-            used += add;
+            used += world.add_pore_at(below, add);
         }
     }
     used
@@ -810,22 +810,28 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
             c.materials.field_capacity(m)
         }
     };
-    let demand: f64 = (0..c.cells())
-        .map(|i| {
-            (target(world, i) - world.pore[i]).max(0.0) * c.materials.pore_capacity(world.material[i]) * unit
-        })
-        .sum();
+    world.soil.ensure(&world.config, &world.material);
+    // Every cell's want, read before any is placed: the soil buckets share a layer between
+    // rows, so a row placed first would change what the next one reads.
+    let wants: Vec<(usize, f64)> = {
+        let view = world.view();
+        (0..c.cells())
+            .filter_map(|i| {
+                let want = (target(world, i) - view.pore(i)).max(0.0)
+                    * c.materials.pore_capacity(world.material[i])
+                    * unit;
+                (want > 0.0).then_some((i, want))
+            })
+            .collect()
+    };
+    let demand: f64 = wants.iter().map(|w| w.1).sum();
     if demand <= 0.0 {
         return 0.0;
     }
     let scale = (budget / demand).min(1.0);
     let mut used = 0.0;
-    for i in 0..c.cells() {
-        let add = (target(world, i) - world.pore[i]).max(0.0) * scale;
-        if add > 0.0 {
-            world.pore[i] += add;
-            used += add * c.materials.pore_capacity(world.material[i]) * unit;
-        }
+    for (i, want) in wants {
+        used += world.add_pore_at(i, want * scale);
     }
     // A scaled-down field took the whole budget. The sum can come back a few 1e-15 short
     // of it, and that rounding is not water left over for a pond.
