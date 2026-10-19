@@ -59,10 +59,9 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, climb:
         rows[a].push(b);
         rows[b].push(a);
     }
-    let map: FxHashMap<Site, usize> = faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
     RawGraph {
         faces: faces.to_vec(),
-        index: NodeIndex { map: std::sync::Arc::new(map), remap: None },
+        index: NodeIndex::of_faces(width, depth, faces),
         adj: Csr::from_lists(rows),
         lines: None,
         climb,
@@ -99,10 +98,9 @@ fn renumbered(raw: &RawGraph, perm: &[usize], mut scramble: Option<&mut Rng>) ->
     };
     let adj = move_rows(&raw.adj);
     let lines = raw.lines.as_ref().map(&mut move_rows);
-    let map: FxHashMap<Site, usize> = faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
     RawGraph {
+        index: NodeIndex::of_faces(raw.width, raw.depth, &faces),
         faces,
-        index: NodeIndex { map: std::sync::Arc::new(map), remap: None },
         adj,
         lines,
         climb: raw.climb,

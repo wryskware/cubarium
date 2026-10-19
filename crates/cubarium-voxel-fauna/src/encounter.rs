@@ -568,12 +568,13 @@ pub fn row_entry_key(i: Site, n: Site, width: u32, climb: bool) -> (u64, u8, u32
 /// [`row_entry_key`] holds: each row's step band (its first `step_band[i]` entries) and its
 /// climb band each come in strictly increasing key order. Rings under 3 columns, where a
 /// column's `+x` and `-x` neighbours coincide, are not checked.
-fn debug_assert_row_order(faces: &[Site], rows: &[Vec<usize>], step_band: &[usize], width: u32) {
+fn debug_assert_row_order(faces: &[Site], rows: &Csr, step_band: &[usize], width: u32) {
     if width < 3 {
         return;
     }
-    for (i, row) in rows.iter().enumerate() {
-        let (steps, climbs) = row.split_at(step_band[i]);
+    for (i, &band) in step_band.iter().enumerate() {
+        let row = &rows[i];
+        let (steps, climbs) = row.split_at(band);
         let ok = |band: &[usize], climb: bool| {
             band.windows(2).all(|p| row_entry_key(faces[i], faces[p[0]], width, climb) < row_entry_key(faces[i], faces[p[1]], width, climb))
         };
@@ -639,21 +640,40 @@ impl std::ops::Index<usize> for Csr {
     }
 }
 
-/// A graph's node index by face (ROUTE-GRAPH): a map shared with the terrain graph it was
-/// derived from, and, for a derived graph, each terrain node's node (`u32::MAX`: none).
+/// A graph's node index by face. PATH-S2: the L0's column table
+/// ([`crate::route_l0::Columns`], shared by every lineage's graph of one terrain and the
+/// graphs derived from them) gives a face's flat id, and `remap` that id's node
+/// (`u32::MAX`: none), in place of a hash map per lineage.
 #[derive(Clone, Debug)]
 struct NodeIndex {
-    map: std::sync::Arc<FxHashMap<Site, usize>>,
-    remap: Option<Vec<u32>>,
+    cols: std::sync::Arc<crate::route_l0::Columns>,
+    remap: Vec<u32>,
 }
 
 impl NodeIndex {
     fn get(&self, site: &Site) -> Option<usize> {
-        let t = *self.map.get(site)?;
-        match &self.remap {
-            None => Some(t),
-            Some(r) => r.get(t).copied().filter(|&i| i != u32::MAX).map(|i| i as usize),
+        let g = self.cols.get(*site)?;
+        self.remap.get(g as usize).copied().filter(|&i| i != u32::MAX).map(|i| i as usize)
+    }
+
+    /// The index of `faces` alone (any order; the monolithic build's).
+    fn of_faces(width: u32, depth: u32, faces: &[Site]) -> NodeIndex {
+        let cols = crate::route_l0::Columns::of_sites(width, depth, faces);
+        let mut remap = vec![u32::MAX; cols.len()];
+        for (i, f) in faces.iter().enumerate() {
+            remap[cols.get(*f).expect("a listed face") as usize] = i as u32;
         }
+        NodeIndex { cols: std::sync::Arc::new(cols), remap }
+    }
+
+    /// How many faces it maps to a node.
+    fn mapped(&self) -> usize {
+        self.remap.iter().filter(|&&i| i != u32::MAX).count()
+    }
+
+    /// Bytes held by this index alone (its share of the column table aside).
+    fn bytes(&self) -> usize {
+        self.remap.capacity() * 4
     }
 }
 
@@ -669,6 +689,44 @@ struct RawGraph {
     width: u32,
     depth: u32,
     voxel_m: f64,
+}
+
+impl RawGraph {
+    /// **PATH-S2**: lineage `slot`'s nodes and edges read off the shared L0
+    /// ([`crate::route_l0::SharedL0::export`]): nodes in key order, rows in the monolithic
+    /// build's push order, the index the L0's column table.
+    fn from_l0(view: &VoxelView<'_>, l0: &crate::route_l0::SharedL0, slot: usize) -> RawGraph {
+        let c = view.config;
+        let e = l0.export(slot);
+        let adj = Csr { off: e.adj.0, to: e.adj.1 };
+        let (lines, line_band) = match e.lines {
+            Some(((off, to), band)) => (Some(Csr { off, to }), band),
+            None => (None, Vec::new()),
+        };
+        if cfg!(debug_assertions) {
+            debug_assert!(e.faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "nodes in key order");
+            debug_assert_row_order(&e.faces, &adj, &e.adj_steps, c.width);
+            if let Some(lines) = &lines {
+                debug_assert_row_order(&e.faces, lines, &line_band, c.width);
+            }
+        }
+        RawGraph {
+            faces: e.faces,
+            index: NodeIndex { cols: e.cols, remap: e.remap },
+            adj,
+            lines,
+            climb: e.climb,
+            width: c.width,
+            depth: c.depth,
+            voxel_m: c.voxel_m,
+        }
+    }
+
+    /// Bytes held (a shared column table aside).
+    fn bytes(&self) -> usize {
+        let csr = |r: &Csr| (r.off.capacity() + r.to.capacity()) * std::mem::size_of::<usize>();
+        self.faces.capacity() * std::mem::size_of::<Site>() + self.index.bytes() + csr(&self.adj) + self.lines.as_ref().map_or(0, csr)
+    }
 }
 
 /// **ROUTE-GRAPH: a lineage's walking graph on the terrain alone**
@@ -768,9 +826,62 @@ impl RouteTerrain {
         line_clearance_m: f64,
     ) -> RouteTerrain {
         let raw = RouteGraph::raw(view, phys, clearance_m, line_clearance_m, f64::INFINITY);
+        Self::of_raw(view, raw, phys.wade_depth_m(&phys.adult_body()))
+    }
+
+    /// **PATH-S2**: the terrain graphs of every lineage in `phys`, read off one shared L0
+    /// built in one pass over the chunks (on the compute pool when `threads > 1`): each one
+    /// [`RouteTerrain::for_walking`]'s, node for node and edge for edge. With the bytes the
+    /// L0 held (the PATH-S2 memory readout).
+    pub fn for_walking_all(
+        view: &VoxelView<'_>,
+        phys: &[&crate::FounderPhysiology],
+        clearance_m: f64,
+        line_clearance_m: f64,
+        threads: usize,
+    ) -> (Vec<RouteTerrain>, usize) {
+        let v = view.config.voxel_m;
+        let mut l0 = crate::route_l0::SharedL0::new(view);
+        let lins: Vec<_> = phys.iter().map(|p| crate::route_l0::Lineage::of(p, v, clearance_m, line_clearance_m, f64::INFINITY)).collect();
+        let slots = l0.annotate(view, &lins, threads);
+        (slots.iter().zip(phys).map(|(&s, p)| Self::from_l0(view, &l0, s, p.wade_depth_m(&p.adult_body()))).collect(), l0.bytes())
+    }
+
+    /// Lineage `slot`'s terrain graph read off `l0` (annotated on the terrain alone), for an
+    /// adult that wades `wade` metres.
+    pub(crate) fn from_l0(view: &VoxelView<'_>, l0: &crate::route_l0::SharedL0, slot: usize, wade: f64) -> RouteTerrain {
+        Self::of_raw(view, RawGraph::from_l0(view, l0, slot), wade)
+    }
+
+    fn of_raw(view: &VoxelView<'_>, raw: RawGraph, wade: f64) -> RouteTerrain {
         let c = view.config;
         let above = raw.faces.iter().map(|f| c.index(i64::from(f.x), f.y + 1, f.z)).collect();
-        RouteTerrain { raw, above, wade: phys.wade_depth_m(&phys.adult_body()), node_of: Vec::new() }
+        RouteTerrain { raw, above, wade, node_of: Vec::new() }
+    }
+
+    /// **PATH-S2's oracle**: [`RouteTerrain::for_walking`] by the monolithic build (the one
+    /// before the shared L0), kept to check the L0 against. Not for the live path.
+    #[doc(hidden)]
+    pub fn oracle_for_walking(
+        view: &VoxelView<'_>,
+        phys: &crate::FounderPhysiology,
+        clearance_m: f64,
+        line_clearance_m: f64,
+    ) -> RouteTerrain {
+        let raw = RouteGraph::raw_monolithic(view, phys, clearance_m, line_clearance_m, f64::INFINITY);
+        Self::of_raw(view, raw, phys.wade_depth_m(&phys.adult_body()))
+    }
+
+    /// The graph on every terrain node (none dropped for water): what the PATH-S2 check
+    /// compares the L0's terrain graphs by.
+    pub fn whole(&self) -> RouteGraph {
+        self.graph(&vec![true; self.raw.faces.len()])
+    }
+
+    /// Bytes this terrain graph holds (its share of a shared column table aside): the
+    /// PATH-S2 memory readout.
+    pub fn bytes(&self) -> usize {
+        self.raw.bytes() + self.above.capacity() * 8 + self.node_of.capacity() * 4
     }
 
     /// The adult's wade depth, metres.
@@ -859,7 +970,9 @@ impl RouteTerrain {
         };
         let adj = pick(&raw.adj);
         let lines = raw.lines.as_ref().map(pick);
-        let index = NodeIndex { map: raw.index.map.clone(), remap: Some(remap) };
+        // Each face's terrain node, then that node's node here.
+        let by_face = raw.index.remap.iter().map(|&t| if t == u32::MAX { u32::MAX } else { remap[t as usize] }).collect();
+        let index = NodeIndex { cols: raw.index.cols.clone(), remap: by_face };
         RouteGraph::from_raw(RawGraph { faces, index, adj, lines, climb: raw.climb, width: raw.width, depth: raw.depth, voxel_m: raw.voxel_m })
     }
 }
@@ -896,9 +1009,34 @@ impl RouteGraph {
         Self::from_raw(Self::raw(view, phys, margin_m, line_margin_m, wade))
     }
 
+    /// **PATH-S2's oracle**: [`RouteGraph::for_founder`] by the monolithic build.
+    #[doc(hidden)]
+    pub fn oracle_for_founder(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64) -> RouteGraph {
+        let wade = phys.wade_depth_m(&phys.adult_body());
+        Self::from_raw(Self::raw_monolithic(view, phys, margin_m, margin_m, wade))
+    }
+
+    /// **PATH-S2's oracle**: [`RouteGraph::for_walking`] by the monolithic build.
+    #[doc(hidden)]
+    pub fn oracle_for_walking(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, clearance_m: f64, line_clearance_m: f64) -> RouteGraph {
+        let wade = phys.wade_depth_m(&phys.adult_body());
+        Self::from_raw(Self::raw_monolithic(view, phys, clearance_m, line_clearance_m, wade))
+    }
+
     /// The nodes and edges [`RouteGraph::build`] reads off the world for a body that wades
-    /// `wade` metres (`f64::INFINITY`: the terrain alone, [`RouteTerrain`]).
+    /// `wade` metres (`f64::INFINITY`: the terrain alone, [`RouteTerrain`]). PATH-S2: read off
+    /// a shared L0 ([`crate::route_l0::SharedL0`]) annotated for this one lineage; the same
+    /// graph as [`RouteGraph::raw_monolithic`] builds.
     fn raw(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
+        let mut l0 = crate::route_l0::SharedL0::new(view);
+        let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, line_margin_m, wade);
+        let slot = l0.annotate(view, &[lin], 1)[0];
+        RawGraph::from_l0(view, &l0, slot)
+    }
+
+    /// **The monolithic build** (before PATH-S2): one lineage's nodes and edges straight off
+    /// the world, kept as the oracle the L0 is checked against.
+    fn raw_monolithic(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
         let c = view.config;
         let v = c.voxel_m;
         let body = phys.adult_body();
@@ -997,22 +1135,15 @@ impl RouteGraph {
                 }
             }
         }
+        let adj = Csr::from_lists(adj);
+        let lines = lines.map(Csr::from_lists);
         if cfg!(debug_assertions) {
             debug_assert_row_order(&faces, &adj, &step_band, c.width);
             if let Some(lines) = &lines {
                 debug_assert_row_order(&faces, lines, &line_band, c.width);
             }
         }
-        RawGraph {
-            faces,
-            index: NodeIndex { map: std::sync::Arc::new(index), remap: None },
-            adj: Csr::from_lists(adj),
-            lines: lines.map(Csr::from_lists),
-            climb,
-            width: c.width,
-            depth: c.depth,
-            voxel_m: v,
-        }
+        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, climb, width: c.width, depth: c.depth, voxel_m: v }
     }
 
     /// The graph on `raw`'s nodes and edges: its index, and its components with their sizes
@@ -1127,11 +1258,7 @@ impl RouteGraph {
             let gone: Vec<&Site> = other.faces.iter().filter(|f| self.face(**f).is_none()).take(4).collect();
             return Some(format!("nodes {} vs {}: only here {only:?}, only there {gone:?}", self.faces.len(), other.faces.len()));
         }
-        let lookup = |g: &RouteGraph| {
-            g.faces.iter().enumerate().all(|(i, f)| g.face(*f) == Some(i))
-                && g.index.map.len() >= g.faces.len()
-                && g.index.map.keys().filter(|s| g.face(**s).is_some()).count() == g.faces.len()
-        };
+        let lookup = |g: &RouteGraph| g.faces.iter().enumerate().all(|(i, f)| g.face(*f) == Some(i)) && g.index.mapped() == g.faces.len();
         if !lookup(self) || !lookup(other) {
             return Some("node index".into());
         }
@@ -1154,6 +1281,26 @@ impl RouteGraph {
             return Some("dimensions".into());
         }
         None
+    }
+
+    /// Bytes this graph holds, its share of a shared column table aside (the PATH-S2
+    /// memory readout): nodes, index, rows, components and their maps.
+    pub fn bytes(&self) -> usize {
+        let csr = |r: &Csr| (r.off.capacity() + r.to.capacity()) * std::mem::size_of::<usize>();
+        let map = |n: usize| n.max(1).next_power_of_two() * (std::mem::size_of::<(ComponentId, (u32, u32))>() + 1);
+        self.faces.capacity() * std::mem::size_of::<Site>()
+            + self.index.bytes()
+            + csr(&self.adj)
+            + self.lines.as_ref().map_or(0, csr)
+            + self.components.capacity() * std::mem::size_of::<ComponentId>()
+            + map(self.sizes.capacity())
+            + map(self.extents.capacity())
+    }
+
+    /// The bytes of the shared column table its index reads (once per terrain, whatever
+    /// the number of graphs on it).
+    pub fn columns_bytes(&self) -> usize {
+        self.index.cols.bytes()
     }
 
     /// The node count of node `i`'s walkable component (WADE-OUT's pocket test).
