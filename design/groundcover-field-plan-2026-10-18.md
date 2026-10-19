@@ -664,6 +664,23 @@ specify behaviour, not tuned numbers:
 - a cured cell wakes on water;
 - a burr picked up from turf lands as seed density.
 
+### Paired results (slices 1–3 + parity + perch, 2026-10-19)
+
+Main 92fd5a4c (stands) vs b6f4bcc4 (field on, after PARITY ebb8614c + PERCH d3298bc3), wide 8 seeds × 2 h
+(`runs/lab/1019-063706-gcperch-field-ab-f51f`) and dry season 4 × 2 h (`-gcperch-dry-ab-3864`), all on eidolon.
+Comparable on growth and whole ecology: cover 27.1k vs 28.0k faces at 120 min (springturf 20.9k vs 21.5k,
+velvetpad 6.0k vs 6.2k, stonecushion 237 vs 271), meadow and woody shares, every species' count and intake within
+seed noise, ledger residual ≤ 5e-9. The four gaps of the first pair are closed:
+- frondgrazer intake (60–120 min) 42.4 vs 40.0 (was −25 %); dry 35.8 vs 34.8 (was −31 %);
+- lanternjaw founders 4.6 vs 4.7 (dry 4.0 vs 4.75; was 3.0 vs 5.25);
+- dry-season wake gradual like stands (per seed within ~0.01 cured share each minute; cured at min 60 0.105 vs 0.108);
+- bellwing drownings 0.6 vs 0.4 (dry 0 vs 0); flyers spend ~28 % of perched time on field cells.
+
+Residuals, minor: frondgrazer intake 3–10 % lower late (100–120 min 67.5 vs 60.5; seed 1 −20 %), around when
+stripped field cells peak; cover fills ~9 % slower in the first 20 min (fewer separate meadow patches then, equal by
+min 60); litter ~10 % higher over 60–120 min, equal by 120. Tick 31.4 vs 28.7 ms (fauna 26.3 vs 22.1, flora 4.9 vs
+5.4: field drink 2.9 vs 1.5 ms, seed bank 0.04 vs 0.63 ms). Read scripts: session scratchpad `gcperch-read/`.
+
 ---
 
 ## 8. Decisions for Wrysk (one at a time)
