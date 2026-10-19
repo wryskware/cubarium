@@ -163,7 +163,7 @@ fn scene(seed: u64) -> (World, Flora, Fauna) {
 
 /// Everything the ambush may write, as text.
 fn state(fauna: &Fauna) -> String {
-    let mut routes: Vec<_> = fauna.pack_routes.iter().map(|(k, (t, g))| (*k, *t, g.faces.len())).collect();
+    let mut routes: Vec<_> = fauna.pack_routes.iter().map(|(k, c)| (*k, c.checked, c.graph.faces.len())).collect();
     routes.sort();
     format!("{:?}\n{:?}\n{routes:?}", fauna.animals, fauna.ledger)
 }
