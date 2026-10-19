@@ -638,3 +638,7 @@ fn offsets(edges: &[Edge], n: usize) -> Vec<u32> {
     }
     off
 }
+
+#[cfg(test)]
+#[path = "path_s2_tests.rs"]
+mod path_s2_tests;
