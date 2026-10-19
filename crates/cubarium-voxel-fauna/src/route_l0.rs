@@ -178,6 +178,17 @@ impl Columns {
         Some(self.base[k] + self.chunks[k].find(c, site.y)?)
     }
 
+    /// PATH-S4: the flat ids of column `(x, z)`'s faces, ascending in layer (none off the
+    /// terrain).
+    pub(crate) fn column_ids(&self, x: u32, z: u32) -> std::ops::Range<u32> {
+        if x >= self.width || z >= self.depth {
+            return 0..0;
+        }
+        let (k, c) = self.locate(x, z);
+        let r = self.chunks[k].column(c);
+        self.base[k] + r.start..self.base[k] + r.end
+    }
+
     /// Bytes held (the readout's memory figure).
     pub(crate) fn bytes(&self) -> usize {
         self.chunks.iter().map(|c| c.col.capacity() * 4 + c.ys.capacity() * 4 + c.colof.capacity() * 2).sum::<usize>()

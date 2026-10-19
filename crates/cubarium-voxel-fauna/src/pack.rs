@@ -626,7 +626,7 @@ pub fn den_reach_map(fauna: &Fauna, view: &VoxelView<'_>, cols: u32) -> Vec<Stri
         let phys = *fauna.config.founder(rec.lineage);
         let c = i64::from(cols);
         let mut cells: std::collections::BTreeMap<(i64, i64), Vec<String>> = Default::default();
-        for (i, f) in graph.faces.iter().enumerate() {
+        for (i, f) in graph.nodes().map(|i| (i, &graph.faces[i])) {
             let dx = (i64::from(f.x) - i64::from(rec.den.x)).rem_euclid(w);
             let dx = if dx > w / 2 { dx - w } else { dx };
             let dz = i64::from(f.z) - i64::from(rec.den.z);
@@ -774,7 +774,7 @@ fn litter_den(
         return None;
     }
     let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
-    for &s in &graph.faces {
+    for s in graph.nodes().map(|i| graph.faces[i]) {
         let (x, z) = centre(s, v);
         let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
         if !(near <= t.den_radius_m) {
@@ -846,7 +846,7 @@ pub(crate) fn wading_field(view: &VoxelView<'_>, graph: &crate::encounter::Route
     let mut queue = std::collections::VecDeque::from([to]);
     while let Some(k) = queue.pop_front() {
         let d = field[&k];
-        for &j in graph.neighbours(k) {
+        for j in graph.neighbours(k) {
             if !field.contains_key(&j) && face_wades(view, graph, j, wade_m) {
                 field.insert(j, d.saturating_add(1));
                 queue.push_back(j);
@@ -883,9 +883,9 @@ fn line_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, from: 
             continue;
         }
         let in_col = |j: &usize| graph.faces[*j].x == cx && graph.faces[*j].z == cz;
-        let mut near: Vec<usize> = graph.neighbours(cur).iter().copied().filter(in_col).collect();
+        let mut near: Vec<usize> = graph.neighbours(cur).filter(in_col).collect();
         if near.is_empty() {
-            near = graph.neighbours(cur).iter().flat_map(|&j| graph.neighbours(j).iter().copied()).filter(in_col).collect();
+            near = graph.neighbours(cur).flat_map(|j| graph.neighbours(j)).filter(in_col).collect();
         }
         let Some(&first) = near.first() else { return false };
         if !near.iter().all(|&j| face_wades(view, graph, j, wade_m)) {

@@ -206,7 +206,8 @@ pub use predation::{
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
-    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap, band_crown_layers, band_layers, crown_columns, crown_layer,
+    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
+    route_wet::{Components as RouteComponents, Rewet as RouteRewet}, band_crown_layers, band_layers, crown_columns, crown_layer,
     crown_slab_m, eye_above_surface_m, eye_origin_m, foliage_stands_in_layers, layer_columns,
     mouth_columns_at, mouth_columns_from_face, mouth_crown_layers_at, ray_direction_deg,
     reachable_layers_of, route_components, standable_faces, surface_m, walkable_components,
@@ -4995,6 +4996,32 @@ impl ActionTap {
     }
 }
 
+/// PATH-S4: the nodes that changed between two sorted deep lists, each with whether it is
+/// deep now, in node order.
+fn flips_between(was: &[u32], now: &[u32]) -> Vec<(u32, bool)> {
+    let (mut a, mut b) = (0, 0);
+    let mut out = Vec::new();
+    while a < was.len() || b < now.len() {
+        match (was.get(a), now.get(b)) {
+            (Some(&x), Some(&y)) if x == y => (a, b) = (a + 1, b + 1),
+            (Some(&x), Some(&y)) if x < y => {
+                out.push((x, false));
+                a += 1;
+            }
+            (Some(&x), None) => {
+                out.push((x, false));
+                a += 1;
+            }
+            (_, Some(&y)) => {
+                out.push((y, true));
+                b += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    out
+}
+
 /// The most targets a body keeps given up at once ([`Fauna::walk_shun`]): a memory bound,
 /// not a knob; the soonest to lapse goes first.
 pub(crate) const WALK_SHUN_SLOTS: usize = 8;
@@ -5009,16 +5036,21 @@ pub(crate) struct RouteCache {
     /// ([`VoxelView::solid_cache_key`]).
     terrain_key: (u64, u64),
     terrain: std::sync::Arc<encounter::RouteTerrain>,
-    /// Per terrain node, whether the adult waded its water at the last check.
-    keep: Vec<bool>,
-    /// The terrain nodes it did not wade, in order (`keep`'s `false`s).
+    /// The terrain nodes the adult did not wade at the last check, in order: the ones
+    /// `graph` masks (PATH-S4).
     deep: Vec<u32>,
     /// The (world tick, layer tick) of the last check.
     checked: (u64, u64),
-    /// The graph on `keep`'s nodes.
+    /// The graph: the terrain graph with `deep` masked (PATH-S4).
     graph: std::sync::Arc<encounter::RouteGraph>,
-    /// The deep nodes and graph before the last change, brought back when the water does.
-    prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>)>,
+    /// PATH-S4: `graph` again on `terrain`'s nodes, when `graph` is an equal graph kept from
+    /// the terrain before (a terrain change only under its masked nodes: the same graph, so
+    /// the same `Arc`, but its node numbers are the old terrain's). The next flip re-wets
+    /// this one.
+    shaped: Option<std::sync::Arc<encounter::RouteGraph>>,
+    /// The deep nodes and graph (with its `shaped` twin) before the last change, brought back
+    /// when the water does.
+    prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>, Option<std::sync::Arc<encounter::RouteGraph>>)>,
 }
 
 impl RouteCache {
@@ -5074,9 +5106,16 @@ pub struct RouteStats {
     /// Per-tick water checks.
     pub checks: u64,
     pub check_s: f64,
-    /// Graphs re-derived because a node's wadeability changed.
+    /// Graphs re-derived because a node's wadeability changed. PATH-S4: re-wetted
+    /// ([`encounter::RouteGraph::rewet`]): the nodes flipped, the nodes the local repairs
+    /// walked, the re-wettings that relabelled the whole graph (too many flips at once), and
+    /// the components relabelled whole after a split search ran past its budget.
     pub derives: u64,
     pub derive_s: f64,
+    pub flips: u64,
+    pub rewet_visited: u64,
+    pub rewet_whole: u64,
+    pub rewet_over: u64,
     /// Changes that brought back the graph before the last one instead of a re-derivation.
     pub reuses: u64,
     /// Shared water reads (once a tick), and the faces they listed in all.
@@ -5169,8 +5208,9 @@ impl Fauna {
     ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
     ///   rock change reads the same to every node and edge test, PATH-S1);
     /// - once a tick (the world's and this layer's), the nodes' water is read against the
-    ///   adult's wade depth, and the graph is re-derived only when a node's wadeability
-    ///   changed.
+    ///   adult's wade depth (PATH-S4: off the world's wet set, [`encounter::RouteWater::read`]),
+    ///   and only the nodes whose wadeability changed are flipped on the graph's wet mask, its
+    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]).
     ///
     /// PATH-S2: every lineage's terrain graph is read off one shared L0 per terrain
     /// ([`RouteL0Cache`]). The first lineage to ask after a terrain change builds it, in one
@@ -5221,12 +5261,15 @@ impl Fauna {
             c.checked = now;
             let t0 = std::time::Instant::now();
             let wade = c.terrain.wade_m();
-            let mut changed = false;
+            let mut flips: Vec<(u32, bool)> = Vec::new();
             if wade >= 0.0 && let Some(w) = self.route_water.as_mut().filter(|w| w.key == key) {
                 // The shared read, once a tick, past the shallowest wade depth of all.
-                if w.read != Some(now) || w.water.over() > wade {
-                    let over = self.config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0).fold(wade, f64::min);
-                    std::sync::Arc::make_mut(&mut w.water).read(view, over);
+                if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
+                    let wades = || self.config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
+                    let over = wades().fold(wade, f64::min);
+                    // PATH-S4: depths summed only past the deepest finite wade.
+                    let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
+                    std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
                     w.read = Some(now);
                     stats.water_reads += 1;
                     stats.water_wet += w.water.wet_len() as u64;
@@ -5234,41 +5277,46 @@ impl Fauna {
                 let mut deep = Vec::new();
                 c.terrain.deep_nodes(&w.water, &mut deep);
                 if deep != c.deep {
-                    for &k in &c.deep {
-                        c.keep[k as usize] = true;
-                    }
-                    for &k in &deep {
-                        c.keep[k as usize] = false;
-                    }
-                    changed = true;
                     // A node toggling about its wade depth brings back the graph before the
                     // last change: the same nodes, so the same graph.
-                    if let Some((prev_deep, prev_graph)) = c.prev.take_if(|(d, _)| *d == deep) {
-                        let old = (std::mem::replace(&mut c.deep, prev_deep), std::mem::replace(&mut c.graph, prev_graph));
+                    if let Some((prev_deep, prev_graph, prev_shaped)) = c.prev.take_if(|(d, _, _)| *d == deep) {
+                        let old = (
+                            std::mem::replace(&mut c.deep, prev_deep),
+                            std::mem::replace(&mut c.graph, prev_graph),
+                            std::mem::replace(&mut c.shaped, prev_shaped),
+                        );
                         c.prev = Some(old);
-                        changed = false;
                         stats.reuses += 1;
                     } else {
-                        c.prev = Some((std::mem::replace(&mut c.deep, deep), c.graph.clone()));
+                        flips = flips_between(&c.deep, &deep);
+                        c.prev = Some((std::mem::replace(&mut c.deep, deep), c.graph.clone(), c.shaped.clone()));
                     }
                 }
             } else {
                 let mut keep = Vec::new();
                 c.terrain.wadeable(view, &mut keep);
-                if keep != c.keep {
-                    c.deep = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
-                    c.keep = keep;
+                let deep: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
+                if deep != c.deep {
+                    flips = flips_between(&c.deep, &deep);
+                    c.deep = deep;
                     c.prev = None;
-                    changed = true;
                 }
             }
             stats.checks += 1;
             stats.check_s += t0.elapsed().as_secs_f64();
-            if changed {
+            if !flips.is_empty() {
+                // PATH-S4: the changed nodes masked or unmasked on the graph as it was, its
+                // components repaired where they are; no whole-graph remap.
                 let t1 = std::time::Instant::now();
-                c.graph = std::sync::Arc::new(c.terrain.graph(&c.keep));
+                let from = c.shaped.take().unwrap_or_else(|| c.graph.clone());
+                let (graph, how) = from.rewet(&flips);
+                c.graph = std::sync::Arc::new(graph);
                 stats.derives += 1;
                 stats.derive_s += t1.elapsed().as_secs_f64();
+                stats.flips += how.flips as u64;
+                stats.rewet_visited += how.visited as u64;
+                stats.rewet_whole += u64::from(!how.local);
+                stats.rewet_over += how.over_budget as u64;
             }
             return c.graph.clone();
         }
@@ -5284,11 +5332,17 @@ impl Fauna {
         terrain.wadeable(view, &mut keep);
         let deep: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
         let mut graph = std::sync::Arc::new(terrain.graph(&keep));
+        let mut shaped = None;
         // A terrain change that leaves this lineage's graph as it was keeps its Arc, so the
-        // fields keyed on it stay.
+        // fields keyed on it stay. PATH-S4: on another terrain graph (the change was under
+        // its masked nodes) the new graph is kept beside it, in the numbering the next water
+        // changes are read in.
         if let Some(old) = self.pack_routes.get(&founder.index())
             && old.graph.differs_from(&graph).is_none()
         {
+            if !old.graph.same_shape(&graph) {
+                shaped = Some(graph.clone());
+            }
             graph = old.graph.clone();
         }
         let stats = &mut self.route_stats;
@@ -5296,7 +5350,7 @@ impl Fauna {
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, keep, deep, checked: now, graph: graph.clone(), prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
         graph
     }
 
@@ -7114,3 +7168,4 @@ mod cone_census_tests {
         );
     }
 }
+
