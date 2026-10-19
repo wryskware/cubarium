@@ -567,16 +567,61 @@ pub fn evaporate(w: &mut World) {
         }
         let top = sky_tops(w);
         let mut debited = 0.0;
+        // Sleeping columns (SLEEPING-WATER): what each column's draw took off its surface
+        // cell, in cells, and whether it was the whole draw (the cell kept water).
+        let sleeping = w.config.water_sleep.enabled && w.water_sleep.state.any_asleep();
+        let mut drawn: Vec<(f64, bool)> = if sleeping { vec![(0.0, false); top.len()] } else { Vec::new() };
         for col in 0..top.len() {
             if let Some(i) = open_water_at(w, col, top[col]) {
+                let before = w.free[i];
                 debited += take_free(w, i, per_column);
+                if sleeping {
+                    drawn[col] = (before - w.free[i], w.free[i] > 0.0);
+                }
             }
+        }
+        if sleeping {
+            uniform_draw(w, &drawn);
         }
         w.ledger.evaporation_out += debited;
         release(w, debited);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// **Uniform evaporation keeps a sleeping lake asleep** (SLEEPING-WATER): a level surface
+/// drawn down by the same amount everywhere stays level, so an asleep column's rest is not
+/// broken by its own draw when it and every wet neighbour column took the whole draw this
+/// tick. Its sleep anchor moves by what it lost and it sleeps on. Anywhere else — a
+/// neighbour under a roof, a draw that emptied a cell — the loss counts against the anchor
+/// like any other change and wakes the column once it passes `eps`. `drawn` is per column
+/// `(cells taken off the surface cell, whether that was the whole draw)`.
+fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let words = grid.mask_words();
+    let Some(masks) = w.wet.columns() else {
+        return;
+    };
+    let wet = |col: usize| masks[col * words..(col + 1) * words].iter().any(|&m| m != 0);
+    let state = &mut w.water_sleep.state;
+    for col in 0..drawn.len() {
+        let (taken, whole) = drawn[col];
+        if !whole || taken <= 0.0 || !state.is_asleep(col) {
+            continue;
+        }
+        let level = grid
+            .neighbours(col)
+            .iter()
+            .all(|&n| n == cubarium_rules::water::NONE || !wet(n) || drawn[n].1);
+        if level {
+            state.discount(col, taken);
+        }
+    }
 }
 
 /// One tick of the closed budget's rain at `rate_m_per_s`, out of the atmosphere store:
@@ -736,6 +781,7 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 /// contiguous words for every column at every height: free water and its wet set alone.
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
+    let sleeping = sleep_check(w);
     let grid = cubarium_rules::water::Grid {
         width: w.config.width as usize,
         depth: w.config.depth as usize,
@@ -744,9 +790,16 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     let plane = grid.plane();
     let table = grounds(&w.config, dt);
     let voxel = w.config.voxel_volume();
-    let World { material, free, wet, .. } = w;
+    let World {
+        material,
+        free,
+        wet,
+        water_sleep,
+        ..
+    } = w;
     let material: &[Material] = material;
     let ground = |i: usize| table[material[i] as usize];
+    let asleep = if sleeping { water_sleep.state.skip() } else { None };
     let delta = with_exec(plane, threads, |exec| {
         host::fall_free(
             exec,
@@ -755,9 +808,111 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
             free,
             wet.columns_mut().expect("water sets use column masks"),
             &ground,
+            asleep,
         )
     });
     wet.adjust(delta);
+    if sleeping {
+        w.ensure_void_runs();
+        let p = sleep_params(&w.config);
+        let masks = w.wet.columns().expect("water sets use column masks");
+        let (free, void, state) = (&w.free, &w.void_runs.mask, &mut w.water_sleep.state);
+        if grid.mask_words() == 1 {
+            state.after_fall(grid, cubarium_rules::water::One, free, masks, void, &p);
+        } else {
+            state.after_fall(grid, cubarium_rules::water::Stride(grid.mask_words()), free, masks, void, &p);
+        }
+    }
+}
+
+/// **A cache, not state:** the world's sleeping water columns (SLEEPING-WATER,
+/// [`cubarium_rules::water::sleep`]), the solid version they last saw the terrain at, and
+/// whether a check has run since the last exchange. Never serialized: a decoded world starts
+/// with every column awake. A clone keeps it (a few bytes a column), so a clone steps exactly
+/// as its original would; nothing it holds refers to the exchange's buffers, which a clone
+/// does not keep. Two worlds compare equal whatever it holds.
+#[derive(Default)]
+pub(crate) struct SleepCache {
+    pub(crate) state: cubarium_rules::water::sleep::Sleep,
+    seen: Option<u64>,
+    checked: bool,
+}
+
+impl Clone for SleepCache {
+    fn clone(&self) -> Self {
+        SleepCache {
+            state: self.state.clone(),
+            seen: self.seen,
+            checked: false,
+        }
+    }
+}
+
+impl PartialEq for SleepCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for SleepCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SleepCache({:?})", self.state.stats)
+    }
+}
+
+fn sleep_params(c: &Config) -> cubarium_rules::water::sleep::SleepParams {
+    cubarium_rules::water::sleep::SleepParams {
+        eps: c.water_sleep.eps,
+        rest_substeps: c.water_sleep.rest_substeps.max(1),
+    }
+}
+
+/// **The sleeping columns' check, before every fall** (SLEEPING-WATER): wake the columns of
+/// any solidity flip since the last check (every column when the edit log cannot say which),
+/// then whatever [`cubarium_rules::water::sleep::Sleep::check`] wakes, and decide who runs this
+/// substep. Returns whether the fall and the next exchange skip asleep columns; with the
+/// switch off it wakes everything and returns `false`.
+fn sleep_check(w: &mut World) -> bool {
+    let cache = &mut w.water_sleep;
+    if !w.config.water_sleep.enabled {
+        if cache.state.any_asleep() {
+            cache.state.reset();
+        }
+        cache.checked = false;
+        return false;
+    }
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let plane = grid.plane();
+    cache.state.ensure(plane);
+    let version = w.solid_log.version();
+    if cache.seen != Some(version) {
+        match cache.seen.and_then(|seen| w.solid_log.since(seen)) {
+            Some(cells) => {
+                for i in cells {
+                    cache.state.wake(i % plane);
+                }
+            }
+            None => cache.state.reset(),
+        }
+        cache.seen = Some(version);
+    }
+    let Some(wet) = w.wet.columns() else {
+        cache.state.reset();
+        cache.checked = false;
+        return false;
+    };
+    let p = sleep_params(&w.config);
+    if grid.mask_words() == 1 {
+        cache.state.check(grid, cubarium_rules::water::One, &w.free, wet, &p);
+    } else {
+        cache.state.check(grid, cubarium_rules::water::Stride(grid.mask_words()), &w.free, wet, &p);
+    }
+    cache.checked = true;
+    true
 }
 
 /// The water table: the aquifer and the world exchanging water according to head.
@@ -1371,9 +1526,20 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
     };
     #[cfg(feature = "profile")]
     census_substep(w);
+    // Sleeping columns, when this substep's fall checked them; otherwise every column runs.
+    let sleeping = w.config.water_sleep.enabled && std::mem::take(&mut w.water_sleep.checked);
     let wet = w.wet.columns_mut().expect("water sets use column masks");
-    let delta = backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p);
+    let sp = sleep_params(&w.config);
+    let delta = if sleeping {
+        let mut pass = w.water_sleep.state.pass(&sp);
+        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, wet, &p, Some(&mut pass))
+    } else {
+        backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p)
+    };
     w.wet.adjust(delta);
+    if sleeping {
+        w.water_sleep.state.update(grid, &sp);
+    }
 }
 
 /// The census's view of one substep of the per-column exchange (profile builds only,
@@ -4016,6 +4182,12 @@ mod settle_tests {
             depth: 1,
             voxel_m: 1.0,
             seed: 7,
+            // These pin the exchange's own relaxation to the last bit, below what sleeping
+            // columns (SLEEPING-WATER) resolve; sleeping has tests of its own.
+            water_sleep: crate::WaterSleep {
+                enabled: false,
+                ..crate::WaterSleep::default()
+            },
             ..Config::default()
         }
     }

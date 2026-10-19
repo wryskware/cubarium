@@ -38,6 +38,8 @@
 pub mod column;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod sleep;
 
 /// The fraction of a head difference that crosses one face in one substep. Placeholder.
 pub const FLOW_PER_SUBSTEP: f64 = 0.5;

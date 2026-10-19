@@ -32,6 +32,12 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_transfer_cap", "fraction of a cell per substep", nonneg, "cap on one cell's free-water change per substep (0: none)")
             .grade("N")
             .prov("numerics"),
+        p("water_sleep.eps", "cells of water", nonneg, "sleeping water: an exchange moving a column more than this, or room under its water after the fall, is motion; a sleeper wakes when its water or a neighbour's level moves this far")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")
+            .grade("N")
+            .prov("numerics"),
         p("soil_layer_first_rows", "voxel rows", Range::at_least(1.0), "rows in a soil run's top bucket layer (the second has as many again)")
             .grade("N")
             .prov("numerics"),

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (383 rows)
+**`world.*`** (385 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -16,6 +16,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
+| `world.water_sleep.eps` | 0.001 | cells of water | [0, inf) |  | N | numerics | sleeping water: an exchange moving a column more than this, or room under its water after the fall, is motion; a sleeper wakes when its water or a neighbour's level moves this far |
+| `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |
 | `world.soil_layer_growth` | 2.0 | ratio | [1, inf) |  | N | numerics | each soil layer below the second is this many times the one above |
 | `world.soil_layer_max` | 6 | layers | [1, 8] |  | N | numerics | bucket layers per soil run; the last takes every row below |
@@ -392,7 +394,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1179 rows)
+**`flora.*`** (1183 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1575,8 +1577,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.film_seed_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
 | `flora.film_n_tissue` | 0.04 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
+| `flora.groundcover_cover_min` | 0.05 | fraction of a cell | [0, 1] | 0.01–0.2 log | - | placeholder | ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants) |
+| `flora.groundcover_drown_per_s` | 0.016666666666666666 | /s | [0, inf) | 0.0016666666666666668–0.2 log | - | placeholder | ground-cover field: share of a stock's cover (and stocks) per second that standing water deeper than its drown_depth_m kills |
+| `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
+| `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (4793 rows)
+**`fauna.*`** (4856 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2004,7 +2010,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.littershredder.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.littershredder.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.littershredder.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.littershredder.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.littershredder.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.littershredder.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.littershredder.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -2119,6 +2125,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.littershredder.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.littershredder.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.littershredder.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.littershredder.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.littershredder.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.littershredder.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.littershredder.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.littershredder.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.littershredder.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.littershredder.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.littershredder.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.littershredder.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -2511,7 +2524,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.frondgrazer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.frondgrazer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.frondgrazer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.frondgrazer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.frondgrazer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.frondgrazer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.frondgrazer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -2626,6 +2639,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.frondgrazer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.frondgrazer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.frondgrazer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.frondgrazer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.frondgrazer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.frondgrazer.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.frondgrazer.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.frondgrazer.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.frondgrazer.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.frondgrazer.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.frondgrazer.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.frondgrazer.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -3018,7 +3038,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.lanternjaw.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.lanternjaw.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.lanternjaw.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.lanternjaw.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.lanternjaw.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.lanternjaw.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.lanternjaw.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -3133,6 +3153,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.lanternjaw.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.lanternjaw.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.lanternjaw.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.lanternjaw.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.lanternjaw.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.lanternjaw.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.lanternjaw.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.lanternjaw.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.lanternjaw.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.lanternjaw.counter.reach` | 0.5 | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.lanternjaw.counter.damage` | 0.7 | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.lanternjaw.counter.cost` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -3525,7 +3552,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.capgnawer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.capgnawer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.capgnawer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.capgnawer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.capgnawer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.capgnawer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.capgnawer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -3640,6 +3667,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.capgnawer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.capgnawer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.capgnawer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.capgnawer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.capgnawer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.capgnawer.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.capgnawer.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.capgnawer.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.capgnawer.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.capgnawer.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.capgnawer.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.capgnawer.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -4032,7 +4066,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.loftstrider.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.loftstrider.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.loftstrider.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.loftstrider.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.loftstrider.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.loftstrider.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.loftstrider.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -4147,6 +4181,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.loftstrider.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.loftstrider.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.loftstrider.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.loftstrider.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.loftstrider.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.loftstrider.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.loftstrider.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.loftstrider.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.loftstrider.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.loftstrider.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.loftstrider.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.loftstrider.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -4539,7 +4580,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.ripple-snail.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.ripple-snail.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.ripple-snail.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.ripple-snail.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.ripple-snail.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.ripple-snail.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.ripple-snail.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -4654,6 +4695,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.ripple-snail.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.ripple-snail.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.ripple-snail.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.ripple-snail.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.ripple-snail.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.ripple-snail.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.ripple-snail.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.ripple-snail.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.ripple-snail.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.ripple-snail.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.ripple-snail.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.ripple-snail.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -5046,7 +5094,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.bellwing.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.bellwing.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.bellwing.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.bellwing.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.bellwing.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.bellwing.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.bellwing.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -5161,6 +5209,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.bellwing.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.bellwing.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.bellwing.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.bellwing.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.bellwing.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.bellwing.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.bellwing.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.bellwing.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.bellwing.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.bellwing.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.bellwing.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.bellwing.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -5553,7 +5608,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.seedporter.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.seedporter.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.seedporter.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.seedporter.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.seedporter.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.seedporter.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.seedporter.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -5668,6 +5723,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.seedporter.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.seedporter.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.seedporter.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.seedporter.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.seedporter.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.seedporter.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.seedporter.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.seedporter.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.seedporter.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.seedporter.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.seedporter.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.seedporter.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -6060,7 +6122,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.herd_shun_m` | 3.0 | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.chorister.pack.route_reach_fraction` | 0.8 | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.chorister.pack.den_flood_wade_fraction` | 0.1 | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
-| `fauna.founders.chorister.pack.route_refresh_s` | 60.0 | s | [0, inf) |  | - | placeholder | a pack's walking route components (only prey in its own is taken) are rebuilt at most this often |
+| `fauna.founders.chorister.pack.route_refresh_s` | 60.0 | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
 | `fauna.founders.chorister.pack.chase_reserve_floor` | 0.3 | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
 | `fauna.founders.chorister.pack.call_s` | 1.0 | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.chorister.pack.den_search_m` | 8.0 | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
@@ -6175,6 +6237,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.whelp_leave_hunger` | 0.5 | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.chorister.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.chorister.pack.tactics.whelp_leave_deg` | 90.0 | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.chorister.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.chorister.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.chorister.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.chorister.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.chorister.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.chorister.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.chorister.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.chorister.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.chorister.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
 | `fauna.founders.chorister.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
@@ -6272,7 +6341,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.teachers.capgnawer_stay_worth` | 0.25 | fraction of a full cap bite | [0, 1] | 0.05–0.9 | - | placeholder | the capgnawer holds still to feed only on food whose bite tastes at least this worth; weaker food it eats on the move (CAPGNAWER-CAPS) |
 | `fauna.teachers.press_replan_s` | 3.0 | s | [0, inf) | 1–10 | - | placeholder | a refused reflex walk, stalled fruit approach or hungry vine stance without reachable fruit re-plans after this long without progress (EDGE) |
 | `fauna.teachers.press_shun_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | a target given up for pressing stays given up this long |
-| `fauna.teachers.route_refresh_s` | 60.0 | s | (0, inf) | 10–600 log | - | placeholder | the walking route graph a reflex walk plans on is rebuilt after this |
+| `fauna.teachers.route_refresh_s` | 60.0 | s | (0, inf) | 10–600 log | - | placeholder | a trapped body's way off its route graph, its drop plan and the roost ledges are read again after this (the graph itself is kept current) |
 | `fauna.teachers.route_detour` | 2.0 | ratio | (0, inf) | 1–4 | - | placeholder | a target is in reach when its route is at most this times the reflex's search radius |
 | `fauna.teachers.way_on_m` | 4.0 | m | [0, inf) | 1–8 | - | placeholder | how far round itself a cornered body off its route graph looks for its own way back onto it |
 | `fauna.teachers.give_up_fraction` | 0.5 | fraction of the fill rate | [0, inf) | 0.1–1 | - | placeholder | a heuristic body still-feeding gives the patch up when its bites' trailing offer falls under this share of the intake that fills its stomach (0 off) |
@@ -6305,7 +6374,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.hunt.attack_explore` | 1.0 | fraction | [0, 1] | 0–1 | - | placeholder | D2's rule: the attack preference for a prey it has not met lately (1: opportunistic) |
 | `fauna.hunt.attack_decision_s` | 20.0 | s | [0, inf) | 2–120 log | - | placeholder | one attack decision on one prey stands this long |
 | `fauna.hunt.carcass_scan_m` | 3.0 | m | [0, inf) | 1–8 | - | placeholder | how far a hungry hunter looks for a usable carcass it can walk to and eat |
-| `fauna.hunt.route_refresh_s` | 60.0 | s | (0, inf) | 10–600 log | - | placeholder | how long a lineage's walking route graph stands before it is rebuilt |
+| `fauna.hunt.route_refresh_s` | 60.0 | s | (0, inf) |  | - | placeholder | not read: the walking route graph is kept current (ROUTE-GRAPH); kept so configs naming it load |
 | `fauna.hunt.success_memory_s` | 1800.0 | s | [0, inf) | 120–14400 log | - | placeholder | how long a kill marks its place productive in the killer's memory |
 | `fauna.hunt.success_boost` | 1.0 | fraction | [0, inf) | 0–4 | - | placeholder | a patch by a remembered kill scores 1 + this times its food cue |
 | `fauna.hunt.patch_scent_weight` | 1.0 | weight | [0, inf) |  | - | placeholder | S2: its prey's scent on a square's food faces is one more patch cue at this weight (0: no scent) |

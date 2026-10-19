@@ -104,6 +104,9 @@ pub struct Config {
     /// may apply, so a filling region can be watched travelling. Zero (the default)
     /// disables the cap and a region settles to its level in one substep.
     pub free_transfer_cap: f64,
+    /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
+    /// skipped by the fall and the exchange until something changes it.
+    pub water_sleep: WaterSleep,
     /// The fill a cell must hold for the water above it to count as **standing** on it:
     /// [`crate::VoxelView::standing_depth_m`]'s one threshold, a fraction of a cell. Half a
     /// cell: a pool's cells sit 0.87–0.96 full, a shower's falling column a third or less.
@@ -129,6 +132,39 @@ pub struct Config {
     /// [`crate::Landform::Ridge`], the default, is the original generator, byte for
     /// byte: a config that never mentions a landform gets the world it always had.
     pub landform: Landform,
+}
+
+/// **Sleeping water columns** (SLEEPING-WATER, Wrysk 2026-10-18: "camera decides drawing
+/// only"; `cubarium_rules::water::sleep`). A wet column whose water has stopped changing, and
+/// whose neighbours' has too, is skipped by the fall and the exchange until something changes
+/// it: a neighbour, rain, infiltration, a seep, a drink, the pressure through it, a terrain
+/// edit. Moving water runs at full rate everywhere; nothing here depends on the camera.
+/// Numerics, not ecology: the water ends up where it would have, to within `eps`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterSleep {
+    /// The switch. Off, every column runs every substep, as before SLEEPING-WATER.
+    pub enabled: bool,
+    /// Cells of water, the one tolerance of the rule: an exchange that moves a column's total
+    /// by more than this, or room under its water of more than this after the fall, is
+    /// motion; a sleeper wakes once its own water has moved this far from where it fell
+    /// asleep, or when an awake neighbour's surface stands this far above or below its own.
+    /// Placeholder (SLEEPING-WATER probe, 2026-10-19: on the settled wide world 1e-3 left
+    /// about two thirds of the wet columns asleep and the lake within a few millimetres of
+    /// the awake run; 3e-4 about two fifths).
+    pub eps: f64,
+    /// Substeps in a row a column must stay at rest before it sleeps.
+    pub rest_substeps: u32,
+}
+
+impl Default for WaterSleep {
+    fn default() -> WaterSleep {
+        WaterSleep {
+            enabled: true,
+            eps: 1e-3,
+            rest_substeps: 8,
+        }
+    }
 }
 
 impl Default for Config {
@@ -159,6 +195,7 @@ impl Default for Config {
             reentry_floor_head_m: 0.0,
             lake_drain_m2_per_s: 0.0,
             free_transfer_cap: 0.0,
+            water_sleep: WaterSleep::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
             ridge: crate::recipe::RidgeShape::default(),
