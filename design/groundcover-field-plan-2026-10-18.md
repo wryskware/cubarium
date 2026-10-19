@@ -511,6 +511,12 @@ latticevine is built.
   - Saving: most of the 0.71 ms (est. ½–¾). It scales with change rather than area.
   - Effect: equal in expectation. Tested with the rate tests that already exist
     (`tests/plant_clock_rates.rs`).
+  - **Outcome (2026-10-19): built on branch `vine-v0` (5eeed540 + tests + fix 45809063), not
+    merged.** Ecology equal (8 seeds × 2 h paired: vine faces, flowers, fruits, visits, animals all
+    within seed noise), but no cost gain: cover 0.436 → 0.423 ms/tick on a minute-240 wide world with
+    65k faces, and within noise on the paired runs. Nearly every face is always in some spur phase
+    (bud, flower, fruit, spent), so few faces ever go quiet; the saving would need the spur phases
+    themselves scheduled. Not worth it for ~0.4 ms/tick today.
 - **V1. Base-rooted cover, as now, made explicit.** No change. This is the reference.
 - **V2. Node-rooted cover as a field.**
   - Drop vine individuals and lineages. Each covered face holds leafiness and drinks from
