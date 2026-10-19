@@ -113,10 +113,14 @@ class Launcher:
         """entries: [(unit, lab_dir)] -> {unit: (rc dict or None, alive bool)}"""
         if not entries:
             return {}
+        # Liveness first, rc.json second: taskwrap writes rc.json before it exits, so a task
+        # that was dead at the check has its rc.json by the time we look. Checking rc.json
+        # first raced a task ending between the two checks into a false "gone without rc.json".
         lines = ["for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
+                 f"  a=$({self.alive_check('$u', '$d')})",
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
-                 f"  {self.alive_check('$u', '$d')}",
+                 '  echo "$a"',
                  "done"]
         done = self.transport.run("\n".join(lines) + "\n", timeout=60)
         if done.returncode:
