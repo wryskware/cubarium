@@ -63,6 +63,7 @@ pub mod save;
 pub mod sleep;
 pub mod stand;
 pub mod textures;
+pub mod tufts;
 pub mod vine;
 
 // The seeded habitat, the authored fixture and the founding loop live in
