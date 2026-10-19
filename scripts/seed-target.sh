@@ -15,7 +15,7 @@
 # every crate whose sources differ (see align_mtimes in scripts/lab/labkit/snaprun.py).
 #
 # Never `cp -a target <worktree>/target`: with a linked target that copies the symlink and two
-# trees share one target (stale rlibs). ~/.local/bin/cargo refuses to build in such a tree.
+# trees share one target (stale rlibs). rustc-gentle (scripts/host/rustc-gentle.sh) refuses to compile into such a target.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

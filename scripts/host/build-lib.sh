@@ -4,8 +4,8 @@
 #   <root>/targets/<project>/<name>      (<name>: "main" for the main checkout, else the
 #                                          worktree's directory name)
 # and each such directory holds a marker file, .wrysk-tree, with the absolute path of the tree
-# that owns it. ~/.local/bin/cargo refuses to build in a tree whose target belongs to another
-# tree (see scripts/host/cargo-wrapper.sh).
+# that owns it. rustc-gentle (scripts/host/rustc-gentle.sh, Cargo's rustc-wrapper) refuses to
+# compile into a target that belongs to another tree.
 #
 # <root> is /build when /build is a mounted btrfs. WRYSK_BUILD_ROOT overrides it (tests use a
 # stand-in directory on the same filesystem as the repo).
