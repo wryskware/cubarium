@@ -1200,7 +1200,10 @@ an already isolated prey). The heuristics add local memory:
       detours, not a different strategy held through a hunt. "No headroom" holds only for single
       decisions. That is also PG-V3's unit, so its failure may be the decision size rather than
       a lack of better hunts. A sustained-choice probe (hold the forced intent for its natural
-      length or a fixed stretch) has not been run.
+      length or a fixed stretch) has not been run. Wrysk: "yeah run the test overnight i guess.
+      can we give it a lower priority? ... i wouldnt let this block us from moving on either":
+      HUNT-HOLD (`design/handoffs/hunt-hold-2026-10-18.md`), forced choices kept 60 s, read to
+      5 min, queue priority −10; temperament work goes ahead meanwhile.
     - Read: the top layer has nothing to find at random or hunting moments, which fits PG-V3
       learning nothing. The brain's 4–8 a body deficit at the checks has to come from the bottom
       layer (how the learned body runs a chase), or from the checks repeating the same seeds.
