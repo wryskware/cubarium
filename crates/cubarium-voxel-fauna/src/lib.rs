@@ -122,6 +122,10 @@ mod registry;
 pub use registry::registry;
 mod senses;
 mod snapshot;
+mod nest_index;
+/// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
+#[cfg(feature = "profile")]
+pub use nest_index::profile as nest_profile;
 mod step;
 mod still;
 pub use still::{still_reason, still_reason_of};
@@ -4716,6 +4720,10 @@ pub struct Fauna {
     /// state: not saved.
     #[serde(skip)]
     pub(crate) nest_trips: FxHashMap<u64, NestTrip>,
+    /// NEST-INDEX: the nest-site brake's crowd grid and the window it may be read in
+    /// ([`nest_index::NestWindow`]). Not saved.
+    #[serde(skip)]
+    pub(crate) nest: nest_index::NestWindow,
     /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
@@ -5419,6 +5427,7 @@ impl Fauna {
             flushes: FxHashMap::default(),
             wade_outs: [0; Founder::COUNT],
             nest_trips: FxHashMap::default(),
+            nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_quests: std::collections::BTreeMap::new(),
             host_switch: HostSwitchTally::default(),

@@ -310,7 +310,10 @@ pub(crate) fn read(
         // BRAIN-NEXT: the dry-run teachers read the layer as it stands before the stage,
         // after it, on a copy (`crate::dry`); the stage itself runs as without them.
         let before = crate::dry::before(fauna);
+        // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
+        fauna.nest.open();
         controllers(fauna, &view, flora, senses, &start.sky, threads, None);
+        fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
         }
@@ -5545,6 +5548,9 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     let mut newborns: Vec<Animal> = Vec::new();
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
+    // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
+    // appends a clutch.
+    fauna.nest.open();
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -5556,6 +5562,7 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
             crate::BirthMode::Eggs => lay(fauna, i, view, flora, &sc, &rule),
         }
     }
+    fauna.nest.close();
     hatch(fauna, view, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     crate::larva::step_field(fauna, view, flora, &mut newborns);
@@ -6975,24 +6982,8 @@ fn nest_crowded_at(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, view: &
     if !(r > 0.0) {
         return false;
     }
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    let near = |x: f64, z: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
-        dx * dx + dz * dz <= r * r
-    };
-    let mut n: u64 = fauna
-        .animals
-        .iter()
-        .filter(|a| a.id != me && a.founder == Some(f) && near(a.pose.x, a.pose.z))
-        .count() as u64;
-    for c in fauna.clutches.iter().filter(|c| c.lineage == f && c.dormancy.is_none()) {
-        let (x, z) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
-        if near(x, z) {
-            n += u64::from(c.count);
-        }
-    }
-    n > u64::from(rule.nest_crowd_max)
+    // NEST-INDEX: the lineage's bucket grid inside the tick's windows, else the scan.
+    crate::nest_index::count(fauna, me, f, px, pz, r, view) > u64::from(rule.nest_crowd_max)
 }
 
 /// A clutch whose face the terrain took away, or that standing water has covered deeper
@@ -7641,6 +7632,9 @@ mod shredder_nest_tests;
 #[cfg(test)]
 #[path = "shred_nest_tests.rs"]
 mod shred_nest_tests;
+#[cfg(test)]
+#[path = "nest_index_off_tests.rs"]
+mod nest_index_off_tests;
 #[cfg(test)]
 #[path = "generation_tests.rs"]
 mod generation_tests;
