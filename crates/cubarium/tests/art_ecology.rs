@@ -15,7 +15,6 @@
 //! `W_max = 0.6`, `W_min = 0.02`, `α = 2`.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::Path;
 
 use cubarium::art::{ArtPack, Band};
 use cubarium::art_present::{
@@ -44,7 +43,7 @@ const AVERAGE: (f64, f64) = (0.0977, 0.1050);
 const BRIGHT: (f64, f64) = (0.4789, 0.3934);
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("the baked pack at assets/atelier must load")
 }
 

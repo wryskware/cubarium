@@ -39,7 +39,7 @@ fn discarded_timing_reuses_its_free_slot_while_an_older_frame_is_pending() {
     assert!(gpu.take_errors().is_empty());
 }
 fn atlas() -> Atlas {
-    Atlas::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    Atlas::load(&crate::manifest_dir().join("../../assets/atelier"))
         .unwrap()
 }
 #[cfg(feature = "counters")]

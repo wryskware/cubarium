@@ -12,3 +12,13 @@ pub mod flora;
 pub mod web;
 
 pub use exchange::{Returns, Supply, Take};
+
+/// This crate's directory: the running checkout's when cargo set `CARGO_MANIFEST_DIR` at
+/// run time (`cargo test`, `cargo nextest`, `cargo run`), else the one it was built in. A
+/// test binary cargo did not rebuild keeps the baked path of an older checkout, which may
+/// be gone.
+pub fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}

@@ -449,7 +449,7 @@ fn the_split_readout_agrees_on_identical_worlds_and_only_the_intent_head_moves()
 
 #[test]
 fn the_shipped_pilot_kin_file_parses_to_the_policy_gradient() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/pg-pilot-2026-10-14.toml");
+    let path = crate::manifest_dir().join("../../config/training/pg-pilot-2026-10-14.toml");
     let k = crate::es::voxel::kin::KinConfig::load(&path).unwrap();
     let lj = k.of(Founder::Lanternjaw);
     assert_eq!(lj.comparison, crate::es::voxel::kin::Comparison::PolicyGradient);

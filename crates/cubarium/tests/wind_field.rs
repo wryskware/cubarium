@@ -1,7 +1,6 @@
 //! Independent public-contract checks for the ambient wind sampler and asset budgets.
 
 use cubarium_surface::Topology;
-use std::path::Path;
 
 use cubarium::art::{ArtPack, Band, Clip, Plant, Transition};
 use cubarium::art_present::{
@@ -165,7 +164,7 @@ fn authored_growth_frames_participate_in_the_family_wind_budget() {
 
 #[test]
 fn shipped_lanternstalk_root_contact_does_not_move_under_added_wind() {
-    let art = ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    let art = ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("the checked-in art pack must load");
     let plant = art.plant("lanternstalk").unwrap();
     let tip = plant_bend_budget(plant).min(0.45);

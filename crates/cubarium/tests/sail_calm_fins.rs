@@ -12,7 +12,7 @@ use cubarium::art::ArtPack;
 const TILE: usize = 16;
 const FRAMES: usize = 16;
 fn atelier() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn rgba(path: &Path) -> (usize, usize, Vec<u8>) {

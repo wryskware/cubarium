@@ -4,7 +4,6 @@
 //! pins a cell count or a tuned number: the targets are the class path's own rules
 //! (`sleep::classify`, `hunker::classify`) on the baked models.
 
-use std::path::Path;
 
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
 use cubarium_voxel_fauna::{Command, Fauna, FaunaConfig, MobilityMode, StartingStores};
@@ -18,7 +17,7 @@ fn library() -> ModelLibrary {
 }
 
 fn library_at(voxel_m: f64) -> ModelLibrary {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+    let root = crate::manifest_dir().join("../../assets/voxel-models");
     ModelLibrary::load(&root, voxel_m).expect("the baked library")
 }
 

@@ -9,7 +9,6 @@
 //! disagreement with the sim and are left failing on purpose (the brief: don't change model
 //! code).
 
-use std::path::Path;
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::study::{ClimateSample, Held, Start, probe, start_stand};
@@ -23,7 +22,7 @@ use cubarium_webmodel::flora::zones::{self, Reading, Zones};
 use cubarium_webmodel::flora::config;
 
 fn resolved() -> (cubarium_voxel_sim::params::Params, FloraConfig) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/scenarios/terrarium.toml");
+    let root = cubarium_webmodel::manifest_dir().join("../../config/scenarios/terrarium.toml");
     let p = config::resolve(&root, &[]).expect("the terrarium resolves");
     let f = config::flora_of(&p);
     (p, f)

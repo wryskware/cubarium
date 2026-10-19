@@ -6,7 +6,6 @@
 //! the rule rather than with itself.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::Path;
 
 use cubarium::art::{ArtPack, Band};
 use cubarium::art_present::{
@@ -42,7 +41,7 @@ use cube_proto::{FACE_SIZE, Face};
 const PRODUCER_MAX: f64 = 10.0;
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("the baked pack at assets/atelier must load")
 }
 

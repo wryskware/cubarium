@@ -8,7 +8,6 @@
 //!   the bank's one rate follows both is `independent_flora::config_flow_the_bank_follows_both_of_its_knobs`);
 //! - the runner lever (`clonal_share`, a sim knob): more clonal share, never fewer runner births.
 
-use std::path::Path;
 
 use cubarium_voxel_flora::{FloraConfig, Species, Trophic};
 use cubarium_webmodel::flora::census::{Face, StandRec};
@@ -24,7 +23,7 @@ const TURF: Species = Species::Springturf;
 const LB: Species = Species::Lanternberry;
 
 fn resolved() -> (cubarium_voxel_sim::params::Params, FloraConfig) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/scenarios/terrarium.toml");
+    let root = cubarium_webmodel::manifest_dir().join("../../config/scenarios/terrarium.toml");
     let p = config::resolve(&root, &[]).expect("the terrarium resolves");
     let f = config::flora_of(&p);
     (p, f)

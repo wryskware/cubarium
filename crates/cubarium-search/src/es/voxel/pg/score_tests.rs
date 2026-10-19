@@ -319,7 +319,7 @@ fn an_update_with_nothing_to_learn_moves_toward_the_clone_and_without_an_anchor_
 
 #[test]
 fn pilot_v1s_kin_file_pins_every_score_v2_term_off_and_reproduces_its_reward() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/pg-pilot-2026-10-14.toml");
+    let path = crate::manifest_dir().join("../../config/training/pg-pilot-2026-10-14.toml");
     let k = KinConfig::load(&path).unwrap();
     let pg = k.of(Founder::Lanternjaw).pg;
     assert!(pg.judge.is_off());
@@ -338,7 +338,7 @@ fn pilot_v1s_kin_file_pins_every_score_v2_term_off_and_reproduces_its_reward() {
     assert_eq!(now, then);
     assert_eq!(totals, v1_totals);
     // And the v2 file parses to the policy gradient on the lanternjaw.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/score-v2-2026-10-15.toml");
+    let path = crate::manifest_dir().join("../../config/training/score-v2-2026-10-15.toml");
     let v2 = KinConfig::load(&path).unwrap();
     assert_eq!(v2.of(Founder::Lanternjaw).comparison, crate::es::voxel::kin::Comparison::PolicyGradient);
 }

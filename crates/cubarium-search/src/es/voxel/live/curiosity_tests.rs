@@ -372,7 +372,7 @@ fn a_window_hands_its_living_bodies_memory_on() {
 /// The shipped file loads and every lineage reads a usable memory and cell.
 #[test]
 fn the_shipped_curiosity_file_loads() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = crate::manifest_dir()
         .join("../../config/training/curiosity.toml");
     let c = Curiosity::load(&path).expect("shipped file");
     for f in Founder::ALL {

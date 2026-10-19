@@ -8,7 +8,7 @@ use std::{
 };
 
 fn atelier() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    crate::manifest_dir().join("../../assets/atelier")
 }
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
@@ -17,7 +17,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = crate::manifest_dir()
             .join("../../captures/vine-loader-fixtures")
             .join(format!(
                 "{}-{}",

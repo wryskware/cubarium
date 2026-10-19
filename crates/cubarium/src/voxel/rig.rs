@@ -1444,7 +1444,7 @@ mod tests {
 
     /// The baked loftstrider (the asset), if this checkout has it.
     fn loftstrider() -> Option<AnimalRig> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = crate::manifest_dir()
             .join("../../assets/voxel-models/125/loftstrider.rig");
         AnimalRig::parse(&std::fs::read(path).ok()?).ok()
     }
