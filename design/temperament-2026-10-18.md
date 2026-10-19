@@ -160,9 +160,17 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
 - Left unwired: `lie_up_wound` (its `hunt_again_wound` pair and a raw read at tactics.rs ~988
   would go out of step), `pack.chase_give_up_s` (old path, off under tactics), `test_floor`,
   `deep_alone_scale`, `attack_explore`, and the fits-no-axis knobs.
+- **Bellwing young inherit through the larva field** (BW-INHERIT, fauna SCHEMA 91). Each
+  larva cohort carries one real mother's scores (`larva::Cohort::mother`), never an average:
+  - `lay_eggs` gives a new cohort its layer's scores.
+  - When two cohorts merge, the merged one keeps b's mother with chance `b.count / (a.count +
+    b.count)`, else a's (`larva::pick_mother`, a weighted reservoir pick keyed on the host, the
+    tick and the merge, domain `DOMAIN_LARVA_MOTHER`). The ready pool (`ReadyPool::mother`)
+    makes the same pick when a ready cohort joins its remainder.
+  - Founding cohorts, and introduced ones given no mother, draw fresh, as founders do.
+  - `emerge` hands the cohort's or pool's mother to `newborn`, so `at_birth`'s nudge,
+    `fresh_share` and `inherit` apply; siblings from one cohort share a mother.
 - Known gaps:
-  - **Bellwing young don't inherit.** They emerge from the larva field, which carries no
-    mother, so each draws fresh. Fixing it needs scores on the larva field (a layout change).
   - Lanternjaw founders are buried eggs, so their hatchlings draw fresh, as founders do; later
     clutches carry the layer's scores.
 - Check: `config/lab/specs/temperament-ab.toml` (8 seeds × 2 h, wide terrarium, on vs all

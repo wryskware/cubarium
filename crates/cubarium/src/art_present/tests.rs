@@ -2,10 +2,9 @@ use super::*;
 use crate::present::Presenter;
 use cubarium_surface::{Scale, Topology};
 use cube_proto::Face;
-use std::path::Path;
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&crate::manifest_dir().join("../../assets/atelier"))
         .expect("the baked art pack")
 }
 

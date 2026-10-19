@@ -1266,7 +1266,7 @@ mod tests {
     fn loftstrider_bins_follow_the_founder_length_rule_at_each_voxel_size() {
         let fauna = FaunaConfig::default();
         let phys = fauna.founder(Founder::Loftstrider);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = crate::manifest_dir().join("../../assets/voxel-models");
         for vox in SourceDump::from_model(&FloraConfig::default(), &fauna).voxel_sizes_m {
             let lib = ModelLibrary::load(&root, vox).unwrap();
             let model = lib.animals[Founder::Loftstrider.index()]
@@ -1366,7 +1366,7 @@ mod tests {
     #[test]
     fn a_nested_neck_cell_is_hidden_at_rest_and_the_cropping_clip_brings_it_out() {
         use super::super::rig::ClipAt;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = crate::manifest_dir().join("../../assets/voxel-models");
         let lib = ModelLibrary::load(&root, 0.125).unwrap();
         let f = Founder::Browser;
         let (model, rig) = (lib.animal(f).unwrap(), lib.rig(f).expect("the frondgrazer's rig"));

@@ -11,6 +11,16 @@ use crate::feed::{CHUNK, CHUNK_CELLS, View};
 use crate::session::prepare_new;
 use crate::{Session, SessionOptions, SimParams, WorldSpec, store};
 
+/// This crate's directory: the running checkout's when cargo set `CARGO_MANIFEST_DIR` at
+/// run time (`cargo test`, `cargo nextest`, `cargo run`), else the one it was built in. A
+/// test binary cargo did not rebuild keeps the baked path of an older checkout, which may
+/// be gone.
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
 /// A scratch directory of the test's own, removed when it drops.
 struct Scratch(PathBuf);
 
@@ -780,7 +790,7 @@ fn a_spec_with_an_unknown_field_is_refused() {
 /// the presentation keys left to the binary.
 #[test]
 fn the_shipped_terrarium_configs_give_a_parameter_set() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = manifest_dir().join("../..");
     for file in [
         "config/desktop/terrarium.toml",
         "config/desktop/terrarium-d72.toml",

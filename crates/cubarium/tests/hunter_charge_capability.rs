@@ -24,7 +24,7 @@ use cubarium_render::Canvas;
 use cube_proto::Frame;
 
 fn atelier() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn presenter() -> ArtPresenter {

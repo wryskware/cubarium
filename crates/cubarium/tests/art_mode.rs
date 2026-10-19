@@ -6,7 +6,7 @@
 use cubarium_surface::{Scale, Topology};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use cubarium::art::{ArtPack, Clip, STATES};
@@ -31,7 +31,7 @@ use cube_proto::{FACE_SIZE, Face};
 /// The baked pack, resolved from the manifest so the test does not depend on the
 /// working directory the runner happens to pick.
 fn pack_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

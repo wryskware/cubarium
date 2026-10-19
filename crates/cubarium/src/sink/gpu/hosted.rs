@@ -1941,7 +1941,7 @@ mod tests {
             "tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.2\n",
         )
         .unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = crate::manifest_dir().join("../..");
         let host = Hosted::new(HostedOptions { config, root, screen: (256, 128), fps: 120.0, highlight_mix: 0.4 });
         // The config is read once, at the start.
         let _ = std::fs::remove_dir_all(&dir);
@@ -2165,7 +2165,7 @@ mod tests {
             "tilt_degrees = 30.0\npx_per_voxel = \"auto\"\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.2\n",
         )
         .unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = crate::manifest_dir().join("../..");
         let host = Hosted::new(HostedOptions { config, root, screen, fps: 120.0, highlight_mix: 0.4 });
         let _ = std::fs::remove_dir_all(&dir);
         host.expect("a hosted renderer")

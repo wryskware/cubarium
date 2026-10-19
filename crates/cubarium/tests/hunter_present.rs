@@ -41,7 +41,7 @@ use support::{Scratch, parse, run, snapshot_ticks};
 // ---------------------------------------------------------------- fixtures
 
 fn atelier() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn presenter() -> ArtPresenter {

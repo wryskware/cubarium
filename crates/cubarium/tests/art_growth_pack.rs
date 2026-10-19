@@ -28,7 +28,7 @@
 
 use cubarium_surface::{Scale, Topology};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 
 use cubarium::art::{ArtPack, Band, Clip, Plant};
@@ -53,7 +53,7 @@ use cube_proto::{FACE_SIZE, Face};
 
 const PRODUCER_MAX: f64 = 10.0;
 fn atelier() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

@@ -355,7 +355,7 @@ fn the_kin_file_parses_and_checks_its_shares() {
 
 #[test]
 fn the_shipped_kin_file_parses() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/training/kin-2026-10-12.toml");
+    let path = crate::manifest_dir().join("../../config/training/kin-2026-10-12.toml");
     let k = KinConfig::load(&path).unwrap();
     assert!(k.of(Founder::Browser).is_today(), "a lineage left out trains as before");
 }

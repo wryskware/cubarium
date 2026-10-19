@@ -4,7 +4,7 @@
 //! floor, against its analytic shadow).
 //!
 //! Needs a device and **skips with a printed reason** when there is none, as
-//! `tests/voxel_gpu.rs` does. The ladder is set fine (256 rungs, no floor, no tint, no
+//! `tests/gpu_voxel.rs` does. The ladder is set fine (256 rungs, no floor, no tint, no
 //! haze, no grain) so a texel's colour is its base times `sky × AO` and nothing else, and
 //! the sky is the core's own number for the face's open cell, so every expected colour is
 //! computed here from the occluders written out by hand.

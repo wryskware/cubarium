@@ -552,7 +552,7 @@ mod tests {
     use super::*;
 
     fn atelier() -> Atlas {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier");
+        let root = crate::manifest_dir().join("../../assets/atelier");
         Atlas::load(&root).expect("load assets/atelier")
     }
 

@@ -3,7 +3,6 @@
 //! back, facing the host's heading; without it, the glyph. Nothing here pins a cell count
 //! or a colour: the cells are read from the library.
 
-use std::path::Path;
 
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
 use cubarium_voxel_fauna::{Attachment, Command, Fauna, FaunaConfig, StartingStores};
@@ -12,7 +11,7 @@ use super::super::model;
 use super::*;
 
 fn library() -> ModelLibrary {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+    let root = crate::manifest_dir().join("../../assets/voxel-models");
     ModelLibrary::load(&root, 0.125).expect("the baked library")
 }
 

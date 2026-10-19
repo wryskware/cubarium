@@ -1,7 +1,6 @@
 //! Public-API regressions for presentation history and visible transition boundaries.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::Path;
 
 use cubarium::art::{ArtPack, Band};
 use cubarium::art_present::{
@@ -15,7 +14,7 @@ use cubarium_surface::{CUBE_CELL_COUNT, CellId};
 const PRODUCER_MAX: f64 = 10.0;
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("checked-in art pack must load")
 }
 

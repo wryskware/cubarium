@@ -1,0 +1,425 @@
+//! **PUP-HOME, independent tests.** A Veilhound pup walking home keeps to water its litter
+//! wades: one depth per pack (its shallowest-wading pup's), a den field over only such faces,
+//! refreshed at `Pack::route_refresh_s` because water moves without the grown body's route
+//! graph changing; with no such way it stands. Adults route as before.
+//!
+//! Hand-built scenes on a flat 40 × 12 floor with moats of chosen depth between a den and a
+//! litter; every depth is placed relative to the lineage's own wade/drown depths, and
+//! `route_refresh_s` is set explicitly. No tuned number is asserted.
+
+use crate::{Activity, Fauna, FaunaConfig, Founder, StartingStores};
+use cubarium_voxel::weather::{DayClock, DayMode};
+use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
+use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+const C: Founder = Founder::Chorister;
+const V: f64 = 0.5;
+const FLOOR: u32 = 2;
+const WIDTH: u32 = 40;
+const DEPTH: u32 = 12;
+/// The refresh these tests run at, seconds: explicit, so no shipped cadence is relied on.
+const REFRESH_S: f64 = 5.0;
+
+fn site(x: u32, z: u32) -> Site {
+    Site { x, y: FLOOR, z }
+}
+
+fn plain() -> World {
+    let mut world = World::empty(VoxelConfig {
+        width: WIDTH,
+        height: 16,
+        depth: DEPTH,
+        voxel_m: V,
+        seed: 901,
+        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        ..VoxelConfig::default()
+    });
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            for y in 1..=FLOOR {
+                world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Soil });
+            }
+        }
+    }
+    world
+}
+
+fn config() -> FaunaConfig {
+    let mut config = FaunaConfig::default();
+    config.founding.clearance_margin_m = 0.0;
+    (config.route_clearance_m, config.route_line_clearance_m) = (0.0, 0.0);
+    let phys = &mut config.founders[C.index()];
+    phys.active = Activity::Always;
+    phys.core.reserve_cap = 10.0;
+    phys.core.maintenance_per_s = 0.001;
+    phys.motor_respiration_per_s = 0.001;
+    let pack = phys.pack.as_mut().expect("pack lineage");
+    pack.pack_size = 1;
+    pack.den_search_m = 12.0;
+    pack.den_cover_m = 3.0;
+    pack.den_radius_m = 0.5;
+    pack.rest_radius_m = 0.25;
+    pack.home_reserve_share = 1.0;
+    pack.route_refresh_s = REFRESH_S;
+    config
+}
+
+/// One more pack of one adult with its den on `den`, in `fauna`.
+fn found_in(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
+    let pack = fauna.found_pack_sized(world, den, C, StartingStores::FULL, FRAC_PI_2, 1).expect("one adult");
+    let teachers = fauna.config.teachers;
+    for a in fauna.animals.clone() {
+        if a.pack.is_some_and(|m| m.pack == pack) {
+            fauna.controllers.set(a.id, crate::controller::heuristic(C, teachers));
+        }
+    }
+    pack
+}
+
+fn found(world: &World, den: Site) -> (Fauna, u64) {
+    let mut fauna = Fauna::new(config());
+    fauna.set_births_enabled(false);
+    let pack = found_in(&mut fauna, world, den);
+    (fauna, pack)
+}
+
+/// A litter of `n` for `pack`, each pup under the lineage's heuristic (a test fauna has no
+/// controller factories).
+fn whelp(fauna: &mut Fauna, world: &World, pack: u64, n: u32) -> Result<Vec<u64>, String> {
+    let pups = fauna.whelp(&world.view(), pack, n)?;
+    let teachers = fauna.config.teachers;
+    for &p in &pups {
+        fauna.controllers.set(p, crate::controller::heuristic(C, teachers));
+    }
+    Ok(pups)
+}
+
+/// Move body `id` onto the centre of `s`, standing.
+fn put(fauna: &mut Fauna, id: u64, s: Site) {
+    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    a.site = s;
+    (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
+    a.pose.y_m = crate::surface_m(s.y, V);
+}
+
+fn body(fauna: &Fauna, id: u64) -> crate::Animal {
+    *fauna.animals.iter().find(|a| a.id == id).expect("a body")
+}
+
+fn depth_at(world: &World, x: u32, z: u32) -> f64 {
+    world.view().water_depth_m(i64::from(x), FLOOR, z)
+}
+
+/// Water exactly `depth_m` deep on columns `xs` over rows `zs` (topped up from what is there).
+fn set_water(world: &mut World, xs: &[u32], zs: std::ops::Range<u32>, depth_m: f64) {
+    for z in zs {
+        for &x in xs {
+            let add = depth_m - depth_at(world, x, z);
+            if add > 0.0 {
+                world.apply(WorldCommand::AddWater { x: i64::from(x), y: FLOOR + 1, z, volume_m3: add * V * V });
+            }
+        }
+    }
+}
+
+/// Both ring crossings between x = 6 and x = 30.
+const MOAT: [u32; 4] = [17, 18, 37, 38];
+
+/// The pup's wade, the adult's wade and the pup's drown depth, metres.
+fn depths(fauna: &Fauna, pup: u64) -> (f64, f64, f64) {
+    let phys = *fauna.config.founder(C);
+    let b = phys.body_at(body(fauna, pup).body);
+    (phys.wade_depth_m(&b), phys.wade_depth_m(&phys.adult_body()), phys.drown_depth_m(&b))
+}
+
+fn refresh_ticks(fauna: &Fauna) -> u64 {
+    cubarium_voxel::ticks_at_least_one(fauna.config.founder(C).pack.unwrap().route_refresh_s)
+}
+
+/// One controller period of body `id` on its way home: [`crate::pack::way_home`]'s point,
+/// the body moved straight onto it. Every column under that straight leg (sampled each tenth
+/// of a voxel) must hold water no deeper than `wade_m`. Returns the face it lands on.
+fn step_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f64) -> Site {
+    let view = world.view();
+    let phys = *fauna.config.founder(C);
+    let h = phys.active_hunter().unwrap();
+    let ring = f64::from(WIDTH) * V;
+    let a = body(fauna, id);
+    let geometry = phys.body_at(a.body);
+    let ((x, z), _) = crate::pack::way_home(fauna, &view, C, &a, &geometry, &h, den);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+    let n = ((dx.hypot(dz) / (0.1 * V)).ceil() as usize).max(1);
+    for k in 0..=n {
+        let t = k as f64 / n as f64;
+        let cx = (((a.pose.x + dx * t) / V).floor() as i64).rem_euclid(i64::from(WIDTH));
+        let cz = ((a.pose.z + dz * t) / V).floor() as u32;
+        let d = view.water_depth_m(cx, FLOOR, cz);
+        assert!(d <= wade_m, "body {id}'s way home steps into water {d} m deep at ({cx}, {cz}); its limit is {wade_m}");
+    }
+    let s = site(((x / V).floor() as i64).rem_euclid(i64::from(WIDTH)) as u32, (z / V).floor() as u32);
+    let b = fauna.animals.iter_mut().find(|b| b.id == id).unwrap();
+    b.site = s;
+    (b.pose.x, b.pose.z) = (x.rem_euclid(ring), z);
+    b.pose.y_m = crate::surface_m(s.y, V);
+    s
+}
+
+/// [`step_home`] for up to `periods` periods or until the den; the faces stood on.
+fn walk_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f64, periods: usize) -> Vec<Site> {
+    let mut stood = Vec::new();
+    for _ in 0..periods {
+        let s = step_home(world, fauna, id, den, wade_m);
+        stood.push(s);
+        if s == den {
+            break;
+        }
+    }
+    stood
+}
+
+/// A den at (6, 6), a newborn litter of `n` (all put at (30, 6)), water between a pup's wade
+/// and an adult's on the moat columns over rows 3..12 (rows 0..3 dry: a way round).
+fn moat_scene(n: u32) -> (World, Fauna, u64, Vec<u64>, Site, Site) {
+    let mut world = plain();
+    let den = site(6, 6);
+    let (mut fauna, pack) = found(&world, den);
+    let pups = whelp(&mut fauna, &world, pack, n).expect("the breeder pays for a litter");
+    let (pup_wade, adult_wade, _) = depths(&fauna, pups[0]);
+    assert!(pup_wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
+    set_water(&mut world, &MOAT, 3..DEPTH, 0.5 * (pup_wade + adult_wade));
+    let away = site(30, 6);
+    for &p in &pups {
+        put(&mut fauna, p, away);
+    }
+    fauna.pack_routes.clear();
+    (world, fauna, pack, pups, den, away)
+}
+
+/// Defect: a field kept past `route_refresh_s`. The way round floods with water an adult
+/// still wades, so the grown body's graph is the very same `Arc` and only the field's own
+/// refresh can see it: after the refresh the pup no longer walks through it.
+#[test]
+fn a_pups_stale_field_is_rebuilt_after_the_refresh_though_the_graph_is_unchanged() {
+    let (mut world, mut fauna, _, pups, den, away) = moat_scene(1);
+    let (wade, adult_wade, _) = depths(&fauna, pups[0]);
+    // The field is built with the way round dry, and leads into it.
+    let first = walk_home(&world, &mut fauna, pups[0], den, wade, 400);
+    assert_eq!(first.last(), Some(&den), "fixture: home by the dry rows: ended at {:?}", first.last());
+    assert!(first.iter().any(|s| s.z < 3), "fixture: the way round is rows 0..3");
+    put(&mut fauna, pups[0], away);
+    step_home(&world, &mut fauna, pups[0], den, wade);
+    put(&mut fauna, pups[0], away);
+    let before = fauna.pack_routes(&world.view(), C);
+    set_water(&mut world, &MOAT, 0..3, 0.5 * (wade + adult_wade));
+    fauna.tick += refresh_ticks(&fauna) + 1;
+    let after = fauna.pack_routes(&world.view(), C);
+    assert!(Arc::ptr_eq(&before, &after), "fixture: water an adult wades leaves its graph as it was");
+    let stood = walk_home(&world, &mut fauna, pups[0], den, wade, 200);
+    assert!(!stood.contains(&den), "no wading way home is left: {} periods, ended at {:?}", stood.len(), stood.last());
+}
+
+/// Defect: a pup that stands for good once cut off. Every row floods; it stands. The way
+/// round drains (the world's own soaking, then the deep rows topped up again), the graph
+/// unchanged; after the refresh it walks home round the moat.
+#[test]
+fn a_cut_off_pup_takes_the_way_that_opens_when_water_recedes() {
+    let (mut world, mut fauna, _, pups, den, away) = moat_scene(1);
+    let (wade, adult_wade, _) = depths(&fauna, pups[0]);
+    let mid = 0.5 * (wade + adult_wade);
+    set_water(&mut world, &MOAT, 0..3, mid);
+    let stood = walk_home(&world, &mut fauna, pups[0], den, wade, 20);
+    assert!(stood.iter().all(|&s| s == away), "cut off, it stands: {:?}", stood.iter().find(|&&s| s != away));
+    let before = fauna.pack_routes(&world.view(), C);
+    // Recede: let the world soak the moats away, then top the rows 3..12 up again.
+    for _ in 0..400 {
+        world.step();
+    }
+    set_water(&mut world, &MOAT, 3..DEPTH, mid);
+    for z in 0..3 {
+        for x in MOAT {
+            assert!(depth_at(&world, x, z) <= wade, "fixture: row {z} of column {x} drained");
+        }
+    }
+    for z in 3..DEPTH {
+        for x in MOAT {
+            assert!(depth_at(&world, x, z) > wade, "fixture: row {z} of column {x} still deep for a pup");
+        }
+    }
+    fauna.tick += refresh_ticks(&fauna) + 1;
+    let after = fauna.pack_routes(&world.view(), C);
+    assert!(Arc::ptr_eq(&before, &after), "fixture: the adult's graph did not change");
+    let home = walk_home(&world, &mut fauna, pups[0], den, wade, 400);
+    assert_eq!(home.last(), Some(&den), "the opened way takes it home: ended at {:?} after {} periods", home.last(), home.len());
+    assert!(home.iter().any(|s| s.z < 3), "round the moat by the drained rows");
+}
+
+/// Defect: a field kept after the den moves. Within one refresh period, the den goes across
+/// the moat to (30, 6) and the pup is at (10, 6), beside the old den: it walks round to the
+/// new den, rather than to the old one its first field led to.
+#[test]
+fn a_pups_way_home_follows_its_den_when_the_den_moves() {
+    let (world, mut fauna, pack, pups, den, away) = moat_scene(1);
+    let (wade, _, _) = depths(&fauna, pups[0]);
+    step_home(&world, &mut fauna, pups[0], den, wade);
+    let moved = away;
+    put(&mut fauna, pups[0], site(10, 6));
+    fauna.pack_mut(pack).unwrap().den = moved;
+    let stood = walk_home(&world, &mut fauna, pups[0], moved, wade, 400);
+    assert_eq!(stood.last(), Some(&moved), "the pup walks to the den where it is now: ended at {:?}", stood.last());
+}
+
+/// Defect: an adult's way home changed by its pups. The only way across is water an adult
+/// wades and a pup does not (rows 0..3 of x = 17, 18; everything else deeper than an adult
+/// wades): with a litter in the pack, the adult's point is the one it gets with none, and
+/// it walks home on it.
+#[test]
+fn an_adults_way_home_is_the_same_with_pups_in_its_pack() {
+    let mut world = plain();
+    let den = site(6, 6);
+    let (mut lone, _) = found(&world, den);
+    let (mut fauna, pack) = found(&world, den);
+    let pups = whelp(&mut fauna, &world, pack, 2).expect("a litter");
+    let (wade, adult_wade, _) = depths(&fauna, pups[0]);
+    set_water(&mut world, &[17, 18], 0..3, 0.5 * (wade + adult_wade));
+    set_water(&mut world, &[17, 18], 3..DEPTH, 1.5 * adult_wade);
+    set_water(&mut world, &[37, 38], 0..DEPTH, 1.5 * adult_wade);
+    let away = site(30, 6);
+    for &p in &pups {
+        put(&mut fauna, p, away);
+    }
+    let adult = |f: &Fauna| f.animals.iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
+    let (id, lone_id) = (adult(&fauna), adult(&lone));
+    put(&mut fauna, id, away);
+    put(&mut lone, lone_id, away);
+    let phys = *fauna.config.founder(C);
+    let h = phys.active_hunter().unwrap();
+    let view = world.view();
+    let a = body(&fauna, id);
+    let b = body(&lone, lone_id);
+    let with = crate::pack::way_home(&mut fauna, &view, C, &a, &phys.body_at(a.body), &h, den);
+    let without = crate::pack::way_home(&mut lone, &view, C, &b, &phys.body_at(b.body), &h, den);
+    assert_eq!(with, without, "pups in the pack leave an adult's way home as it was");
+    let ring = f64::from(WIDTH) * V;
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, with.0.0, with.0.1, ring);
+    assert!(with.1 && dx.hypot(dz) > 0.5 * V, "the adult is sent on, not stood: {with:?}");
+    let stood = walk_home(&world, &mut fauna, id, den, adult_wade, 400);
+    assert_eq!(stood.last(), Some(&den), "the adult wades home: ended at {:?}", stood.last());
+    assert!(stood.iter().any(|s| s.z < 3), "through the only water it wades");
+}
+
+/// Defect: the litter's depth taken from its deepest-wading pup. An older pup wades the moat
+/// and its newborn littermate does not: the older one too keeps to the newborn's depth and
+/// goes round, though its own wade would take it straight across.
+#[test]
+fn a_litter_keeps_to_its_shallowest_wading_pups_depth() {
+    let mut world = plain();
+    let den = site(6, 6);
+    let (mut fauna, pack) = found(&world, den);
+    let pups = whelp(&mut fauna, &world, pack, 2).expect("a litter");
+    let phys = *fauna.config.founder(C);
+    let young = body(&fauna, pups[0]).body;
+    let older = 0.5 * (young + phys.core.body_max);
+    fauna.animals.iter_mut().find(|a| a.id == pups[1]).unwrap().body = older;
+    let (shallow, _, _) = depths(&fauna, pups[0]);
+    let (deeper, adult_wade, _) = depths(&fauna, pups[1]);
+    assert!(shallow < deeper && deeper <= adult_wade, "fixture: {shallow} < {deeper} <= {adult_wade}");
+    let moat = 0.5 * (shallow + deeper);
+    set_water(&mut world, &MOAT, 3..DEPTH, moat);
+    put(&mut fauna, pups[0], den);
+    put(&mut fauna, pups[1], site(30, 6));
+    fauna.pack_routes.clear();
+    let stood = walk_home(&world, &mut fauna, pups[1], den, shallow, 400);
+    assert_eq!(stood.last(), Some(&den), "the older pup gets home: ended at {:?}", stood.last());
+    assert!(stood.iter().any(|s| s.z < 3), "round the moat, by the dry rows");
+}
+
+/// Qualitative reproducibility: two scenes built alike walk a pup home over the same faces.
+#[test]
+fn a_pups_way_round_is_the_same_on_a_second_run() {
+    let run = || {
+        let (world, mut fauna, _, pups, den, _) = moat_scene(1);
+        let (wade, _, _) = depths(&fauna, pups[0]);
+        walk_home(&world, &mut fauna, pups[0], den, wade, 400)
+    };
+    let (one, two) = (run(), run());
+    assert!(one.last().is_some_and(|s| s.z == 6 && s.x == 6), "fixture: home: ended at {:?}", one.last());
+    assert_eq!(one, two);
+}
+
+/// The real step loop: a scene of one pack, its breeder and a pup at the den (so the den
+/// stays), another pup at (30, 6); `cut` floods the moat's rows 0..3 too.
+fn stepped(cut: bool) -> (World, Flora, Fauna, u64) {
+    let (mut world, mut fauna, _, pups, den, _) = moat_scene(2);
+    if cut {
+        let (wade, adult_wade, _) = depths(&fauna, pups[0]);
+        set_water(&mut world, &MOAT, 0..3, 0.5 * (wade + adult_wade));
+    }
+    put(&mut fauna, pups[0], den);
+    (world, Flora::new(FloraConfig::default()), fauna, pups[1])
+}
+
+/// Defect: a standing pup that turns or drifts. Stepped for its own walk of two voxels and
+/// more, a cut-off pup keeps its column and heading; the same pup with the way round dry
+/// does walk off (so the step does drive it home).
+#[test]
+fn a_cut_off_pup_stands_still_under_the_real_step() {
+    let ticks = {
+        let (_, _, f, _) = stepped(false);
+        let m = f.config.manifest(C);
+        // Long enough to walk four voxels at its cruise, and twenty controller periods.
+        ((4.0 * V / m.cruise_m_per_s).max(20.0 * m.controller_period_s) / cubarium_voxel::DT).ceil() as usize
+    };
+    let run = |cut: bool| {
+        let (world, mut flora, mut fauna, pup) = stepped(cut);
+        let start = body(&fauna, pup);
+        let (mut far, mut turned) = (0.0f64, 0.0f64);
+        let ring = f64::from(WIDTH) * V;
+        for _ in 0..ticks {
+            fauna.step(&world, &mut flora);
+            let Some(now) = fauna.animals.iter().find(|a| a.id == pup) else { break };
+            let (dx, dz) = crate::pose::wrapped_delta(start.pose.x, start.pose.z, now.pose.x, now.pose.z, ring);
+            far = far.max(dx.hypot(dz));
+            let d = (now.pose.heading_rad - start.pose.heading_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            turned = turned.max(d.abs());
+        }
+        (far, turned)
+    };
+    let (open_far, _) = run(false);
+    assert!(open_far > V, "control: with a way round the pup walks off ({open_far} m)");
+    let (far, turned) = run(true);
+    assert!(far < 0.5 * V, "a cut-off pup keeps its column: it went {far} m");
+    assert!(turned < 0.1, "and its heading: it turned {turned} rad");
+}
+
+/// Defect: a pup in water past its depth left standing in it. On a moat face an adult wades
+/// but deeper than the pup drowns in, the real step's wade-out gets it to water it wades
+/// before its drown clock runs out, and it lives.
+#[test]
+fn a_pup_in_water_it_drowns_in_wades_out_within_its_drown_clock() {
+    let mut world = plain();
+    let den = site(6, 6);
+    let (mut fauna, pack) = found(&world, den);
+    let pup = whelp(&mut fauna, &world, pack, 1).expect("a pup")[0];
+    let (wade, adult_wade, drown) = depths(&fauna, pup);
+    assert!(drown < adult_wade, "fixture: a pup drowns in water an adult wades ({drown} < {adult_wade})");
+    let depth = 0.5 * (drown + adult_wade);
+    set_water(&mut world, &[17, 18], 0..DEPTH, depth);
+    put(&mut fauna, pup, site(17, 6));
+    fauna.pack_routes.clear();
+    let mut flora = Flora::new(FloraConfig::default());
+    let clock = fauna.config.founder(C).drown_ticks();
+    let mut out = None;
+    for t in 0..clock {
+        fauna.step(&world, &mut flora);
+        let Some(a) = fauna.animals.iter().find(|a| a.id == pup) else { panic!("the pup died in the water at tick {t}") };
+        if world.view().water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) <= wade {
+            out = Some(t);
+            break;
+        }
+    }
+    assert!(out.is_some(), "the pup is out of water it cannot wade within {clock} ticks");
+    assert!(fauna.animals.iter().any(|a| a.id == pup), "and alive");
+}
+

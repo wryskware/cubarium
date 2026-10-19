@@ -63,7 +63,7 @@ pub fn load(path: &Path, sets: &[String]) -> Result<Params, String> {
 /// The repository root, found from this crate's manifest directory: where the scenario
 /// files live (`config/scenarios/*.toml`).
 pub fn repo_root() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    crate::manifest_dir().join("../..")
 }
 
 /// [`load`] of a path relative to the repository root.
