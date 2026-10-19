@@ -836,7 +836,9 @@ fn takes(fauna: &Fauna, i: usize, h: &crate::Hunter, t: &Track, window: f64) -> 
     if h.prey_juveniles_only[pf.index()] && adult {
         return false;
     }
-    sizes_est(&fauna.config, t).1 <= h.prey_max_ratio * window
+    // TEMPERAMENT: a bold hound takes on relatively bigger prey.
+    let ratio = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunter(h).prey_max_ratio;
+    sizes_est(&fauna.config, t).1 <= ratio * window
 }
 
 /// A candidate: its track and assessment.
@@ -855,7 +857,8 @@ pub(crate) fn choose(fauna: &Fauna, i: usize, exclude: &[u64]) -> Option<Pick> {
     let f = a.founder?;
     let phys = fauna.config.founder(f);
     let pk = phys.pack?;
-    let tac = pk.tactics;
+    // TEMPERAMENT: its own tactics, its dials on the lineage's.
+    let tac = crate::temperament::Dials::of(&fauna.config, a).tactics(&pk.tactics);
     let h = phys.active_hunter()?;
     let lost = phys.intent.subject_lost_s;
     let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
@@ -890,7 +893,7 @@ pub(crate) fn assess_of(fauna: &Fauna, i: usize, id: u64) -> Option<Pick> {
     let f = a.founder?;
     let phys = fauna.config.founder(f);
     let pk = phys.pack?;
-    let tac = pk.tactics;
+    let tac = crate::temperament::Dials::of(&fauna.config, a).tactics(&pk.tactics);
     let lost = phys.intent.subject_lost_s;
     let ring = fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r);
     let p = fauna.percept(a.id)?;
@@ -1625,7 +1628,8 @@ pub(crate) fn tactic(
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let pk = phys.pack?;
-    let tac = pk.tactics;
+    // TEMPERAMENT: its own tactics, its dials on the lineage's.
+    let tac = crate::temperament::Dials::of(&fauna.config, &a).tactics(&pk.tactics);
     let h = phys.active_hunter()?;
     let den = fauna.pack(m.pack)?.den;
     let own = m.pack;

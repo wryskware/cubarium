@@ -488,10 +488,13 @@ pub(crate) fn fixed_rhythms(c: &mut crate::FaunaConfig) {
     }
 }
 
-/// [`crate::FaunaConfig::default`] with [`fixed_rhythms`] (tests only).
+/// [`crate::FaunaConfig::default`] with [`fixed_rhythms`] and every lineage's temperament
+/// inert ([`crate::temperament::inert_all`]: today's rules, whatever a body's scores) (tests
+/// only).
 #[cfg(test)]
 pub(crate) fn fixed_config() -> crate::FaunaConfig {
     let mut c = crate::FaunaConfig::default();
     fixed_rhythms(&mut c);
+    crate::temperament::inert_all(&mut c);
     c
 }

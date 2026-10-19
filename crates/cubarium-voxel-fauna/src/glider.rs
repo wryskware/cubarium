@@ -2320,7 +2320,8 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
     use crate::treecheck::Host;
     let a = fauna.animals[i];
     let phys = *fauna.config.founder(a.founder?);
-    let glider = phys.glider?;
+    // TEMPERAMENT: a loner (curious) checks trees farther off.
+    let glider = crate::temperament::Dials::of(&fauna.config, &a).glider(&phys.glider?);
     let search = glider.check_search_m;
     if !(search > 0.0) {
         return None;

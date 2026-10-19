@@ -166,7 +166,8 @@ pub(crate) fn step(fauna: &mut Fauna, i: usize, flight: &crate::Flight, hunters:
     if !fauna.flushes.contains_key(&a.id) {
         let k = sensed_threat(fauna, &a, hunters, v, ring)?;
         let o = fauna.animals[k];
-        let go = now + ticks(flight.flush_reaction_s);
+        // TEMPERAMENT: a bold flyer reacts later.
+        let go = now + ticks(crate::temperament::Dials::of(&fauna.config, &a).flight(flight).flush_reaction_s);
         let burst_until = go + ticks(flight.flush_burst_s).max(1);
         let until = (go + ticks(flight.flush_s)).max(burst_until);
         fauna.flushes.insert(
