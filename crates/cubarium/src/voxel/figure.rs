@@ -2375,7 +2375,7 @@ mod action_reach_tests {
     /// what it was without them.
     #[test]
     fn an_idle_action_stays_inside_the_figures_tile() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = crate::manifest_dir().join("../../assets/voxel-models");
         for voxel_m in [0.125, 0.25] {
             let lib = ModelLibrary::load(&root, voxel_m).expect("the baked library");
             for founder in [Founder::Browser, Founder::Loftstrider] {

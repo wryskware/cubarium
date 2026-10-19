@@ -2,7 +2,7 @@
 //! plain file reads back field for field, and `load` prefers the file beside a save over
 //! the save itself, picking the one read under the nearest plant config.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cubarium_voxel_flora::Species;
 use cubarium_webmodel::flora::census::{self, Census, Face, StandRec};
@@ -75,7 +75,7 @@ fn a_bad_row_is_refused() {
 
 #[test]
 fn load_takes_the_census_beside_a_save_nearest_the_run_config() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/scenarios/terrarium.toml");
+    let root = cubarium_webmodel::manifest_dir().join("../../config/scenarios/terrarium.toml");
     let fc = config::flora_of(&config::resolve(&root, &[]).unwrap());
     let want = toml::to_string(&fc).unwrap();
     let mut other = fc.clone();

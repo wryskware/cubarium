@@ -23,7 +23,7 @@
 //! so a difference between two of these images can only be the plant.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cubarium::art::{ArtPack, Band};
 use cubarium::art_present::{
@@ -52,7 +52,7 @@ const POOL: f64 = 1.5;
 const CANOPY_FULL: f64 = 0.70;
 
 fn atelier() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

@@ -33,7 +33,7 @@ const AT: f64 = 7.5;
 const TICK_HZ: f64 = 20.0;
 
 fn root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+    cubarium_gpu::manifest_dir()
 }
 
 /// Render the synthetic ring at [`AT`]. `None` when this machine has no GPU device

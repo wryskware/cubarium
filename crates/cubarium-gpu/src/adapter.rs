@@ -286,10 +286,9 @@ pub const NO_MASK: (f32, f32, f32) = (NO_MASK_FLOOR, NO_MASK_REVEAL, crate::scen
 mod tests {
     use super::*;
     use crate::scene::MASK_AXIAL;
-    use std::path::Path;
 
     fn atlas() -> Atlas {
-        Atlas::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")).unwrap()
+        Atlas::load(&crate::manifest_dir().join("../../assets/atelier")).unwrap()
     }
 
     fn poses(layers: &[(u32, u32, f32, f32)]) -> Stamp {

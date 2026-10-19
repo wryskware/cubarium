@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_frame_fills_every_layer_and_stays_inside_the_instance_budget() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier");
+        let root = crate::manifest_dir().join("../../assets/atelier");
         let atlas = Atlas::load(&root).unwrap();
         let mut world = SyntheticWorld::new(RingLayout::RING_320, 1);
         world.tick(20, 1.0);

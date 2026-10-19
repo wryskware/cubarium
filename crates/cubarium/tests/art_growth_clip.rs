@@ -18,7 +18,7 @@
 //! fallback that stopped being the old picture, a root that skates.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 
 use cubarium::art::{ArtPack, Band, Plant};
@@ -52,7 +52,7 @@ const DENSITY: f64 = 0.60;
 /// A density that warrants stage 2, for the `1 → 2` step (authored since 2026-09-13, so the
 /// fallback sweep below treats it like the pilot's own step).
 fn atelier() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier")
+    cubarium::manifest_dir().join("../../assets/atelier")
 }
 
 fn pack() -> ArtPack {

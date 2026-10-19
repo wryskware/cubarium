@@ -4163,7 +4163,7 @@ mod tests {
 
     /// The repository's baked plant and animal models.
     fn models(c: &Config) -> Arc<ModelLibrary> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models");
+        let root = crate::manifest_dir().join("../../assets/voxel-models");
         Arc::new(ModelLibrary::load(&root, c.voxel_m).expect("the baked models"))
     }
 

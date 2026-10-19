@@ -4,7 +4,6 @@
 //! the rules through the public API rather than borrowed from the implementation.
 
 use cubarium_surface::{Scale, Topology};
-use std::path::Path;
 
 use cubarium::art::{ArtPack, Band};
 use cubarium::art_present::{
@@ -33,7 +32,7 @@ use cube_proto::{FACE_SIZE, Face};
 const PRODUCER_MAX: f64 = 10.0;
 
 fn pack() -> ArtPack {
-    ArtPack::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/atelier"))
+    ArtPack::load(&cubarium::manifest_dir().join("../../assets/atelier"))
         .expect("pack")
 }
 
