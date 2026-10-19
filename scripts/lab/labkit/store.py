@@ -138,6 +138,11 @@ class Store:
         else:
             paths.ensure()
             self.db = sqlite3.connect(paths.db, check_same_thread=False, isolation_level=None)
+            # Tests only: throwaway state dirs skip fsync (seconds per test on a busy disk).
+            # The live daemon never sets this and keeps sqlite's default durability.
+            sync = os.environ.get("LABD_TEST_SQLITE_SYNC", "").upper()
+            if sync in ("OFF", "NORMAL"):
+                self.db.execute(f"PRAGMA synchronous={sync}")
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
         self.db.row_factory = sqlite3.Row
