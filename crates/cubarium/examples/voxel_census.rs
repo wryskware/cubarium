@@ -664,7 +664,8 @@ struct SteerLog {
 
 /// ROUTE-GRAPH's measurement: `CUB_TICK_LOG=FILE` writes one row a simulated minute — the
 /// ticks' wall time (mean, max, how many over 100 ms), the ticks it rained, and the walking
-/// graphs' cumulative cost (`Fauna::route_stats`).
+/// graphs' cumulative cost (`Fauna::route_stats`; PATH-S5: with the route-field caches'
+/// searches, fields kept and the searches the keys before would have run).
 struct TickLog {
     out: std::io::BufWriter<std::fs::File>,
     ms: Vec<f64>,
@@ -676,7 +677,11 @@ impl TickLog {
         use std::io::Write as _;
         let path = std::env::var("CUB_TICK_LOG").ok()?;
         let mut out = std::io::BufWriter::new(std::fs::File::create(&path).expect("the tick log"));
-        writeln!(out, "minute,ticks,ms_mean,ms_max,ticks_over_100ms,raining_ticks,terrain_builds,terrain_s,terrain_max_s,checks,check_s,derives,derive_s")
+        // PATH-S5: per route-field cache (hunt, pack, den, pup), the searches run, the
+        // fields served unchanged on a later graph (`kept`) and the searches the keys before
+        // PATH-S5 would have run; cumulative like the rest.
+        let fields = ["hunt", "pack", "den", "pup"].map(|c| format!("{c}_builds,{c}_build_s,{c}_kept,{c}_renumbered,{c}_old_builds,{c}_checked")).join(",");
+        writeln!(out, "minute,ticks,ms_mean,ms_max,ticks_over_100ms,raining_ticks,terrain_builds,terrain_s,terrain_max_s,checks,check_s,derives,derive_s,water_reads,{fields}")
             .expect("the tick log");
         Some(TickLog { out, ms: Vec::new(), raining: 0 })
     }
@@ -693,9 +698,12 @@ impl TickLog {
         let max = self.ms.iter().copied().fold(0.0, f64::max);
         let over = self.ms.iter().filter(|&&m| m > 100.0).count();
         let r = sim.fauna().route_stats();
+        let fields = [r.hunt_fields, r.pack_fields, r.den_fields, r.pup_fields]
+            .map(|f| format!("{},{:.4},{},{},{},{}", f.builds, f.build_s, f.kept, f.renumbered, f.old_builds, f.checked))
+            .join(",");
         let _ = writeln!(
             self.out,
-            "{minute},{},{mean:.3},{max:.3},{over},{},{},{:.4},{:.4},{},{:.4},{},{:.4}",
+            "{minute},{},{mean:.3},{max:.3},{over},{},{},{:.4},{:.4},{},{:.4},{},{:.4},{},{fields}",
             self.ms.len(),
             self.raining,
             r.terrain_builds,
@@ -704,7 +712,8 @@ impl TickLog {
             r.checks,
             r.check_s,
             r.derives,
-            r.derive_s
+            r.derive_s,
+            r.water_reads
         );
         let _ = self.out.flush();
         self.ms.clear();
@@ -936,6 +945,11 @@ fn run(
     let mut steer_log = SteerLog::from_env(sim);
     let mut shredder_probe = sp_shredder_probe::Probe::new(sim);
     let mut tick_log = TickLog::from_env();
+    // PATH-S5's check: `CUB_ROUTE_FIELD_CHECK=1` recomputes every route field the caches serve
+    // and panics on a difference (`Fauna::set_route_field_check`).
+    if std::env::var("CUB_ROUTE_FIELD_CHECK").is_ok_and(|v| v == "1") {
+        sim.fauna_mut().set_route_field_check(true);
+    }
     // TEMPERAMENT: each living lineage's dials (count, then mean and sd per trait) at the run's
     // start, every world-hour and at its end. A dev log only.
     temperament_lines(sim, "start");

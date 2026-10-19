@@ -440,6 +440,8 @@ impl RouteGraph {
     /// graph's (the terrain's). A flip that leaves a node as it is does nothing.
     pub fn rewet(&self, flips: &[(u32, bool)]) -> (RouteGraph, Rewet) {
         let mut g = self.clone();
+        // PATH-S5: another graph, so not this one's versions (its owner stamps it).
+        g.stamp = None;
         let n = g.faces.len();
         let mut out = Rewet { flips: flips.len(), local: true, ..Rewet::default() };
         if g.wet.is_none() {

@@ -1,11 +1,17 @@
 //! **PUP-HOME, independent tests.** A Veilhound pup walking home keeps to water its litter
-//! wades: one depth per pack (its shallowest-wading pup's), a den field over only such faces,
-//! refreshed at `Pack::route_refresh_s` because water moves without the grown body's route
-//! graph changing; with no such way it stands. Adults route as before.
+//! wades: one depth per pack (its shallowest-wading pup's), a den field over only such faces;
+//! with no such way it stands. Adults route as before. Water moves without the grown body's
+//! route graph changing, so the field cannot hold on the graph alone: since PATH-S5 it holds
+//! while the graph's version does and every node its search judged by its water still judges
+//! the same against the wade asked (`PupWater`), with no age limit (the refresh clock these
+//! tests were written against is gone; `path_s5_tests` tests the key itself). The tests that
+//! advance the layer's clock "past the refresh" now only start a new tick, so the next water
+//! read sees the change.
 //!
 //! Hand-built scenes on a flat 40 × 12 floor with moats of chosen depth between a den and a
 //! litter; every depth is placed relative to the lineage's own wade/drown depths, and
-//! `route_refresh_s` is set explicitly. No tuned number is asserted.
+//! `route_refresh_s` (which now feeds only the before/after readout) is set explicitly. No
+//! tuned number is asserted.
 
 use crate::{Activity, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
