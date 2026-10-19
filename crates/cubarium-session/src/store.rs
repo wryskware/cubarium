@@ -381,7 +381,7 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     if let Some(t) = schema_tag(&fauna_bytes).filter(|t| *t != now.fauna) {
         return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
     }
-    let flora = cubarium_voxel_flora::snapshot::decode(&flora_bytes)
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", flora_file.display())))?;
     let fauna = Fauna::load(&fauna_bytes)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", fauna_file.display())))?;
@@ -390,14 +390,14 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
 
 /// The plant and animal layers saved with `world-N.voxel`, if both are there and load.
 /// `None` (said on stderr when the files exist) means the caller seeds afresh.
-pub fn load_layers(dir: &Path, tick: u64) -> Option<(Flora, Fauna)> {
+pub fn load_layers(dir: &Path, tick: u64, world: &World) -> Option<(Flora, Fauna)> {
     let (flora_file, fauna_file) = layer_files(dir, tick);
     if !flora_file.is_file() || !fauna_file.is_file() {
         return None;
     }
     let loaded = std::fs::read(&flora_file)
         .map_err(anyhow::Error::from)
-        .and_then(|b| cubarium_voxel_flora::snapshot::decode(&b))
+        .and_then(|b| cubarium_voxel_flora::snapshot::decode_in_world(&b, world))
         .and_then(|flora| {
             let fauna = std::fs::read(&fauna_file)
                 .map_err(anyhow::Error::from)
@@ -466,7 +466,7 @@ pub fn resume(path: &Path) -> Result<Option<Resumed>> {
                                 cand_path.display()
                             );
                             let label = format!("resumed from {}", cand_path.display());
-                            let layers = load_layers(path, *tick);
+                            let layers = load_layers(path, *tick, &world);
                             if let Some((flora, fauna)) = &layers {
                                 eprintln!(
                                     "cubarium voxel: resumed its plants and animals — \

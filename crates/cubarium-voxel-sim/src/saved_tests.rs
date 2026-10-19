@@ -202,3 +202,26 @@ fn a_wall_climber_saved_on_a_face_comes_off_it_after_a_load() {
         assert!(until(&world, &mut flora, &mut fauna, 600, off), "unsaved {founder:?} still on the face");
     }
 }
+
+/// The shared census/search restore has its index before any tick or readout.
+#[test]
+fn a_loaded_flora_has_its_reach_index_before_the_first_step() {
+    let world = plain(16, 24, 4);
+    let mut flora = Flora::new(FloraConfig::for_voxel_size(V));
+    for (x, species) in [(0, Plant::Vaulttree), (8, Plant::Lanternberry)] {
+        let wood = flora.config().species(species).wood_max;
+        assert!(flora.apply(&world, FloraCommand::Seed { x, z: 1, species, wood }));
+    }
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (world, mut loaded, _) = round_trip(&world, &flora, &fauna);
+    assert_eq!(cubarium_voxel_flora::snapshot::encode(&loaded), cubarium_voxel_flora::snapshot::encode(&flora));
+    // Search and census may replace config immediately after loading.
+    loaded.replace_config(loaded.config().clone()).unwrap();
+    let c = world.config();
+    for z in 0..c.depth {
+        for x in 0..i64::from(c.width) {
+            let expected = flora.view().stands_near(x, z, c.width, c.depth).unwrap();
+            assert_eq!(loaded.view().stands_near(x, z, c.width, c.depth), Some(expected));
+        }
+    }
+}

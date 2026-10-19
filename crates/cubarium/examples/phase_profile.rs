@@ -145,7 +145,7 @@ fn save(dir: &Path, sim: &Sim, minute: u64) {
 fn load_raw(dir: &Path) -> (World, Flora, Fauna, u64) {
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_else(|e| panic!("{}/{n}: {e}", dir.display()));
     let world = World::load(&read("world.bin")).expect("world");
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")).expect("flora");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).expect("flora");
     let mut fauna = Fauna::load(&read("fauna.bin")).expect("fauna");
     // Controllers are session state and the snapshot skips them: without this every
     // loaded body rests where it stands (no steps, no bites, no burrs). `found` runs the
@@ -1495,7 +1495,7 @@ fn fauna_run(arm: &str, hours: f64, params: &Params, sim: &mut Sim) {
 fn read_save(dir: &Path) -> (World, Flora) {
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_else(|e| panic!("{}/{n}: {e}", dir.display()));
     let world = World::load(&read("world.bin")).expect("world");
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")).expect("flora");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).expect("flora");
     (world, flora)
 }
 

@@ -317,7 +317,39 @@ fn a_loaded_or_cloned_flora_reads_the_same_crowns() {
     // reader is told so rather than handed a stale one.
     let c = world.config();
     assert_eq!(loaded.view().stands_near(0, 0, c.width, c.depth), None);
+    let mut indexed = cubarium_voxel_flora::snapshot::decode_in_world(
+        &cubarium_voxel_flora::snapshot::encode(&flora), &world,
+    ).expect("world-aware round trip");
+    check(&indexed.view(), "loaded with world");
+    check_index(&indexed.view(), &world, "loaded with world, before stepping");
+    let mut config = indexed.config().clone();
+    config.vaulttree.wood_max *= 0.5;
+    indexed.replace_config(config).expect("study override");
+    check(&indexed.view(), "loaded with override");
+    check_index(&indexed.view(), &world, "override preserves current index");
     let mut loaded = loaded;
     loaded.step(&mut world);
     check_index(&loaded.view(), &world, "loaded, stepped");
+}
+
+/// A worldless decode's fallback lasts until the next plant step, including skipped ticks.
+#[test]
+fn a_worldless_decode_waits_for_the_scheduled_plant_step() {
+    let mut world = plain(0.25);
+    let mut config = FloraConfig::for_voxel_size(0.25);
+    config.step_every = 4;
+    let mut flora = Flora::new(config);
+    assert!(seed(&mut flora, &world, 0, Species::Vaulttree, 0.4));
+    let mut loaded = cubarium_voxel_flora::snapshot::decode(
+        &cubarium_voxel_flora::snapshot::encode(&flora),
+    ).unwrap();
+    let (width, depth) = (world.config().width, world.config().depth);
+    for _ in 1..loaded.config().step_every {
+        world.step_with(1);
+        loaded.step_clocked(&mut world, 1);
+        assert_eq!(loaded.view().stands_near(0, 0, width, depth), None);
+    }
+    world.step_with(1);
+    loaded.step_clocked(&mut world, 1);
+    check_index(&loaded.view(), &world, "first scheduled plant step");
 }

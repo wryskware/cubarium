@@ -20,7 +20,7 @@ fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("usage: stand_niche_diag <save-dir>"));
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_else(|e| panic!("{n}: {e}"));
     let world = World::load(&read("world.bin")).expect("world");
-    let flora = cubarium_voxel_flora::snapshot::decode(&read("flora.bin")).expect("flora");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).expect("flora");
     let view = world.view();
     let c = view.config;
     let fv = flora.view();
