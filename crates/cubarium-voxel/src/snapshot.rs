@@ -42,12 +42,16 @@ use crate::{Config, World};
 /// **24: WATER-TABLE (a)** — `World::sat_rows`, the rows the water table holds saturated by
 /// rule, joined the state.
 ///
+///
+/// **25: WATER-TABLE (b)** — the per-voxel pore store became soil buckets per (column, soil
+/// run, layer) (`World::soil`, which also carries the saturated rows `World::sat_rows` held).
+///
 /// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
 /// carries names, so an older save takes the new knob's default.
-pub const SCHEMA: u32 = 24;
+pub const SCHEMA: u32 = 25;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -260,16 +264,19 @@ mod tests {
         );
     }
 
+    /// Pore water lives in the soil buckets, which are built for one terrain: a save whose
+    /// buckets do not match its terrain (here, a cell made soil behind the buckets' back) is
+    /// refused rather than read as wet or dry ground it does not describe.
     #[test]
-    fn pore_water_without_pore_space_is_refused() {
+    fn soil_buckets_that_do_not_match_the_terrain_are_refused() {
         let mut world = fixture();
         let i = world.config.index(1, 2, 0);
         assert!(
             !world.material[i].is_solid(),
             "the fixture's (1, 2, 0) must be air"
         );
-        world.pore[i] = 1.0;
-        let err = World::load(&world.save()).expect_err("air has no pore space");
-        assert!(format!("{err:#}").contains("has no pore space"), "{err:#}");
+        world.material[i] = crate::Material::Soil;
+        let err = World::load(&world.save()).expect_err("the buckets miss the new soil");
+        assert!(format!("{err:#}").contains("do not match"), "{err:#}");
     }
 }

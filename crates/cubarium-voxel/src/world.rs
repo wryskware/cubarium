@@ -124,8 +124,10 @@ pub struct VoxelView<'a> {
     pub material: &'a [Material],
     /// Free water as a fraction of the voxel's void volume, `0..=1`. Zero in solids.
     pub free: &'a [f64],
-    /// Pore water as a fraction of the voxel's pore capacity, `0..=1`. Zero in air.
-    pub pore: &'a [f64],
+    /// The soil's pore water, in buckets per (column, soil run, layer) ([`crate::soil`]):
+    /// read through [`VoxelView::pore`], the one read every consumer uses. `None` for a
+    /// view of terrain alone, which reads no pore water anywhere.
+    soil: Option<&'a crate::soil::Soil>,
     pub tick: u64,
     /// Counts committed material changes. A reader that caches anything derived from
     /// the terrain alone — sky visibility, support faces — recomputes when this moves
@@ -180,7 +182,7 @@ impl<'a> VoxelView<'a> {
             config,
             material,
             free: &[],
-            pore: &[],
+            soil: None,
             tick: 0,
             terrain_version: 0,
             ledger,
@@ -276,9 +278,52 @@ impl<'a> VoxelView<'a> {
     pub fn free_at(&self, x: i64, y: u32, z: u32) -> f64 {
         self.free[self.config.index(x, y, z)]
     }
+    /// **The pore read**: cell `(x, y, z)`'s pore water as a fraction of its pore capacity,
+    /// `0..=1` — 1 in the saturated zone under the water table, its soil bucket's fill above
+    /// it ([`crate::soil`]), zero in air and bedrock. See [`VoxelView::pore`].
     #[inline]
     pub fn pore_at(&self, x: i64, y: u32, z: u32) -> f64 {
-        self.pore[self.config.index(x, y, z)]
+        self.pore(self.config.index(x, y, z))
+    }
+
+    /// **The pore read** by flat index ([`Config::index`]): what the plants' roots, the
+    /// animals' ground moisture, the snails' film, the seed gates and every renderer's wet
+    /// shading read. Zero for a view without water (a terrain-only view).
+    #[inline]
+    pub fn pore(&self, i: usize) -> f64 {
+        match self.soil {
+            Some(soil) => {
+                let plane = self.config.width as usize * self.config.depth as usize;
+                soil.fill(&self.config.materials, i % plane, (i / plane) as u32)
+            }
+            None => 0.0,
+        }
+    }
+
+    /// Whether this view carries pore water at all (a terrain-only view does not).
+    #[inline]
+    pub fn has_pore(&self) -> bool {
+        self.soil.is_some()
+    }
+
+    /// The soil buckets this view reads, for a reader that copies them (the renderer's
+    /// snapshot) or walks them.
+    #[inline]
+    pub fn soil(&self) -> Option<&'a crate::soil::Soil> {
+        self.soil
+    }
+
+    /// This view reading its pore water from `soil` instead: a renderer's copy of the world.
+    pub fn with_soil(mut self, soil: &'a crate::soil::Soil) -> Self {
+        self.soil = Some(soil);
+        self
+    }
+
+    /// Every cell's pore read over `start..start + out.len()` (flat indices) into `out`.
+    pub fn pore_into(&self, start: usize, out: &mut [f64]) {
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = self.pore(start + k);
+        }
     }
     /// Highest solid voxel in column `(x, z)`, or `None` if the column is all air.
     pub fn surface_y(&self, x: i64, z: u32) -> Option<u32> {
@@ -600,7 +645,7 @@ impl<'a> VoxelView<'a> {
     /// capacity times the voxel volume. Zero in air and bedrock.
     pub fn pore_water_m3(&self, x: i64, y: u32, z: u32) -> f64 {
         let i = self.config.index(x, y, z);
-        self.pore[i]
+        self.pore(i)
             * self.config.materials.pore_capacity(self.material[i])
             * self.config.voxel_volume()
     }
@@ -693,7 +738,9 @@ impl<'a> VoxelView<'a> {
         let mut total = self.aquifer_m3;
         for (i, m) in self.material.iter().enumerate() {
             total += self.free[i] * v * if m.is_solid() { 0.0 } else { 1.0 };
-            total += self.pore[i] * v * self.config.materials.pore_capacity(*m);
+        }
+        if let Some(soil) = self.soil {
+            total += soil.total_m3(&self.config.materials);
         }
         total
     }
@@ -803,14 +850,10 @@ pub struct World {
     pub(crate) config: Config,
     pub(crate) material: Vec<Material>,
     pub(crate) free: Vec<f64>,
-    pub(crate) pore: Vec<f64>,
+    /// **The soil's pore water** (WATER-TABLE (b)): buckets per (column, soil run, layer),
+    /// and the saturated zone the water table holds full by rule ([`crate::soil`]). State.
+    pub(crate) soil: crate::soil::Soil,
     pub(crate) aquifer_m3: f64,
-    /// **The saturated zone by rule** (WATER-TABLE (a)): every permeable porous cell in
-    /// rows `0..sat_rows` holds a full pore store, and the water table keeps it so by moving
-    /// water only when its head crosses a row — never by re-filling the band every step
-    /// ([`crate::water::water_table`]). State, not a cache: the rows the table last
-    /// saturated, which the head alone cannot say once it has moved since.
-    pub(crate) sat_rows: u32,
     /// The lumped atmosphere: water aloft, with no position in the world. Filled by
     /// evaporation, transpiration and the outlet's export under a closed budget
     /// ([`Config::closed_water_budget`]) and emptied by showers; always zero under the
@@ -842,20 +885,14 @@ pub struct World {
     /// when no outlet marks it. Read once, by [`crate::hydrate::hydrate`].
     #[serde(default)]
     pub(crate) lake_datum_y: Option<u32>,
-    /// **A cache, not state:** the void cells that hold free water, and the porous cells
-    /// that hold pore water — the active sets the water phases iterate instead of the
-    /// grid (`design/7_Research/voxel-tick-profile-2026-09-18.md`). Maintained by the
-    /// store primitives that write the arrays; **not serialized**, so a decoded world
-    /// rebuilds them on its first step, and equality is set equality.
+    /// **A cache, not state:** the void cells that hold free water — the active set the
+    /// free-water phases iterate instead of the grid
+    /// (`design/7_Research/voxel-tick-profile-2026-09-18.md`). Maintained by the store
+    /// primitives that write the array; **not serialized**, so a decoded world rebuilds it
+    /// on its first step, and equality is set equality. (The pore water's own sets went with
+    /// the per-voxel pore store: the soil buckets keep their drainable runs themselves.)
     #[serde(skip)]
     pub(crate) wet: crate::sparse::CellSet,
-    #[serde(skip)]
-    pub(crate) damp: crate::sparse::CellSet,
-    /// **A cache, not state:** the porous cells whose pore water is over their material's
-    /// field capacity — the cells `drain` can move water out of (package D), a subset of
-    /// `damp`. Maintained by the same pore primitives and rebuilt with the other two.
-    #[serde(skip)]
-    pub(crate) drainable: crate::sparse::CellSet,
     /// **A cache, not state:** every column's void runs, derived from `material` alone.
     /// Rebuilt lazily when [`World::terrain_version`] moves and never otherwise. Not
     /// serialized, so a decoded world starts dirty. World-owned rather than thread-local:
@@ -1181,9 +1218,8 @@ impl World {
         let mut world = World {
             material: vec![Material::Air; n],
             free: vec![0.0; n],
-            pore: vec![0.0; n],
+            soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
-            sat_rows: 0,
             atmosphere_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
@@ -1196,8 +1232,6 @@ impl World {
             lake_drain: Vec::new(),
             lake_datum_y: None,
             wet: crate::sparse::CellSet::default(),
-            damp: crate::sparse::CellSet::default(),
-            drainable: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
@@ -1206,6 +1240,8 @@ impl World {
             config,
         };
         let report = crate::generate::landform(&mut world);
+        // The soil buckets of the terrain the generator built, every layer empty.
+        world.soil = crate::soil::Soil::build(&world.config, &world.material);
         world.aquifer_m3 = world
             .config
             .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
@@ -1248,11 +1284,11 @@ impl World {
                 material[config.index(x, 0, z)] = Material::Bedrock;
             }
         }
+        let soil = crate::soil::Soil::build(&config, &material);
         let mut world = World {
             free: vec![0.0; n],
-            pore: vec![0.0; n],
+            soil,
             aquifer_m3: 0.0,
-            sat_rows: 0,
             atmosphere_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
@@ -1265,8 +1301,6 @@ impl World {
             lake_drain: Vec::new(),
             lake_datum_y: None,
             wet: crate::sparse::CellSet::default(),
-            damp: crate::sparse::CellSet::default(),
-            drainable: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
@@ -1356,7 +1390,7 @@ impl World {
             config: &self.config,
             material: &self.material,
             free: &self.free,
-            pore: &self.pore,
+            soil: Some(&self.soil),
             tick: self.tick,
             terrain_version: self.terrain_version,
             ledger: &self.ledger,
@@ -1497,10 +1531,7 @@ impl World {
 
     /// Pore water held in soil and rock, cubic metres.
     pub fn pore_m3(&self) -> f64 {
-        (0..self.config.cells())
-            .map(|i| self.pore[i] * self.config.materials.pore_capacity(self.material[i]))
-            .sum::<f64>()
-            * self.config.voxel_volume()
+        self.soil.total_m3(&self.config.materials)
     }
 
     /// Void cells holding free water.
@@ -1569,6 +1600,25 @@ impl World {
         crate::water::withdraw_pores(self, cells, gave);
     }
 
+    /// Add at most `vol` m³ of pore water at cell `i`: to the soil bucket its row lies in,
+    /// capped by that bucket's room. Nothing in the saturated zone (full by rule) or in a cell
+    /// with no pore space. Returns what it took. For the founding inventory
+    /// ([`crate::hydrate`]); the running world moves pore water only through its phases and
+    /// commands.
+    pub(crate) fn add_pore_at(&mut self, i: usize, vol: f64) -> f64 {
+        let plane = self.config.width as usize * self.config.depth as usize;
+        let (col, y) = (i % plane, (i / plane) as u32);
+        let mats = self.config.materials;
+        let col = self.soil.soil_col(col);
+        let Some(r) = self.soil.locate(col, y) else {
+            return 0.0;
+        };
+        match self.soil.row_slot(&mats, r, y) {
+            crate::soil::RowSlot::Layer { k, .. } => self.soil.add(&mats, r, k, vol),
+            crate::soil::RowSlot::Saturated => 0.0,
+        }
+    }
+
     /// Rebuild the water active sets from the arrays, which is the only thing that can
     /// re-establish them after a snapshot, generation, or any other direct write. One
     /// full scan; the step calls it when a set says it is stale.
@@ -1583,23 +1633,19 @@ impl World {
         let height = self.config.height as usize;
         // Every height uses column masks; short columns retain one word.
         self.wet.reset_columns(n, plane);
-        self.damp.reset_columns(n, plane);
-        self.drainable.reset_columns(n, plane);
         for y in 0..height {
             for col in 0..plane {
                 let i = y * plane + col;
                 if !self.material[i].is_solid() && self.free[i] > 0.0 {
                     self.wet.insert_at(y, col);
                 }
-                if self.config.materials.pore_capacity(self.material[i]) > 0.0 && self.pore[i] > 0.0
-                {
-                    self.damp.insert_at(y, col);
-                }
-                if crate::water::drains(self, i) {
-                    self.drainable.insert_at(y, col);
-                }
             }
         }
+        // The soil buckets follow the terrain: a world whose material was written directly
+        // has its runs re-derived here, each row's water carried across.
+        self.soil.ensure(&self.config, &self.material);
+        // The drainable marks are a cache a decoded world does not carry.
+        self.soil.refresh_drainable(&self.config.materials);
     }
 
     /// Build the void-run geometry cache if the terrain has moved since it was built, or if
@@ -1701,11 +1747,10 @@ impl World {
         for (name, len) in [
             ("material", self.material.len()),
             ("free", self.free.len()),
-            ("pore", self.pore.len()),
         ] {
             ensure!(len == n, "{name} has {len} entries, not one per cell ({n})");
         }
-        for (name, store) in [("free", &self.free), ("pore", &self.pore)] {
+        for (name, store) in [("free", &self.free)] {
             if let Some((i, bad)) = store
                 .iter()
                 .copied()
@@ -1721,18 +1766,10 @@ impl World {
                 "free[{i}] is {}, but {m:?} holds no free water",
                 self.free[i]
             );
-            ensure!(
-                self.config.materials.pore_capacity(m) > 0.0 || self.pore[i] == 0.0,
-                "pore[{i}] is {}, but {m:?} has no pore space",
-                self.pore[i]
-            );
         }
-        ensure!(
-            self.sat_rows <= self.config.height,
-            "the saturated zone covers {} rows of a world {} tall",
-            self.sat_rows,
-            self.config.height
-        );
+        // The buckets are built for this terrain and this layering, every layer holds what
+        // its pore space can, and the saturated zone fits the world.
+        self.soil.validate(&self.config, &self.material)?;
         ensure!(
             self.aquifer_m3.is_finite() && self.aquifer_m3 >= 0.0,
             "the aquifer store is {}, not a volume",

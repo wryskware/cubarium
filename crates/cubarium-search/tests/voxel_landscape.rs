@@ -102,7 +102,7 @@ fn frozen_water_does_not_move_during_a_landscape_episode() {
             .expect("the episode completes");
     let (before, after) = (prepared.world().view(), sim.world().view());
     assert_eq!(after.free, before.free, "no free water moved");
-    assert_eq!(after.pore, before.pore, "no pore water moved");
+    assert_eq!(after.soil(), before.soil(), "no pore water moved");
 }
 
 #[test]

@@ -97,14 +97,16 @@ fn a_head_rise_across_rows_moves_exactly_their_pore_room() {
     assert_eq!(w.view().aquifer_m3, still, "no crossing, no transfer");
 }
 
-/// **A head fall moves nothing at the crossing** — the rows it leaves keep their full pores
-/// that step — and then those rows drain down to their field capacity into the aquifer under
-/// them: the aquifer gets back exactly the water above field capacity of the cells the head
-/// left, which is what the old per-step fill left them to as well.
+/// **A head fall moves nothing at the crossing** — the rows it leaves join the soil buckets
+/// above them full, and no water enters or leaves the aquifer that step — and then drainage
+/// takes everything above field capacity down into the aquifer under them: the aquifer gets
+/// back exactly the water the soil held over its field capacity once the rows had left the
+/// zone, and no row is left over field capacity.
 #[test]
 fn a_head_fall_leaves_the_rows_to_drain_back_to_the_aquifer() {
     let (width, depth) = (3u32, 2u32);
-    let mut w = slab(width, depth, 24, 14, 1e4, 1.0);
+    let top = 14u32;
+    let mut w = slab(width, depth, 24, top, 1e4, 1.0);
     water::water_table(&mut w, 1);
     let high = rows_under(&w, w.aquifer_head_m());
     let drop = w.config().aquifer_volume_for_head(1.0)
@@ -112,24 +114,30 @@ fn a_head_fall_leaves_the_rows_to_drain_back_to_the_aquifer() {
     w.apply(Command::ChargeAquifer { volume_m3: -drop });
     let low = rows_under(&w, w.aquifer_head_m());
     assert_eq!(low + 2, high, "fixture: the head fell two rows");
-    let before = w.view().aquifer_m3;
+    let (before, stored) = (w.view().aquifer_m3, w.view().stored_m3());
     water::water_table(&mut w, 1);
-    assert_eq!(w.view().aquifer_m3, before, "the fall itself moves nothing");
-    assert_eq!(w.view().pore_at(0, low, 0), 1.0, "the row it left is still full");
+    assert_eq!(w.view().aquifer_m3, before, "the fall itself moves no aquifer water");
+    assert!((w.view().stored_m3() - stored).abs() <= 1e-15 * stored, "nor any water at all");
+    // What the soil holds over field capacity now that the rows are out of the zone.
+    let fc = w.config().materials.field_capacity(Material::Soil);
+    let over: f64 = (0..width as i64)
+        .flat_map(|x| (0..depth).map(move |z| (x, z)))
+        .flat_map(|(x, z)| (low..=top).map(move |y| (x, y, z)))
+        .map(|(x, y, z)| (w.view().pore_at(x, y, z) - fc).max(0.0) * unit(&w))
+        .sum();
+    assert!(over > 0.0, "fixture: the rows that left hold water over field capacity");
     for _ in 0..4000 {
         water::drain(&mut w, 1);
         water::water_table(&mut w, 1);
     }
-    let fc = w.config().materials.field_capacity(Material::Soil);
-    for y in low..high {
+    for y in low..=top {
         let p = w.view().pore_at(0, y, 0);
-        assert!((p - fc).abs() < 1e-9, "row {y} drained to {p}, not field capacity {fc}");
+        assert!(p <= fc + 1e-9, "row {y} still holds {p}, over field capacity {fc}");
     }
     let back = w.view().aquifer_m3 - before;
-    let want = f64::from(width * depth * (high - low)) * (1.0 - fc) * unit(&w);
     assert!(
-        (back - want).abs() <= 1e-9 * want,
-        "the aquifer got back {back}, the excess over field capacity is {want}"
+        (back - over).abs() <= 1e-9 * over,
+        "the aquifer got back {back}, the water over field capacity was {over}"
     );
 }
 
@@ -209,4 +217,123 @@ fn the_books_close_through_rain_a_dry_spell_and_roots_drinking() {
     assert!(w.view().ledger.transpiration_out > 0.0, "the roots drank");
     assert!(w.view().ledger.rain_in > 0.0, "it rained");
     assert!(w.view().ledger.evaporation_out > 0.0, "it dried");
+}
+
+// ------------------------------------------------------------- WATER-TABLE (b): the buckets
+
+/// One column of soil rows `1..=top` over bedrock, every row holding `fill` of its pore
+/// space, the head at zero (no saturated zone).
+fn wet_column(top: u32, fill: f64) -> World {
+    let mut w = slab(1, 1, 32, top, 0.35, 0.0);
+    let u = unit(&w);
+    for y in 1..=top {
+        // Free water into the air above the run, then infiltrated: the commands only.
+        w.apply(Command::AddWater { x: 0, y: top + 1, z: 0, volume_m3: fill * u });
+        for _ in 0..400 {
+            water::infiltrate(&mut w, cubarium_voxel::DT / 4.0, 1);
+            water::drain(&mut w, 1);
+            if w.view().free_at(0, top + 1, 0) == 0.0 {
+                break;
+            }
+        }
+        let _ = y;
+    }
+    w
+}
+
+/// **A root's withdrawal debits the soil buckets by exactly what the root received**, in a
+/// single-row top layer and in a deep layer many rows thick, and touches nothing else: the
+/// aquifer and the free water stand still and the books close.
+#[test]
+fn a_root_withdrawal_debits_the_buckets_by_exactly_what_it_received() {
+    let mut w = wet_column(20, 0.5);
+    let (free, aquifer) = (w.pooled_m3(), w.view().aquifer_m3);
+    let top = w.config().index(0, 20, 0);
+    let deep = w.config().index(0, 6, 0);
+    assert!(w.view().pore(top) > 0.0 && w.view().pore(deep) > 0.0, "fixture: both rows hold water");
+    let before = w.pore_m3();
+    let mut gave = Vec::new();
+    w.withdraw_pores(&[(top, 1e-6), (deep, 3e-6)], &mut gave);
+    let received: f64 = gave.iter().sum();
+    assert!((gave[0] - 1e-6).abs() < 1e-18 && (gave[1] - 3e-6).abs() < 1e-18, "{gave:?}");
+    assert!(
+        (before - w.pore_m3() - received).abs() <= 1e-15 * before,
+        "the buckets lost {}, the roots received {received}",
+        before - w.pore_m3()
+    );
+    assert_eq!((w.pooled_m3(), w.view().aquifer_m3), (free, aquifer), "nothing else moved");
+    assert!((w.view().ledger.transpiration_out - received).abs() < 1e-18);
+    assert!(w.view().total_residual().abs() < 1e-12, "residual {}", w.view().total_residual());
+    // A withdrawal asking for more than a bucket holds gets the bucket's water, no more.
+    let all = w.pore_m3();
+    w.withdraw_pores(&[(top, 1.0)], &mut gave);
+    assert!(gave[0] > 0.0 && gave[0] < all, "capped by its bucket: {}", gave[0]);
+    assert_eq!(w.view().pore(top), 0.0, "the top bucket gave everything");
+}
+
+/// **Infiltration into a bucket never exceeds its capacity**: a deep pond over a soil run
+/// soaks in for a long while, and no row ever reads over full, the pond loses exactly what the
+/// soil gains, and the run's water never passes the pore space it has.
+#[test]
+fn infiltration_never_fills_a_bucket_past_its_capacity() {
+    let mut w = slab(1, 1, 32, 10, 0.35, 0.0);
+    let u = unit(&w);
+    w.apply(Command::AddWater { x: 0, y: 11, z: 0, volume_m3: w.config().voxel_volume() });
+    w.apply(Command::AddWater { x: 0, y: 12, z: 0, volume_m3: w.config().voxel_volume() });
+    let total = w.pooled_m3() + w.pore_m3();
+    for _ in 0..4000 {
+        for _ in 0..4 {
+            water::infiltrate(&mut w, cubarium_voxel::DT / 4.0, 1);
+            water::fall(&mut w, 1);
+        }
+        water::drain(&mut w, 1);
+        for y in 1..=10 {
+            let p = w.view().pore_at(0, y, 0);
+            assert!(p <= 1.0, "row {y} reads {p}");
+        }
+        assert!(w.pore_m3() <= 10.0 * u * (1.0 + 1e-12), "the run holds {} of {}", w.pore_m3(), 10.0 * u);
+    }
+    // Soil on bedrock drains to the aquifer, so count it too.
+    let now = w.pooled_m3() + w.pore_m3() + w.view().aquifer_m3;
+    assert!((now - total).abs() <= 1e-12 * total, "{now} against {total}");
+    assert!(w.pore_m3() > 0.0 && w.pooled_m3() < 2.0 * w.config().voxel_volume(), "the pond soaked in");
+}
+
+/// **A drip into a roofed void conserves**: soil over field capacity roofing an air pocket
+/// drips into it, and the pocket gains exactly what the soil lost.
+#[test]
+fn a_drip_into_a_roofed_void_conserves() {
+    let mut w = slab(1, 1, 32, 12, 0.35, 0.0);
+    // Carve a pocket at rows 3..=4 under rows 5..=12 of soil.
+    for y in 3..=4 {
+        w.apply(Command::SetMaterial { x: 0, y, z: 0, material: Material::Air });
+    }
+    // Wet the roofing soil from above until water reaches the pocket.
+    let pocket = |w: &World| (3..=4).map(|y| w.view().free_at(0, y, 0)).sum::<f64>() * w.config().voxel_volume();
+    for _ in 0..200 {
+        w.apply(Command::AddWater { x: 0, y: 13, z: 0, volume_m3: w.config().voxel_volume() });
+        for _ in 0..100 {
+            w.step_with(1);
+        }
+        if pocket(&w) > 0.0 {
+            break;
+        }
+    }
+    assert!(pocket(&w) > 0.0, "fixture: the soil over the pocket never wetted through");
+    let soil_before = w.pore_m3();
+    let (pocket_before, above_before) = (pocket(&w), w.view().free_at(0, 13, 0));
+    let aquifer_before = w.view().aquifer_m3;
+    for _ in 0..2000 {
+        water::drain(&mut w, 1);
+    }
+    let dripped = pocket(&w) - pocket_before;
+    assert!(dripped > 0.0, "nothing dripped");
+    let lost = soil_before - w.pore_m3();
+    let to_aquifer = w.view().aquifer_m3 - aquifer_before;
+    assert_eq!(w.view().free_at(0, 13, 0), above_before, "drainage moves no free water above");
+    assert!(
+        (lost - dripped - to_aquifer).abs() <= 1e-15 * soil_before.max(1e-9),
+        "the soil lost {lost}, the pocket gained {dripped}, the aquifer {to_aquifer}"
+    );
+    assert!(w.view().total_residual().abs() < 1e-12, "residual {}", w.view().total_residual());
 }

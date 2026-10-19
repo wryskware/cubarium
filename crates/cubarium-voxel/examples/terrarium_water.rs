@@ -94,8 +94,8 @@ fn main() {
         let pore: f64 = v
             .material
             .iter()
-            .zip(v.pore)
-            .map(|(m, p)| v.config.materials.pore_capacity(*m) * p)
+            .enumerate()
+            .map(|(i, m)| v.config.materials.pore_capacity(*m) * v.pore(i))
             .sum::<f64>()
             * cell;
         println!(

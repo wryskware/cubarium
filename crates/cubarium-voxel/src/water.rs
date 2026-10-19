@@ -19,21 +19,23 @@
 //!    free-water surface, limited by the water there. Water under a roof does not
 //!    evaporate.
 //! 3. **`water_substeps` free-water substeps**, each in this order: *infiltrate* (free
-//!    water into the porous cell directly below it, the **receiving** cell's material
-//!    setting the rate at its own `conductivity_m_per_s` across the cell face,
-//!    `K * cell_area * sub_dt`), then *fall* (every void cell hands its water to the void cell below
+//!    water into the soil bucket of the run whose top row is directly below it, the
+//!    **receiving** run's material setting the rate at its own `conductivity_m_per_s`
+//!    across the cell face, `K * cell_area * sub_dt`), then *fall* (every void cell hands its water to the void cell below
 //!    while that has room, one cell per substep), then *[`exchange`]* (every wet cell
 //!    offers water to its four horizontal neighbours and the cell below, driven by the
 //!    difference in column head).
-//! 4. **Drainage**: pore water above the cell's own `field_capacity` moves down — into
-//!    the pore space below, into the aquifer where a porous cell sits on bedrock or on
-//!    the foundation, or as a drip into free water where a porous cell roofs a void. A
-//!    voxel inside the saturated zone is skipped: it has nowhere lower to go. The
-//!    **donor** cell's material sets both the threshold and the rate (its own
-//!    `conductivity_m_per_s` across the cell face). This is field-capacity
-//!    drainage, not "saturated soil only": rock above its field capacity drips too, just
-//!    very slowly, and soil stops draining at `field_capacity` rather than at zero —
-//!    that fraction is the retained water ecology gets to read.
+//! 4. **Drainage**: pore water lives in **soil buckets** per (column, soil run, layer)
+//!    ([`crate::soil`], WATER-TABLE (b)), and water above a layer's own `field_capacity`
+//!    moves down — into the layer below, into the aquifer where a run sits on bedrock, on
+//!    the foundation or on the saturated zone, as a drip into free water where a run roofs
+//!    a void, or into the top of the run of another material under it. A layer inside the
+//!    saturated zone is skipped: it has nowhere lower to go. The run's material sets both
+//!    the threshold and the rate (its own `conductivity_m_per_s` across one cell face).
+//!    This is field-capacity drainage, not "saturated soil only": rock above its field
+//!    capacity drips too, just very slowly, and soil stops draining at `field_capacity`
+//!    rather than at zero — that fraction is the retained water ecology gets to read. A
+//!    run's top two layers are single rows, so near the surface this is the old cell rule.
 //! 5. **Water table**: every permeable voxel whose centre lies at or below the aquifer's
 //!    head is saturated **by rule** — the rows the table has reached hold full pores, and
 //!    water moves between them and the aquifer only when the head crosses a row — and the
@@ -162,13 +164,13 @@
 //!   (package P). There is no pressure solve: head reaches `HEAD_PASSES` cells a substep.
 //! - **Water above the level is not carried down at once.** A film running down a slope
 //!   descends a cell per substep.
-//! - **`f64` stores.** `free` and `pore` are `f64` fractions, so an internal transfer
-//!   debits its source exactly what it credited its destination. There is no
+//! - **`f64` stores.** `free` is an `f64` fraction and the soil buckets `f64` volumes, so
+//!   an internal transfer debits its source exactly what it credited its destination. There is no
 //!   quantization term: the ledger residual `stored - initial_stored - net_in` is the
 //!   raw conservation error and nothing corrects it.
 
-use cubarium_rules::water::column::{Ground, Table, seep_demand};
-use cubarium_rules::water::host::{self, Exec, Water};
+use cubarium_rules::water::column::{Ground, Table};
+use cubarium_rules::water::host::{self, Exec};
 
 use crate::material::REFERENCE_VOXEL_M;
 use crate::world::MASK_ROWS;
@@ -264,20 +266,6 @@ fn free_room_m3(w: &World, i: usize) -> f64 {
     }
 }
 
-fn pore_m3(w: &World, i: usize) -> f64 {
-    w.pore[i] * voxel(w) * w.config.materials.pore_capacity(w.material[i])
-}
-
-#[cfg(test)]
-fn pore_room_m3(w: &World, i: usize) -> f64 {
-    let cap = w.config.materials.pore_capacity(w.material[i]);
-    if cap <= 0.0 {
-        0.0
-    } else {
-        (1.0 - w.pore[i]).max(0.0) * voxel(w) * cap
-    }
-}
-
 fn add_free(w: &mut World, i: usize, vol: f64) -> f64 {
     if vol <= 0.0 || w.material[i].is_solid() {
         return 0.0;
@@ -301,43 +289,6 @@ fn take_free(w: &mut World, i: usize, vol: f64) -> f64 {
     moved
 }
 
-fn add_pore(w: &mut World, i: usize, vol: f64) -> f64 {
-    let cap = w.config.materials.pore_capacity(w.material[i]);
-    if vol <= 0.0 || cap <= 0.0 {
-        return 0.0;
-    }
-    let (after, moved) = cubarium_rules::water::fill(w.pore[i], vol, voxel(w) * cap);
-    w.pore[i] = after;
-    w.damp.set(i, after > 0.0);
-    w.drainable.set(i, drains(w, i));
-    moved
-}
-
-fn take_pore(w: &mut World, i: usize, vol: f64) -> f64 {
-    let cap = w.config.materials.pore_capacity(w.material[i]);
-    if vol <= 0.0 || cap <= 0.0 {
-        return 0.0;
-    }
-    let (after, moved) = cubarium_rules::water::empty(w.pore[i], vol, voxel(w) * cap);
-    w.pore[i] = after;
-    w.damp.set(i, after > 0.0);
-    w.drainable.set(i, drains(w, i));
-    moved
-}
-
-/// Whether `drain` can move pore water out of cell `i`: a porous, permeable cell holding
-/// more than its material's field capacity (package D's set). The same arithmetic as the
-/// drain's own `excess > 0` test, so the set and the phase can never disagree about a cell.
-pub(crate) fn drains(w: &World, i: usize) -> bool {
-    let m = w.material[i];
-    let cap = w.config.materials.pore_capacity(m);
-    if cap <= 0.0 || w.pore[i] <= 0.0 || w.config.materials.permeability_per_s(m) <= 0.0 {
-        return false;
-    }
-    let unit = cap * w.config.voxel_volume();
-    pore_m3(w, i) - w.config.materials.field_capacity(m) * unit > 0.0
-}
-
 /// Hand water a loss phase took out of the in-world stores to wherever this world's
 /// budget sends it, and book the deposit.
 ///
@@ -359,42 +310,6 @@ fn release(w: &mut World, volume: f64) {
     }
     w.atmosphere_m3 += volume;
     w.ledger.atmosphere_in += volume;
-}
-
-/// Which store a transfer touches at one end. The world-level transfer is the test
-/// oracles' now; the phases move water through `cubarium_rules::water::column`.
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Store {
-    Free,
-    Pore,
-}
-
-/// Move at most `vol` from one cell's store to another's, crediting the destination
-/// with what it gained and debiting the source with exactly that same volume.
-#[cfg(test)]
-fn transfer(w: &mut World, from: (usize, Store), to: (usize, Store), vol: f64) -> f64 {
-    let have = match from {
-        (i, Store::Free) => free_m3(w, i),
-        (i, Store::Pore) => pore_m3(w, i),
-    };
-    let room = match to {
-        (i, Store::Free) => free_room_m3(w, i),
-        (i, Store::Pore) => pore_room_m3(w, i),
-    };
-    let want = cubarium_rules::water::transfer_want(vol, have, room);
-    if want <= 0.0 {
-        return 0.0;
-    }
-    let got = match to {
-        (i, Store::Free) => add_free(w, i, want),
-        (i, Store::Pore) => add_pore(w, i, want),
-    };
-    let _ = match from {
-        (i, Store::Free) => take_free(w, i, got),
-        (i, Store::Pore) => take_pore(w, i, got),
-    };
-    got
 }
 
 // ---------------------------------------------------------------- geometry helpers
@@ -562,8 +477,7 @@ pub fn begin(world: &mut World) {
 /// that may be called on its own.
 fn ensure_sets(world: &mut World) {
     let n = world.config.cells();
-    if world.wet.needs_rebuild(n) || world.damp.needs_rebuild(n) || world.drainable.needs_rebuild(n)
-    {
+    if world.wet.needs_rebuild(n) || !world.soil.built_for(&world.config) {
         world.rebuild_active_sets();
     }
 }
@@ -755,21 +669,13 @@ pub fn fall(w: &mut World, threads: usize) {
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Fall);
     crate::voxel_phase!(Fall, {
         let dt = DT;
-        column_phase(w, threads, ColumnPhase::Fall, dt);
+        fall_phase(w, threads, dt);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
 }
 
 // ---------------------------------------------------------------- the column phases
-
-/// Which of the phases that move water only up and down a column [`column_phase`] runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColumnPhase {
-    Fall,
-    Infiltrate,
-    Drain,
-}
 
 /// Every material, in the order of its discriminant: what [`grounds`] is indexed by.
 const MATERIALS: [Material; 4] = [
@@ -826,9 +732,9 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
     f(Exec::serial())
 }
 
-/// The column-mask phases run through `cubarium_rules::water::host` on `threads`
-/// ([`with_exec`]), with contiguous words for every column at every height.
-fn column_phase(w: &mut World, threads: usize, phase: ColumnPhase, dt: f64) -> f64 {
+/// [`fall`] through `cubarium_rules::water::host` on `threads` ([`with_exec`]), with
+/// contiguous words for every column at every height: free water and its wet set alone.
+fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
     let grid = cubarium_rules::water::Grid {
         width: w.config.width as usize,
@@ -838,51 +744,20 @@ fn column_phase(w: &mut World, threads: usize, phase: ColumnPhase, dt: f64) -> f
     let plane = grid.plane();
     let table = grounds(&w.config, dt);
     let voxel = w.config.voxel_volume();
-    let voxel_m = w.config.voxel_m;
-    let level = w.config.aquifer_head_m(w.aquifer_m3);
-    let World {
-        material,
-        free,
-        pore,
-        wet,
-        damp,
-        drainable,
-        ..
-    } = w;
+    let World { material, free, wet, .. } = w;
     let material: &[Material] = material;
     let ground = |i: usize| table[material[i] as usize];
-
-    let (deltas, volume) = with_exec(plane, threads, |exec| {
-        let water = Water {
+    let delta = with_exec(plane, threads, |exec| {
+        host::fall_free(
+            exec,
             grid,
             voxel,
             free,
-            pore,
-            wet: wet.columns_mut().expect("water sets use column masks"),
-            damp: damp.columns_mut().expect("water sets use column masks"),
-            drainable: drainable
-                .columns_mut()
-                .expect("water sets use column masks"),
-        };
-        match phase {
-            ColumnPhase::Fall => (host::fall(exec, water, &ground), 0.0),
-            ColumnPhase::Infiltrate => (host::infiltrate(exec, water, &ground), 0.0),
-            ColumnPhase::Drain => host::drain(exec, water, &ground, voxel_m, level),
-        }
+            wet.columns_mut().expect("water sets use column masks"),
+            &ground,
+        )
     });
-    wet.adjust(deltas[0]);
-    damp.adjust(deltas[1]);
-    drainable.adjust(deltas[2]);
-    volume
-}
-
-/// Whether the centre of row `y` lies at or below the water table `table`, in metres
-/// above `y = 0`. The centre, not the floor: a voxel counts as part of the saturated
-/// zone once the table has reached the middle of it.
-#[cfg(test)]
-#[inline]
-fn submerged(c: &Config, y: u32, table: f64) -> bool {
-    (y as f64 + 0.5) * c.voxel_m <= table
+    wet.adjust(delta);
 }
 
 /// The water table: the aquifer and the world exchanging water according to head.
@@ -935,86 +810,34 @@ pub fn water_table(w: &mut World, threads: usize) {
         let height = w.config.height as usize;
         let t = Table::new(table, w.config.voxel_m, height);
         let band = if table > 0.0 { t.band as u32 } else { 0 };
+        let mats = w.config.materials;
         // A fall: the rows above the head leave the zone, and drainage takes them from here.
-        w.sat_rows = w.sat_rows.min(band);
+        w.soil.lower_sat_rows(&mats, band);
         if !(table > 0.0) {
             return;
         }
         #[cfg(feature = "profile")]
         crate::profile::add(
             crate::profile::Count::WaterTableCells,
-            u64::from(band - w.sat_rows) * u64::from(w.config.depth) * u64::from(w.config.width),
+            u64::from(band - w.soil.sat_rows) * u64::from(w.config.depth) * u64::from(w.config.width),
         );
         // What the aquifer gives up is accumulated and debited once: subtracting a
         // microlitre from a store of tens of cubic metres forty thousand times is forty
         // thousand roundings against the store's own ulp; one subtraction is one.
         let charged = w.aquifer_m3;
         let mut taken = 0.0;
-        while w.sat_rows < band {
-            let (got, whole) = saturate_row(w, w.sat_rows as usize, charged - taken);
+        while w.soil.sat_rows < band {
+            let (got, whole) = w.soil.raise_sat_row(&mats, charged - taken);
             taken += got;
             if !whole {
                 break;
             }
-            w.sat_rows += 1;
         }
         taken += seep(w, &t, charged - taken);
         w.aquifer_m3 = (charged - taken).max(0.0);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
-}
-
-/// Whether the water table holds cell `i`'s pores full by rule: a permeable porous cell in
-/// a row the table has saturated ([`World::sat_rows`]).
-#[inline]
-pub(crate) fn saturated(w: &World, i: usize) -> bool {
-    let plane = w.config.width as usize * w.config.depth as usize;
-    let m = w.material[i];
-    i / plane < w.sat_rows as usize
-        && w.config.materials.pore_capacity(m) > 0.0
-        && w.config.materials.permeability_per_s(m) > 0.0
-}
-
-/// Top every permeable porous cell of row `y` up to full out of `budget` m³ of aquifer, in
-/// index order. Returns what it took and whether the whole row is now full.
-fn saturate_row(w: &mut World, y: usize, budget: f64) -> (f64, bool) {
-    let plane = w.config.width as usize * w.config.depth as usize;
-    let mut taken = 0.0;
-    let mut whole = true;
-    for i in y * plane..(y + 1) * plane {
-        let m = w.material[i];
-        if w.config.materials.pore_capacity(m) <= 0.0
-            || w.config.materials.permeability_per_s(m) <= 0.0
-        {
-            continue;
-        }
-        let (got, full) = fill_from_aquifer(w, i, budget - taken);
-        taken += got;
-        whole &= full;
-    }
-    (taken, whole)
-}
-
-/// Fill one porous cell toward a full pore store out of `budget` m³, which the caller
-/// debits from the aquifer. A cell the budget covers is set to exactly full and the volume
-/// is its exact room, so the transfer is exact; one it does not cover takes the whole
-/// budget. Returns what it took and whether the cell is full.
-fn fill_from_aquifer(w: &mut World, i: usize, budget: f64) -> (f64, bool) {
-    let unit = w.config.materials.pore_capacity(w.material[i]) * voxel(w);
-    let room = (1.0 - w.pore[i]).max(0.0) * unit;
-    if room <= 0.0 {
-        return (0.0, true);
-    }
-    let budget = budget.max(0.0);
-    if budget >= room {
-        w.pore[i] = 1.0;
-        w.damp.set(i, true);
-        w.drainable.set(i, drains(w, i));
-        (room, true)
-    } else {
-        (add_pore(w, i, budget), false)
-    }
 }
 
 /// The seepage half of [`water_table`] over the seep sites under the table's seep rows, in
@@ -1026,26 +849,32 @@ fn seep(w: &mut World, t: &Table, budget: f64) -> f64 {
     let sites = sites.ensure(w);
     // Sites are in index order, so those under the seep rows are a prefix.
     let end = sites.cells.partition_point(|&i| (i as usize) < t.seep_top * plane);
-    let table = grounds(&w.config, w.water_dt());
+    let dt = w.water_dt();
     let voxel = w.config.voxel_volume();
+    let mats = w.config.materials;
     let mut taken = 0.0;
     for &i in &sites.cells[..end] {
         let i = i as usize;
         let y = i / plane;
-        let want = {
-            let World { material, free, pore, .. } = &mut *w;
-            let mut none = cubarium_rules::water::column::Words::default();
-            let material: &[Material] = material;
-            let ground = |k: usize| table[material[k] as usize];
-            let c = cubarium_rules::water::column::Cells {
-                free: &mut **free,
-                pore: &mut **pore,
-                sets: &mut none,
-                voxel,
-                plane,
-            };
-            seep_demand(&c, i, t.level(y), y + 1 == height, &ground)
-        };
+        let level = t.level(y);
+        // A cell already at the table's level takes nothing; only a surface seeps (a cell
+        // with water standing over it is under that water's own pressure); and only
+        // saturated ground under it seeps (unsaturated soil takes the water itself).
+        if w.free[i] >= level {
+            continue;
+        }
+        if y + 1 < height {
+            let above = i + plane;
+            if !w.material[above].is_solid() && w.free[above] > 1e-9 {
+                continue;
+            }
+        }
+        if w.soil.fill(&mats, i % plane, (y - 1) as u32) < 1.0 - 1e-9 {
+            continue;
+        }
+        let support = w.material[i - plane];
+        let room = (level - w.free[i]) * voxel;
+        let want = pore_flux_m3(support, &w.config, dt).min(room).max(0.0);
         let want = want.min((budget - taken).max(0.0));
         if want > 0.0 {
             taken += add_free(w, i, want);
@@ -1103,27 +932,44 @@ impl std::fmt::Debug for SeepSites {
 }
 
 /// **A root's withdrawal from one cell** ([`Command::WithdrawPore`], [`World::withdraw_pores`]):
-/// at most `volume` m³, capped by the pore water in the cell. Inside the saturated zone
-/// ([`saturated`]) the water comes out of the aquifer, which is what holds those pores full
-/// by rule, and the cell stays full; only what the aquifer cannot pay comes out of the cell,
-/// and then its row leaves the zone until the table tops it up again. Returns what moved.
+/// at most `volume` m³ out of the soil bucket the cell lies in ([`crate::soil`]), capped by
+/// that bucket's water. A bucket is well mixed, so a root reaching any of its rows draws on
+/// all of it: the cap is the bucket, not the row's share, which is what lets the plant
+/// layer's per-cell plan (each cell bounded by its own share above the wilting point before
+/// anything is withdrawn) come out the same in any order. With the default layering the top
+/// two buckets are single rows, so there the cap is the cell's own water as it always was.
+/// Inside the saturated zone the water comes out of the aquifer, which is what holds those
+/// rows full by rule, and the row stays full; only what the aquifer cannot pay comes out of
+/// the soil, and then the zone falls to that row first. Returns what moved.
 pub(crate) fn take_root_water(w: &mut World, i: usize, volume: f64) -> f64 {
-    if !saturated(w, i) {
-        return take_pore(w, i, volume);
+    if !(volume > 0.0) {
+        return 0.0;
     }
-    let cap = volume.min(pore_m3(w, i)).max(0.0);
-    let from_aquifer = cap.min(w.aquifer_m3);
-    w.aquifer_m3 -= from_aquifer;
-    let rest = cap - from_aquifer;
-    if rest <= 0.0 {
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let (col, y) = (i % plane, (i / plane) as u32);
+    let mats = w.config.materials;
+    let Some(r) = w.soil.locate(w.soil.soil_col(col), y) else {
+        return 0.0;
+    };
+    let unit = mats.pore_capacity(w.soil.run(r).material) * w.config.voxel_volume();
+    let mut from_aquifer = 0.0;
+    let mut want = volume;
+    if w.soil.row_slot(&mats, r, y) == crate::soil::RowSlot::Saturated {
+        let cap = volume.min(unit);
+        from_aquifer = cap.min(w.aquifer_m3);
+        w.aquifer_m3 -= from_aquifer;
+        want = cap - from_aquifer;
+        if want <= 0.0 {
+            return from_aquifer;
+        }
+        // The aquifer is short: the zone falls to this row, and the rest comes out of the
+        // row's own water.
+        w.soil.lower_sat_rows(&mats, y);
+    }
+    let crate::soil::RowSlot::Layer { k, .. } = w.soil.row_slot(&mats, r, y) else {
         return from_aquifer;
-    }
-    let got = take_pore(w, i, rest);
-    if got > 0.0 {
-        let plane = w.config.width as usize * w.config.depth as usize;
-        w.sat_rows = w.sat_rows.min((i / plane) as u32);
-    }
-    from_aquifer + got
+    };
+    from_aquifer + w.soil.take(&mats, r, k, want)
 }
 
 /// Scratch buffers for [`exchange`], reused for the life of the thread so the phase
@@ -2172,42 +2018,282 @@ fn scan_column(
     }
 }
 
-/// Free water into the pores of the permeable cell directly below it, the **receiving**
-/// cell's material setting the rate, over `dt` (the substep). Over the wet cells at the
-/// start of the call, per column (`cubarium_rules::water::column::infiltrate`): source and
-/// destination are a void cell and the porous cell under it, so the columns are
-/// independent and split across `threads` like [`fall`].
+/// Free water into the soil bucket under it: each wet cell at the start of the call that
+/// stands on the top row of a permeable soil run offers its water to that run's top layer
+/// ([`crate::soil`]), at the run material's own flux across the cell face over `dt` (the
+/// substep), capped by the layer's room. The top layer is the run's top row with the default
+/// layering, so this is the old cell-to-cell infiltration exactly; a saturated top row
+/// (inside the water table's zone) has no room. Every transfer is inside one column, so the
+/// columns are split across `threads` ([`bucket_columns`]).
 pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Infiltrate);
     crate::voxel_phase!(Infiltrate, {
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Count::InfiltrateCells, w.wet.len() as u64);
-        column_phase(w, threads, ColumnPhase::Infiltrate, dt);
+        ensure_sets(w);
+        let flux = MATERIALS.map(|m| pore_flux_m3(m, &w.config, dt));
+        let delta: isize = bucket_columns(w, threads, |b| {
+            let mut delta = 0isize;
+            for j in 0..b.chunk.columns() {
+                let col = b.chunk.first + j;
+                let runs = b.chunk.runs(j);
+                if runs.is_empty() {
+                    continue;
+                }
+                for k in 0..b.words {
+                    // The word as it stands before this word's cells move: infiltration only
+                    // takes water away, so no cell it wets is visited.
+                    let mut bits = b.wet[j * b.words + k];
+                    while bits != 0 {
+                        let y = k * MASK_ROWS + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if y == 0 {
+                            continue;
+                        }
+                        let Some(r) = runs.clone().find(|&r| usize::from(b.chunk.slots[r].run.hi) == y - 1)
+                        else {
+                            continue;
+                        };
+                        let slot = &mut b.chunk.slots[r];
+                        let material = slot.run.material;
+                        if b.mats.permeability_per_s(material) <= 0.0 {
+                            continue;
+                        }
+                        let i = y * b.plane + col;
+                        let f = b.free.get(i);
+                        if f <= 0.0 {
+                            continue;
+                        }
+                        let want = (f * b.voxel).min(flux[material as usize]).min(b.geo.room(b.mats, slot, 0));
+                        let got = b.geo.add_raw(b.mats, slot, 0, want);
+                        if got <= 0.0 {
+                            continue;
+                        }
+                        b.geo.mark(b.mats, slot);
+                        let (after, _) = cubarium_rules::water::empty(f, got, b.voxel);
+                        b.free.set(i, after);
+                        if after <= 0.0 {
+                            b.wet[j * b.words + k] &= !(1u128 << (y % MASK_ROWS));
+                            delta -= 1;
+                        }
+                    }
+                }
+            }
+            delta
+        })
+        .into_iter()
+        .sum();
+        w.wet.adjust(delta);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
 }
 
-/// Pore water above the cell's field capacity moves down (see the module doc, step 4), over
-/// the **drainable** set — the porous cells over their field capacity (package D) — per
-/// column, bottom-up (`cubarium_rules::water::column::drain`): a cell only gains pore water
-/// from the cell above it, which its column's walk reaches later, so none is over capacity
-/// when visited that was not over it at the start. The table is read as it stands at the
-/// start of the step: a voxel inside the saturated zone has nowhere lower to drain to.
-/// Columns split across `threads`; what they hand the aquifer is summed.
+/// What one worker of [`bucket_columns`] is handed: its chunk of soil columns, those
+/// columns' wet words, and read access to the rest of the world. `free` is shared by every
+/// worker, but each touches only its own columns' cells.
+struct BucketCols<'a, 'c> {
+    chunk: &'a mut crate::soil::ColChunk<'c>,
+    geo: crate::soil::Geo,
+    wet: &'a mut [u128],
+    words: usize,
+    plane: usize,
+    voxel: f64,
+    free: &'a SharedF64s<'a>,
+    material: &'a [Material],
+    mats: &'a crate::material::Materials,
+}
+
+/// A per-cell `f64` array shared by the workers of a column phase: its own memory viewed as
+/// `AtomicU64`s holding the floats' bits (`cubarium_rules::water::host`'s pattern). Each
+/// worker reads and writes only its own columns' cells, so the relaxed accesses never race;
+/// the atomics are what lets safe code say so.
+struct SharedF64s<'a>(&'a [std::sync::atomic::AtomicU64]);
+
+impl SharedF64s<'_> {
+    #[inline(always)]
+    fn get(&self, i: usize) -> f64 {
+        f64::from_bits(self.0[i].load(std::sync::atomic::Ordering::Relaxed))
+    }
+    #[inline(always)]
+    fn set(&self, i: usize, v: f64) {
+        self.0[i].store(v.to_bits(), std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Soil columns per worker task in [`bucket_columns`]: a layout number, not a knob. The
+/// chunks are the same whatever the thread count, so the phases' sums come out the same.
+const BUCKET_GRAIN: usize = 256;
+
+/// `f` over every chunk of [`BUCKET_GRAIN`] soil columns — on the water pool when
+/// [`pooled`], else on the calling thread — and the chunks' results in column order.
+fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut BucketCols<'_, '_>) -> R + Sync) -> Vec<R> {
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let words = (w.config.height as usize).div_ceil(MASK_ROWS);
+    let voxel = w.config.voxel_volume();
+    let World { soil, wet, free, material, config, .. } = w;
+    let mats = &config.materials;
+    let material: &[Material] = material;
+    let free = SharedF64s(std::sync::atomic::AtomicU64::from_mut_slice(bytemuck::cast_slice_mut::<f64, u64>(free)));
+    let wet = wet.columns_mut().expect("water sets use column masks");
+    let (geo, mut chunks) = soil.column_chunks(BUCKET_GRAIN);
+    let mut parts: Vec<(&mut crate::soil::ColChunk<'_>, &mut [u128])> = Vec::with_capacity(chunks.len());
+    let mut rest: &mut [u128] = wet;
+    for chunk in chunks.iter_mut() {
+        let (head, tail) = rest.split_at_mut(chunk.columns() * words);
+        parts.push((chunk, head));
+        rest = tail;
+    }
+    let run = |(chunk, wet): (&mut crate::soil::ColChunk<'_>, &mut [u128])| {
+        f(&mut BucketCols { chunk, geo, wet, words, plane, voxel, free: &free, material, mats })
+    };
+    #[cfg(feature = "parallel")]
+    if pooled(plane, threads) {
+        use rayon::prelude::*;
+        let pool = cubarium_rules::water::host::pool(threads);
+        return pool.install(|| parts.into_par_iter().map(run).collect());
+    }
+    let _ = threads;
+    parts.into_iter().map(run).collect()
+}
+
+/// **Drainage**, bucket by bucket (see the module doc, step 4): water above a layer's field
+/// capacity moves down out of it at the run material's flux across one cell face over the
+/// water step — into the layer below; out of the run's bottom into the aquifer where it sits
+/// on the saturated zone, on bedrock or on the foundation; as a drip into the void it roofs;
+/// or into the top of the run of another material under it. A layer whose rows all lie
+/// under the water table has nowhere lower to go and is skipped.
+///
+/// Over the runs holding water above field capacity at the start of the call, column by
+/// column, lowest run first, and each run's layers bottom-up, so a layer only gains water
+/// from above after its own turn: water moves at most one layer a step, as it moved at most
+/// one cell a step before the buckets. With the default layering the top two layers are
+/// single rows, so near the surface this is the old cell rule. Every transfer is inside one
+/// column, so the columns split across `threads`; what they hand the aquifer is summed in
+/// column order.
 pub fn drain(w: &mut World, threads: usize) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Drain);
     crate::voxel_phase!(Drain, {
-        #[cfg(feature = "profile")]
-        crate::profile::add(crate::profile::Count::DrainCells, w.drainable.len() as u64);
+        ensure_sets(w);
         let dt = w.water_dt();
-        let gained = column_phase(w, threads, ColumnPhase::Drain, dt);
+        let t = Table::new(
+            w.config.aquifer_head_m(w.aquifer_m3),
+            w.config.voxel_m,
+            w.config.height as usize,
+        );
+        let flux = MATERIALS.map(|m| pore_flux_m3(m, &w.config, dt));
+        let results = bucket_columns(w, threads, |b| {
+            let (mut gained, mut delta, mut visited) = (0.0, 0isize, 0u64);
+            for j in 0..b.chunk.columns() {
+                let col = b.chunk.first + j;
+                for r in b.chunk.runs(j) {
+                    if !b.chunk.slots[r].drainable {
+                        continue;
+                    }
+                    visited += 1;
+                    let (g, d) = drain_run(b, &t, &flux, col, j, r);
+                    gained += g;
+                    delta += d;
+                }
+            }
+            (gained, delta, visited)
+        });
+        let mut gained = 0.0;
+        let mut delta = 0isize;
+        #[cfg(feature = "profile")]
+        let mut visited = 0u64;
+        for (g, d, _v) in results {
+            gained += g;
+            delta += d;
+            #[cfg(feature = "profile")]
+            {
+                visited += _v;
+            }
+        }
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Count::DrainCells, visited);
+        w.wet.adjust(delta);
         w.aquifer_m3 += gained;
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// [`drain`] of one run (local slot `r` of chunk column `j`, world column `col`): what the
+/// aquifer gained and the change in wet cells.
+fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; 4], col: usize, j: usize, r: usize) -> (f64, isize) {
+    let (geo, mats) = (b.geo, b.mats);
+    let run = b.chunk.slots[r].run;
+    if mats.permeability_per_s(run.material) <= 0.0 {
+        return (0.0, 0);
+    }
+    let flux = flux[run.material as usize];
+    let layers = b.chunk.slots[r].layers as usize;
+    let (mut gained, mut delta) = (0.0, 0isize);
+    let mut below_run: Option<usize> = None;
+    for k in (0..layers).rev() {
+        let slot = &b.chunk.slots[r];
+        let (n, low, high) = geo.unsat(mats, slot, k);
+        if n == 0 || t.submerged(high as usize) {
+            continue;
+        }
+        let excess = geo.excess(mats, slot, k);
+        if excess <= 0.0 {
+            continue;
+        }
+        let want = excess.min(flux);
+        let below = (k + 1..layers).find(|&q| geo.unsat(mats, slot, q).0 > 0);
+        if let Some(q) = below {
+            let (_, _, top_q) = geo.unsat(mats, slot, q);
+            let slot = &mut b.chunk.slots[r];
+            if t.submerged(top_q as usize) {
+                // Reaching the water table: what drains recharges the aquifer.
+                gained += geo.take_raw(slot, k, want);
+            } else {
+                let got = geo.add_raw(mats, slot, q, want);
+                geo.take_raw(slot, k, got);
+            }
+            continue;
+        }
+        // The run's bottom.
+        if low > u32::from(run.lo) || low == 0 {
+            // On the saturated zone, or on the foundation.
+            gained += geo.take_raw(&mut b.chunk.slots[r], k, want);
+            continue;
+        }
+        let y_under = low as usize - 1;
+        let under = y_under * b.plane + col;
+        let m_under = b.material[under];
+        if (t.submerged(y_under) && mats.pore_capacity(m_under) > 0.0) || m_under == Material::Bedrock {
+            gained += geo.take_raw(&mut b.chunk.slots[r], k, want);
+        } else if !m_under.is_solid() {
+            // A drip into the void the run roofs.
+            let f = b.free.get(under);
+            let v = want.min((1.0 - f).max(0.0) * b.voxel);
+            if v > 0.0 {
+                let (after, got) = cubarium_rules::water::fill(f, v, b.voxel);
+                b.free.set(under, after);
+                if f <= 0.0 && after > 0.0 {
+                    b.wet[j * b.words + y_under / MASK_ROWS] |= 1u128 << (y_under % MASK_ROWS);
+                    delta += 1;
+                }
+                geo.take_raw(&mut b.chunk.slots[r], k, got);
+            }
+        } else if let Some(rb) = b.chunk.runs(j).find(|&q| u32::from(b.chunk.slots[q].run.hi) + 1 == low) {
+            // Into the top of the run of another material under it (always a lower slot).
+            let (lower, upper) = b.chunk.slots.split_at_mut(r);
+            let got = geo.add_raw(mats, &mut lower[rb], 0, want);
+            geo.take_raw(&mut upper[0], k, got);
+            below_run = Some(rb);
+        }
+    }
+    geo.mark(mats, &mut b.chunk.slots[r]);
+    if let Some(rb) = below_run {
+        geo.mark(mats, &mut b.chunk.slots[rb]);
+    }
+    (gained, delta)
 }
 
 /// What comes out of the spring cell: the aquifer's own head-driven seep, and — under the
@@ -2630,41 +2716,70 @@ fn rain_pulse(w: &mut World, volume_m3: f64) -> f64 {
 /// water. What does not fit is displaced to the nearest void with room, and only volume
 /// with no reachable room at all is booked as [`crate::Ledger::displaced_out`].
 fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
-    let water = free_m3(w, i) + pore_m3(w, i);
+    ensure_sets(w);
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let (col, y) = (i % plane, i / plane);
+    let mats = w.config.materials;
+    let soil_col = w.soil.soil_col(col);
+    // Every row's pore water in this column, before the edit; the edited cell's own comes
+    // out of it and travels with the cell.
+    let mut rows = Vec::new();
+    w.soil.column_water(&mats, soil_col, &mut rows);
+    let held = free_m3(w, i) + rows[y];
+    rows[y] = 0.0;
     w.material[i] = material;
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
     w.free[i] = 0.0;
-    w.pore[i] = 0.0;
-    // The one place outside the store primitives that writes the arrays, so the one place
-    // that has to keep the active sets honest itself: an edited cell holds nothing until
-    // the material below decides what it can keep.
+    // The one place outside the store primitives that writes the free array, so the one
+    // place that has to keep the wet set honest itself.
     w.wet.remove(i);
-    w.damp.remove(i);
-    w.drainable.remove(i);
-    let held = water;
-    let mut water = water;
-    if saturated(w, i) {
-        // A permeable cell made inside the saturated zone is full by rule: it keeps what
-        // fits of its own water and the aquifer pays the rest, or — if it cannot — its row
-        // leaves the zone until the table can top it up.
-        let kept = add_pore(w, i, water);
-        water -= kept;
-        let (got, full) = fill_from_aquifer(w, i, w.aquifer_m3);
-        w.aquifer_m3 = (w.aquifer_m3 - got).max(0.0);
-        if !full {
-            let plane = w.config.width as usize * w.config.depth as usize;
-            w.sat_rows = w.sat_rows.min((i / plane) as u32);
+
+    let porous = mats.pore_capacity(material) > 0.0;
+    let unit = mats.pore_capacity(material) * w.config.voxel_volume();
+    let mut water = held;
+    // A permeable cell made inside the saturated zone is full by rule: it keeps what fits of
+    // its own water and the aquifer pays the rest — or, if it cannot, the zone falls to this
+    // row first and the cell is an ordinary one.
+    let in_zone = porous
+        && mats.permeability_per_s(material) > 0.0
+        && (y as u32) < w.soil.sat_rows;
+    let mut full_by_rule = false;
+    if in_zone {
+        let keep = water.min(unit);
+        let need = unit - keep;
+        if need <= w.aquifer_m3 {
+            w.aquifer_m3 -= need;
+            water -= keep;
+            full_by_rule = true;
+        } else {
+            w.soil.lower_sat_rows(&mats, y as u32);
+            // The rows the zone left are this column's too: read them again, the edited
+            // cell's still travelling with it.
+            w.soil.column_water(&mats, soil_col, &mut rows);
+            rows[y] = 0.0;
         }
+    }
+    {
+        let World { soil, config, material: terrain, .. } = &mut *w;
+        soil.replace_column(config, terrain, soil_col, &rows);
     }
     if water <= 0.0 {
         return held;
     }
 
-    let kept = if material.is_solid() {
-        add_pore(w, i, water)
-    } else {
+    let kept = if porous && !full_by_rule {
+        match w.soil.locate(soil_col, y as u32) {
+            Some(r) => match w.soil.row_slot(&mats, r, y as u32) {
+                crate::soil::RowSlot::Layer { k, .. } => w.soil.add(&mats, r, k, water.min(unit)),
+                crate::soil::RowSlot::Saturated => 0.0,
+            },
+            None => 0.0,
+        }
+    } else if !material.is_solid() {
         add_free(w, i, water)
+    } else {
+        0.0
     };
     let mut left = water - kept;
     if left > 1e-15 {
@@ -3886,190 +4001,6 @@ mod exchange_geometry_tests {
         }
     }
 }
-/// **The drainable set** (package D): `drain` walks the porous cells over their field
-/// capacity instead of every damp cell. A pure optimisation, so the oracle is the drain it
-/// replaced, kept here verbatim over the damp set.
-#[cfg(test)]
-mod drain_set_tests {
-    use super::{
-        DT, Store, begin, drains, evaporate, exchange, fall, infiltrate, outlet, pore_m3, rain,
-        rows_of, spring, submerged, take_pore, transfer, water_table,
-    };
-    use crate::{Command, Config, Material, World};
-
-    /// The drain before package D: every damp cell, ascending.
-    fn drain_by_damp_scan(w: &mut World) {
-        let c = w.config.clone();
-        let plane = c.width as usize * c.depth as usize;
-        let table = c.aquifer_head_m(w.aquifer_m3);
-        {
-            let (mut bits, mut cells, mut rows) = (Vec::new(), Vec::new(), Vec::new());
-            w.damp.sorted_into(&mut bits, &mut cells);
-            rows_of(&cells, plane, &mut rows);
-            for k in 0..cells.len() {
-                let (i, y) = (cells[k], rows[k]);
-                if submerged(&c, y, table) {
-                    continue;
-                }
-                let m = w.material[i];
-                let cap = w.config.materials.pore_capacity(m);
-                if cap <= 0.0 || w.pore[i] <= 0.0 || w.config.materials.permeability_per_s(m) <= 0.0
-                {
-                    continue;
-                }
-                let unit = cap * c.voxel_volume();
-                let excess = pore_m3(w, i) - w.config.materials.field_capacity(m) * unit;
-                if excess <= 0.0 {
-                    continue;
-                }
-                let want = excess.min(super::pore_flux_m3(m, &c, DT));
-                if y == 0 {
-                    let lost = take_pore(w, i, want);
-                    w.aquifer_m3 += lost;
-                    continue;
-                }
-                let below = i - plane;
-                match w.material[below] {
-                    Material::Bedrock => {
-                        let lost = take_pore(w, i, want);
-                        w.aquifer_m3 += lost;
-                    }
-                    Material::Air => {
-                        transfer(w, (i, Store::Pore), (below, Store::Free), want);
-                    }
-                    _ => {
-                        transfer(w, (i, Store::Pore), (below, Store::Pore), want);
-                    }
-                }
-            }
-        }
-    }
-
-    /// `water::step`, with the oracle's drain in it.
-    fn step_by_damp_scan(w: &mut World) {
-        begin(w);
-        rain(w);
-        evaporate(w);
-        let substeps = w.config.water_substeps.max(1);
-        for _ in 0..substeps {
-            infiltrate(w, DT / substeps as f64, 1);
-            fall(w, 1);
-            exchange(w, 1);
-        }
-        drain_by_damp_scan(w);
-        water_table(w, 1);
-        spring(w);
-        outlet(w);
-        w.advance_tick();
-    }
-
-    fn set(w: &mut World, x: i64, y: u32, z: u32, material: Material) {
-        w.apply(Command::SetMaterial { x, y, z, material });
-    }
-
-    /// Soil and rock side by side over bedrock, a soil roof over an air pocket (a drip),
-    /// a water table half a metre up (the band the drain skips), rain on it all and a
-    /// pond poured on the soil.
-    fn fixture() -> World {
-        let mut w = World::empty(Config {
-            width: 6,
-            height: 8,
-            depth: 2,
-            voxel_m: 0.25,
-            seed: 7,
-            rain_m_per_s: 2e-4,
-            initial_aquifer_head_m: 0.5,
-            ..Config::default()
-        });
-        for z in 0..2 {
-            for x in 0..6i64 {
-                for y in 1..=4 {
-                    let m = if x >= 4 && y <= 3 {
-                        Material::Rock
-                    } else {
-                        Material::Soil
-                    };
-                    set(&mut w, x, y, z, m);
-                }
-            }
-            // The drip: an air pocket under the soil.
-            set(&mut w, 2, 2, z, Material::Air);
-        }
-        for x in 0..3 {
-            w.apply(Command::AddWater {
-                x,
-                y: 5,
-                z: 0,
-                volume_m3: 0.01,
-            });
-        }
-        w
-    }
-
-    /// The set is exactly the porous cells over their field capacity.
-    fn assert_drainable_is_true(w: &World, when: &str) {
-        let got = w.drainable.members();
-        let want: Vec<usize> = (0..w.config.cells()).filter(|&i| drains(w, i)).collect();
-        assert_eq!(got, want, "drainable set wrong {when}");
-    }
-
-    #[test]
-    fn the_drainable_set_drains_exactly_as_the_damp_scan_did() {
-        let mut fast = fixture();
-        let mut reference = fast.clone();
-        let mut drained_ticks = 0;
-        for tick in 0..300 {
-            if tick == 100 {
-                // Mid-run material edits: wet soil to rock, rock to soil, soil to air.
-                for w in [&mut fast, &mut reference] {
-                    set(w, 1, 3, 0, Material::Rock);
-                    set(w, 4, 2, 1, Material::Soil);
-                    set(w, 3, 4, 1, Material::Air);
-                }
-            }
-            if fast.drainable.len() != 0 {
-                drained_ticks += 1;
-            }
-            fast.step();
-            step_by_damp_scan(&mut reference);
-            assert_drainable_is_true(&fast, &format!("after tick {tick}"));
-            let worst = |a: &[f64], b: &[f64]| {
-                a.iter()
-                    .zip(b)
-                    .map(|(x, y)| (x - y).abs())
-                    .fold(0.0, f64::max)
-            };
-            assert!(
-                worst(&fast.pore, &reference.pore) <= 1e-15,
-                "pore diverged at tick {tick}"
-            );
-            assert!(
-                worst(&fast.free, &reference.free) <= 1e-15,
-                "free diverged at tick {tick}"
-            );
-            // What the drain hands the aquifer is summed per column before it reaches the
-            // store (the per-column rule, W2 of the parallel-water package), where the
-            // damp scan added each cell's share to the store in turn: the same sum,
-            // reassociated, so it agrees to rounding.
-            let aquifer = (fast.aquifer_m3 - reference.aquifer_m3).abs();
-            assert!(
-                aquifer <= 1e-12 * reference.aquifer_m3.abs().max(1.0),
-                "aquifer diverged at tick {tick} by {aquifer:e}"
-            );
-        }
-        // Fresh soil has to be rained up to its field capacity (0.65 of its pores) before
-        // it drains at all, so the first few dozen ticks are idle.
-        assert!(drained_ticks > 200, "the drain was idle: {drained_ticks}");
-        for w in [&fast, &reference] {
-            let r = w.view().stored_m3() - w.view().ledger.expected_stored();
-            assert!(r.abs() < 1e-12, "residual {r}");
-        }
-    }
-}
-
-/// **Still water settles** (package P): what one column's stack sends across one face into
-/// one neighbouring column is capped at what that face would send from a single row, so a
-/// deep interface levels instead of swapping the two columns' levels every substep.
 #[cfg(test)]
 mod settle_tests {
     use super::{exchange, fall};
@@ -4375,8 +4306,14 @@ mod spread_tests {
         assert!(residual(&w).abs() < 1e-12);
     }
 
-    /// Rain in films on a staircase of rock and soil — much of it shallower than the
-    /// threshold, some of it deeper — conserves water.
+    /// Rain in films on a staircase of rock, soil and bare bedrock steps — much of it
+    /// shallower than the threshold, some of it deeper — conserves water.
+    ///
+    /// The bedrock steps are WATER-TABLE (b)'s: rock and soil take a sub-threshold film in
+    /// the substep it lands, so before the buckets the only films left under the threshold
+    /// at the end were rounding residues of infiltration (a cell left at 1e-18 after giving
+    /// its water), which the buckets no longer leave. A film on bedrock has nowhere to soak
+    /// to and stays, so the rule is exercised by real films.
     #[test]
     fn a_shower_of_films_conserves_water() {
         let mut w = World::empty(Config {
@@ -4385,32 +4322,31 @@ mod spread_tests {
         });
         for x in 0..8i64 {
             for y in 1..=(x as u32 % 4) {
-                rock(
-                    &mut w,
-                    x,
-                    y,
-                    if y == 1 {
-                        Material::Soil
-                    } else {
-                        Material::Rock
-                    },
-                );
+                let material = if x % 4 == 3 && y == x as u32 % 4 {
+                    Material::Bedrock
+                } else if y == 1 {
+                    Material::Soil
+                } else {
+                    Material::Rock
+                };
+                rock(&mut w, x, y, material);
             }
         }
+        let mut thin_seen = 0;
         for tick in 0..200 {
             let per_column = if tick % 5 == 0 { 30.0 } else { 0.3 } * threshold();
             w.apply(Command::RainPulse {
                 volume_m3: 8.0 * per_column,
             });
             w.step();
+            thin_seen += w
+                .free
+                .iter()
+                .filter(|&&f| f > 0.0 && f < threshold())
+                .count();
         }
-        let thin = w
-            .free
-            .iter()
-            .filter(|&&f| f > 0.0 && f < threshold())
-            .count();
         assert!(
-            thin > 0,
+            thin_seen > 0,
             "no film under the threshold: the rule went unexercised"
         );
         assert!(residual(&w).abs() < 1e-12, "residual {}", residual(&w));
@@ -5154,7 +5090,6 @@ mod units_tests {
 /// a row mask runs the same per-column rules over several words. Tolerances, never bits.
 #[cfg(test)]
 mod pool_tests {
-    use super::drains;
     use crate::{Command, Config, Material, Preset, World};
 
     /// The shipped `small` ring with a shower starting now.
@@ -5184,31 +5119,20 @@ mod pool_tests {
     fn totals(w: &World) -> [f64; 3] {
         let v = w.config.voxel_volume();
         let free = w.free.iter().sum::<f64>() * v;
-        let pore = (0..w.config.cells())
-            .map(|i| w.pore[i] * w.config.materials.pore_capacity(w.material[i]))
-            .sum::<f64>()
-            * v;
+        let pore = w.soil.total_m3(&w.config.materials);
         [free, pore, w.aquifer_m3]
     }
 
-    /// The three sets hold exactly the cells the arrays say they should.
+    /// The wet set holds exactly the cells the free array says it should, and the soil's
+    /// drainable runs exactly the runs over their field capacity.
     fn assert_sets_are_true(w: &World, when: &str) {
         let n = w.config.cells();
         let wet: Vec<usize> = (0..n)
             .filter(|&i| !w.material[i].is_solid() && w.free[i] > 0.0)
             .collect();
-        let damp: Vec<usize> = (0..n)
-            .filter(|&i| w.config.materials.pore_capacity(w.material[i]) > 0.0 && w.pore[i] > 0.0)
-            .collect();
-        let drainable: Vec<usize> = (0..n).filter(|&i| drains(w, i)).collect();
         assert_eq!(w.wet.members(), wet, "wet set {when}");
-        assert_eq!(w.damp.members(), damp, "damp set {when}");
-        assert_eq!(w.drainable.members(), drainable, "drainable set {when}");
-        assert_eq!(
-            (w.wet.len(), w.damp.len(), w.drainable.len()),
-            (wet.len(), damp.len(), drainable.len()),
-            "set counts {when}"
-        );
+        assert_eq!(w.wet.len(), wet.len(), "wet count {when}");
+        assert!(w.soil.drainable_is_true(&w.config.materials), "drainable runs {when}");
     }
 
     /// Every phase split across four workers — the exchange, fall, infiltration, drainage
@@ -5314,17 +5238,19 @@ mod pool_tests {
                 worst(&tall.free[..rows], &short.free) <= 1e-9,
                 "tick {tick}: free"
             );
-            assert!(
-                worst(&tall.pore[..rows], &short.pore) <= 1e-9,
-                "tick {tick}: pore"
-            );
+            let (pt, ps): (Vec<f64>, Vec<f64>) =
+                (0..rows).map(|i| (tall.view().pore(i), short.view().pore(i))).unzip();
+            assert!(worst(&pt, &ps) <= 1e-9, "tick {tick}: pore");
             assert!((tall.aquifer_m3 - short.aquifer_m3).abs() <= 1e-12);
         }
         assert!(tall.wet.columns().is_some(), "131 rows use column masks");
         assert_sets_are_true(&tall, "after 150 ticks");
         // The rain soaked in, drained, and reached the aquifer.
-        assert!(tall.drainable.len() > 0, "nothing is draining");
-        assert!(tall.pore.iter().any(|&p| p > 0.5), "the soil never wetted");
+        assert!(tall.soil.drainable_runs().count() > 0, "nothing is draining");
+        assert!(
+            (0..tall.config.cells()).any(|i| tall.view().pore(i) > 0.5),
+            "the soil never wetted"
+        );
     }
 }
 

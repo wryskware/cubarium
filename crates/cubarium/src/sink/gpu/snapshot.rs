@@ -5,22 +5,24 @@
 //! # The three pieces
 //!
 //! - **[`PackSnapshot`]**: one tick's copy. It owns everything the packer reads, except
-//!   the two dense water grids, which are far too large to copy every tick (a wide world's
-//!   free and pore water are 63 MB each):
+//!   the dense free-water grid, which is far too large to copy every tick (a wide world's
+//!   is 63 MB):
 //!   - **free water** travels as the world's wet set and the values there. Free water is
 //!     zero outside the wet set (it is the set of void cells holding free water), so the
 //!     list is the whole grid. A world whose set is not trusted yet (loaded, not stepped)
 //!     sends its whole grid once.
-//!   - **pore water** travels as one window of the grid per snapshot: a sweep that covers
-//!     the grid once every [`crate::voxel::PackConfig::pore_sweep`] snapshots, as the Godot
-//!     feed's `pore_sweep` does. Soil wetness on screen catches up over that many ticks.
-//!     A new world or a terrain edit sends the whole grid.
+//!   - **pore water** is the world's soil buckets (`cubarium_voxel::soil`, WATER-TABLE
+//!     (b)), a few numbers per soil run, copied whole. The pack still compares only one
+//!     window of the grid per snapshot against what it drew: a sweep that covers the grid
+//!     once every [`crate::voxel::PackConfig::pore_sweep`] snapshots, as the Godot feed's
+//!     `pore_sweep` does, so soil wetness on screen catches up over that many ticks. A new
+//!     world or a terrain edit owes the whole grid.
 //!   - the terrain (material) is shared, not copied, while it stands still: one `Arc` per
 //!     terrain version.
 //! - **[`SnapshotCopier`]**: fills snapshots from the live world, on the simulation's
 //!   thread. It keeps the sweep's cursor and the terrain's `Arc`.
-//! - **[`Mirror`]**: the pack's side. It keeps the dense grids the snapshots update (its own
-//!   free and pore water), and makes the views the packer reads: the same
+//! - **[`Mirror`]**: the pack's side. It keeps the dense free-water grid the snapshots update
+//!   and the latest soil buckets, and makes the views the packer reads: the same
 //!   [`VoxelView`], [`FloraView`] and [`FaunaView`] the live world would give, over the
 //!   snapshot's data.
 //!
@@ -52,10 +54,10 @@ pub struct PackSnapshot {
     wet_free: Vec<f64>,
     wet_trusted: bool,
     free_all: Vec<f64>,
-    /// Pore water: `(start, len)` ranges of world indices, and their values one after the
-    /// other.
+    /// Pore water: the soil buckets, and the `(start, len)` ranges of world indices this
+    /// snapshot's sweep owes the pack.
     pore_ranges: Vec<(usize, usize)>,
-    pore: Vec<f64>,
+    soil: cubarium_voxel::soil::Soil,
     /// A mirror has taken this snapshot in. One that was never taken in and is filled again
     /// keeps its pore windows (and takes the new one too), so no window is lost.
     applied: bool,
@@ -135,7 +137,7 @@ impl Default for PackSnapshot {
             wet_trusted: false,
             free_all: Vec::new(),
             pore_ranges: Vec::new(),
-            pore: Vec::new(),
+            soil: cubarium_voxel::soil::Soil::default(),
             applied: true,
             copy_ms: 0.0,
         }
@@ -262,9 +264,9 @@ impl SnapshotCopier {
             }
             self.cursor = (start + share) % n;
         }
-        snap.pore.clear();
-        for &(start, len) in &snap.pore_ranges {
-            snap.pore.extend_from_slice(&view.pore[start..start + len]);
+        match view.soil() {
+            Some(soil) => snap.soil.clone_from(soil),
+            None => snap.soil = cubarium_voxel::soil::Soil::default(),
         }
 
         let f = &mut snap.flora;
@@ -316,8 +318,8 @@ pub struct Mirror {
     /// Free water, dense, and the cells the last snapshot set (to clear before the next).
     free: Vec<f64>,
     set: Vec<usize>,
-    /// Pore water, dense.
-    pore: Vec<f64>,
+    /// The soil buckets of the last snapshot taken in.
+    soil: cubarium_voxel::soil::Soil,
     /// Pore ranges taken in since the last pack that landed; `None`, everything (a new
     /// grid). The packer compares only these against what it holds.
     owed: Option<Vec<(usize, usize)>>,
@@ -339,7 +341,6 @@ impl Mirror {
         let n = snap.world.material.len();
         if self.free.len() != n {
             self.free = vec![0.0; n];
-            self.pore = vec![0.0; n];
             self.set.clear();
             self.owed = None;
         }
@@ -357,10 +358,8 @@ impl Mirror {
             self.set.clear();
             self.set.extend((0..n).filter(|&i| self.free[i] != 0.0));
         }
-        let mut k = 0;
+        self.soil.clone_from(&snap.soil);
         for &(start, len) in &snap.pore_ranges {
-            self.pore[start..start + len].copy_from_slice(&snap.pore[k..k + len]);
-            k += len;
             if start == 0 && len == n {
                 self.owed = None;
             } else if let Some(owed) = &mut self.owed {
@@ -381,9 +380,8 @@ impl Mirror {
     /// The views over `snap` and this mirror's grids, as the live world's would be.
     pub fn views<'a>(&'a self, snap: &'a PackSnapshot) -> (VoxelView<'a>, FloraView<'a>, FaunaView<'a>) {
         let w = &snap.world;
-        let mut view = VoxelView::of_terrain(&w.config, &w.material, &w.ledger);
+        let mut view = VoxelView::of_terrain(&w.config, &w.material, &w.ledger).with_soil(&self.soil);
         view.free = &self.free;
-        view.pore = &self.pore;
         view.tick = w.tick;
         view.terrain_version = w.terrain_version;
         view.aquifer_m3 = w.aquifer_m3;
