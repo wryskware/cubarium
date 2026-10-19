@@ -112,7 +112,10 @@ impl Default for ColonyTable {
             worker_death_per_s: 1.39e-4,
             brood_s: 3600.0,
             sap_workers_per_m2: 0.4,
-            forage_m: 6.0,
+            // COLONY-REACH (2026-10-18): 6 m left 51-83 % of bellwing larvae out of every
+            // colony's reach on the wide world (vines far from crowns); 15 m brings it to ~0.1
+            // before any vine nest (runs/bw-colony/reach/).
+            forage_m: 15.0,
             vine_efficiency: 0.5,
             min_workers: 5.0,
             split_workers: 150.0,
