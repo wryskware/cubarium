@@ -112,6 +112,7 @@ pub use step::jump::{DropRule, WadeRule};
 pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
 mod par;
+mod route_l0;
 pub use pack::centre as pack_centre;
 pub use pack::den_reach_census;
 pub use pack::den_reach_components;
@@ -4494,6 +4495,10 @@ pub struct Fauna {
     /// ([`RouteCache`], ROUTE-GRAPH). Derived from the world, so not saved.
     #[serde(skip)]
     pack_routes: FxHashMap<usize, RouteCache>,
+    /// PATH-S2: the shared L0 the lineages' terrain graphs are read off ([`RouteL0Cache`]).
+    /// Derived from the world, so not saved.
+    #[serde(skip)]
+    route_l0: Option<RouteL0Cache>,
     /// ROUTE-GRAPH: the water on the support faces the walking graphs read once a tick
     /// ([`encounter::RouteWater`]), with the terrain key it was built on and the (world,
     /// layer) tick of its last read. Derived from the world, so not saved.
@@ -5014,6 +5019,20 @@ impl RouteCache {
     }
 }
 
+/// **PATH-S2: the shared L0 of the current terrain** ([`route_l0::SharedL0`]) every
+/// lineage's terrain graph is read off ([`Fauna::routes`]).
+#[derive(Clone, Debug)]
+pub(crate) struct RouteL0Cache {
+    /// The world and solid version it was built on ([`VoxelView::solid_cache_key`]).
+    key: (u64, u64),
+    l0: route_l0::SharedL0,
+    /// Each lineage's slot in it ([`Founder::index`]), once annotated.
+    slots: [Option<usize>; Founder::COUNT],
+    /// The lineages that read their graph on this terrain (bit [`Founder::index`]): the ones
+    /// the next terrain's L0 annotates in its first pass.
+    asked: u32,
+}
+
 /// ROUTE-GRAPH: the shared water read ([`encounter::RouteWater`]) and its keys.
 #[derive(Clone, Debug)]
 pub(crate) struct RouteWaterCache {
@@ -5120,6 +5139,12 @@ impl Fauna {
     ///   adult's wade depth, and the graph is re-derived only when a node's wadeability
     ///   changed.
     ///
+    /// PATH-S2: every lineage's terrain graph is read off one shared L0 per terrain
+    /// ([`RouteL0Cache`]). The first lineage to ask after a terrain change builds it, in one
+    /// pass for every lineage that read its graph on the terrain before (and itself); a
+    /// lineage asking later is annotated onto it then. Each lineage still takes its terrain
+    /// graph, and reads its water, when it first asks, as before.
+    ///
     /// So the graph handed out is a new `Arc` exactly when the graph changed (a terrain change
     /// that leaves it as it was keeps the old one), and the caches
     /// keyed on it (hunters' and packs' route fields, `Arc::ptr_eq`) are dropped then and
@@ -5131,6 +5156,9 @@ impl Fauna {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };
+        if let Some(l) = self.route_l0.as_mut().filter(|l| l.key == key) {
+            l.asked |= 1 << founder.index();
+        }
         let stats = &mut self.route_stats;
         if let Some(c) = self.pack_routes.get_mut(&founder.index())
             && c.terrain_key == key
@@ -5192,12 +5220,11 @@ impl Fauna {
             }
             return c.graph.clone();
         }
-        let phys = *self.config.founder(founder);
         let t0 = std::time::Instant::now();
         if self.route_water.as_ref().is_none_or(|w| w.key != key) {
             self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
         }
-        let mut terrain = self.config.walking_terrain(view, &phys);
+        let mut terrain = self.walking_terrain_on_l0(view, founder, key);
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
         }
@@ -5219,6 +5246,39 @@ impl Fauna {
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, keep, deep, checked: now, graph: graph.clone(), prev: None });
         graph
+    }
+
+    /// PATH-S2: lineage `founder`'s terrain graph ([`FaunaConfig::walking_terrain`]'s, node
+    /// for node) read off the shared L0 of the terrain keyed `key`: built now (in one pass for
+    /// the lineages that asked on the terrain before, and `founder`) when the terrain moved,
+    /// annotated with `founder` when it is not yet.
+    fn walking_terrain_on_l0(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) -> encounter::RouteTerrain {
+        let v = view.config.voxel_m;
+        let (clear, line) = (self.config.route_clearance_m, self.config.route_line_clearance_m);
+        let config = &self.config;
+        let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY);
+        if self.route_l0.as_ref().is_none_or(|l| l.key != key) {
+            let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | 1 << founder.index();
+            let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
+            let mut l0 = route_l0::SharedL0::new(view);
+            let got = l0.annotate(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
+            let mut slots = [None; Founder::COUNT];
+            for (f, s) in founders.iter().zip(got) {
+                slots[f.index()] = Some(s);
+            }
+            self.route_l0 = Some(RouteL0Cache { key, l0, slots, asked: 1 << founder.index() });
+        }
+        let l = self.route_l0.as_mut().expect("built above");
+        let slot = match l.slots[founder.index()] {
+            Some(s) => s,
+            None => {
+                let s = l.l0.annotate(view, &[lineage(founder)], 1)[0];
+                l.slots[founder.index()] = Some(s);
+                s
+            }
+        };
+        let phys = self.config.founder(founder);
+        encounter::RouteTerrain::from_l0(view, &l.l0, slot, phys.wade_depth_m(&phys.adult_body()))
     }
 
     /// ROUTE-GRAPH's readout: the terrain builds, water checks and re-derivations the walking
@@ -5382,6 +5442,7 @@ impl Fauna {
             seed_voids: Vec::new(),
             pack_events: Vec::new(),
             pack_routes: FxHashMap::default(),
+            route_l0: None,
             route_stats: RouteStats::default(),
             route_water: None,
             open_air: None,
@@ -5822,6 +5883,7 @@ impl Fauna {
             step::cap_fuel(self, i);
         }
         self.pack_routes.clear();
+        self.route_l0 = None;
         self.pack_paths.clear();
         self.den_paths.clear();
         self.open_air = None;
