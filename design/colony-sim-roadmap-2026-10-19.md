@@ -202,7 +202,7 @@ under lighter harvesting. If none does, fix the world through roles first, never
 ### P1: Vertical slice on the wide world (L)
 
 **In:**
-- A colony growing to 1–2 dozen colonists (Wrysk's first target; §8 Q1), plus a placeholder look
+- As many colonists as the wide world comfortably carries, "enough to get a sense" (§8 Q1, Q3), plus a placeholder look
   Wrysk approves. Needs come from gut, sleep and flight.
 - Jobs: fell, gather, hunt, dig, haul, build, craft, eat and sleep. A claim flag stops two colonists
   taking the same target.
@@ -397,6 +397,14 @@ Asked one at a time; recommendations are provisional.
   lanternjaw 5, perched seedporter 9 (incl. tail), loftstrider 28; the sim's body boxes are smaller
   (seedporter 0.2 m). Colonists are humanoid settlers by his picture; the look is his (a rough model and
   lineup were requested, COLONIST-ROUGH). At ~13 kg, 100 colonists eat roughly what 30 people would.
+- **Q3, where the first slice runs (2026-10-19): today's wide world and camera.** Wrysk: "sure that
+  works. we dont need to fit all 2 dozen on the wide map but enough to get a sense." So P1 holds as
+  many colonists as the strip comfortably carries, not the full 1–2 dozen.
+- **Resources (Wrysk, same message):** "plant food isnt the only resource they need tho. also like
+  wood and stone, and meat.. then maybe others depending on how the tech tree shapes out. we dont
+  currently have anything for ore deposits on the map for example, which would be a later thing."
+  P1's items (fruit, wood, stone, meat, a meal; water as a volume) match. Ore deposits are a later
+  map feature (a generator-placed rock material), shaped by the tech tree (P3).
 
 ## 9. Risks, and what not to build
 
