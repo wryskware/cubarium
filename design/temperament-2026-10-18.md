@@ -28,7 +28,7 @@ model is trained on its answers. Paid API calls need his go when it comes up.
 | 2 | Which traits | **three shared traits: bold–shy, social–loner, restless–patient** (Wrysk, 2026-10-18: "3 traits is a fine start"). Curiosity folds into the loner end (strays and loners are the same knobs, §1.2). Each species maps the three onto its own rule numbers (§1.2); the lanternjaw's global `hunt.*` knobs are scaled at their read sites |
 | 3 | How strong | **clearly visible, extremes about ±40%** (Wrysk, 2026-10-18: "works for me"). Each trait is a score in −1..+1 per animal (0 = today's rules) that scales its species' rule numbers up to ±40% (e.g. a hound's chase give-up 12–28 s around 20; a loftstrider's move-off 5–11 m around 8). My calls, his veto: founders spread over the whole range; a pup's nudge from its mother is about a tenth of the range. Both are knobs |
 | 4 | Do age and state shift it | **fixed for life** (Wrysk, 2026-10-18: "yeah A, fixed for life works."). The scores set each animal's baseline; the rules' existing state effects (hunger, wounds, age roaming, sleeping alone, §1.4) work on top. Learning from experience (a kicked animal turns shyer) is a possible later extra, not now |
-| 5 | Guard rails so the web holds | asked 2026-10-18 |
+| 5 | Guard rails | **the ±40% cap plus fresh blood** (Wrysk, 2026-10-18: "sg"). Scores never leave −1..+1; about 1 birth in 10 draws a fresh score instead of copying its mother, so small groups like the pack keep variety. Selection otherwise runs free; if the web breaks, fix the world, not the dials. A switch turns inheritance off (every birth fresh) as a fallback. Knobs: fresh share 0.1, the switch |
 
 ## 1. What the rules have today (TEMPER-MAP, 2026-10-18)
 
