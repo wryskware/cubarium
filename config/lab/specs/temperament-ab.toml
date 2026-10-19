@@ -1,0 +1,44 @@
+# TEMPERAMENT A/B (design/handoffs/temperament-2026-10-18.md, deliverable 6): the wide
+# terrarium on the temperament branch with every lineage's dials inert (off, the baseline:
+# today's rules exactly) against the same preset with them on (amplitude 0.4 per trait,
+# nudge 0.2, one birth in ten fresh). Same commit both arms; only the config differs
+# (modelled on colony-start's same-commit, two-config ab job). The repo's short check:
+# seeds 1-8, 2 world-hours, the early tripwire at minute 20.
+#
+# Read, per arm, from both stages' census.csv (early/<arm>/s*/ and continuation/<arm>/s*/):
+#   populations   founders_<lineage> (last row);
+#   calves killed calf_kills_chorister_loftstrider, kills_chorister_loftstrider (the Veilhound
+#                 is `chorister` in column names only);
+#   hounds kicked dead  kills_loftstrider_chorister;
+#   Veilhound diet      kills_chorister_<lineage> shares;
+#   (scripts/studies/calf-roam-read.py reads all of these per arm.)
+# and from each run's err.log the `temperament:` lines (start, every world-hour, end): per
+# lineage n, then mean and sd of bold, social, restless.
+name = "temperament-ab"
+kind = "ab"
+priority = -5
+config_path = "config/desktop/terrarium-wide.toml"
+expect = [
+    "fauna.founders.loftstrider.temperament.amplitude.bold",
+    "fauna.founders.loftstrider.temperament.amplitude.social",
+    "fauna.founders.loftstrider.temperament.amplitude.restless",
+    "fauna.founders.chorister.temperament.amplitude.bold",
+    "fauna.founders.frondgrazer.temperament.amplitude.restless",
+]
+expect_metric = ["asleep_frondgrazer", "asleep_loftstrider", "asleep_seedporter", "strikes"]
+seeds = "1-8"
+hours = 2
+threads = 3
+early_minute = 20
+est_h = 3
+hosts = ["desktop", "eidolon"]
+
+[arms.off]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament"
+commit = "ab5b49a4"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament/config/studies/temperament-ab/terrarium-wide-off.toml"
+
+[arms.on]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament"
+commit = "ab5b49a4"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temperament/config/studies/temperament-ab/terrarium-wide-on.toml"
