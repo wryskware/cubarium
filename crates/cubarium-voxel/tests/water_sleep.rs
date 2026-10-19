@@ -35,6 +35,9 @@ fn cfg(width: u32, height: u32, sleep: WaterSleep) -> Config {
         voxel_m: 1.0,
         seed: 7,
         water_sleep: sleep,
+        // The exchange's deadband (SLEEPING-WATER-R2), set here rather than read from the
+        // default: 2^-20 cells, far under `EPS`.
+        free_flow_deadband: 1.0 / (1u64 << 20) as f64,
         ..Config::default()
     }
 }
