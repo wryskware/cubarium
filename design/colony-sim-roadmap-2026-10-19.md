@@ -26,8 +26,8 @@ colonists and game UI.
 
 1. **Prove the hook before paying for scale.** A scripted harvester with no colonists tests whether
    taking from the world crashes it at rates a few colonists could reach, and whether it recovers.
-2. **Then a thin slice** on today's wide world (80 × 12 m) with today's camera. Three colonists
-   harvest, haul, eat and build. Every harvest is a booked transfer out of a stock the sim already
+2. **Then a thin slice** on today's wide world (80 × 12 m) with today's camera. A first group
+   (Wrysk's target: 1–2 dozen) harvest, haul, eat and build. Every harvest is a booked transfer out of a stock the sim already
    conserves.
 3. **Who owns what.** Colonists' bodies are a fauna lineage: they eat, sleep, flee, get hunted and
    die like the other animals. A new Rust colony layer owns items, stores, buildings, jobs and
@@ -202,7 +202,8 @@ under lighter harvesting. If none does, fix the world through roles first, never
 ### P1: Vertical slice on the wide world (L)
 
 **In:**
-- Three colonists, plus a placeholder look Wrysk approves. Needs come from gut, sleep and flight.
+- A colony growing to 1–2 dozen colonists (Wrysk's first target; §8 Q1), plus a placeholder look
+  Wrysk approves. Needs come from gut, sleep and flight.
 - Jobs: fell, gather, hunt, dig, haul, build, craft, eat and sleep. A claim flag stops two colonists
   taking the same target.
 - About 4–6 items, each a mass of a real stock: fruit, wood, meat, stone, a meal. Water is a volume.
@@ -273,6 +274,12 @@ relationship, such as glowcaps grown on hauled dead wood in a dug cave.
   for a strip under a fixed camera, so a movable camera needs new terrain rules. That is an art call.
 - **SC3, 512² infrastructure (L–XL):** chunk storage, coherent compressed chunk saves, regional
   groundwater for separate catchments, sleeping water, the groundcover field, long-trip routing.
+- **SC5, colonist count (M–L):** Wrysk wants ~100 colonists, each a full sim animal. Today roughly
+  250 animals cost ~23 ms of fauna per tick on 2 threads (sensing 18 ms), about 0.09 ms each, so 100
+  colonists at today's rate add ~9 ms a tick. Levers: colonists read shared colony knowledge
+  (designations, stores, claims) instead of scanning; job search indexed by area; shared route
+  fields per job target; more fauna threads.
+  - *Must be true:* 100 colonists plus the wild web inside the 1× and 3× budgets (§6).
 - **SC4, camera (XL, research):** rotation and cutaway first, then a perspective study in the pixel
   look, then a GPU frame handoff (needed for VR).
 
@@ -282,7 +289,7 @@ relationship, such as glowcaps grown on hauled dead wood in a dug cave.
 - Settling becomes a choice of site.
 - Catchments are separate, so overcutting one valley doesn't crash the next.
 - Travel creates outposts and carried-load decisions.
-- 8–20 colonists.
+- Toward ~100 colonists (Wrysk's goal; needs SC5).
 
 **Exit:** where you settle changes how you play. A crash stays local and spreads only along real
 connections.
@@ -372,7 +379,13 @@ Asked one at a time; recommendations are provisional.
 
 ## 8. Decisions (Wrysk's calls)
 
-(none yet)
+- **Q1, whose lives (2026-10-19): a few named colonists, each a real animal in the sim, with a jobs
+  system.** Wrysk: "lets go with (A) for colonists being real animals that are part of the sim plus a
+  jobs system. however, i would really like to see if we could get this number to scale up to 100 or
+  so. but 1-2 dozen for the first spike works as an initial target". So: the first slice targets 1–2
+  dozen colonists; the count should scale toward ~100 (scale lane SC5). Option A as put to him:
+  colonists eat from the same web as the wildlife, can be taken by the pack, sleep and die like
+  everything else; a job system per colonist.
 
 ## 9. Risks, and what not to build
 
