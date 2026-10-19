@@ -179,17 +179,35 @@ fn surface_infiltration_moves_the_pre_1c_volume_on_the_reference_grid() {
 
 /// The aquifer exchange — the water table pushing up through a cell face into
 /// the void above saturated ground. The one non-vertical-transfer site the rule
-/// touches, and both of its halves: the band's uptake into dry pore space, and
-/// the seepage into a void cell.
+/// touches. Its seepage into a void cell moves one transfer at the support's rate.
+///
+/// The band's uptake no longer has a rate (WATER-TABLE (a), 2026-10-18): the
+/// saturated zone is full by rule, so dry soil the head has risen over is topped up
+/// to full in the step that sees the crossing, by exactly its pore room. That half
+/// of the old identity is gone with the per-step fill; it is pinned as the exact
+/// transfer instead.
 #[test]
 fn the_aquifer_exchange_moves_the_pre_1c_volume_on_the_reference_grid() {
     let want = |w: &World| old_rate_m3(Material::Soil, w.config(), DT);
 
-    // Uptake: dry soil inside the saturated band takes one transfer from the store.
+    // Uptake: dry soil inside the saturated band is filled from the store at once.
     let mut w = column(5, 0.25, 1e4, 0.7);
     wet_soil(&mut w, 1, 0.0);
+    let before = w.view().aquifer_m3;
     water::water_table(&mut w, 1);
-    assert_rel(pore_m3(&w, 1), want(&w), "one tick of aquifer uptake");
+    let room = cubarium_voxel::Materials::DEFAULT.pore_capacity(Material::Soil)
+        * w.config().voxel_volume();
+    assert_eq!(w.view().pore_at(0, 1, 0), 1.0, "the band's soil is full");
+    assert_rel(pore_m3(&w, 1), room, "the crossing tops the cell up by its room");
+    // The now-saturated soil seeps into the void over it in the same step, so the
+    // aquifer paid the room plus that one seepage transfer.
+    assert_rel(free_m3(&w, 2), want(&w), "and seeped one transfer above it");
+    // Read as a difference of a ~400 m³ store, so to that store's rounding.
+    let paid = before - w.view().aquifer_m3;
+    assert!(
+        (paid - (room + free_m3(&w, 2))).abs() <= 1e-15 * before,
+        "the aquifer paid {paid}, not the room plus the seepage"
+    );
     assert!(residual(&w).abs() < 1e-12, "residual {}", residual(&w));
 
     // Seepage: saturated soil under a void cell that the table reaches passes one

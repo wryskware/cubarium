@@ -424,6 +424,12 @@ fn two_hundred_ticks_of_rain_and_export_conserve_mass_to_noise() {
     };
     let mut w = World::new(config);
     w.apply(Command::SetOutlet { open: true });
+    // A pool at the outlet, so the export fires on water that is there: in two hundred ticks
+    // the rain all soaks into the dry soil, and what used to reach the outlet was the
+    // rounding residue infiltration left in the cells it emptied (1e-18 of a cell), which the
+    // soil buckets (WATER-TABLE (b)) no longer leave.
+    let (ox, oy, oz) = w.outlet_cell().expect("the generated world names an outlet");
+    w.apply(Command::AddWater { x: ox as i64, y: oy, z: oz, volume_m3: 1e-3 });
     run(&mut w, 200);
     let v = w.view();
     let stored = v.stored_m3();

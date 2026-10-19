@@ -32,6 +32,15 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_transfer_cap", "fraction of a cell per substep", nonneg, "cap on one cell's free-water change per substep (0: none)")
             .grade("N")
             .prov("numerics"),
+        p("soil_layer_first_rows", "voxel rows", Range::at_least(1.0), "rows in a soil run's top bucket layer (the second has as many again)")
+            .grade("N")
+            .prov("numerics"),
+        p("soil_layer_growth", "ratio", Range::at_least(1.0), "each soil layer below the second is this many times the one above")
+            .grade("N")
+            .prov("numerics"),
+        p("soil_layer_max", "layers", Range::closed(1.0, 8.0), "bucket layers per soil run; the last takes every row below")
+            .grade("N")
+            .prov("numerics"),
         // Water.
         p("rain_m_per_s", "m/s", nonneg, "R0: prescribed rain onto exposed tops (open budget) and the unit of a mode's rate_r0")
             .search(1e-5, 1e-4)

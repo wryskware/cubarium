@@ -404,7 +404,7 @@ impl Tracker {
         let view = world.view();
         let material: Vec<u8> = view.material.iter().map(|&m| m as u8).collect();
         let free: Vec<u8> = view.free.iter().map(|&f| water_byte(f)).collect();
-        let pore: Vec<u8> = view.pore.iter().map(|&p| pore_byte(p)).collect();
+        let pore: Vec<u8> = (0..view.material.len()).map(|i| pore_byte(view.pore(i))).collect();
         let mut wet_before = Vec::new();
         if !view.wet_cells(&mut wet_before) {
             wet_before = (0..free.len()).filter(|&i| free[i] > 0).collect();
@@ -591,7 +591,7 @@ impl Tracker {
             let len = left.min(n - start);
             let mut i = start;
             while i < start + len {
-                let b = pore_byte(view.pore[i]);
+                let b = pore_byte(view.pore(i));
                 if b != self.pore[i] {
                     self.pore[i] = b;
                     self.mark_cell(i);
