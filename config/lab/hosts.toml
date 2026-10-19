@@ -25,7 +25,7 @@ threads = 8           # cargo -j and the thread charge for build / cargo-test ta
 mem_gb = 12           # memory charge for build / cargo-test tasks: measured peak + ~25 % (the
                       # workspace + GPU suites at -j 8 peaked at 9.8 GB, 2026-10-12; was 16).
                       # Every task's peak is in labd's events (mem_peak_gb); follow those.
-keep_trees = 3        # snapshot trees kept (newest first) under ~/.cache/labd/trees as seeds
+keep_trees = 3        # snapshot trees kept (newest first) under $LABD_CACHE/trees as seeds (/build/labd/trees on the build drive)
 # Seed candidates for target/<profile>, relative to the built tree and to this checkout.
 # The newest existing one is reflinked (cp -a --reflink=always); failure means a cold build.
 seed_targets = ["target"]

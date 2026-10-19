@@ -1520,6 +1520,8 @@ class Daemon:
                                       capture_output=True, timeout=600)
                 if done.returncode:
                     shutil.rmtree(tree, ignore_errors=True)
+                # The lock outlived every pruned tree (196 empty files by 2026-10-18).
+                lock.unlink(missing_ok=True)
             self.events.emit("tree-pruned", path=str(tree))
 
     # ------------------------------------------------------------------ loop
