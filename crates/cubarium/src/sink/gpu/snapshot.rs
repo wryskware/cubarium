@@ -12,7 +12,9 @@
 //!     list is the whole grid. A world whose set is not trusted yet (loaded, not stepped)
 //!     sends its whole grid once.
 //!   - **pore water** is the world's soil buckets (`cubarium_voxel::soil`, WATER-TABLE
-//!     (b)), a few numbers per soil run, copied whole. The pack still compares only one
+//!     (b)), a few numbers per soil run, copied whole on one fill in [`SOIL_EVERY`] (and on
+//!     every new world or terrain edit), each copy numbered so a mirror never takes an older
+//!     one over a newer. The pack still compares only one
 //!     window of the grid per snapshot against what it drew: a sweep that covers the grid
 //!     once every [`crate::voxel::PackConfig::pore_sweep`] snapshots, as the Godot feed's
 //!     `pore_sweep` does, so soil wetness on screen catches up over that many ticks. A new
@@ -40,6 +42,11 @@ use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, Fl
 /// the grid once every this many snapshots.
 pub const PORE_SWEEP: u32 = 16;
 
+/// The copier copies the soil buckets on one fill in this many: a wide world's are about
+/// 12 MB, and the pack's own sweep already lets soil wetness on screen trail the world by
+/// [`PORE_SWEEP`] ticks. Presentation only.
+pub const SOIL_EVERY: u64 = 4;
+
 /// One tick's world as the pack reads it ([`self`]).
 pub struct PackSnapshot {
     /// Which world it is of, for a host that installs worlds while snapshots are in flight
@@ -58,6 +65,8 @@ pub struct PackSnapshot {
     /// snapshot's sweep owes the pack.
     pore_ranges: Vec<(usize, usize)>,
     soil: cubarium_voxel::soil::Soil,
+    /// Which copy of the buckets `soil` is (the copier counts its copies from 1).
+    soil_copy: u64,
     /// A mirror has taken this snapshot in. One that was never taken in and is filled again
     /// keeps its pore windows (and takes the new one too), so no window is lost.
     applied: bool,
@@ -138,6 +147,7 @@ impl Default for PackSnapshot {
             free_all: Vec::new(),
             pore_ranges: Vec::new(),
             soil: cubarium_voxel::soil::Soil::default(),
+            soil_copy: 0,
             applied: true,
             copy_ms: 0.0,
         }
@@ -182,7 +192,13 @@ pub struct SnapshotCopier {
     last_tick: Option<u64>,
     /// The next fill carries the whole pore grid.
     whole: bool,
+    /// Fills so far ([`SOIL_EVERY`]).
+    fills: u64,
 }
+
+/// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
+/// new copier still knows a newer copy from an older one.
+static SOIL_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl SnapshotCopier {
     /// A copier whose pore sweep covers the grid once every `sweep` fills (at least one).
@@ -194,6 +210,7 @@ impl SnapshotCopier {
             material: Arc::new(Vec::new()),
             last_tick: None,
             whole: true,
+            fills: 0,
         }
     }
 
@@ -248,6 +265,8 @@ impl SnapshotCopier {
         } else {
             snap.pore_ranges.clear();
         }
+        let copy_soil = self.whole || self.fills.is_multiple_of(SOIL_EVERY) || snap.soil_copy == 0;
+        self.fills += 1;
         if self.whole || n == 0 {
             snap.pore_ranges.clear();
             snap.pore_ranges.push((0, n));
@@ -264,9 +283,12 @@ impl SnapshotCopier {
             }
             self.cursor = (start + share) % n;
         }
-        match view.soil() {
-            Some(soil) => snap.soil.clone_from(soil),
-            None => snap.soil = cubarium_voxel::soil::Soil::default(),
+        if copy_soil {
+            match view.soil() {
+                Some(soil) => snap.soil.clone_from(soil),
+                None => snap.soil = cubarium_voxel::soil::Soil::default(),
+            }
+            snap.soil_copy = SOIL_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         }
 
         let f = &mut snap.flora;
@@ -318,8 +340,9 @@ pub struct Mirror {
     /// Free water, dense, and the cells the last snapshot set (to clear before the next).
     free: Vec<f64>,
     set: Vec<usize>,
-    /// The soil buckets of the last snapshot taken in.
+    /// The newest soil buckets a snapshot has brought, and which copy they are.
     soil: cubarium_voxel::soil::Soil,
+    soil_copy: u64,
     /// Pore ranges taken in since the last pack that landed; `None`, everything (a new
     /// grid). The packer compares only these against what it holds.
     owed: Option<Vec<(usize, usize)>>,
@@ -358,7 +381,10 @@ impl Mirror {
             self.set.clear();
             self.set.extend((0..n).filter(|&i| self.free[i] != 0.0));
         }
-        self.soil.clone_from(&snap.soil);
+        if snap.soil_copy > self.soil_copy {
+            self.soil.clone_from(&snap.soil);
+            self.soil_copy = snap.soil_copy;
+        }
         for &(start, len) in &snap.pore_ranges {
             if start == 0 && len == n {
                 self.owed = None;
