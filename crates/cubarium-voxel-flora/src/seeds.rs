@@ -784,11 +784,154 @@ fn built(config: &FloraConfig, id: u64, site: Site, species: Species, organic: f
     born
 }
 
+/// Sample Binomial(n, p) from the site's keyed stream, without visiting each seed.
+/// Symmetry keeps p <= 1/2. Below ten expected successes, invert geometric waiting
+/// times between successes: their count before trial n is exactly binomial, with
+/// fewer than eleven draws on average and no truncated tail. Otherwise use BTPE.
+fn sample_binomial(rng: &mut Rng, n: u64, p: f64) -> u64 {
+    if n == 0 || p <= 0.0 || p.is_nan() {
+        return 0;
+    }
+    if p >= 1.0 {
+        return n;
+    }
+    if n == 1 {
+        return u64::from(rng.unit() < p);
+    }
+    if p > 0.5 {
+        return n - sample_binomial(rng, n, 1.0 - p);
+    }
+    if n as f64 * p < 10.0 {
+        let log_failure = (-p).ln_1p();
+        let mut remaining = n;
+        let mut successes = 0;
+        while remaining > 0 {
+            // unit() is in [0, 1), so ln(1 - unit()) is finite, including at 0.
+            let failures = ((-rng.unit()).ln_1p() / log_failure).floor();
+            if failures >= remaining as f64 {
+                break;
+            }
+            remaining -= failures as u64 + 1;
+            successes += 1;
+        }
+        return successes;
+    }
+    binomial_btpe(rng, n, p)
+}
+
+/// BTPE: Kachitvichyanukul & Schmeiser (1988), CACM 31(2), 216–222,
+/// doi:10.1145/42372.42381. Triangle, parallelogram and exponential proposals
+/// have bounded expected rejection cost. Acceptance uses the binomial PMF ratio
+/// to its mode, not a normal or Poisson approximation.
+fn binomial_btpe(rng: &mut Rng, n: u64, p: f64) -> u64 {
+    let q = 1.0 - p;
+    let mean = n as f64 * p;
+    let variance = mean * q;
+    let mode_f = mean + p;
+    let mode = mode_f as u64;
+    let center = mode as f64 + 0.5;
+    let radius = (2.195 * variance.sqrt() - 4.6 * q).floor() + 0.5;
+    let left = center - radius;
+    let right = center + radius;
+    let height = 0.134 + 20.5 / (15.3 + mode as f64);
+    let left_slope = (mode_f - left) / (mode_f - left * p);
+    let right_slope = (right - mode_f) / (right * q);
+    let lambda_left = left_slope * (1.0 + 0.5 * left_slope);
+    let lambda_right = right_slope * (1.0 + 0.5 * right_slope);
+    let area2 = radius * (1.0 + 2.0 * height);
+    let area3 = area2 + height / lambda_left;
+    let area4 = area3 + height / lambda_right;
+    loop {
+        let u = rng.unit() * area4;
+        let mut v = rng.unit();
+        if u <= radius {
+            return (center - radius * v + u).floor() as u64;
+        }
+        let candidate = if u <= area2 {
+            let x = left + (u - radius) / height;
+            v = v * height + 1.0 - (x - center).abs() / radius;
+            if v <= 0.0 || v > 1.0 {
+                continue;
+            }
+            x.floor()
+        } else {
+            // Zero is possible from unit(); reject it before taking a tail log.
+            if v == 0.0 {
+                continue;
+            }
+            if u <= area3 {
+                let x = (left + v.ln() / lambda_left).floor();
+                v *= (u - area2) * lambda_left;
+                x
+            } else {
+                let x = (right - v.ln() / lambda_right).floor();
+                v *= (u - area3) * lambda_right;
+                x
+            }
+        };
+        if candidate < 0.0 || candidate > n as f64 {
+            continue;
+        }
+        let y = candidate as u64;
+        let distance = y.abs_diff(mode);
+        if distance <= 20 || distance as f64 >= 0.5 * variance - 1.0 {
+            let odds = p / q;
+            let scale = (n as f64 + 1.0) * odds;
+            let mut ratio = 1.0;
+            for i in mode.min(y) + 1..=mode.max(y) {
+                let step = scale / i as f64 - odds;
+                if y > mode {
+                    ratio *= step;
+                } else {
+                    ratio /= step;
+                }
+            }
+            if v <= ratio {
+                return y;
+            }
+            continue;
+        }
+        let k = distance as f64;
+        let bound = k / variance * ((k * (k / 3.0 + 0.625) + 1.0 / 6.0) / variance + 0.5);
+        let normal = -0.5 * k * k / variance;
+        let log_v = v.ln();
+        if log_v < normal - bound {
+            return y;
+        }
+        if log_v > normal + bound {
+            continue;
+        }
+        let x1 = y as f64 + 1.0;
+        let f1 = mode as f64 + 1.0;
+        let z = (n - mode) as f64 + 1.0;
+        let w = (n - y) as f64 + 1.0;
+        let delta = if y >= mode { k } else { -k };
+        // Corrected signs for the Stirling terms (the 1988 paper adds all four).
+        let log_ratio = center * (f1 / x1).ln()
+            + ((n - mode) as f64 + 0.5) * (z / w).ln()
+            + delta * (w * p / (x1 * q)).ln()
+            + binomial_stirling(f1)
+            + binomial_stirling(z)
+            - binomial_stirling(x1)
+            - binomial_stirling(w);
+        if log_v <= log_ratio {
+            return y;
+        }
+    }
+}
+
+/// Stirling's log-factorial correction in BTPE's final PMF comparison.
+fn binomial_stirling(x: f64) -> f64 {
+    let x2 = x * x;
+    (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2) / (166320.0 * x)
+}
+
 /// One check's decay for one site's bank. A bin whose **start** is past `seed_max_age_s`
 /// falls to litter whole, and so does dust too small to be a seed. Every other bin loses
 /// **whole seeds**: each survives the time since the site's last check —
 /// `min(period, age)`, so a bin opened since then pays only for its own age —
-/// with probability `exp(−seed_attrition_per_s · t)`, one keyed draw per seed. A dead
+/// with probability `exp(−seed_attrition_per_s · t)`. One keyed binomial sample per
+/// cohort counts its dead seeds, with bounded expected work independent of its size. A dead
 /// seed's `1 / n` of the bin's organic matter and mineral goes to litter with its energy:
 /// paid decay, never deletion.
 ///
@@ -824,14 +967,7 @@ fn age_bank(
         }
         let elapsed_s = c.age_ticks(tick).min(period) as f64 * DT;
         let p = 1.0 - (-sc.seed_attrition_per_s * elapsed_s).exp();
-        let mut dead = 0u64;
-        if p > 0.0 {
-            for _ in 0..n {
-                if rng.unit() < p {
-                    dead += 1;
-                }
-            }
-        }
+        let dead = sample_binomial(&mut rng, n, p);
         if dead == n {
             add_litter_cap(cap, g, c.organic, c.mineral, e_v * c.organic, ledger);
             ledger.seeds_died[slot] += n;
@@ -1892,6 +2028,10 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
     }
     *burr_marks = marks;
 }
+
+#[cfg(test)]
+#[path = "seed_binomial_tests.rs"]
+mod seed_binomial_tests;
 
 #[cfg(test)]
 mod tests {
