@@ -5706,6 +5706,9 @@ impl Flora {
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
+        // Config changes can alter geometry without changing the stand or voxel size.
+        // Invalidate the crowns, retaining the known world dimensions for the rebuild.
+        self.crowns.crowns.clear();
         self.refresh_crowns(None);
         Ok(())
     }
