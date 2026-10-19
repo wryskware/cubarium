@@ -1062,13 +1062,16 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
                 # A quick task never waits behind a reservation (its own pool is above usable).
+                # Other backfill, including equal priority, must finish by every reserved start.
                 if host.name in reservations and not task.quick:
-                    if any(priority >= reserved_priority or deadline is None or task.est_h is None
+                    if any(deadline is None or task.est_h is None
                            or task.est_h <= 0 or now + task.est_h * 3600 > deadline
-                           for reserved_priority, deadline in reservations[host.name]):
+                           for _, deadline in reservations[host.name]):
                         continue
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
+                    if host.kind == "local":
+                        live_mem -= task.mem_gb
                     if view is not usage[host.name]:
                         self.preempt.adopt(host, priority, (row["job"], row["name"]))
                 break
@@ -1078,6 +1081,8 @@ class Daemon:
                     placed, note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
                     if placed:
                         usage[placed[0].name].add(task, placed[1])
+                        if placed[0].kind == "local":
+                            live_mem -= task.mem_gb
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
@@ -1086,7 +1091,16 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
                                       f"{eligible[0].name} (quick pool)" + (f"; {note}" if note else ""))
                 elif eligible:
-                    host = eligible[0]
+                    # Only reserve capacity labd can eventually free. Outside memory has no
+                    # release estimate; holding all the CPUs for it would stall an idle host.
+                    reservable = [h for h in eligible if h.kind != "local" or
+                                  task.mem_gb <= live_mem + usage[h.name].mem - h.reserve_mem_gb]
+                    if not reservable:
+                        self.store.update("tasks", key,
+                                          reason=f"waiting for {task.mem_gb:g} GB live memory on {eligible[0].name}"
+                                          + (f"; {note}" if note else ""))
+                        continue
+                    host = reservable[0]
                     reservations.setdefault(host.name, []).append(
                         (priority, self.reservation_start(task, host, live_mem, now)))
                     self.store.update("tasks", key,
