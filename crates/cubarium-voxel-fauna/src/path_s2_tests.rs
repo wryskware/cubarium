@@ -200,7 +200,7 @@ struct Seen {
 fn tally(g: &RouteGraph, mutual: u32, seen: &mut Seen) {
     for i in 0..g.faces.len() {
         let a = g.faces[i];
-        for &j in g.neighbours(i) {
+        for j in g.neighbours(i) {
             let b = g.faces[j];
             seen.climb_entries += usize::from(a.y.abs_diff(b.y) > mutual);
             seen.seam_climbs += usize::from(a.y.abs_diff(b.y) > mutual && a.x.abs_diff(b.x) > 1);
@@ -209,7 +209,7 @@ fn tally(g: &RouteGraph, mutual: u32, seen: &mut Seen) {
         }
     }
     let mut cols: HashMap<(u32, u32), usize> = HashMap::new();
-    for f in &g.faces {
+    for f in g.faces.iter() {
         *cols.entry((f.x, f.z)).or_default() += 1;
     }
     seen.stacked_columns += cols.values().filter(|&&n| n > 1).count();
@@ -310,8 +310,8 @@ fn line_margins_narrower_and_wider_match_the_oracle() {
         for i in 0..plain.faces.len() {
             let a = plain.faces[i];
             let wi = wide.face(a).expect("the same nodes");
-            let kept: HashSet<Site> = wide.neighbours(wi).iter().map(|&j| wide.faces[j]).collect();
-            refused_tight += plain.neighbours(i).iter().filter(|&&j| !kept.contains(&plain.faces[j])).count();
+            let kept: HashSet<Site> = wide.neighbours(wi).map(|j| wide.faces[j]).collect();
+            refused_tight += plain.neighbours(i).filter(|&j| !kept.contains(&plain.faces[j])).count();
         }
     }
     assert!(refused_tight > 0, "fixture: some tight edge is refused by the motor's walk");
@@ -552,7 +552,8 @@ fn face_answers_each_graphs_own_nodes() {
         let live = terrains[k].graph(&keep);
         let founding = RouteGraph::for_founder(&view, c.founder(f), c.founding.clearance_margin_m);
         for (name, g) in [("terrain", &whole), ("live", &live), ("founding", &founding)] {
-            let want: HashMap<Site, usize> = g.faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+            // PATH-S4: a live graph keeps the terrain's node numbers, its masked nodes no nodes.
+            let want: HashMap<Site, usize> = g.nodes().map(|i| (g.faces[i], i)).collect();
             for x in 0..cfg.width + 34 {
                 for z in 0..cfg.depth + 34 {
                     for y in 0..cfg.height + 2 {
@@ -561,7 +562,7 @@ fn face_answers_each_graphs_own_nodes() {
                     }
                 }
             }
-            for &n in &g.faces {
+            for n in g.nodes().map(|i| g.faces[i]) {
                 covered[0] |= n.x == 31 || n.x == 32;
                 covered[1] |= n.z == 31 || n.z == 32;
                 covered[2] |= n.x >= 32 && n.z >= 32;
