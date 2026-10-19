@@ -506,8 +506,6 @@ struct VineAux {
     leaf_scale: f64,
     /// Upkeep unpaid even by the leaves: the outermost runner goes.
     starving: bool,
-    /// Of `drank`, what came through the faces' wall cells ([`VineConfig::seep_drinker`]).
-    seep: f64,
 }
 
 /// The rebuilt-on-demand indexes (never saved).
@@ -609,7 +607,6 @@ impl Cover {
         self.faces.len()
     }
 
-    /// Every covered face, in storage order (no copy, no sort).
     /// Water the vines drew this session (since the layer was built or loaded; never
     /// saved), cubic metres: `(through root boxes, through faces' wall cells)`. The second
     /// is zero unless [`VineConfig::seep_drinker`] is on. A census diagnostic.
@@ -630,6 +627,7 @@ impl Cover {
         step::available_water(&c.materials, view.material[i], view.pore(i))
     }
 
+    /// Every covered face, in storage order (no copy, no sort).
     pub fn iter(&self) -> impl Iterator<Item = &CoveredFace> + '_ {
         self.faces.iter()
     }
@@ -1398,7 +1396,6 @@ pub(crate) fn drink_wants(
         a.mu = mu;
         a.demand = demand;
         a.drank = 0.0;
-        a.seep = 0.0;
         cover.vines[vi].water = avail;
         step::share_over_box(demand, box_, drinkable, |v, share| {
             wants.push((v as u32, vi as u32, share));
@@ -1518,7 +1515,6 @@ fn seep_wants(
         };
         aux.demand = a.root_demand + a.wall_demand;
         aux.drank = 0.0;
-        aux.seep = 0.0;
         cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
         let (lo, hi) = spans[vi];
         step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
@@ -1536,7 +1532,6 @@ pub(crate) fn drink_credit(flora: &mut Flora, vi: usize, got: f64, seep: bool) {
     let cover = &mut flora.cover;
     cover.rt.aux[vi].drank += got;
     if seep {
-        cover.rt.aux[vi].seep += got;
         cover.rt.session_seep_m3 += got;
     } else {
         cover.rt.session_root_m3 += got;
