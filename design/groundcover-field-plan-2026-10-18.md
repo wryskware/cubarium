@@ -542,6 +542,15 @@ latticevine is built.
     - It competes with glassfilm for wet land faces, and draws the walls' water down.
     - It ties a new organism trait to an existing system, which the alien direction
       favours.
+  - **Outcome (2026-10-19): built and merged behind `flora.latticevine.seep_drinker` (default off),
+    bada1f90.** Faces drink their wall cell's pore water (a row under the table draws from the aquifer);
+    the root box stays a source. Paired 8 seeds × 2 h (+ 4 dry): vines take ~45 % of their water from
+    walls, carry 12–20 % more faces and ~20 % more flowers, nectar and beads; water conserves exactly; every
+    other plant and animal within seed noise; cost small. **Not seen:** a dry-season refuge (visits and
+    bellwing/seedporter intake unchanged: pollinators, not nectar, are the limit) and wet-cliff mapping
+    (walls dry only to ~0.7 of field capacity in 2 h, mostly by drainage and weather; founding fills every
+    rock pore to field capacity, so all walls start wet and vines don't concentrate on wet ones). Open for
+    Wrysk: flip as is, or first found rock at a drier, weather-set moisture so wet cliffs stand out.
 - **V4. Host-tapper** (dodder-like).
   - The vine climbs woody crowns as well as rock, and draws reserve from vaulttree or
     lanternberry stands through a link per host.
