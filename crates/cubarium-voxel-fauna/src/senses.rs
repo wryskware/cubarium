@@ -1033,11 +1033,28 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
                 )
             }).map(|layer| layer_class(&layer, self.threshold))
         };
+        // A ground-cover field cell's rows (GROUNDCOVER-3): its edible stock against the
+        // threshold, as a stand's layer is. Stands claim a cell first, as they are laid first.
+        let at_field = || {
+            self.flora.field.column(x as u32).iter().filter(|c| c.site.z == z).find_map(|c| {
+                let shown = cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c)?;
+                (shown.rows.0 <= y && y <= shown.rows.1).then(|| {
+                    let edible: f64 = c
+                        .stocks
+                        .iter()
+                        .map(|s| cubarium_voxel_flora::stock_reach(self.flora.config, c.site, c.faces, s, None).0)
+                        .sum();
+                    if edible > self.threshold { Fine::FoliageCrown } else { Fine::StrippedCrown }
+                })
+            })
+        };
         // A hand-built flora view may have no index; it uses the identical ordered scan.
         match self.flora.stands_near(x as i64, z, self.width, self.depth) {
             Some(near) => near.iter().find_map(|&i| at_stand(&self.flora.stands[i as usize])),
             None => self.flora.stands.iter().find_map(at_stand),
-        }.or(Some(class))
+        }
+        .or_else(at_field)
+        .or(Some(class))
     }
 
     fn pool_top(&self, cell: usize) -> Option<f64> {
@@ -1163,6 +1180,7 @@ impl ConeOccupancy {
         let discs = StandDiscs::of(fv, view.config.height, 1);
         let mut band = Band::whole(&mut self.cells, view);
         band.lay_stands(view, &discs, window, claim);
+        band.lay_field(view, &field_shows(fv), window);
     }
 
     /// Ground pools occlude up to their physical height over the face (D3): organic /
@@ -1262,6 +1280,23 @@ fn bands_of(from: i64, to: i64, height: u32, bands: usize, mut f: impl FnMut(usi
     for y in from..=to {
         f(y as usize % bands);
     }
+}
+
+/// **The ground-cover field's cells as an eye sees them** (GROUNDCOVER-3, plan §3.6): every
+/// cell's [`cubarium_voxel_flora::Shown`] — the rows over its support its covers' foliage
+/// layers fill, foliage while any cover holds stock above its grazing floor, else a stripped
+/// crown — in field order. Laid after every stand ([`Band::lay_field`]).
+pub(crate) fn field_shows(fv: &FloraView<'_>) -> Vec<cubarium_voxel_flora::Shown> {
+    fv.field
+        .cells()
+        .iter()
+        .filter_map(|c| cubarium_voxel_flora::GroundCover::shown_of(fv.config, c))
+        .collect()
+}
+
+/// The class code a field cell's showing writes.
+pub(crate) fn field_code(shown: &cubarium_voxel_flora::Shown) -> u8 {
+    if shown.foliage { ENV_FOLIAGE } else { ENV_STRIPPED }
 }
 
 /// Every stand's layer discs in the order [`Band::lay_stands`] lays them — the
@@ -1376,6 +1411,29 @@ impl<'a> Band<'a> {
                         }
                     }
                 });
+            }
+        }
+    }
+
+    /// **The field cells' classes** ([`field_shows`]), after every stand's discs and before
+    /// the pools: each cell's rows on its own column, wherever no stand claimed the cell
+    /// first. A field cell is one face: no disc.
+    fn lay_field(&mut self, view: &VoxelView<'_>, shows: &[cubarium_voxel_flora::Shown], window: Option<&[bool]>) {
+        let c = view.config;
+        for sh in shows {
+            if !column_seen(c, window, i64::from(sh.site.x)) || sh.site.z >= c.depth || sh.site.x >= c.width {
+                continue;
+            }
+            let code = field_code(sh);
+            for y in sh.rows.0.max(1)..=sh.rows.1.min(i64::from(c.height) - 1) {
+                if !self.owns[y as usize] {
+                    continue;
+                }
+                let cell = c.index(i64::from(sh.site.x), y as u32, sh.site.z);
+                let b = Band::byte(&mut self.rows, self.plane, cell, y as u32);
+                if *b & ENV_MASK == 0 {
+                    *b |= code;
+                }
             }
         }
     }
@@ -1809,6 +1867,8 @@ pub(crate) struct HeldCone {
     /// Per cell: `0`, or `1 + (stand index << 8 | layer position)` of the foliage layer
     /// that claimed it.
     claims: Vec<u32>,
+    /// The ground-cover field's change log as of the build: any listed change rebuilds.
+    field: cubarium_voxel_flora::FieldCursor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1867,6 +1927,7 @@ impl HeldCone {
         let stands: Vec<HeldStand> = fv.stands.iter().map(|s| HeldStand::of(s, fv)).collect();
         let geometry_held = self.built
             && self.shape == shape
+            && fv.field.changes_since(self.field).is_some_and(|d| d.is_empty())
             && self.stands.len() == stands.len()
             && self
                 .stands
@@ -1973,6 +2034,7 @@ impl HeldCone {
                 .map(|g| (g.site, (g.litter + g.carrion + g.dead_wood).to_bits()))
                 .collect(),
             claims,
+            field: fv.field.cursor(),
         };
     }
 

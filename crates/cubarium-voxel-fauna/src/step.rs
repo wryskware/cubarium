@@ -5192,6 +5192,7 @@ fn founder_feed(
     let plant = match meal {
         body::Meal::Stand { root, place, .. } => flora.view().stand_in(root, place).map(|s| s.species),
         body::Meal::Mycelium { root } => flora.view().fungus_at(root).map(|s| s.species),
+        body::Meal::Field { species, .. } => Some(species),
         body::Meal::Pool { .. } => None,
     };
     // The funnel's eaten stage (SENSES-CORE): a bite of a carcass, by the dead body's lineage.
@@ -5205,6 +5206,7 @@ fn founder_feed(
     let bitten = match meal {
         body::Meal::Stand { root, place, .. } => body::bitten_cell(&flora.view(), view, root, place, &cols, &layers),
         body::Meal::Mycelium { root } => Some(Site { y: root.y + 1, ..root }),
+        body::Meal::Field { cell, species } => flora.view().field.bitten_cell(&flora.config(), cell, species, &layers),
         body::Meal::Pool { site, .. } => Some(Site { y: site.y + 1, ..site }),
     };
     // LARVA (decision 4, "b+c"): a bite off a vaulttree host takes its larvae by accident,
@@ -5231,6 +5233,7 @@ fn founder_feed(
             Some(caps)
         },
         body::Meal::Mycelium { root } => flora.take_mycelium(root, bite).inspect(|t| { mycelium = t.organic; }),
+        body::Meal::Field { cell, species } => flora.take_field_foliage(cell, species, bite, &layers),
         body::Meal::Pool { site, food } => match food {
             Food::Litter => {
                 let taken = flora.take_litter(site, bite);
@@ -5306,11 +5309,22 @@ pub(crate) fn browse_factors(
     site_y: u32,
     geometry: &crate::Body,
 ) -> (f64, f64) {
+    let handling = if phys.foliage_handling.is_finite() { phys.foliage_handling.clamp(0.0, 1.0) } else { 1.0 };
+    let p = phys.strip_exponent;
+    // A field cell's sward (GROUNDCOVER-3): the same stripping, of the cover's layers in
+    // the mouth's band against what they hold above their floors at full foliage.
+    if let body::Meal::Field { cell, species } = meal {
+        if !(p > 0.0 && p.is_finite()) {
+            return (1.0, handling);
+        }
+        let layers = body::mouth_crown_layers(site_y, geometry, view.config.voxel_m);
+        let (edible, full) = fv.field.reach_of(fv.config, cell, species, Some(&layers));
+        let share = if full > 0.0 { (edible / full).clamp(0.0, 1.0) } else { 1.0 };
+        return (share.powf(p), handling);
+    }
     let body::Meal::Stand { root, place, food: Food::Foliage } = meal else {
         return (1.0, 1.0);
     };
-    let handling = if phys.foliage_handling.is_finite() { phys.foliage_handling.clamp(0.0, 1.0) } else { 1.0 };
-    let p = phys.strip_exponent;
     if !(p > 0.0 && p.is_finite()) {
         return (1.0, handling);
     }

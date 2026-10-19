@@ -2182,6 +2182,14 @@ fn print_header() {
         header.push_str(&format!(",cover_faces_{n},cover_m2_{n},cover_foliage_{n},cured_faces_{n}"));
     }
     header.push_str(",field_cells,flora_res_organic,flora_res_mineral,flora_res_energy");
+    // GROUNDCOVER-3 (2026-10-19): per cover species its foliage eaten (stands and field
+    // alike, cumulative) and the bites taken of it; the field cells grazed to their floors
+    // (shown stripped) and the field stocks' mean induced defence: local depletion.
+    for s in GC_SPECIES {
+        let n = s.name();
+        header.push_str(&format!(",eaten_{n},bites_{n}"));
+    }
+    header.push_str(",field_stripped_cells,field_defence_mean");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2655,6 +2663,22 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         for v in r.flora {
             row.push(format!("{v:.3e}"));
         }
+        for s in GC_SPECIES {
+            row.push(format!("{:.4}", f.ledger.foliage_taken[s.index()]));
+            row.push(a.ledger.bites_by_plant[s.index()].to_string());
+        }
+        let stripped = field
+            .cells()
+            .iter()
+            .filter(|c| cubarium_voxel_flora::GroundCover::shown_of(f.config, c).is_some_and(|sh| !sh.foliage))
+            .count();
+        let (mut d, mut n) = (0.0f64, 0usize);
+        for st in field.cells().iter().flat_map(|c| c.stocks.iter()) {
+            d += st.defence;
+            n += 1;
+        }
+        row.push(stripped.to_string());
+        row.push(if n > 0 { format!("{:.4}", d / n as f64) } else { String::new() });
     }
     row.push(sim.world().config().seed.to_string());
     println!("{}", row.join(","));

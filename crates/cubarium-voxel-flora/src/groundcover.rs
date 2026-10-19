@@ -73,11 +73,26 @@
 //! litter and dead wood on the cell's ground, `foliage_built`, `shed_organic`,
 //! `stand_respired`, the cure counters; organic, mineral and energy conserve exactly.
 //!
-//! **Not in this slice** (plan §7): vegetative spread, seed density and establishment,
-//! burrs, cover-over-cover displacement, woody recruits against the field (slice 2); bites,
-//! cones, occupancy, habitat reach (slice 3); drawing (slice 4). A cell's cover only shrinks
-//! here. [`CoverStock::defence`] and [`GroundCover::cover_window`] are the hooks those slices
-//! read.
+//! # The consumers (GROUNDCOVER-3, plan §3.5–3.6, Wrysk's D4)
+//!
+//! A grazer's bite takes from the sward of the cells under its mouth, each keeping its own
+//! refuge and induced defence. [`stock_reach`] reads one stock through the species' layers
+//! at its per-face base: what the layers in a mouth band hold above their grazing floors
+//! (`max(0, P − refuge · alpha · W)` over every layer), cell totals. A cell offers its best
+//! cover's `(1 − defence) × edible` ([`GroundCover::offer_at`]); `bite` takes from that
+//! stock down to the floors at most, after the defence, raises the defence by
+//! `defence_per_bite`, and the caller books it as a stand's bite. The feeding cone and the
+//! hunt cue read a cell's edible stock ([`GroundCover::edible_at`]).
+//!
+//! The occupancy shows each cell by its [`Shown`] — the rows its covers' foliage layers fill
+//! and the stands' class rule (foliage while any cover is above its floors, else stripped).
+//! A **dirty list** carries the cells whose showing changed: `sync_shown` compares every cell
+//! once per plant step, and a bite, a founding or a clear lists its own cell, so the
+//! consumers re-lay only those columns ([`GroundCover::changes_since`]).
+//!
+//! **Not here** (plan §7): vegetative spread, seed density and establishment, burrs,
+//! cover-over-cover displacement, woody recruits against the field (slice 2); drawing
+//! (slice 4). [`GroundCover::cover_window`] is the hook drawing reads.
 
 use cubarium_voxel::organism::{Budget, settle_mineral, tissue_funded};
 use cubarium_voxel::{Material, VoxelView};
@@ -158,6 +173,10 @@ pub struct GroundCover {
     generation: u64,
     #[serde(skip)]
     access: AccessCache,
+    /// What the occupancy shows of each cell and the log of cells whose showing changed
+    /// (GROUNDCOVER-3): derived, not saved.
+    #[serde(skip)]
+    show: ShowLog,
 }
 
 /// Totals of one species over the field, for a census.
@@ -182,6 +201,7 @@ impl GroundCover {
             cells: Vec::new(),
             generation: 0,
             access: AccessCache { key: None, start: Vec::new(), entries: Vec::new() },
+            show: ShowLog { id: 0, shown: Vec::new(), dirty: Vec::new(), base: 0 },
         };
         &NONE
     }
@@ -339,6 +359,7 @@ pub(crate) fn found(
     let k = cell.stocks.partition_point(|s| s.species < species);
     cell.stocks.insert(k, stock);
     field.generation += 1;
+    field.show.push(site);
     ledger.seeded_organic_in += organic;
     ledger.seeded_mineral_in += mineral;
     ledger.seeded_energy_in += sc.energy_density * organic;
@@ -381,6 +402,7 @@ pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut 
         ledger.removed_energy_out += config.species(s.species).energy_density * o;
     }
     field.generation += 1;
+    field.show.push(site);
     true
 }
 
@@ -531,40 +553,382 @@ pub(crate) fn receivers(config: &FloraConfig, field: &GroundCover) -> Vec<Stand>
     let mut out = Vec::with_capacity(field.flat_len());
     for cell in &field.cells {
         for s in &cell.stocks {
-            let sc = config.species(s.species);
-            let a = (s.cover * f64::from(cell.faces)).max(f64::MIN_POSITIVE);
-            let mut st = Stand {
-                id: u64::MAX,
-                site: cell.site,
-                species: s.species,
-                stage: crate::Stage::Alive,
-                wood: s.wood / a,
-                foliage: s.foliage / a,
-                reserve: 0.0,
-                light: 0.0,
-                moisture: 0.0,
-                water_m3: 0.0,
-                mineral: 0.0,
-                aeration_stress: 0.0,
-                parcel: 0.0,
-                layer_stock: [0.0; crate::MAX_FOLIAGE_LAYERS],
-                profile_stage: 0,
-                defence: 0.0,
-                nectar: 0.0,
-                fruit: 0.0,
-                fruit_age_s: 0.0,
-                fruit_rest_s: 0.0,
-                crop: crate::Crop::default(),
-                cured: false,
-                dry_s: 0.0,
-                support: None,
-                place: crate::FaceLayer::Plant,
-            };
-            st.bin_foliage(sc, config.voxel_m);
-            out.push(st);
+            out.push(stand_in(config, cell.site, cell.faces, s));
         }
     }
     out
+}
+
+/// One stock as a stand-shaped stand-in on its cell's face, carrying the per-occupied-face
+/// base and foliage, its foliage binned into the species' layers bottom-up as a stand's is:
+/// what the light phase's receivers and the consumers' reads ([`stock_reach`]) read the
+/// species' layer bands at.
+fn stand_in(config: &FloraConfig, site: Site, faces: u32, s: &CoverStock) -> Stand {
+    let sc = config.species(s.species);
+    let a = (s.cover * f64::from(faces)).max(f64::MIN_POSITIVE);
+    let mut st = Stand {
+        id: u64::MAX,
+        site,
+        species: s.species,
+        stage: crate::Stage::Alive,
+        wood: s.wood / a,
+        foliage: s.foliage / a,
+        reserve: 0.0,
+        light: 0.0,
+        moisture: 0.0,
+        water_m3: 0.0,
+        mineral: 0.0,
+        aeration_stress: 0.0,
+        parcel: 0.0,
+        layer_stock: [0.0; crate::MAX_FOLIAGE_LAYERS],
+        profile_stage: 0,
+        defence: 0.0,
+        nectar: 0.0,
+        fruit: 0.0,
+        fruit_age_s: 0.0,
+        fruit_rest_s: 0.0,
+        crop: crate::Crop::default(),
+        cured: false,
+        dry_s: 0.0,
+        support: None,
+        place: crate::FaceLayer::Plant,
+    };
+    st.bin_foliage(sc, config.voxel_m);
+    st
+}
+
+// ------------------------------------------------------------------ consumers
+
+/// **What a mouth can take from one stock** (GROUNDCOVER-3, plan §3.5, Wrysk's D4: a bite
+/// takes from the sward stock of the cells under the mouth, each cell keeping its own refuge
+/// and induced defence): over the species' foliage layers at the stock's per-occupied-face
+/// base ([`stand_in`]) whose cell lies in `band` (every layer for `None`), `(edible, full)`
+/// as **cell totals** — `edible` what they hold above their grazing floors (`graze_refuge`
+/// of each layer's capacity, so `max(0, P − refuge · alpha · W)` when the band holds every
+/// layer), `full` what they would hold above those floors at full foliage. The cover's band
+/// is the cells over its support its layers sit in: one for a mat, two for a taller tuft.
+/// No defence here: an offer scales `edible` by `1 − defence` ([`GroundCover::offer_at`]).
+pub fn stock_reach(
+    config: &FloraConfig,
+    site: Site,
+    faces: u32,
+    s: &CoverStock,
+    band: Option<&std::ops::RangeInclusive<i64>>,
+) -> (f64, f64) {
+    let a = s.cover * f64::from(faces);
+    if !(a > 0.0) {
+        return (0.0, 0.0);
+    }
+    let st = stand_in(config, site, faces, s);
+    let (mut edible, mut full) = (0.0, 0.0);
+    for l in crate::layer_iter(config, &st, config.voxel_m).filter(|l| l.kind.bears_foliage()) {
+        if band.is_some_and(|b| !b.contains(&l.cell)) {
+            continue;
+        }
+        edible += l.edible();
+        full += (l.capacity - l.floor).max(0.0);
+    }
+    (edible * a, full * a)
+}
+
+/// **How the occupancy shows one cell** (plan §3.6): the rows its covers' foliage layers
+/// span over the support and whether any of them holds foliage above its grazing floor
+/// (`ENV_FOLIAGE`) or none does (`ENV_STRIPPED`) — the stands' class rule (a layer with
+/// edible stock is foliage to an eye, one without is a stripped crown), with the cell as
+/// one claimant. The quantised level is that class and the rows: a cell's showing changes
+/// only when it is grazed to its floors or regrows past them, or its tuft gains or loses a
+/// row, never on growth that crosses neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub site: Site,
+    /// The lowest and highest cell rows (`y`) the cell's foliage layers occupy.
+    pub rows: (i64, i64),
+    /// Some cover holds foliage above its grazing floor.
+    pub foliage: bool,
+}
+
+/// A consumer's place in a field's change log ([`GroundCover::changes_since`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldCursor {
+    id: u64,
+    at: u64,
+    /// The field held no cell when the consumer laid it: nothing of it was laid.
+    empty: bool,
+}
+
+/// The longest change log kept before it is dropped whole; a consumer behind it re-lays
+/// every cell. A buffer size, not an ecological number.
+const SHOW_LOG_CAP: usize = 1 << 16;
+
+static NEXT_SHOW_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The showing of every cell as of the last sync, sorted by site, and the **dirty list**:
+/// every cell whose showing changed since — a plant step's sync, a bite, a founding or a
+/// clear — as an append-only log a consumer reads from its cursor. Every copy (a clone, a
+/// load) is a new log, so a consumer holding another's cursor re-lays everything.
+struct ShowLog {
+    id: u64,
+    shown: Vec<Shown>,
+    dirty: Vec<Site>,
+    /// The log position of `dirty[0]`.
+    base: u64,
+}
+
+impl ShowLog {
+    fn fresh() -> ShowLog {
+        ShowLog {
+            id: NEXT_SHOW_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            shown: Vec::new(),
+            dirty: Vec::new(),
+            base: 0,
+        }
+    }
+
+    fn push(&mut self, site: Site) {
+        if self.dirty.len() >= SHOW_LOG_CAP {
+            self.base += self.dirty.len() as u64;
+            self.dirty.clear();
+        }
+        self.dirty.push(site);
+    }
+}
+
+impl Default for ShowLog {
+    fn default() -> ShowLog {
+        ShowLog::fresh()
+    }
+}
+
+impl Clone for ShowLog {
+    fn clone(&self) -> ShowLog {
+        ShowLog { shown: self.shown.clone(), ..ShowLog::fresh() }
+    }
+}
+
+impl std::fmt::Debug for ShowLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ShowLog({} shown, {} dirty)", self.shown.len(), self.dirty.len())
+    }
+}
+
+impl GroundCover {
+    /// The cells on column `x` (any `y`, any `z`), in site order: the field is sorted by
+    /// `(x, y, z)`, so a column `(x, z)` is this run filtered by `z`.
+    pub fn column(&self, x: u32) -> &[FieldCell] {
+        let a = self.cells.partition_point(|c| c.site.x < x);
+        let b = a + self.cells[a..].partition_point(|c| c.site.x == x);
+        &self.cells[a..b]
+    }
+
+    /// The cell's **edible stock**, `Σ_s` of every cover's foliage above its grazing floors
+    /// over all its layers ([`stock_reach`]), no defence: what a feeding cone and a hunt cue
+    /// read of it. 0 for no cell.
+    pub fn edible_at(&self, config: &FloraConfig, site: Site) -> f64 {
+        self.cell_at(site)
+            .map_or(0.0, |c| c.stocks.iter().map(|s| stock_reach(config, c.site, c.faces, s, None).0).sum())
+    }
+
+    /// `(edible, full)` of one species' stock on `site` inside `band` ([`stock_reach`]).
+    pub fn reach_of(
+        &self,
+        config: &FloraConfig,
+        site: Site,
+        species: Species,
+        band: Option<&std::ops::RangeInclusive<i64>>,
+    ) -> (f64, f64) {
+        self.cell_at(site)
+            .and_then(|c| c.stock(species).map(|s| stock_reach(config, c.site, c.faces, s, band)))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// **A mouth band's offer at one cell** (plan §3.5): among the covers on `site` that
+    /// `accept` takes, the one with the most `(1 − defence) × edible` inside `band`, ties to
+    /// the lower species: `(species, edible, offer)` — `edible` the stock a bite diminishes
+    /// on, `offer` what a bite would get (the defence shrinks the bite at the withdrawal).
+    /// `None` when nothing in the band is above its floor.
+    pub fn offer_at(
+        &self,
+        config: &FloraConfig,
+        site: Site,
+        band: &std::ops::RangeInclusive<i64>,
+        accept: impl Fn(Species) -> bool,
+    ) -> Option<(Species, f64, f64)> {
+        let c = self.cell_at(site)?;
+        Self::offer_in(config, c, band, accept)
+    }
+
+    /// [`GroundCover::offer_at`] of a cell in hand.
+    pub fn offer_in(
+        config: &FloraConfig,
+        c: &FieldCell,
+        band: &std::ops::RangeInclusive<i64>,
+        accept: impl Fn(Species) -> bool,
+    ) -> Option<(Species, f64, f64)> {
+        let mut best: Option<(Species, f64, f64)> = None;
+        for s in c.stocks.iter().filter(|s| s.foliage > 0.0 && accept(s.species)) {
+            let (edible, _) = stock_reach(config, c.site, c.faces, s, Some(band));
+            if !(edible > 0.0) {
+                continue;
+            }
+            let offer = (1.0 - s.defence.clamp(0.0, 1.0)) * edible;
+            if best.is_none_or(|(_, _, o)| offer > o) {
+                best = Some((s.species, edible, offer));
+            }
+        }
+        best
+    }
+
+    /// **The cell a bite of `species` on `site` comes from**, for the presenter: the lowest
+    /// of its foliage layers inside `band` holding foliage above its floor, on the cell's own
+    /// column. `None` when the band reaches none of it.
+    pub fn bitten_cell(
+        &self,
+        config: &FloraConfig,
+        site: Site,
+        species: Species,
+        band: &std::ops::RangeInclusive<i64>,
+    ) -> Option<Site> {
+        let c = self.cell_at(site)?;
+        let s = c.stock(species)?;
+        let st = stand_in(config, c.site, c.faces, s);
+        crate::layer_iter(config, &st, config.voxel_m)
+            .filter(|l| l.kind.bears_foliage() && l.edible() > 0.0 && band.contains(&l.cell) && l.cell >= 0)
+            .map(|l| l.cell)
+            .min()
+            .map(|y| Site { y: y as u32, ..site })
+    }
+
+    /// How the occupancy shows `cell` now ([`Shown`]); `None` for a cell with no foliage
+    /// layer.
+    pub fn shown_of(config: &FloraConfig, cell: &FieldCell) -> Option<Shown> {
+        let mut rows: Option<(i64, i64)> = None;
+        let mut foliage = false;
+        for s in cell.stocks.iter().filter(|s| s.cover > 0.0) {
+            let st = stand_in(config, cell.site, cell.faces, s);
+            for l in crate::layer_iter(config, &st, config.voxel_m).filter(|l| l.kind.bears_foliage()) {
+                rows = Some(rows.map_or(l.cells, |(lo, hi)| (lo.min(l.cells.0), hi.max(l.cells.1))));
+                foliage |= l.edible() > 0.0;
+            }
+        }
+        rows.map(|rows| Shown { site: cell.site, rows, foliage })
+    }
+
+    /// The end of the change log: a consumer that has laid every cell as it stands now
+    /// keeps this.
+    pub fn cursor(&self) -> FieldCursor {
+        FieldCursor { id: self.show.id, at: self.show.base + self.show.dirty.len() as u64, empty: self.cells.is_empty() }
+    }
+
+    /// **The dirty list since `cursor`**: every cell whose showing may have changed since,
+    /// possibly repeated, or `None` when the log no longer reaches back that far or is
+    /// another field's — the consumer then re-lays every cell. Re-reading each listed
+    /// cell's [`GroundCover::shown_of`] (or its absence) brings a consumer's copy up to date.
+    /// A consumer that laid an empty field, asking of an empty field, has nothing to change
+    /// whichever field it was (the switch off: a copied world never forces a re-lay).
+    pub fn changes_since(&self, cursor: FieldCursor) -> Option<&[Site]> {
+        if cursor.empty && self.cells.is_empty() {
+            return Some(&[]);
+        }
+        let log = &self.show;
+        let end = log.base + log.dirty.len() as u64;
+        (cursor.id == log.id && cursor.at >= log.base && cursor.at <= end)
+            .then(|| &log.dirty[(cursor.at - log.base) as usize..])
+    }
+}
+
+/// **Bring the showing up to date** after a plant step: every cell's [`Shown`] read again
+/// and compared with the last sync's; each cell that changed, came or went joins the dirty
+/// list. One pass over the cells per plant step; the consumers re-lay only what it lists.
+pub(crate) fn sync_shown(config: &FloraConfig, field: &mut GroundCover) {
+    if field.cells.is_empty() && field.show.shown.is_empty() {
+        return;
+    }
+    let next: Vec<Shown> = field.cells.iter().filter_map(|c| GroundCover::shown_of(config, c)).collect();
+    let old = std::mem::take(&mut field.show.shown);
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < next.len() {
+        match (old.get(i), next.get(j)) {
+            (Some(a), Some(b)) if a.site == b.site => {
+                if a != b {
+                    field.show.push(b.site);
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some(a), b) if b.is_none_or(|b| a.site < b.site) => {
+                field.show.push(a.site);
+                i += 1;
+            }
+            (_, Some(b)) => {
+                field.show.push(b.site);
+                j += 1;
+            }
+            (_, None) => unreachable!("the walk ends when both lists do"),
+        }
+    }
+    field.show.shown = next;
+}
+
+/// **A grazer's bite of the field** (`Meal::Field`, D4): up to `want` of `species`' foliage
+/// on the cell `site`, from the layers whose cell lies in `band`, never below their grazing
+/// floors. The induced defence takes its share first — the bite gets `(1 − defence)` of the
+/// ask — and a bite that took anything raises the stock's defence by `defence_per_bite`
+/// toward 1, as a stand's does. The mineral leaves by the stock's fraction rule, the energy
+/// at the species' density. Returns `(organic, mineral, energy)` for the caller to book, or
+/// `None`, moving nothing, when there is nothing to take. The cell's showing is refreshed
+/// and, if it changed, listed dirty.
+pub(crate) fn bite(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    site: Site,
+    species: Species,
+    want: f64,
+    band: &std::ops::RangeInclusive<i64>,
+) -> Option<(f64, f64, f64)> {
+    if !(want > 0.0) || !want.is_finite() {
+        return None;
+    }
+    let ci = field.cells.binary_search_by_key(&site, |c| c.site).ok()?;
+    let (faces, sc) = (field.cells[ci].faces, config.species(species));
+    let s = field.cells[ci].stocks.iter_mut().find(|s| s.species == species)?;
+    let want = want * (1.0 - s.defence.clamp(0.0, 1.0));
+    if !(want > 0.0) {
+        return None;
+    }
+    let (edible, _) = stock_reach(config, site, faces, s, Some(band));
+    let organic = want.min(edible).min(s.foliage.max(0.0));
+    if !(organic > 0.0) {
+        return None;
+    }
+    let before = s.organic();
+    s.foliage -= organic;
+    let mineral = pull(&mut s.mineral, before, organic);
+    let rise = sc.defence_per_bite;
+    if rise > 0.0 {
+        s.defence += rise.min(1.0) * (1.0 - s.defence);
+    }
+    refresh_shown(config, field, ci);
+    Some((organic, mineral, sc.energy_density * organic))
+}
+
+/// One cell's showing after a change between plant steps: updated in place and listed dirty
+/// when it moved; a cell the last sync did not see is listed for the next to store.
+fn refresh_shown(config: &FloraConfig, field: &mut GroundCover, ci: usize) {
+    let site = field.cells[ci].site;
+    let now = GroundCover::shown_of(config, &field.cells[ci]);
+    match field.show.shown.binary_search_by_key(&site, |s| s.site) {
+        Ok(k) if now == Some(field.show.shown[k]) => {}
+        Ok(k) => {
+            match now {
+                Some(n) => field.show.shown[k] = n,
+                None => {
+                    field.show.shown.remove(k);
+                }
+            }
+            field.show.push(site);
+        }
+        Err(_) => field.show.push(site),
+    }
 }
 
 // ------------------------------------------------------------------ root access
