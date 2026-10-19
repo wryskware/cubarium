@@ -1682,6 +1682,7 @@ fn load_run(
 #[derive(Default)]
 struct PhaseWindow {
     nanos: Vec<u64>,
+    cone: [u64; 3],
 }
 
 impl PhaseWindow {
@@ -1778,6 +1779,24 @@ impl PhaseWindow {
             line.push_str(&format!(" {name}={:.3}", ms(p)));
         }
         eprintln!("{line} animals={}", sim.fauna().view().animals.len());
+        {
+            use cubarium_voxel::profile::{Count, count};
+            let c = [count(Count::ConeRays), count(Count::ConeCells), count(Count::ConeEmptyCells)];
+            let d: Vec<f64> =
+                (0..3).map(|k| c[k].saturating_sub(self.cone[k]) as f64 / TICKS_PER_MIN as f64).collect();
+            eprintln!(
+                "cone: min={minute} cone_ms={:.3} fruit_ms={:.3} rays={:.0} cells={:.0} empty={:.0} \
+                 empty_share={:.3} cells_per_ray={:.2}",
+                ms(Phase::FaunaCone),
+                ms(Phase::FaunaConeFruit),
+                d[0],
+                d[1],
+                d[2],
+                if d[1] > 0.0 { d[2] / d[1] } else { 0.0 },
+                if d[0] > 0.0 { d[1] / d[0] } else { 0.0 },
+            );
+            self.cone = c;
+        }
         self.nanos = now;
     }
 }
