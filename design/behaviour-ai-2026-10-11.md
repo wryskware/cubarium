@@ -1175,6 +1175,27 @@ an already isolated prey). The heuristics add local memory:
         rules took frondgrazers every time.
       - Next: the hunting-moments probe (is there any top choice at a hunting moment that
         pays?), and why the clone's prey choice differs from its teacher's.
+  - **Hunting-moments probe: no headroom there either (HUNT-PROBE, 2026-10-18).** The choice
+    probe with `held_only` (the nine hunting intents) and `fullness=0.3`, on the 56e7 clone and
+    the 8 CALF-ROAM starts (job 1018-162530-hunt-probe-vh-203b, merged ce6278c1; 91 of 96 forks,
+    5 skipped for no hunting body within a minute, 0 errors, 4 h).
+    - Where the forks landed: hunger .71–.86. The clone held search 62, give up 22, test 4,
+      drive 2, stalk 1. Prey was in sight (the chase intents valid) at 43 forks.
+    - The clone's choice was beaten past the noise floor at 3% (10 s), 5% (30 s), 7% (2 min)
+      and 8% (5 min) of forks, against noise's 14–15%. Deterministic repeats differed by 0.
+    - At the 43 prey-in-sight forks, forcing any chase intent scored within the noise of the
+      clone's choice at 2 min (mean −5.8 to +1.2 against a floor of 13.5). At 5–10 min (6 long
+      forks) a 1% nudge to the brain alone moved the pack's score by up to ~2,900, so the long
+      horizons are chaos and say nothing.
+    - Prey choice at the moment of choosing matches the teacher. Forced chases named a
+      frondgrazer 121 times, a bellwing 37 and a seedporter 30; the clone's own 7 chases named
+      frondgrazers 5 times. So the diet gap in the checks (brain bellwings or seedporters, rules
+      frondgrazers) comes after the choice, plausibly from which chases the learned bottom
+      layer finishes. The teacher-subject branch isn't needed.
+    - Read: the top layer has nothing to find at random or hunting moments, which fits PG-V3
+      learning nothing. The brain's 4–8 a body deficit at the checks has to come from the bottom
+      layer (how the learned body runs a chase), or from the checks repeating the same seeds.
+      Next: split the deficit with a check arm of the clone's top over the rules' movement.
 - **Checks.** An algebraic check that a perturbation improving only a relative's energy
   survives the whole scorer. Readouts of raw own, relative and combined scores. Missing signs
   are never scored as zero returns.
