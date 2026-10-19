@@ -271,7 +271,8 @@ fn a_contact_probe_past_the_z_edge_reads_solid() {
 /// not while gestating, and for an egg-layer only on a face holding litter.
 #[test]
 fn birth_readiness_is_zero_during_the_refractory_and_while_surplus_is_held() {
-    for founder in Founder::ALL {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         let world = flat(8, 4);
         let mut flora = Flora::new(FloraConfig::default());
         let mut fauna = empty_fauna();

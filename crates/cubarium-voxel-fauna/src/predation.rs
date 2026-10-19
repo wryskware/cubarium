@@ -103,6 +103,10 @@ pub(crate) fn is_prey_in_window(
     let (Some(hf), Some(pf)) = (hunter.founder, prey.founder) else {
         return false;
     };
+    // COLONY C1: an anchored body (a colony nest) is no hunter's prey, whatever its table says.
+    if crate::anchored(prey) || crate::anchored(hunter) {
+        return false;
+    }
     let Some(h) = config.founder(hf).active_hunter() else {
         return false;
     };

@@ -986,6 +986,9 @@ mod tests {
                     "retract_effort" => resolved.body.retract,
                     "lure_effort" => resolved.body.lure,
                     "lift_effort" => resolved.body.lift,
+                    "focus_effort" => resolved.body.focus,
+                    "defend_effort" => resolved.body.defend,
+                    "release_effort" => resolved.body.release,
                     name => panic!("unhandled {name}"),
                 };
                 assert!(value > 0., "{} {} is resolved", founder.name(), action.name);

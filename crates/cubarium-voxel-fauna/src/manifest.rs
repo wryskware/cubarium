@@ -174,10 +174,16 @@ pub enum Founder {
     /// on the lanternjaw's hunter table and strike machinery with no lure. Packs with a den,
     /// one breeder, provisioned pups and a territory. Diet `[carrion]`.
     Chorister,
+    /// **The tree-guard colony** (COLONY C1, `design/colony-plan-2026-10-18.md`): one
+    /// sessile body per colony, anchored to its larva host ([`crate::Anchor`]). A
+    /// placeholder identifier until Wrysk names the lineage (plan §12.1). It has no motion,
+    /// senses or body of its own in the shared phases ([`crate::anchored`]); its own phase
+    /// is [`crate::colony::step`]. Undrawn. `founding_count` 0 by default.
+    Colony,
 }
 
 impl Founder {
-    pub const ALL: [Founder; 9] = [
+    pub const ALL: [Founder; 10] = [
         Founder::Blind,
         Founder::Browser,
         Founder::Lanternjaw,
@@ -187,6 +193,7 @@ impl Founder {
         Founder::Bellwing,
         Founder::Seedporter,
         Founder::Chorister,
+        Founder::Colony,
     ];
     pub const COUNT: usize = Founder::ALL.len();
 
@@ -203,6 +210,7 @@ impl Founder {
             Founder::Bellwing => 6,
             Founder::Seedporter => 7,
             Founder::Chorister => 8,
+            Founder::Colony => 9,
         }
     }
 
@@ -218,6 +226,7 @@ impl Founder {
             Founder::Bellwing => "bellwing",
             Founder::Seedporter => "seedporter",
             Founder::Chorister => "chorister",
+            Founder::Colony => "colony",
         }
     }
 
@@ -233,6 +242,7 @@ impl Founder {
             Founder::Bellwing => "pollinator",
             Founder::Seedporter => "glider",
             Founder::Chorister => "pack_hunter",
+            Founder::Colony => "tree_guard",
         }
     }
 
@@ -251,6 +261,7 @@ impl Founder {
             Founder::Bellwing => Manifest::bellwing(),
             Founder::Seedporter => Manifest::seedporter(),
             Founder::Chorister => Manifest::chorister(),
+            Founder::Colony => Manifest::colony(),
         }))[self.index()]
     }
 }
@@ -1053,6 +1064,46 @@ const CHORISTER_MODULES: [Module; 20] = layout([
     MODULE_REACH,
 ]);
 
+/// **The colony's own observation** (COLONY C1, colony plan §5): 76 inputs, built by its
+/// phase (C5), never by the shared encoders — an anchored body never enters the controller
+/// stage. No v2/v3 split: none of these is a shared block. COLONY C5 fills them.
+///
+/// `SelfColony`: body over the split, brood over body, the swarm pool over a bud, the top-up's
+/// share of upkeep over the last hour, the sign of its net change, daylight and the day's
+/// phase.
+const SELF_COLONY_CHANNELS: [&str; 8] =
+    ["body_split", "brood_body", "pool_found", "topup_share", "net_sign", "daylight", "day_sin", "day_cos"];
+/// `Home`: its own host — hatched larvae (`C / (1 + C)`), their trend, the crown's foliage
+/// fraction, stripped, browsers biting it, seedporters on it, sap or fruit to be had.
+const HOME_CHANNELS: [&str; 7] =
+    ["larvae", "larva_trend", "foliage_fraction", "stripped", "browsers_biting", "seedporters", "topup_available"];
+/// One host in reach, nearest first (a host keeps its slot: nothing moves).
+const HOST_CHANNELS: [&str; 8] = ["valid", "sin", "cos", "proximity", "larvae", "foliage_fraction", "guarded", "is_vine"];
+/// One of the two nearest other colonies.
+const NEIGHBOUR_CHANNELS: [&str; 4] = ["valid", "sin", "cos", "proximity"];
+/// The nearest unguarded host: where a bud would go.
+const BUD_TARGET_CHANNELS: [&str; 5] = ["valid", "sin", "cos", "proximity", "foliage"];
+
+/// A colony module: its slot is set by [`layout`].
+const fn colony_module(name: &'static str, channels: &'static [&'static str]) -> Module {
+    Module { name, offset: 0, width: channels.len(), channels, tail: false }
+}
+
+/// The colony: `SelfColony`, `Home`, six `Host` slots, two `Neighbour` slots, `BudTarget`.
+const COLONY_MODULES: [Module; 11] = layout([
+    colony_module("SelfColony", &SELF_COLONY_CHANNELS),
+    colony_module("Home", &HOME_CHANNELS),
+    colony_module("Host(0)", &HOST_CHANNELS),
+    colony_module("Host(1)", &HOST_CHANNELS),
+    colony_module("Host(2)", &HOST_CHANNELS),
+    colony_module("Host(3)", &HOST_CHANNELS),
+    colony_module("Host(4)", &HOST_CHANNELS),
+    colony_module("Host(5)", &HOST_CHANNELS),
+    colony_module("Neighbour(0)", &NEIGHBOUR_CHANNELS),
+    colony_module("Neighbour(1)", &NEIGHBOUR_CHANNELS),
+    colony_module("BudTarget", &BUD_TARGET_CHANNELS),
+]);
+
 /// The two shapes the search runtime is compiled for until P3 makes it generic: the
 /// littershredder's and the frondgrazer's inputs and outputs. A test holds them to the
 /// manifests.
@@ -1140,6 +1191,20 @@ const RETRACT_ACTIONS: [Action; 4] = [ACTIONS[0], ACTIONS[1], ACTIONS[2], body_a
 /// The seedporter's and the Veilhound's four: the three and `sprint_effort` (forward scaled
 /// up to the lineage's top speed through the stamina gate).
 const SPRINT_ACTIONS: [Action; 4] = [ACTIONS[0], ACTIONS[1], ACTIONS[2], body_action("sprint_effort")];
+
+/// The colony's three (COLONY C1, colony plan §5: "a 76-input GRU over 3 actions"), each
+/// acting only under its intent — `focus_effort` under forage, `defend_effort` under defend,
+/// `release_effort` under bud. No forward, turn or feed: an anchored body never moves or
+/// bites. The adapter routes actions by name, so the walkers' three simply stay 0.
+const COLONY_ACTIONS: [Action; 3] = [
+    body_action("focus_effort"),
+    body_action("defend_effort"),
+    body_action("release_effort"),
+];
+
+/// The colony's controller period, seconds: the larva field's clock (`step_s` 10 s; colony
+/// plan §5). COLONY C5: its cadence in the colony phase.
+const COLONY_CONTROLLER_PERIOD_S: f64 = 10.0;
 
 /// Fixed action deadband. `abs(turn)` is compared, so it is symmetric.
 pub const ACTION_DEADBAND: f64 = 0.05;
@@ -1746,6 +1811,52 @@ impl Manifest {
         }
     }
 
+    /// **The tree-guard colony** (COLONY C1, colony plan §5): its own 76-input observation
+    /// ([`COLONY_MODULES`]), its own three actions (no forward, turn or feed), its menu
+    /// (`forage`, `defend`, `bud`) and six Host place rows, on its placeholder physiology. It
+    /// has no eyes, mouth or contact receptors: the rest is the littershredder's, unread.
+    pub fn colony() -> Manifest {
+        let a = anchors(Founder::Colony);
+        let r = SelfReferences::of(Founder::Colony);
+        Manifest {
+            founder: Founder::Colony,
+            modules: &COLONY_MODULES,
+            actions: &COLONY_ACTIONS,
+            controller_period_s: COLONY_CONTROLLER_PERIOD_S,
+            body_length_m: a.length,
+            body_width_m: a.width,
+            body_height_m: a.height,
+            eye_height_fraction: a.eye,
+            mouth_ceiling_fraction: a.mouth_ceiling,
+            mouth_floor_fraction: a.mouth_floor,
+            contact_height_fraction: a.contact,
+            step_up_m: a.step_up,
+            step_down_m: a.step_down,
+            climbs_walls: a.walls,
+            wade_height_fraction: a.wade,
+            drown_height_fraction: a.drown,
+            drown_after_s: a.drown_after,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
+            cruise_m_per_s: a.cruise,
+            yaw_cap_rad_per_s: a.yaw,
+            forward_reference_m: a.cruise * COLONY_CONTROLLER_PERIOD_S,
+            mouth_reach_body_lengths: a.reach,
+            mass_scale: a.mass,
+            slot_range_m: a.slot_range,
+            taste_reference: a.taste_ref,
+            taste_cue: "larva",
+            menu: crate::intent::menu_of(Founder::Colony),
+            kin_slots: a.slots[0],
+            threat_slots: a.slots[1],
+            prey_slots: a.slots[2],
+            place_slots: a.slots[3],
+            ..Manifest::blind()
+        }
+    }
+
     /// Input width, read off the module list: the last module's end plus one. Panics if
     /// the module list is not contiguous from zero — a programming error in this file.
     pub fn inputs(&self) -> usize {
@@ -2046,6 +2157,11 @@ mod tests {
     #[test]
     fn every_v3_layout_keeps_its_v2_prefix_in_place() {
         for founder in Founder::ALL {
+            // COLONY C1: the colony's observation is its own, built by its phase (colony plan
+            // §5); it has no shared v2 prefix and no shared v3 block.
+            if founder == Founder::Colony {
+                continue;
+            }
             let m = founder.manifest();
             let prefix = v2_prefix(founder);
             let n = prefix.len();
@@ -2081,9 +2197,16 @@ mod tests {
         for f in [Founder::Blind, Founder::Capgnawer, Founder::Loftstrider] {
             assert_eq!(f.manifest().actions.len(), 3, "{}", f.name());
         }
+        // COLONY C1: the colony's three are its own (colony plan §5); it never moves or bites.
+        assert_eq!(
+            Founder::Colony.manifest().actions.iter().map(|a| a.name).collect::<Vec<_>>(),
+            ["focus_effort", "defend_effort", "release_effort"]
+        );
         for m in Founder::ALL.into_iter().map(Founder::manifest) {
             assert!(m.outputs() <= MAX_OUTPUTS);
-            assert_eq!(&m.actions[..3], &ACTIONS[..]);
+            if m.founder != Founder::Colony {
+                assert_eq!(&m.actions[..3], &ACTIONS[..]);
+            }
             assert_eq!(m.deadband, ACTION_DEADBAND);
             assert_eq!(m.hidden, HIDDEN);
             assert_eq!(m.option_head, 0);

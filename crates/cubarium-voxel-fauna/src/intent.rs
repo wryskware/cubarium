@@ -188,9 +188,25 @@ pub const LANTERNJAW: Menu = Menu {
     spare: SPARE_INTENTS,
 };
 
-/// A lineage's menu: the four menu lineages of topic 4, and one item for the rest.
+/// **The tree-guard colony** (COLONY C1; colony plan §5 as revised with behaviour-AI §5.1):
+/// `forage` with an optional host to focus on (none is the model's Holling spread), `defend`
+/// the home crown, `bud` (a one-shot release of the swarm pool to the nearest unguarded
+/// host). No `hold`: it would be forage with no subject. Each body action acts only under
+/// its intent (`focus` under forage, `defend` under defend, the release under bud).
+pub const COLONY: Menu = Menu {
+    named: &[
+        o("forage", Optional(Place(PlaceKind::Host)), All),
+        o("defend", Nothing, All),
+        o("bud", Nothing, All),
+    ],
+    spare: SPARE_INTENTS,
+};
+
+/// A lineage's menu: the four menu lineages of topic 4, the colony, and one item for the
+/// rest.
 pub fn menu_of(founder: Founder) -> &'static Menu {
     match founder {
+        Founder::Colony => &COLONY,
         Founder::Seedporter => &SEEDPORTER,
         Founder::Loftstrider => &LOFTSTRIDER,
         Founder::Chorister => &VEILHOUND,
@@ -209,11 +225,20 @@ pub enum PlaceKind {
     GuardPoint,
     CutOffPoint,
     Den,
+    /// **A larva host** (COLONY C1, colony plan §5): a crowned vaulttree or a latticevine a
+    /// colony reaches. Appended last, so no other kind's index moves.
+    Host,
 }
 
 impl PlaceKind {
-    pub const ALL: [PlaceKind; 5] =
-        [PlaceKind::RestSpot, PlaceKind::ExcursionGoal, PlaceKind::GuardPoint, PlaceKind::CutOffPoint, PlaceKind::Den];
+    pub const ALL: [PlaceKind; 6] = [
+        PlaceKind::RestSpot,
+        PlaceKind::ExcursionGoal,
+        PlaceKind::GuardPoint,
+        PlaceKind::CutOffPoint,
+        PlaceKind::Den,
+        PlaceKind::Host,
+    ];
 
     pub const fn index(self) -> usize {
         match self {
@@ -222,6 +247,7 @@ impl PlaceKind {
             PlaceKind::GuardPoint => 2,
             PlaceKind::CutOffPoint => 3,
             PlaceKind::Den => 4,
+            PlaceKind::Host => 5,
         }
     }
 }
@@ -405,6 +431,9 @@ pub fn intent_of(founder: Founder) -> IntentKnobs {
         Founder::Loftstrider => IntentKnobs { kin_slots: 4, threat_slots: 3, prey_slots: 0, place_slots: 1, ..d },
         Founder::Chorister => IntentKnobs { kin_slots: 4, threat_slots: 1, prey_slots: 3, place_slots: 1, ..d },
         Founder::Lanternjaw => IntentKnobs { kin_slots: 0, threat_slots: 2, prey_slots: 2, place_slots: 0, ..d },
+        // COLONY C1 (colony plan §5): six Host place rows (the hosts in reach, nearest first),
+        // and a colony-scale hold, in minutes: colony change runs in hours. Placeholders.
+        Founder::Colony => IntentKnobs { hold_s: 600.0, switch_margin: 0.1, place_slots: 6, ..d },
         _ => d,
     }
 }

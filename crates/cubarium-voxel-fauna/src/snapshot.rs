@@ -209,7 +209,11 @@ use crate::{Fauna, FaunaConfig};
 // 89: N-POOL — `Animal::n_pool` (the absorbed-nitrogen pool, a state layout change).
 //     `FounderPhysiology::protein_digestibility` and `SpeciesConfig::{n_pool_half_life_s,
 //     n_pool_cap}` are named config.
-pub const SCHEMA: u32 = 89;
+// 90: COLONY C1 — `Founder::Colony` (every per-founder array gains an entry), `Animal::anchor`
+//     (the colony's anchor), `BodyActions::{focus, defend, release}`, `FaunaLedger::colony`
+//     and `LarvaLedger::{eaten_colony, eaten_colony_out}` (state layout changes). Old worlds
+//     are refused: always fresh. `FaunaConfig::colony` is named config.
+pub const SCHEMA: u32 = 90;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -702,6 +706,7 @@ mod tests {
         kick: crate::kick::KickState::default(),
         stance: 0,
             bite: crate::LastBite::default(),
+            anchor: None,
         }
     }
 

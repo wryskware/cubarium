@@ -787,6 +787,35 @@ fn knob_rows() -> Vec<Row> {
     let fraction = Range::fraction();
     let mut rows = Vec::new();
 
+    // `fauna.colony.*` (COLONY C1, `design/colony-plan-2026-10-18.md` §3): the tree-guard
+    // colony's numbers, the model's values. Read only by colony bodies. COLONY C2: search
+    // ranges, grades and provenance with the step that reads them.
+    let c = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.colony.{path}"), unit, range, what)
+    };
+    rows.extend([
+        c("attack_m2_per_h", "leaf m2 per worker-hour", nonneg, "COLONY: search rate per worker (the Holling a)"),
+        c("handling_s", "s per larva", nonneg, "COLONY: handling time per larva (the Holling Th)"),
+        c("colony_yield", "brood org per larva org", nonneg, "COLONY: brood made per organic unit of larva killed"),
+        c("worker_organic", "org-units", pos, "COLONY: one worker's organic matter; body = workers x this"),
+        c("worker_death_per_s", "1/s", nonneg, "COLONY: worker turnover, the colony's upkeep"),
+        c("brood_s", "s", nonneg, "COLONY: the brood lag, three stages of brood_s / 3"),
+        c("sap_workers_per_m2", "workers per leaf m2", nonneg, "COLONY: the sap or fruit top-up"),
+        c("forage_m", "m", nonneg, "COLONY: its reach, wrapped horizontal distance from the nest"),
+        c("vine_efficiency", "fraction", fraction, "COLONY: efficiency on a host in reach other than its own"),
+        c("min_workers", "workers", pos, "COLONY: the floor; body_min = min_workers x worker_organic"),
+        c("split_workers", "workers", nonneg, "COLONY: above this its excess fills the swarm pool"),
+        c("found_workers", "workers", pos, "COLONY: a pool of this many founds one daughter"),
+        c("world_found_workers", "workers", pos, "COLONY: a world-founded colony's workers"),
+        c("swarm_per_h", "1/h", nonneg, "COLONY: share of the excess over the split moved to the pool an hour"),
+        c("deter_below", "fraction", fraction, "COLONY: the heuristic defends a bitten crown under this foliage fraction"),
+        c("deter", "fraction", fraction, "COLONY: share of a foliage bite a defended crown withholds"),
+        c("leaf_m2_per_foliage", "leaf m2 per foliage unit", nonneg, "COLONY: leaf area per unit of edible foliage"),
+        c("bud_range_m", "m", nonneg, "COLONY: how far a bud may go (0: anywhere, nearest first)"),
+        c("big_vine_leaf", "x mean crowned vaulttree foliage", nonneg, "COLONY: a vine this leafy is founded on"),
+        c("defend_cost", "workers per deterred bite", nonneg, "COLONY: what defending costs"),
+    ]);
+
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.predation.{path}"), unit, range, what)

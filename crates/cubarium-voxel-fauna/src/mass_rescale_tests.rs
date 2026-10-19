@@ -81,7 +81,8 @@ fn books_close(f: &Fauna) {
 fn saved_fixture() -> Fauna {
     let world = plain();
     let mut f = Fauna::new(FaunaConfig::default());
-    for lineage in Founder::ALL {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for lineage in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         let body = f.config.founder(lineage).core.body_max;
         let site = Site { x: 3, y: 1, z: 3 };
         assert!(f.introduce_body(

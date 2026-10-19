@@ -159,7 +159,8 @@ fn resting_reserve_fraction(e: &EcologyParams, founder: Founder, ticks: u32) -> 
 /// reserve per second at rest, so it starves on the same clock.
 #[test]
 fn a_heavier_body_starves_on_the_same_clock() {
-    for f in Founder::ALL {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for f in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         let one = resting_reserve_fraction(&EcologyParams::defaults(), f, 200);
         let heavy = resting_reserve_fraction(&with("founder.mass_scale", 100.0), f, 200);
         assert!(

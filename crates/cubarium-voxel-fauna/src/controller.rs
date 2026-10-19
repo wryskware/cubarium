@@ -64,6 +64,16 @@ pub struct BodyActions {
     pub lure: f64,
     /// Signed vertical flight effort.
     pub lift: f64,
+    /// **The colony's focus** (COLONY C1, colony plan §5): under `forage`, the share of its
+    /// effort on its subject host; 0 is the model's Holling spread. Read by C2's take.
+    #[serde(default)]
+    pub focus: f64,
+    /// **The colony's defence** strength under `defend` (colony plan §6). Read by C4.
+    #[serde(default)]
+    pub defend: f64,
+    /// **The colony's release** of its swarm pool under `bud` (colony plan §4). Read by C3.
+    #[serde(default)]
+    pub release: f64,
 }
 
 /// Everything one response resolves to under a manifest ([`resolve`]): the three local
@@ -317,6 +327,9 @@ pub fn resolve(response: Response, manifest: &Manifest) -> Resolved {
         "retract_effort" => out.body.retract = v,
         "lure_effort" => out.body.lure = v,
         "lift_effort" => out.body.lift = v,
+        "focus_effort" => out.body.focus = v,
+        "defend_effort" => out.body.defend = v,
+        "release_effort" => out.body.release = v,
         other => panic!("manifest action {other} has no slot in the response"),
     };
     let band = |v: f64, t: Transfer| match t {
@@ -339,6 +352,9 @@ pub fn resolve(response: Response, manifest: &Manifest) -> Resolved {
                     "retract_effort" => b.retract,
                     "lure_effort" => b.lure,
                     "lift_effort" => b.lift,
+                    "focus_effort" => b.focus,
+                    "defend_effort" => b.defend,
+                    "release_effort" => b.release,
                     other => panic!("manifest action {other} has no bounded response slot"),
                 };
                 // Plain bounded actions historically leave body slots entirely zero.
@@ -798,7 +814,44 @@ pub fn heuristic(founder: Founder, teachers: TeacherConfig) -> Box<dyn Controlle
         // R3: the chorister's pack hunter — the lanternjaw's ambush without a lure, under
         // the step's scripted pack tactic (`crate::pack`).
         Founder::Chorister => Box::new(PackHunter::with_config(teachers)),
+        // COLONY C1: the colony's keeper (colony plan §5), a stub until C5.
+        Founder::Colony => Box::new(ColonyKeeper::with_config(teachers)),
     }
+}
+
+/// **The colony's heuristic** (colony plan §5, `ColonyKeeper`): forage by the model's rule,
+/// defend a stripped, bitten crown, bud a full pool to the nearest unguarded host, and write
+/// its teacher proposal at every sample. It reads only its observation.
+///
+/// COLONY C5: the stub rests and proposes nothing. The colony's phase
+/// ([`crate::colony::step`]) drives it, never the shared controller stage, which an anchored
+/// body never enters.
+#[derive(Clone, Debug)]
+pub struct ColonyKeeper {
+    pub teachers: TeacherConfig,
+}
+
+impl ColonyKeeper {
+    pub fn with_config(teachers: TeacherConfig) -> ColonyKeeper {
+        ColonyKeeper { teachers }
+    }
+}
+
+impl Controller for ColonyKeeper {
+    fn reads_tail(&self) -> bool {
+        false
+    }
+
+    fn layer(&self) -> Layer {
+        Layer::Heuristic
+    }
+
+    // COLONY C5: forage / defend / bud from the colony's observation.
+    fn drive(&mut self, _observation: &[f64]) -> Response {
+        Response::Body(Actions::REST, BodyActions::default())
+    }
+
+    fn reset(&mut self) {}
 }
 
 /// Observation-only **blind foraging** heuristic: go up the litter cue's response and
@@ -1900,7 +1953,10 @@ mod tests {
     fn absent_body_logits_are_refused_instead_of_resolving_to_half_effort() {
         use super::*;
         for founder in Founder::ALL {
-            let got = resolve(Response::logits(&[0.0, 0.0, 0.0]), &founder.manifest());
+            // COLONY C1: the colony has no walker's three; all three of its actions are body
+            // actions, so with only the walkers' logits given it is given none.
+            let walkers: &[f64] = if founder == Founder::Colony { &[] } else { &[0.0, 0.0, 0.0] };
+            let got = resolve(Response::logits(walkers), &founder.manifest());
             assert_eq!(got.body, BodyActions::default(), "{founder:?}");
             assert_eq!(got.option, None);
         }

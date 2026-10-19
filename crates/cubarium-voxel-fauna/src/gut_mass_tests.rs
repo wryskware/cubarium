@@ -36,7 +36,8 @@ fn ceiling_over_upkeep(config: FaunaConfig, f: Founder) -> f64 {
 /// gut is the same rule on its own numbers).
 #[test]
 fn the_gut_ceiling_over_upkeep_is_unchanged_when_mass_scales() {
-    for f in Founder::ALL.into_iter().filter(|&f| FaunaConfig::default().founder(f).flight.is_none()) {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for f in Founder::ALL.into_iter().filter(|&f| FaunaConfig::default().founder(f).flight.is_none() && f != Founder::Colony) {
         let base = carrion_config(f);
         let light = ceiling_over_upkeep(base.clone(), f);
         let heavy = ceiling_over_upkeep(heavier(&base, f, 40.0), f);

@@ -376,6 +376,11 @@ pub struct LarvaLedger {
     pub eaten_seedporter_out: Books,
     pub eaten_browser: f64,
     pub eaten_browser_out: Books,
+    /// Larvae and eggs killed by colonies (count) and what they carried (COLONY C2).
+    #[serde(default)]
+    pub eaten_colony: f64,
+    #[serde(default)]
+    pub eaten_colony_out: Books,
     /// Larvae dead (count): background, their host gone, starved (an emergence remainder
     /// is pooled, not killed: LARVA-FIX).
     pub died_background: f64,
@@ -909,6 +914,16 @@ fn emerge(
         a.mobility.mode = crate::MobilityMode::Fly;
     }
     a
+}
+
+/// **A colony's take** (colony plan §3, §12.8): `fraction` of every cohort on `host`, eggs
+/// included, pro rata in all three currencies; booked `eaten_colony` and `eaten_colony_out`.
+/// `None` when the host holds nothing.
+///
+/// COLONY C2: not taken yet (no colony kills in C1).
+pub fn colony_take(fauna: &mut Fauna, host: LarvaHost, fraction: f64) -> Option<Taken> {
+    let _ = (fauna, host, fraction);
+    None
 }
 
 /// **A seedporter's bite of larvae** (LARVA §4): up to `want` organic of `host`'s hatched

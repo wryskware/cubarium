@@ -162,6 +162,8 @@ mod flight;
 pub mod larva;
 #[cfg(test)]
 mod larva_tests;
+/// COLONY: the tree-guard colony, one anchored body per colony (`design/colony-plan-2026-10-18.md`).
+pub mod colony;
 /// FLUSH (HUNT-ESCAPE): a flyer's escape from a hunter it senses coming.
 pub(crate) mod flush;
 #[cfg(test)]
@@ -184,6 +186,7 @@ pub use edit::{BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 pub use controller::{
     Actions, BlindForager, BrowserForager, Controller, ControllerFactory, FounderControllers,
     FounderFactories, FruitForager, HoverSip, LanternjawAmbush, LanternjawPatrol, PackHunter, Response, Scripted, Seek, heuristic, resolve_actions,
+    ColonyKeeper,
     BodyActions, Layer, Resolved, resolve, BrainMemory, Decision, DecisionInput,
 };
 pub use predation::{
@@ -1268,6 +1271,27 @@ pub struct Animal {
     /// every body ([`LastBite`]), so no decision and no comparison sees it.
     #[serde(skip)]
     pub bite: LastBite,
+    /// **Anchored to a larva host** (COLONY C1, colony plan §2): `Some` for a colony body,
+    /// which never moves and which no shared phase, sense or rule of another body sees
+    /// ([`anchored`]). `None` for every other body.
+    #[serde(default)]
+    pub anchor: Option<Anchor>,
+}
+
+/// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
+/// stands at the host (a vaulttree's column centre at mid-crown height, a vine's root) and
+/// never moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub host: larva::LarvaHost,
+}
+
+/// **Whether a body is anchored** (COLONY C1): a colony nest. An anchored body has no motion,
+/// controller stage, senses, upkeep, gut, growth or reproduction of the shared phases, and no
+/// other body senses, touches, hunts, grooms, nurses or rides it. Its own phase is
+/// [`colony::step`]; it ages, and departs by the shared `deaths` path.
+pub fn anchored(a: &Animal) -> bool {
+    a.anchor.is_some()
 }
 
 /// [`Animal::bite`]: the cell of the body's last bite, if it has bitten since it was made
@@ -2678,6 +2702,9 @@ pub struct FaunaConfig {
     pub parasite_switch_give_up_s: f64,
     /// Predation, threat perception, wounds and the egg bank ([`PredationConfig`]).
     pub predation: PredationConfig,
+    /// **The tree-guard colony's numbers** (`fauna.colony.*`, [`colony::ColonyTable`]). Read
+    /// only by colony bodies: with none in the world they reach nothing.
+    pub colony: colony::ColonyTable,
     /// The day's lines, the lifespan draw, the gut and the wall climb ([`LifeConfig`]).
     pub life: LifeConfig,
     /// The detritus cue field and the references the senses read through ([`CueConfig`]).
@@ -2764,6 +2791,9 @@ pub fn gut_mass_factor(founder: Founder) -> f64 {
         | Founder::RippleSnail
         | Founder::Bellwing
         | Founder::Seedporter => 2.0,
+        // COLONY C1: the colony's placeholder table is written at its live mass (a worker's
+        // organic, `fauna.colony.worker_organic`), so its shipped scale is 1.
+        Founder::Colony => 1.0 / COMMON_MASS_SCALE,
     }
 }
 
@@ -2795,6 +2825,7 @@ impl Default for FaunaConfig {
             parasite_switch_radius_m: 3.0,
             parasite_switch_give_up_s: 600.0,
             predation: PredationConfig::default(),
+            colony: colony::ColonyTable::default(),
             life: LifeConfig::default(),
             cue: CueConfig::default(),
             teachers: TeacherConfig::default(),
@@ -4000,6 +4031,9 @@ pub struct FaunaLedger {
     /// **The larva field's books** (LARVA, [`larva::LarvaLedger`]).
     #[serde(default)]
     pub larva: larva::LarvaLedger,
+    /// **The colonies' books** (COLONY, [`colony::ColonyLedger`]).
+    #[serde(default)]
+    pub colony: colony::ColonyLedger,
 }
 
 impl FaunaLedger {
@@ -4136,7 +4170,8 @@ impl<'a> FaunaView<'a> {
         let (rx, rz) = (fz, -fx);
         let mut out = [0.0, 0.0];
         for a in self.animals {
-            if a.id == observer || !(a.speed_m_s > 0.0) {
+            // COLONY C1: a colony makes no footfall.
+            if a.id == observer || !(a.speed_m_s > 0.0) || anchored(a) {
                 continue;
             }
             let (dx, dz) = pose::wrapped_delta(o.pose.x, o.pose.z, a.pose.x, a.pose.z, ring);
@@ -4367,6 +4402,14 @@ pub struct Fauna {
     /// A `Vec` with a binary search, never a `HashMap`: this layer iterates nothing
     /// unordered.
     animals: Vec<Animal>,
+    /// **The anchored bodies set aside for the tick's shared phases** (COLONY C1,
+    /// [`step::set_anchored_aside`]): from the start of [`step::begin`] until the colony
+    /// phase in `reproduce`, colony bodies are out of [`Fauna::animals`], so no shared
+    /// per-body phase — upkeep, the controller stage, the senses and scent, the act,
+    /// strikes, kicks, grooming, nursing, herding — sees one, as theirs never sees it.
+    /// Empty between ticks and in every world without colonies. Not saved.
+    #[serde(skip)]
+    anchored_aside: Vec<Animal>,
     /// Continuous grooming contacts keyed by groomer id; an interruption resets progress.
     #[serde(default)]
     groom_contacts: std::collections::BTreeMap<u64, groom::Contact>,
@@ -5175,6 +5218,7 @@ impl Fauna {
             world_geometry: None,
             tick: 0,
             animals: Vec::new(),
+            anchored_aside: Vec::new(),
             groom_contacts: std::collections::BTreeMap::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
@@ -5937,6 +5981,118 @@ impl Fauna {
         larva::introduce(self, lineage, host, site, anchor, cohort);
     }
 
+    /// **Put one colony on `host`** (COLONY C1, colony plan §2): a native-false, motherless
+    /// colony body anchored to `host` — at a vaulttree's column centre, mid-crown; at a vine's
+    /// root — its body `start.workers × worker_organic`, its tissue at the colony's
+    /// `n_tissue` and `energy_density`, booked `introduced_*_in`, its lifespan drawn as any
+    /// introduced body's. Installs no controller. Refused (`None`) when `host` is not a live
+    /// larva host (a crowned vaulttree with leaf, or a standing vine), or the body is under
+    /// the colony's floor or not finite.
+    ///
+    /// COLONY C2: a nonzero swarm pool is refused until the pool exists.
+    pub fn introduce_colony(
+        &mut self,
+        world: &World,
+        flora: &Flora,
+        host: larva::LarvaHost,
+        start: colony::ColonyStart,
+    ) -> Option<u64> {
+        let view = world.view();
+        let v = view.config.voxel_m;
+        self.world_geometry = Some((f64::from(view.config.width) * v, v));
+        // COLONY C2: the pool.
+        if start.pool_workers != 0.0 {
+            return None;
+        }
+        let fv = flora.view();
+        let (site, pose) = match host {
+            larva::LarvaHost::Stand(id) => {
+                let s = fv.stands.iter().find(|s| s.id == id).filter(|s| larva::stand_hosts(&fv, s))?;
+                let (lo, hi) = larva::crown_band(&fv, s)?;
+                let pose = Pose { y_m: 0.5 * (lo + hi), ..Pose::at_site(s.site, v) };
+                (s.site, pose)
+            }
+            larva::LarvaHost::Vine(id) => {
+                let root = fv.cover.vine(id)?.root;
+                (root, Pose::at_site(root, v))
+            }
+        };
+        let founder = Founder::Colony;
+        let sc = self.config.founder(founder).core;
+        let body = start.workers * self.config.colony.worker_organic;
+        if !(body.is_finite() && body >= sc.body_min) {
+            return None;
+        }
+        let id = self.ledger.births;
+        let animal = Animal {
+            id,
+            species: Species::Frondgrazer,
+            site,
+            pose,
+            founder: Some(founder),
+            founder_state: FounderState::default(),
+            reproduction: ReproductionState::default(),
+            body,
+            reserve: 0.0,
+            fuel: 0.0,
+            fuel_energy: 0.0,
+            mineral: sc.n_tissue * body,
+            energy: sc.energy_density * body,
+            gut: Taken::default(),
+            n_pool: 0.0,
+            age_ticks: 0,
+            lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
+            state: State::Resting,
+            mobility: crate::Mobility::default(),
+            wound: 0.0,
+            strike: None,
+            rest: None,
+            still_ticks: self.config.predation.still_after_ticks(),
+            speed_m_s: 0.0,
+            alert_ticks: 0,
+            attached: None,
+            last_bloom: None,
+            gut_seeds: GutSeedLots::default(),
+            pack: None,
+            homing_ticks: 0,
+            rest_ticks: 0,
+            doze: sleep::Doze::default(),
+            yielding: false,
+            hunkered: false,
+            stomach: Stomach::default(),
+            eating: false,
+            emergency: false,
+            bout: None,
+            hunt: crate::HuntMemory::default(),
+            mother: None,
+            intent: IntentRecord::default(),
+            kick: kick::KickState::default(),
+            stance: 0,
+            bite: LastBite::default(),
+            anchor: Some(Anchor { host }),
+        };
+        self.ledger.births += 1;
+        self.ledger.introduced += 1;
+        if let Some(r) = &mut self.census_readout {
+            r.introduced[founder.index()] += 1;
+        }
+        self.ledger.introduced_organic_in += body;
+        self.ledger.introduced_mineral_in += animal.mineral;
+        self.ledger.introduced_energy_in += animal.energy;
+        self.insert(animal);
+        Some(id)
+    }
+
+    /// **World founding of colonies** (COLONY C3, `Founding::PerHost`, colony plan §4): one
+    /// colony of `world_found_workers` on every crowned vaulttree and every uncovered big
+    /// vine; the colonies founded.
+    ///
+    /// COLONY C3: founds none yet.
+    pub fn found_colonies(&mut self, world: &World, flora: &Flora) -> usize {
+        let _ = (world, flora);
+        0
+    }
+
     pub fn view(&self) -> FaunaView<'_> {
         FaunaView {
             config: &self.config,
@@ -6263,6 +6419,11 @@ impl Fauna {
         reserve: Option<f64>,
         heading_rad: f64,
     ) -> bool {
+        // COLONY C1: a colony body exists only anchored to its host
+        // ([`Fauna::introduce_colony`]); no walker's placement makes one.
+        if founder == Some(Founder::Colony) {
+            return false;
+        }
         let view = world.view();
         self.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
         // A founder body is introduced under its **own** physiology: thresholds,
@@ -6341,6 +6502,7 @@ impl Fauna {
             kick: kick::KickState::default(),
             stance: 0,
             bite: LastBite::default(),
+            anchor: None,
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own

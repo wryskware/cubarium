@@ -191,6 +191,8 @@ pub(crate) fn begin(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Tick
     // flora layer's own rule, and the tick the keyed streams are keyed by.
     fauna.tick += 1;
     let tick = fauna.tick;
+    // COLONY C1: the anchored bodies leave the shared phases until the colony phase.
+    set_anchored_aside(fauna);
     let view = world.view();
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
     let seed = view.config.seed;
@@ -405,6 +407,8 @@ pub(crate) fn finish(fauna: &mut Fauna, world: &World, flora: &mut Flora, start:
     });
     crate::groom::step(fauna, &view, flora);
     cubarium_voxel::voxel_phase!(FaunaBirths, { reproduce(fauna, &view, flora, dusk) });
+    // COLONY C1: `reproduce` put the anchored bodies back; this makes sure of it.
+    restore_anchored(fauna);
     cubarium_voxel::voxel_phase!(FaunaDeaths, {
         desiccation(fauna, &view, &sky);
         deaths(fauna, &view, flora)
@@ -423,7 +427,8 @@ pub(crate) fn finish(fauna: &mut Fauna, world: &World, flora: &mut Flora, start:
 /// perched on a ground face; not flying, gliding, climbing a stem or a wall, perched in a
 /// crown, or riding a host.
 pub(crate) fn grounded(a: &Animal) -> bool {
-    if a.attached.is_some() {
+    // COLONY C1: a colony nest is up in its host (and carries no burrs).
+    if a.attached.is_some() || crate::anchored(a) {
         return false;
     }
     match a.mobility.mode {
@@ -453,7 +458,7 @@ pub(crate) fn burr_carrier(fauna: &Fauna, a: &Animal) -> cubarium_voxel_flora::C
 /// The burr pass: every body handed to [`Flora::carry_burrs`] once a tick.
 fn burrs(fauna: &Fauna, world: &World, flora: &mut Flora) {
     let carriers: Vec<cubarium_voxel_flora::Carrier> =
-        fauna.animals.iter().map(|a| burr_carrier(fauna, a)).collect();
+        fauna.animals.iter().filter(|a| !crate::anchored(a)).map(|a| burr_carrier(fauna, a)).collect();
     flora.carry_burrs(world, &carriers);
 }
 
@@ -2578,6 +2583,7 @@ pub(crate) fn controllers(
                     retract: f64::from(a.mobility.retract_ticks > 0),
                     lure: a.founder_state.lure,
                     lift: a.founder_state.lift,
+                    ..crate::controller::BodyActions::default()
                 },
             };
             let sample = crate::TapSample { tick: fauna.tick, observation: obs, own, executed, steer: src };
@@ -5530,6 +5536,9 @@ fn n_pool_step(fauna: &mut Fauna) {
 /// factory registered breeds resting bodies, which is the pre-existing behaviour.
 fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
     if !fauna.births_enabled {
+        // COLONY C1: the anchored bodies return for the deaths. COLONY C2: whether the colony
+        // phase runs with births off (the larva field does not).
+        restore_anchored(fauna);
         // A dormant egg still hears, runs out of viability and dies to the litter with
         // births off; only its hatching waits for births to be on.
         let mut none = Vec::new();
@@ -5556,6 +5565,10 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     hatch(fauna, view, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     crate::larva::step_field(fauna, view, flora, &mut newborns);
+    // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
+    // the larva field's clock right after it (colony plan §3), and for the deaths.
+    restore_anchored(fauna);
+    crate::colony::step(fauna, view, flora, &mut newborns);
     dormant_eggs(fauna, view, flora, dusk, &mut newborns);
     let fresh: Vec<(u64, Founder)> = newborns
         .iter()
@@ -5993,6 +6006,7 @@ pub(crate) fn newborn(
         kick: crate::kick::KickState::default(),
         stance: 0,
         bite: crate::LastBite::default(),
+        anchor: None,
     }
 }
 
@@ -7187,6 +7201,10 @@ fn dormant_eggs(
         let mut nearest_adult: Option<f64> = None;
         for a in &fauna.animals {
             let Some(f) = a.founder else { continue };
+            // COLONY C1: a colony makes no footfall and is no lanternjaw.
+            if crate::anchored(a) {
+                continue;
+            }
             let (dx, dz) = crate::pose::wrapped_delta(ex, ez, a.pose.x, a.pose.z, ring);
             let dist = (dx * dx + dz * dz).sqrt();
             if f == c.lineage && a.body >= phys.core.birth_body {
@@ -7272,7 +7290,8 @@ pub(crate) fn bearing_host(
     };
     let mut best: Option<(f64, Animal)> = None;
     for a in &fauna.animals {
-        if a.founder == Some(lineage) || a.attached.is_some() {
+        // COLONY C1: a colony is no host (colony plan §6).
+        if a.founder == Some(lineage) || a.attached.is_some() || crate::anchored(a) {
             continue;
         }
         let (dx, dz) = crate::pose::wrapped_delta(x, z, a.pose.x, a.pose.z, ring);
@@ -7485,6 +7504,57 @@ fn desiccation(fauna: &mut Fauna, view: &VoxelView<'_>, sky: &Sky) {
     }
 }
 
+/// **Set the anchored bodies aside** (COLONY C1, colony plan §2): every colony body leaves
+/// [`Fauna::animals`] for the tick's shared phases — terrain, maintenance and the rest of
+/// `begin`, the senses and the controller stage, the act, the strikes, the kicks and the
+/// grooming — so none of them sees it or moves it, and none of their per-body loops needs a
+/// guard of its own. [`restore_anchored`] puts them back for the colony phase and the deaths.
+/// A no-op with no anchored body.
+pub(crate) fn set_anchored_aside(fauna: &mut Fauna) {
+    // A tick begun and never finished left them out: back first, unaged.
+    merge_anchored(fauna, false);
+    if !fauna.animals.iter().any(crate::anchored) {
+        return;
+    }
+    let (aside, rest): (Vec<Animal>, Vec<Animal>) = std::mem::take(&mut fauna.animals).into_iter().partition(crate::anchored);
+    fauna.animals = rest;
+    fauna.anchored_aside = aside;
+}
+
+/// **Put the anchored bodies back** (COLONY C1), in id order, each a tick older (the age
+/// `maintenance` gives every other body): their own phase follows, then the deaths, where
+/// a colony departs `Aged` past its drawn lifespan or `Starved` under its floor.
+pub(crate) fn restore_anchored(fauna: &mut Fauna) {
+    merge_anchored(fauna, true);
+}
+
+/// The set-aside anchored bodies back into [`Fauna::animals`] in id order, a tick older when
+/// `age`.
+fn merge_anchored(fauna: &mut Fauna, age: bool) {
+    if fauna.anchored_aside.is_empty() {
+        return;
+    }
+    let mut aside = std::mem::take(&mut fauna.anchored_aside);
+    if age {
+        for a in &mut aside {
+            a.age_ticks = a.age_ticks.saturating_add(1);
+        }
+    }
+    let rest = std::mem::take(&mut fauna.animals);
+    let mut merged = Vec::with_capacity(rest.len() + aside.len());
+    let (mut r, mut s) = (rest.into_iter().peekable(), aside.into_iter().peekable());
+    loop {
+        let next = match (r.peek(), s.peek()) {
+            (Some(x), Some(y)) => if x.id < y.id { r.next() } else { s.next() },
+            (Some(_), None) => r.next(),
+            (None, Some(_)) => s.next(),
+            (None, None) => break,
+        };
+        merged.extend(next);
+    }
+    fauna.animals = merged;
+}
+
 /// Whether `a`'s drying clock has reached its lineage's `lethal_fraction`.
 fn desiccated(config: &crate::FaunaConfig, a: &Animal) -> bool {
     a.founder
@@ -7503,8 +7573,9 @@ fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
         let a = fauna.animals[i];
         let sc = body::effective_config(&fauna.config, &a);
         // A rider is on its host's back, above the water its host wades: its fate there
-        // is its host's (parasite §2).
-        if a.attached.is_some() {
+        // is its host's (parasite §2). COLONY C1: a colony nest is in its host's crown or on
+        // its vine, never under water.
+        if a.attached.is_some() || crate::anchored(&a) {
             fauna.animals[i].mobility.submerged_ticks = 0;
             drowning.push(false);
             continue;
@@ -7593,6 +7664,8 @@ fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
                 fauna.ledger.pups_lost_other += 1;
             }
         }
+        // COLONY C2: an anchored body's corpse goes to its host site's litter (no carrion,
+        // no carcass record; colony plan §2). Until then it is buried as any body's.
         bury_corpse(fauna, flora, a, *cause);
     }
     // A host's riders are freed where it fell, whatever their size (parasite §5).
@@ -7601,6 +7674,11 @@ fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
     }
 }
 
+// COLONY-T's laws (b071fc5f). Its `worker_organic` fixture helper has no caller yet.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "colony_tests.rs"]
+mod colony_tests;
 #[cfg(test)]
 #[path = "capgnawer_tests.rs"]
 mod capgnawer_tests;

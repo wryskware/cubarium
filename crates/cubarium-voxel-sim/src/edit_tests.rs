@@ -407,14 +407,16 @@ fn json_edits_hold_and_set_down_by_token_and_a_save_keeps_the_held_at_its_lift_s
 fn every_lineage_places_where_it_can_live() {
     let (world, mut flora, mut fauna) = layers();
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    for (k, f) in Founder::ALL.into_iter().enumerate() {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    // COLONY C3: the editor's colony placement (on a host).
+    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
         let at = if f == Founder::RippleSnail { At::Column { x: 43, z: 13 } } else { At::Column { x: 26 + 4 * k as i64, z: 24 } };
         let placed = e.place_animal(f, at, adult());
         assert!(placed.is_ok(), "{}: {placed:?}", f.name());
     }
     let eggs = e.place_animal(Founder::Lanternjaw, At::Column { x: 4, z: 4 }, BodySpec { stage: BodyStage::Egg, ..adult() });
     assert!(matches!(eggs, Ok(Placed::Eggs { eggs: 1, .. })), "{eggs:?}");
-    assert_eq!(fauna.view().animals.len(), Founder::COUNT);
+    assert_eq!(fauna.view().animals.len(), Founder::COUNT - 1, "every lineage but the colony");
     closes(&flora, &fauna);
 }
 

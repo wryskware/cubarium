@@ -316,7 +316,8 @@ fn grooming_off_and_inapplicable_tables_leave_the_step_unchanged() {
     }
     assert_eq!(on.view().animals, off.view().animals);
     assert_eq!(on.ledger, off.ledger);
-    for f in Founder::ALL.into_iter().filter(|f| *f != SP) {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for f in Founder::ALL.into_iter().filter(|f| *f != SP && *f != Founder::Colony) {
         let (w, mut fl, mut fauna, _, _, r) = scene(f, f, true);
         let before = fauna.ledger;
         advance(&w, &mut fl, &mut fauna, 20);

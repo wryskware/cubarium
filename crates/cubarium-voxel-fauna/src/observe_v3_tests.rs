@@ -158,7 +158,9 @@ fn every_lineages_v3_observation_is_finite_and_bounded() {
     let mut fauna = Fauna::new(hunting_config());
     let stores = StartingStores { body: 1.0, reserve: 0.5 };
     let mut ids = Vec::new();
-    for (k, f) in Founder::ALL.into_iter().enumerate() {
+    // COLONY C1: the colony is no walker (introduced only anchored) and its observation is
+    // its own phase's (C5), not the shared v3 encoder's.
+    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
         let id = introduce(&mut fauna, &world, f, stores);
         place(&mut fauna, id, 1.0 + 1.2 * k as f64, 1.5, 0.3 * k as f64);
         ids.push((id, f));
@@ -189,7 +191,7 @@ fn every_lineages_v3_observation_is_finite_and_bounded() {
             assert!((phase[0].powi(2) + phase[1].powi(2) - 1.0).abs() < 1e-9, "the day's phase is a unit vector");
         }
     }
-    assert_eq!(checked, Founder::COUNT, "every lineage was sampled");
+    assert_eq!(checked, Founder::COUNT - 1, "every lineage but the colony was sampled");
 }
 
 /// CLONE-AGREE: the Veilhound's `Rhythm.rest_bout` reads its own rest bout — 1 while
