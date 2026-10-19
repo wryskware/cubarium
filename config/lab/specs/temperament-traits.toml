@@ -1,0 +1,38 @@
+# TEMPERAMENT score against behaviour (design/temperament-2026-10-18.md §2): temperament-ab's
+# two arms rerun on main with each body's scores and activity shares in vitals/life.csv
+# (36f93249). The 2-h A/B (efe9) showed no arm-level difference; this read asks, within
+# each arm and species, whether a body's bold, social and restless scores rank with its
+# moving, feeding, resting, fleeing and hunting shares and metres per awake minute. The off
+# arm (amplitudes 0: scores drawn, nothing reads them) is the null band.
+#
+# Read: python3 -I scripts/studies/trait-behaviour-read.py runs/lab/<job> (continuation/<arm>/s*/vitals/
+# life.csv; Spearman per score x behaviour, |rho| >= 2/sqrt(n) marked); populations and
+# kills as temperament-ab's read.
+name = "temperament-traits"
+kind = "ab"
+priority = -5
+config_path = "config/desktop/terrarium-wide.toml"
+expect = [
+    "fauna.founders.loftstrider.temperament.amplitude.bold",
+    "fauna.founders.loftstrider.temperament.amplitude.social",
+    "fauna.founders.loftstrider.temperament.amplitude.restless",
+    "fauna.founders.chorister.temperament.amplitude.bold",
+    "fauna.founders.frondgrazer.temperament.amplitude.restless",
+]
+expect_metric = ["asleep_frondgrazer", "asleep_loftstrider", "asleep_seedporter", "strikes"]
+seeds = "1-8"
+hours = 2
+threads = 3
+early_minute = 20
+est_h = 3
+hosts = ["desktop", "eidolon"]
+
+[arms.off]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "36f93249970c803526206326f2a16bf5f9ee368e"
+config = "/home/wrysk/wryskware/cubarium/config/studies/temperament-ab/terrarium-wide-off.toml"
+
+[arms.on]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "36f93249970c803526206326f2a16bf5f9ee368e"
+# no config: the spec's config_path, the wide terrarium as shipped (temperament on)
