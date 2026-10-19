@@ -631,6 +631,59 @@ pub mod route_wet;
 #[path = "route_ver.rs"]
 pub(crate) mod route_ver;
 
+/// **PATH-S7: the route searches' scratch**: per thread, arrays indexed by node that the
+/// bounded searches ([`RouteGraph::distances`], [`RouteGraph::path`],
+/// [`RouteGraph::reaches`]) reuse in place of hash maps. A node's entries count only while
+/// its stamp is the search's own, so a search clears nothing: it takes the next stamp.
+pub(crate) mod search {
+    use std::cell::RefCell;
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    #[derive(Default)]
+    pub(crate) struct Scratch {
+        stamp: u32,
+        /// The stamp of the search that reached each node.
+        pub seen: Vec<u32>,
+        /// Each reached node's steps from the start.
+        pub dist: Vec<u32>,
+        /// Each reached node's parent (A* only).
+        pub parent: Vec<u32>,
+        /// The breadth-first search's visit list, in visit order.
+        pub queue: Vec<u32>,
+        /// The A*'s open list: (bound, steps, key, node).
+        pub open: BinaryHeap<Reverse<(u32, u32, u64, usize)>>,
+    }
+
+    impl Scratch {
+        /// A new search over `n` nodes: its stamp, the lists emptied.
+        pub fn begin(&mut self, n: usize) -> u32 {
+            if self.seen.len() < n {
+                self.seen.resize(n, 0);
+                self.dist.resize(n, 0);
+                self.parent.resize(n, 0);
+            }
+            self.stamp = self.stamp.wrapping_add(1);
+            if self.stamp == 0 {
+                self.seen.fill(0);
+                self.stamp = 1;
+            }
+            self.queue.clear();
+            self.open.clear();
+            self.stamp
+        }
+    }
+
+    thread_local! {
+        static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
+    }
+
+    /// Run `f` on this thread's scratch (no search runs inside another).
+    pub(crate) fn with<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
+        SCRATCH.with_borrow_mut(f)
+    }
+}
+
 /// Adjacency lists packed end to end (ROUTE-GRAPH): row `i` is `to[off[i]..off[i + 1]]`,
 /// in the order its entries were pushed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -673,6 +726,11 @@ impl NodeIndex {
     fn get(&self, site: &Site) -> Option<usize> {
         let g = self.cols.get(*site)?;
         self.remap.get(g as usize).copied().filter(|&i| i != u32::MAX).map(|i| i as usize)
+    }
+
+    /// PATH-S6: the nodes on column `(x, z)`'s faces (masked ones too), ascending in layer.
+    fn column(&self, x: u32, z: u32) -> impl Iterator<Item = usize> + '_ {
+        self.cols.column_ids(x, z).filter_map(move |g| self.remap.get(g as usize).copied().filter(|&i| i != u32::MAX).map(|i| i as usize))
     }
 
     /// The index of `faces` alone (any order; the monolithic build's).
@@ -1593,6 +1651,72 @@ impl RouteGraph {
         self.face(site).map(|i| self.components[i])
     }
 
+    /// **PATH-S6: the nodes on the columns within `r` of column `(x, z)`** (a square, x
+    /// wrapping round the ring, z clipped to the map; each column once, the whole ring when
+    /// the square spans it), column by column, each column's nodes ascending in layer. Reads
+    /// only those columns (the graph's column table), not every face.
+    pub fn nodes_in_square(&self, x: i64, z: i64, r: u32) -> std::vec::IntoIter<usize> {
+        let mut out = Vec::new();
+        self.nodes_in_rows(x, z, i64::from(r), |_| i64::from(r), &mut out);
+        out.into_iter()
+    }
+
+    /// **PATH-S6: the nodes whose centre may lie within `radius_m` of the point `(x, z)`**
+    /// (metres, x round the ring), read off only the columns about the point's column that
+    /// could hold one, row by row; a caller filters by the exact distance. A column `o`
+    /// columns across and `p` along from the point's has every point of it at least
+    /// `|o| - 1/2` and `|p| - 1/2` columns from its centre wherever the point lies in its own
+    /// column, so with `R = radius_m / voxel` the rows `max(|p| - 1, 0) ≤ R` and in each
+    /// the columns `|o| ≤ ⌊√(R² - max(|p| - 1, 0)²)⌋ + 1` hold every such node (half a
+    /// column to spare for rounding). None for a radius below 0 or not a number (no
+    /// distance passes it); every node for one past the map.
+    pub fn nodes_around(&self, (x, z): (f64, f64), radius_m: f64) -> std::vec::IntoIter<usize> {
+        let mut out = Vec::new();
+        let v = self.voxel_m;
+        let all = i64::from(self.width) + i64::from(self.depth);
+        if radius_m >= 0.0 {
+            let r = if v > 0.0 { radius_m / v } else { f64::INFINITY };
+            let col = |m: f64| if v > 0.0 { (m / v).floor() as i64 } else { 0 };
+            if r >= all as f64 {
+                self.nodes_in_rows(0, 0, all, |_| all, &mut out);
+            } else {
+                let span = |p: i64| {
+                    let m = (p.abs() - 1).max(0) as f64;
+                    if m > r { -1 } else { (r * r - m * m).sqrt().floor() as i64 + 1 }
+                };
+                let (cx, cz, rows) = (col(x), col(z), r.floor() as i64 + 1);
+                // A column costs about two faces of a scan: past that, scan the nodes.
+                let w = i64::from(self.width);
+                let (z0, z1) = (cz.saturating_sub(rows).max(0), cz.saturating_add(rows).min(i64::from(self.depth) - 1));
+                let cols: i64 = (z0..=z1).map(|z| span(z - cz)).filter(|&s| s >= 0).map(|s| s.saturating_mul(2).saturating_add(1).min(w)).sum();
+                if cols.saturating_mul(2) >= self.faces.len() as i64 {
+                    out.extend(self.nodes());
+                } else {
+                    self.nodes_in_rows(cx, cz, rows, span, &mut out);
+                }
+            }
+        }
+        out.into_iter()
+    }
+
+    /// The nodes on rows `z - r ..= z + r` (clipped to the map), on each row `p` from `z`
+    /// the columns within `span(p)` of `x` round the ring (each once; none for a negative
+    /// span), pushed onto `out` column by column.
+    fn nodes_in_rows(&self, x: i64, z: i64, r: i64, span: impl Fn(i64) -> i64, out: &mut Vec<usize>) {
+        let w = i64::from(self.width);
+        let (z0, z1) = (z.saturating_sub(r).max(0), z.saturating_add(r).min(i64::from(self.depth) - 1));
+        for cz in z0..=z1 {
+            let s = span(cz - z);
+            if s < 0 {
+                continue;
+            }
+            let (x0, x1) = if s.saturating_mul(2).saturating_add(1) >= w { (0, w - 1) } else { (x.saturating_sub(s), x.saturating_add(s)) };
+            for cx in x0..=x1 {
+                out.extend(self.index.column(cx.rem_euclid(w) as u32, cz as u32).filter(|&i| self.is_node(i)));
+            }
+        }
+    }
+
     /// The node nearest `(x, z)` within `radius` columns of `site`'s column, within the
     /// step of its layer: where a body standing (or a prey caught) at `site` is on the
     /// graph when the disc does not stand clear on its own face.
@@ -1737,7 +1861,45 @@ impl RouteGraph {
 
     /// Route distances in steps from node `from`, out to `max_steps`: a step is one node
     /// to a neighbouring column (one voxel across).
+    ///
+    /// PATH-S7: the breadth-first search runs on this thread's dense scratch arrays
+    /// ([`search::Scratch`], indexed by node and reused between searches), not a hash map;
+    /// the map handed out is filled once from its visit list. Debug builds check it against
+    /// [`RouteGraph::distances_oracle`], the search before PATH-S7.
     pub fn distances(&self, from: usize, max_steps: u32) -> FxHashMap<usize, u32> {
+        let out = search::with(|s| {
+            let e = s.begin(self.faces.len());
+            s.seen[from] = e;
+            s.dist[from] = 0;
+            s.queue.push(from as u32);
+            let mut head = 0;
+            while let Some(&i) = s.queue.get(head) {
+                head += 1;
+                let i = i as usize;
+                let d = s.dist[i];
+                if d >= max_steps {
+                    continue;
+                }
+                for j in self.row(i) {
+                    if s.seen[j] != e {
+                        s.seen[j] = e;
+                        s.dist[j] = d + 1;
+                        s.queue.push(j as u32);
+                    }
+                }
+            }
+            let mut out = FxHashMap::with_capacity_and_hasher(s.queue.len(), Default::default());
+            out.extend(s.queue.iter().map(|&i| (i as usize, s.dist[i as usize])));
+            out
+        });
+        debug_assert!(out == self.distances_oracle(from, max_steps), "PATH-S7: the dense search from node {from} out to {max_steps} differs from the oracle");
+        out
+    }
+
+    /// **PATH-S7's oracle**: [`RouteGraph::distances`] as it was before PATH-S7, on a hash
+    /// map. Kept for the equality checks (debug builds, the `route_query_cost` probe).
+    #[doc(hidden)]
+    pub fn distances_oracle(&self, from: usize, max_steps: u32) -> FxHashMap<usize, u32> {
         let mut dist: FxHashMap<usize, u32> = FxHashMap::default();
         let mut queue = std::collections::VecDeque::new();
         dist.insert(from, 0);
@@ -2424,7 +2586,86 @@ impl RouteGraph {
     /// node to a neighbouring column each): the nodes in order, `from` first and `goal`
     /// last; `None` when the two are in different components or no route is that short.
     /// A* on the columns walked, the wrapped x plus z span to the goal being a lower bound.
+    ///
+    /// PATH-S7: on this thread's dense scratch arrays ([`search::Scratch`]), with the open
+    /// list's order as before (equal entries pop by key), so the route is the one
+    /// [`RouteGraph::path_oracle`] finds; debug builds check that.
     pub fn path(&self, from: usize, goal: usize, max_steps: u32) -> Option<Vec<usize>> {
+        let out = search::with(|s| {
+            self.astar(s, from, goal, max_steps)?;
+            let mut out = vec![goal];
+            let mut k = goal;
+            while k != from {
+                k = s.parent[k] as usize;
+                out.push(k);
+            }
+            out.reverse();
+            Some(out)
+        });
+        debug_assert!(out == self.path_oracle(from, goal, max_steps), "PATH-S7: the dense route from node {from} to {goal} within {max_steps} differs from the oracle");
+        out
+    }
+
+    /// **PATH-S7: whether node `goal` lies within `max_steps` route steps of node `from`**:
+    /// exactly whether `distances(from, max_steps)` holds `goal`, by the bounded A* of
+    /// [`RouteGraph::path`] (no route kept), which stops at the goal and answers at once
+    /// across components, instead of the whole field. Every edge moves one column, so the
+    /// wrapped column span the A* bounds with never falls by more than one a step: no node
+    /// of a route within `max_steps` is pruned, and the goal is reached exactly when such a
+    /// route exists. Debug builds check it against the field.
+    pub fn reaches(&self, from: usize, goal: usize, max_steps: u32) -> bool {
+        let out = search::with(|s| self.astar(s, from, goal, max_steps).is_some());
+        debug_assert!(out == self.distances_oracle(from, max_steps).contains_key(&goal), "PATH-S7: the bounded A* from node {from} to {goal} within {max_steps} differs from the field");
+        out
+    }
+
+    /// The A* of [`RouteGraph::path`] on scratch `s`: `Some(steps)` when it reached `goal`
+    /// within `max_steps`, each reached node's parent in `s.parent` (the start its own).
+    fn astar(&self, s: &mut search::Scratch, from: usize, goal: usize, max_steps: u32) -> Option<u32> {
+        if self.components[from] != self.components[goal] {
+            return None;
+        }
+        let w = i64::from(self.width);
+        let g = self.faces[goal];
+        let h = |i: usize| -> u32 {
+            let f = self.faces[i];
+            let dx = (i64::from(f.x) - i64::from(g.x)).rem_euclid(w);
+            (dx.min(w - dx) + (i64::from(f.z) - i64::from(g.z)).abs()) as u32
+        };
+        if h(from) > max_steps {
+            return None;
+        }
+        let e = s.begin(self.faces.len());
+        s.seen[from] = e;
+        s.dist[from] = 0;
+        s.parent[from] = from as u32;
+        // PATH-S0: equal entries pop by key, not index.
+        s.open.push(std::cmp::Reverse((h(from), 0u32, self.node_key(from), from)));
+        while let Some(std::cmp::Reverse((_, d, _, i))) = s.open.pop() {
+            if s.dist[i] < d {
+                continue;
+            }
+            if i == goal {
+                return Some(d);
+            }
+            for j in self.row(i) {
+                let dj = d + 1;
+                if dj + h(j) > max_steps || (s.seen[j] == e && s.dist[j] <= dj) {
+                    continue;
+                }
+                s.seen[j] = e;
+                s.dist[j] = dj;
+                s.parent[j] = i as u32;
+                s.open.push(std::cmp::Reverse((dj + h(j), dj, self.node_key(j), j)));
+            }
+        }
+        None
+    }
+
+    /// **PATH-S7's oracle**: [`RouteGraph::path`] as it was before PATH-S7, on hash maps.
+    /// Kept for the equality checks (debug builds, the `route_query_cost` probe).
+    #[doc(hidden)]
+    pub fn path_oracle(&self, from: usize, goal: usize, max_steps: u32) -> Option<Vec<usize>> {
         if self.components[from] != self.components[goal] {
             return None;
         }
@@ -2871,6 +3112,10 @@ mod path_s4_tests;
 #[cfg(test)]
 #[path = "path_s5_tests.rs"]
 mod path_s5_tests;
+
+#[cfg(test)]
+#[path = "path_s67_tests.rs"]
+mod path_s67_tests;
 
 #[cfg(test)]
 mod tests {

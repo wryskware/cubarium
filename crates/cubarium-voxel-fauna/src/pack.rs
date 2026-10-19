@@ -724,16 +724,20 @@ pub(crate) fn renew_dens(fauna: &mut Fauna, view: &VoxelView<'_>, glowcap: &cuba
         };
         for k in ranked {
             let Some(&(anchor, _)) = on.iter().find(|(_, n)| graph.components[*n] == k) else { continue };
-            let den = graph.faces.iter().enumerate()
-                .filter(|(i, s)| graph.components[*i] == k
-                    && !flooded(view, &phys, &t, **s)
-                    && distance(&anchor, centre(**s, v).0, centre(**s, v).1, ring) <= t.den_search_m
-                    && !trespass(fauna, rec.id, centre(**s, v).0, centre(**s, v).1, &t, v, ring))
-                .min_by(|(_, a), (_, b)| crate::den_quality(view, glowcap, **a, &t).compare(crate::den_quality(view, glowcap, **b, &t))
-                    .then(distance(&anchor, centre(**a, v).0, centre(**a, v).1, ring)
-                        .total_cmp(&distance(&anchor, centre(**b, v).0, centre(**b, v).1, ring)))
-                    .then(a.cmp(b)))
-                .map(|(_, s)| *s);
+            // PATH-S6: the faces of `k` within `den_search_m` of the anchor, read off the
+            // columns about it, not every face (the pick is a strict order, so the same).
+            let pick = |faces: &mut dyn Iterator<Item = Site>| faces
+                .filter(|s| !flooded(view, &phys, &t, *s)
+                    && distance(&anchor, centre(*s, v).0, centre(*s, v).1, ring) <= t.den_search_m
+                    && !trespass(fauna, rec.id, centre(*s, v).0, centre(*s, v).1, &t, v, ring))
+                .min_by(|a, b| crate::den_quality(view, glowcap, *a, &t).compare(crate::den_quality(view, glowcap, *b, &t))
+                    .then(distance(&anchor, centre(*a, v).0, centre(*a, v).1, ring)
+                        .total_cmp(&distance(&anchor, centre(*b, v).0, centre(*b, v).1, ring)))
+                    .then(a.cmp(b)));
+            let den = pick(&mut graph.nodes_around((anchor.pose.x, anchor.pose.z), t.den_search_m)
+                .filter(|&i| graph.components[i] == k).map(|i| graph.faces[i]));
+            debug_assert_eq!(den, pick(&mut graph.faces.iter().enumerate().filter(|(i, _)| graph.components[*i] == k).map(|(_, s)| *s)),
+                "PATH-S6: the den picked off the columns differs from the scan of every face");
             if let Some(den) = den {
                 fauna.set_den(rec.id, den, crate::den_quality(view, glowcap, den, &t).choice);
                 break;
@@ -772,26 +776,36 @@ fn litter_den(
     if fauna.tick % every != 0 || litter_walks_home(view, graph, rec.den, &pups, phys) {
         return None;
     }
-    let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
-    for s in graph.nodes().map(|i| graph.faces[i]) {
-        let (x, z) = centre(s, v);
-        let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
-        if !(near <= t.den_radius_m) {
-            continue;
+    let pick = |faces: &mut dyn Iterator<Item = Site>| {
+        let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
+        for s in faces {
+            let (x, z) = centre(s, v);
+            let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
+            if !(near <= t.den_radius_m) {
+                continue;
+            }
+            if flooded(view, phys, t, s) || trespass(fauna, rec.id, x, z, t, v, ring) {
+                continue;
+            }
+            let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
+            let q = crate::den_quality(view, glowcap, s, t);
+            let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
+                held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
+            });
+            if better {
+                best = Some((held, q, near, s));
+            }
         }
-        if flooded(view, phys, t, s) || trespass(fauna, rec.id, x, z, t, v, ring) {
-            continue;
-        }
-        let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
-        let q = crate::den_quality(view, glowcap, s, t);
-        let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
-            held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
-        });
-        if better {
-            best = Some((held, q, near, s));
-        }
-    }
-    best.map(|(_, _, _, s)| s)
+        best.map(|(_, _, _, s)| s)
+    };
+    // PATH-S6: only the nodes within `den_radius_m` of a pup, read off the columns about
+    // each, each once (the pick is a strict order, so the same as the scan of every node).
+    let mut near: Vec<usize> = pups.iter().flat_map(|p| graph.nodes_around((p.pose.x, p.pose.z), t.den_radius_m)).collect();
+    near.sort_unstable();
+    near.dedup();
+    let den = pick(&mut near.into_iter().map(|i| graph.faces[i]));
+    debug_assert_eq!(den, pick(&mut graph.nodes().map(|i| graph.faces[i])), "PATH-S6: the litter's den picked off the columns differs from the scan of every node");
+    den
 }
 
 /// VH-LITTER: whether a pup of `pups` has a walking way to `den` on the lineage's route
@@ -1742,12 +1756,27 @@ fn choose(
     let Some(from) = routes.node_near(a.site, (a.pose.x, a.pose.z), own_r) else {
         return (None, prev_score);
     };
-    let field = routes.distances(from, reach_steps(t, cruise_m_per_s, v));
+    let steps = reach_steps(t, cruise_m_per_s, v);
     // STRIKE: reached at a node it could strike it from (its jaw band meeting the body): a
     // prey perched or ledged out of every such face is out of reach.
+    // PATH-S7: within `steps` of `from` — another component never; the first candidate on
+    // `from`'s by a bounded A* that stops at its strike node; any after it on the field from
+    // `from`, searched once (the same answers as the field for all).
+    let mut field: Option<rustc_hash::FxHashMap<usize, u32>> = None;
+    let mut asked = false;
     let best = candidates
         .into_iter()
-        .find(|c| strike_node(&routes, &c.5, height_of(fauna, c.1), geometry, h, v).is_some_and(|j| field.contains_key(&j)))
+        .find(|c| strike_node(&routes, &c.5, height_of(fauna, c.1), geometry, h, v).is_some_and(|j| {
+            if routes.components[j] != routes.components[from] {
+                debug_assert!(!routes.distances_oracle(from, steps).contains_key(&j), "PATH-S7: a strike node on another component is on the field");
+                false
+            } else if !asked {
+                asked = true;
+                routes.reaches(from, j, steps)
+            } else {
+                field.get_or_insert_with(|| routes.distances(from, steps)).contains_key(&j)
+            }
+        }))
         .map(|c| Choice { score: -c.0, id: c.1, site: c.2, modes: c.4 });
     (best, prev_score)
 }
@@ -2736,3 +2765,7 @@ mod testpass4_pup_unit_tests;
 #[cfg(test)]
 #[path = "herding_pack_tests.rs"]
 mod herding_pack_tests;
+
+#[cfg(test)]
+#[path = "path_s67_pack_tests.rs"]
+mod path_s67_pack_tests;
