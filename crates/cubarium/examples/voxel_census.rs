@@ -2165,6 +2165,20 @@ fn print_header() {
     header.push_str(",ls_foliage_bites_vaulttree,ls_foliage_bites_umbrellafrond,ls_foliage_bites_lanternberry");
     // COLONY C5, cumulative: colony samples by the intent held after them.
     header.push_str(",colony_held_forage,colony_held_defend,colony_held_bud");
+    // COLONY-REACH: larvae (eggs + hatched) within some colony's reach (the kill code's
+    // `forage_m` filter) and outside every one, by host kind; the big-vine threshold, the live
+    // mean crowned tree and the five leafiest vines (m² of leaf); vines >= 20 m² and >= half the
+    // mean crown; big vines a colony's reach covers or not; then the out-of-reach share if the
+    // reach were forage_m/8/10/12/15 m (r*) and vines at or above a leaf floor also held a
+    // colony (none, 20 m², half mean crown, 10 m², 5 m²).
+    header.push_str(",reach_larvae_in_tree,reach_larvae_out_tree,reach_larvae_in_vine,reach_larvae_out_vine,reach_out_share");
+    header.push_str(",big_vine_m2,mean_crown_m2,vine_top1_m2,vine_top2_m2,vine_top3_m2,vine_top4_m2,vine_top5_m2");
+    header.push_str(",vines_ge_20m2,vines_ge_half_crown,big_vines_covered,big_vines_uncovered");
+    for r in ["rnow", "r8", "r10", "r12", "r15"] {
+        for n in ["none", "v20", "vhalf", "v10", "v5"] {
+            header.push_str(&format!(",out_{r}_{n}"));
+        }
+    }
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2662,6 +2676,26 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         }
         for n in l.held_samples {
             row.push(n.to_string());
+        }
+        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv);
+        let all = r.in_tree + r.out_tree + r.in_vine + r.out_vine;
+        for x in [r.in_tree, r.out_tree, r.in_vine, r.out_vine] {
+            row.push(format!("{x:.2}"));
+        }
+        row.push(if all > 0.0 { format!("{:.3}", (r.out_tree + r.out_vine) / all) } else { String::new() });
+        row.push(format!("{:.2}", r.big_m2));
+        row.push(format!("{:.2}", r.mean_crown_m2));
+        for x in r.vine_top_m2 {
+            row.push(format!("{x:.2}"));
+        }
+        row.push(r.vines_ge_20.to_string());
+        row.push(r.vines_ge_half_crown.to_string());
+        row.push(r.big_covered.to_string());
+        row.push(r.big_uncovered.to_string());
+        for line in r.whatif {
+            for x in line {
+                row.push(if x.is_finite() { format!("{x:.3}") } else { String::new() });
+            }
         }
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
