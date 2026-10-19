@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use cubarium_voxel::{Material, Settle, VoxelView, World};
 use cubarium_voxel_fauna::{
-    Command as FaunaCommand, Controller, DenChoice, Fauna, Founder, FounderPhysiology, RouteGraph,
+    Command as FaunaCommand, Controller, DenChoice, Fauna, Founder, FounderPhysiology, ComponentId, RouteGraph,
     RouteMap, StartingStores, has_headroom,
 };
 use cubarium_voxel_flora::{
@@ -1740,12 +1740,14 @@ fn place_at_food(
     food: &BTreeMap<usize, ComponentFood>,
     need: f64,
 ) -> (Vec<Site>, bool) {
+    // The food map's labels: the graph's component ids (`route_map_on_graph`).
+    let component_of = |s: Site| graph.component_of(s).map(ComponentId::label);
     let fits = |c, k| covers(phys, food.get(&c).copied().unwrap_or_default(), need, k);
     let size = |site| graph.face(site).map_or(0, |i| graph.component_len(i));
     let minimum = phys.founding_min_region_faces as usize;
     if !phys.founding_together {
         let pool: Vec<_> = pool.iter().copied().filter(|&s| size(s) >= minimum).collect();
-        return (place(&pool, want, |s| graph.component_of(s), fits), false);
+        return (place(&pool, want, component_of, fits), false);
     }
 
     // Visit components in face rank order. Food must carry the entire group before
@@ -1754,7 +1756,7 @@ fn place_at_food(
     let mut selected = None;
     let mut largest = None;
     for &site in pool {
-        let Some(c) = graph.component_of(site) else { continue };
+        let Some(c) = component_of(site) else { continue };
         if !seen.insert(c) || !fits(c, want) {
             continue;
         }
@@ -1770,9 +1772,9 @@ fn place_at_food(
     let fallback = selected.is_none() && largest.is_some();
     let selected = selected.or(largest.map(|(c, _)| c));
     let pool: Vec<_> = pool.iter().copied()
-        .filter(|&s| selected.is_some() && graph.component_of(s) == selected)
+        .filter(|&s| selected.is_some() && component_of(s) == selected)
         .collect();
-    (place(&pool, want, |s| graph.component_of(s), fits), fallback)
+    (place(&pool, want, component_of, fits), fallback)
 }
 
 /// A lineage's adult **basal upkeep per hour**, organic units:
@@ -1837,7 +1839,7 @@ fn route_map_on_graph(view: &VoxelView<'_>, phys: &FounderPhysiology, graph: &Ro
     let mut map = RouteMap::for_founder(view, phys);
     // Mouth reach and body-clear walking must refer to the same components.
     for (site, component) in map.faces.iter().zip(&mut map.components) {
-        *component = graph.component_of(*site).unwrap_or(usize::MAX);
+        *component = graph.component_of(*site).map(ComponentId::label).unwrap_or(usize::MAX);
     }
     map
 }
@@ -3416,9 +3418,9 @@ mod tests {
         let (_, mut food) = food_on_graph(&world.view(), &flora.view(), &phys, &graph);
         let small = Site { x: 4, y: 2, z: 3 };
         let large = Site { x: 16, y: 2, z: 3 };
-        let c = graph.component_of(small).unwrap();
+        let c = graph.component_of(small).unwrap().label();
         let need = food[&c].stock;
-        food.get_mut(&graph.component_of(large).unwrap()).unwrap().stock = 2.0 * need;
+        food.get_mut(&graph.component_of(large).unwrap().label()).unwrap().stock = 2.0 * need;
         let pool = [small, large, Site { x: 15, ..large }];
         let (chosen, fallback) = place_at_food(&pool, 2, &graph, &phys, &food, need);
         assert_eq!(chosen.len(), 2);

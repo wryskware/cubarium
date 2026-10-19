@@ -521,7 +521,8 @@ pub(crate) fn choose_patch(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
                     })
                     .collect();
                 if !far.is_empty() {
-                    far.sort_unstable();
+                    // PATH-S0: in key order, not index order (the same order today).
+                    far.sort_unstable_by_key(|&j| r.graph.node_key(j));
                     let k = ((draw(DOMAIN_EXPLORE, a.id, tick, 2) * far.len() as f64) as usize).min(far.len() - 1);
                     fauna.animals[i].hunt.patch_face = Some(face_of(r, far[k]));
                     return r.graph.centre(far[k]);
@@ -1139,10 +1140,10 @@ fn flower_ambush(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Ac
                     let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, ring);
                     let d = dx.hypot(dz);
                     (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
-                        .then_some((d, r.field[&j], j))
+                        .then_some((d, r.field[&j], r.graph.node_key(j), j))
                 })
                 .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
-                .map(|(_, _, j)| (r.graph.centre(j), Some(j)))
+                .map(|(_, _, _, j)| (r.graph.centre(j), Some(j)))
         } else if !fauna.config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
             Some(((b.x, b.z), None))
         } else {
@@ -1337,8 +1338,8 @@ fn catch_foray(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView
                 let dy = target.y_m - crate::surface_m(r.graph.faces[j].y, view.config.voxel_m);
                 (dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m
                     && dy.abs() <= h.strike_height_m(&g))
-                    .then_some((r.field[&j], j))
-            }).min().map(|(_, j)| waypoint(fauna, i, &r.graph, r.from, j, r.steps))
+                    .then_some((r.field[&j], r.graph.node_key(j), j))
+            }).min().map(|(_, _, j)| waypoint(fauna, i, &r.graph, r.from, j, r.steps))
         } else if !cfg.reachable_only {
             Some((target.x, target.z))
         } else { None };

@@ -341,7 +341,7 @@ fn main() {
                 if let Some(n) = graph.node_near(a.site, (a.pose.x, a.pose.z), own) {
                     let comp = graph.components[n];
                     let size = graph.components.iter().filter(|&&k| k == comp).count();
-                    let mut sizes: HashMap<usize, usize> = HashMap::new();
+                    let mut sizes: HashMap<cubarium_voxel_fauna::ComponentId, usize> = HashMap::new();
                     for &k in &graph.components {
                         *sizes.entry(k).or_default() += 1;
                     }
