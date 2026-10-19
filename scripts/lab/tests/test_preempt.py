@@ -472,11 +472,8 @@ class SetsidSignalTests(unittest.TestCase):
         taskwrap = REPO / "scripts/lab/labkit/taskwrap.py"
         launcher.start("unit", lab / "launch.json", lab, temp.name, taskwrap=taskwrap)
         self.addCleanup(launcher.stop, "unit", str(lab))
-        deadline = time.monotonic() + 10
-        while not (lab / "pid.json").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        until(lambda: (lab / "pid.json").exists())
         child = json.loads((lab / "pid.json").read_text())["child"]
-        time.sleep(0.2)
 
         def states():
             found = {}
@@ -490,6 +487,7 @@ class SetsidSignalTests(unittest.TestCase):
                     found[int(proc.name)] = fields[0]
             return found
 
+        until(lambda: len(states()) >= 3)              # sh and both sleeps (no fixed start-up sleep)
         self.assertEqual(launcher.freeze([("unit", str(lab))]), {"unit": True})
         self.assertGreaterEqual(len(states()), 2)
         self.assertTrue(all(state == "T" for state in states().values()), states())
@@ -498,11 +496,18 @@ class SetsidSignalTests(unittest.TestCase):
         self.assertFalse(any(state == "T" for state in states().values()), states())
         launcher.freeze([("unit", str(lab))])
         launcher.stop("unit", str(lab))                 # continues, then terminates
-        deadline = time.monotonic() + 10
-        while not (lab / "rc.json").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        until(lambda: (lab / "rc.json").exists())
         self.assertTrue((lab / "rc.json").exists())
         self.assertEqual(launcher.thaw([("unit", str(lab))]), {"unit": True})   # gone counts as thawed
+
+
+def until(predicate, timeout=120):
+    """Wait on a condition; the deadline only bounds a hang, so load slows this, never fails it."""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not reached in time")
+        time.sleep(0.02)
 
 
 if __name__ == "__main__":
