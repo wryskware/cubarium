@@ -710,3 +710,7 @@ pub(crate) fn burr_package(
 pub(crate) fn receiver_covers(field: &GroundCover) -> Vec<f64> {
     field.cells.iter().flat_map(|c| c.stocks.iter().map(|s| s.cover)).collect()
 }
+
+#[cfg(test)]
+#[path = "groundcover_spread_tests.rs"]
+mod tests;
