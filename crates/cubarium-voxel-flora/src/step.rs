@@ -357,9 +357,10 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64) -> PlantSte
             vine_box,
             vine_drinkable,
             vine_wants,
+            vine_seep_from,
             ..
         } = &mut scratch;
-        crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
     });
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
@@ -1473,6 +1474,8 @@ pub(crate) struct DrinkScratch {
     used: usize,
     /// The latticevines' (voxel, vine index, wanted), in vine order, and their box scratch.
     vine_wants: Vec<(u32, u32, f64)>,
+    /// Where the faces' wall-cell wants begin in `vine_wants` ([`crate::cover::drink_wants`]).
+    vine_seep_from: usize,
     vine_box: Vec<usize>,
     vine_drinkable: Vec<f64>,
     /// The ground-cover field's (voxel, flat stock index, wanted), in field order, and who
@@ -1973,6 +1976,7 @@ fn drink_settle(
         chunks,
         used,
         vine_wants,
+        vine_seep_from,
         pending,
         stand_ids,
         vine_ids,
@@ -2014,9 +2018,10 @@ fn drink_settle(
             }
         });
     }
-    for &(v, vine, want) in vine_wants.iter() {
+    for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
         let [total, got] = cell[v as usize];
-        crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total));
+        let seep = k >= *vine_seep_from;
+        crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
     }
     crate::cover::drink_done(flora);
     field_got.clear();
@@ -2056,9 +2061,10 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
             vine_box,
             vine_drinkable,
             vine_wants,
+            vine_seep_from,
             ..
         } = &mut scratch;
-        crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
     }
     {
         let view = target.world().view();
@@ -2173,6 +2179,7 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         chunks,
         used,
         vine_wants,
+        vine_seep_from,
         pending,
         stand_ids,
         vine_ids,
@@ -2208,9 +2215,10 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
                 }
             }
         }
-        for &(v, vine, want) in vine_wants.iter() {
+        for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
             let Some(d) = debit(v, want) else { continue };
-            crate::cover::drink_debit(flora, vine_ids[vine as usize], d);
+            let seep = k >= *vine_seep_from;
+            crate::cover::drink_debit(flora, vine_ids[vine as usize], d, seep);
         }
         for &(v, k, want) in field_wants.iter() {
             let Some(d) = debit(v, want) else { continue };

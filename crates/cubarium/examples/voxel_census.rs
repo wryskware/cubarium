@@ -2206,6 +2206,15 @@ fn print_header() {
         header.push_str(&format!(",eaten_{n},bites_{n}"));
     }
     header.push_str(",field_stripped_cells,field_defence_mean");
+    // VINE-SEEP (2026-10-19): vines dormant now; covered faces by the water of the wall cell
+    // each clings to (available water at or above the vine's wet_water, below its dry_water,
+    // and saturated: pore full, under the water table) and that water's mean over the faces;
+    // water the vines drew this session through root boxes and through wall cells (m3; the
+    // second only with flora.latticevine.seep_drinker on); glassfilm sites holding film and
+    // the film's organic; and the world's transpiration less the plant layer's (m3, the water
+    // ledgers' agreement, 0 when they close).
+    header.push_str(",vines_dormant,vine_faces_wet,vine_faces_dry,vine_faces_sat,vine_wall_water");
+    header.push_str(",vine_root_m3,vine_seep_m3,film_sites,film_organic,transpired_gap_m3");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2713,6 +2722,31 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         }
         row.push(stripped.to_string());
         row.push(if n > 0 { format!("{:.4}", d / n as f64) } else { String::new() });
+    }
+    {
+        let view = sim.world().view();
+        let vc = &f.config.latticevine;
+        let (mut wet, mut dry, mut sat, mut sum, mut n) = (0usize, 0usize, 0usize, 0.0f64, 0usize);
+        for cf in f.cover.iter() {
+            let w = cubarium_voxel_flora::Cover::wall_water(&view, cf.face);
+            wet += usize::from(w >= vc.wet_water);
+            dry += usize::from(w < vc.dry_water);
+            let (x, y, z) = (cf.face.x, cf.face.y, cf.face.z);
+            sat += usize::from(view.pore_at(x as i64, y, z) >= 1.0 - 1e-9);
+            sum += w;
+            n += 1;
+        }
+        row.push(f.cover.vines().iter().filter(|v| v.dormant).count().to_string());
+        row.push(wet.to_string());
+        row.push(dry.to_string());
+        row.push(sat.to_string());
+        row.push(if n > 0 { format!("{:.4}", sum / n as f64) } else { String::new() });
+        let (root, seep) = f.cover.session_drink_m3();
+        row.push(format!("{root:.6}"));
+        row.push(format!("{seep:.6}"));
+        row.push(f.ground.iter().filter(|g| g.film > 0.0).count().to_string());
+        row.push(format!("{:.4}", f.ground.iter().map(|g| g.film).sum::<f64>()));
+        row.push(format!("{:.3e}", view.ledger.transpiration_out - f.ledger.transpired_m3));
     }
     row.push(sim.world().config().seed.to_string());
     println!("{}", row.join(","));

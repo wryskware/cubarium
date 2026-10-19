@@ -36,7 +36,8 @@
 //! support went are booked out as `removed_*`, each face's light is read (once, through the
 //! layer's sky cache, and again only when the terrain version moves), and each vine's leaf
 //! and light totals are summed. The drink (`step.rs`) then adds each vine's demand to the
-//! same per-voxel split the stands use. [`grow`] runs after the stands grow: dormancy
+//! same per-voxel split the stands use (with [`VineConfig::seep_drinker`] on, each face's
+//! wall cell is a source beside the root box: [`seep_wants`]). [`grow`] runs after the stands grow: dormancy
 //! timers, income and upkeep per vine, then one pass over the faces for dieback, leaf fall,
 //! regrowth (a face greens only once the face nearer its root was green at the start of the
 //! tick, so regreening runs out from the root), the spur cycle and the contest wheel; then
@@ -528,6 +529,11 @@ struct Runtime {
     stamp: u32,
     /// Scratch.
     nbuf: Vec<Face>,
+    /// Water the vines drew this session (since the layer was built or loaded; never
+    /// saved), cubic metres: through their root boxes, and through their faces' wall cells
+    /// ([`VineConfig::seep_drinker`]). Diagnostics; the ledger's `transpired_m3` holds both.
+    session_root_m3: f64,
+    session_seep_m3: f64,
 }
 
 /// The vines and their covered faces: dense records with an FxHash index keyed by face,
@@ -599,6 +605,26 @@ impl Cover {
     /// How many faces are covered.
     pub fn face_count(&self) -> usize {
         self.faces.len()
+    }
+
+    /// Water the vines drew this session (since the layer was built or loaded; never
+    /// saved), cubic metres: `(through root boxes, through faces' wall cells)`. The second
+    /// is zero unless [`VineConfig::seep_drinker`] is on. A census diagnostic.
+    pub fn session_drink_m3(&self) -> (f64, f64) {
+        (self.rt.session_root_m3, self.rt.session_seep_m3)
+    }
+
+    /// The available water ([`step::available_water`], 0 at the wilting point, 1 at field
+    /// capacity, above 1 wetter) of the solid cell `face` clings to: what a seep-drinking
+    /// face reads ([`VineConfig::seep_drinker`]). 0 outside the world or in a cell with no
+    /// pore band (bedrock).
+    pub fn wall_water(view: &VoxelView<'_>, face: Face) -> f64 {
+        let c = view.config;
+        if face.x >= c.width || face.y >= c.height || face.z >= c.depth {
+            return 0.0;
+        }
+        let i = c.index(face.x as i64, face.y, face.z);
+        step::available_water(&c.materials, view.material[i], view.pore(i))
     }
 
     /// Every covered face, in storage order (no copy, no sort).
@@ -970,6 +996,18 @@ pub struct VineConfig {
     /// seed voided from a gut ([`crate::Flora::deposit_vine_seeds`]) older than this at
     /// its site's bank check falls to the litter. A stand seed's `seed_max_age_s`; 8 h.
     pub seed_max_age_s: f64,
+    /// **The rock-seep drinker** (VINE-SEEP, `design/groundcover-field-plan-2026-10-18.md`
+    /// §6.3 V3; off by default until the paired runs are read). On, every covered face also
+    /// drinks from the pore water of the solid cell it clings to (its column's soil/rock
+    /// bucket at that row, the aquifer where the row is under the water table), beside the
+    /// root box, which stays one source. A face's demand is `transpiration_m3_per_s ·
+    /// leafiness · max(μ_root, μ_wall)`, the two ramps on the available-water scale of each
+    /// source's own material; it is split between the root box and the wall cell in
+    /// proportion to `μ_root : μ_wall`. Income's ramp is the per-face ramp, light-weighted;
+    /// the vine's `water` (dormancy) is the mean over its faces of `max(root, min(wall, 1))`.
+    /// Off, or on with every wall dry, the vine drinks exactly as before. No new numbers:
+    /// the ramps and spells are the ones above.
+    pub seep_drinker: bool,
 }
 
 impl Default for VineConfig {
@@ -1050,6 +1088,7 @@ impl Default for VineConfig {
             founder_spacing: 8,
             founder_spread_m: 3.0,
             seed_max_age_s: 28_800.0,
+            seep_drinker: false,
         }
     }
 }
@@ -1320,7 +1359,10 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
 
 /// The drink's read for the vines: each root box's mean available water and moisture
 /// ramp, the vine's demand, and that demand shared over the box's cells as
-/// `(voxel, vine index, want)` in vine order.
+/// `(voxel, vine index, want)` in vine order. With [`VineConfig::seep_drinker`] on, the
+/// faces' wall-cell wants follow every root box's ([`seep_wants`]). Returns where the
+/// faces' wants begin in `wants` (its length when there are none), which the credit and
+/// the debit pass back as `seep`.
 pub(crate) fn drink_wants(
     flora: &mut Flora,
     view: &VoxelView<'_>,
@@ -1328,10 +1370,13 @@ pub(crate) fn drink_wants(
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
     dt: f64,
-) {
+) -> usize {
     wants.clear();
     let Flora { config, cover, .. } = flora;
     let vc = &config.latticevine;
+    if vc.seep_drinker {
+        return seep_wants(cover, vc, view, box_, drinkable, wants, dt);
+    }
     for vi in 0..cover.vines.len() {
         // A stand's root box and read. The vine has no aeration rule, so no cell counts
         // as saturated.
@@ -1356,11 +1401,141 @@ pub(crate) fn drink_wants(
             wants.push((v as u32, vi as u32, share));
         });
     }
+    wants.len()
 }
 
-/// The drink's credit: a vine's share of what each of its cells gave up.
-pub(crate) fn drink_credit(flora: &mut Flora, vi: usize, got: f64) {
-    flora.cover.rt.aux[vi].drank += got;
+/// [`drink_wants`] for the rock-seep drinker ([`VineConfig::seep_drinker`]).
+///
+/// - **Sources.** The root box, read as a stand's, is one source; each covered face's wall
+///   cell (the solid voxel it clings to) is another: [`VoxelView::pore`] there, which is
+///   its column's bucket at that row, or full under the water table (a withdrawal there
+///   comes out of the aquifer). Each source's available water is on its own material's
+///   scale ([`step::available_water`]), so a rock wall at its field capacity reads 1 like a
+///   drained soil box.
+/// - **A face's demand** is `transpiration · leafiness · max(μ_root, μ_wall)` (a face is
+///   fed by the better of its stem and its clinging roots), split `μ_root : μ_wall`
+///   between the root box (summed per vine and shared over the box as before) and its wall
+///   cell (one want on that voxel). A face on a dry wall draws nothing from it.
+/// - **Shared cells.** Faces of one or several vines on one wall voxel, and stands or
+///   other vines on a root-box cell, all join the drink's one per-voxel split: each voxel
+///   gives at most what it holds above its wilting point, shared proportional to demand.
+///   Distinct rows of one bucket are distinct voxels of it, each bounded by the bucket's
+///   fill, so their sum never exceeds the bucket; the withdrawal debits the bucket (or
+///   the aquifer) itself.
+/// - **Income's ramp** is the per-face `max(μ_root, μ_wall)` weighted by `light ·
+///   leafiness`, so income is the sum over faces; **the vine's `water`** (what dormancy
+///   reads) is the mean over all its faces, leafy or bare, of `max(root, min(wall, 1))`:
+///   a vine on a wet cliff stays awake on a dry foot, one on a dry wall over a dry foot
+///   goes dormant, and a saturated face counts as field capacity so a few seeping faces do
+///   not outvote a dry cover. A vine with no faces reads its root.
+fn seep_wants(
+    cover: &mut Cover,
+    vc: &VineConfig,
+    view: &VoxelView<'_>,
+    box_: &mut Vec<usize>,
+    drinkable: &mut Vec<f64>,
+    wants: &mut Vec<(u32, u32, f64)>,
+    dt: f64,
+) -> usize {
+    #[derive(Clone, Copy, Default)]
+    struct Acc {
+        avail: f64,
+        mu: f64,
+        root_demand: f64,
+        wall_demand: f64,
+        water: f64,
+        faces: u32,
+        light_eff: f64,
+        leaf_eff: f64,
+    }
+    let n = cover.vines.len();
+    let mut acc = vec![Acc::default(); n];
+    // Every root box, read once and kept (concatenated) for its share below.
+    let mut cells: Vec<usize> = Vec::new();
+    let mut stock: Vec<f64> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(n);
+    for (vi, a) in acc.iter_mut().enumerate() {
+        let (water, band, _) = step::read_root_box(
+            view,
+            cover.vines[vi].root,
+            vc.rooting_depth,
+            vc.rooting_radius,
+            f64::INFINITY,
+            box_,
+            drinkable,
+        );
+        a.avail = if band > 0.0 { water / band } else { 0.0 };
+        a.mu = step::ramp(a.avail, vc.wilt_water, vc.full_water);
+        let at = cells.len();
+        cells.extend_from_slice(box_);
+        stock.extend_from_slice(drinkable);
+        spans.push((at, cells.len()));
+    }
+    // The faces: each one's wall read, demand and split.
+    let mats = &view.config.materials;
+    let mut face_wants: Vec<(u32, u32, f64)> = Vec::new();
+    for (s, cf) in cover.faces.iter().enumerate() {
+        let Some(vi) = vine_at(&cover.vines, cf.owner) else {
+            continue;
+        };
+        let x = &cover.rt.extra[s];
+        let a = &mut acc[vi];
+        let wall = (x.voxel < UNRESOLVED - 1).then_some(x.voxel as usize);
+        let avail_wall = wall.map_or(0.0, |i| {
+            step::available_water(mats, view.material[i], view.pore(i))
+        });
+        let mu_wall = step::ramp(avail_wall, vc.wilt_water, vc.full_water);
+        a.water += a.avail.max(avail_wall.min(1.0));
+        a.faces += 1;
+        let eff = a.mu.max(mu_wall);
+        let leaf = cf.leafiness;
+        let light = if x.light.is_finite() { x.light } else { 0.0 };
+        a.light_eff += light * leaf * eff;
+        a.leaf_eff += leaf * eff;
+        let demand = (vc.transpiration_m3_per_s * leaf * eff * dt).max(0.0);
+        if demand <= 0.0 {
+            continue;
+        }
+        let both = a.mu + mu_wall;
+        let to_wall = if both > 0.0 { demand * mu_wall / both } else { 0.0 };
+        a.root_demand += demand - to_wall;
+        if let Some(i) = wall.filter(|_| to_wall > 0.0) {
+            a.wall_demand += to_wall;
+            face_wants.push((i as u32, vi as u32, to_wall));
+        }
+    }
+    for (vi, a) in acc.iter().enumerate() {
+        let aux = &mut cover.rt.aux[vi];
+        aux.mu = if aux.light_leaf > 0.0 {
+            a.light_eff / aux.light_leaf
+        } else if aux.leaf > 0.0 {
+            a.leaf_eff / aux.leaf
+        } else {
+            a.mu
+        };
+        aux.demand = a.root_demand + a.wall_demand;
+        aux.drank = 0.0;
+        cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
+        let (lo, hi) = spans[vi];
+        step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
+            wants.push((v as u32, vi as u32, share));
+        });
+    }
+    let seep_from = wants.len();
+    wants.extend_from_slice(&face_wants);
+    seep_from
+}
+
+/// The drink's credit: a vine's share of what each of its cells gave up; `seep` for a
+/// face's wall-cell want ([`drink_wants`]'s split).
+pub(crate) fn drink_credit(flora: &mut Flora, vi: usize, got: f64, seep: bool) {
+    let cover = &mut flora.cover;
+    cover.rt.aux[vi].drank += got;
+    if seep {
+        cover.rt.session_seep_m3 += got;
+    } else {
+        cover.rt.session_root_m3 += got;
+    }
 }
 
 /// Every vine's id, in vine order: who a planned drink's vine indices name.
@@ -1370,8 +1545,14 @@ pub(crate) fn vine_ids(flora: &Flora) -> impl Iterator<Item = VineId> + '_ {
 
 /// A planned drink's shortfall off vine `id`'s `drank_m3`, if the vine still stands (the
 /// overlapped tick's settle; `step.rs`). Vines are sorted by id.
-pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64) {
-    let vines = &mut flora.cover.vines;
+pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool) {
+    let cover = &mut flora.cover;
+    if seep {
+        cover.rt.session_seep_m3 -= debit;
+    } else {
+        cover.rt.session_root_m3 -= debit;
+    }
+    let vines = &mut cover.vines;
     if let Ok(i) = vines.binary_search_by_key(&id, |v| v.id) {
         vines[i].drank_m3 = (vines[i].drank_m3 - debit).max(0.0);
     }
