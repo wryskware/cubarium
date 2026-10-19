@@ -626,7 +626,7 @@ pub fn den_reach_map(fauna: &Fauna, view: &VoxelView<'_>, cols: u32) -> Vec<Stri
         let phys = *fauna.config.founder(rec.lineage);
         let c = i64::from(cols);
         let mut cells: std::collections::BTreeMap<(i64, i64), Vec<String>> = Default::default();
-        for (i, f) in graph.faces.iter().enumerate() {
+        for (i, f) in graph.nodes().map(|i| (i, &graph.faces[i])) {
             let dx = (i64::from(f.x) - i64::from(rec.den.x)).rem_euclid(w);
             let dx = if dx > w / 2 { dx - w } else { dx };
             let dz = i64::from(f.z) - i64::from(rec.den.z);
@@ -774,7 +774,7 @@ fn litter_den(
         return None;
     }
     let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
-    for &s in &graph.faces {
+    for s in graph.nodes().map(|i| graph.faces[i]) {
         let (x, z) = centre(s, v);
         let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
         if !(near <= t.den_radius_m) {
@@ -826,7 +826,7 @@ fn litter_walks_home(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph,
         if starts.contains(&k) {
             return true;
         }
-        for &j in graph.neighbours(k) {
+        for j in graph.neighbours(k) {
             if wades(j) && seen.insert(j) {
                 queue.push_back(j);
             }

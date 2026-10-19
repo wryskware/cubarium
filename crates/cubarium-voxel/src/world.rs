@@ -243,6 +243,32 @@ impl<'a> VoxelView<'a> {
     }
 }
 
+impl<'a> VoxelView<'a> {
+    /// PATH-S4: **every cell holding free water over a solid cell** — the cell over a
+    /// support face with water standing on it — into `out` (`Config::index`), column by
+    /// column: the wet set's column mask against the solid mask, one word per column, so the
+    /// water's volume is never listed. False, with `out` empty, when the view has no trusted
+    /// wet set or no solid masks (a world taller than [`SOLID_MASK_ROWS`]): the reader then
+    /// looks at `free` itself.
+    pub fn wet_over_solid(&self, out: &mut Vec<usize>) -> bool {
+        out.clear();
+        let Some(cols) = self.wet.and_then(|set| set.columns()) else { return false };
+        let plane = self.config.width as usize * self.config.depth as usize;
+        if self.solid.len() != plane || cols.len() != plane {
+            return false;
+        }
+        for (col, (&wet, &solid)) in cols.iter().zip(self.solid).enumerate() {
+            // A wet cell is void, so a wet bit over a solid one marks a support face's cell.
+            let mut m = wet & (solid << 1);
+            while m != 0 {
+                out.push(m.trailing_zeros() as usize * plane + col);
+                m &= m - 1;
+            }
+        }
+        true
+    }
+}
+
 /// The tallest world whose columns [`SolidColumns`] keeps as one bit mask each. Taller
 /// worlds answer the support queries from `material` directly.
 pub const SOLID_MASK_ROWS: u32 = 128;

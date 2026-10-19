@@ -202,7 +202,7 @@ fn chunk_part(g: &RouteGraph, k: usize, w: u32) -> Vec<(Site, Vec<Site>)> {
     (0..g.faces.len())
         .filter(|&i| chunk_of(g.faces[i].x, g.faces[i].z, w) == k)
         .map(|i| {
-            let mut n: Vec<Site> = g.neighbours(i).iter().map(|&j| g.faces[j]).collect();
+            let mut n: Vec<Site> = g.neighbours(i).map(|j| g.faces[j]).collect();
             n.sort_by_key(|f| (f.x, f.y, f.z));
             (g.faces[i], n)
         })
@@ -562,7 +562,7 @@ fn climber_walls_across_a_border_and_the_seam_match_a_fresh_build() {
     let (w, d, h) = (64, 40, 20);
     let mut world = varied(5, w, d, h);
     let mut p = Patched::new(&world, lineages(&c, &some_founders()));
-    let climbs = |p: &Patched| p.prev.iter().map(|g| (0..g.faces.len()).map(|i| g.neighbours(i).iter().filter(|&&j| g.faces[i].y.abs_diff(g.faces[j].y) > 4).count()).sum::<usize>()).sum::<usize>();
+    let climbs = |p: &Patched| p.prev.iter().map(|g| (0..g.faces.len()).map(|i| g.neighbours(i).filter(|&j| g.faces[i].y.abs_diff(g.faces[j].y) > 4).count()).sum::<usize>()).sum::<usize>();
     assert!(climbs(&p) > 0, "fixture: climbs onto the walls");
     let mut edits: Vec<(Vec<(u32, u32, u32)>, Material)> = vec![
         // Lower x = 32 by three over z 10..14.
@@ -613,7 +613,7 @@ fn faces_added_ahead_of_clean_edges_are_renumbered() {
         }
     }
     let mut p = Patched::new(&world, lineages(&c, &some_founders()));
-    let climbs = p.prev.iter().map(|g| (0..g.faces.len()).map(|i| g.neighbours(i).iter().filter(|&&j| g.faces[i].y.abs_diff(g.faces[j].y) > 4).count()).sum::<usize>()).sum::<usize>();
+    let climbs = p.prev.iter().map(|g| (0..g.faces.len()).map(|i| g.neighbours(i).filter(|&j| g.faces[i].y.abs_diff(g.faces[j].y) > 4).count()).sum::<usize>()).sum::<usize>();
     assert!(climbs > 0, "fixture: climbs onto the walls");
     // (x, y, z): hung cells over the ground at 3, pockets at 1; each batch in one chunk, so
     // the owners stepping into it stay clean.
@@ -655,7 +655,7 @@ fn an_edge_only_change_is_reported() {
     }
     let mut p = Patched::new(&world, vec![tiny]);
     let (x, z) = (39, 12);
-    let had = p.prev[0].face(s(x, g, z)).map(|i| p.prev[0].neighbours(i).iter().map(|&j| p.prev[0].faces[j]).collect::<Vec<_>>());
+    let had = p.prev[0].face(s(x, g, z)).map(|i| p.prev[0].neighbours(i).map(|j| p.prev[0].faces[j]).collect::<Vec<_>>());
     assert!(had.as_ref().is_some_and(|n| n.contains(&s(40, g + 2, z))), "fixture: the step onto the terrace is an edge ({had:?})");
     let faces_before = p.prev[0].faces.clone();
     for y in g + 3..h {
@@ -664,7 +664,7 @@ fn an_edge_only_change_is_reported() {
     let changed = p.patch(&world, &[(x, z)], "a roof over the terrace's foot");
     assert_eq!(p.prev[0].faces, faces_before, "fixture: no node changed");
     let i = p.prev[0].face(s(x, g, z)).expect("the foot is a node still");
-    assert!(!p.prev[0].neighbours(i).iter().any(|&j| p.prev[0].faces[j] == s(40, g + 2, z)), "fixture: the step under the roof is no edge");
+    assert!(!p.prev[0].neighbours(i).any(|j| p.prev[0].faces[j] == s(40, g + 2, z)), "fixture: the step under the roof is no edge");
     assert_eq!(changed, 1, "the lineage whose edge went is reported changed");
 }
 
@@ -944,7 +944,7 @@ fn routes_patch_once_per_change_and_keep_unmoved_lineages_on_new_water() {
             let live = oracle.graph(&keep);
             same(&got, &live, &format!("{what}: {f:?}'s live graph against the oracle with water"));
             let terrain = oracle.whole();
-            dropped += terrain.faces.len() - live.faces.len();
+            dropped += terrain.node_count() - live.node_count();
             if let Some((t0, l0, arc)) = &last[f.index()] {
                 want_kept += u64::from(keeps && t0.differs_from(&terrain).is_none());
                 if l0.differs_from(&live).is_none() {

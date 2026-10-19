@@ -180,9 +180,9 @@ fn the_motor_walks_every_edge_the_fix_adds() {
     let grown = RouteGraph::for_founder(&view, phys, c.route_line_clearance_m);
     let mut added = 0;
     for (i, &a) in g.faces.iter().enumerate() {
-        for &j in g.neighbours(i) {
+        for j in g.neighbours(i) {
             let b = g.faces[j];
-            let old = grown.face(a).zip(grown.face(b)).is_some_and(|(p, q)| grown.neighbours(p).contains(&q));
+            let old = grown.face(a).zip(grown.face(b)).is_some_and(|(p, q)| grown.neighbours(p).any(|k| k == q));
             if old {
                 continue;
             }
