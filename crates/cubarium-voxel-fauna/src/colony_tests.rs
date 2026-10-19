@@ -875,7 +875,19 @@ fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_do
     let first = bites.iter().find(|b| b.1.to_bits() != b.2.to_bits()).expect("the bites part once it defends");
     close(first.2, (1.0 - deter) * first.1, "the defended bite is (1 − deter) of the undefended one");
 
-    // The stay: a loftstrider on its own heuristic gives up a defended, stripped tree sooner.
+    // The stay: a loftstrider on its own heuristic gives up a defended, stripped tree sooner
+    // than the same tree undefended. Each arm runs until its first stay at the tree ends
+    // (`forage_tally().stays`), however it ends: the tick, and whether it was a give-up.
+    //
+    // **fixture: the memory weight.** It gives a stand up when the stand's offer falls under
+    // `give_up_vs_memory` × its remembered intake (LS-ROAM). That memory starts at its first
+    // bites here and lags a falling offer, and the fixture steps no flora, so at the default
+    // weight of 1 every bite of an undefended crown offers a hair under the memory: both stays
+    // end at the first allowed sample (`give_up_min_s`) and the clause compares nothing. The
+    // fixture weight sits halfway between a deterred bite's share `(1 − deter)` and 1: an
+    // undefended crown is held until stripping takes its offer that far under the memory (or
+    // the heuristic moves on), and a deterred bite drops the offer under it at once. Both arms
+    // share the weight; the colony's defence is all that differs.
     let stay = |guarded: bool| {
         let mut cfg = ls_config(with_colony(|t| {
             let deter = t.deter;
@@ -884,6 +896,9 @@ fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_do
         }), true);
         prompt(&mut cfg);
         cfg.teachers.give_up_window_s = 0.0;
+        let deter = cfg.colony.deter;
+        assert!(deter > 0.0 && deter < 1.0, "fixture: deterrence shrinks a bite and leaves some");
+        cfg.founders[LS.index()].give_up_vs_memory = 1.0 - 0.5 * deter;
         let world = world(40, 64, 16);
         let mut flora = Flora::new(flora_config());
         let tree = vaulttree(&mut flora, &world, 20, 8);
@@ -897,23 +912,33 @@ fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_do
             let c = colony_on(&mut fauna, &world, &flora, host, t.world_found_workers, 0.0);
             keeper(&mut fauna, c);
         }
-        // Its remembered intake starts at its first bites (LS-ROAM); a deterred bite drops the
-        // offer under it at once, where the unguarded tree's offer falls only as it strips.
+        let mut on_patch_s = 0.0;
         for t in 0..200_000u64 {
             if let Some(x) = fauna.animals.iter_mut().find(|x| x.id == ls) {
                 x.eating = true;
             }
             fauna.step(&world, &mut flora);
-            if fauna.forage_tally()[LS.index()].give_ups > 0 {
-                return Some(t);
+            let tally = fauna.forage_tally()[LS.index()];
+            if tally.stays > 0 {
+                return Some((t, on_patch_s, tally.give_ups > 0));
+            }
+            if let Some(&(_, s, _)) = fauna.forage_stays().iter().find(|s| s.0 == ls) {
+                on_patch_s = s;
             }
         }
         None
     };
-    let defended = stay(true).expect("it gives up the defended tree");
+    let (defended, _, gave_up) = stay(true).expect("its stay at the defended tree ends");
+    assert!(gave_up, "it gives the defended tree up (tick {defended})");
     match stay(false) {
-        Some(open) => assert!(defended < open, "it leaves the defended tree sooner: {defended} against {open} ticks"),
-        None => {}
+        Some((open, open_s, _)) => {
+            // A stay the rule ends at once ends at the first sample past the least stay.
+            let teachers = FaunaConfig::default().teachers;
+            let least = teachers.give_up_min_s + LS.manifest().cadence_ticks() as f64 * cubarium_voxel::DT;
+            assert!(open_s > least, "fixture: the undefended stay ({open_s} s) outlasts the least stay, so the clause is not bound by it");
+            assert!(defended < open, "it leaves the defended tree sooner: {defended} against {open} ticks");
+        }
+        None => {} // still at the undefended tree when the run ends: longer still
     }
 }
 
