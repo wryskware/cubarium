@@ -1,5 +1,5 @@
 //! WATER-TESTS-2: independent checks of WATER-RASTER, the render core's water drawn from
-//! rastered surfaces (`shaders/rcore_water_pass.wgsl`: `waterBuild`, `waterShade`,
+//! rastered surfaces (`shaders/rcore_water_pass.wgsl`: the build (`waterCount`, `waterEmit`), `waterShade`,
 //! `waterExtra`; `shaders/mesh_water.wgsl`; `mesh_core/water.rs`; the order life, water, sky in
 //! `render_core.rs`). Expectations come from geometry worked by hand (the water's boxes
 //! rasterised on a grid of fill rows, the standard 4x sample pattern), the other primary or a
@@ -53,7 +53,7 @@ fn box_rows(scene: &Scene, x: i32, y: i32, z: i32, top: u32, stream: StreamLook)
     rows(v.0[1])
 }
 
-/// One quad as `waterBuild` writes it: the cell, the face (0 -z, 1 top, 2 +z, 3 -x, 4 +x,
+/// One quad as the water build writes it: the cell, the face (0 -z, 1 top, 2 +z, 3 -x, 4 +x,
 /// 5 floor) and the rows it spans (`lo..hi`; a top at its row, a floor at 0).
 type Quad = ((u32, u32, u32), u32, u32, u32);
 
@@ -106,55 +106,16 @@ fn boundary(scene: &Scene, top: u32, stream: StreamLook) -> BTreeSet<Quad> {
     out
 }
 
-/// The quads `waterBuild` writes for the core's last frame (its camera block: the cut and the
-/// falling-water look), from this test's own dispatch of the kernel into a buffer of its own.
-fn built_quads(rig: &Rig, core: &RenderCore, top: u32) -> Vec<Quad> {
-    let gpu = &rig.gpu;
-    let pipeline = core.mesh_pipes.make_water_build(gpu);
-    let layout = pipeline.get_bind_group_layout(2);
-    let room = 4 * u64::from(W * D) * 4;
-    let size = 16 + 8 * room;
-    let quads = gpu.buffer(&wgpu::BufferDescriptor {
-        label: Some("test water quads"),
-        size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let head: Vec<u8> = [0u32, 1, 0, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
-    gpu.queue.write_buffer(&quads, 0, &head);
-    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("test water quads"),
-        layout: &layout,
-        entries: &[wgpu::BindGroupEntry { binding: 29, resource: quads.as_entire_binding() }],
-    });
-    let (_, world) = rig.r.world_inputs().expect("a walk frame drawn");
-    let read = gpu.buffer(&wgpu::BufferDescriptor {
-        label: Some("test water quads read"),
-        size,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu.encoder("test water build");
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("test water build"), timestamp_writes: None });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, world, &[0]);
-        pass.set_bind_group(1, &core.cam_group, &[]);
-        pass.set_bind_group(2, &group, &[]);
-        pass.dispatch_workgroups(W.div_ceil(4), top.div_ceil(4), D.div_ceil(4));
-    }
-    encoder.copy_buffer_to_buffer(&quads, 0, &read, 0, size);
-    map_read(gpu, encoder, &read, |b| {
-        let word = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
-        let n = (word(0) / 6) as usize;
-        assert!((n as u64) < room, "the test's quad buffer overflowed");
-        (0..n)
-            .map(|i| {
-                let (cell, k) = (word(4 + 2 * i), word(5 + 2 * i));
-                ((cell & 0xFFF, (cell >> 12) & 0x1FF, cell >> 21), k & 7, (k >> 3) & 31, (k >> 8) & 31)
-            })
-            .collect()
-    })
+/// The quads the production layer's chunks draw after the core's last frame (its build: the
+/// cut and the falling-water look), read back from the layer itself.
+fn built_quads(rig: &Rig, core: &RenderCore) -> Vec<Quad> {
+    let stored = core.water_stored(&rig.gpu).unwrap();
+    assert!(!stored.drawn_past_range, "a chunk's draw reaches past its range");
+    stored
+        .quads
+        .iter()
+        .map(|&[cell, k]| ((cell & 0xFFF, (cell >> 12) & 0x1FF, cell >> 21), k & 7, (k >> 3) & 31, (k >> 8) & 31))
+        .collect()
 }
 
 /// Free water `g` in open cell (x, y, z) of `s`.
@@ -203,7 +164,7 @@ fn faces_scene() -> Scene {
     s
 }
 
-/// **`waterBuild` writes exactly the boundary of the water's boxes that is open to air**, one
+/// **The water build writes exactly the boundary of the water's boxes that is open to air**, one
 /// quad a cell face and its span of rows: no face against terrain or a full neighbour box,
 /// a side's piece above the water beside it, every face at the strip's ends in z, the ring's
 /// seam joined, nothing at or over the slicer's cut (and the cut leaves the tops under it
@@ -226,7 +187,7 @@ fn water_build_writes_the_boundary_of_the_water_boxes_open_to_air() {
             let top = view.visible_top(H) as u32;
             frame(&rig, &mut core, &view, CoreLook { stream, ..wlook(true) }, PIC);
             let want = boundary(&scene, top, stream);
-            let got_list = built_quads(&rig, &core, top);
+            let got_list = built_quads(&rig, &core);
             let got: BTreeSet<Quad> = got_list.iter().copied().collect();
             assert_eq!(got.len(), got_list.len(), "slice {slice:?} {stream:?}: a quad written twice");
             let missing: Vec<_> = want.difference(&got).take(6).collect();
@@ -288,6 +249,119 @@ fn edits_through_update_tiles_or_record_tiles_rebuild_the_water_surfaces() {
     core.record_tiles(&rig.gpu, &mut encoder, Some(&[TileBox { x: 8..24, z: 8..16 }]));
     rig.gpu.queue.submit([encoder.finish()]);
     assert_eq!(count(&rig, &mut core), boundary(&scene, H, look.stream).len(), "after record_tiles");
+    rig.no_errors();
+}
+
+/// Isolated full cells of water on a lattice (even x and z, odd y over the floor): each a box
+/// open to air on all six faces.
+fn lattice_scene() -> Scene {
+    let mut s = ground(DARK);
+    for y in (1..H - 1).step_by(2) {
+        for z in (0..D).step_by(2) {
+            for x in (0..W).step_by(2) {
+                wet(&mut s, x, y, z, 255);
+            }
+        }
+    }
+    s
+}
+
+/// **(D3) Water whose faces outgrow the layer's first room is drawn whole once the pool has
+/// grown**, in the production layer: the lattice's 6 faces a cell are several times the room
+/// the layer starts with (4 quads a column). The first frame draws only faces it stored (no
+/// draw past a chunk's range, nothing twice, nothing that is not a face) and reports what found
+/// no room; within two more frames the stored faces are exactly the CPU boundary, every
+/// counted face stored. Rejects a fixed room that drops faces silently, draws counting past
+/// what was stored, and a pool that never grows.
+#[test]
+fn water_faces_past_the_first_room_are_all_drawn_once_the_pool_grows() {
+    let Some(mut rig) = wrig(wparams(false)) else { return };
+    let scene = lattice_scene();
+    rig.stage_wet(&scene, &[grey()]);
+    let mut core = rig.core();
+    rig.load_wet(&mut core, &scene, &[grey()]);
+    let view = CoreCamera::perspective([20.0, 6.0, 12.0], 30.0, 40.0, 40.0, 50.0).view(PIC);
+    let look = wlook(true);
+    let want = boundary(&scene, H, look.stream);
+    frame(&rig, &mut core, &view, look, PIC);
+    let first = core.water_stored(&rig.gpu).unwrap();
+    assert!(
+        want.len() as u32 > first.pool,
+        "the fixture must outgrow the first room: {} faces, room {}",
+        want.len(),
+        first.pool
+    );
+    assert!(first.overflow > 0, "faces found no room but none were reported");
+    let got: Vec<Quad> = built_quads(&rig, &core);
+    let set: BTreeSet<Quad> = got.iter().copied().collect();
+    assert_eq!(set.len(), got.len(), "a quad stored twice");
+    assert!(set.is_subset(&want), "a stored quad that is not a face");
+    let mut whole = false;
+    for _ in 0..2 {
+        frame(&rig, &mut core, &view, look, PIC);
+        let got: BTreeSet<Quad> = built_quads(&rig, &core).into_iter().collect();
+        let stored = core.water_stored(&rig.gpu).unwrap();
+        if got == want {
+            assert_eq!(stored.counted as usize, want.len(), "the build counted other faces than it stored");
+            assert_eq!(stored.overflow, 0, "the grown pool still reports faces without room");
+            whole = true;
+            break;
+        }
+    }
+    assert!(whole, "the water was not drawn whole within two frames of the pool's growth");
+    rig.no_errors();
+}
+
+/// **(R2) An edit rebuilds the water's chunks it can change, not the world's**: puddles in all
+/// six 16 x 16 chunks of the 40 x 24 strip; a fill inside one chunk rebuilds that chunk alone,
+/// one beside a chunk's edge that chunk and its neighbour, and after each the stored faces are
+/// the CPU boundary. Rejects whole-layer rebuilds on every edit and edits that miss the
+/// neighbour whose faces they change.
+#[test]
+fn an_edit_rebuilds_only_the_water_chunks_it_touches() {
+    let Some(mut rig) = wrig(wparams(false)) else { return };
+    let mut scene = ground(DARK);
+    for (x0, z0) in [(4u32, 4u32), (20, 4), (34, 4), (4, 18), (20, 18), (34, 18)] {
+        for x in x0..x0 + 4 {
+            for z in z0..z0 + 3 {
+                wet(&mut scene, x, 1, z, 255);
+            }
+        }
+    }
+    rig.stage_wet(&scene, &[grey()]);
+    let mut core = rig.core();
+    rig.load_wet(&mut core, &scene, &[grey()]);
+    let view = CoreCamera::perspective([20.0, 3.0, 12.0], 30.0, 50.0, 40.0, 50.0).view(PIC);
+    let look = wlook(true);
+    let check = |rig: &Rig, core: &RenderCore, scene: &Scene, what: &str| {
+        let got: BTreeSet<Quad> = built_quads(rig, core).into_iter().collect();
+        assert!(got == boundary(scene, H, look.stream), "{what}: the stored faces are not the boundary");
+    };
+    frame(&rig, &mut core, &view, look, PIC);
+    assert_eq!(core.water_built_chunks(), 6, "the first frame builds every chunk");
+    check(&rig, &core, &scene, "first frame");
+    frame(&rig, &mut core, &view, look, PIC);
+    assert_eq!(core.water_built_chunks(), 0, "a frame with no edit rebuilds nothing");
+
+    // Inside chunk (0, 0): a rock in its puddle and a new cell of water.
+    scene.solid(5, 1, 5, PALE);
+    wet(&mut scene, 8, 1, 8, 255);
+    rig.stage_wet(&scene, &[grey()]);
+    core.update_tiles(&rig.gpu, &[TileBox { x: 5..9, z: 5..9 }]).unwrap();
+    frame(&rig, &mut core, &view, look, PIC);
+    assert_eq!(core.water_built_chunks(), 1, "an edit inside one chunk");
+    check(&rig, &core, &scene, "after the inner edit");
+
+    // At the edge of chunks (1, 0) and (2, 0): water at x 31, whose +x face meets x 32.
+    wet(&mut scene, 31, 1, 6, 255);
+    wet(&mut scene, 32, 1, 6, 255);
+    rig.stage_wet(&scene, &[grey()]);
+    let mut encoder = rig.gpu.encoder("test record tiles");
+    core.record_tiles(&rig.gpu, &mut encoder, Some(&[TileBox { x: 31..33, z: 6..7 }]));
+    rig.gpu.queue.submit([encoder.finish()]);
+    frame(&rig, &mut core, &view, look, PIC);
+    assert_eq!(core.water_built_chunks(), 2, "an edit beside a chunk's edge");
+    check(&rig, &core, &scene, "after the edge edit");
     rig.no_errors();
 }
 
@@ -649,3 +723,7 @@ fn an_emitter_under_water_blooms_by_the_light_the_water_lets_through() {
 
 
 
+
+// WATER-SPEED-TESTS: the chunked pool, edits by chunk, the shade's sharing, the hardware mirror.
+#[path = "water_speed.rs"]
+mod speed;
