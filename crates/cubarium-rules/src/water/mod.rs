@@ -285,8 +285,9 @@ impl Params {
     /// The giver offers sideways only when it holds more than this, and gives at most the
     /// excess, so its own flow never takes it below the depth: a level film at or under it
     /// makes no offers at all (an exact fixed point, nothing traded at the threshold), and
-    /// above it only the excess spreads. It still falls, evaporates, infiltrates and is
-    /// drunk; a deeper neighbour still flows into it.
+    /// above it only the excess spreads. Full floor-standing cells obey the same cap;
+    /// water above can refill them on the next fall. It still falls, evaporates,
+    /// infiltrates and is drunk; a deeper neighbour still flows into it.
     #[inline]
     pub fn retain<L: Layout>(&self, f: &Field<L>, col: usize, y: usize) -> f64 {
         if y > 0 && f.layout.has(f.layout.column(f.void, col), y - 1) {

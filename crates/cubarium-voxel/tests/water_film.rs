@@ -104,6 +104,22 @@ fn worst_diff(a: &World, b: &World) -> f64 {
         .fold(0.0, f64::max)
 }
 
+#[test]
+fn negative_retention_depths_are_rejected_by_config_validation() {
+    for (rock, soil, knob) in [
+        (-0.25, 0.0, "film_retention_rock_m"),
+        (0.0, -0.5, "film_retention_soil_m"),
+    ] {
+        let err = cfg(4, 6, rock, soil, awake_only())
+            .validate()
+            .expect_err("negative retention could let a cell offer more than it holds");
+        assert!(err.to_string().contains(knob), "{err:#}");
+    }
+    cfg(4, 6, 0.0, 0.0, awake_only())
+        .validate()
+        .expect("zero retention is allowed");
+}
+
 // --------------------------------------------------------------------- the fixed point
 
 /// Pairs of columns, each a film beside a dry cell on the same floor: over bedrock (row 1),
@@ -369,10 +385,9 @@ fn lake_beside_dry_floor(rock: f64, depth: f64) -> World {
     w
 }
 
-/// A full lake-bottom cell standing on the floor pushes as before: the first exchange of
-/// a 1.5-deep lake into a dry neighbour (its push, 1/2 × 1.5 × the stack's face cap, is well
-/// under what the cell holds) moves the same water to the bit with rock retention 1/4 as
-/// with none.
+/// Retention caps full floor-standing cells too. In a 1.5-deep lake the bottom's raw
+/// offer is 3/4 and the top's 1/4, giving a stack face cap of 3/4. The bottom sends 9/16,
+/// leaving 7/16, above retention 1/4, so this shallow fixture agrees with zero retention.
 #[test]
 fn a_full_lake_bottom_cell_pushes_as_without_retention() {
     let mut held = lake_beside_dry_floor(ROCK, 1.5);
@@ -389,27 +404,24 @@ fn a_full_lake_bottom_cell_pushes_as_without_retention() {
     );
 }
 
-/// CONTRACT QUESTION (not fixed here): the brief says full lake-bottom cells push as
-/// before, but `Params::retain` caps every floored cell at its water minus the depth,
-/// full ones included. A 3.5-deep column's bottom cell offers more than its whole cell to a
-/// dry neighbour (1/2 × a drop of 3.5), so without retention it gives all of it in the
-/// first exchange and with retention 1/4 it keeps 1/4: the first substep differs. The cell
-/// above refills it on the next fall, so the effect is one substep's quarter cell at the
-/// foot of a dam break; whether a full cell under a water column should keep a "film" at
-/// all is the parent's call.
+/// Every floor-standing cell keeps h_r against its own sideways flow, full or partial.
+/// Here voxel_m = 1, transfer cap = 0 (uncapped), deadband = 2^-20, and depth = 3.5.
+/// The four rows offer 7/4, 5/4, 3/4, 1/4: total 4, best 7/4, stack face cap 7/16.
+/// The bottom therefore sends 49/64 with zero retention and keeps 15/64. With retention
+/// it keeps max(15/64, h_r); water above can refill it on the next fall. Check both a
+/// nonbinding h_r = 1/8 and binding h_r = 1/4, 1/2 in exactly one exchange, before refill.
 #[test]
-#[ignore = "CONTRACT QUESTION: a full lake-bottom cell under a deep column keeps the film depth"]
-fn a_full_bottom_cell_under_a_deep_column_pushes_its_whole_cell_as_before() {
-    let mut held = lake_beside_dry_floor(ROCK, 3.5);
+fn a_full_bottom_cell_under_a_deep_column_keeps_at_least_its_retention_depth() {
     let mut free = lake_beside_dry_floor(0.0, 3.5);
-    exchange(&mut held, 1);
     exchange(&mut free, 1);
-    assert!(
-        bits(&held) == bits(&free),
-        "bottom cell after one exchange: {} with retention, {} without",
-        at(&held, 1, 1),
-        at(&free, 1, 1)
-    );
+    let zero_retention_left: f64 = 15.0 / 64.0;
+    assert_eq!(at(&free, 1, 1), zero_retention_left);
+    for h_r in [0.125, 0.25, 0.5] {
+        let mut held = lake_beside_dry_floor(h_r, 3.5);
+        exchange(&mut held, 1);
+        assert_eq!(at(&held, 1, 1), zero_retention_left.max(h_r), "h_r = {h_r}");
+        assert!(residual(&held).abs() < 1e-12, "h_r = {h_r}: ledger");
+    }
 }
 
 // ------------------------------------------------------------------- a stream's fall
@@ -538,24 +550,29 @@ fn films_at_the_depth_sleep_and_a_neighbour_s_inflow_wakes_them() {
     );
 }
 
-/// DEFECT (repro, not fixed): a sleeping film does not wake when its floor is edited from
-/// soil to rock. Sleep wakes columns on solidity flips only (`sleep_begin`, the solid edit
-/// log), and a soil ↔ rock edit is solid to solid, but since WATER-FILM a sleeper's
-/// proposals also depend on its floor's material. The 3/8 film on soil sleeps beside a dry
-/// cell; its floor turns to rock, so it should give 1/8 (the awake twin does in one
-/// substep), yet with no awake neighbour nothing looks at it and it keeps all 3/8 forever.
-/// Only bites with `[world.water_sleep] enabled` (shipped off).
+/// A sleeping 3/8 film on soil wakes when its floor turns to rock or bedrock, despite
+/// unchanged solidity. It gives its 1/8 excess over rock's 1/4 retention exactly as an
+/// awake twin does, also with a floor on either side of the soil-mask word boundary.
 #[test]
-#[ignore = "DEFECT: a soil->rock floor edit does not wake a sleeping film"]
 fn a_sleeping_film_wakes_when_its_floor_turns_from_soil_to_rock() {
-    let mut on = soil_shelf(6, 1, asleep_ok());
-    settle_until_asleep(&mut on, 1);
-    let mut off = on.clone();
-    off.set_water_sleep(awake_only());
-    for w in [&mut on, &mut off] {
-        set(w, 0, 1, 0, Material::Rock);
+    for (height, floor) in [(6, 1), (136, 127), (136, 128)] {
+        for material in [Material::Rock, Material::Bedrock] {
+            let mut on = soil_shelf(height, floor, asleep_ok());
+            settle_until_asleep(&mut on, 1);
+            let mut off = on.clone();
+            off.set_water_sleep(awake_only());
+            let solid_version = on.solid_version();
+            let wakes = on.water_sleep_stats().wakes;
+            for w in [&mut on, &mut off] {
+                set(w, 0, floor, 0, material);
+            }
+            assert_eq!(on.solid_version(), solid_version, "solidity did not change");
+            track_exactly(&mut on, &mut off, 20, "floor edit");
+            assert_eq!(at(&on, 0, floor + 1), ROCK);
+            assert_eq!(at(&on, 1, floor + 1), 0.125);
+            assert!(on.water_sleep_stats().wakes > wakes, "the edited film woke");
+        }
     }
-    track_exactly(&mut on, &mut off, 20, "floor edit");
 }
 
 // ------------------------------------------------------------- serial and pooled

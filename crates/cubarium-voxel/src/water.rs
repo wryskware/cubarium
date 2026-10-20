@@ -850,6 +850,17 @@ pub(crate) struct SleepCache {
     threads: usize,
 }
 
+impl SleepCache {
+    fn wake_column(&mut self, grid: cubarium_rules::water::Grid, col: usize) {
+        self.state.wake(col);
+        for n in grid.neighbours(col) {
+            if n != cubarium_rules::water::NONE {
+                self.state.wake(n);
+            }
+        }
+    }
+}
+
 impl PartialEq for SleepCache {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -871,8 +882,9 @@ fn sleep_params(c: &Config) -> cubarium_rules::water::sleep::SleepParams {
 
 /// **The sleeping columns' start of a substep, before its fall** (SLEEPING-WATER): wake the
 /// columns of any solidity flip since the last substep and their neighbours (every column when
-/// the edit log cannot say which), and whatever else the host asked. Returns whether the fall
-/// and the next exchange sleep; with the switch off it wakes everything and returns `false`.
+/// the edit log cannot say which), plus queued floor-material changes and other host wakes.
+/// Returns whether the fall and the next exchange sleep; with the switch off it wakes
+/// everything and returns `false`.
 fn sleep_begin(w: &mut World) -> bool {
     let cache = &mut w.water_sleep;
     cache.checked = false;
@@ -896,13 +908,7 @@ fn sleep_begin(w: &mut World) -> bool {
             // proposal could find, and what a dry neighbour's floor offers.
             Some(cells) => {
                 for i in cells {
-                    let col = i % plane;
-                    cache.state.wake(col);
-                    for n in grid.neighbours(col) {
-                        if n != cubarium_rules::water::NONE {
-                            cache.state.wake(n);
-                        }
-                    }
+                    cache.wake_column(grid, i % plane);
                 }
             }
             None => cache.state.reset(),
@@ -2845,6 +2851,14 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
             }
             if was.is_solid() != material.is_solid() {
                 world.solid_log.record(i);
+            } else if (was == Material::Soil) != (material == Material::Soil) {
+                // Solid-to-solid soil-mask changes alter retention without a solidity flip.
+                let grid = cubarium_rules::water::Grid {
+                    width: world.config.width as usize,
+                    depth: world.config.depth as usize,
+                    height: world.config.height as usize,
+                };
+                world.water_sleep.wake_column(grid, i % grid.plane());
             }
             0.0
         }
