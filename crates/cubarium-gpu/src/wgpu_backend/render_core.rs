@@ -221,6 +221,18 @@ pub struct TileBox {
     pub z: std::ops::Range<u32>,
 }
 
+/// What the cells under a brick patch changed in, for what follows the terrain alone (the
+/// slicer's sky fan, [`skycut`]): DIG-PATH (Astra's review R2).
+#[derive(Clone, Copy, Debug)]
+pub enum TerrainChange<'a> {
+    /// Not known: the terrain may have moved anywhere under the patch (everything is recast).
+    Unknown,
+    /// Only water or life moved: nothing that follows the terrain is recast.
+    None,
+    /// The terrain moved in these boxes alone.
+    Cells(&'a [skycut::CellBox]),
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -980,13 +992,19 @@ impl RenderCore {
         self.mesh_stale_under(None);
         self.water_layer.mark_stale();
         let all = self.bricks.dims1;
-        self.patch(gpu, &[((0, 0, 0), all)])
+        self.patch(gpu, &[((0, 0, 0), all)], TerrainChange::Unknown)
     }
 
     /// Rebuild the bricks under `tiles` (dirty boxes of cells, every level), after the cells
     /// they hold were uploaded; its GPU time, ms. More boxes than the region table holds
     /// rebuild everything.
     pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
+        self.update_tiles_with(gpu, tiles, TerrainChange::Unknown)
+    }
+
+    /// [`Self::update_tiles`], told what the terrain did under the tiles
+    /// ([`Self::record_tiles_with`]).
+    pub fn update_tiles_with(&mut self, gpu: &Gpu, tiles: &[TileBox], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
         match self.tile_regions(tiles) {
             Some(regions) => {
                 self.mesh_stale_under(Some(tiles));
@@ -994,7 +1012,7 @@ impl RenderCore {
                 if !regions.is_empty() {
                     self.water_layer.mark_stale();
                 }
-                self.patch(gpu, &regions)
+                self.patch(gpu, &regions, terrain)
             }
             None => self.rebuild_bricks(gpu),
         }
@@ -1042,7 +1060,7 @@ impl RenderCore {
 
     /// Rebuild the level-1 bricks of each region (origin, count in 4^3 bricks), then the
     /// level-2 bricks over them.
-    fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))]) -> Result<Option<f64>> {
+    fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
@@ -1051,7 +1069,7 @@ impl RenderCore {
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        self.encode_patch(gpu, &mut encoder, regions);
+        self.encode_patch(gpu, &mut encoder, regions, terrain);
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.brick_timing.finish(&mut encoder, t);
@@ -1071,11 +1089,16 @@ impl RenderCore {
     /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
     /// into `encoder` (the region table is written on the queue, so it lands before the
     /// encoder's next submission).
-    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) {
         // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
-        // frame's own record_tiles both mark it).
+        // frame's own record_tiles both mark it): all of it for a change of unknown extent,
+        // the cones over the changed boxes alone when the caller knows them (DIG-PATH).
         if !regions.is_empty() {
-            self.sky_cut.invalidate();
+            match terrain {
+                TerrainChange::Unknown => self.sky_cut.invalidate(),
+                TerrainChange::None => {}
+                TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+            }
         }
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
@@ -1148,6 +1171,18 @@ impl RenderCore {
     /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
     /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
     pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        self.sync_meshes_with(gpu, renderer, cells, true)
+    }
+
+    /// [`Self::sync_meshes`] on a frame's path (DIG-PATH, Astra's review D5): the remeshed
+    /// chunks' vertex writes are queued, never waited on; the frame's own submission carries
+    /// them ahead of the raster and the acceleration structure builds that read them. (A
+    /// first build still waits: it allocates and fills the whole pool.)
+    pub fn sync_meshes_queued(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        self.sync_meshes_with(gpu, renderer, cells, false)
+    }
+
+    fn sync_meshes_with(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel], wait: bool) -> Result<Option<super::mesh_core::Remesh>> {
         let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
@@ -1162,8 +1197,10 @@ impl RenderCore {
         let mesh = self.mesh.as_mut().unwrap();
         let remesh = match std::mem::take(&mut self.mesh_stale) {
             MeshStale::Fresh => super::mesh_core::Remesh::default(),
-            MeshStale::Tiles(tiles) => mesh.sync(gpu, cells, Some(&tiles))?,
-            MeshStale::All => mesh.sync(gpu, cells, None)?,
+            MeshStale::Tiles(tiles) if wait => mesh.sync(gpu, cells, Some(&tiles))?,
+            MeshStale::Tiles(tiles) => mesh.sync_queued(gpu, cells, Some(&tiles))?,
+            MeshStale::All if wait => mesh.sync(gpu, cells, None)?,
+            MeshStale::All => mesh.sync_queued(gpu, cells, None)?,
         };
         Ok(Some(remesh))
     }
@@ -1862,6 +1899,14 @@ impl RenderCore {
     /// `encoder`, after the cells they hold were uploaded (queue order carries it). Too many
     /// tiles rebuild everything.
     pub fn record_tiles(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>) {
+        self.record_tiles_with(gpu, encoder, tiles, TerrainChange::Unknown);
+    }
+
+    /// [`Self::record_tiles`], told what the terrain did under the tiles (DIG-PATH): the
+    /// slicer's sky fan is recast only over the cones of `terrain`'s boxes, or not at all
+    /// when only water or life moved. A whole rebuild (`tiles` `None`, or too many) still
+    /// takes `terrain` at its word.
+    pub fn record_tiles_with(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
         match tiles.and_then(|t| self.tile_regions(t)) {
             Some(regions) => {
@@ -1869,12 +1914,12 @@ impl RenderCore {
                 if !regions.is_empty() {
                     self.water_layer.mark_stale();
                 }
-                self.encode_patch(gpu, encoder, &regions)
+                self.encode_patch(gpu, encoder, &regions, terrain)
             }
             None => {
                 self.mesh_stale_under(None);
                 self.water_layer.mark_stale();
-                self.encode_patch(gpu, encoder, &all)
+                self.encode_patch(gpu, encoder, &all, terrain)
             }
         }
     }

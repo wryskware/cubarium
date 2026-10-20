@@ -297,6 +297,10 @@ pub struct MeshCore {
     /// Vertices the pool holds, and the first free one.
     capacity: u32,
     used: u32,
+    /// Slots a grown chunk left, `(first vertex, quads)`, taken again before the pool's end
+    /// (DIG-PATH, Astra's review R3): local growth reuses them instead of running the pool
+    /// out into a whole repack. Emptied by a repack.
+    free: Vec<(u32, u32)>,
     quad_index: wgpu::Buffer,
     indirect: wgpu::Buffer,
     indirect_cap: u64,
@@ -1117,6 +1121,7 @@ impl MeshCore {
             faces: vertex_buffer(gpu, "mesh faces", 16),
             capacity: 0,
             used: 0,
+            free: Vec::new(),
             quad_index,
             indirect,
             indirect_cap,
@@ -1194,7 +1199,17 @@ impl MeshCore {
         let meshes = self.mesh(&all);
         self.mesh_ms = ms(t);
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
-        let capacity = (total + total / 4 + 4 * u64::from(MAX_QUADS)) as u32;
+        let capacity = total + total / 4 + 4 * u64::from(MAX_QUADS);
+        // R3: the positions (12 bytes a vertex) must fit one buffer of this device; fail
+        // cleanly here rather than in the allocation.
+        let limit = gpu.device.limits().max_buffer_size;
+        ensure!(
+            capacity <= u64::from(u32::MAX) && capacity * 12 <= limit,
+            "the mesh pool needs {} bytes of positions ({total} vertices and a quarter spare), over the device's {limit}-byte buffer limit",
+            capacity * 12
+        );
+        let capacity = capacity as u32;
+        self.free.clear();
         self.positions = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh positions"),
             size: (u64::from(capacity) * 12).max(16),
@@ -1239,9 +1254,29 @@ impl MeshCore {
         gpu.queue.write_buffer(&self.faces, u64::from(base) * 4, bytemuck::cast_slice(&m.faces));
     }
 
-    /// Remesh `chunks` and upload them; a chunk that outgrows its slot moves to the pool's
-    /// end (a full repack when the pool is full).
+    /// Remesh `chunks` and upload them, waiting for the upload (a tool's timed path); a chunk
+    /// that outgrows its slot moves to a freed slot or the pool's end (a full repack when
+    /// neither has room).
     pub fn remesh(&mut self, gpu: &Gpu, chunks: &[usize]) -> Result<Remesh> {
+        self.remesh_with(gpu, chunks, true)
+    }
+
+    /// The first freed slot of at least `cap` quads, taken (its rest kept free).
+    fn take_free(&mut self, cap: u32) -> Option<u32> {
+        let k = self.free.iter().position(|&(_, c)| c >= cap)?;
+        let (base, c) = self.free[k];
+        if c > cap {
+            self.free[k] = (base + cap * 4, c - cap);
+        } else {
+            self.free.swap_remove(k);
+        }
+        Some(base)
+    }
+
+    /// [`Self::remesh`]; `wait`: submit and wait for the writes (the timed path). The frame
+    /// path (D5) only queues them: the frame's own submission carries them ahead of the
+    /// raster and the acceleration structure builds that read them.
+    fn remesh_with(&mut self, gpu: &Gpu, chunks: &[usize], wait_upload: bool) -> Result<Remesh> {
         let t = Instant::now();
         let meshes = self.mesh(chunks);
         let mesh_ms = ms(t);
@@ -1270,27 +1305,39 @@ impl MeshCore {
                 continue;
             }
             let cap = total + total / 4 + 16;
-            if self.used + cap * 4 > self.capacity {
-                // The pool is full: everything meshed afresh (this chunk's new mesh with it).
-                self.repack(gpu)?;
-                out.moved = chunks.len();
-                break;
+            let old = (slot.base, slot.cap);
+            let base = match self.take_free(cap) {
+                Some(base) => base,
+                None if self.used + cap * 4 <= self.capacity => {
+                    self.used += cap * 4;
+                    self.used - cap * 4
+                }
+                None => {
+                    // The pool is full: everything meshed afresh (this chunk's new mesh with it).
+                    self.repack(gpu)?;
+                    out.moved = chunks.len();
+                    break;
+                }
+            };
+            if old.1 > 0 {
+                self.free.push(old);
             }
+            let slot = &mut self.slots[i];
             *slot = Slot {
-                base: self.used,
+                base,
                 cap,
                 quads,
                 glyphs,
                 terrain: terrain_hash(&m),
             };
-            self.used += cap * 4;
             out.moved += 1;
-            let base = slot.base;
             self.write(gpu, base, &m);
             self.cells[i] = (m.glyph_cells, m.stop_cells);
         }
-        let submission = gpu.queue.submit([]);
-        wait(gpu, submission)?;
+        if wait_upload {
+            let submission = gpu.queue.submit([]);
+            wait(gpu, submission)?;
+        }
         out.upload_ms = ms(t);
         self.cap = None;
         Ok(out)
@@ -1365,6 +1412,16 @@ impl MeshCore {
     /// world (`None`): the cells there classed afresh, and the chunks whose meshes that can
     /// change remeshed. No GPU read-back.
     pub fn sync(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>) -> Result<Remesh> {
+        self.sync_with(gpu, cells, tiles, true)
+    }
+
+    /// [`Self::sync`] on a frame's path (D5): the vertex writes queued, nothing waited on;
+    /// the frame's submission carries them ahead of what reads them.
+    pub fn sync_queued(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>) -> Result<Remesh> {
+        self.sync_with(gpu, cells, tiles, false)
+    }
+
+    fn sync_with(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>, wait_upload: bool) -> Result<Remesh> {
         let [w, h, d] = self.world;
         let boxes: Option<Vec<([u32; 3], [u32; 3])>> = tiles.map(|tiles| {
             tiles
@@ -1373,7 +1430,7 @@ impl MeshCore {
                 .map(|t| ([t.x.start % w, 0, t.z.start], [(t.x.end - t.x.start).min(w), h, t.z.end.min(d) - t.z.start]))
                 .collect()
         });
-        self.sync_boxes(gpu, cells, boxes.as_deref())
+        self.sync_boxes(gpu, cells, boxes.as_deref(), wait_upload)
     }
 
     /// [`Self::sync`] over dirty 8^3 bricks (`cubarium_gpu::voxel::BRICK`; the snapshot's
@@ -1386,16 +1443,16 @@ impl MeshCore {
             .iter()
             .map(|&b| ([(b % bw) * BRICK, ((b / bw) % bh) * BRICK, (b / (bw * bh)) * BRICK], [BRICK; 3]))
             .collect();
-        self.sync_boxes(gpu, cells, Some(&boxes))
+        self.sync_boxes(gpu, cells, Some(&boxes), true)
     }
 
-    fn sync_boxes(&mut self, gpu: &Gpu, cells: &[[u8; 4]], boxes: Option<&[([u32; 3], [u32; 3])]>) -> Result<Remesh> {
+    fn sync_boxes(&mut self, gpu: &Gpu, cells: &[[u8; 4]], boxes: Option<&[([u32; 3], [u32; 3])]>, wait_upload: bool) -> Result<Remesh> {
         ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
         let t = Instant::now();
         let changed = self.solid.reload(cells, boxes);
         let class_ms = ms(t);
         let chunks: Vec<usize> = changed.into_iter().map(|c| self.chunk_index(c)).collect();
-        let mut out = if chunks.is_empty() { Remesh::default() } else { self.remesh(gpu, &chunks)? };
+        let mut out = if chunks.is_empty() { Remesh::default() } else { self.remesh_with(gpu, &chunks, wait_upload)? };
         out.mesh_ms += class_ms;
         Ok(out)
     }

@@ -355,6 +355,11 @@ pub struct FreeSubmit {
     /// The bricks the core rebuilt: `Some(tiles)` patched, `None` the whole world, or no
     /// rebuild (`Some(0)`).
     pub tiles: Option<usize>,
+    /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
+    pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// DIG-PATH: what the patch told the core the terrain did (0: nothing, 1: boxes, 2:
+    /// unknown, recast whole), and the boxes.
+    pub terrain: (u8, usize),
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
 }
@@ -472,6 +477,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let version = Some(self.renderer.content_version());
         let mut patch = None;
+        // The terrain changes packed since the core last took them (DIG-PATH): taken with the
+        // upload that carries them.
+        let terrain = if out.uploaded { self.packer.take_core_terrain() } else { super::super::CoreTerrain::Nothing };
         match &mut self.core {
             None => {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
@@ -497,9 +505,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let (core, _) = self.core.as_mut().unwrap();
         let mut encoder = self.gpu.encoder("free camera");
         if let Some(tiles) = &patch {
+            use cubarium_gpu::wgpu_backend::render_core::TerrainChange;
             out.tiles = tiles.as_ref().map(|t| t.len());
+            // A whole rebuild (the walk or a tool drew in between) takes the terrain as moved
+            // anywhere; a patch, at the packs' word.
+            let change = match (&terrain, tiles) {
+                (_, None) | (super::super::CoreTerrain::Whole, _) => TerrainChange::Unknown,
+                (super::super::CoreTerrain::Nothing, _) => TerrainChange::None,
+                (super::super::CoreTerrain::Boxes(b), _) => TerrainChange::Cells(b),
+            };
+            out.terrain = match change {
+                TerrainChange::None => (0, 0),
+                TerrainChange::Cells(b) => (1, b.len()),
+                TerrainChange::Unknown => (2, 0),
+            };
             if tiles.as_ref().is_none_or(|t| !t.is_empty()) {
-                core.record_tiles(&self.gpu, &mut encoder, tiles.as_deref());
+                core.record_tiles_with(&self.gpu, &mut encoder, tiles.as_deref(), change);
             }
         } else {
             out.tiles = Some(0);
@@ -508,7 +529,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the async frame reads nothing back (the core's own bring-up would read the volume
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
-        super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
+        out.remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
         let texture = core.resolved().context("the render core resolved nothing")?;
         let tag = flight.next;
@@ -556,6 +577,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         flight.ring = None;
         flight.bricks_at = None;
         Ok(())
+    }
+
+    /// Whether the last free mesh frame traced its sun in hardware (RTX-APP), and the slicer
+    /// sky fan's last rebuild: cells cast, and partial rebuilds so far (DIG-PATH).
+    pub fn free_core_state(&self) -> Option<(bool, (u64, u64))> {
+        self.core.as_ref().map(|(c, _)| (c.hardware_sun_drawn(), c.sky_cut().last_rebuild_cells()))
     }
 
     /// The render core's surface texel at picture pixel `(x, y)` of the last free frame

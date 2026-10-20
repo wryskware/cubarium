@@ -801,6 +801,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         (self.last_pack_ms, &self.last_phases)
     }
 
+    /// What the last pack did with the terrain (DIG-PATH): patched where the change record
+    /// said it moved, or packed in full.
+    pub fn last_terrain_pack(&self) -> TerrainPack {
+        self.packer.last_terrain
+    }
+
+    /// DIG-PATH's switch: `false` packs every terrain edit in full, as before DIG-PATH (for
+    /// measuring the two paths side by side). On by default.
+    pub fn set_terrain_patch(&mut self, on: bool) {
+        self.packer.terrain_patch = on;
+    }
+
     /// The frame's time: the sim's `tick` plus the `fraction` of the next tick elapsed.
     /// The lit tier's water animates on it (`[light] water_hz` steps a second of sim
     /// time), and redraws a frame whose step has moved while there is water; the flat
@@ -1612,6 +1624,18 @@ struct Packer {
     #[cfg(test)]
     terrain_compares: u64,
     roof_version: Option<u64>,
+    /// The runtime identity of the world `roof_materials` is of ([`VoxelView::terrain_cache_key`],
+    /// or a snapshot's [`PackSnapshot::world_id`]): a terrain patch is only for the same world.
+    roof_world: Option<u64>,
+    /// DIG-PATH: a listed terrain edit patches the pack where it moved
+    /// ([`Packer::patch_terrain`]); off, every terrain edit packs in full (today's path before
+    /// DIG-PATH, kept for measurement and as the oracle's path).
+    terrain_patch: bool,
+    /// What the last pack did with the terrain.
+    last_terrain: TerrainPack,
+    /// The terrain changes packed since the free camera's core last took them
+    /// ([`Packer::take_core_terrain`]): what its slicer sky fan recasts.
+    core_terrain: CoreTerrain,
     /// Bumped every time `roof` is rebuilt: the key its plane is uploaded under.
     roof_key: u64,
     /// The whole glyph plane, atlas and zero tail, built once.
@@ -1704,9 +1728,109 @@ struct Delta {
     /// Texels that wanted a style when every slot was live, and draw with slot 0 (or a
     /// candle copy's steady style) meanwhile: composed again every tick a slot is free.
     overflowed: Vec<u32>,
+    /// DIG-PATH: the texels whose material a terrain patch changed, composed this pack.
+    terrain_cells: Vec<u32>,
+    /// Scratch for the porous runs a terrain patch rebuilds (the lists swap with these).
+    porous_spare: Vec<(u32, u32, u32)>,
+    pore_spare: Vec<u8>,
+    porous_at_spare: Vec<u32>,
+}
+
+/// The terrain changes the packs made since the free camera's core last took them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum CoreTerrain {
+    #[default]
+    Nothing,
+    /// Somewhere unknown (a full pack).
+    Whole,
+    /// In these boxes alone (a terrain patch's changed cells, one box per 8^3 brick column).
+    Boxes(Vec<cubarium_gpu::wgpu_backend::render_core::skycut::CellBox>),
+}
+
+/// What a pack did with the terrain ([`VoxelGpuSink::last_terrain_pack`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerrainPack {
+    /// The terrain moved since the last pack.
+    pub moved: bool,
+    /// It was patched where it moved (DIG-PATH) rather than packed in full.
+    pub patched: bool,
+    /// The dirty 8^3 bricks the change record listed, and the cells in them whose material
+    /// changed.
+    pub bricks: usize,
+    pub cells: usize,
+    /// CPU ms of the terrain step (the patch, or the full path's roof, copy and glow).
+    pub ms: f64,
 }
 
 impl Delta {
+    /// DIG-PATH: rebuild the porous runs of world rows `rows` (`y · depth + z`, ascending)
+    /// from `view`'s materials, every other row's runs and bytes kept. A cell porous before
+    /// and after keeps the byte it was packed with; a cell newly porous takes its pore byte
+    /// now (its material changed, so it is composed this pack anyway).
+    fn repor_rows(&mut self, view: &VoxelView<'_>, rows: &[usize]) {
+        let c = view.config;
+        let (wu, hu, du) = (c.width as usize, c.height as usize, c.depth as usize);
+        let mats = &c.materials;
+        let mut porous = std::mem::take(&mut self.porous_spare);
+        let mut pore = std::mem::take(&mut self.pore_spare);
+        let mut at = std::mem::take(&mut self.porous_at_spare);
+        porous.clear();
+        pore.clear();
+        at.clear();
+        let old = &self.porous;
+        let old_at = &self.porous_at;
+        let old_pore = &self.pore;
+        let bytes_from = |j: usize| if j < old.len() { old_at[j] as usize } else { old_pore.len() };
+        // Copy runs `a..b` whole, their byte offsets moved to the new list's.
+        let copy = |porous: &mut Vec<(u32, u32, u32)>, pore: &mut Vec<u8>, at: &mut Vec<u32>, a: usize, b: usize| {
+            if a >= b {
+                return;
+            }
+            let (lo, hi) = (bytes_from(a), bytes_from(b));
+            let shift = pore.len() as i64 - lo as i64;
+            porous.extend_from_slice(&old[a..b]);
+            at.extend(old_at[a..b].iter().map(|&k| (i64::from(k) + shift) as u32));
+            pore.extend_from_slice(&old_pore[lo..hi]);
+        };
+        let mut held: Vec<Option<u8>> = vec![None; wu];
+        let mut j = 0;
+        for &r in rows {
+            let (lo, hi) = (r * wu, (r + 1) * wu);
+            let k = j + old[j..].partition_point(|&(src, _, _)| (src as usize) < lo);
+            copy(&mut porous, &mut pore, &mut at, j, k);
+            let k2 = k + old[k..].partition_point(|&(src, _, _)| (src as usize) < hi);
+            held.fill(None);
+            for q in k..k2 {
+                let (src, _, len) = old[q];
+                let b = old_at[q] as usize;
+                for e in 0..len as usize {
+                    held[src as usize - lo + e] = Some(old_pore[b + e]);
+                }
+            }
+            let (y, z) = (r / du, r % du);
+            let dst = (z * hu + y) * wu;
+            let mut x = 0;
+            while x < wu {
+                if mats.pore_capacity(view.material[lo + x]) > 0.0 {
+                    let start = x;
+                    while x < wu && mats.pore_capacity(view.material[lo + x]) > 0.0 {
+                        x += 1;
+                    }
+                    porous.push(((lo + start) as u32, (dst + start) as u32, (x - start) as u32));
+                    at.push(pore.len() as u32);
+                    pore.extend((start..x).map(|x| held[x].unwrap_or_else(|| pore_byte(view.pore(lo + x)))));
+                } else {
+                    x += 1;
+                }
+            }
+            j = k2;
+        }
+        copy(&mut porous, &mut pore, &mut at, j, old.len());
+        self.porous_spare = std::mem::replace(&mut self.porous, porous);
+        self.pore_spare = std::mem::replace(&mut self.pore, pore);
+        self.porous_at_spare = std::mem::replace(&mut self.porous_at, at);
+    }
+
     #[inline]
     fn mark(&mut self, i: u32) {
         let (w, b) = ((i / 64) as usize, 1u64 << (i % 64));
@@ -1934,6 +2058,10 @@ impl Packer {
             #[cfg(test)]
             terrain_compares: 0,
             roof_version: None,
+            roof_world: None,
+            terrain_patch: true,
+            last_terrain: TerrainPack::default(),
+            core_terrain: CoreTerrain::Nothing,
             roof_key: 0,
             glyphs,
             overlay: Vec::new(),
@@ -1975,6 +2103,11 @@ impl Packer {
     }
 
     /// This packer packs every tick in full: the oracle.
+    /// The terrain changes packed since the free camera's core last took them.
+    fn take_core_terrain(&mut self) -> CoreTerrain {
+        std::mem::take(&mut self.core_terrain)
+    }
+
     fn full_only(mut self) -> Packer {
         self.incremental = false;
         self.stands.set_incremental(false);
@@ -2099,7 +2232,21 @@ impl Packer {
                 material_bytes(&self.roof_materials) != material_bytes(view.material)
             });
         self.roof_snapshot = hint.terrain.cloned();
-        if terrain_moved {
+        self.last_terrain = TerrainPack::default();
+        // DIG-PATH: a terrain the change record lists the edits of is patched where it moved;
+        // anything else (another world, no list, too large a list) packs in full.
+        let world = hint.world.or_else(|| view.terrain_cache_key().map(|k| k.0));
+        let terrain_at = Instant::now();
+        let patched = terrain_moved && {
+            let p = self.patch_terrain(view, hint, world);
+            if let Some((bricks, cells)) = p {
+                self.last_terrain = TerrainPack { moved: true, patched: true, bricks, cells, ms: 0.0 };
+            }
+            p.is_some()
+        };
+        if terrain_moved && !patched {
+            self.last_terrain = TerrainPack { moved: true, ..TerrainPack::default() };
+            self.core_terrain = CoreTerrain::Whole;
             let c = view.config;
             roof_table(view.material, c.width, c.height, c.depth, &mut self.roof);
             self.roof_materials.clear();
@@ -2119,6 +2266,10 @@ impl Packer {
                 l.glow.set_terrain(view.config, view.material);
                 l.glow_set.set_terrain(view.config, view.material);
             }
+        }
+        if terrain_moved {
+            self.roof_world = world;
+            self.last_terrain.ms = terrain_at.elapsed().as_secs_f64() * 1e3;
         }
         lap!("terrain");
         match self.models.as_deref() {
@@ -2898,6 +3049,154 @@ impl Packer {
         lap!("upload");
     }
 
+    /// **DIG-PATH**: bring what the pack keeps of the terrain to `view`'s where the change
+    /// record says it moved, instead of packing in full: the cells of the dirty 8^3 bricks
+    /// whose material changed (against `roof_materials`) are composed this pack (their
+    /// bricks alone uploaded), the roof columns over them and the porous rows through them
+    /// rebuilt, the glow's air counts moved by their solidity flips. The sky plane's bake and
+    /// the stands' change-only rebuild start again as on a full pack (both read the whole
+    /// terrain). Returns the bricks and changed cells, or `None` when the edit cannot be
+    /// patched — the switch is off, the pack is full anyway, another world, no list since
+    /// the terrain packed last — or the list holds more than a quarter of the world's
+    /// bricks: past that the voxel upload goes whole anyway
+    /// ([`cubarium_gpu::voxel::write_upload`]) and so does the pack.
+    fn patch_terrain(&mut self, view: &VoxelView<'_>, hint: Hint<'_>, world: Option<u64>) -> Option<(usize, usize)> {
+        use cubarium_gpu::voxel::{BRICK, brick_dims};
+        let n = view.material.len();
+        if !self.terrain_patch
+            || !self.incremental
+            || self.delta.full
+            || world.is_none()
+            || self.roof_world != world
+            || self.roof_materials.len() != n
+            || self.delta.master.len() != n
+        {
+            return None;
+        }
+        let from = self.roof_version?;
+        let c = view.config;
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let (bw, bh, bd) = brick_dims(w, h, d);
+        let mut bricks: Vec<u32> = match (hint.dirty, hint.terrain) {
+            (Some((f, b)), _) => {
+                if f != from {
+                    return None;
+                }
+                b.to_vec()
+            }
+            // A snapshot without a list: whole.
+            (None, Some(_)) => return None,
+            (None, None) => view
+                .terrain_changes_since(from)?
+                .map(|e| {
+                    let (x, y, z) = c.coords(e.cell as usize);
+                    cubarium_gpu::voxel::brick_of(w, h, x, y, z)
+                })
+                .collect(),
+        };
+        bricks.sort_unstable();
+        bricks.dedup();
+        let total = (bw * bh * bd) as usize;
+        if bricks.len() * 4 > total {
+            return None;
+        }
+        // The cells that changed, world order, with their old material.
+        let (wu, hu, du) = (w as usize, h as usize, d as usize);
+        let mut changed: Vec<(usize, Material)> = Vec::new();
+        for &b in &bricks {
+            let (bx, by, bz) = (b % bw, (b / bw) % bh, b / (bw * bh));
+            for y in by * BRICK..((by + 1) * BRICK).min(h) {
+                for z in bz * BRICK..((bz + 1) * BRICK).min(d) {
+                    let row = (y as usize * du + z as usize) * wu;
+                    for x in bx * BRICK..((bx + 1) * BRICK).min(w) {
+                        let src = row + x as usize;
+                        let now = view.material[src];
+                        let was = self.roof_materials[src];
+                        if was != now {
+                            changed.push((src, was));
+                            self.roof_materials[src] = now;
+                        }
+                    }
+                }
+            }
+        }
+        self.roof_version = Some(view.terrain_version);
+        if changed.is_empty() {
+            return Some((bricks.len(), 0));
+        }
+        changed.sort_unstable_by_key(|c| c.0);
+        // The texels to compose.
+        let tex = |src: usize| {
+            let (x, rest) = (src % wu, src / wu);
+            let (z, y) = (rest % du, rest / du);
+            ((z * hu + y) * wu + x) as u32
+        };
+        self.delta.terrain_cells.extend(changed.iter().map(|&(src, _)| tex(src)));
+        // The free camera's core: one box per brick column of changed cells, its rows those
+        // the changes span.
+        if !matches!(self.core_terrain, CoreTerrain::Whole) {
+            let mut columns: rustc_hash::FxHashMap<(u32, u32), (u32, u32)> = Default::default();
+            for &(src, _) in &changed {
+                let (x, y, z) = c.coords(src);
+                let e = columns.entry((x / BRICK, z / BRICK)).or_insert((y, y));
+                *e = (e.0.min(y), e.1.max(y));
+            }
+            let mut boxes = match std::mem::take(&mut self.core_terrain) {
+                CoreTerrain::Boxes(b) => b,
+                _ => Vec::new(),
+            };
+            boxes.extend(columns.into_iter().map(|((bx, bz), (y0, y1))| cubarium_gpu::wgpu_backend::render_core::skycut::CellBox {
+                x: bx * BRICK..((bx + 1) * BRICK).min(w),
+                y: y0..y1 + 1,
+                z: bz * BRICK..((bz + 1) * BRICK).min(d),
+            }));
+            // A list nobody takes (the free camera off) stops growing: whole.
+            self.core_terrain = if boxes.len() > 4096 { CoreTerrain::Whole } else { CoreTerrain::Boxes(boxes) };
+        }
+        // The roof over each changed column.
+        let mut cols: Vec<usize> = changed.iter().map(|&(src, _)| (src / wu % du) * wu + src % wu).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        let mut roof_moved = false;
+        for &col in &cols {
+            let (x, z) = (col % wu, col / wu);
+            let mut nearest: Option<usize> = None;
+            for y in (0..hu).rev() {
+                let b = nearest.map_or(0, |r| (r - y).min(255) as u8);
+                let at = (z * hu + y) * wu + x;
+                roof_moved |= self.roof[at] != b;
+                self.roof[at] = b;
+                if view.material[(y * du + z) * wu + x].is_solid() {
+                    nearest = Some(y);
+                }
+            }
+        }
+        if roof_moved {
+            self.roof_key += 1;
+        }
+        // The porous runs of each row through a changed cell.
+        let mut rows: Vec<usize> = changed.iter().map(|&(src, _)| src / wu).collect();
+        rows.dedup();
+        self.delta.repor_rows(view, &rows);
+        // The terrain's readers on other threads and in the lit tier.
+        self.stands.reset_incremental();
+        if let Some(l) = &mut self.light {
+            if l.bake {
+                l.submitted += 1;
+                l.current = false;
+                l.worker.submit(l.submitted, view.config, view.material);
+            }
+            let flips = changed.iter().filter(|&&(src, was)| was.is_solid() != view.material[src].is_solid()).map(|&(src, _)| {
+                let (x, y, z) = c.coords(src);
+                (x, y, z, !view.material[src].is_solid())
+            });
+            let flips: Vec<_> = flips.collect();
+            l.glow.edit_terrain(&flips);
+            l.glow_set.edit_terrain(&flips);
+        }
+        Some((bricks.len(), changed.len()))
+    }
+
     /// The full pack into `master`, and everything the change-only pack keeps reset to it.
     fn fill_full(&mut self, view: &VoxelView<'_>, w: u32, h: u32, d: u32) {
         // GLOW-EASE round 2: what each plant cell drew, for a colour swap to start from, as
@@ -2913,6 +3212,7 @@ impl Packer {
         }
         self.palette.reset();
         self.delta.overflowed.clear();
+        self.delta.terrain_cells.clear();
         let (wu, hu, du) = (w as usize, h as usize, d as usize);
         let mats = &view.config.materials;
         let master = &mut self.delta.master;
@@ -3015,6 +3315,10 @@ impl Packer {
         };
         let delta = &mut self.delta;
         delta.dirty.clear();
+        // DIG-PATH: the texels a terrain patch changed.
+        for i in std::mem::take(&mut delta.terrain_cells) {
+            delta.mark(i);
+        }
         // The texels that overflowed the style table, while it has room again.
         if !delta.overflowed.is_empty() && self.palette.live() < MAX_STYLES {
             for i in std::mem::take(&mut delta.overflowed) {
@@ -3634,11 +3938,12 @@ pub(crate) fn mesh_frame_inputs(
     renderer: &VoxelRenderer,
     cells: &[VoxelTexel],
     look: cubarium_gpu::wgpu_backend::render_core::CoreLook,
-) -> Result<()> {
+) -> Result<Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>> {
     if !matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
-        return Ok(());
+        return Ok(None);
     }
-    core.sync_meshes(gpu, renderer, cells)?;
+    // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
+    let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
     #[cfg(feature = "rtx")]
     if look.sun == cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware
         && !core.hardware_sun_ready()
@@ -3647,7 +3952,7 @@ pub(crate) fn mesh_frame_inputs(
         core.set_hardware_sun(gpu, p)?;
         eprintln!("cubarium free camera: the sun is traced in hardware from now on");
     }
-    Ok(())
+    Ok(remesh)
 }
 
 #[cfg(test)]
@@ -4726,6 +5031,68 @@ mod tests {
         // The world stands still while the sweep goes round once more.
         for k in 0..sweep {
             pack_both(&world, &plants, &beast, &format!("sweep {sweep}, standing {k}"), k + 1 < sweep);
+        }
+    }
+
+    /// DIG-PATH: digs and fills (soil, rock, a pit under a plant, a new porous run) patched
+    /// where the record says the terrain moved, live and through snapshots, draw what a
+    /// packer that packs every terrain edit in full draws, roof table included; and the
+    /// patch is what ran.
+    #[test]
+    fn a_patched_terrain_edit_draws_what_a_full_pack_draws() {
+        let c = config();
+        let (mut whole, mut live, mut snapped) = (Side::new(&c, None, false), Side::new(&c, None, false), Side::new(&c, None, false));
+        whole.packer.terrain_patch = false;
+        let mut copier = snapshot::SnapshotCopier::new(1);
+        let mut mirror = Mirror::default();
+        let mut snap = PackSnapshot::default();
+        let mut world = world(&c);
+        let mut plants = flora(&world, &[(1, 1, Species::Umbrellafrond, 1.0), (12, 3, Species::Umbrellafrond, 0.6)]);
+        let beast = grazer(&world, 20, 1);
+        for t in 0..12u32 {
+            let edited = match t {
+                3 => {
+                    for x in 10..14 {
+                        set(&mut world, x, 5, 3, Material::Air);
+                        set(&mut world, x, 4, 3, Material::Air);
+                    }
+                    true
+                }
+                5 => {
+                    set(&mut world, 1, 2, 1, Material::Air);
+                    set(&mut world, 30, 1, 4, Material::Air);
+                    true
+                }
+                7 => {
+                    for x in 24..27 {
+                        set(&mut world, x, 3, 0, Material::Soil);
+                    }
+                    set(&mut world, 9, 4, 2, Material::Rock);
+                    true
+                }
+                _ => false,
+            };
+            world.step_with(1);
+            plants.step(&mut world);
+            whole.pack(&world.view(), plants.view(), beast.view(), Hint::default());
+            live.pack(&world.view(), plants.view(), beast.view(), Hint::default());
+            copier.fill(&world.view(), plants.view(), beast.view(), &mut snap);
+            mirror.apply(&mut snap);
+            {
+                let (view, flora, fauna) = mirror.views(&snap);
+                snapped.pack(&view, flora, fauna, mirror.hint(&snap));
+            }
+            mirror.packed();
+            let what = format!("tick {t}");
+            if edited {
+                assert!(live.packer.last_terrain.patched, "{what}: the live pack did not patch the edit");
+                assert!(snapped.packer.last_terrain.patched, "{what}: the snapshot pack did not patch the edit");
+                assert!(!whole.packer.last_terrain.patched, "{what}: the switch off still patched");
+            }
+            same_texels(&whole.packer, &live.packer, &format!("{what}, live"), false);
+            same_texels(&whole.packer, &snapped.packer, &format!("{what}, snapshot"), false);
+            assert!(whole.packer.roof == live.packer.roof && whole.packer.roof == snapped.packer.roof, "{what}: the roof table differs");
+            assert_eq!(whole.packer.delta.porous, live.packer.delta.porous, "{what}: the porous runs differ");
         }
     }
 

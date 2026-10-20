@@ -520,6 +520,10 @@ pub(crate) struct Hint<'a> {
     pub terrain: Option<&'a Arc<Vec<Material>>>,
     pub wet: Option<&'a [usize]>,
     pub pore: Option<&'a [(usize, usize)]>,
+    /// DIG-PATH: the snapshot's dirty bricks ([`PackSnapshot::dirty_bricks`]) and the world
+    /// they are of; `None` (with `terrain` given), take the terrain whole.
+    pub dirty: Option<(u64, &'a [u32])>,
+    pub world: Option<u64>,
 }
 
 impl Mirror {
@@ -614,6 +618,8 @@ impl Mirror {
             terrain: Some(&snap.world.material),
             wet: snap.wet_trusted.then_some(snap.wet.as_slice()),
             pore: self.owed.as_deref(),
+            dirty: snap.dirty_bricks(),
+            world: snap.world_id(),
         }
     }
 }
