@@ -713,6 +713,9 @@ pub struct Report {
     pub river_drop_m: f64,
     /// The stream's course, spring first, as `(x, z)` columns.
     pub river: Vec<(u32, u32)>,
+    /// The overflow channel's course, from where it leaves the creek to the lake, as
+    /// `(x, z)` columns; empty when none was cut.
+    pub overflow: Vec<(u32, u32)>,
     /// What the two-voxel rule changed.
     pub tidied: crate::tidy::Thin,
     /// Solid cells with no path to the floor, removed.
