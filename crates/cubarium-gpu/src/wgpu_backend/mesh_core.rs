@@ -24,6 +24,7 @@
 pub mod mesher;
 #[cfg(feature = "rtx-trial")]
 pub mod rtx;
+pub mod water;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -136,6 +137,7 @@ struct Attached {
     vis: Image,
     depth: Image,
     list: wgpu::Buffer,
+    keys: wgpu::Buffer,
     out_group: wgpu::BindGroup,
     extra_group: wgpu::BindGroup,
     motion_group: wgpu::BindGroup,
@@ -407,6 +409,15 @@ fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     layout(gpu, "mesh shade camera", &[entry(0, uniform(false), cs), entry(1, d3, cs), entry(2, d3, cs)])
 }
 
+/// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
+/// water's.
+fn one_sample(ms_source: &str) -> String {
+    ms_source
+        .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
+        .replace("i32(textureNumSamples(visTex))", "1")
+        .replace("i32(textureNumSamples(waterVis))", "1")
+}
+
 /// The mesh primary's shader pipelines and layouts (MESH-PRIMARY): built once a device and
 /// world layout, ahead of need with the render core's (`CorePipelines`), so the first mesh
 /// frame compiles nothing at the sample count the app draws ([`MeshPipelines::WARM_SAMPLES`]).
@@ -429,6 +440,8 @@ pub struct MeshPipelines {
     motion: wgpu::ComputePipeline,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     shades: HashMap<(bool, bool, bool), wgpu::ComputePipeline>,
+    /// WATER-RASTER's water layer (its kernels share the shade modules).
+    water: water::WaterPipelines,
 }
 
 impl MeshPipelines {
@@ -455,13 +468,12 @@ impl MeshPipelines {
             label: Some("mesh raster"),
             source: wgpu::ShaderSource::Wgsl(RASTER.into()),
         });
-        // The shade pass: the core's source with this pass appended, once multisampled and
-        // once not (a one-sample visibility image is a plain texture).
+        // The shade pass: the core's source with this pass appended (and the water layer's
+        // kernels, WATER-RASTER), once multisampled and once not (a one-sample visibility image
+        // is a plain texture).
         let core = super::render_core::source()?;
-        let ms_source = format!("{core}\n{SHADE}");
-        let one_source = ms_source
-            .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
-            .replace("i32(textureNumSamples(visTex))", "1");
+        let ms_source = format!("{core}\n{SHADE}\n{}", water::WATER);
+        let one_source = one_sample(&ms_source);
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
         let constants = super::shader::constants(&module, Specialization(spec));
@@ -523,6 +535,7 @@ impl MeshPipelines {
                 cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
             }))
         })?;
+        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout);
         let mut pipes = Self {
             world_layout: world_layout.clone(),
             raster_cam_layout,
@@ -538,6 +551,7 @@ impl MeshPipelines {
             motion,
             rasters: HashMap::new(),
             shades: HashMap::new(),
+            water,
         };
         if warm {
             let ms = Self::WARM_SAMPLES > 1;
@@ -562,6 +576,7 @@ impl MeshPipelines {
                     pipes.rasters.insert((Self::WARM_SAMPLES, ccw, sliced), r);
                 }
             }
+            pipes.warm_water(gpu, Self::WARM_SAMPLES)?;
         }
         Ok(pipes)
     }
@@ -1359,11 +1374,12 @@ impl MeshCore {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                // Kept: the water layer (WATER-RASTER) tests its surfaces against it.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: g.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -1579,6 +1595,16 @@ impl MeshCore {
         Ok(prep.draws)
     }
 
+    /// What the water layer reads of the last frame drawn into the core's targets: the
+    /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
+    pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
+        self.attached.as_ref().map(|a| water::MeshInputs {
+            vis: &a.vis.view,
+            depth: &a.depth.view,
+            keys: &a.keys,
+        })
+    }
+
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
@@ -1612,6 +1638,7 @@ impl MeshCore {
             vis,
             depth,
             list,
+            keys,
             out_group,
             extra_group,
             motion_group,
@@ -1775,9 +1802,10 @@ mod tests {
     #[test]
     fn mesh_shaders_validate() {
         validate(RASTER);
-        let shade = format!("{}\n{SHADE}", super::super::render_core::source().unwrap());
+        validate(water::RASTER);
+        let shade = format!("{}\n{SHADE}\n{}", super::super::render_core::source().unwrap(), water::WATER);
         validate(&shade);
-        validate(&shade.replace("texture_multisampled_2d<u32>", "texture_2d<u32>").replace("i32(textureNumSamples(visTex))", "1"));
+        validate(&one_sample(&shade));
     }
 
     #[test]

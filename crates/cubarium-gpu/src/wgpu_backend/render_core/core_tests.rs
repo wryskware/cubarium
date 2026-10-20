@@ -1369,7 +1369,7 @@ fn stream_looks_change_only_falling_water() {
         rig.load(scene);
         let mut core = rig.core();
         for (i, view) in views.iter().enumerate() {
-            let flat = rig.shot(&mut core, view, plain()).rgba;
+            let flat = rig.shot(&mut core, view, CoreLook { stream: StreamLook::Flat, ..plain() }).rgba;
             for stream in candidates {
                 let shot = rig.shot(&mut core, view, CoreLook { stream, ..plain() }).rgba;
                 if same {

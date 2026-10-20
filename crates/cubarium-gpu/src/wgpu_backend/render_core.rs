@@ -8,18 +8,19 @@
 //!
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
-//!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
-//! 2. **water** (RC-WATER, `shaders/rcore_water.wgsl`): today's lit water over the colour,
-//!    walked along the centre ray where the primary's walk passed a 4^3 brick holding water.
-//! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
-//!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
-//! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
-//!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
-//!    Listed pixels whose neighbourhood met water are refined by their own kernel
-//!    (`refineWater`), each sample walking its own water over the colour before it.
+//!    the sun march skips over the same bricks. Writes [`CoreOutputs`]. Or the mesh primary
+//!    ([`Primary::Mesh`]), which writes the same outputs from rastered chunk meshes.
+//! 2. **flag** (the ray primary): copies the colour to the final colour and lists the pixels
+//!    whose 3x3 neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
+//! 3. **refine** (indirect, the ray primary): those pixels' other eight 3x3 samples, averaged
+//!    into the final colour, so a listed pixel is a 3x3 supersample and the rest their centre
+//!    ray.
 //! 4. **life** (RC-LIFE, [`life`]): the plant pass and the animals, rastered from the camera
-//!    over the final colour, depth-tested against the core's depth ([`CoreLook::life`]).
-//! 5. **resolve**: the final colour into an sRGB image (captures, readback).
+//!    over the final colour (with the water on, into a layer of their own that the water
+//!    composes), depth-tested against the core's depth ([`CoreLook::life`]).
+//! 5. **water** (WATER-RASTER, [`super::mesh_core::water`]): RC-WATER's lit water from its
+//!    rastered surfaces at the primary's samples, over the dry picture and the life layer.
+//! 6. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
 //! Between the refine and the resolve, RC-SKY's passes ([`sky`]): the whole sky, the
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
@@ -91,8 +92,7 @@ pub enum Primary {
     /// The terrain's chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8)
     /// a pixel, each distinct face texel shaded once and the pixel their coverage-weighted
     /// mean. Draws terrain alone: the volume's stamped cells are not meshed yet
-    /// (MESH-GLYPHS). Water is the interim: the water pass walks each centre ray to the
-    /// raster's depth, and its 3x3 refine runs over the flag list as on `Ray`.
+    /// (MESH-GLYPHS). The water's surfaces are rastered at the same samples (WATER-RASTER).
     Mesh { samples: u32 },
 }
 
@@ -124,17 +124,19 @@ pub struct CoreLook {
     /// entry point rather than at the centre of the face texel it came in through (today's,
     /// where a pixel is a texel): a study switch, off by default.
     pub water_smooth: bool,
-    /// RC-STREAM study: how falling water is drawn (RC-WATER's flat rule by default).
+    /// How falling water is drawn: Wrysk's pick, the soft sheet, by default (RC-STREAM).
     pub stream: StreamLook,
 }
 
-/// RC-STREAM (2026-10-20): softer falling-water candidates for Wrysk to pick from, each
-/// keeping today's water colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`).
+/// RC-STREAM (2026-10-20): softer falling-water candidates, each keeping today's water
+/// colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`). Wrysk picked C, the
+/// soft sheet, as the default ("i guess C is okay. i dont love it though. might wanna keep the
+/// RC-WATER still and put it under a toggle or revisit later"): RC-WATER's flat rule is the
+/// toggle, and B stays reachable for a later look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StreamLook {
     /// RC-WATER's carry-over of today's flat rule: each falling cell a box with its own
     /// opacity, a bright top and skin line, terms by face texel.
-    #[default]
     Flat,
     /// A: no box edges. Per cell still, but a run of falling cells along the ray takes one
     /// cell's opacity (shared faces suppressed); no skin line or bright top; terms per sample.
@@ -143,7 +145,8 @@ pub enum StreamLook {
     /// rounded ribbon, opacity by path length, light and Fresnel mirror from its normal.
     Smooth,
     /// C: a soft translucent sheet: opacity and tint from the thickness through falling
-    /// water (lighter where thin), streaks only, no face terms.
+    /// water (lighter where thin), streaks only, no face terms. The default.
+    #[default]
     Sheet,
 }
 
@@ -170,7 +173,7 @@ impl Default for CoreLook {
             skip: true,
             water: true,
             water_smooth: false,
-            stream: StreamLook::Flat,
+            stream: StreamLook::Sheet,
         }
     }
 }
@@ -192,11 +195,15 @@ pub struct CoreTimes {
     /// is the extra texels and the motion); 0 on `Ray`.
     pub raster: f64,
     pub shade: f64,
-    /// RC-WATER: the water pass, and the refine of listed pixels whose neighbourhood met water.
+    /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
+    /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
+    /// many).
     pub water: f64,
+    pub water_raster: f64,
+    pub water_extra: f64,
+    pub water_listed: u32,
     pub flag: f64,
     pub refine: f64,
-    pub refine_water: f64,
     /// The plant pass (RC-LIFE): visibility and shade.
     pub plants: f64,
     /// The animals (RC-LIFE): their layers and the composite.
@@ -211,7 +218,7 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.water + self.flag + self.refine + self.refine_water + self.plants + self.figures
+        self.primary + self.water + self.flag + self.refine + self.plants + self.figures
     }
 
     /// The core and the sky passes: the frame but the readback resolve.
@@ -221,7 +228,7 @@ impl CoreTimes {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 13;
+pub const STAMPS: u32 = 14;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -229,19 +236,21 @@ pub const STAMPS: u32 = 13;
 pub struct CoreOutputs<'a> {
     /// rgba16float, linear light: the antialiased picture.
     pub colour: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour alone.
+    /// rgba16float, linear light: the centre ray's colour alone (with its water: the water
+    /// most of the pixel's samples met, over the centre's colour).
     pub centre: &'a wgpu::TextureView,
     /// rgba16float, linear light: the centre ray's colour before the water (RC-WATER), for a
     /// pass that draws something under it.
     pub dry: &'a wgpu::TextureView,
-    /// r32float: view depth to the water's surface where the centre ray met water first
-    /// (today's walk's depth there), voxels; 1e30 for none. `None` from a producer that draws
-    /// no water.
+    /// r32float: view depth to the nearest water the pixel's samples met (today's walk's
+    /// depth there; one sample: the centre ray's), voxels; 1e30 for none. `None` from a
+    /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
-    /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm).
+    /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
+    /// front of it) and the wet flag (the high byte).
     pub surface: &'a wgpu::TextureView,
     /// rg32float: where the surface was last frame minus where it is, pixels.
     pub motion: &'a wgpu::TextureView,
@@ -257,10 +266,14 @@ struct Image {
 struct Targets {
     size: (u32, u32),
     colour: Image,
+    /// The water layer's: the centre colour with its water, the water's view depth, the
+    /// surface and final colour it writes (copied back into the core's), and the life layer
+    /// it composes (the life passes draw there with the water on).
     wet: Image,
     water: Image,
-    /// The surface with where the ray met water in its w (the water pass's; the refines read it).
-    _wet_surface: Image,
+    wet_surface: Image,
+    final_wet: Image,
+    life: Image,
     final_: Image,
     depth: Image,
     surface: Image,
@@ -268,7 +281,6 @@ struct Targets {
     srgb: Image,
     list: wgpu::Buffer,
     primary_group: wgpu::BindGroup,
-    water_group: wgpu::BindGroup,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
@@ -295,15 +307,12 @@ pub struct RenderCore {
     world_size: (u32, u32, u32),
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
-    refine_water: wgpu::ComputePipeline,
-    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
-    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     #[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
@@ -328,6 +337,11 @@ pub struct RenderCore {
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
     mesh_stale: MeshStale,
+    /// WATER-RASTER: the water layer, whether the last frame drew the water, and whether the
+    /// water's depth output reads "none" everywhere (cleared with the water off).
+    water_layer: super::mesh_core::water::WaterLayer,
+    drew_water: bool,
+    water_none: bool,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -345,15 +359,14 @@ const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
 /// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
-/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl` and `rcore_water_pass.wgsl`, then
-/// `rcore_sky.wgsl`.
+/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl`, then `rcore_sky.wgsl`. (The water layer's
+/// kernels are composed after the mesh shade's, `super::mesh_core::water`.)
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
         strip_imports(include_str!("../../shaders/rcore.wgsl")),
         strip_imports(include_str!("../../shaders/rcore_water.wgsl")),
-        strip_imports(include_str!("../../shaders/rcore_water_pass.wgsl")),
         sky::SKY
     ))
 }
@@ -489,8 +502,6 @@ pub struct CorePipelines {
     spec: [bool; 12],
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
-    refine_water: wgpu::ComputePipeline,
-    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
@@ -498,7 +509,6 @@ pub struct CorePipelines {
     cam_layout: wgpu::BindGroupLayout,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
-    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
@@ -506,7 +516,8 @@ pub struct CorePipelines {
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     life: life::LifePipelines,
-    /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`].
+    /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
+    /// layer's (WATER-RASTER).
     mesh: super::mesh_core::MeshPipelines,
 }
 
@@ -601,13 +612,6 @@ impl CorePipelines {
             entry(6, float2d(), CS),
             entry(7, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
         ]);
-        let water_layout = layout(gpu, "core water", &[
-            entry(16, storage(F::Rgba16Float, V::D2), CS),
-            entry(17, storage(F::R32Float, V::D2), CS),
-            entry(18, float2d(), CS),
-            entry(19, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
-            entry(20, storage(F::Rgba32Uint, V::D2), CS),
-        ]);
         let flag_layout = layout(gpu, "core flag", &[
             entry(0, float2d(), CS),
             entry(1, storage(F::Rgba16Float, V::D2), CS),
@@ -629,7 +633,8 @@ impl CorePipelines {
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
         // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own).
+        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
+        // the water layer's).
         let (primary, refine, life, mesh) = std::thread::scope(|s| {
             let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), plant_models);
             let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
@@ -666,30 +671,6 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        // RC-WATER's two, side by side as well.
-        let (water, refine_water) = std::thread::scope(|s| {
-            let refine_water = std::thread::Builder::new()
-                .name("cubarium-core-refine-water".into())
-                .spawn_scoped(s, || {
-                    gpu.validated("core refine water", || {
-                        Ok(compute(gpu, "core refine water", &core_module, "refineWater",
-                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                    })
-                });
-            let water = gpu.validated("core water", || {
-                Ok(compute(gpu, "core water", &core_module, "water",
-                    &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants))
-            });
-            let refine_water = match refine_water {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine water compile panicked")).and_then(|r| r),
-                Err(_) => gpu.validated("core refine water", || {
-                    Ok(compute(gpu, "core refine water", &core_module, "refineWater",
-                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                }),
-            };
-            (water, refine_water)
-        });
-        let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
@@ -736,8 +717,6 @@ impl CorePipelines {
             spec: spec_bits,
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
@@ -745,7 +724,6 @@ impl CorePipelines {
             cam_layout,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -782,8 +760,6 @@ impl RenderCore {
         let CorePipelines {
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
@@ -791,7 +767,6 @@ impl RenderCore {
             cam_layout,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -856,20 +831,18 @@ impl RenderCore {
             mapped_at_creation: false,
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view))?;
+        let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
             level2,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             cam_layout,
@@ -897,6 +870,9 @@ impl RenderCore {
             mesh_pipes,
             mesh: None,
             mesh_stale: MeshStale::Fresh,
+            water_layer,
+            drew_water: false,
+            water_none: false,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -907,6 +883,7 @@ impl RenderCore {
         if self.mesh.is_some() {
             self.mesh_stale = MeshStale::All;
         }
+        self.water_layer.mark_stale();
         let all = self.bricks.dims1;
         self.patch(gpu, &[((0, 0, 0), all)])
     }
@@ -938,6 +915,9 @@ impl RenderCore {
         }
         if regions.len() > MAX_REGIONS {
             return self.rebuild_bricks(gpu);
+        }
+        if !regions.is_empty() {
+            self.water_layer.mark_stale();
         }
         if self.mesh.is_some() {
             match &mut self.mesh_stale {
@@ -1040,6 +1020,11 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
+    /// The water's quads the last build wrote, and the room it has (a read-back: captures).
+    pub fn water_quads(&self, gpu: &Gpu) -> Result<(u32, u32)> {
+        self.water_layer.quads(gpu)
+    }
+
     /// What the sky passes draw from the next frame on ([`sky`]).
     pub fn set_sky(&mut self, look: SkyLook) {
         self.sky_look = look;
@@ -1073,13 +1058,15 @@ impl RenderCore {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
-        // The life passes draw over the final colour.
-        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
+        // The life passes draw over the final colour; the water layer's is copied back into it.
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT | U::COPY_DST);
         let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
-        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw);
+        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw | U::RENDER_ATTACHMENT);
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
+        let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
+        let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
-        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
+        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw | U::COPY_DST);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         let list = gpu.buffer(&wgpu::BufferDescriptor {
@@ -1101,17 +1088,10 @@ impl RenderCore {
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
-            (7, tv(&wet_surface)),
-        ]);
-        let water_group = group(gpu, "core water", &self.water_layout, &[
-            (16, tv(&wet)),
-            (17, tv(&water)),
-            (18, tv(&colour)),
-            (19, tv(&surface)),
-            (20, tv(&wet_surface)),
+            (7, tv(&surface)),
         ]);
         let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&wet)),
+            (0, tv(&colour)),
             (1, tv(&final_)),
             (2, list.as_entire_binding()),
             (3, self.post_buffer.as_entire_binding()),
@@ -1123,7 +1103,9 @@ impl RenderCore {
             colour,
             wet,
             water,
-            _wet_surface: wet_surface,
+            wet_surface,
+            final_wet,
+            life,
             final_,
             depth,
             surface,
@@ -1131,7 +1113,6 @@ impl RenderCore {
             srgb,
             list,
             primary_group,
-            water_group,
             refine_group,
             flag_group,
             resolve_group,
@@ -1151,9 +1132,9 @@ impl RenderCore {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
             colour: &t.final_.view,
-            centre: &t.wet.view,
+            centre: if self.drew_water { &t.wet.view } else { &t.colour.view },
             dry: &t.colour.view,
-            water: Some(&t.water.view),
+            water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
@@ -1244,10 +1225,9 @@ impl RenderCore {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
             _ => (1.0, 0.0),
         };
-        // On the mesh, the flag pass keeps the mesh's antialiased colour where the centre ray
-        // met no water.
-        let keep_mesh = if mesh_samples.is_some() { 1.0f32 } else { 0.0 };
-        let post: Vec<u8> = [threshold, adaptive, keep_mesh, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        // The flag pass copies the colour into the final colour (the ray primary's; the mesh's
+        // samples write their own).
+        let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
         if sky.on {
             let t = self.targets.as_ref().unwrap();
@@ -1300,19 +1280,8 @@ impl RenderCore {
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 1);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("core water"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.water);
-            pass.set_bind_group(0, world, &[0]);
-            pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.water_group, &[]);
-            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
-        }
-        stamp(encoder, 2);
-        {
+        // The mesh's samples antialias the dry pixels: no flag and no ray refine.
+        if mesh_samples.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core flag"),
                 timestamp_writes: None,
@@ -1321,8 +1290,7 @@ impl RenderCore {
             pass.set_bind_group(0, &t.flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
-        stamp(encoder, 3);
-        // The mesh's samples antialias the dry pixels: no ray refine.
+        stamp(encoder, 2);
         if mesh_samples.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core refine"),
@@ -1337,30 +1305,92 @@ impl RenderCore {
             }
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 4);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("core refine water"),
-                timestamp_writes: None,
+        stamp(encoder, 3);
+        // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
+        // then the sky. With the water on, the life passes draw into a layer of their own (it
+        // starts clear) that the water composes: under the surface where they are behind it.
+        if look.water && look.life {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("core life layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.life.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
             });
-            pass.set_pipeline(&self.refine_water);
-            pass.set_bind_group(0, world, &[0]);
-            pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.refine_group, &[]);
-            pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 5);
         if look.life {
             let core = life::CoreTargets {
-                colour: &t.final_.view,
+                colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
             };
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 6 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+        } else {
+            stamp(encoder, 4);
+            stamp(encoder, 5);
+        }
+        if look.water {
+            let samples = match mesh_samples {
+                Some(n) => n,
+                None => self.water_layer.ray_samples(!matches!(look.aa, Antialias::None)),
+            };
+            let io = super::mesh_core::water::WaterIo {
+                colour: &t.colour.texture,
+                final_: &t.final_.texture,
+                life: &t.life.texture,
+                life_drawn: look.life,
+                surface: &t.surface.texture,
+                depth: &t.depth.view,
+                out_final: &t.final_wet.view,
+                out_centre: &t.wet.view,
+                out_water: &t.water.view,
+                out_surface: &t.wet_surface.view,
+                sky: &self.sky.sky_buffer,
+            };
+            let frame = super::mesh_core::water::WaterFrame {
+                view,
+                size,
+                samples,
+                look: look.stream.code(),
+                s: renderer.params().s,
+                sky_on: sky.on,
+                rebuilt,
+            };
+            let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
+            ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
+            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13][i as usize]))?;
+            // Back into the core's own outputs, which the sky passes and the readback read.
+            encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
+            encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
         } else {
             stamp(encoder, 6);
-            stamp(encoder, 7);
+            stamp(encoder, 13);
+            if rebuilt || !self.water_none {
+                // No water met anywhere.
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core no water"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &t.water.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 1e30, g: 0.0, b: 0.0, a: 0.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
         }
+        stamp(encoder, 7);
+        self.drew_water = look.water;
+        self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
         let resolve_group = if sky.on {
             let params = renderer.params();
@@ -1436,6 +1466,7 @@ impl RenderCore {
             self.head_read.unmap();
             n
         };
+        let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let times = self.timing.stamps().map(|t| {
             let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
@@ -1443,12 +1474,14 @@ impl RenderCore {
                 primary: ms(0, 1),
                 raster: if mesh { ms(0, 11) } else { 0.0 },
                 shade: if mesh { ms(11, 12) } else { 0.0 },
-                water: ms(1, 2),
-                flag: ms(2, 3),
-                refine: ms(3, 4),
-                refine_water: ms(4, 5),
-                plants: ms(5, 6),
-                figures: ms(6, 7),
+                flag: ms(1, 2),
+                refine: ms(2, 3),
+                plants: ms(3, 4),
+                figures: ms(4, 5),
+                water: ms(5, 7),
+                water_raster: ms(5, 6),
+                water_extra: ms(13, 7),
+                water_listed,
                 atmos: ms(7, 8),
                 bloom: ms(8, 9),
                 resolve: ms(9, 10),
