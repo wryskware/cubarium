@@ -402,6 +402,28 @@ fn refined_pixels(gpu: &Gpu, core: &RenderCore) -> Vec<(u32, u32)> {
     })
 }
 
+/// The last frame's primary (centre-ray) colour, a pixel: each channel as its f32 value and
+/// its rgba16f bits.
+fn primary_colours(gpu: &Gpu, core: &RenderCore) -> Vec<[(f32, u16); 4]> {
+    fn half(bits: u16) -> f32 {
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let (exp, man) = (i32::from((bits >> 10) & 0x1F), f32::from(bits & 0x3FF));
+        match exp {
+            0 => sign * man * 2f32.powi(-24),
+            31 => if man == 0.0 { sign * f32::INFINITY } else { f32::NAN },
+            e => sign * (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+        }
+    }
+    let bytes = read_raw(gpu, &core.targets.as_ref().unwrap().colour.texture, 8);
+    bytes
+        .chunks_exact(8)
+        .map(|t| std::array::from_fn(|c| {
+            let bits = u16::from_le_bytes([t[2 * c], t[2 * c + 1]]);
+            (half(bits), bits)
+        }))
+        .collect()
+}
+
 /// The last frame's motion, `[dx, dy]` a pixel.
 fn motion(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 2]> {
     let bytes = read_raw(gpu, &core.targets.as_ref().unwrap().motion.texture, 8);
@@ -1071,7 +1093,22 @@ fn a_flat_picture_is_never_refined_even_at_threshold_zero() {
     let down = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
     let flat = rig.shot(&mut core, &down, CoreLook { aa: Antialias::Adaptive { threshold: 0.0 }, ..plain() });
     assert!((1..(PIC.0 * PIC.1) as usize).all(|p| flat.rgba[4 * p..4 * p + 4] == flat.rgba[0..4]), "the picture is not flat");
-    assert_eq!(refined_pixels(&rig.gpu, &core).len(), 0);
+    let listed = refined_pixels(&rig.gpu, &core);
+    if !listed.is_empty() {
+        // It flaked once on main (2026-10-20) with a flat 8-bit picture: name the listed
+        // pixels and their primary (centre-ray, rgba16f) colours beside pixel 0's, so the
+        // next failure shows what the flag pass saw.
+        let primary = primary_colours(&rig.gpu, &core);
+        let at = |x: u32, y: u32| primary[(y * PIC.0 + x) as usize];
+        let shown: Vec<_> = listed.iter().take(32).map(|&(x, y)| ((x, y), at(x, y))).collect();
+        panic!(
+            "{} pixel(s) of a flat picture refined at threshold 0; pixel 0's primary colour {:?} (8-bit {:?}); \
+             listed (pixel, primary [r, g, b, a] as (f32, f16 bits)), first 32: {shown:?}",
+            listed.len(),
+            at(0, 0),
+            &flat.rgba[0..4],
+        );
+    }
     rig.shot(&mut core, &down, CoreLook { aa: Antialias::Adaptive { threshold: -1.0 }, ..plain() });
     assert_eq!(refined_pixels(&rig.gpu, &core).len(), (PIC.0 * PIC.1) as usize);
     rig.no_errors();
