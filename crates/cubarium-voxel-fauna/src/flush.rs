@@ -157,7 +157,7 @@ fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64
 /// its controller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
-    let a = o.me;
+    let a = *o.me;
     let founder: Founder = a.founder?;
     if calm || !(flight.flush_speed_factor > 0.0) || !o.config.founder(founder).senses.live || a.attached.is_some() {
         *slot = None;

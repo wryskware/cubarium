@@ -140,7 +140,7 @@ fn lead_budget_s(lead_give_up_bl: f64, cruise: f64) -> Option<f64> {
 /// the caller gives the lead up, and the count starts over (counted in
 /// [`Fauna::lead_give_ups`]).
 pub(crate) fn lead_spent(fauna: &mut Own<'_>, period_s: f64) -> bool {
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return false };
     let Some(budget) = lead_budget_s(fauna.config.teachers.lead_give_up_bl, fauna.config.founder(founder).cruise_body_lengths_per_s) else {
         return false;
@@ -267,7 +267,7 @@ pub(crate) fn search(fauna: &mut FaunaCore, i: usize, actions: Actions, seek: Se
 /// [`search`] for the deciding body ([`crate::own`]).
 pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
     let tc = fauna.config.teachers;
-    let a = fauna.me;
+    let a = *fauna.me;
     if !(tc.search_leg_bl > 0.0) || seek == Seek::Unknown && !side!(fauna, rove).contains() {
         side!(fauna, rove).remove();
         return None;
@@ -368,7 +368,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
 /// motion pass).
 pub(crate) fn turned_back_own(o: &mut Own<'_>, period_s: f64, ring: f64) {
     let tc = o.config.teachers;
-    let a = o.me;
+    let a = *o.me;
     let length = crate::body_of(&o.config, &a).map_or(0.0, |b| b.length_m);
     let now = o.tick;
     let half_ticks = tc.search_memory_half_life_s.max(0.0) / DT;

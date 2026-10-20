@@ -457,26 +457,50 @@ impl FounderControllers {
             .is_ok_and(|at| self.entries[at].1.taste_only())
     }
 
-    /// Each of `ids`' controllers, mutably and at once (`None` for a body without one),
-    /// in `ids`' order: the controller stage drives them side by side. `ids` are distinct.
-    pub(crate) fn slots_mut(&mut self, ids: &[u64]) -> Vec<Option<&mut Box<dyn Controller>>> {
-        let mut want: Vec<(usize, usize)> = ids
-            .iter()
-            .enumerate()
-            .filter_map(|(k, id)| {
-                self.entries.binary_search_by_key(id, |e| e.0).ok().map(|at| (at, k))
-            })
-            .collect();
-        want.sort_unstable();
-        let mut slots: Vec<Option<&mut Box<dyn Controller>>> = ids.iter().map(|_| None).collect();
-        let mut next = want.into_iter().peekable();
-        for (at, entry) in self.entries.iter_mut().enumerate() {
-            if next.peek().is_some_and(|&(w, _)| w == at) {
-                let (_, k) = next.next().expect("peeked");
-                slots[k] = Some(&mut entry.1);
+    /// ECS-S3: the controllers of `ids` (id order, distinct) taken out, `(id, controller)` in id
+    /// order; the rest stay. The controller stage lends them to their bodies' `Brain`
+    /// ([`crate::ecs::Bodies::minds_in`]).
+    pub(crate) fn lend(&mut self, ids: &[u64]) -> Vec<(u64, Box<dyn Controller>)> {
+        debug_assert!(ids.windows(2).all(|w| w[0] < w[1]), "lent ids out of id order");
+        let here = std::mem::take(&mut self.entries);
+        let mut lent = Vec::with_capacity(ids.len().min(here.len()));
+        self.entries.reserve(here.len());
+        let mut want = ids.iter().copied().peekable();
+        for (id, mind) in here {
+            while want.peek().is_some_and(|&w| w < id) {
+                want.next();
+            }
+            if want.peek() == Some(&id) {
+                lent.push((id, mind));
+            } else {
+                self.entries.push((id, mind));
             }
         }
-        slots
+        lent
+    }
+
+    /// ECS-S3: the minds back from their bodies (`back`, id order, distinct), merged into the
+    /// table in id order ([`crate::ecs::Bodies::minds_out`]). A body that already has an entry
+    /// keeps it, and its returning mind is dropped.
+    pub(crate) fn merge_back(&mut self, back: Vec<(u64, Box<dyn Controller>)>) {
+        if self.entries.is_empty() {
+            self.entries = back;
+            return;
+        }
+        let here = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(here.len() + back.len());
+        let mut here = here.into_iter().peekable();
+        for (id, mind) in back {
+            while here.peek().is_some_and(|e| e.0 < id) {
+                merged.push(here.next().expect("peeked"));
+            }
+            if here.peek().is_some_and(|e| e.0 == id) {
+                continue;
+            }
+            merged.push((id, mind));
+        }
+        merged.extend(here);
+        self.entries = merged;
     }
 
     /// Whether a body's controller reads its v3 blocks ([`Controller::reads_tail`]); false

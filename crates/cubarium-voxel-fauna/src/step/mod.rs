@@ -83,6 +83,11 @@ mod groom_tests;
 #[path = "../snail_stuck_tests.rs"]
 mod snail_stuck_tests;
 
+// ECS-B-TESTS-1: to_frozen, first_feedback and the parents' fused pass (ECS-S5, S6).
+#[cfg(test)]
+#[path = "../ecs_life_tests.rs"]
+mod ecs_life_tests;
+
 /// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. The four
 /// split counters sum to `respired_out` to the bit — every booking adds the same addend
 /// to the total and to one split at the same point — so a driver can read the episode's
@@ -288,8 +293,9 @@ pub(crate) fn read(
     cubarium_voxel::voxel_phase!(FaunaSense, {
         // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
         first_feedback(fauna, bodies);
-        // Roster mode: the controller stage's observations and rules are legacy stages; its
-        // windows and remote senses (ECS-S6) read the roster frozen and write no body.
+        // Roster mode for the controller stage: its windows and remote senses (ECS-S6) read the
+        // roster frozen and write no body; its observe and write sides switch to component mode
+        // for their passes and end back in roster mode (ECS-S3).
         bodies.to_roster(fauna);
         // The controller stage: sample due founders and hold their actions, before
         // anything moves or eats this tick, from the same pre-action state every
@@ -300,7 +306,7 @@ pub(crate) fn read(
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
-        controllers(fauna, &view, flora, senses, &start.sky, threads, None);
+        controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
         fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);

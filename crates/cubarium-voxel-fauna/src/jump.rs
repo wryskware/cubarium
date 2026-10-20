@@ -180,7 +180,7 @@ pub(crate) fn reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: 
 
 /// [`reflex`] for the deciding body ([`crate::own`]).
 pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let rule = phys.drop;
@@ -289,7 +289,7 @@ pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: 
 /// [`take_off`] for the acting body ([`crate::own`]): its own body, its own drop plan and
 /// trapped entries, and the ledger as a claim (ECS-S4: the act's parallel motion pass).
 pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'_>, held: Actions) {
-    let a = o.me;
+    let a = *o.me;
     let Some(&plan) = crate::own::side_get!(o, drop_plans) else { return };
     if a.site != plan.from || !(held.forward > 0.0) || plan.land.y >= plan.from.y {
         return;
@@ -396,7 +396,7 @@ pub(crate) const WADE_TIME_MARGIN_S: f64 = 10.0;
 /// been for its lineage's `drop.after_s`, and has (or now finds) a way out; then the walk to
 /// the way's next face.
 pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let grounded = a.mobility.mode == crate::MobilityMode::Ground
