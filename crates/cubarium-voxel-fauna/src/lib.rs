@@ -136,7 +136,7 @@ pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
 pub mod ext;
 pub use ext::SaveExt;
-pub use ecs::FaunaParam;
+pub use ecs::{ExtLane, ExtView, FaunaParam};
 mod nest_index;
 mod near;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.

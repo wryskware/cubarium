@@ -350,11 +350,17 @@ pub enum TickPhase {
     /// [`Flora::step`]. On the overlapped tick: the plant step's and the animal tick's
     /// starts and their reads, side by side — not the whole plant step.
     Flora,
-    /// ECS-S9: the colony pass ([`cubarium_voxel_colony`]), after the animals' reads (the
-    /// controllers' decisions) and before their act, so a colonist's job can set its held
-    /// actions. On the overlapped tick it sits between [`TickPhase::Flora`] and
-    /// [`TickPhase::Fauna`] (inline at the same point at one thread); on the other schedules
+    /// ECS-S9, COLONY-BRIDGE: **the colony boundary** ([`cubarium_voxel_colony::ColonyParam::boundary`]),
+    /// after the animals' reads (the controllers' decisions) and before their act, so a
+    /// colonist's job sets its held actions for the same tick's act. On the overlapped tick
+    /// it sits between [`TickPhase::Flora`] and [`TickPhase::Fauna`]; on the other schedules
     /// it is inside [`TickPhase::Fauna`], between the animals' reads and their writes.
+    ///
+    /// **It holds the boundary alone.** A colony job is a stage of the boundary, never a
+    /// system of its own here: the one-thread overlapped tick runs the whole animal tick
+    /// before the water, inside [`TickPhase::Begin`], and calls the boundary inline at its
+    /// point there, so a system added to this set would run after that tick's act on that
+    /// driver alone (Astra's Phase C review R2).
     Colony,
     /// [`Fauna::step`]. On the overlapped tick: the rest of the plant step, then the
     /// animals' writes.
@@ -577,7 +583,7 @@ impl Sim {
                 .in_set(TickPhase::Flora),
         );
         overlap.add_systems(
-            cubarium_voxel_colony::sys_colony
+            sys_colony_lagged
                 .run_if(copied_overlap)
                 .in_set(TickPhase::Colony),
         );
@@ -789,6 +795,12 @@ impl Sim {
     /// lineage's body and rules. Between ticks only.
     pub fn make_colonist(&mut self, id: u64) -> Result<(), String> {
         cubarium_voxel_colony::make_colonist(&mut self.fauna, id)
+    }
+
+    /// **Dev op (COLONY-BRIDGE): set colonist `id`'s job** — a probe, not gameplay
+    /// ([`cubarium_voxel_colony::set_job`]). Between ticks only.
+    pub fn set_colonist_job(&mut self, id: u64, job: cubarium_voxel_colony::Job) -> Result<(), String> {
+        cubarium_voxel_colony::set_job(&mut self.fauna, id, job)
     }
 
     /// Which schedule [`Sim::step`] runs.
@@ -1077,9 +1089,9 @@ fn sys_flora(mut w: ResMut<VoxelWorld>, mut flora: ResMut<FloraLayer>, config: R
 /// flora before any controller samples it. Without one it is
 /// [`Fauna::step_with`], byte for byte the senses-free path this system always was.
 /// ECS-S9: the animal tick on the chained, static and frozen-water schedules, split round the
-/// colony pass: [`sys_fauna_reads`] (the start and the read side), [`TickPhase::Colony`], then
-/// [`sys_fauna_finish`] (the writes). The three parts in that order are the whole
-/// `Fauna::step_with_senses` (`step_with` with no senses), so nothing moves.
+/// colony boundary: [`sys_fauna_reads`] (the start and the read side), [`TickPhase::Colony`]
+/// ([`sys_colony_live`]), then [`sys_fauna_finish`] (the writes). The three parts in that order
+/// are the whole `Fauna::step_with_senses` (`step_with` with no senses) and the colony's jobs.
 fn add_fauna_split(schedule: &mut Schedule) {
     schedule.configure_sets(
         TickPhase::Colony
@@ -1088,7 +1100,25 @@ fn add_fauna_split(schedule: &mut Schedule) {
             .before(sys_fauna_finish),
     );
     schedule.add_systems((sys_fauna_reads, sys_fauna_finish).chain().in_set(TickPhase::Fauna));
-    schedule.add_systems(cubarium_voxel_colony::sys_colony.in_set(TickPhase::Colony));
+    schedule.add_systems(sys_colony_live.in_set(TickPhase::Colony));
+}
+
+/// COLONY-BRIDGE: the colony boundary on the chained, static and frozen-water schedules, over
+/// the world the animals read there (the live one).
+fn sys_colony_live(w: Res<VoxelWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &w.0);
+}
+
+/// COLONY-BRIDGE: the colony boundary on the overlapped tick's copied path, over the read copy
+/// the animals read there.
+fn sys_colony_lagged(lagged: Res<LaggedWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &lagged.0);
+}
+
+/// **The colony boundary, the one call every driver makes** (after the animals' reads, before
+/// their act): the systems above, and inline in [`serial_bio`].
+fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World) {
+    cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world) });
 }
 
 fn sys_fauna_reads(
@@ -1155,12 +1185,14 @@ fn serial_bio(
         senses.as_deref_mut().map(|s| &mut s.0),
         1,
     );
-    // ECS-S9: the colony pass, where `TickPhase::Colony` puts it on the other schedules.
-    colony.step();
     if let Some(step) = plant.as_mut() {
         flora.0.plan_drink(step, world, 1);
     }
     pending.0 = flora.0.take_drink_plan();
+    // ECS-S9, COLONY-BRIDGE: the colony boundary, where `TickPhase::Colony` runs it on the
+    // copied path (after the reads and the drink's plan, before the rest of the plant step
+    // and the animals' writes).
+    colony_boundary(colony, fauna, world);
     if let Some(step) = plant {
         flora.0.finish_planned(step, world, 1);
     }

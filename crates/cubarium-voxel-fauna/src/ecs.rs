@@ -643,6 +643,91 @@ impl FaunaParam<'_, '_> {
             crate::step::finish(&mut self.core, &mut self.bodies, world, flora, tick.0)
         });
     }
+
+    /// **An extension's read of the bodies at its boundary** (COLONY-BRIDGE; Astra's Phase C
+    /// review R1): the frozen view, current (gathered first if a lane left the components
+    /// ahead), which is what the act starts from when the boundary sits between
+    /// [`FaunaParam::read_tick`] and [`FaunaParam::finish_tick`]. A job plans from it.
+    pub fn ext_view(&mut self) -> ExtView<'_> {
+        self.bodies.to_frozen(&mut self.core);
+        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from() }
+    }
+
+    /// **An extension's serial apply on the bodies** (COLONY-BRIDGE): `f` in one lane over the
+    /// components ([`Bodies::lane`]), so its writes land on the bodies and leave the components
+    /// ahead, and the next frozen point (the act's, at the start of [`FaunaParam::finish_tick`])
+    /// gathers them before any pass reads the frozen view. The extension walks its outputs in
+    /// `(body id, sequence)` order inside it; [`ExtLane`] lets it write only what it names.
+    /// One lane for the whole batch, whatever the number of bodies it writes.
+    pub fn ext_lane<R>(&mut self, f: impl FnOnce(&mut ExtLane<'_, '_>) -> R) -> R {
+        let pending_from = self.bodies.pending_from();
+        self.bodies.lane(&mut self.core, |cx| f(&mut ExtLane { cx, pending_from }))
+    }
+}
+
+// ------------------------------------------------------------------ the extension boundary
+
+/// **The bodies as an extension's job reads them** (COLONY-BRIDGE, [`FaunaParam::ext_view`]):
+/// the frozen view after the controller stage, id order.
+pub struct ExtView<'a> {
+    rows: &'a [Animal],
+    pending_from: u64,
+}
+
+impl<'a> ExtView<'a> {
+    /// Every body of the frozen view, in id order (this tick's pending spawns at the tail): what
+    /// a job reads of the others.
+    pub fn bodies(&self) -> &'a [Animal] {
+        self.rows
+    }
+
+    /// Body `id`, **when it may take a job**: in the layer (listed) and with an entity. A body
+    /// removed since the barrier (unlisted: the terrain, a death, a kill), an anchored body set
+    /// aside for the shared phases (`FaunaCore::anchored_aside`), a pending spawn and an unknown
+    /// id are `None`.
+    pub fn body(&self, id: u64) -> Option<&'a Animal> {
+        eligible(self.rows, id, self.pending_from)
+    }
+}
+
+/// Row `id` of `rows` (id order) when below the pending spawns.
+fn eligible(rows: &[Animal], id: u64, pending_from: u64) -> Option<&Animal> {
+    if id >= pending_from {
+        return None;
+    }
+    rows.binary_search_by_key(&id, |a| a.id).ok().map(|k| &rows[k])
+}
+
+/// **An extension's handle on the bodies in its serial apply** (COLONY-BRIDGE,
+/// [`FaunaParam::ext_lane`]): the bodies where they live (the components), read and written
+/// one at a time, and only the bodies that may take a job ([`ExtView::body`]'s rule, checked
+/// again at the write: listed, with an entity, not set aside). It writes only what its methods
+/// name.
+pub struct ExtLane<'c, 'a> {
+    cx: &'c mut Cx<'a>,
+    pending_from: u64,
+}
+
+impl ExtLane<'_, '_> {
+    /// Body `id` as it stands now in this apply, when it may take a job (else `None`).
+    pub fn body(&self, id: u64) -> Option<&Animal> {
+        if id >= self.pending_from {
+            return None;
+        }
+        self.cx.animals.index_of(id).map(|i| &self.cx.animals[i])
+    }
+
+    /// **Hold `held` as body `id`'s actions**: what this tick's act resolves for it (the
+    /// controller stage's choice, which this replaces, is already made). `false`, writing
+    /// nothing, when the body may not take a job.
+    pub fn hold(&mut self, id: u64, held: crate::Actions) -> bool {
+        if id >= self.pending_from {
+            return false;
+        }
+        let Some(i) = self.cx.animals.index_of(id) else { return false };
+        self.cx.animals[i].founder_state.held = held;
+        true
+    }
 }
 
 /// The owner's [`SystemState`] for [`FaunaParam`], kept in its world.
