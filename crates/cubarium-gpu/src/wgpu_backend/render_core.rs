@@ -955,3 +955,6 @@ mod tests {
         validate(super::BRICKS);
     }
 }
+
+#[cfg(test)]
+mod core_tests;
