@@ -5635,6 +5635,11 @@ pub struct Flora {
     sky: Vec<(Site, f64)>,
     /// The `terrain_version` `sky` was filled against, `None` before the first tick.
     sky_version: Option<u64>,
+    /// The runtime identity of the world `sky` was filled against
+    /// ([`VoxelView::terrain_cache_key`]): only then may a terrain edit drop just the sites
+    /// in its sky cone (TERRAIN-EDITS). A cache, not saved.
+    #[serde(skip)]
+    sky_world: Option<u64>,
     /// This tick's [`DeliveryReceipt`]s, in the order `propagate` sent them. Cleared at the
     /// start of every tick: **observation, not state** (see [`DeliveryReceipt`]).
     deliveries: Vec<DeliveryReceipt>,
@@ -5767,6 +5772,7 @@ impl Flora {
             cover: Cover::default(),
             sky: Vec::new(),
             sky_version: None,
+            sky_world: None,
             deliveries: Vec::new(),
             bank_wheel: Vec::new(),
             was_raining: false,

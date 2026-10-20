@@ -314,6 +314,7 @@ impl ScentField {
         if self.graph.current(view, block, step) {
             return;
         }
+        cubarium_voxel::voxel_reader!(ScentGraph, whole);
         let graph = ScentGraph::build(view, block, step);
         // Carry each node's level from the node its representative face was on.
         let mut value: [Vec<f64>; ScentChannel::COUNT] = Default::default();

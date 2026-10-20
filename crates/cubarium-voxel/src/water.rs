@@ -1055,6 +1055,43 @@ impl SeepSites {
         }
         let plane = w.config.width as usize * w.config.depth as usize;
         let m = &w.config.materials;
+        let site = |i: usize| {
+            let below = w.material[i - plane];
+            !w.material[i].is_solid() && m.pore_capacity(below) > 0.0 && m.permeability_per_s(below) > 0.0
+        };
+        // TERRAIN-EDITS: an edit decides only its own cell and the one over it.
+        if let Some(edits) = self.version.and_then(|v| w.solid_log.edits_since(v, w.terrain_version)) {
+            crate::voxel_reader!(SeepSites);
+            let mut near: Vec<u32> = edits
+                .flat_map(|e| [e.cell as usize, e.cell as usize + plane])
+                .filter(|&i| i >= plane && i < w.material.len())
+                .map(|i| i as u32)
+                .collect();
+            near.sort_unstable();
+            near.dedup();
+            let mut out = Vec::with_capacity(self.cells.len() + near.len());
+            let mut k = 0;
+            for &c in &self.cells {
+                while k < near.len() && near[k] < c {
+                    if site(near[k] as usize) {
+                        out.push(near[k]);
+                    }
+                    k += 1;
+                }
+                if k < near.len() && near[k] == c {
+                    k += 1;
+                    if !site(c as usize) {
+                        continue;
+                    }
+                }
+                out.push(c);
+            }
+            out.extend(near[k..].iter().copied().filter(|&c| site(c as usize)));
+            self.cells = out;
+            self.version = Some(w.terrain_version);
+            return self;
+        }
+        crate::voxel_reader!(SeepSites, whole);
         self.cells.clear();
         for i in plane..w.material.len() {
             let below = w.material[i - plane];
@@ -2816,15 +2853,8 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
             if y >= world.config.height || z >= world.config.depth {
                 return 0.0;
             }
-            let i = world.config.index(x, y, z);
-            let was = world.material[i];
-            set_material(world, i, material);
-            if was != material {
-                world.terrain_version += 1;
-            }
-            if was.is_solid() != material.is_solid() {
-                world.solid_log.record(i);
-            }
+            // A batch of one (TERRAIN-EDITS): the record, the versions and the caches.
+            world.apply_batch(&[crate::CellEdit { x, y, z, material }]);
             0.0
         }
         Command::AddAtmosphere { volume_m3 } => {
@@ -2929,7 +2959,7 @@ fn rain_pulse(w: &mut World, volume_m3: f64) -> f64 {
 /// to their pore capacity, and a solid turned to air hands its pore water over as free
 /// water. What does not fit is displaced to the nearest void with room, and only volume
 /// with no reachable room at all is booked as [`crate::Ledger::displaced_out`].
-fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
+pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     ensure_sets(w);
     let plane = w.config.width as usize * w.config.depth as usize;
     let (col, y) = (i % plane, i / plane);

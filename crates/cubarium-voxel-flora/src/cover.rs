@@ -1233,6 +1233,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
     let e = vc.energy_density;
 
     if cover.rt.light_version != Some(view.terrain_version) {
+        cubarium_voxel::voxel_reader!(VineLight, whole);
         for x in &mut cover.rt.extra {
             x.light = f64::NAN;
             x.litter = None;

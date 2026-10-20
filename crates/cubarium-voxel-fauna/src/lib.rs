@@ -5435,6 +5435,12 @@ impl Fauna {
             let phys = *self.config.founder(founder);
             return std::sync::Arc::new(self.config.walking_graph(view, &phys));
         };
+        #[cfg(feature = "profile")]
+        let _reader_timer = self
+            .pack_routes
+            .get(&founder.index())
+            .is_some_and(|c| c.terrain_key != key)
+            .then(|| cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::RouteGraph));
         if let Some(l) = self.route_l0.as_mut().filter(|l| l.l0.key() == Some(key)) {
             l.asked |= 1 << founder.index();
         }
@@ -6178,6 +6184,7 @@ impl Fauna {
     pub(crate) fn face_sky(&mut self, view: &VoxelView<'_>, x: i64, y: u32, z: u32) -> f64 {
         let version = view.terrain_version;
         if self.face_sky.0 != Some(version) {
+            cubarium_voxel::voxel_reader!(FaceSky, whole);
             self.face_sky.0 = Some(version);
             self.face_sky.1.clear();
         }

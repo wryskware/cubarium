@@ -641,16 +641,43 @@ fn prune_unsupported(flora: &mut Flora, world: &World) {
 
 // ---------------------------------------------------------------- 2. sky cache
 
-/// The sky cache is a site-sorted `Vec<(Site, f64)>` looked up by binary search and
-/// dropped whole when the terrain version moves: sky visibility is pure geometry, so
-/// nothing but a material change can invalidate it, and a `Vec` keeps iteration and
-/// insertion deterministic where a `HashMap` would not.
+/// The sky cache is a site-sorted `Vec<(Site, f64)>` looked up by binary search: sky
+/// visibility is pure geometry, so nothing but a material change can invalidate it, and a
+/// `Vec` keeps iteration and insertion deterministic where a `HashMap` would not. When the
+/// terrain version moves, the sites in the edits' sky cone are dropped
+/// ([`cubarium_voxel::edit_log::SkyCone`], TERRAIN-EDITS) and every other kept; the whole
+/// cache is dropped when the change record cannot list the edits or the world is another.
 fn refresh_sky_cache(flora: &mut Flora, world: &World) {
-    let version = world.view().terrain_version;
+    let view = world.view();
+    let version = view.terrain_version;
+    let id = view.terrain_cache_key().map(|k| k.0);
     if flora.sky_version != Some(version) {
-        flora.sky.clear();
+        let edits: Option<Vec<cubarium_voxel::edit_log::Edit>> = flora
+            .sky_version
+            .filter(|_| id.is_some() && flora.sky_world == id)
+            .and_then(|v| view.terrain_changes_since(v))
+            .map(Iterator::collect);
+        match edits {
+            Some(edits) => {
+                cubarium_voxel::voxel_reader!(FloraSky);
+                // Dropped: the sites in the edits' cone whose rays sample an edited cell.
+                let cone = cubarium_voxel::edit_log::SkyCone::of(view.config, &edits);
+                let mut cells: Vec<u32> = edits.iter().map(|e| e.cell).collect();
+                cells.sort_unstable();
+                cells.dedup();
+                let plane = view.config.width * view.config.depth;
+                let mut rows: Vec<u32> = cells.iter().map(|&i| i / plane).collect();
+                rows.dedup();
+                flora.sky.retain(|(s, _)| {
+                    let (x, y, z) = (i64::from(s.x), s.y, s.z);
+                    !(cone.contains(x, y, z) && view.sky_rays_touch(x, y, z, &cells, &rows))
+                });
+            }
+            None => flora.sky.clear(),
+        }
         flora.sky_version = Some(version);
     }
+    flora.sky_world = id;
 }
 
 pub(crate) fn sky_at(cache: &mut Vec<(Site, f64)>, view: &VoxelView<'_>, site: Site) -> f64 {
@@ -705,6 +732,7 @@ pub(crate) fn sky_sites(
     if missing.is_empty() {
         return open;
     }
+    cubarium_voxel::voxel_reader!(FloraSky);
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add(
         cubarium_voxel::profile::Count::SkyRays,
@@ -1584,6 +1612,12 @@ impl RootGeometry {
         let c = view.config;
         let dims = (c.width, c.height, c.depth);
         let terrain = view.terrain_cache_key();
+        #[cfg(feature = "profile")]
+        let _reader_timer = (self.terrain.is_some() && self.terrain != terrain).then(|| {
+            let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::RootBoxes);
+            t.whole();
+            t
+        });
         if self.dims != dims || terrain.is_none() || self.terrain != terrain {
             self.boxes.clear();
             self.dims = dims;

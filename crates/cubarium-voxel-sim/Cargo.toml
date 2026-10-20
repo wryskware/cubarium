@@ -36,5 +36,9 @@ bevy_ecs.workspace = true
 name = "bench"
 required-features = ["profile"]
 
+[[example]]
+name = "terrain_edit_cost"
+required-features = ["profile"]
+
 [lints]
 workspace = true
