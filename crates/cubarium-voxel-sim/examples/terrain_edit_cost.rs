@@ -10,6 +10,8 @@
 //!
 //! `before=1` is the arm before TERRAIN-EDITS: the change record answers no reader of material
 //! diffs (`profile::set_record_off`), so every reader made local rebuilds globally as it did.
+//! `before=both` (with `mode=cost`) measures the after arm and then the before arm on the same
+//! founded world, one founding for both.
 //!
 //! The world is founded as a study founds it (`found`), assembled as the display runs it
 //! (`Sim::ambient`, live water, overlap on, `threads` workers) and stepped `settle_s` seconds.
@@ -89,6 +91,14 @@ fn main() -> Result<(), String> {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let cells = get("apply=") == Some("cells");
     match get("mode=").unwrap_or("cost") {
+        "cost" if get("before=") == Some("both") => {
+            println!("## AFTER (record on)");
+            profile::set_record_off(false);
+            cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells)?;
+            println!("## BEFORE (record off)");
+            profile::set_record_off(true);
+            cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells)
+        }
         "cost" => cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells),
         "tps" => tps(&mut sim, &mut rng, num("minutes=", 2.0)?, num("every_s=", 3.0)?, cells),
         "check" => check(&mut sim, &mut twin.expect("made above"), &mut rng, num("minutes=", 2.0)?, num("every_s=", 3.0)?, settle),
