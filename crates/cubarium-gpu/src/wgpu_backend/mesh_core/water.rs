@@ -12,19 +12,23 @@
 //!    samples (the mesh's own count, or 4 on the ray primary, 1 with its antialiasing off),
 //!    depth-tested against the terrain: the mesh primary's depth buffer, or a fresh one whose
 //!    fragments behind the ray primary's view depth are dropped. Every ring lap in view.
-//! 3. **Shade** (`waterShade`, every pixel, over storage-buffer copies of the core's images:
-//!    the world's inputs leave a pass two images): each distinct entry texel among a pixel's
-//!    samples walked from where the raster met it with RC-WATER's functions, its surface terms
-//!    worked once a workgroup (they depend on the texel alone, but for the mirror's share), the
-//!    mirror traced along each sample's own reflected ray (the 3x3 reference does; once a pixel
-//!    left the reflections' silhouettes aliased past the parity bound), a hit's shade worked
-//!    once a workgroup, each sample's water laid over its own floor colour, the pixel the
-//!    coverage-weighted mean, the life layer over it where it is in front of the surface. A
-//!    pixel that needs more (more than two entry texels or planes, a floor texel no mesh pass
-//!    shaded nearby, life under the surface, a third mirror texel) is listed for
-//!    **`waterExtra`** (indirect), which does every case. They write the final colour (copied
-//!    into the core's), the centre colour with its water, the water's view depth and the
-//!    surface (the bloom's emitter light through the water; the wet flag).
+//! 3. **Shade** (`waterShade`, every pixel, reading the core's images directly where the
+//!    device has the sampled images to spare, else storage-buffer copies of them: the world's
+//!    inputs leave a pass two images): the pixel's water walked once from the first entry the
+//!    raster met with RC-WATER's functions; the surface terms of each distinct entry texel
+//!    (up to four on one face plane) worked once a workgroup (they depend on the texel alone,
+//!    but for the mirror's share); the mirror traced along each sample's own reflected ray
+//!    (the 3x3 reference does; once a pixel left the reflections' silhouettes aliased past the
+//!    parity bound); each distinct face texel the mirrors met (up to four) shaded once a
+//!    workgroup; each sample's water laid over its own floor colour, the pixel the
+//!    coverage-weighted mean, the life layer over it where it is in front of the surface. The
+//!    askers of a texel find each other in a workgroup hash table; a texel's slot is its
+//!    owner's rank, so the picture does not hang on the order threads ran in (WATER-SPEED). A
+//!    pixel that needs more (more than four entry texels, two planes, a floor texel no mesh
+//!    pass shaded nearby, life under the surface, a fifth mirror texel, a texel without a
+//!    slot) is listed for **`waterExtra`** (indirect), which does every case. They write the
+//!    final colour, the centre colour with its water, the water's view depth and the surface
+//!    (the bloom's emitter light through the water; the wet flag).
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -38,6 +42,39 @@ use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, VIS, entry, group, im
 /// The water layer's kernels, composed after the mesh shade's source.
 pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
 pub(crate) const RASTER: &str = include_str!("../../../shaders/mesh_water.wgsl");
+
+/// WATER-SPEED: the shade's reads of the core's images on a device with the sampled images to
+/// spare (`direct`), in place of the storage-buffer copies between the shader's markers.
+const DIRECT: &str = "
+@group(2) @binding(21) var mwFinalT: texture_2d<f32>;
+@group(2) @binding(22) var mwLifeT: texture_2d<f32>;
+@group(2) @binding(23) var mwSurfaceT: texture_2d<u32>;
+@group(2) @binding(30) var mwCentreT: texture_2d<f32>;
+fn mwFinalAt(q: vec2<i32>) -> vec4<f32> { return textureLoad(mwFinalT, q, 0); }
+fn mwCentreAt(q: vec2<i32>) -> vec4<f32> { return textureLoad(mwCentreT, q, 0); }
+fn mwLifeAt(q: vec2<i32>) -> vec4<f32> {
+    if (mwc.k.z < 0.5) { return vec4(0.0); }
+    return textureLoad(mwLifeT, q, 0);
+}
+fn mwSurfaceAt(q: vec2<i32>) -> vec4<u32> { return textureLoad(mwSurfaceT, q, 0); }
+";
+
+/// Sampled images a shader stage needs for the shade to read the core's four images directly:
+/// the world's, the two visibilities and those four.
+pub(crate) const DIRECT_SAMPLED_TEXTURES: u32 = super::super::WORLD_SAMPLED_TEXTURES + 6;
+
+/// Whether this device's water shade reads the core's images directly (no copies).
+pub(crate) fn direct(gpu: &Gpu) -> bool {
+    gpu.device.limits().max_sampled_textures_per_shader_stage >= DIRECT_SAMPLED_TEXTURES
+}
+
+/// The shade's source with the copies' reads swapped for direct ones.
+fn direct_source(ms_source: &str) -> Result<String> {
+    let (a, b) = ("// <water copies>", "// </water copies>");
+    let start = ms_source.find(a).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies marker"))?;
+    let end = ms_source.find(b).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies end marker"))? + b.len();
+    Ok(format!("{}{DIRECT}{}", &ms_source[..start], &ms_source[end..]))
+}
 
 /// The pool's first size, quads per column of the world (`W x D`); it grows as the water needs.
 const QUADS_PER_COLUMN: u64 = 4;
@@ -70,10 +107,13 @@ pub(crate) struct WaterPipelines {
     shades: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
+    /// The shade's own modules (one sample, multisampled) where it reads the core's images
+    /// directly; the mesh shade's otherwise.
+    modules: Option<[wgpu::ShaderModule; 2]>,
 }
 
 impl WaterPipelines {
-    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout) -> Self {
+    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout, ms_source: &str) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;
@@ -92,7 +132,17 @@ impl WaterPipelines {
             entry(35, rw(true), cs),
         ]);
         // The world's inputs leave the pass two images (the visibilities); the core's images
-        // come as storage-buffer copies.
+        // come as storage-buffer copies, or as themselves where the device has the images.
+        let direct = direct(gpu);
+        let read = |i: u32, uint: bool| {
+            if !direct {
+                entry(i, rw(true), cs)
+            } else if uint {
+                entry(i, u2(false), cs)
+            } else {
+                entry(i, f2(), cs)
+            }
+        };
         let shade_layout = |ms: bool, extra: bool| {
             let list = if extra { entry(4, rw(true), cs) } else { entry(31, rw(false), cs) };
             layout(gpu, if extra { "water extra" } else { "water shade" }, &[
@@ -100,10 +150,10 @@ impl WaterPipelines {
                 entry(11, rw(false), cs),
                 entry(15, uniform(false), cs),
                 entry(20, u2(ms), cs),
-                entry(21, rw(true), cs),
-                entry(22, rw(true), cs),
-                entry(23, rw(true), cs),
-                entry(30, rw(true), cs),
+                read(21, false),
+                read(22, false),
+                read(23, true),
+                read(30, false),
                 list,
                 entry(24, storage(F::Rgba16Float), cs),
                 entry(25, storage(F::Rgba16Float), cs),
@@ -128,7 +178,19 @@ impl WaterPipelines {
             label: Some("water raster"),
             source: wgpu::ShaderSource::Wgsl(RASTER.into()),
         });
-        Self {
+        let modules = if direct {
+            let ms = direct_source(ms_source)?;
+            let one = super::one_sample(&ms);
+            Some([one, ms].map(|s| {
+                gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("water shade"),
+                    source: wgpu::ShaderSource::Wgsl(s.into()),
+                })
+            }))
+        } else {
+            None
+        };
+        Ok(Self {
             build_layout,
             shade_layouts,
             extra_layouts,
@@ -139,7 +201,8 @@ impl WaterPipelines {
             shades: [None, None],
             extras: [None, None],
             rasters: HashMap::new(),
-        }
+            modules,
+        })
     }
 }
 
@@ -154,7 +217,7 @@ impl MeshPipelines {
         gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
-            module: &self.shade_modules[usize::from(ms)],
+            module: self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]),
             entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
@@ -327,7 +390,7 @@ struct Targets {
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
     /// pixels it leaves to the extra pass.
-    copies: [wgpu::Buffer; 4],
+    copies: Option<[wgpu::Buffer; 4]>,
     list: wgpu::Buffer,
     rows: (u32, u32),
     raster_group: wgpu::BindGroup,
@@ -612,12 +675,16 @@ impl WaterLayer {
                 mapped_at_creation: false,
             })
         };
-        let copies = [
-            copy("water dry picture", 8 * u64::from(rows.0)),
-            copy("water life layer", 8 * u64::from(rows.0)),
-            copy("water surface", 16 * u64::from(rows.1)),
-            copy("water centre colour", 8 * u64::from(rows.0)),
-        ];
+        let direct = pipes.water.modules.is_some();
+        let copies = (!direct).then(|| {
+            [
+                copy("water dry picture", 8 * u64::from(rows.0)),
+                copy("water life layer", 8 * u64::from(rows.0)),
+                copy("water surface", 16 * u64::from(rows.1)),
+                copy("water centre colour", 8 * u64::from(rows.0)),
+            ]
+        });
+        let views = [io.final_, io.life, io.surface, io.colour].map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water extra list"),
             size: 16 + 4 * u64::from(f.size.0) * u64::from(f.size.1),
@@ -635,6 +702,10 @@ impl WaterLayer {
             Some(m) => (m.vis, m.keys),
             None => (&self.dummy_vis[usize::from(ms)].view, &self.dummy_keys),
         };
+        let read = |i: usize| match &copies {
+            Some(c) => c[i].as_entire_binding(),
+            None => tv(&views[i]),
+        };
         let shade_group = |extra: bool| {
             let layouts = if extra { &pipes.water.extra_layouts } else { &pipes.water.shade_layouts };
             group(gpu, if extra { "water extra" } else { "water shade" }, &layouts[usize::from(ms)], &[
@@ -642,10 +713,10 @@ impl WaterLayer {
                 (11, keys.as_entire_binding()),
                 (15, io.sky.as_entire_binding()),
                 (20, tv(&vis.view)),
-                (21, copies[0].as_entire_binding()),
-                (22, copies[1].as_entire_binding()),
-                (23, copies[2].as_entire_binding()),
-                (30, copies[3].as_entire_binding()),
+                (21, read(0)),
+                (22, read(1)),
+                (23, read(2)),
+                (30, read(3)),
                 (if extra { 4 } else { 31 }, list.as_entire_binding()),
                 (24, tv(io.out_final)),
                 (25, tv(io.out_centre)),
@@ -826,6 +897,7 @@ impl WaterLayer {
         };
         let sources = [(io.final_, 0, 8), (io.life, 1, 8), (io.surface, 2, 16), (io.colour, 3, 8)];
         for (texture, i, bpp) in sources {
+            let Some(copies) = &t.copies else { break };
             if i == 1 && !io.life_drawn {
                 continue;
             }
@@ -833,7 +905,7 @@ impl WaterLayer {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &t.copies[i],
+                    buffer: &copies[i],
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(row * bpp),
@@ -978,4 +1050,22 @@ fn map_words(gpu: &Gpu, encoder: wgpu::CommandEncoder, read: &wgpu::Buffer) -> R
     };
     read.unmap();
     Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The shade read directly (no copies) is the copies' source with the marked lines
+    /// swapped, and validates, one sample and multisampled.
+    #[test]
+    fn the_direct_water_shade_validates() {
+        let shade = format!("{}\n{}\n{}", super::super::super::render_core::source().unwrap(), super::super::SHADE, super::WATER);
+        let direct = super::direct_source(&shade).unwrap();
+        assert!(!direct.contains("mwFinal[") && direct.contains("textureLoad(mwFinalT"), "the copies' reads are still there");
+        for source in [super::super::one_sample(&direct), direct] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
+    }
 }

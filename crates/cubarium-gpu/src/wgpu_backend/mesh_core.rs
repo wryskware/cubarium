@@ -701,7 +701,7 @@ impl MeshPipelines {
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
         let constants = super::shader::constants(&module, Specialization(spec));
-        let shade_modules = [one_source, ms_source].map(|s| {
+        let shade_modules = [one_source, ms_source.clone()].map(|s| {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("mesh shade"),
                 source: wgpu::ShaderSource::Wgsl(s.into()),
@@ -759,7 +759,7 @@ impl MeshPipelines {
                 cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
             }))
         })?;
-        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout);
+        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
         let mut pipes = Self {
             world_layout: world_layout.clone(),
             raster_cam_layout,

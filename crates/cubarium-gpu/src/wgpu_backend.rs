@@ -360,7 +360,9 @@ impl Gpu {
         // use the largest immediate block (64 bytes). Preserve adapter texture
         // resolution for wide worlds/displays; those caps reserve no images.
         let required_limits = wgpu::Limits {
-            max_sampled_textures_per_shader_stage: WORLD_SAMPLED_TEXTURES
+            // WATER-SPEED: six more where the adapter has them (the water shade then reads the
+            // core's images directly rather than copies of them).
+            max_sampled_textures_per_shader_stage: mesh_core::water::DIRECT_SAMPLED_TEXTURES
                 .min(adapter.limits().max_sampled_textures_per_shader_stage),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
