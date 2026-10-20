@@ -177,8 +177,9 @@ fn warm_shutdown_during_the_core_build_joins_it_and_leaves_no_thread() {
     drop(host);
 }
 
-/// DEFECT (WARM-TESTS, 2026-10-20): a core build claimed as the renderer shuts down is left
-/// `Building` for the rest of the process. `Shared::present` claims the build
+/// Was a DEFECT (WARM-TESTS, 2026-10-20; fixed in APP-FRAME: a claim whose build never
+/// starts is released, `warm::release_core`): a core build claimed as the renderer shuts
+/// down was left `Building` for the rest of the process. `Shared::present` claims the build
 /// (`warm::claim_core`) without looking at `quit`, and `presenter_main` hands the job to
 /// `spawn_on`, which refuses it once `quit` is set; nothing then builds the key or drops the
 /// claim. Every later renderer of that world layout, effect set and plant drawing in the
@@ -187,7 +188,6 @@ fn warm_shutdown_during_the_core_build_joins_it_and_leaves_no_thread() {
 /// world's first drawn frame, or V). Here the interleaving is made exact: `quit` is set,
 /// then the claim and the job are posted as `present` posts them.
 #[test]
-#[ignore = "DEFECT: a core claimed as the renderer shuts down is left Building (see the doc comment)"]
 fn warm_a_core_claimed_as_the_renderer_shuts_down_is_not_left_building() {
     let _queues = preview_queues();
     if !gpu_here() {

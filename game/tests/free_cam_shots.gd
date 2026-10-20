@@ -5,13 +5,16 @@ extends SceneTree
 ## a pick), saving each picture and timing the frames at normal zoom and at the overview.
 ##
 ##   godot --headless --path game --resolution 1920x1080 --script res://tests/free_cam_shots.gd \
-##     -- --out DIR [--config config/desktop/terrarium-wide.toml] [--seed 1]
+##     -- --out DIR [--config config/desktop/terrarium-wide.toml] [--seed 1] [--sync]
+## --sync reads the free frames back synchronously (APP-FRAME's fallback) instead of through
+## the asynchronous ring.
 
 const View := preload("res://world/world_view.gd")
 var failures := 0
 var out := "/tmp/cubarium-free-cam"
 var config := "config/desktop/terrarium-wide.toml"
 var seed := "1"
+var sync := false
 var session
 var view
 
@@ -19,6 +22,7 @@ var view
 func _initialize() -> void:
 	Engine.max_fps = 60
 	var args := OS.get_cmdline_user_args()
+	sync = args.has("--sync")
 	for k in ["--out", "--config", "--seed"]:
 		var at := args.find(k)
 		if at >= 0 and at + 1 < args.size():
@@ -70,6 +74,8 @@ func save(name: String) -> void:
 ## Mean GPU and presenter wall ms over `n` frames of a slow turn (each frame a new camera).
 func timed(label: String, n := 90) -> void:
 	var s0: Dictionary = view.renderer.stats()
+	var up0: float = view.upload_ms
+	var shown0: int = view.frames_shown
 	for i in n:
 		view.renderer.free_orbit(0.5, 0.0)
 		await process_frame
@@ -78,7 +84,10 @@ func timed(label: String, n := 90) -> void:
 	var frames := int(s1["free_frames"]) - int(s0["free_frames"])
 	var gpu := (float(s1["free_gpu_ms"]) - float(s0["free_gpu_ms"])) / maxf(frames, 1)
 	var wall := (float(s1["free_wall_ms"]) - float(s0["free_wall_ms"])) / maxf(frames, 1)
-	print("TIMING %s %dx%d: %d frames, core+resolve GPU %.2f ms, presenter wall (core, read-back) %.2f ms a frame" % [label, view.raster_size.x, view.raster_size.y, frames, gpu, wall])
+	var latency := (float(s1.get("free_latency_ms", 0.0)) - float(s0.get("free_latency_ms", 0.0))) / maxf(frames, 1)
+	var shown: int = view.frames_shown - shown0
+	var upload: float = (view.upload_ms - up0) / maxf(shown, 1)
+	print("TIMING %s %dx%d: %d frames, core+resolve GPU %.2f ms, presenter wall (submit, copy) %.2f ms, submit to handover %.2f ms, Godot upload %.2f ms over %d shown, a frame" % [label, view.raster_size.x, view.raster_size.y, frames, gpu, wall, latency, upload, shown])
 	check(frames > n / 3, "%s: frames drawn while turning (%d)" % [label, frames])
 
 
@@ -115,6 +124,9 @@ func run() -> void:
 	var asked := Time.get_ticks_msec()
 	check(await until(func(): return view.frame_free and view.frames_shown > shown, 240.0), "the free camera's first frame")
 	print("TIMING first free frame %d ms after V" % (Time.get_ticks_msec() - asked))
+	if sync:
+		view.renderer.free_set_sync(true)
+	print("READBACK ", "sync (fallback)" if sync else "async ring")
 	await settle()
 	check(view.raster_size == Vector2i(view.size), "the free frame is the view's size (%s, view %s)" % [view.raster_size, view.size])
 	var c0: Dictionary = view.renderer.free_camera()
@@ -153,6 +165,27 @@ func run() -> void:
 	print("SLICE max visible level ", level)
 	check(level >= 0, "Alt+wheel's slicer cuts levels")
 	save("f-slice")
+
+	# APP-FRAME's study choice: low and close, the eye kept a voxel above the terrain (lift),
+	# then the same camera with the collision off.
+	view.renderer.free_set_slice(-1)
+	view.renderer.free_reset()
+	await settle()
+	view.renderer.free_orbit(90.0, -40.0)
+	view.renderer.free_zoom(0.15)
+	await settle()
+	var lifted: Dictionary = view.renderer.free_camera()
+	print("CAMERA low, collide lift 1 ", lifted)
+	save("h-low-collide-lift-1")
+	view.renderer.free_set_collide(-1.0)
+	await settle()
+	var unlifted: Dictionary = view.renderer.free_camera()
+	print("CAMERA low, collide off ", unlifted)
+	save("h-low-collide-off")
+	check(float(lifted["pitch"]) >= float(unlifted["pitch"]), "the lift never tilts below the asked camera")
+	view.renderer.free_set_collide(1.0)
+	view.renderer.free_reset()
+	await settle()
 
 	view._mouse = view.size * 0.5
 	check(await until(func(): return not view.renderer.free_pick().is_empty(), 10.0), "a pick under the cursor")

@@ -356,6 +356,13 @@ pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -
     true
 }
 
+/// Give up a [`claim_core`] that will never be built (its renderer shut down before the
+/// build could start), so a later renderer of the same world layout claims it afresh.
+pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    let key = core_key(layout, params);
+    CORE.lock().unwrap_or_else(|e| e.into_inner()).building.retain(|k| *k != key);
+}
+
 fn core_key_of(p: &CorePipelines) -> CoreKey {
     (p.world_layout().clone(), p.spec(), p.plant_models())
 }

@@ -74,6 +74,10 @@ const PICK_MIN_PX := 10.0
 ## The free camera's controls (study choices): the toggle, degrees a dragged pixel turns
 ## and tilts, degrees a second Q/E turns, and the screen edge that pans, pixels.
 const FREE_KEY := KEY_V
+## Study choice (APP-FRAME, Wrysk 2026-10-20): the free camera's falling water is RC-STREAM's
+## soft sheet ("sheet", C) by default; this key toggles RC-WATER's flat rule ("flat") and back.
+const STREAM_KEY := KEY_B
+const FREE_STREAM_DEFAULT := "sheet"
 const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
@@ -183,6 +187,8 @@ var settled := false
 var still_lighting := "refined"
 ## Milliseconds spent turning frames into the texture (create + upload), cumulative.
 var upload_ms := 0.0
+## The free camera's falling-water look ([constant STREAM_KEY]).
+var free_stream := FREE_STREAM_DEFAULT
 
 ## Camera centre in baseline raster pixels; x remains unwrapped round the ring.
 var _center := Vector2.ZERO
@@ -326,6 +332,8 @@ func _apply_free() -> void:
 	if free_camera:
 		renderer.free_set_size(Vector2i(size))
 		renderer.free_follow(following)
+		if free_stream != FREE_STREAM_DEFAULT:
+			renderer.free_set_stream(free_stream)
 
 
 ## The latest frame as framed now (its turn round the ring included), fitted into `size`
@@ -785,6 +793,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode == FREE_KEY:
 		set_free_camera(not free_camera)
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == STREAM_KEY and free_camera and renderer != null:
+		free_stream = "flat" if free_stream == "sheet" else "sheet"
+		renderer.free_set_stream(free_stream)
 		get_viewport().set_input_as_handled()
 
 

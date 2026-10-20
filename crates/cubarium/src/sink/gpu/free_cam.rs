@@ -11,18 +11,90 @@
 //! - [`SurfaceHit`]: the render core's surface texel under the cursor, decoded (picking).
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use anyhow::Result;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection};
+use anyhow::{Context, Result};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, StreamLook, TileBox};
 
-use super::super::{SinkTarget, VoxelGpuSink};
+use super::super::{SinkTarget, VoxelGpuSink, warm};
 
 /// The free camera's vertical field of view, degrees: the FREE-CAM study's (study choice).
 pub const FOV_Y_DEG: f32 = 35.0;
 /// How long the drawn camera takes to close most of the way to the asked one, seconds
 /// (study choice; today's view eases its pan over 0.12 s and its zoom over 0.10 s).
 pub const EASE_S: f32 = 0.10;
+
+/// The app's free-camera look: today's edge rules, and the falling water as RC-STREAM's
+/// soft translucent sheet (C; Wrysk, 2026-10-20: "i guess C is okay. i dont love it though.
+/// might wanna keep the RC-WATER still and put it under a toggle or revisit later"), with
+/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away.
+pub fn app_look() -> CoreLook {
+    CoreLook { stream: StreamLook::Sheet, ..CoreLook::default() }
+}
+
+/// **Study choice (APP-FRAME)**: how the drawn camera keeps its eye above the terrain under
+/// it. A free camera can put its eye into a hill, which today's fixed view never could.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Collide {
+    /// The eye goes wherever the camera puts it.
+    Off,
+    /// In perspective, the camera tilts up (focus, turn and distance kept) just far enough
+    /// that the eye is `margin` voxels above the highest terrain within a voxel of the column
+    /// under it (terrain above the slicer's cut does not count). The asked tilt is kept: the
+    /// camera tilts back down by itself once the terrain allows. Orthographic is left alone
+    /// (its eye is 600 voxels back, and nothing in front of it is hidden by it).
+    Lift { margin: f32 },
+}
+
+/// The free camera's default [`Collide`] (study choice): lift, one voxel (0.125 m) clear.
+/// Visible effect: low over a rise, the view tilts steeper instead of passing into it.
+pub const COLLIDE: Collide = Collide::Lift { margin: 1.0 };
+
+/// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a
+/// hundredth of a degree (`ground(x, z)`: the top of column `(x, z)`'s terrain, voxels).
+pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i32) -> Option<f32>) -> f32 {
+    use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MAX;
+    let Collide::Lift { margin } = collide else { return cam.pitch_deg };
+    if !matches!(cam.projection, Projection::Perspective { .. }) {
+        return cam.pitch_deg;
+    }
+    let cap = cam.slice.map(|l| (l + 1) as f32);
+    let clear = |pitch: f32| {
+        let mut c = *cam;
+        c.pitch_deg = pitch;
+        let e = c.eye();
+        let (x, z) = (e[0].floor() as i32, e[2].floor() as i32);
+        let top = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .filter_map(|(dx, dz)| ground(x + dx, z + dz))
+            .map(|g| cap.map_or(g, |c| g.min(c)))
+            .fold(None, |m: Option<f32>, g| Some(m.map_or(g, |m| m.max(g))));
+        top.is_none_or(|g| e[1] >= g + margin)
+    };
+    let mut lo = cam.pitch_deg;
+    if clear(lo) {
+        return lo;
+    }
+    // Up a degree at a time to the first clear tilt, then halve the step between.
+    let mut hi = None;
+    while lo < PITCH_MAX {
+        let p = (lo + 1.0).min(PITCH_MAX);
+        if clear(p) {
+            hi = Some(p);
+            break;
+        }
+        lo = p;
+    }
+    let Some(mut hi) = hi else { return PITCH_MAX };
+    for _ in 0..7 {
+        let m = 0.5 * (lo + hi);
+        if clear(m) { hi = m } else { lo = m }
+    }
+    hi
+}
 
 /// The camera the app steers (`target`) and the one drawn (`current`), easing toward it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,9 +151,18 @@ impl FreeRig {
     /// Ease the drawn camera `dt` seconds toward the asked one, both kept on the ring's first
     /// lap (`width` voxels). Returns whether the drawn camera moved.
     pub fn advance(&mut self, dt: f32, width: u32) -> bool {
+        self.advance_over(dt, width, Collide::Off, |_, _| None)
+    }
+
+    /// [`Self::advance`] over terrain whose column `(x, z)` tops out at `ground(x, z)`
+    /// voxels: the drawn camera eases toward the asked one lifted clear under `collide`, and
+    /// is itself kept clear on the way. The asked camera keeps its own tilt.
+    pub fn advance_over(&mut self, dt: f32, width: u32, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
         let before = self.current;
         let k = if self.ease_s <= 0.0 { 1.0 } else { 1.0 - (-dt.max(0.0) / self.ease_s).exp() };
-        let (t, c) = (&self.target, &mut self.current);
+        let mut goal = self.target;
+        goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
+        let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
             c.focus[i] += (t.focus[i] - c.focus[i]) * k;
         }
@@ -99,6 +180,7 @@ impl FreeRig {
         if near {
             *c = *t;
         }
+        c.pitch_deg = lifted_pitch(c, collide, &ground);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
         // ease never runs the long way round.
@@ -215,15 +297,155 @@ pub struct FreeFrame {
     pub wall_ms: f64,
 }
 
+/// Free-camera frames read back at once (APP-FRAME): frame N maps while N+1 draws, one
+/// frame of latency.
+pub const FREE_RING: usize = 2;
+
+/// The free camera's frames in flight (APP-FRAME): an asynchronous read-back ring at the
+/// picture's size, each frame's `M` (what the caller hands over with it), and the GPU
+/// work of the last upload-only walk frame.
+pub struct FreeFlight<M> {
+    ring: Option<(cubarium_gpu::wgpu_backend::ReadbackRing, (u32, u32))>,
+    flight: VecDeque<(u64, Instant, M)>,
+    next: u64,
+    /// Set when the last upload-only walk frame's work has finished on the GPU: its
+    /// upload slot is free again for the next one.
+    upload_done: Option<Arc<AtomicBool>>,
+    /// The content version the render core's bricks were brought to by this flight's
+    /// uploads (`None`: unknown, the next upload rebuilds them whole).
+    bricks_at: Option<u64>,
+}
+
+impl<M> Default for FreeFlight<M> {
+    fn default() -> Self {
+        Self { ring: None, flight: VecDeque::new(), next: 0, upload_done: None, bricks_at: None }
+    }
+}
+
+impl<M> FreeFlight<M> {
+    /// Frames submitted and not yet handed back.
+    pub fn in_flight(&self) -> usize {
+        self.flight.len()
+    }
+
+    /// Whether the last upload-only walk frame has finished (or there was none).
+    fn upload_free(&self) -> bool {
+        self.upload_done.as_ref().is_none_or(|d| d.load(Ordering::Acquire))
+    }
+
+    /// Forget which version the bricks are at: the next upload rebuilds them whole (the walk
+    /// drew in between, or the world was replaced).
+    pub fn forget_uploads(&mut self) {
+        self.bricks_at = None;
+    }
+}
+
+/// What [`VoxelGpuSink::free_submit`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FreeSubmit {
+    /// A frame went to the GPU (false: the ring was full; try again on a later pass).
+    pub submitted: bool,
+    /// An upload-only walk frame went first.
+    pub uploaded: bool,
+    /// The world's upload was asked for but held back (the last one is still on the GPU):
+    /// the frame drew the volume as it stands, and the upload is still owed.
+    pub upload_owed: bool,
+    /// The bricks the core rebuilt: `Some(tiles)` patched, `None` the whole world, or no
+    /// rebuild (`Some(0)`).
+    pub tiles: Option<usize>,
+    /// Wall time on the calling thread, ms.
+    pub wall_ms: f64,
+}
+
+/// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
+/// fastest, then y, then z) of a `size` world: one box per run of brick columns along x in
+/// a row of z, every level.
+pub fn brick_tiles(bricks: &[u32], size: (u32, u32, u32)) -> Vec<TileBox> {
+    use cubarium_gpu::voxel::BRICK;
+    let (w, h, d) = size;
+    let (bw, bh) = (w.div_ceil(BRICK).max(1), h.div_ceil(BRICK).max(1));
+    let mut cols: Vec<(u32, u32)> = bricks.iter().map(|&b| (b / (bw * bh), b % bw)).collect();
+    cols.sort_unstable();
+    cols.dedup();
+    let mut tiles = Vec::new();
+    let mut i = 0;
+    while i < cols.len() {
+        let (bz, bx0) = cols[i];
+        let mut bx1 = bx0;
+        while i + 1 < cols.len() && cols[i + 1] == (bz, bx1 + 1) {
+            i += 1;
+            bx1 += 1;
+        }
+        i += 1;
+        tiles.push(TileBox { x: bx0 * BRICK..((bx1 + 1) * BRICK).min(w), z: bz * BRICK..((bz + 1) * BRICK).min(d) });
+    }
+    tiles
+}
+
 impl<T: SinkTarget> VoxelGpuSink<T> {
-    /// Draw `view` at `size` through the render core: first, when `upload` (the world's
-    /// content changed since the last frame drawn here), an upload-only walk frame carries
-    /// the newest pack into the volume and is waited for; then the core draws and its sRGB
-    /// picture is read back. The walk's raster is left as it was.
+    /// Draw `view` at `size` through the render core and read it back synchronously: a
+    /// [`Self::free_submit`] waited for. The tools' path, and the app's fallback
+    /// ([`super::Hosted::free_set_sync`]).
     pub fn free_frame(&mut self, view: &CoreView, look: CoreLook, size: (u32, u32), upload: bool) -> Result<FreeFrame> {
         let at = Instant::now();
-        let uploaded = upload || self.renderer.world_inputs().is_none();
-        if uploaded {
+        let mut flight = FreeFlight::<()>::default();
+        let sub = self.free_submit(&mut flight, view, look, size, upload, ())?;
+        let mut out = None;
+        self.free_poll(&mut flight, true, |_, rows, times, _| {
+            let mut rgba = Vec::new();
+            rows.copy_into(&mut rgba);
+            out = Some((rgba, times));
+        })?;
+        let (rgba, times) = out.context("the free frame was not read back")?;
+        Ok(FreeFrame { rgba, size, times, uploaded: sub.uploaded, wall_ms: at.elapsed().as_secs_f64() * 1e3 })
+    }
+
+    /// Submit one free-camera frame of `view` at `size` into `flight`, waiting on nothing:
+    /// first, when `upload` (the world's content changed since the last frame drawn here), an
+    /// upload-only walk frame carries the newest pack into the volume, and the core's bricks
+    /// under the 8³ bricks it carries are rebuilt (queue order puts both before the core).
+    /// The walk's raster is left as it was. [`Self::free_poll`] hands the frame back.
+    pub fn free_submit<M>(
+        &mut self,
+        flight: &mut FreeFlight<M>,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+        upload: bool,
+        meta: M,
+    ) -> Result<FreeSubmit> {
+        let at = Instant::now();
+        let mut out = FreeSubmit::default();
+        if flight.ring.as_ref().is_some_and(|(_, s)| *s != size) {
+            // A new size: the frames of the old one are dropped (their timings retired).
+            let (mut ring, _) = flight.ring.take().unwrap();
+            let mut core = self.core.as_mut().map(|(c, _)| c);
+            ring.drain_rows(&self.gpu, |_, _| {
+                if let Some(c) = core.as_deref_mut() {
+                    c.timed_retired(&self.gpu);
+                }
+            })?;
+            flight.flight.clear();
+        }
+        if flight.ring.is_none() {
+            flight.ring = Some((cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING)?, size));
+        }
+        if !flight.ring.as_ref().unwrap().0.can_submit() {
+            out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
+            return Ok(out);
+        }
+        let first = self.renderer.world_inputs().is_none();
+        let want = upload || first;
+        let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
+        if want && !first && !flight.upload_free() {
+            out.upload_owed = true;
+        } else if want {
+            let p = self.renderer.params();
+            tiles = match self.renderer.waiting_carried() {
+                None => Some(Vec::new()),
+                Some(c) if c.full => None,
+                Some(c) => Some(brick_tiles(&c.bricks, (p.width, p.height, p.depth))),
+            };
             if let Some(sv) = &mut self.sunvis {
                 sv.frame(self.clock_s, self.renderer.params().sun, &mut self.renderer);
             }
@@ -232,25 +454,101 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
             self.renderer.set_upload_only(false);
             recorded?;
-            let submission = self.gpu.queue.submit([encoder.finish()]);
-            self.gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
-            // The walk's raster is now behind the world; an upload-only frame left it marked
-            // stale, so the walk's next frame redraws it.
+            self.gpu.queue.submit([encoder.finish()]);
+            let done = Arc::new(AtomicBool::new(false));
+            let flag = done.clone();
+            self.gpu.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+            flight.upload_done = Some(done);
+            // Retired at once, not waited for: the queue runs the uploads before the core's
+            // frame, and the next upload-only frame waits for this one's work
+            // (`upload_done`), so its upload slot is never reused early. The walk's raster is
+            // now behind the world; the upload-only frame left it marked stale.
             self.renderer.retire_frame();
+            out.uploaded = true;
         }
-        let first = self.core.is_none();
-        let (rgba, times) = self.render_core(view, look, size, None)?;
-        if first {
-            eprintln!("cubarium free camera: first frame (the render core built) in {:.0} ms", at.elapsed().as_secs_f64() * 1e3);
+        let version = Some(self.renderer.content_version());
+        let mut patch = None;
+        match &mut self.core {
+            None => {
+                // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
+                // world; otherwise compiled here. Its bricks are built whole, after the
+                // uploads in queue order.
+                let core = match warm::core_for(&self.renderer) {
+                    warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
+                    _ => RenderCore::new(&self.gpu, &self.renderer)?,
+                };
+                self.core = Some((core, version));
+                flight.bricks_at = version;
+            }
+            Some((_, built)) if out.uploaded => {
+                // Patched under the carried bricks when the bricks were at this flight's last
+                // upload; otherwise (the walk or a tool drew in between) rebuilt whole.
+                let known = flight.bricks_at.is_some() && *built == flight.bricks_at;
+                patch = Some(if known { tiles } else { None });
+                *built = version;
+                flight.bricks_at = version;
+            }
+            Some(_) => {}
         }
-        Ok(FreeFrame { rgba, size, times, uploaded, wall_ms: at.elapsed().as_secs_f64() * 1e3 })
+        let (core, _) = self.core.as_mut().unwrap();
+        let mut encoder = self.gpu.encoder("free camera");
+        if let Some(tiles) = &patch {
+            out.tiles = tiles.as_ref().map(|t| t.len());
+            if tiles.as_ref().is_none_or(|t| !t.is_empty()) {
+                core.record_tiles(&self.gpu, &mut encoder, tiles.as_deref());
+            }
+        } else {
+            out.tiles = Some(0);
+        }
+        core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
+        let texture = core.resolved().context("the render core resolved nothing")?;
+        let tag = flight.next;
+        if !flight.ring.as_mut().unwrap().0.submit(&self.gpu, encoder, texture, tag)? {
+            anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
+        }
+        flight.next += 1;
+        flight.flight.push_back((tag, at, meta));
+        out.submitted = true;
+        out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
+        Ok(out)
     }
 
-    /// The render core's surface texel at picture pixel `(x, y)` of the last free frame,
-    /// decoded (`None`: sky, off the picture, or no free frame drawn yet).
+    /// Hand back the free frames that have finished, oldest first (all of them, waiting,
+    /// when `wait`): each one's `M`, its rows, the core's GPU times, and ms from its submit.
+    pub fn free_poll<M>(
+        &mut self,
+        flight: &mut FreeFlight<M>,
+        wait: bool,
+        mut done: impl FnMut(M, cubarium_gpu::wgpu_backend::ReadbackRows<'_>, Option<CoreTimes>, f64),
+    ) -> Result<usize> {
+        let Some((ring, _)) = flight.ring.as_mut() else { return Ok(0) };
+        let gpu = self.gpu.clone();
+        let mut core = self.core.as_mut().map(|(c, _)| c);
+        let pending = &mut flight.flight;
+        let mut each = |tag: u64, rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>| {
+            let times = core.as_deref_mut().and_then(|c| c.timed_retired(&gpu));
+            while let Some((t, at, meta)) = pending.pop_front() {
+                if t == tag {
+                    done(meta, rows, times, at.elapsed().as_secs_f64() * 1e3);
+                    break;
+                }
+            }
+        };
+        let n = if wait { ring.drain_rows(&gpu, &mut each)? } else { ring.poll_rows(&gpu, &mut each)? };
+        Ok(n)
+    }
+
+    /// Drop every free frame in flight (waiting for the GPU to finish them), and the ring.
+    pub fn free_drop<M>(&mut self, flight: &mut FreeFlight<M>) -> Result<()> {
+        self.free_poll(flight, true, |_, _, _, _| {})?;
+        flight.flight.clear();
+        flight.ring = None;
+        flight.bricks_at = None;
+        Ok(())
+    }
+
+    /// The render core's surface texel at picture pixel `(x, y)` of the last free frame
+    /// submitted, decoded (`None`: sky, off the picture, or no free frame drawn yet).
     pub fn free_surface_at(&self, x: u32, y: u32) -> Result<Option<SurfaceHit>> {
         let Some((core, _)) = &self.core else { return Ok(None) };
         Ok(core.read_surface_at(&self.gpu, x, y)?.and_then(SurfaceHit::decode))
@@ -345,6 +643,63 @@ mod tests {
         let v = c.view((1920, 1080));
         let p = v.project(c.focus, (1920, 1080)).unwrap();
         assert!((p[0] - 960.0).abs() < 0.5 && (p[1] - 540.0).abs() < 0.5, "focus at the middle: {p:?}");
+    }
+
+    #[test]
+    fn brick_tiles_merge_runs_of_columns_and_clip_at_the_edge() {
+        // 20×16×20 world: 3×2×3 bricks of 8. Bricks (x, y, z): (0,0,0), (1,1,0) same row,
+        // (2,0,0) runs on, (1,0,2) another row.
+        let id = |x: u32, y: u32, z: u32| x + 3 * (y + 2 * z);
+        let tiles = brick_tiles(&[id(0, 0, 0), id(1, 1, 0), id(2, 0, 0), id(1, 0, 2), id(0, 1, 0)], (20, 16, 20));
+        assert_eq!(tiles, vec![TileBox { x: 0..20, z: 0..8 }, TileBox { x: 8..16, z: 16..20 }]);
+        assert!(brick_tiles(&[], (20, 16, 20)).is_empty());
+    }
+
+    /// A hill 30 voxels high everywhere off z 40..60 (the focus's ground is 0).
+    fn hill(_x: i32, z: i32) -> Option<f32> {
+        Some(if (40..60).contains(&z) { 0.0 } else { 30.0 })
+    }
+
+    #[test]
+    fn the_lift_tilts_up_just_enough_and_off_or_orthographic_leave_the_tilt() {
+        // Looking +z from 80 back at 10°: the eye is at z ≈ -29, y ≈ 14, under the hill.
+        let cam = CoreCamera::perspective([100.0, 0.0, 50.0], 0.0, 10.0, FOV_Y_DEG, 80.0);
+        assert!(cam.eye()[1] < 30.0);
+        let c = Collide::Lift { margin: 1.0 };
+        let p = lifted_pitch(&cam, c, &hill);
+        let mut lifted = cam;
+        lifted.pitch_deg = p;
+        assert!(lifted.eye()[1] >= 31.0 - 1e-3, "clear: {:?}", lifted.eye());
+        lifted.pitch_deg = p - 0.05;
+        assert!(lifted.eye()[1] < 31.0, "and no higher than needed: {p}");
+        assert_eq!(lifted_pitch(&cam, Collide::Off, &hill), 10.0);
+        let mut ortho = cam;
+        ortho.projection = Projection::Orthographic;
+        assert_eq!(lifted_pitch(&ortho, c, &hill), 10.0);
+        // Cut at level 4: the hill shows 5 high, and the eye at y ≈ 14 is clear.
+        let mut cut = cam;
+        cut.slice = Some(4);
+        assert_eq!(lifted_pitch(&cut, c, &hill), 10.0);
+    }
+
+    #[test]
+    fn the_drawn_camera_lands_lifted_keeps_the_asked_tilt_and_comes_back_down() {
+        let mut r = FreeRig::new(CoreCamera::perspective([100.0, 0.0, 50.0], 0.0, 40.0, FOV_Y_DEG, 80.0));
+        r.orbit(0.0, -30.0); // asked 10°: under the hill
+        let c = Collide::Lift { margin: 1.0 };
+        for _ in 0..240 {
+            r.advance_over(1.0 / 60.0, 1000, c, hill);
+            assert!(r.current.eye()[1] >= 31.0 - 1e-3, "the drawn eye stays clear: {:?}", r.current.eye());
+        }
+        assert_eq!(r.target.pitch_deg, 10.0, "the asked tilt is kept");
+        let landed = r.current;
+        assert!(landed.pitch_deg > 10.0 && landed.pitch_deg < 40.0);
+        assert!(!r.advance_over(1.0 / 60.0, 1000, c, hill), "a lifted camera that landed does not move");
+        assert_eq!(r.current, landed);
+        for _ in 0..240 {
+            r.advance_over(1.0 / 60.0, 1000, c, |_, _| Some(0.0));
+        }
+        assert_eq!(r.current, r.target, "flat ground: down to the asked tilt");
     }
 
     #[test]
