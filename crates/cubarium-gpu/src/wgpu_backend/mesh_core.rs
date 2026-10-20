@@ -1351,6 +1351,8 @@ impl MeshCore {
             depth: &t.depth_out.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
+            // The mesh study draws no sky passes (RC-SKY's `shown`).
+            shown: None,
         })
     }
 
