@@ -359,9 +359,58 @@ fn rcCrease(o: vec3<i32>, U: vec3<i32>, V: vec3<i32>, du: i32, dv: i32) -> f32 {
 }
 
 // The sky plane at open cell `o`; open above the slicer's cut and outside the world in z.
+// The staged plane was computed with everything above the cut in place: under a cut, the
+// plane's own fan is cast again and the share of it that only something above the cut
+// blocked is added back (`rcSkyCut`), so the cut is air to the sky light as it is to rays,
+// sun and AO, and the plane is read unchanged where the cut opens nothing.
 fn rcSky(o: vec3<i32>) -> f32 {
     if (o.y >= TOP || o.z >= D) { return 1.0; }
-    return skyOpen(o.x, o.y, o.z);
+    let plane = skyOpen(o.x, o.y, o.z);
+    if (TOP >= H || plane >= 1.0) { return plane; }
+    return min(plane + rcSkyCut(o) * (1.0 - u.clock.w), 1.0);
+}
+
+// One ray of the sky plane's fan from `p`: `VoxelView::sky_visibility`'s quarter-voxel march
+// (`ray_escapes`, crates/cubarium-voxel/src/world.rs) over terrain, jumping empty 16^3 and
+// 4^3 bricks to the next quarter step past them (a sample in an empty brick is air). 0: it
+// leaves the world; 1: terrain under the cut blocks it; 2: only terrain above the cut does.
+fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
+    let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
+    let rcp = rcRcp(d);
+    var k = 1;
+    for (var i = 0; i < MAX_STEPS; i++) {
+        let q = p + d * (0.25 * f32(k));
+        if (q.y >= f32(H) || q.z < 0.0 || q.z >= f32(D)) { return 0; }
+        let c = vec3<i32>(floor(q));
+        var B = 0;
+        if (SKIP) {
+            if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SOLID) == 0u) { B = 16; }
+            else if ((textureLoad(brick1, rcB1(c), 0).r & BIT_SOLID) == 0u) { B = 4; }
+        }
+        if (B > 0) {
+            let out = rcSkip(p, d, rcp, st, c, B);
+            k = max(k + 1, i32(ceil(out.t * 4.0)));
+            continue;
+        }
+        if (solidV(at(c.x, c.y, c.z))) { return select(1, 2, c.y >= TOP); }
+        k++;
+    }
+    return 1;
+}
+
+// What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
+// 17-ray fan (`RAY_FAN`: the zenith, eight azimuths at 60 and at 30 degrees, weighted by
+// their sines) from the cell's floor that only terrain above the cut blocks.
+fn rcSkyCut(o: vec3<i32>) -> f32 {
+    let p = vec3(f32(o.x) + 0.5, f32(o.y), f32(o.z) + 0.5);
+    var opened = select(0.0, 1.0, rcSkyRay(p, vec3(0.0, 1.0, 0.0)) == 2);
+    for (var a = 0; a < 8; a++) {
+        let phi = f32(a) * 0.7853981633974483;
+        let h = vec2(cos(phi), sin(phi));
+        if (rcSkyRay(p, vec3(0.5 * h.x, 0.8660254037844386, 0.5 * h.y)) == 2) { opened += 0.8660254037844386; }
+        if (rcSkyRay(p, vec3(0.8660254037844386 * h.x, 0.5, 0.8660254037844386 * h.y)) == 2) { opened += 0.5; }
+    }
+    return opened / (1.0 + 8.0 * (0.8660254037844386 + 0.5));
 }
 
 fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) -> vec3<f32> {
@@ -832,6 +881,10 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
     var nearest = SKY_DEPTH;
     var sum = vec3(0.0);
     var hits = 0.0;
+    // On the picture's border the neighbourhood is clamped: the neighbour past it, whose
+    // centre ray could be the one that met a near surface, is not there, so the walks
+    // start at the camera (a border's few pixels; the rest keep the short walk).
+    let border = any(p == vec2(0)) || any(p == size - 1);
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
@@ -852,7 +905,7 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (i == 1 && j == 1) { continue; }
             let q = px + (vec2(f32(i), f32(j)) + 0.5) / 3.0;
             var tStart = 0.0;
-            if (nearest < SKY_DEPTH) {
+            if (nearest < SKY_DEPTH && !border) {
                 let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
                 tStart = max(nearest / max(dot(d, cam.fwd.xyz), 1e-3) - REFINE_MARGIN, 0.0);
             }
