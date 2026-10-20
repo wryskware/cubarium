@@ -874,4 +874,43 @@ mod tests {
             assert!((lin - want).abs() < 2e-2 * want.abs().max(1.0), "{lin} vs {want}");
         }
     }
+
+    /// LIFE-TESTS: the depth row and the clip-depth inverse give the core's view depth (`t`
+    /// along the unit ray times the ray's share of the forward axis, as `rcore.wgsl` writes
+    /// it) for views from every side, level to straight down, both projections, at points
+    /// over the picture and near to far along each ray. (A view looking straight down or
+    /// along an axis has forward terms that are zero: dividing by the wrong one is caught.)
+    #[test]
+    fn the_life_block_measures_view_depth_from_every_side() {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut checked = 0;
+        for yaw in [0.0f32, 33.0, 90.0, 180.0, 270.0] {
+            for pitch in [5.0f32, 45.0, 90.0] {
+                for cam in [
+                    CoreCamera::perspective([300.0, 40.0, 50.0], yaw, pitch, 35.0, 120.0),
+                    CoreCamera::orthographic([300.0, 40.0, 50.0], yaw, pitch, 200.0),
+                ] {
+                    let view = cam.view(SIZE);
+                    let b = life_block(&view, 640, SIZE);
+                    let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+                    let (row, ndc) = ([f(16), f(17), f(18), f(19)], [f(28), f(29), f(30), f(31)]);
+                    for (qx, qy) in [(0.05f32, 0.05f32), (0.5, 0.5), (0.95, 0.3), (0.2, 0.9)] {
+                        let (o, d) = view.rays.at([qx * SIZE.0 as f32, qy * SIZE.1 as f32]);
+                        for t in [5.0f32, 60.0, 400.0] {
+                            let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+                            let want = t * dot(d, view.forward);
+                            let at = format!("yaw {yaw} pitch {pitch} at ({qx}, {qy}) t {t}");
+                            let got = dot([row[0], row[1], row[2]], p) + row[3];
+                            assert!((got - want).abs() < 1e-2 + 1e-4 * want.abs(), "{at}: depth row gives {got}, want {want}");
+                            let z = view.project(p, SIZE).expect("in front")[2];
+                            let lin = if ndc[0] > 0.5 { ndc[2] / (z - ndc[1]) } else { z * ndc[3] };
+                            assert!((lin - want).abs() < 1e-2 + 2e-3 * want.abs(), "{at}: clip depth {z} gives {lin}, want {want}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 5 * 3 * 2 * 4 * 3);
+    }
 }

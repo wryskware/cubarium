@@ -1230,4 +1230,5 @@ fn a_refined_pixel_on_the_picture_border_matches_the_3x3_reference() {
     rig.no_errors();
 }
 
-
+// RC-LIFE's animal and plant passes (LIFE-TESTS).
+mod life;
