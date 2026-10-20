@@ -221,6 +221,9 @@ mod roster_s8b_tests;
 #[cfg(test)]
 // ASTRA-FIX-2: a lift keeps the side state (D2); raw insertion keeps the id allocator (D3).
 mod lifecycle_fix_tests;
+#[cfg(test)]
+// ECS-C-TESTS-5: independent tests for ASTRA-FIX-2 D3 (raw insertion and the id allocator).
+mod insert_c5_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
