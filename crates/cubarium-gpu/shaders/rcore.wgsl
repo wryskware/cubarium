@@ -107,6 +107,8 @@ var<private> RC_EMIT: vec3<f32>;
 // LOD-EDGES: the sun the first `rcLit` reached (the shaded texel's own) where it was set
 // below 0 before shading; the mesh primary's cap reads it (`mesh_shade.wgsl` `msSunBit`).
 var<private> RC_SUN: f32;
+// FAR-512: the sun queries this invocation's `rcLit`s made (the passes' work counters).
+var<private> RC_SUNS: u32;
 
 fn rcSetup() {
     setWorld();
@@ -472,6 +474,7 @@ fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) ->
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
         sun = rcSun(f.pc, o);
+        RC_SUNS += 1u;
     }
     if (RC_SUN < 0.0) { RC_SUN = sun; }
     let local = glowAt(f.pc + nf * 0.5);

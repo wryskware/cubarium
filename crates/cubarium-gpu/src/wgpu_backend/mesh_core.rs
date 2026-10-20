@@ -368,6 +368,10 @@ pub struct MeshCore {
     cap: Option<Cap>,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
+    /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
+    counts: super::work_count::WorkCounter,
+    /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
+    pub(crate) last_laps: (u32, u32),
     timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
@@ -796,6 +800,7 @@ impl MeshPipelines {
                 entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
                 entry(10, storage_rw(), cs),
                 entry(11, storage_rw(), cs),
+                entry(14, storage_rw(), cs),
             ])
         });
         let extra_layouts = [false, true].map(|ms| {
@@ -809,6 +814,7 @@ impl MeshPipelines {
                 entry(6, texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2), cs),
                 entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
                 entry(11, storage_rw(), cs),
+                entry(14, storage_rw(), cs),
             ])
         });
         let motion_layout = layout(gpu, "mesh motion", &[
@@ -1215,6 +1221,8 @@ impl MeshCore {
             targets: None,
             cap: None,
             shade_cap: ShadeCap::OFF,
+            counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
+            last_laps: (0, 0),
             timing: super::timing::Timing::default(),
             prev_view_proj: None,
             build_ms: 0.0,
@@ -1622,6 +1630,18 @@ impl MeshCore {
         }
     }
 
+    /// FAR-512: count the shade and extra passes' work from the next frame (a debug switch;
+    /// [`MeshCore::work_counts`] reads them).
+    pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        self.counts.set(gpu, on);
+    }
+
+    /// FAR-512: the last frame's shade and extra counters (`mesh_shade.wgsl`'s `MS_N_*`), with
+    /// counting on; waits on the GPU.
+    pub fn work_counts(&self, gpu: &Gpu) -> Result<[u32; super::work_count::WorkCounter::SLOTS]> {
+        self.counts.read(gpu)
+    }
+
     /// RC-LOD: the far-zoom cap the extra pass shades with from the next frame (`OFF` until
     /// set: the bake-off's own frames; the render core sets its own each frame).
     pub fn set_shade_cap(&mut self, cap: ShadeCap) {
@@ -1671,6 +1691,7 @@ impl MeshCore {
             (8, tv(&vis)),
             (10, list.as_entire_binding()),
             (11, keys.as_entire_binding()),
+            (14, self.counts.binding()),
         ]);
         let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &[
             (4, list.as_entire_binding()),
@@ -1678,6 +1699,7 @@ impl MeshCore {
             (6, tv(&colour)),
             (8, tv(&vis)),
             (11, keys.as_entire_binding()),
+            (14, self.counts.binding()),
         ]);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[(3, tv(&motion)), (9, tv(&depth_out))]);
         let resolve_group = group(gpu, "mesh resolve", &self.resolve_layout, &[(0, tv(&final_))]);
@@ -1840,6 +1862,7 @@ impl MeshCore {
     #[allow(clippy::too_many_arguments)]
     fn encode(
         &self,
+        gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         prep: &Prepared,
         samples: u32,
@@ -1861,6 +1884,7 @@ impl MeshCore {
             let (s, e) = &o.pipes[usize::from(samples > 1)];
             (s, e)
         });
+        self.counts.begin(gpu);
         stamp(encoder, 0);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1966,11 +1990,21 @@ impl MeshCore {
                 pass.set_bind_group(3, &o.group, &[]);
             }
             pass.dispatch_workgroups_indirect(g.list, 0);
+        }
+        // FAR-512: the extra pass's own time (stamp 5; the motion's is 5 to 3).
+        stamp(encoder, 5);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mesh motion"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(&self.pipes.motion);
+            pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.motion_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 3);
+        self.counts.finish(encoder);
     }
 
     /// Record a frame of `renderer`'s world through `view` at `size`, `samples` (1, 4 or 8)
@@ -2036,8 +2070,9 @@ impl MeshCore {
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
+        // Its own frames take 5 stamps (0-4); the extra pass's own (5) is the core's alone.
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
-            if let Some(f) = timing {
+            if let (Some(f), true) = (timing, i < 5) {
                 f.stamp(encoder, i);
             }
         };
@@ -2050,7 +2085,7 @@ impl MeshCore {
             list: &t.list,
         };
         self.sky_cut.ensure(gpu, encoder, world, top, look.skip);
-        self.encode(encoder, &prep, samples, shadows, size, world, &self.cam_group, groups, &stamp);
+        self.encode(gpu, encoder, &prep, samples, shadows, size, world, &self.cam_group, groups, &stamp);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mesh resolve"),
@@ -2115,7 +2150,8 @@ impl MeshCore {
             motion_group: &a.motion_group,
             list: &a.list,
         };
-        self.encode(encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
+        self.last_laps = (prep.laps.len() as u32, prep.glyph_laps.len() as u32);
+        self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
         Ok(prep.draws)
     }
 
@@ -2150,6 +2186,7 @@ impl MeshCore {
             (8, wgpu::BindingResource::TextureView(&vis.view)),
             (10, list.as_entire_binding()),
             (11, keys.as_entire_binding()),
+            (14, self.counts.binding()),
         ]);
         let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[ms], &[
             (4, list.as_entire_binding()),
@@ -2157,6 +2194,7 @@ impl MeshCore {
             (6, wgpu::BindingResource::TextureView(out.centre)),
             (8, wgpu::BindingResource::TextureView(&vis.view)),
             (11, keys.as_entire_binding()),
+            (14, self.counts.binding()),
         ]);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[
             (3, wgpu::BindingResource::TextureView(out.motion)),

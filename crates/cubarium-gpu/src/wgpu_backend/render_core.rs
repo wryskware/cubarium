@@ -251,8 +251,12 @@ pub struct CoreTimes {
     pub water_listed: u32,
     pub flag: f64,
     pub refine: f64,
-    /// The plant pass (RC-LIFE): visibility and shade.
+    /// The plant pass (RC-LIFE): visibility and shade; FAR-512: its visibility alone.
     pub plants: f64,
+    pub plant_vis: f64,
+    /// FAR-512: on [`Primary::Mesh`], the extra pass alone (`primary - raster - shade` is it
+    /// and the motion pass).
+    pub extra: f64,
     /// The animals (RC-LIFE): their layers and the composite.
     pub figures: f64,
     /// RC-SKY: the sky and weather pass, and the bloom.
@@ -285,6 +289,8 @@ impl CoreTimes {
             flag: ms(1, 2),
             refine: ms(2, 3),
             plants: ms(3, 4),
+            plant_vis: ms(3, 14),
+            extra: if mesh { ms(12, 15) } else { 0.0 },
             figures: ms(4, 5),
             water: ms(5, 7),
             water_raster: ms(5, 6),
@@ -298,8 +304,54 @@ impl CoreTimes {
     }
 }
 
+/// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
+/// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
+/// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
+/// `hardware_sun` (the mesh passes; the plants always march).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorkCounts {
+    /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
+    /// the extra pass, sun queries.
+    pub main: u32,
+    pub main_stamped: u32,
+    pub listed: u32,
+    pub shade_suns: u32,
+    /// Extra: the listed pixels' other texels (of them stamped cells'); taken from a
+    /// neighbour; pixels under the cap; past the cap taken from a texel of its class, or with
+    /// none shaded (`fallback`); shaded in full (within the cap and fallbacks); the cap's own
+    /// sun queries, those lost to a full shade after all, and those a full shade took; the sun
+    /// queries inside the full shades.
+    pub other: u32,
+    pub other_stamped: u32,
+    pub reused: u32,
+    pub capped_px: u32,
+    pub borrowed: u32,
+    pub fallback: u32,
+    pub shaded: u32,
+    pub probes: u32,
+    pub probes_lost: u32,
+    pub probes_reused: u32,
+    pub extra_suns: u32,
+    /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
+    /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
+    /// their sun queries, and the pixels a plant covers.
+    pub plant_frags: u32,
+    pub plant_written: u32,
+    pub plant_pixels: u32,
+    pub plant_samples: u32,
+    pub plant_hidden: u32,
+    pub plant_texels: u32,
+    pub plant_suns: u32,
+    pub plant_shown: u32,
+    /// The mesh raster's laps, the terrain's and the stamped cells'.
+    pub mesh_laps: u32,
+    pub glyph_laps: u32,
+    pub life: life::LifeDraws,
+    pub hardware_sun: bool,
+}
+
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 14;
+pub const STAMPS: u32 = 16;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -1370,6 +1422,56 @@ impl RenderCore {
         self.shade_cap = cap;
     }
 
+    /// FAR-512: count the mesh primary's shade and extra passes' and the plant passes' work
+    /// from the next frame (a debug switch: off, each pass pays one uniform branch).
+    /// [`RenderCore::work_counts`] reads the last frame's.
+    pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        if let Some(m) = self.mesh.as_mut() {
+            m.set_counting(gpu, on);
+        }
+        self.life.set_counting(gpu, on);
+    }
+
+    /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
+    /// waits on the GPU. Counters of a pass the frame did not draw keep their last values.
+    pub fn work_counts(&self, gpu: &Gpu) -> Result<WorkCounts> {
+        let m = match &self.mesh {
+            Some(mesh) => mesh.work_counts(gpu)?,
+            None => [0; super::work_count::WorkCounter::SLOTS],
+        };
+        let p = self.life.work_counts(gpu)?;
+        let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
+        Ok(WorkCounts {
+            main: m[0],
+            listed: m[1],
+            shade_suns: m[2],
+            main_stamped: m[3],
+            other: m[4],
+            reused: m[5],
+            capped_px: m[6],
+            borrowed: m[7],
+            fallback: m[8],
+            shaded: m[9],
+            probes: m[10],
+            probes_lost: m[11],
+            extra_suns: m[12],
+            other_stamped: m[13],
+            probes_reused: m[14],
+            plant_frags: p[0],
+            plant_written: p[1],
+            plant_pixels: p[2],
+            plant_samples: p[3],
+            plant_hidden: p[4],
+            plant_texels: p[5],
+            plant_suns: p[6],
+            plant_shown: p[7],
+            mesh_laps: laps.0,
+            glyph_laps: laps.1,
+            life: self.life.last_draws,
+            hardware_sun: self.hardware_sun_drawn(),
+        })
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -1604,6 +1706,7 @@ impl RenderCore {
             let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
                 1 => stamp(e, 11),
                 2 => stamp(e, 12),
+                5 => stamp(e, 15),
                 _ => {}
             };
             mesh.set_shade_cap(self.shade_cap);
@@ -1612,6 +1715,7 @@ impl RenderCore {
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
+            stamp(encoder, 15);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core primary"),
                 timestamp_writes: None,
@@ -1678,8 +1782,9 @@ impl RenderCore {
                 generation: t.generation,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, 4 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, [4, 5, 14][i as usize]));
         } else {
+            stamp(encoder, 14);
             stamp(encoder, 4);
             stamp(encoder, 5);
         }

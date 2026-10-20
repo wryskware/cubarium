@@ -268,6 +268,26 @@ pub(super) struct Life {
     /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
     /// box (one texel a face); 0 shades every texel.
     plant_lod: f32,
+    /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
+    /// visibility pass's counting build (made when counting first starts), and what the last
+    /// frame drew.
+    counts: crate::wgpu_backend::work_count::WorkCounter,
+    vis_count: Option<wgpu::RenderPipeline>,
+    pub(super) last_draws: LifeDraws,
+}
+
+/// FAR-512: what [`Life::record`]'s last frame drew: laps and instances.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LifeDraws {
+    /// The plant cells (instances a lap), the laps they were drawn on, and the instances
+    /// drawn in all (cells x laps).
+    pub plant_cells: u32,
+    pub plant_laps: u32,
+    pub plant_instances: u64,
+    /// The animals: laps, draws and instances (figure parts) drawn in all.
+    pub figure_laps: u32,
+    pub figure_draws: u32,
+    pub figure_instances: u64,
 }
 
 #[derive(Clone)]
@@ -275,6 +295,10 @@ struct PlantPipelines {
     vis: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
     images_layout: wgpu::BindGroupLayout,
+    /// FAR-512: what the visibility pass's counting build is made from.
+    module: wgpu::ShaderModule,
+    constants: Vec<(String, f64)>,
+    vis_layouts: [wgpu::BindGroupLayout; 3],
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -411,6 +435,7 @@ impl LifePipelines {
             brick_entry(2),
             uniform_entry(3),
             super::skycut::layout_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            crate::wgpu_backend::work_count::layout_entry(5, wgpu::ShaderStages::FRAGMENT),
         ]);
         let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fullscreen"),
@@ -457,7 +482,14 @@ impl LifePipelines {
                     false,
                     1,
                 );
-                Ok(PlantPipelines { vis, shade, images_layout })
+                Ok(PlantPipelines {
+                    vis,
+                    shade,
+                    images_layout,
+                    module: module.clone(),
+                    constants: constants.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
+                    vis_layouts: [world_layout.clone(), data_layout.clone(), cam_layout.clone()],
+                })
             })
         };
 
@@ -564,6 +596,7 @@ impl Life {
             "these life pipelines were built for a renderer that {} plants as models",
             if pipes.plant_models() { "draws" } else { "does not draw" }
         );
+        let counts = crate::wgpu_backend::work_count::WorkCounter::new(gpu, "plant work counters");
         let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core life camera"),
             size: LIFE_BYTES,
@@ -576,6 +609,7 @@ impl Life {
             (2, wgpu::BindingResource::TextureView(bricks.1)),
             (3, life_buffer.as_entire_binding()),
             (super::skycut::BINDING, sky_cut.binding()),
+            (5, counts.binding()),
         ]);
         let sizes = [
             figures::MAX_TILES * 144,
@@ -618,6 +652,9 @@ impl Life {
             plant: pipes.plant.clone(),
             targets: None,
             plant_lod: 0.0,
+            counts,
+            vis_count: None,
+            last_draws: LifeDraws::default(),
         })
     }
 
@@ -679,13 +716,43 @@ impl Life {
         });
     }
 
+    /// FAR-512: count the plant passes' work from the next frame (a debug switch; the
+    /// visibility pass then draws with its counting build, the same samples).
+    pub(super) fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        self.counts.set(gpu, on);
+        if on && self.vis_count.is_none() {
+            if let Some(pl) = &self.plant {
+                let constants: Vec<(&str, f64)> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let [w, d, c] = &pl.vis_layouts;
+                self.vis_count = Some(render_pipeline(
+                    gpu,
+                    "core plant visibility (counting)",
+                    &[Some(w), Some(d), Some(c)],
+                    64,
+                    (&pl.module, "rcPlantVert", &constants),
+                    (&pl.module, "rcPlantVisCount", &constants),
+                    &[plain(wgpu::TextureFormat::Rgba32Uint)],
+                    true,
+                    1,
+                ));
+            }
+        }
+    }
+
+    /// FAR-512: the last frame's plant counters (`rcore_plant.wgsl`'s `PL_N_*`), with counting
+    /// on; waits on the GPU.
+    pub(super) fn work_counts(&self, gpu: &Gpu) -> Result<[u32; crate::wgpu_backend::work_count::WorkCounter::SLOTS]> {
+        self.counts.read(gpu)
+    }
+
     /// RC-LOD: plant cells under `under_px` pixels a texel are shaded as one box (0: off).
     pub(super) fn set_plant_lod(&mut self, under_px: f32) {
         self.plant_lod = under_px;
     }
 
-    /// Record the plants, then the animals, over the core's colour; `mark(encoder, 0)` after
-    /// the plants and `mark(encoder, 1)` after the animals.
+    /// Record the plants, then the animals, over the core's colour; `mark(encoder, 2)` after
+    /// the plants' visibility (FAR-512), `mark(encoder, 0)` after the plants and
+    /// `mark(encoder, 1)` after the animals.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &mut self,
@@ -705,6 +772,8 @@ impl Life {
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let t = self.targets.as_ref().unwrap();
         let (frame, _, plant_pass) = renderer.life_inputs();
+        self.counts.begin(gpu);
+        let mut drew = LifeDraws::default();
 
         // The plants.
         let mut occluded = false;
@@ -736,7 +805,11 @@ impl Life {
                     ..Default::default()
                 });
                 if let Some((data, n, ..)) = inputs.filter(|i| i.1 > 0) {
-                    pass.set_pipeline(&pl.vis);
+                    let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
+                    pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                    drew.plant_cells = n;
+                    drew.plant_laps = laps.len() as u32;
+                    drew.plant_instances = u64::from(n) * laps.len() as u64;
                     pass.set_bind_group(0, world, &[0]);
                     pass.set_bind_group(1, data, &[]);
                     pass.set_bind_group(2, &self.cam_group, &[]);
@@ -746,6 +819,7 @@ impl Life {
                     }
                 }
             }
+            mark(encoder, 2);
             if let Some((data, ..)) = inputs {
                 occluded = true;
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -764,6 +838,8 @@ impl Life {
                 pass.set_immediates(0, bytemuck::bytes_of(&push(0)));
                 pass.draw(0..3, 0..1);
             }
+        } else {
+            mark(encoder, 2);
         }
         mark(encoder, 0);
 
@@ -796,11 +872,14 @@ impl Life {
                 pass.set_bind_group(1, &self.fig_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
                 pass.set_bind_group(3, if occluded { &t.fig_images } else { &t.fig_images_core }, &[]);
+                drew.figure_laps = laps.len() as u32;
                 for (tile, first, count, fig, is_b) in packed.core_draws() {
                     if is_b != b || count == 0 {
                         continue;
                     }
                     for lap in laps.clone() {
+                        drew.figure_draws += 1;
+                        drew.figure_instances += u64::from(count);
                         let push = FigurePush {
                             k: [tile as i32, fig as i32, lap, 0],
                             atlas: [0.0; 4],
@@ -827,6 +906,8 @@ impl Life {
             pass.draw(0..3, 0..1);
         }
         mark(encoder, 1);
+        self.counts.finish(encoder);
+        self.last_draws = drew;
     }
 }
 

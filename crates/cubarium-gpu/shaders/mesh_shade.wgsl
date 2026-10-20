@@ -103,6 +103,36 @@ struct MsList {
     px: array<u32>,
 }
 @group(2) @binding(10) var<storage, read_write> msList: MsList;
+// FAR-512: the shade and extra passes' work counters (`mesh_core::MeshCore::work_counts`), a
+// debug switch: added to only while `on` is set.
+struct MsCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 28>,
+}
+@group(2) @binding(14) var<storage, read_write> msCount: MsCount;
+const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
+const MS_N_LISTED = 1u;         // shade: pixels listed for extra
+const MS_N_SHADE_SUNS = 2u;     // shade: sun queries
+const MS_N_MAIN_STAMPED = 3u;   // shade: main texels that are stamped cells'
+const MS_N_OTHER = 4u;          // extra: the listed pixels' other texels
+const MS_N_REUSED = 5u;         // extra: taken from a neighbour's main texel
+const MS_N_CAPPED_PX = 6u;      // extra: pixels under the cap
+const MS_N_BORROWED = 7u;       // extra: past the cap, taken from a texel of its class
+const MS_N_FALLBACK = 8u;       // extra: past the cap, no texel of its class: shaded
+const MS_N_SHADED = 9u;         // extra: shaded in full (within the cap, or a fallback)
+const MS_N_PROBES = 10u;        // extra: the cap's own sun queries (`msSun`)
+const MS_N_PROBES_LOST = 11u;   // extra: a probed texel shaded in full after all
+const MS_N_EXTRA_SUNS = 12u;    // extra: sun queries inside the full shades
+const MS_N_OTHER_STAMPED = 13u; // extra: other texels that are stamped cells'
+const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probed sun
+
+fn msTally(i: u32, k: u32) {
+    if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
+}
+
 // Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
 // material and bands, and at bit 24 whether the sun reached it: its class, `msClass`), for
 // `extra` (a buffer, as the stage's sampled images are all in use).
@@ -219,6 +249,12 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // LOD-EDGES: the key's material and bands, the sun bit at 24; MESH-GLYPHS: a stamped
     // texel's class bit at 25 (its key holds no material or bands).
     msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 24u) | select(0u, MS_STAMPED_CLASS << 13u, stamped));
+    if (msCount.on != 0u) {
+        msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
+        msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
+        msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
+        msTally(MS_N_SHADE_SUNS, RC_SUNS);
+    }
     if (g.known > 1) {
         let i = atomicAdd(&msList.head.count, 1u);
         if (i % 64u == 0u) { atomicAdd(&msList.head.groups, 1u); }
@@ -324,6 +360,13 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     var col: array<vec3<f32>, MS_MAX>;
     var have: array<bool, MS_MAX>;
     var cls: array<u32, MS_MAX>;
+    // FAR-512's counters (`msTally`).
+    var nReused = 0u;
+    var nBorrowed = 0u;
+    var nFallback = 0u;
+    var nShaded = 0u;
+    var nProbes = 0u;
+    var nLost = 0u;
     for (var i = 0; i < g.known; i++) {
         have[i] = i == g.best;
         if (have[i]) {
@@ -339,6 +382,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                         col[i] = textureLoad(centreColour, q, 0).rgb;
                         cls[i] = m.y >> 13u;
                         have[i] = true;
+                        nReused += 1u;
                     }
                 }
             }
@@ -380,6 +424,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (classes && !sunKnown) {
                     want |= msSunBit(msSun(h, f)) << 11u;
                     sunKnown = true;
+                    nProbes += 1u;
                 }
                 if (classes && cls[i] != want) { continue; }
                 let o = msDecode(textureLoad(visTex, p, g.first[i]));
@@ -394,9 +439,13 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 col[j] = col[near];
                 cls[j] = cls[near];
                 have[j] = true;
+                nBorrowed += 1u;
                 continue;
             }
+            nFallback += 1u;
+            nLost += select(0u, 1u, sunKnown);
         }
+        nShaded += 1u;
         RC_DEPTH = msDepth(h.p);
         RC_SUN = -1.0;
         let sh = msShade(h, v, f, d);
@@ -414,6 +463,22 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let n = f32(max(g.n, 1));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
+    if (msCount.on != 0u) {
+        var stampedOther = 0u;
+        for (var i = 0; i < g.known; i++) {
+            if (i != g.best && ((g.keys[i].y >> 11u) & 3u) == KIND_STAMPED) { stampedOther += 1u; }
+        }
+        msTally(MS_N_OTHER, u32(g.known - select(0, 1, g.best >= 0)));
+        msTally(MS_N_OTHER_STAMPED, stampedOther);
+        msTally(MS_N_REUSED, nReused);
+        msTally(MS_N_CAPPED_PX, select(0u, 1u, capped));
+        msTally(MS_N_BORROWED, nBorrowed);
+        msTally(MS_N_FALLBACK, nFallback);
+        msTally(MS_N_SHADED, nShaded);
+        msTally(MS_N_PROBES, nProbes);
+        msTally(MS_N_PROBES_LOST, nLost);
+        msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+    }
 }
 
 // The motion output: where the centre texel was last frame, from the view depth along the

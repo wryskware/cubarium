@@ -23,6 +23,31 @@
 @group(3) @binding(17) var plantCoreDepth: texture_2d<f32>;
 @group(3) @binding(18) var plantSurface: texture_storage_2d<rgba32uint, write>;
 
+// FAR-512: the plant passes' work counters (`Life::work_counts`), a debug switch: the shade
+// pass adds while `on` is set; the visibility pass only in its counting entry point
+// (`rcPlantVisCount`: a fragment shader that writes storage loses its early depth test, so
+// the drawn one has no write in it).
+struct PlantCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 28>,
+}
+@group(2) @binding(5) var<storage, read_write> plantCount: PlantCount;
+const PL_N_FRAGS = 0u;     // visibility: fragments run
+const PL_N_WRITTEN = 1u;   // visibility: fragments written (not discarded)
+const PL_N_PIXELS = 2u;    // shade: pixels with a plant sample in the layer
+const PL_N_SAMPLES = 3u;   // shade: the layer's plant samples
+const PL_N_HIDDEN = 4u;    // shade: samples behind the core's surface
+const PL_N_TEXELS = 5u;    // shade: distinct texels shaded
+const PL_N_SUNS = 6u;      // shade: sun queries
+const PL_N_SHOWN = 7u;     // shade: pixels a plant covers
+
+fn plantTally(i: u32, k: u32) {
+    if (plantCount.on != 0u && k != 0u) { atomicAdd(&plantCount.n[i], k); }
+}
+
 const CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
 // `plant_main.wgsl`'s: which voxel a cell draws.
@@ -111,26 +136,45 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     return out;
 }
 
-@fragment
-fn rcPlantVis(in: PlantV) -> @location(0) vec4<u32> {
-    rcSetup();
+// A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
+fn plantVisOf(in: PlantV, out: ptr<function, vec4<u32>>) -> bool {
     let inst = i32(in.vId >> 3u);
     let k = i32(in.vId & 7u);
     let c = cells[inst];
     var v: vec4<u32>;
-    if (!plantVoxel(c, &v)) { discard; }
+    if (!plantVoxel(c, &v)) { return false; }
     let p = plantCellAt(c);
     let uv = in.vUV;
     if (cordCell(v)) {
-        if (!plantCordShows(c, p, uv)) { discard; }
+        if (!plantCordShows(c, p, uv)) { return false; }
     } else if (uv.x < 0.0 || uv.x >= 1.0) {
-        discard;
+        return false;
     }
     let n = lifeFaceN(k);
     let du = clamp(i32(floor(uv.x * f32(S))), 0, S - 1);
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
-    if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { discard; }
-    return vec4(u32(inst + 1), u32(k) | (u32(du) << 3u) | (u32(dv) << 7u), bitcast<u32>(in.vDepth), 0u);
+    if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
+    *out = vec4(u32(inst + 1), u32(k) | (u32(du) << 3u) | (u32(dv) << 7u), bitcast<u32>(in.vDepth), 0u);
+    return true;
+}
+
+@fragment
+fn rcPlantVis(in: PlantV) -> @location(0) vec4<u32> {
+    rcSetup();
+    var out: vec4<u32>;
+    if (!plantVisOf(in, &out)) { discard; }
+    return out;
+}
+
+// FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
+@fragment
+fn rcPlantVisCount(in: PlantV) -> @location(0) vec4<u32> {
+    rcSetup();
+    plantTally(PL_N_FRAGS, 1u);
+    var out: vec4<u32>;
+    if (!plantVisOf(in, &out)) { discard; }
+    plantTally(PL_N_WRITTEN, 1u);
+    return out;
 }
 
 const PLANT_SAMPLES = 16;
@@ -164,13 +208,16 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     var counts: array<f32, PLANT_SAMPLES>;
     var depths: array<f32, PLANT_SAMPLES>;
     var m = 0;
+    var nSamples = 0u;
+    var nHidden = 0u;
     for (var j = 0; j < aa; j++) {
         for (var i = 0; i < aa; i++) {
             let s = textureLoad(plantLayer, px * aa + vec2(i, j), 0);
             if (s.x == 0u) { continue; }
+            nSamples += 1u;
             let z = bitcast<f32>(s.z);
             // The core's own surface in front hides the sample.
-            if (z > wz + life.k.y) { continue; }
+            if (z > wz + life.k.y) { nHidden += 1u; continue; }
             var key = s.xy;
             if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
@@ -187,6 +234,12 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
             counts[e] += 1.0;
             depths[e] = min(depths[e], z);
         }
+    }
+    if (plantCount.on != 0u && nSamples > 0u) {
+        plantTally(PL_N_PIXELS, 1u);
+        plantTally(PL_N_SAMPLES, nSamples);
+        plantTally(PL_N_HIDDEN, nHidden);
+        plantTally(PL_N_TEXELS, u32(m));
     }
     if (m == 0) { return out; }
     var col = vec3(0.0);
@@ -211,6 +264,10 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         cover += counts[e];
         zNear = min(zNear, depths[e]);
         if (best < 0 || counts[e] > counts[best]) { best = e; }
+    }
+    if (plantCount.on != 0u) {
+        plantTally(PL_N_SUNS, RC_SUNS);
+        plantTally(PL_N_SHOWN, select(0u, 1u, cover > 0.0));
     }
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
