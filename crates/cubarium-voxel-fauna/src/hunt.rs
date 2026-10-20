@@ -373,7 +373,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     let scan = cfg.cue_scan_m.max(0.0);
     let route = route_from(fauna, i, view);
     if cfg.reachable_only && route.is_none() {
-        fauna.ledger.hunt_off_route += 1;
+        fauna.ledger_mut().hunt_off_route += 1;
     }
     let a = fauna.animals[i];
     // Which foods mark which prey lineage's habitat.
@@ -500,7 +500,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             open.push(entry);
         }
     }
-    fauna.ledger.hunt_unreachable_squares += unreachable;
+    fauna.ledger_mut().hunt_unreachable_squares += unreachable;
     // Every square remembered fruitless: the memory gives way rather than strand it.
     let pool = if open.is_empty() { &mut fruitless } else { &mut open };
     // A stable order, so a draw picks the same square for the same world.
@@ -521,9 +521,9 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     match pick {
         Some(p) => {
             if explore {
-                fauna.ledger.hunt_explored += 1;
+                fauna.ledger_mut().hunt_explored += 1;
             } else {
-                fauna.ledger.hunt_chosen += 1;
+                fauna.ledger_mut().hunt_chosen += 1;
             }
             match (p.3, &route) {
                 (Some(j), Some(r)) => {
@@ -539,7 +539,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
         None => {
             // No food in reach: walk off in a drawn direction — on its route, a drawn node of
             // the field at least the minimum hop away.
-            fauna.ledger.hunt_explored += 1;
+            fauna.ledger_mut().hunt_explored += 1;
             if let Some(r) = &route {
                 let mut far: Vec<usize> = r
                     .field
@@ -752,7 +752,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         m.mode = HuntMode::Meal;
         m.samples = 0;
         fauna.animals[i].hunt = m;
-        fauna.ledger.hunt_meal_eat_samples += 1;
+        fauna.ledger_mut().hunt_meal_eat_samples += 1;
         return Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
     }
     let scan = cfg.carcass_scan_m.max(0.0);
@@ -828,7 +828,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         if m.samples >= samples_for(cfg.patrol_give_up_s, cadence_s) {
             let (x, z) = centre(site);
             m.remember_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
-            fauna.ledger.hunt_fruitless += 1;
+            fauna.ledger_mut().hunt_fruitless += 1;
             m.mode = HuntMode::Idle;
             m.samples = 0;
             fauna.animals[i].hunt = m;
@@ -863,7 +863,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         head(a.pose.heading_rad, dx.atan2(dz), forward, 0.0)
     };
     fauna.animals[i].hunt = m;
-    fauna.ledger.hunt_meal_walk_samples += 1;
+    fauna.ledger_mut().hunt_meal_walk_samples += 1;
     Some(act)
 }
 
@@ -904,7 +904,7 @@ pub(crate) fn remember_kill(fauna: &mut crate::live::Cx<'_>, striker: u64, x: f6
     let until = tick + cubarium_voxel::ticks_at_least_one(cfg.success_memory_s);
     if let Ok(j) = fauna.animals.binary_search_by_key(&striker, |a| a.id) {
         fauna.animals[j].hunt.remember_productive(&cfg, x, z, tick, until, ring);
-        fauna.ledger.hunt_productive_kills += 1;
+        fauna.ledger_mut().hunt_productive_kills += 1;
     }
 }
 
@@ -1013,10 +1013,10 @@ pub(crate) fn steer(
     fauna.animals[i].hunt.meet(&cfg, tick, &met, cadence_s);
     for (k, &m) in met.iter().enumerate() {
         if m {
-            fauna.ledger.hunt_encounter_s_by_prey[k] += cadence_s;
+            fauna.ledger_mut().hunt_encounter_s_by_prey[k] += cadence_s;
         }
         if declined[k] {
-            fauna.ledger.hunt_declined_s_by_prey[k] += cadence_s;
+            fauna.ledger_mut().hunt_declined_s_by_prey[k] += cadence_s;
         }
     }
 
@@ -1029,7 +1029,7 @@ pub(crate) fn steer(
         m.mode = HuntMode::Wait;
         m.patch = (a.pose.x, a.pose.z);
         m.samples = 0;
-        fauna.ledger.hunt_engaged_samples += 1;
+        fauna.ledger_mut().hunt_engaged_samples += 1;
         if let Some(id) = target_id {
             crate::perception::approach(fauna, a.id, id);
         }
@@ -1041,7 +1041,7 @@ pub(crate) fn steer(
         m.mode = HuntMode::Wait;
         m.patch = (a.pose.x, a.pose.z);
         m.samples = 0;
-        fauna.ledger.hunt_engaged_samples += 1;
+        fauna.ledger_mut().hunt_engaged_samples += 1;
         return Some((Actions { forward: 0.0, turn, feed: 1.0 }, lit));
     }
 
@@ -1062,12 +1062,12 @@ pub(crate) fn steer(
         m.samples += 1;
         if m.samples < samples_of(cfg.patch_wait_s) {
             fauna.animals[i].hunt = m;
-            fauna.ledger.hunt_wait_samples += 1;
+            fauna.ledger_mut().hunt_wait_samples += 1;
             return Some((ambush, lit));
         }
         // A fruitless wait: remember the patch and choose the next.
         m.remember_fruitless(m.patch.0, m.patch.1, forget_at);
-        fauna.ledger.hunt_fruitless += 1;
+        fauna.ledger_mut().hunt_fruitless += 1;
         m.mode = HuntMode::Idle;
     }
     if m.mode == HuntMode::Travel {
@@ -1077,13 +1077,13 @@ pub(crate) fn steer(
             m.mode = HuntMode::Wait;
             m.samples = 0;
             fauna.animals[i].hunt = m;
-            fauna.ledger.hunt_wait_samples += 1;
+            fauna.ledger_mut().hunt_wait_samples += 1;
             return Some((ambush, lit));
         }
         m.samples += 1;
         if m.samples >= samples_of(cfg.patrol_give_up_s) {
             m.remember_fruitless(m.patch.0, m.patch.1, forget_at);
-            fauna.ledger.hunt_fruitless += 1;
+            fauna.ledger_mut().hunt_fruitless += 1;
             m.mode = HuntMode::Idle;
         }
     }
@@ -1115,7 +1115,7 @@ pub(crate) fn steer(
         head(a.pose.heading_rad, dx.atan2(dz), 1.0, 0.0)
     };
     fauna.animals[i].hunt = m;
-    fauna.ledger.hunt_travel_samples += 1;
+    fauna.ledger_mut().hunt_travel_samples += 1;
     Some((act, 0.0))
 }
 /// Choose a reachable flower-side patch instead of a dark detritivore patch by day.
@@ -1155,7 +1155,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
             m.mode = HuntMode::Wait;
             m.patch = (a.pose.x, a.pose.z);
             m.samples = 0;
-            fauna.ledger.hunt_wait_samples += 1;
+            fauna.ledger_mut().hunt_wait_samples += 1;
             return Some(Actions {
                 forward: 0.0,
                 turn: 0.0,
@@ -1200,7 +1200,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
         m.patch = patch;
         m.samples = 0;
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
-        fauna.ledger.hunt_travel_samples += 1;
+        fauna.ledger_mut().hunt_travel_samples += 1;
         return Some(head(
             a.pose.heading_rad,
             dx.atan2(dz),

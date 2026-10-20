@@ -196,7 +196,7 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
                 e.heading = Some(h);
             }
             let k = founder.index();
-            o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.flushes_by_founder[k] += 1);
+            o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().flushes_by_founder[k] += 1);
             (h, true)
         }
     };
@@ -211,5 +211,5 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
 /// escape readout).
 pub(crate) fn fled(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
     let fauna = &fauna.see();
-    fauna.side.flushes.get(&id).is_some_and(|f| f.heading.is_some())
+    fauna.side.flushes().get(&id).is_some_and(|f| f.heading.is_some())
 }

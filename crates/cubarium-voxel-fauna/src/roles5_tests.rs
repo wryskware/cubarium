@@ -76,9 +76,9 @@ fn a_shipped_frondgrazer_gives_at_most_one_birth_per_world_day() {
         let day_ticks = (day_s / super::DT).round() as u64;
         let mut births = Vec::new();
         for tick in 0..3 * day_ticks + day_ticks / 2 {
-            let index = f.animals.iter().position(|a| a.id == parent).expect("the parent");
-            let sc = crate::body::effective_config(&f.config, &f.animals[index]);
-            f.animals[index].reserve = sc.reproduction.package_cost(&sc) * 10.0 + sc.reproduction.surplus_floor;
+            let index = f.animals().iter().position(|a| a.id == parent).expect("the parent");
+            let sc = crate::body::effective_config(&f.config, &f.animals()[index]);
+            f.body_mut(f.animals()[index].id).reserve = sc.reproduction.package_cost(&sc) * 10.0 + sc.reproduction.surplus_floor;
             super::advance_eligibility(&mut f, index, &sc, &rule);
             let mut newborns = Vec::new();
             f.lane(|cx| super::gestate(cx, index, &sc, &rule, (world.config().seed, None), &mut newborns));

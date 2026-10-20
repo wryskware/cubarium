@@ -1060,8 +1060,8 @@ fn ls_config(mut c: FaunaConfig, senses: bool) -> FaunaConfig {
 /// A hungry loftstrider at `(16, 8)` facing the tree at `(20, 8)`, its eating latch on.
 fn hungry_ls(fauna: &mut Fauna, world: &World) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: 16, z: 8, founder: LS, stores: StartingStores { body: 1.0, reserve: 0.0 }, heading_rad: EAST }));
-    let id = fauna.animals.last().expect("introduced").id;
-    fauna.animals.iter_mut().find(|a| a.id == id).expect("alive").eating = true;
+    let id = fauna.animals().last().expect("introduced").id;
+    fauna.body_mut(id).eating = true;
     id
 }
 
@@ -1104,7 +1104,7 @@ fn lockstep(a: &mut (World, Flora, Fauna, u64, Option<u64>), b: &mut (World, Flo
     for _ in 0..limit {
         let (ea, eb) = (ls_eaten(&a.2), ls_eaten(&b.2));
         for arm in [&mut *a, &mut *b] {
-            if let Some(x) = arm.2.animals.iter_mut().find(|x| x.id == arm.3) {
+            if let Some(mut x) = arm.2.try_body_mut(arm.3) {
                 x.eating = true;
             }
             arm.2.step(&arm.0, &mut arm.1);
@@ -1206,7 +1206,7 @@ fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_do
         }
         let mut on_patch_s = 0.0;
         for t in 0..200_000u64 {
-            if let Some(x) = fauna.animals.iter_mut().find(|x| x.id == ls) {
+            if let Some(mut x) = fauna.try_body_mut(ls) {
                 x.eating = true;
             }
             fauna.step(&world, &mut flora);
@@ -1265,7 +1265,7 @@ fn a_seedporter_is_never_deterred() {
         let top = flora.view().layers_at(tree.0).filter(|l| l.foliage_index.is_some()).map(|l| l.cell).max().expect("a crown");
         let (x, z) = ((f64::from(tree.0.x) + 0.5) * V, (f64::from(tree.0.z) + 0.5) * V);
         assert!(fauna.apply(&world, Command::IntroduceAloft { pose: Pose { x, z, heading_rad: EAST, y_m: (top + 1) as f64 * V }, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 } }));
-        let sp = fauna.animals.last().expect("introduced").id;
+        let sp = fauna.animals().last().expect("introduced").id;
         let teachers = fauna.config().teachers;
         assert!(fauna.set_controller(sp, crate::heuristic(SP, teachers)));
         let c = guarded.then(|| {
@@ -1332,15 +1332,15 @@ fn twin(colonies: bool) -> (World, Flora, Fauna, Vec<u64>, Vec<u64>) {
     ];
     for (f, x, z) in ground {
         if fauna.apply(&world, Command::IntroduceFounder { x, z, founder: f, stores: full, heading_rad: EAST }) {
-            others.push(fauna.animals.last().expect("introduced").id);
+            others.push(fauna.animals().last().expect("introduced").id);
         }
     }
     let top = flora.view().layers_at(tree.0).filter(|l| l.foliage_index.is_some()).map(|l| l.cell).max().expect("a crown");
     let (x, z) = ((f64::from(tree.0.x) + 0.5) * V, (f64::from(tree.0.z) + 0.5) * V);
     assert!(fauna.apply(&world, Command::IntroduceAloft { pose: Pose { x, z, heading_rad: EAST, y_m: (top + 1) as f64 * V }, founder: SP, stores: full }), "fixture: a seedporter in the crown");
-    others.push(fauna.animals.last().expect("introduced").id);
+    others.push(fauna.animals().last().expect("introduced").id);
     if fauna.apply(&world, Command::IntroduceAloft { pose: Pose { x: x - 1.0, z, heading_rad: EAST, y_m: 2.0 }, founder: BW, stores: full }) {
-        others.push(fauna.animals.last().expect("introduced").id);
+        others.push(fauna.animals().last().expect("introduced").id);
     }
     assert!(others.len() >= 8, "fixture: most lineages placed: {}", others.len());
     for &id in &others {
@@ -1458,7 +1458,7 @@ fn no_lanternjaw_rider_takes_a_colony_as_host() {
         assert!(host.is_none(), "radius {radius}: a colony is no host: {host:?}");
     }
     assert!(fauna.apply(&world, Command::IntroduceFounder { x: 21, z: 8, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: EAST }));
-    let grazer = fauna.animals.last().expect("introduced").id;
+    let grazer = fauna.animals().last().expect("introduced").id;
     let host = super::bearing_host(&fauna, &[], Founder::Lanternjaw, rider, (at.x, at.z), 1.0e6, ring).expect("the frondgrazer bears it");
     assert_eq!(host.id, grazer, "the host is the frondgrazer, never the nearer colony");
 }
@@ -1533,7 +1533,7 @@ fn a_colony_is_never_a_hunters_prey_target() {
             continue;
         }
         if fauna.apply(&world, Command::IntroduceFounder { x: 20, z: 9, founder: f, stores: StartingStores { body: 1.0, reserve: 0.2 }, heading_rad: 0.0 }) {
-            let mut h = *fauna.animals.last().expect("introduced");
+            let mut h = *fauna.animals().last().expect("introduced");
             for size in [0.2, 1.0, 5.0] {
                 h.body = size * fauna.config().founder(f).core.body_max;
                 assert!(!crate::predation::is_prey_of(fauna.config(), &h, &col), "{} at {size} of body_max takes no colony", f.name());
@@ -1541,7 +1541,7 @@ fn a_colony_is_never_a_hunters_prey_target() {
         }
     }
     assert!(fauna.apply(&world, Command::IntroduceFounder { x: 20, z: 7, founder: Founder::Lanternjaw, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: 0.0 }));
-    let lj = fauna.animals.last().expect("introduced").id;
+    let lj = fauna.animals().last().expect("introduced").id;
     let teachers = fauna.config().teachers;
     assert!(fauna.set_controller(lj, crate::heuristic(Founder::Lanternjaw, teachers)));
     for _ in 0..2000 {
@@ -1845,7 +1845,7 @@ fn colony_free_run(cfg: FaunaConfig, n: usize) -> (Vec<Animal>, crate::larva::La
         } else {
             let _ = fauna.apply(&world, Command::IntroduceFounder { x, z: 8, founder: f, stores: StartingStores { body: 1.0, reserve: 0.4 }, heading_rad: EAST });
         }
-        if let Some(a) = fauna.animals.last().copied() {
+        if let Some(a) = fauna.animals().last().copied() {
             let _ = fauna.set_controller(a.id, crate::heuristic(a.founder.expect("a lineage"), teachers));
         }
     }

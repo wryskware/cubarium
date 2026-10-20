@@ -5779,13 +5779,7 @@ fn flyer_observation(
         let occupancy = match cone_occupancy {
             Some(o) => o,
             None => {
-                owned = crate::senses::cone_occupancy_window(
-                    view,
-                    fv,
-                    &fauna.view(),
-                    [a.pose.x],
-                    manifest.cone_range_m,
-                );
+                owned = fauna.with_view(|fw| crate::senses::cone_occupancy_window(view, fv, fw, [a.pose.x], manifest.cone_range_m));
                 crate::senses::Occ::Grid(&owned)
             }
         };

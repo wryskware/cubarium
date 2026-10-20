@@ -51,7 +51,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, LANE_Z, heading);
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.speed_m_s = speed;
     a.still_ticks = if speed > 0.0 { 0 } else { u64::MAX / 2 };
     a.state = state;
@@ -61,13 +61,13 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
 /// One remote sensing for every live body, at the next tick.
 fn sense(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 fn respond(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, held: Actions) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let want = perception::Want { tremor: true, ..Default::default() };
-    perception::refresh(fauna, i, &world.view(), &flora.view(), None, want);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
     crate::vigil::respond(fauna, i, &world.view(), &flora.view(), held)
 }
 
@@ -123,7 +123,7 @@ fn the_seedporter_flees_once_the_veilhound_wakes_and_approaches() {
     // It wakes, stands and walks at the seedporter.
     let cruise = fauna.config.manifest(VH).cruise_m_per_s;
     {
-        let a = animal_mut(&mut fauna, vh);
+        let mut a = animal_mut(&mut fauna, vh);
         a.state = State::Walking;
         a.speed_m_s = cruise;
         a.still_ticks = 0;
@@ -254,7 +254,7 @@ fn a_sleeping_veilhound_does_not_hunker_a_frondgrazer_and_an_approaching_one_doe
     assert!(!vigil(&fauna, g).hunkered, "asleep: no hunker");
     let cruise = fauna.config.manifest(VH).cruise_m_per_s;
     {
-        let a = animal_mut(&mut fauna, vh);
+        let mut a = animal_mut(&mut fauna, vh);
         a.state = State::Walking;
         a.speed_m_s = cruise;
         a.still_ticks = 0;

@@ -86,7 +86,7 @@ fn pack(f: &mut Fauna, w: &World, n: usize) -> Vec<u64> {
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let mut ids: Vec<u64> = f.animals.iter().filter(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).collect();
     ids.sort_unstable();
     for &id in &ids {
         f.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -109,7 +109,7 @@ fn strider(f: &mut Fauna, w: &World, young: bool, x: f64, z: f64, heading: f64) 
 }
 
 fn index(f: &Fauna, id: u64) -> usize {
-    f.animals.iter().position(|a| a.id == id).expect("a live body")
+    f.animals().iter().position(|a| a.id == id).expect("a live body")
 }
 
 fn length(f: &Fauna, id: u64) -> f64 {
@@ -146,7 +146,7 @@ fn set_percept(f: &mut Fauna, me: u64, tracks: &[Track]) {
     p.tracks[..tracks.len()].copy_from_slice(tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.side.percepts.insert(me, p);
+    f.side_mut(|s| { s.percepts.insert(me, p); });
 }
 
 /// Hound `me` sees exactly `bodies` now (`(id, class)`), as they stand.
@@ -569,7 +569,7 @@ fn lone_calf_scene() -> (World, Flora, Fauna, [u64; 2], u64) {
 /// Everything the tactic decided for hound `h` this sample: its action, memory, teacher label
 /// and the calls it made.
 fn decision(f: &Fauna, act: Actions, h: u64) -> String {
-    format!("{act:?} {:?} {:?} {:?}", f.side.hounds.get(&h), f.side.hound_teach.get(&h), f.calls.iter().filter(|c| c.caller == h).collect::<Vec<_>>())
+    format!("{act:?} {:?} {:?} {:?}", f.side().hounds.get(&h), f.side().hound_teach.get(&h), f.calls.iter().filter(|c| c.caller == h).collect::<Vec<_>>())
 }
 
 /// **Focal invariance** (§11.2, replacing "the pack never targets prey no member senses"):
@@ -596,11 +596,11 @@ fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     for sample in 0..8 {
         for x in [&mut f, &mut b] {
             set_percept(x, h, &tracks.map(|t| Track { tick: x.tick, ..t }));
-            x.side.percepts.entry(mate).or_default();
+            x.side_mut(|s| { s.percepts.entry(mate).or_default(); });
         }
         let (aa, ab) = (decide(&mut f, &w, &flora, h), decide(&mut b, &w, &flora, h));
         assert_eq!(decision(&f, aa, h), decision(&b, ab, h), "sample {sample}: the same decision");
-        decided.push(f.side.hounds.get(&h).and_then(|m| m.target));
+        decided.push(f.side().hounds.get(&h).and_then(|m| m.target));
         f.tick += period;
         b.tick += period;
     }
@@ -618,14 +618,14 @@ fn a_committed_hound_gives_up_when_its_wound_reaches_the_threshold() {
         let t = tac(&f);
         sees(&mut f, h, &[(calf, class::PREY)]);
         decide(&mut f, &w, &flora, h);
-        let m = f.side.hounds[&h];
+        let m = f.side().hounds[&h];
         assert!(m.target == Some(calf) && m.committed, "{label}: committed to the lone calf: {m:?}");
         animal_mut(&mut f, h).wound = if under { t.give_up_wound - 1e-6 } else { t.give_up_wound };
         f.tick += 1;
         f.last_call.clear();
         sees(&mut f, h, &[(calf, class::PREY)]);
         let act = decide(&mut f, &w, &flora, h);
-        let m = f.side.hounds[&h];
+        let m = f.side().hounds[&h];
         if under {
             assert_eq!(m.target, Some(calf), "under the threshold it hunts on");
             assert_eq!(f.ledger.hound_give_ups, 0);
@@ -635,14 +635,14 @@ fn a_committed_hound_gives_up_when_its_wound_reaches_the_threshold() {
         assert!(m.gave_up_tick == f.tick && m.shuns(calf, f.tick), "the calf shunned: {m:?}");
         assert_eq!(f.ledger.hound_give_ups, 1);
         assert!(f.calls.iter().any(|c| c.caller == h && usize::from(c.kind) == REGROUP_HOWL), "the regroup howl");
-        assert_eq!(f.side.hound_teach[&h].held, "give_up");
+        assert_eq!(f.side().hound_teach[&h].held, "give_up");
         // It holds no bite as it goes.
         assert_eq!(act.feed, 0.0, "{act:?}");
         // The shunned calf is not taken again in the shun.
         f.tick += 1;
         sees(&mut f, h, &[(calf, class::PREY)]);
         decide(&mut f, &w, &flora, h);
-        assert_eq!(f.side.hounds[&h].target, None, "not taken again in the shun");
+        assert_eq!(f.side().hounds[&h].target, None, "not taken again in the shun");
     }
 }
 
@@ -668,7 +668,7 @@ fn family_scene() -> (World, Flora, Fauna, u64, [u64; 3]) {
 fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
     for (commit_value, commits) in [(f64::MIN, true), (f64::MAX, false)] {
         let (w, flora, mut f, h, fam) = family_scene();
-        if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+        if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
             p.tactics.commit_value = commit_value;
             p.tactics.test_floor = f64::MIN;
         }
@@ -676,19 +676,20 @@ fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
         let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
         sees(&mut f, h, &all);
         decide(&mut f, &w, &flora, h);
-        let m = f.side.hounds[&h];
+        let m = f.side().hounds[&h];
         assert_eq!(f.ledger.hound_tests, 1, "a group is tested");
         assert!(!m.committed && m.test == TestPhase::Approach && fam.contains(&m.target.unwrap()));
-        assert_eq!(f.side.hound_teach[&h].held, "test");
+        assert_eq!(f.side().hound_teach[&h].held, "test");
         assert_eq!(f.ledger.pack_chases, 0, "a test is not a chase");
         // At the rush's end.
         let rush = cubarium_voxel::ticks_at_least_one(t.test_rush_s);
         f.tick += rush + 1;
-        f.side.hounds.get_mut(&h).unwrap().test = TestPhase::Rush;
-        f.side.hounds.get_mut(&h).unwrap().phase_tick = f.tick - rush - 1;
+        f.side_mut(|s| { s.hounds.get_mut(&h).unwrap().test = TestPhase::Rush; });
+        let side_value = f.tick - rush - 1;
+        f.side_mut(|s| { s.hounds.get_mut(&h).unwrap().phase_tick = side_value; });
         sees(&mut f, h, &all);
         decide(&mut f, &w, &flora, h);
-        let m = f.side.hounds[&h];
+        let m = f.side().hounds[&h];
         if commits {
             assert!(m.committed && fam.contains(&m.target.unwrap()), "committed: {m:?}");
             assert_eq!(f.ledger.hound_test_commits, 1);
@@ -702,7 +703,7 @@ fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
             f.tick += 1;
             sees(&mut f, h, &all);
             decide(&mut f, &w, &flora, h);
-            assert_eq!((f.side.hounds[&h].target, f.ledger.hound_tests), (None, 1));
+            assert_eq!((f.side().hounds[&h].target, f.ledger.hound_tests), (None, 1));
         }
     }
 }
@@ -712,9 +713,11 @@ fn end_rush(f: &mut Fauna, w: &World, flora: &Flora, h: u64, all: &[(u64, u8)]) 
     let rush = cubarium_voxel::ticks_at_least_one(tac(f).test_rush_s);
     f.tick += rush + 1;
     let now = f.tick;
-    let m = f.side.hounds.get_mut(&h).unwrap();
-    m.test = TestPhase::Rush;
-    m.phase_tick = now - rush - 1;
+    f.side_mut(|s| {
+        let m = s.hounds.get_mut(&h).unwrap();
+        m.test = TestPhase::Rush;
+        m.phase_tick = now - rush - 1;
+    });
     sees(f, h, all);
     decide(f, w, flora, h);
 }
@@ -732,7 +735,7 @@ fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
     let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, 2);
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.commit_value = f64::MAX;
         p.tactics.test_floor = f64::MIN;
     }
@@ -747,18 +750,18 @@ fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
     for &h in &hs {
         sees(&mut f, h, &all);
         decide(&mut f, &w, &flora, h);
-        assert!(f.side.hounds[&h].target.is_some_and(|t| fam.contains(&t)), "hound {h} tests the family: {:?}", f.side.hounds.get(&h));
+        assert!(f.side().hounds[&h].target.is_some_and(|t| fam.contains(&t)), "hound {h} tests the family: {:?}", f.side().hounds.get(&h));
     }
     assert_eq!(f.ledger.hound_tests, 2, "each hound tests");
     assert_eq!(f.ledger.pack_hunts_by_prey[ls], 1, "one pack hunt on the family");
     f.tick += 1;
     end_rush(&mut f, &w, &flora, hs[0], &all);
-    assert_eq!(f.side.hounds[&hs[0]].target, None, "the first breaks off");
+    assert_eq!(f.side().hounds[&hs[0]].target, None, "the first breaks off");
     assert_eq!(f.ledger.hound_give_ups, 1);
     assert_eq!(f.ledger.pack_standoffs_by_prey[ls], 0, "its packmate still tests the family");
     f.tick += 1;
     end_rush(&mut f, &w, &flora, hs[1], &all);
-    assert_eq!(f.side.hounds[&hs[1]].target, None, "the second breaks off");
+    assert_eq!(f.side().hounds[&hs[1]].target, None, "the second breaks off");
     assert_eq!(f.ledger.hound_give_ups, 2);
     assert_eq!(f.ledger.pack_standoffs_by_prey[ls], 1, "the pack's hunt ended given up: one standoff");
 
@@ -767,13 +770,13 @@ fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
     let t = tac(&f);
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert!(f.side.hounds[&h].committed, "a chase on the lone calf");
+    assert!(f.side().hounds[&h].committed, "a chase on the lone calf");
     assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 0));
     animal_mut(&mut f, h).wound = t.give_up_wound;
     f.tick += 1;
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert_eq!(f.side.hounds[&h].target, None, "given up");
+    assert_eq!(f.side().hounds[&h].target, None, "given up");
     assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 1));
 
     // The same chase dropped because the hound is fed: a hunt, no standoff.
@@ -784,7 +787,7 @@ fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
     f.tick += 1;
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert_eq!(f.side.hounds[&h].target, None, "dropped, fed");
+    assert_eq!(f.side().hounds[&h].target, None, "dropped, fed");
     assert_eq!((f.ledger.pack_hunts_by_prey[ls], f.ledger.pack_standoffs_by_prey[ls]), (1, 0));
 }
 
@@ -813,12 +816,12 @@ fn a_strike_takes_the_target_not_the_nearer_bystander() {
     let geometry = f.config.founder(CH).body_at(animal(&f, h).body);
     let view = w.view();
     let mut m = Hound { target: Some(calf), committed: true, ..Hound::default() };
-    f.side.hounds.insert(h, m);
+    f.side_mut(|s| { s.hounds.insert(h, m); });
     sees(&mut f, h, &[(calf, class::PREY), (adult, class::PREY)]);
     assert_eq!(crate::step::prey_in_capsule(&f, i, &view, &geometry, &hunter), Some(calf), "the target, not the nearer adult");
     // Committed to nothing: the grown bystander is not struck.
     m.target = None;
-    f.side.hounds.insert(h, m);
+    f.side_mut(|s| { s.hounds.insert(h, m); });
     sees(&mut f, h, &[(adult, class::PREY)]);
     place(&mut f, calf, 30.0, MID_Z + 5.0, EAST);
     assert_eq!(crate::step::prey_in_capsule(&f, i, &view, &geometry, &hunter), None, "no bite on a bystander adult");
@@ -842,7 +845,7 @@ fn an_adult_between_hound_and_calf_takes_or_blocks_the_lunge() {
     place(&mut f, mate, hx - 1.0, MID_Z, EAST);
         place(&mut f, calf, jaw + reach + 0.1, MID_Z, EAST);
         strider(&mut f, &w, false, if between { jaw + 0.5 * reach } else { 30.0 }, if between { MID_Z } else { 2.0 }, EAST);
-        f.side.hounds.insert(h, Hound { target: Some(calf), committed: true, ..Hound::default() });
+        f.side_mut(|s| { s.hounds.insert(h, Hound { target: Some(calf), committed: true, ..Hound::default() }); });
         let (x, z) = (animal(&f, h).pose.x, animal(&f, h).pose.z);
         animal_mut(&mut f, h).strike = Some(crate::Strike { phase: StrikePhase::Windup, ticks_left: 1, prey: calf, from_x: x, from_z: z, lure: false });
         let lunge = crate::Hunter::ticks(f.config.founder(CH).active_hunter().unwrap().lunge_s);
@@ -876,7 +879,7 @@ fn options_of(f: &mut Fauna, w: &World, h: u64, target: u64) -> Options {
     let phys = *f.config.founder(CH);
     let (pk, hunter) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
     let geometry = phys.body_at(animal(f, h).body);
-    let mem = f.side.hounds.get(&h).copied().unwrap_or_default();
+    let mem = f.side().hounds.get(&h).copied().unwrap_or_default();
     let p = assess_of(f, i, target).expect("a target it senses");
     f.lane(|cx| options(cx, i, &w.view(), &pk.tactics, &pk, &hunter, &geometry, &mem, &p))
 }
@@ -909,7 +912,7 @@ fn a_cut_off_point_is_reachable_and_not_in_a_closed_pen() {
         place(&mut f, hs[1], 28.0, 2.0, WEST);
         let calf = strider(&mut f, &w, true, 16.0, MID_Z, EAST);
         let adult = strider(&mut f, &w, false, 23.5, MID_Z + 1.5, WEST);
-        f.side.hounds.insert(h, Hound { target: Some(calf), committed: true, ..Hound::default() });
+        f.side_mut(|s| { s.hounds.insert(h, Hound { target: Some(calf), committed: true, ..Hound::default() }); });
         sees(&mut f, h, &[(calf, class::PREY), (adult, class::PREY)]);
         let o = options_of(&mut f, &w, h, calf);
         let calf_at = (16.0, MID_Z);
@@ -946,7 +949,7 @@ fn an_interception_is_bounded_by_terrain() {
         // Its last two sightings: running +z (north) at a walk's pace.
         let v = f.config.manifest(LS).cruise_m_per_s;
         let now = f.tick;
-        f.side.hounds.insert(h, Hound { target: Some(calf), committed: true, vel: [0.0, v], last_tick: now, ..Hound::default() });
+        f.side_mut(|s| { s.hounds.insert(h, Hound { target: Some(calf), committed: true, vel: [0.0, v], last_tick: now, ..Hound::default() }); });
         let mut t = seen(&f, h, calf, class::PREY);
         t.moving = true;
         set_percept(&mut f, h, &[t]);
@@ -992,7 +995,7 @@ fn a_calf_behind_rock_is_not_taken_by_a_hound_that_cannot_sense_it() {
         let mut took = false;
         for _ in 0..3 * period {
             f.step_with(&w, &mut flora, 1);
-            took |= hs.iter().any(|h| f.side.hounds.get(h).is_some_and(|m| m.target == Some(calf)));
+            took |= hs.iter().any(|h| f.side().hounds.get(h).is_some_and(|m| m.target == Some(calf)));
         }
         let sensed = hs.iter().any(|&h| f.percept(h).is_some_and(|p| p.track(calf).is_some()));
         assert_eq!(took, !walled, "walled {walled}: taken only when sensed (sensed now: {sensed})");
@@ -1006,7 +1009,7 @@ fn a_calf_behind_rock_is_not_taken_by_a_hound_that_cannot_sense_it() {
 fn a_prey_is_seen_running_only_from_the_hounds_track() {
     let (_, _, mut f, [h, _], calf) = lone_calf_scene();
     let mut t = seen(&f, h, calf, class::PREY);
-    f.side.percepts.entry(calf).or_default().vigil.fleeing = true;
+    f.side_mut(|s| { s.percepts.entry(calf).or_default().vigil.fleeing = true; });
     let a = animal(&f, h);
     assert_eq!(seen_running(&f, &a, &t), Some(false), "a still track is not running, whatever its flight state");
     t.moving = true;
@@ -1014,7 +1017,7 @@ fn a_prey_is_seen_running_only_from_the_hounds_track() {
     assert_eq!(seen_running(&f, &a, &t), Some(true), "moving away from the hound");
     t.heading = WEST;
     assert_eq!(seen_running(&f, &a, &t), Some(false), "moving at the hound");
-    old_tactic(&mut f.config);
+    old_tactic(&mut f.config_mut());
     assert_eq!(seen_running(&f, &a, &t), None);
 }
 
@@ -1056,7 +1059,7 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
 #[test]
 fn a_lone_calf_in_the_open_within_a_hounds_reach_is_caught() {
     let (w, mut flora, mut f, [h, mate], calf) = lone_calf_scene();
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.commit_value = f64::MIN;
         p.tactics.test_floor = f64::MIN;
         p.tactics.give_up_value = f64::MIN;
@@ -1078,7 +1081,7 @@ fn a_lone_calf_in_the_open_within_a_hounds_reach_is_caught() {
             break;
         }
     }
-    assert!(struck, "the calf is struck: hound {:?}, calf {:?}", f.side.hounds.get(&h), f.view().animal(calf).map(|a| (a.pose, a.wound)));
+    assert!(struck, "the calf is struck: hound {:?}, calf {:?}", f.side().hounds.get(&h), f.view().animal(calf).map(|a| (a.pose, a.wound)));
 }
 
 // ------------------------------------------------------------------ VH-FIX: usable meals
@@ -1088,7 +1091,7 @@ fn fill(f: &mut Fauna, h: u64, s: f64, r: f64) {
     let a = animal(f, h);
     let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
     let k = f.config.founder(CH).gut.capacity(a.body);
-    let m = animal_mut(f, h);
+    let mut m = animal_mut(f, h);
     m.stomach = crate::Stomach::default();
     m.stomach.pools[crate::Food::Carrion.index()].organic = s * k;
     m.reserve = r * cap;
@@ -1103,7 +1106,7 @@ fn the_usable_meals_are_the_hounds_gut_room_and_what_it_can_absorb_in_the_keep()
     let (_, _, mut f, [h, _], _) = lone_calf_scene();
     let usable = |f: &Fauna, keep: f64| {
         let mut g = f.clone();
-        g.config.founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = keep;
+        g.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = keep;
         Me::usable_meals(&g, &animal(&g, h))
     };
     fill(&mut f, h, 0.25, 0.2);
@@ -1119,7 +1122,7 @@ fn the_usable_meals_are_the_hounds_gut_room_and_what_it_can_absorb_in_the_keep()
     fill(&mut f, h, 1.0, 1.0);
     assert_eq!(usable(&f, 0.0), 0.0, "full and no keep: nothing");
     let mut off = f.clone();
-    off.config.founders[CH.index()].pack.as_mut().unwrap().tactics.usable_meals = false;
+    off.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.usable_meals = false;
     assert_eq!(Me::usable_meals(&off, &animal(&off, h)), f64::INFINITY, "the switch off: no bound");
 }
 
@@ -1168,19 +1171,20 @@ fn a_test_breaks_off_when_the_value_falls_below_zero() {
     let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
     sees(&mut f, h, &all);
     decide(&mut f, &w, &flora, h);
-    assert!(f.side.hounds[&h].test == TestPhase::Approach, "a group is tested");
+    assert!(f.side().hounds[&h].test == TestPhase::Approach, "a group is tested");
     // Mid-test it has eaten its fill, with no time to come back for more.
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = 0.0;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = 0.0;
     fill(&mut f, h, 1.0, 1.0);
     let rush = cubarium_voxel::ticks_at_least_one(t.test_rush_s);
     f.tick += rush + 1;
-    f.side.hounds.get_mut(&h).unwrap().test = TestPhase::Rush;
-    f.side.hounds.get_mut(&h).unwrap().phase_tick = f.tick - rush - 1;
+    f.side_mut(|s| { s.hounds.get_mut(&h).unwrap().test = TestPhase::Rush; });
+    let side_value = f.tick - rush - 1;
+    f.side_mut(|s| { s.hounds.get_mut(&h).unwrap().phase_tick = side_value; });
     sees(&mut f, h, &all);
     let i = index(&f, h);
     assert!(fam.iter().all(|&id| assess_of(&f, i, id).unwrap().assess.value < 0.0), "every member below zero");
     decide(&mut f, &w, &flora, h);
-    let m = f.side.hounds[&h];
+    let m = f.side().hounds[&h];
     assert_eq!(m.target, None, "broken off");
     assert!(fam.iter().all(|&id| m.shuns(id, f.tick)), "the group shunned");
     assert_eq!(f.ledger.hound_give_ups, 1);
@@ -1212,7 +1216,7 @@ fn a_body_that_turns_to_face_the_hound_reads_facing_from_its_next_sighting() {
     let sight = |f: &mut Fauna| {
         for _ in 0..stagger {
             f.tick += 1;
-            crate::perception::sense_pass(f, &w.view(), false, 1.0, 1);
+            crate::perception::sense_pass_on(f, &w.view(), false, 1.0, 1);
         }
     };
     let i = index(&f, h);
@@ -1247,11 +1251,12 @@ fn whelping(n: usize, hunger: f64) -> (World, Flora, Fauna, Vec<u64>, (f64, f64)
     place(&mut f, hs[0], dx, dz, EAST);
     let a = animal(&f, hs[0]);
     let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
-    let b = animal_mut(&mut f, hs[0]);
+    let mut b = animal_mut(&mut f, hs[0]);
     b.reproduction.escrow = Some(crate::Escrow { young: 1, ..crate::Escrow::default() });
     b.reserve = (1.0 - hunger) * cap;
     b.eating = true;
     b.emergency = false;
+    drop(b);
     (w, flora, f, hs, (dx, dz))
 }
 
@@ -1261,7 +1266,7 @@ fn decide_walking(f: &mut Fauna, w: &World, flora: &Flora, me: u64) -> (Actions,
     let held = Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
     let i = index(f, me);
     let act = f.lane(|cx| tactic(cx, i, &w.view(), &flora.view(), false, 1.0, held, None)).expect("a pack body samples");
-    (act, f.side.hound_teach.get(&me).map_or("", |t| t.held))
+    (act, f.side().hound_teach.get(&me).map_or("", |t| t.held))
 }
 
 /// Packmate `mate` as hound `me` sees it now, walking (`moving`) or standing.
@@ -1318,7 +1323,7 @@ fn a_held_breeder_joins_a_packmate_it_sees_leave() {
     assert!(turn_toward, "it turns toward its packmate: {act:?}");
     // The switch off: hunger alone breaks the hold.
     let mut off = f.clone();
-    off.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = false;
+    off.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = false;
     let (act, label) = held(&mut off, out, EAST, true, SIGHT);
     assert_eq!((act, label), (Actions::REST, "den"), "the switch off: held");
 }
@@ -1341,11 +1346,11 @@ fn a_held_breeder_leaves_with_a_hunt_cue_it_hears() {
     let now = f.tick + cubarium_voxel::ticks_at_least_one(2.0 * keep);
     f.tick = now;
     let cue = |tick: u64| crate::calls::CallRecord { kind: HUNT_CUE as u8, x: at.0, z: at.1, tick, ..Default::default() };
-    f.side.heard.insert(b, crate::calls::Heard { records: vec![cue(now - cubarium_voxel::ticks_at_least_one(2.0 * keep))] });
+    f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![cue(now - cubarium_voxel::ticks_at_least_one(2.0 * keep))] }); });
     set_percept(&mut f, b, &[]);
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
     assert_eq!((act, label), (Actions::REST, "den"), "a stale cue does not move it");
-    f.side.heard.insert(b, crate::calls::Heard { records: vec![cue(now)] });
+    f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![cue(now)] }); });
     set_percept(&mut f, b, &[]);
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
     assert_ne!(label, "den", "released: {act:?}");
@@ -1365,11 +1370,11 @@ fn a_hungry_breeder_whose_packmates_came_back_sated_is_released_by_its_own_hunge
     for join in [true, false] {
         for (hunger, released) in [(0.5 * t.whelp_leave_hunger, false), (t.whelp_leave_hunger, true), (0.5 * (1.0 + t.whelp_leave_hunger), true)] {
             let (w, flora, mut f, hs, (dx, dz)) = whelping(3, hunger);
-            f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = join;
+            f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = join;
             let b = hs[0];
             for (k, &m) in hs[1..].iter().enumerate() {
                 place(&mut f, m, dx + 0.5, dz + 0.5 * k as f64, WEST);
-                let a = animal_mut(&mut f, m);
+                let mut a = animal_mut(&mut f, m);
                 a.eating = false;
                 a.emergency = false;
             }
@@ -1402,7 +1407,7 @@ fn the_den_hold_still_holds_a_sated_breeder() {
     let k = kin_seen(&f, b, mate, true);
     set_percept(&mut f, b, &[k]);
     let cue = crate::calls::CallRecord { kind: HUNT_CUE as u8, x: out, z: dz, tick: f.tick, ..Default::default() };
-    f.side.heard.insert(b, crate::calls::Heard { records: vec![cue] });
+    f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![cue] }); });
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
     assert_eq!((act, label), (Actions::REST, "rest"), "a sated breeder rests at its den");
 }
@@ -1421,7 +1426,7 @@ fn penned(seed: u64) -> World {
 /// Hound `me`'s record with `t` on its Prey slot.
 fn on_prey_slot(f: &mut Fauna, me: u64, t: Track) {
     set_percept(f, me, &[t]);
-    f.side.percepts.get_mut(&me).expect("its record").best[usize::from(class::PREY)] = t;
+    f.side_mut(|s| { s.percepts.get_mut(&me).expect("its record").best[usize::from(class::PREY)] = t; });
 }
 
 /// **VH-TEACH, the Reach block reads what the rules read**: `prey` is the choice's own reach
@@ -1446,7 +1451,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
 
         f.pack_routes(&view, CH);
         super::warm_den_paths(&mut f);
-        let a = f.animals[i];
+        let a = f.animals()[i];
         let phys = *f.config.founder(CH);
         let (pk, hunter) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
         let rule = f.lane(|cx| reachable(cx, &view, CH, &pk, &phys.body_at(a.body), &hunter, &a, &t));
@@ -1458,7 +1463,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
 
         let shun = cubarium_voxel::ticks_at_least_one(tac(&f).shun_s);
         let now = f.tick;
-        f.side.hounds.entry(h).or_default().shun(calf, now + shun);
+        f.side_mut(|s| { s.hounds.entry(h).or_default().shun(calf, now + shun); });
         assert_eq!(reach(&f, i, &view, &t, fresh)[2], 1.0, "lost within its shun");
         let mut later = seen(&f, h, calf, class::PREY);
         f.tick += shun;
@@ -1582,19 +1587,21 @@ fn kicker_scene(ls_at: (f64, f64), ls_heading: f64) -> (World, Flora, Fauna, u64
     let site = Site { x: x.rem_euclid(i64::from(W)) as u32, y: a.site.y, z };
     assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: 5.0, mineral: 0.25, energy: 10.0 }));
     assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 5.0 }));
-    f.side.hounds.entry(h).or_default().carcass = Some(site);
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(site); });
     // A kick costs more than any meal: the carcass is never worth the kicker's kicks (follow-up
     // 2 weighs it, [`weigh_carcass`]; these cases are the keeping clear).
-    f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.wound_cost = 1e9;
+    f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.wound_cost = 1e9;
     sees(&mut f, h, &[(ls, class::PREY)]);
     (w, flora, f, h, ls)
 }
 
 /// The loftstrider `ls` in hound `h`'s record shown in guard stance.
 fn shows_guard(f: &mut Fauna, h: u64, ls: u64) {
-    let p = f.side.percepts.get_mut(&h).expect("a record");
-    let k = p.tracks[..usize::from(p.n)].iter_mut().find(|t| t.id == ls).expect("its track");
-    k.stance = crate::perception::stance::GUARD;
+    f.side_mut(|s| {
+        let p = s.percepts.get_mut(&h).expect("a record");
+        let k = p.tracks[..usize::from(p.n)].iter_mut().find(|t| t.id == ls).expect("its track");
+        k.stance = crate::perception::stance::GUARD;
+    });
 }
 
 /// The distance hound `h` keeps from loftstrider `ls` under `keep_clear`, from its track.
@@ -1611,7 +1618,7 @@ fn keep_of(f: &Fauna, ls: u64) -> f64 {
 fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     let leaves = |f: &mut Fauna, w: &World, flora: &Flora, h: u64| {
         let act = decide(f, w, flora, h);
-        (act, f.side.hound_teach.get(&h).map(|t| (t.held, t.subject)))
+        (act, f.side().hound_teach.get(&h).map(|t| (t.held, t.subject)))
     };
     // The kicker behind it (west), inside the distance: away is the way it faces.
     let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
@@ -1620,7 +1627,7 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     let (act, _) = leaves(&mut f, &w, &flora, h);
     assert_eq!(act.feed, 1.0, "before any kick it eats: {act:?}");
     f.lane(|cx| felt_kick(cx, h, ls));
-    assert_eq!(f.side.hounds[&h].kick_seen(ls), Some(f.tick), "the kick felt is remembered with its kicker");
+    assert_eq!(f.side().hounds[&h].kick_seen(ls), Some(f.tick), "the kick felt is remembered with its kicker");
     sees(&mut f, h, &[(ls, class::PREY)]);
     let (act, label) = leaves(&mut f, &w, &flora, h);
     assert_eq!(act.feed, 0.0, "off the carcass: {act:?}");
@@ -1638,11 +1645,11 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
 
     // The switch off: it eats on (and the felt kick is not remembered).
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
     f.lane(|cx| felt_kick(cx, h, ls));
-    assert_eq!(f.side.hounds[&h].kick_seen(ls), None, "off: no felt kick");
+    assert_eq!(f.side().hounds[&h].kick_seen(ls), None, "off: no felt kick");
     let now = f.tick;
-    f.side.hounds.entry(h).or_default().saw_kick(ls, now);
+    f.side_mut(|s| { s.hounds.entry(h).or_default().saw_kick(ls, now); });
     sees(&mut f, h, &[(ls, class::PREY)]);
     assert_eq!(decide(&mut f, &w, &flora, h).feed, 1.0, "off: it eats on beside the kicker");
 
@@ -1697,7 +1704,7 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     let inside = 0.5 * keep_of(&probe.2, probe.4);
     let off = |f: &mut Fauna, w: &World, flora: &Flora, h: u64| {
         let act = decide(f, w, flora, h);
-        (act, f.side.hound_teach.get(&h).map(|t| (t.held, t.subject)))
+        (act, f.side().hound_teach.get(&h).map(|t| (t.held, t.subject)))
     };
 
     // Kicked by the kicker behind it, sensing it: away.
@@ -1737,7 +1744,7 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
     shows_guard(&mut f, h, ls);
     assert_eq!(decide(&mut f, &w, &flora, h).feed, 0.0, "guard stance: away");
-    let kept = |f: &Fauna| f.side.kickers_seen.get(&h).is_some_and(|v| v.iter().any(|k| k.id == ls));
+    let kept = |f: &Fauna| f.side().kickers_seen.get(&h).is_some_and(|v| v.iter().any(|k| k.id == ls));
     assert!(kept(&f), "guard stance: remembered");
     f.tick += 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
@@ -1750,10 +1757,10 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
     shows_guard(&mut f, h, ls);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!f.side.kickers_seen.contains_key(&h), "off: no kicker remembered");
+    assert!(!f.side().kickers_seen.contains_key(&h), "off: no kicker remembered");
 }
 
 /// **Off its hunt every kicker counts; on a hunt, not the hunted lineage's** (VH-FEED-KICK):
@@ -1830,7 +1837,7 @@ fn a_kick_that_lands_on_a_hound_is_remembered_with_its_kicker() {
         drive(&mut f, h, 0.0, false);
         let k = f.config.founder(LS).kick.expect("the loftstrider kicks");
         let i = index(&f, ls);
-        crate::kick::request(&mut f, i, h, crate::kick::Source::Aimed).expect("a kick starts");
+        f.lane(|cx| crate::kick::request(cx, i, h, crate::kick::Source::Aimed)).expect("a kick starts");
         let w0 = animal(&f, h).wound;
         let mut contact = None;
         for _ in 0..cubarium_voxel::ticks_at_least_one(k.windup_s) + 1 {
@@ -1840,7 +1847,7 @@ fn a_kick_that_lands_on_a_hound_is_remembered_with_its_kicker() {
             }
         }
         assert!(contact.is_some(), "the kick landed");
-        let seen = f.side.hounds.get(&h).and_then(|m| m.kick_seen(ls));
+        let seen = f.side().hounds.get(&h).and_then(|m| m.kick_seen(ls));
         if on {
             assert!(seen.is_some(), "on: the kicker remembered");
         } else {
@@ -1874,7 +1881,7 @@ fn guarded_carcass_scene(hunger: f64) -> (World, Flora, Fauna, u64, u64, Site, f
     assert!(ls_x - cx < keep && ls_x - 8.0 > keep, "the carcass inside the kept distance, the hound outside it");
     assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: a.body, mineral: 0.25, energy: 10.0 }));
     assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: a.body }));
-    f.side.hounds.entry(h).or_default().carcass = Some(site);
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(site); });
     let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
     animal_mut(&mut f, h).reserve = (1.0 - hunger) * cap;
     sees(&mut f, h, &[(ls, class::PREY)]);
@@ -1883,11 +1890,11 @@ fn guarded_carcass_scene(hunger: f64) -> (World, Flora, Fauna, u64, u64, Site, f
 }
 
 fn tactics_mut(f: &mut Fauna) -> &mut Tactics {
-    &mut f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics
+    &mut f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics
 }
 
 fn held_of(f: &Fauna, h: u64) -> (&'static str, Subject) {
-    f.side.hound_teach.get(&h).map(|t| (t.held, t.subject)).expect("a label")
+    f.side().hound_teach.get(&h).map(|t| (t.held, t.subject)).expect("a label")
 }
 
 /// **A fed hound gives up a carcass a kicker guards and holds off it as a hunt give-up shuns
@@ -1909,7 +1916,7 @@ fn a_fed_hound_gives_up_a_guarded_carcass_and_holds_off_it_for_the_shun() {
     let (held, subject) = held_of(&f, h);
     assert_eq!(held, "give_up");
     assert!(matches!(subject, Subject::Body { id, .. } if id == ls), "on the kicker: {subject:?}");
-    let m = f.side.hounds[&h];
+    let m = f.side().hounds[&h];
     assert_eq!(m.carcass, Some(site), "it keeps the carcass in mind");
     assert!(m.shuns(carcass_key(site), f.tick) && m.gave_up_tick == given_at, "shunned, resting off: {m:?}");
 
@@ -1940,13 +1947,13 @@ fn a_fed_hound_gives_up_a_guarded_carcass_and_holds_off_it_for_the_shun() {
     // The carcass only sensed, not known (the meal step's): given up the same.
     let (w, flora, mut f, h, ls, site, cx) = guarded_carcass_scene(0.0);
     tactics_mut(&mut f).wound_cost = 1e9;
-    f.side.hounds.entry(h).or_default().carcass = None;
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = None; });
     assert!(cx - 8.0 < f.config.hunt.carcass_scan_m, "the case needs the carcass in the scan");
     let act = decide(&mut f, &w, &flora, h);
     assert_eq!(act.feed, 0.0, "sensed only: not feeding: {act:?}");
     assert_eq!(held_of(&f, h).0, "give_up");
     assert!(matches!(held_of(&f, h).1, Subject::Body { id, .. } if id == ls));
-    assert!(f.side.hounds[&h].shuns(carcass_key(site), f.tick), "sensed only: shunned");
+    assert!(f.side().hounds[&h].shuns(carcass_key(site), f.tick), "sensed only: shunned");
 
     // The switch off: it walks to the guarded carcass.
     let (w, flora, mut f, h, _ls, _, _) = guarded_carcass_scene(0.0);
@@ -2044,7 +2051,7 @@ fn a_hound_at_the_lie_up_wound_starts_no_hunt_and_hunts_again_healed_under_the_r
     let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert!(f.side.hounds[&h].committed && f.side.hounds[&h].target == Some(calf), "unwounded: it commits");
+    assert!(f.side().hounds[&h].committed && f.side().hounds[&h].target == Some(calf), "unwounded: it commits");
 
     let (w, flora, mut f, [h, _], calf) = lone_calf_scene();
     let t = tac(&f);
@@ -2052,29 +2059,29 @@ fn a_hound_at_the_lie_up_wound_starts_no_hunt_and_hunts_again_healed_under_the_r
     animal_mut(&mut f, h).wound = t.lie_up_wound;
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    let m = f.side.hounds.get(&h).copied().unwrap_or_default();
+    let m = f.side().hounds.get(&h).copied().unwrap_or_default();
     assert_eq!(m.target, None, "lying up: no target: {m:?}");
     assert_eq!((f.ledger.hound_tests, f.ledger.pack_chases), (0, 0), "no test, no chase");
-    assert_eq!(f.side.hound_teach[&h].held, "rest");
+    assert_eq!(f.side().hound_teach[&h].held, "rest");
 
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
     animal_mut(&mut f, h).wound = t.hunt_again_wound - 1e-6;
     f.tick += period;
     sees(&mut f, h, &[(calf, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    let m = f.side.hounds[&h];
+    let m = f.side().hounds[&h];
     assert!(m.committed && m.target == Some(calf), "healed under the resume wound: it commits: {m:?}");
 
     // A family: not tested while lying up.
     let (w, flora, mut f, h, fam) = family_scene();
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.test_floor = f64::MIN;
     }
     let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
     animal_mut(&mut f, h).wound = tac(&f).lie_up_wound;
     sees(&mut f, h, &all);
     decide(&mut f, &w, &flora, h);
-    assert_eq!((f.side.hounds.get(&h).and_then(|m| m.target), f.ledger.hound_tests), (None, 0), "no test while lying up");
+    assert_eq!((f.side().hounds.get(&h).and_then(|m| m.target), f.ledger.hound_tests), (None, 0), "no test while lying up");
     animal_mut(&mut f, h).wound = 0.0;
     f.tick += 1;
     sees(&mut f, h, &all);
@@ -2100,7 +2107,7 @@ fn a_hound_lying_up_stays_barred_while_it_heals_between_the_thresholds() {
         f.tick += period;
         sees(&mut f, h, &[(calf, class::PREY)]);
         decide(&mut f, &w, &flora, h);
-        assert_eq!(f.side.hounds.get(&h).and_then(|m| m.target), None, "wound {wound}: still lying up");
+        assert_eq!(f.side().hounds.get(&h).and_then(|m| m.target), None, "wound {wound}: still lying up");
     }
     assert_eq!(f.ledger.hound_tests + f.ledger.pack_chases, 0);
 
@@ -2109,7 +2116,7 @@ fn a_hound_lying_up_stays_barred_while_it_heals_between_the_thresholds() {
         animal_mut(&mut f, h).wound = wound;
         sees(&mut f, h, &[(calf, class::PREY)]);
         decide(&mut f, &w, &flora, h);
-        assert_eq!(f.side.hounds[&h].target, Some(calf), "wound {wound}, never laid up: it hunts");
+        assert_eq!(f.side().hounds[&h].target, Some(calf), "wound {wound}, never laid up: it hunts");
     }
 }
 
@@ -2150,13 +2157,13 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     let ls = probe;
     sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert!(f.side.hounds[&h].committed && f.side.hounds[&h].target == Some(calf), "committed to the calf");
+    assert!(f.side().hounds[&h].committed && f.side().hounds[&h].target == Some(calf), "committed to the calf");
     f.lane(|cx| felt_kick(cx, h, ls));
     animal_mut(&mut f, h).wound = t.give_up_wound;
     f.tick += 1;
     sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);
     decide(&mut f, &w, &flora, h);
-    assert_eq!(f.side.hounds[&h].target, None, "given up");
+    assert_eq!(f.side().hounds[&h].target, None, "given up");
     let d = |f: &Fauna| {
         let (a, k) = (animal(f, h), animal(f, ls));
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, RING);

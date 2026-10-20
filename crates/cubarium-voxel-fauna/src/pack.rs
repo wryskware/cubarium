@@ -121,14 +121,14 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     // Calls count down; a pup at its independence age joins the pack.
     for i in 0..fauna.animals.len() {
         let t = table(fauna, &fauna.animals[i]);
-        let (core, animals) = fauna.split();
+        let (mut core, animals) = fauna.split();
         let a = &mut animals[i];
         let Some(m) = a.pack.as_mut() else { continue };
         m.calling_ticks = m.calling_ticks.saturating_sub(1);
         if m.pup && t.is_some_and(|t| a.age_ticks as f64 * DT >= t.independence_age_s) {
             m.pup = false;
-            core.ledger.pups_independent += 1;
-            if let (Some(r), Some(f)) = (&mut core.census_readout, a.founder) {
+            core.ledger_mut().pups_independent += 1;
+            if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
                 r.independent[f.index()] += 1;
             }
         }
@@ -281,7 +281,7 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             let condition = reserve_fraction(fauna, &giver);
             let surplus = condition >= t.provision_reserve_fraction;
             if condition < t.regurgitate_reserve_fraction {
-                fauna.ledger.provision_withheld_ticks += 1;
+                fauna.ledger_mut().provision_withheld_ticks += 1;
                 continue;
             }
             // VH-PUPS: one return feeds several pups. The tick's ration goes down the order,
@@ -309,7 +309,7 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 }
                 ration -= moved.organic;
                 let giver = fauna.animals[g].founder;
-                let l = &mut fauna.ledger;
+                let l = fauna.ledger_mut();
                 if surplus {
                     l.pup_regurgitated_surplus += moved.organic;
                 } else {
@@ -356,11 +356,11 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             }
             let (given, received) = pass_reserve(fauna, g, k, give, eff);
             ration -= given;
-            fauna.ledger.provision_given_organic += given;
+            fauna.ledger_mut().provision_given_organic += given;
             if let Some(f) = fauna.animals[g].founder {
-                fauna.ledger.provision_by_founder[f.index()] += given;
+                fauna.ledger_mut().provision_by_founder[f.index()] += given;
             }
-            fauna.ledger.provision_received_organic += received;
+            fauna.ledger_mut().provision_received_organic += received;
             if !(ration > 0.0) {
                 break;
             }
@@ -387,7 +387,7 @@ pub(crate) fn pass_reserve(fauna: &mut crate::live::Cx<'_>, g: usize, k: usize, 
         p.energy += taken.energy - lost_energy;
     }
     fauna.animals[g].gut.mineral += lost_mineral;
-    crate::step::book_provision_loss(fauna, lost_organic, lost_energy);
+    crate::step::book_provision_loss(fauna.ledger_mut(), lost_organic, lost_energy);
     (taken.organic, taken.organic - lost_organic)
 }
 
@@ -1084,9 +1084,9 @@ fn close_in(
     let stand = jaw + t.stand_off_reach_fraction * reach;
     let near = (jaw - radii).max(0.0);
     let step = (manifest.cruise_m_per_s * manifest.controller_period_s).max(1e-9);
-    fauna.ledger.pack_close_in_samples += 1;
+    fauna.ledger_mut().pack_close_in_samples += 1;
     if d < near {
-        fauna.ledger.pack_step_offs += 1;
+        fauna.ledger_mut().pack_step_offs += 1;
         let away = if d > 1e-9 { (-dx).atan2(-dz) } else { a.pose.heading_rad };
         return Some(head(a, away, ((stand - d) / step).min(1.0), 1.0));
     }
@@ -1096,7 +1096,7 @@ fn close_in(
         let most = crate::vigil::stalk(fauna, a, o, d, 1.0).unwrap_or(1.0);
         ((d - stand) / step).clamp(0.0, most.max(0.0))
     } else {
-        fauna.ledger.pack_pivots += 1;
+        fauna.ledger_mut().pack_pivots += 1;
         0.0
     };
     Some(Actions {
@@ -1122,7 +1122,7 @@ fn close_in(
 /// up); the chase's stop distance (half its length) held them on the wrong level.
 #[allow(clippy::too_many_arguments)]
 fn level_step(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     founder: crate::Founder,
     a: &Animal,
@@ -1493,13 +1493,13 @@ fn draw_step(
         if let Some((id, modes)) = drawn.filter(|d| Some(d.0) != before) {
             for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
                 if modes & bit != 0 {
-                    fauna.ledger.pack_draws_by_sense[k] += 1;
+                    fauna.ledger_mut().pack_draws_by_sense[k] += 1;
                 }
             }
             crate::perception::approach(fauna, a.id, id);
         }
         if scent && !before_scent {
-            fauna.ledger.pack_draws_by_sense[3] += 1;
+            fauna.ledger_mut().pack_draws_by_sense[3] += 1;
         }
         if let Some(p) = fauna.pack_mut(own) {
             p.drawn = drawn.map(|d| d.0);
@@ -1767,7 +1767,7 @@ fn choose(
         let pr = if switching { prospect_of(fauna, i, &o, k, n, ring, false) } else { prospect(fauna, i, &o, k, n, ring) };
         if pr < t.select_min_prospect || !(pr > 0.0) {
             if !switching {
-                fauna.ledger.pack_declined += 1;
+                fauna.ledger_mut().pack_declined += 1;
             }
             continue;
         }
@@ -1838,14 +1838,14 @@ fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, c: Choice, was_dr
         p.abandoned = None;
         drawn = p.drawn.take().is_some() || was_drawn;
     }
-    fauna.ledger.pack_chases += 1;
+    fauna.ledger_mut().pack_chases += 1;
     for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
         if c.modes & bit != 0 {
-            fauna.ledger.pack_chases_by_sense[k] += 1;
+            fauna.ledger_mut().pack_chases_by_sense[k] += 1;
         }
     }
     if drawn {
-        fauna.ledger.pack_draw_chases += 1;
+        fauna.ledger_mut().pack_draw_chases += 1;
     }
     crate::perception::approach(fauna, a.id, c.id);
     fauna.side.percepts.entry(a.id).or_default().set_focus(c.id, now);
@@ -1891,7 +1891,7 @@ pub(crate) fn steer(
 
 /// CONTRACTS: what the tactic's answer was for, as a Veilhound intent name (the label its
 /// intent record takes; read by no rule).
-fn hint(fauna: &mut FaunaCore, id: u64, intent: &'static str) {
+fn hint(fauna: &mut crate::live::Cx<'_>, id: u64, intent: &'static str) {
     fauna.side.pack_hint.insert(id, intent);
 }
 
@@ -2207,7 +2207,7 @@ fn tactic(
 
     let now = fauna.tick;
     if a.eating || a.emergency {
-        fauna.ledger.pack_hungry_samples += 1;
+        fauna.ledger_mut().pack_hungry_samples += 1;
     }
     let adults: Vec<Animal> = fauna
         .animals
@@ -2238,7 +2238,7 @@ fn tactic(
                 if let Some(ts) = rec.target_site {
                     if carrion_at(ts) > 0.0 {
                         killed = true;
-                        fauna.ledger.pack_chase_kills += 1;
+                        fauna.ledger_mut().pack_chase_kills += 1;
                         if let Some(old) = rec.feast.filter(|&f| f != ts) {
                             let eaten = rec.feast_eaten;
                             fauna.log_pack_event(crate::PackEvent::FeastEnd {
@@ -2351,7 +2351,7 @@ fn tactic(
                         prospect(fauna, i, &o, &k, n, ring) < t.break_off_below
                     }));
                 if unreachable {
-                    fauna.ledger.pack_out_of_reach += 1;
+                    fauna.ledger_mut().pack_out_of_reach += 1;
                 }
                 keep = !(late || spent || out || lost || broke);
                 stood = !keep && (late || broke);
@@ -2362,14 +2362,14 @@ fn tactic(
                     }
                 } else {
                     let why = if broke {
-                        fauna.ledger.pack_break_offs += 1;
+                        fauna.ledger_mut().pack_break_offs += 1;
                         crate::ChaseEnd::BrokeOff
                     } else if late {
                         crate::ChaseEnd::Late
                     } else if spent {
                         crate::ChaseEnd::Spent
                     } else if lost {
-                        fauna.ledger.pack_targets_lost += 1;
+                        fauna.ledger_mut().pack_targets_lost += 1;
                         crate::ChaseEnd::Lost
                     } else {
                         crate::ChaseEnd::Trespass
@@ -2422,7 +2422,7 @@ fn tactic(
                 if floor.is_finite() {
                     let (better, _) = choose(fauna, i, view, own, founder, &t, &geometry, &h, manifest.cruise_m_per_s, n, ring, Some(tid), floor, Weigh::Switch { within_m });
                     if let Some(c) = better {
-                        fauna.ledger.pack_switches += 1;
+                        fauna.ledger_mut().pack_switches += 1;
                         fauna.log_pack_event(crate::PackEvent::ChaseEnd { tick: now, pack: own, why: crate::ChaseEnd::Switched, target: tid, by: a.id });
                         commit(fauna, i, own, c, false, n, Some(tid), Some(current), ring);
                     }
@@ -2540,7 +2540,7 @@ fn tactic(
         None
     };
     if draw_go.is_some() {
-        fauna.ledger.pack_draw_lead_samples += 1;
+        fauna.ledger_mut().pack_draw_lead_samples += 1;
     }
 
     // STRIKE, the last metres ([`close_in`]): close in on its target, on its level, a member
@@ -2669,7 +2669,7 @@ fn tactic(
     // While its pack is drawn, a hungry member follows the draw's leader.
     let drawn_by = if joins { drawn_leader(fauna, own, &rec, &adults, a.id) } else { None };
     if drawn_by.is_some() {
-        fauna.ledger.pack_draw_follow_samples += 1;
+        fauna.ledger_mut().pack_draw_follow_samples += 1;
     }
 
     // Together between hunts: an idle adult walks back to within `follow_radius_m` of the
@@ -2767,7 +2767,7 @@ pub(crate) fn carcass_yield<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usi
         match nearest {
             Some((d, _, _)) if d <= cfg.carcass_yield_radius_m => {
                 fauna.me_mut(i).yielding = true;
-                fauna.defer(|f| f.ledger.carcass_yields += 1);
+                fauna.defer(|f| f.ledger_mut().carcass_yields += 1);
             }
             _ => return None,
         }

@@ -91,10 +91,10 @@ fn found(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
 fn run(fauna: &mut Fauna, world: &mut World, flora: &mut Flora, n: u64) -> Vec<(u64, Option<u64>)> {
     let mut opened = Vec::new();
     for _ in 0..n {
-        let before: Vec<(u64, bool)> = fauna.animals.iter().map(|a| (a.id, a.reproduction.escrow.is_some())).collect();
+        let before: Vec<(u64, bool)> = fauna.animals().iter().map(|a| (a.id, a.reproduction.escrow.is_some())).collect();
         let tick = world.tick();
         fauna.step_with(world, flora, 1);
-        for a in &fauna.animals {
+        for a in fauna.animals() {
             let was = before.iter().find(|b| b.0 == a.id).is_some_and(|b| b.1);
             if a.reproduction.escrow.is_some_and(|e| e.ticks == 1) && !was {
                 opened.push((tick, a.pack.map(|m| m.pack)));
@@ -151,7 +151,7 @@ fn a_successor_breeder_does_not_breed_again_in_the_packs_year() {
     let first = run(&mut fauna, &mut world, &mut flora, 200);
     assert_eq!(first.len(), 1, "fixture: one conception early in the window: {first:?}");
     let old = fauna.pack(pack).unwrap().breeder.unwrap();
-    let next = fauna.animals.iter().find(|a| a.pack.is_some_and(|m| m.pack == pack && !m.pup) && a.id != old).unwrap().id;
+    let next = fauna.animals().iter().find(|a| a.pack.is_some_and(|m| m.pack == pack && !m.pup) && a.id != old).unwrap().id;
     fauna.pack_mut(pack).unwrap().breeder = Some(next);
     let rest = run(&mut fauna, &mut world, &mut flora, yt / 2 - 220);
     assert!(rest.is_empty(), "the successor conceived in the pack's year: {rest:?}");
@@ -443,7 +443,7 @@ fn a_breeder_conceiving_away_from_its_den_gives_birth_at_its_den() {
     assert!(fauna.ledger.pups_born > born0, "fixture: the litter is born");
     let radius = fauna.config.founder(C).pack.unwrap().den_radius_m;
     let (bx, bz) = (animal(&fauna, b).pose.x, animal(&fauna, b).pose.z);
-    let pups: Vec<(f64, f64)> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).map(|a| (a.pose.x, a.pose.z)).collect();
+    let pups: Vec<(f64, f64)> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).map(|a| (a.pose.x, a.pose.z)).collect();
     assert!(!pups.is_empty(), "fixture: pups");
     for (x, z) in pups {
         let (dx, dz) = crate::pose::wrapped_delta(x, z, cx, cz, 48.0 * VOXEL_M);

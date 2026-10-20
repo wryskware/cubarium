@@ -46,7 +46,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, z: f64, heading: f64) -> u
         Command::IntroduceAloft { pose: Pose { x, z, heading_rad: heading, y_m: SURFACE_M + UP_M }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     // Flying, not wedged (an introduced body starts still).
     a.still_ticks = 0;
@@ -55,7 +55,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, z: f64, heading: f64) -> u
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// The eye height of the bellwing as placed: the beacons are put there, so a beacon `d` to
@@ -92,7 +92,7 @@ fn reading(fauna: &Fauna, id: u64) -> crate::perception::LightReading {
 }
 
 fn put(fauna: &mut Fauna, id: u64, x: f64) {
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.x = x;
     a.pose.z = LANE_Z;
     a.still_ticks = 0;
@@ -232,7 +232,7 @@ fn a_naive_bellwing_approaches_a_still_lit_lure() {
         let lj = introduce(fauna, &world, LJ, StartingStores::FULL);
         place(fauna, lj, MID_X + 2.5, LANE_Z, WEST);
         drive(fauna, lj, 0.0, false);
-        let a = animal_mut(fauna, lj);
+        let mut a = animal_mut(fauna, lj);
         a.pose.y_m = SURFACE_M;
         a.state = State::Resting;
         a.rest = None;
@@ -257,10 +257,11 @@ fn a_naive_bellwing_approaches_a_still_lit_lure() {
     fauna.beacons.fixed(&world.view(), &flora.view(), vec![glowcap]);
     let n = (0..200).find(|&n| cyan_after(&c, n) < c.light.expect_min).expect("falls under the floor");
     for _ in 0..n {
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.pose.x = glowcap.x;
         a.pose.z = glowcap.z;
         a.still_ticks = 0;
+        drop(a);
         assert!(steer(&mut fauna, &world, &flora, bw, 0.0).is_some(), "inspecting the glowcap");
         fauna.tick += cubarium_voxel::ticks_at_least_one(c.light.visit_s);
         let _ = steer(&mut fauna, &world, &flora, bw, 0.0);
@@ -357,10 +358,11 @@ fn a_moving_body_looms_only_while_it_closes_in() {
         let g = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
         place(&mut fauna, g, MID_X + d, LANE_Z, heading);
         drive(&mut fauna, g, 0.0, false);
-        let a = animal_mut(&mut fauna, g);
+        let mut a = animal_mut(&mut fauna, g);
         a.pose.y_m = SURFACE_M;
         a.still_ticks = 0;
         a.speed_m_s = speed;
+        drop(a);
         let got = steer(&mut fauna, &world, &flora, bw, 1.0);
         (got, fauna.ledger.loom_samples[BW.index()])
     };

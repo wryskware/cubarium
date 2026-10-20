@@ -260,7 +260,7 @@ impl Rove {
 /// the actions: the leg's heading at the heuristic's own pace. `period_s` is the body's
 /// controller period, `ring` the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn search(fauna: &mut FaunaCore, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
+pub(crate) fn search(fauna: &mut crate::Fauna, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
     fauna.lane(|cx| Own::run(cx, i, |o| search_own(o, actions, seek, period_s, ring)))
 }
 
@@ -383,7 +383,7 @@ pub(crate) fn turned_back_own(o: &mut Own<'_>, period_s: f64, ring: f64) {
 /// next one turns at least square to it — so a leg never tugs against the layer that
 /// overrode it.
 #[cfg(test)]
-pub(crate) fn overridden(fauna: &mut FaunaCore, id: u64) {
+pub(crate) fn overridden(fauna: &mut crate::Fauna, id: u64) {
     let _ = Own::run_id(fauna, id, overridden_own);
 }
 
@@ -403,10 +403,6 @@ impl FaunaCore {
         self.controllers.seek(id)
     }
 
-    /// HUNGRY-SEARCH: the leg a body is on, `(heading radians, tick it lapses)`, if any.
-    pub fn search_leg(&self, id: u64) -> Option<(f64, u64)> {
-        self.side.rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
-    }
 
     /// LEADS-PAY's readout: the leads given up per lineage, indexed by
     /// [`crate::Founder::index`] (session state, not saved).
@@ -414,12 +410,21 @@ impl FaunaCore {
         self.lead_give_ups
     }
 
-    /// LEADS-PAY: the seconds body `id` has steered by leads since its last taste.
-    pub fn lead_seconds(&self, id: u64) -> f64 {
-        self.side.rove.get(&id).map_or(0.0, |r| r.lead_s)
-    }
 }
 
 #[cfg(test)]
 #[path = "rove_tests.rs"]
 mod rove_tests;
+
+/// ECS-S8b: the readouts of the side state, over the frozen view.
+impl crate::Fauna {
+    /// HUNGRY-SEARCH: the leg a body is on, `(heading radians, tick it lapses)`, if any.
+    pub fn search_leg(&self, id: u64) -> Option<(f64, u64)> {
+        self.side().rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
+    }
+
+    /// LEADS-PAY: the seconds body `id` has steered by leads since its last taste.
+    pub fn lead_seconds(&self, id: u64) -> f64 {
+        self.side().rove.get(&id).map_or(0.0, |r| r.lead_s)
+    }
+}

@@ -147,7 +147,7 @@ fn found_pack(fauna: &mut Fauna, world: &World, den: Site, stores: StartingStore
 /// A pack's members, by id.
 fn members(fauna: &Fauna, pack: u64) -> Vec<u64> {
     fauna
-        .animals
+        .animals()
         .iter()
         .filter(|a| a.pack.is_some_and(|m| m.pack == pack))
         .map(|a| a.id)
@@ -189,7 +189,7 @@ fn chorister_hits(fauna: &Fauna) -> u64 {
 /// The choristers alive, by id.
 fn choristers(fauna: &Fauna) -> Vec<u64> {
     fauna
-        .animals
+        .animals()
         .iter()
         .filter(|a| a.founder == Some(C))
         .map(|a| a.id)
@@ -677,7 +677,7 @@ fn litters(
         seen = now;
         let b = breeder(fauna);
         for a in fauna
-            .animals
+            .animals()
             .iter()
             .filter(|a| a.founder == Some(C) && Some(a.id) != b)
         {

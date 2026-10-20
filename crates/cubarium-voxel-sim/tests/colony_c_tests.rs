@@ -156,7 +156,7 @@ fn saved_colony() -> (Sim, Vec<u64>, Vec<u8>, Vec<u8>) {
     load_up(&mut sim, ids[1]);
     sim.step();
     let save = sim.fauna().save();
-    let core = sim.fauna().core().save_core_only();
+    let core = sim.fauna().save_core_only();
     (sim, ids, save, core)
 }
 
@@ -198,7 +198,7 @@ fn make_colonist_refuses_a_non_founder_body_and_takes_a_body_placed_since_the_ti
     assert!(sim.fauna().view().animals.iter().any(|a| a.id == ids[0] && a.founder.is_none()), "fixture: a body with no lineage");
     assert!(sim.make_colonist(ids[0]).is_err(), "a body with no founder lineage is refused");
     assert!(colonists(sim.fauna()).is_empty());
-    assert!(sim.fauna().save() == sim.fauna().core().save_core_only(), "a refusal leaves nothing to save");
+    assert!(sim.fauna().save() == sim.fauna().save_core_only(), "a refusal leaves nothing to save");
     // A body placed between ticks has no entity until the next sync; make_colonist gives it one.
     let placed = sim.with_layers_mut(|w, _, fa| {
         assert!(fa.apply(w, FaunaCommand::IntroduceFounder { x: 20, z: 4, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
@@ -236,8 +236,8 @@ fn a_colonist_that_dies_leaves_no_colony_state() {
     assert_eq!(left, 0, "an entity still holds a Colonist");
     sim.step();
     assert_eq!(pass(&mut sim).colonists, 0);
-    assert!(sim.fauna().save() == sim.fauna().core().save_core_only(), "nothing left to save");
-    assert!(sim.fauna().clone().save() == sim.fauna().core().save_core_only(), "nor in a clone");
+    assert!(sim.fauna().save() == sim.fauna().save_core_only(), "nothing left to save");
+    assert!(sim.fauna().clone().save() == sim.fauna().save_core_only(), "nor in a clone");
 }
 
 // ------------------------------------------------------------------ pending bytes, refusals
@@ -280,7 +280,7 @@ fn a_colonist_without_its_body_is_dropped() {
     let (_, blob) = split(&save, &core);
     sim.with_layers_mut(|w, fl, fa| cubarium_voxel_sim::edit::Edit::new(w, fl, fa).remove_animal(ids[1])).unwrap();
     sim.step();
-    let without = sim.fauna().core().save_core_only();
+    let without = sim.fauna().save_core_only();
     let bytes = join(&without, &blob);
     let mut bare = Fauna::load(&bytes).expect("the animal layer reads");
     assert!(cubarium_voxel_colony::install(&mut bare).is_ok(), "a colonist with no body is dropped, not refused");
@@ -342,7 +342,7 @@ fn a_colonists_world_is_the_same_at_one_thread_and_four() {
                 assert!(one.fauna().save() == four.fauna().save(), "overlap {overlap} tick {tick}: the layers differ at 1 and 4 threads");
             }
         }
-        assert!(one.fauna().save() != one.fauna().core().save_core_only(), "fixture: the colony state is in the save");
+        assert!(one.fauna().save() != one.fauna().save_core_only(), "fixture: the colony state is in the save");
         assert_eq!(colonist(one.fauna(), ids[0]), colonist(four.fauna(), ids[0]));
     }
 }

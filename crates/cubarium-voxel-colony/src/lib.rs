@@ -27,8 +27,8 @@ use std::sync::Arc;
 use bevy_ecs::prelude::{Component, Resource};
 use bevy_ecs::system::{Query, ResMut, SystemParam};
 use bevy_ecs::world::World as EcsWorld;
-use cubarium_voxel_fauna::ecs::{AnimalId, IdIndex};
-use cubarium_voxel_fauna::{Fauna, FaunaCore, SaveExt};
+use cubarium_voxel_fauna::ecs::{AnimalId, IdIndex, Roster};
+use cubarium_voxel_fauna::{Fauna, SaveExt};
 use serde::{Deserialize, Serialize};
 
 /// The name the colony's state is saved under in the animal layer's snapshot.
@@ -315,7 +315,7 @@ struct StoreIn {
 /// roster since the last barrier is not saved: its components go with it at the barrier.)
 fn body_records(world: &EcsWorld) -> Vec<BodyRecord> {
     let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs)>() else { return Vec::new() };
-    let roster = world.resource::<FaunaCore>().view().animals;
+    let roster = world.resource::<Roster>().animals();
     let mut out: Vec<BodyRecord> = q
         .iter(world)
         .filter(|(id, ..)| roster.binary_search_by_key(&id.0, |a| a.id).is_ok())

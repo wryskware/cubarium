@@ -259,11 +259,11 @@ fn readings_off_live_beacons_equal_a_fresh_builds_with_animals_feeding() {
             let founder = if k % 2 == 0 { Founder::Bellwing } else { Founder::Capgnawer };
             let (x, z) = (2 + 3 * k, (k * 5) % D);
             if fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder, stores: StartingStores::HUNGRY, heading_rad: 0.0 }) {
-                let id = fauna.animals.last().unwrap().id;
+                let id = fauna.animals().last().unwrap().id;
                 fauna.set_controller(id, crate::heuristic(founder, teachers));
             }
         }
-        assert!(fauna.animals.len() >= 4, "fixture: animals");
+        assert!(fauna.animals().len() >= 4, "fixture: animals");
         let nf = fauna.config.scent.nectar_full;
         for tick in 0..80 {
             if tick % 3 == 0 {
@@ -278,7 +278,7 @@ fn readings_off_live_beacons_equal_a_fresh_builds_with_animals_feeding() {
                 fresh.beacons = Beacons::default();
                 fresh.beacons.refresh(&view, &fv, nf);
                 assert_same(&fauna.beacons, &fresh.beacons, &mut rng, &format!("seed {seed} tick {tick}"));
-                for a in &fauna.animals {
+                for a in fauna.animals() {
                     let what = format!("seed {seed} tick {tick} body {}", a.id);
                     assert_eq!(light_reading(&fauna, a, &view, 0.8), light_reading(&fresh, a, &view, 0.8), "{what}: light");
                     let Some(eye) = eye_of(&fauna.config, a, V) else { continue };

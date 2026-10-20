@@ -128,6 +128,16 @@ pub enum Placed {
     Eggs { site: Site, eggs: u32 },
 }
 
+/// **The bodies a set-down hands back** (ECS-S8b): a lifted body and its riders, with the
+/// ids they had, to re-enter the layer at the edit's sync point ([`Fauna::set_down_body`],
+/// [`Fauna::restore`], [`Fauna::restore_copy`]); `pack` when the body is a pack member, whose
+/// pack runs its succession after.
+#[must_use]
+pub(crate) struct Reentry {
+    bodies: Vec<Animal>,
+    pack: bool,
+}
+
 /// **A body held off the world** ([`Fauna::lift_body`]): its whole state, its riders, its
 /// controller and its percept and place records, and its pack's record when the lift
 /// emptied the pack. It does not step. Not saved: a save while it is held saves a copy back
@@ -323,7 +333,7 @@ impl FaunaCore {
 }
 
 /// **The edits' body writes** (ECS-S8a): in a lane (`crate::live`); the layer's edit API
-/// ([`FaunaCore::place_body`] and the rest, below) runs each on an out-of-tick lane.
+/// ([`crate::Fauna::place_body`] and the rest, below) runs each in a lane between ticks.
 impl crate::live::Cx<'_> {
     fn index_of(&self, id: u64) -> Option<usize> {
         self.animals.binary_search_by_key(&id, |a| a.id).ok()
@@ -422,7 +432,7 @@ impl crate::live::Cx<'_> {
             a.attached = Some(Attachment { host: h });
             a.site = site;
             a.pose = pose;
-            self.ledger.riders_attached += 1;
+            self.ledger_mut().riders_attached += 1;
         }
         let pack_id = match pack {
             None => None,
@@ -545,7 +555,7 @@ impl crate::live::Cx<'_> {
             return Err(format!("the {} lineage bears live young", lineage.name()));
         }
         if rule.dormant {
-            return if self.bury_clutch(world, site, lineage, 1) { Ok(1) } else { Err("the bank refused the egg".into()) };
+            return if self.apply().bury_clutch(world, site, lineage, 1) { Ok(1) } else { Err("the bank refused the egg".into()) };
         }
         let ground = flora.view().ground_at(site);
         let fits = match self.config.founder(lineage).egg_site {
@@ -579,10 +589,10 @@ impl crate::live::Cx<'_> {
             face: None,
             temperament: None,
         });
-        self.ledger.eggs_buried += 1;
-        self.ledger.introduced_organic_in += organic;
-        self.ledger.introduced_mineral_in += mineral;
-        self.ledger.introduced_energy_in += energy;
+        self.ledger_mut().eggs_buried += 1;
+        self.ledger_mut().introduced_organic_in += organic;
+        self.ledger_mut().introduced_mineral_in += mineral;
+        self.ledger_mut().introduced_energy_in += energy;
         Ok(1)
     }
 
@@ -593,7 +603,7 @@ impl crate::live::Cx<'_> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
         let a = self.animals.remove(i);
         self.controllers.take(id);
-        self.book_removed(&a);
+        self.ledger_mut().book_removed(&a);
         self.free_riders(&a, None);
         self.forget_body(id);
         self.side.place_memory.remove(&id);
@@ -617,9 +627,9 @@ impl crate::live::Cx<'_> {
             out.2 += c.energy;
             false
         });
-        self.ledger.removed_organic_out += out.0;
-        self.ledger.removed_mineral_out += out.1;
-        self.ledger.removed_energy_out += out.2;
+        self.ledger_mut().removed_organic_out += out.0;
+        self.ledger_mut().removed_mineral_out += out.1;
+        self.ledger_mut().removed_energy_out += out.2;
         eggs
     }
 
@@ -652,7 +662,7 @@ impl crate::live::Cx<'_> {
         }
         let mut animal = self.animals.remove(i);
         if animal.attached.take().is_some() {
-            self.ledger.riders_freed += 1;
+            self.ledger_mut().riders_freed += 1;
         }
         let mut riders = Vec::new();
         self.animals.retain(|a| {
@@ -675,9 +685,9 @@ impl crate::live::Cx<'_> {
                 lifted.memory.push((a.id, m));
             }
             self.forget_body(a.id);
-            self.ledger.removed_organic_out += a.stored_organic();
-            self.ledger.removed_mineral_out += a.stored_mineral();
-            self.ledger.removed_energy_out += a.stored_energy();
+            self.ledger_mut().removed_organic_out += a.stored_organic();
+            self.ledger_mut().removed_mineral_out += a.stored_mineral();
+            self.ledger_mut().removed_energy_out += a.stored_energy();
         }
         if let Some(m) = animal.pack {
             let record = self.pack(m.pack).copied();
@@ -691,7 +701,7 @@ impl crate::live::Cx<'_> {
 
     /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
     /// reason, nothing changed) where its lineage could not be at that size.
-    pub(crate) fn set_down_body(&mut self, world: &World, mut lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
+    pub(crate) fn set_down_body(&mut self, world: &World, mut lifted: Lifted, spot: Spot) -> Result<(u64, Reentry), (Lifted, String)> {
         if crate::anchored(&lifted.animal) {
             return Err((lifted, "anchored bodies must be placed through place_colony".into()));
         }
@@ -713,20 +723,20 @@ impl crate::live::Cx<'_> {
     }
 
     /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
-    /// records reinserted and booked `introduced_*_in`. Its id.
-    pub(crate) fn restore(&mut self, lifted: Lifted) -> u64 {
+    /// records reinserted and booked `introduced_*_in`. Its id, and the bodies to re-enter.
+    pub(crate) fn restore(&mut self, lifted: Lifted) -> (u64, Reentry) {
         let Lifted { animal, riders, controllers, percepts, memory, pack } = lifted;
-        self.restore_parts(animal, &riders, &percepts, &memory, pack);
+        let back = self.restore_parts(animal, &riders, &percepts, &memory, pack);
         for (id, c) in controllers {
             self.controllers.set(id, c);
         }
-        animal.id
+        (animal.id, back)
     }
 
     /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
     /// layer gets the body as it was, with no controller. Meant for a clone being saved.
-    pub(crate) fn restore_copy(&mut self, lifted: &Lifted) {
-        self.restore_parts(lifted.animal, &lifted.riders, &lifted.percepts, &lifted.memory, lifted.pack);
+    pub(crate) fn restore_copy(&mut self, lifted: &Lifted) -> Reentry {
+        self.restore_parts(lifted.animal, &lifted.riders, &lifted.percepts, &lifted.memory, lifted.pack)
     }
 
     fn restore_parts(
@@ -736,7 +746,7 @@ impl crate::live::Cx<'_> {
         percepts: &[(u64, Percept)],
         memory: &[(u64, crate::step::places::Memory)],
         pack: Option<PackRecord>,
-    ) {
+    ) -> Reentry {
         if let Some(p) = pack
             && self.pack(p.id).is_none()
         {
@@ -744,13 +754,12 @@ impl crate::live::Cx<'_> {
             self.packs.insert(at, p);
         }
         for a in std::iter::once(animal).chain(riders.iter().copied()) {
-            if let (Some(r), Some(f)) = (&mut self.census_readout, a.founder) {
+            if let (Some(r), Some(f)) = (self.census_readout_mut(), a.founder) {
                 r.introduced[f.index()] += 1;
             }
-            self.ledger.introduced_organic_in += a.stored_organic();
-            self.ledger.introduced_mineral_in += a.stored_mineral();
-            self.ledger.introduced_energy_in += a.stored_energy();
-            self.insert(a);
+            self.ledger_mut().introduced_organic_in += a.stored_organic();
+            self.ledger_mut().introduced_mineral_in += a.stored_mineral();
+            self.ledger_mut().introduced_energy_in += a.stored_energy();
         }
         for (id, p) in percepts {
             self.side.percepts.insert(*id, *p);
@@ -758,9 +767,10 @@ impl crate::live::Cx<'_> {
         for (id, m) in memory {
             self.side.place_memory.insert(*id, *m);
         }
-        if animal.pack.is_some() {
-            crate::pack::succession(self);
-        }
+        // ECS-S8b: the bodies keep the ids they had, below the newest, which a lane does not
+        // take (only a new body enters one): they re-enter at the edit's sync point, and the
+        // pack's succession runs after, over every body ([`Reentry`]).
+        Reentry { bodies: std::iter::once(animal).chain(riders.iter().copied()).collect(), pack: animal.pack.is_some() }
     }
 
     /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,
@@ -773,10 +783,10 @@ impl crate::live::Cx<'_> {
         let a = self.animals[i];
         let founder = a.founder.ok_or("not a founder body")?;
         let stance = self.stance(&world.view(), founder, a.body, spot, a.pose.heading_rad)?;
-        let (core, animals) = self.split();
+        let (mut core, animals) = self.split();
         let a = &mut animals[i];
         if a.attached.take().is_some() {
-            core.ledger.riders_freed += 1;
+            core.ledger_mut().riders_freed += 1;
         }
         place_at(a, &stance);
         let (site, pose) = (a.site, a.pose);
@@ -789,8 +799,8 @@ impl crate::live::Cx<'_> {
     }
 }
 
-/// The edit API (module note): each edit on an out-of-tick lane (ECS-S8a, `crate::live`).
-impl FaunaCore {
+/// The edit API (module note): each edit in a lane between ticks (ECS-S8a, S8b: `crate::live`).
+impl crate::Fauna {
     /// **Place an animal** of `founder` at `spot` as `spec` says (module note): its id and
     /// pack, or the eggs laid; `Err` with the reason, nothing changed. `flora` is read for an
     /// egg's site (litter, film, fungus). The lineage's controller is installed when a
@@ -861,19 +871,36 @@ impl FaunaCore {
     /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
     /// reason, nothing changed) where its lineage could not be at that size.
     pub fn set_down_body(&mut self, world: &World, lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
-        self.lane(|cx| cx.set_down_body(world, lifted, spot))
+        let (id, back) = self.lane(|cx| cx.set_down_body(world, lifted, spot))?;
+        self.reenter(back);
+        Ok(id)
     }
 
     /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
     /// records reinserted and booked `introduced_*_in`. Its id.
     pub fn restore(&mut self, lifted: Lifted) -> u64 {
-        self.lane(|cx| cx.restore(lifted))
+        let (id, back) = self.lane(|cx| cx.restore(lifted));
+        self.reenter(back);
+        id
     }
 
     /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
     /// layer gets the body as it was, with no controller. Meant for a clone being saved.
     pub fn restore_copy(&mut self, lifted: &Lifted) {
-        self.lane(|cx| cx.restore_copy(lifted))
+        let back = self.lane(|cx| cx.restore_copy(lifted));
+        self.reenter(back);
+    }
+
+    /// **A set-down's bodies back in the layer** (ECS-S8b): their rows into the frozen roster
+    /// at their own ids, then the sync point that gives each its entity, with the side entries
+    /// the set-down wrote for it; then, for a pack member, the pack's succession over every
+    /// body, as the set-down ran it after the bodies were back.
+    fn reenter(&mut self, back: Reentry) {
+        let Reentry { bodies, pack } = back;
+        self.with_parts(|core, b| b.reenter(core, bodies));
+        if pack {
+            self.lane(|cx| crate::pack::succession(cx));
+        }
     }
 
     /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,

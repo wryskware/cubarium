@@ -1,27 +1,36 @@
 //! WATER-RASTER (2026-10-20, `design/render-architecture-2026-10-20.md` §1.3): the render
 //! core's water drawn from rastered surfaces, on either primary, after the life passes.
 //!
-//! 1. **Build** (`rcore_water_pass.wgsl`'s `waterBuild`, whenever the water was uploaded, the
+//! 1. **Build** (`rcore_water_pass.wgsl`'s `waterPrep`, `waterCount`, `waterAlloc`,
+//!    `waterEmit`, for the chunks of 16 x 16 columns the water changed in, every chunk when the
 //!    slicer moved or the falling-water look changed): every face of RC-WATER's water volume
-//!    open to air, one quad a cell face, appended on the GPU over the 4^3 bricks holding water;
-//!    the head of the buffer is the raster's indirect draw.
+//!    open to air, one quad a cell face, over the 4^3 bricks holding water. Each chunk's quads
+//!    are a range of one pool and a draw of its own (one multi-draw); a chunk that outgrows its
+//!    range takes a bigger one from the pool's tail, and a pool too small for the faces grows
+//!    from a read-back of the counts that never waits (WATER-SPEED: Astra's D3 and R2). Until
+//!    it has, a chunk whose faces found no room keeps drawing its last whole build, so no
+//!    water goes missing and pops back (WATER-SPEED-FIX).
 //! 2. **Raster** (`mesh_water.wgsl`): the quads into a visibility layer at the primary's
 //!    samples (the mesh's own count, or 4 on the ray primary, 1 with its antialiasing off),
 //!    depth-tested against the terrain: the mesh primary's depth buffer, or a fresh one whose
 //!    fragments behind the ray primary's view depth are dropped. Every ring lap in view.
-//! 3. **Shade** (`waterShade`, every pixel, over storage-buffer copies of the core's images:
-//!    the world's inputs leave a pass two images): each distinct entry texel among a pixel's
-//!    samples walked from where the raster met it with RC-WATER's functions, its surface terms
-//!    worked once a workgroup (they depend on the texel alone, but for the mirror's share), the
-//!    mirror traced along each sample's own reflected ray (the 3x3 reference does; once a pixel
-//!    left the reflections' silhouettes aliased past the parity bound), a hit's shade worked
-//!    once a workgroup, each sample's water laid over its own floor colour, the pixel the
-//!    coverage-weighted mean, the life layer over it where it is in front of the surface. A
-//!    pixel that needs more (more than two entry texels or planes, a floor texel no mesh pass
-//!    shaded nearby, life under the surface, a third mirror texel) is listed for
-//!    **`waterExtra`** (indirect), which does every case. They write the final colour (copied
-//!    into the core's), the centre colour with its water, the water's view depth and the
-//!    surface (the bloom's emitter light through the water; the wet flag).
+//! 3. **Shade** (`waterShade`, every pixel, reading the core's images directly where the
+//!    device has the sampled images to spare, else storage-buffer copies of them: the world's
+//!    inputs leave a pass two images): the pixel's water walked once from the first entry the
+//!    raster met with RC-WATER's functions; the surface terms of each distinct entry texel
+//!    (up to four on one face plane) worked once a workgroup (they depend on the texel alone,
+//!    but for the mirror's share); the mirror traced along each sample's own reflected ray
+//!    (the 3x3 reference does; once a pixel left the reflections' silhouettes aliased past the
+//!    parity bound); each distinct face texel the mirrors met (up to four) shaded once a
+//!    workgroup; each sample's water laid over its own floor colour, the pixel the
+//!    coverage-weighted mean, the life layer over it where it is in front of the surface. The
+//!    askers of a texel find each other in a workgroup hash table; a texel's slot is its
+//!    owner's rank, so the picture does not hang on the order threads ran in (WATER-SPEED). A
+//!    pixel that needs more (more than four entry texels, two planes, a floor texel no mesh
+//!    pass shaded nearby, life under the surface, a fifth mirror texel, a texel without a
+//!    slot) is listed for **`waterExtra`** (indirect), which does every case. They write the
+//!    final colour, the centre colour with its water, the water's view depth and the surface
+//!    (the bloom's emitter light through the water; the wet flag).
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -35,9 +44,70 @@ use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, VIS, entry, group, im
 /// The water layer's kernels, composed after the mesh shade's source.
 pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
 pub(crate) const RASTER: &str = include_str!("../../../shaders/mesh_water.wgsl");
+/// WATER-SPEED: the mirror's rays in hardware (`rcReflectHit` over RTX-APP's structures).
+#[cfg(feature = "rtx")]
+const WATER_RTX: &str = include_str!("../../../shaders/rcore_water_rtx.wgsl");
 
-/// Quads the builder may write per column of the world (`W x D`).
+/// WATER-SPEED: the shade's reads of the core's images on a device with the sampled images to
+/// spare (`direct`), in place of the storage-buffer copies between the shader's markers.
+const DIRECT: &str = "
+@group(2) @binding(21) var mwFinalT: texture_2d<f32>;
+@group(2) @binding(22) var mwLifeT: texture_2d<f32>;
+@group(2) @binding(23) var mwSurfaceT: texture_2d<u32>;
+@group(2) @binding(30) var mwCentreT: texture_2d<f32>;
+fn mwFinalAt(q: vec2<i32>) -> vec4<f32> { return textureLoad(mwFinalT, q, 0); }
+fn mwCentreAt(q: vec2<i32>) -> vec4<f32> { return textureLoad(mwCentreT, q, 0); }
+fn mwLifeAt(q: vec2<i32>) -> vec4<f32> {
+    if (mwc.k.z < 0.5) { return vec4(0.0); }
+    return textureLoad(mwLifeT, q, 0);
+}
+fn mwSurfaceAt(q: vec2<i32>) -> vec4<u32> { return textureLoad(mwSurfaceT, q, 0); }
+";
+
+/// Sampled images a shader stage needs for the shade to read the core's four images directly:
+/// the world's, the two visibilities and those four.
+pub(crate) const DIRECT_SAMPLED_TEXTURES: u32 = super::super::WORLD_SAMPLED_TEXTURES + 6;
+
+/// Whether this device's water shade reads the core's images directly (no copies).
+pub(crate) fn direct(gpu: &Gpu) -> bool {
+    gpu.device.limits().max_sampled_textures_per_shader_stage >= DIRECT_SAMPLED_TEXTURES
+}
+
+/// The shade's source with the copies' reads swapped for direct ones.
+fn direct_source(ms_source: &str) -> Result<String> {
+    let (a, b) = ("// <water copies>", "// </water copies>");
+    let start = ms_source.find(a).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies marker"))?;
+    let end = ms_source.find(b).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies end marker"))? + b.len();
+    Ok(format!("{}{DIRECT}{}", &ms_source[..start], &ms_source[end..]))
+}
+
+/// The water shade's source for a device that traces rays (the hardware sun's structures in
+/// group 3): the core's `rcSun` and `rcReflectHit` renamed their march's names, the hardware's
+/// in their place (`mesh_rtx.wgsl`, `rcore_water_rtx.wgsl`); the copies swapped for direct
+/// reads where the device has the images.
+#[cfg(feature = "rtx")]
+pub(crate) fn rtx_source(multisampled: bool, direct: bool) -> Result<String> {
+    let core = super::super::render_core::source()?;
+    anyhow::ensure!(core.matches("fn rcSun(").count() == 1, "rcore.wgsl: expected one `fn rcSun(`");
+    anyhow::ensure!(core.matches("fn rcReflectHit(").count() == 1, "rcore_water.wgsl: expected one `fn rcReflectHit(`");
+    let core = core.replace("fn rcSun(", "fn rcSunMarch(").replace("fn rcReflectHit(", "fn rcReflectHitMarch(");
+    let mut s = format!("enable wgpu_ray_query;\n{core}\n{}\n{}\n{WATER_RTX}\n{WATER}", super::SHADE, super::rtx::RTX);
+    if direct {
+        s = direct_source(&s)?;
+    }
+    Ok(if multisampled { s } else { super::one_sample(&s) })
+}
+
+/// The pool's first size, quads per column of the world (`W x D`); it grows as the water needs.
 const QUADS_PER_COLUMN: u64 = 4;
+/// Columns a side of a chunk of the surfaces (`rcore_water_pass.wgsl`'s `MW_CHUNK`).
+pub(crate) const CHUNK: u32 = 16;
+/// Cells past an edit whose faces it can change (a face reads its neighbour's box; look B's
+/// field cells read their neighbours' falls).
+const EDIT_REACH: u32 = 2;
+/// Records after which a read-back of the build's counts that never came back (its encoder
+/// was dropped) is given up and made anew.
+const READ_PATIENCE: u32 = 240;
 
 /// The water layer's pipelines (within [`MeshPipelines`]): its layouts always, the pipelines
 /// as they are first needed or warmed.
@@ -52,16 +122,20 @@ pub(crate) struct WaterPipelines {
     raster_layout: wgpu::BindGroupLayout,
     raster_pl: wgpu::PipelineLayout,
     raster_module: wgpu::ShaderModule,
-    build: Option<wgpu::ComputePipeline>,
+    /// The build's four kernels: `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit`.
+    build: Option<[wgpu::ComputePipeline; 4]>,
     /// The every-pixel shade and the listed pixels' (`waterShade`, `waterExtra`), one sample
     /// and multisampled.
     shades: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
+    /// The shade's own modules (one sample, multisampled) where it reads the core's images
+    /// directly; the mesh shade's otherwise.
+    modules: Option<[wgpu::ShaderModule; 2]>,
 }
 
 impl WaterPipelines {
-    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout) -> Self {
+    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout, ms_source: &str) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;
@@ -72,9 +146,25 @@ impl WaterPipelines {
         };
         let f2 = || texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2);
         let u2 = |ms: bool| texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2);
-        let build_layout = layout(gpu, "water build", &[entry(29, rw(false), cs)]);
+        let build_layout = layout(gpu, "water build", &[
+            entry(29, rw(false), cs),
+            entry(32, rw(false), cs),
+            entry(33, rw(false), cs),
+            entry(34, rw(false), cs),
+            entry(35, rw(true), cs),
+        ]);
         // The world's inputs leave the pass two images (the visibilities); the core's images
-        // come as storage-buffer copies.
+        // come as storage-buffer copies, or as themselves where the device has the images.
+        let direct = direct(gpu);
+        let read = |i: u32, uint: bool| {
+            if !direct {
+                entry(i, rw(true), cs)
+            } else if uint {
+                entry(i, u2(false), cs)
+            } else {
+                entry(i, f2(), cs)
+            }
+        };
         let shade_layout = |ms: bool, extra: bool| {
             let list = if extra { entry(4, rw(true), cs) } else { entry(31, rw(false), cs) };
             layout(gpu, if extra { "water extra" } else { "water shade" }, &[
@@ -82,10 +172,10 @@ impl WaterPipelines {
                 entry(11, rw(false), cs),
                 entry(15, uniform(false), cs),
                 entry(20, u2(ms), cs),
-                entry(21, rw(true), cs),
-                entry(22, rw(true), cs),
-                entry(23, rw(true), cs),
-                entry(30, rw(true), cs),
+                read(21, false),
+                read(22, false),
+                read(23, true),
+                read(30, false),
                 list,
                 entry(24, storage(F::Rgba16Float), cs),
                 entry(25, storage(F::Rgba16Float), cs),
@@ -110,7 +200,19 @@ impl WaterPipelines {
             label: Some("water raster"),
             source: wgpu::ShaderSource::Wgsl(RASTER.into()),
         });
-        Self {
+        let modules = if direct {
+            let ms = direct_source(ms_source)?;
+            let one = super::one_sample(&ms);
+            Some([one, ms].map(|s| {
+                gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("water shade"),
+                    source: wgpu::ShaderSource::Wgsl(s.into()),
+                })
+            }))
+        } else {
+            None
+        };
+        Ok(Self {
             build_layout,
             shade_layouts,
             extra_layouts,
@@ -121,7 +223,8 @@ impl WaterPipelines {
             shades: [None, None],
             extras: [None, None],
             rasters: HashMap::new(),
-        }
+            modules,
+        })
     }
 }
 
@@ -136,7 +239,7 @@ impl MeshPipelines {
         gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
-            module: &self.shade_modules[usize::from(ms)],
+            module: self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]),
             entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
@@ -146,8 +249,53 @@ impl MeshPipelines {
         })
     }
 
-    pub(crate) fn make_water_build(&self, gpu: &Gpu) -> wgpu::ComputePipeline {
-        self.water_compute(gpu, "water build", "waterBuild", true, &self.water.build_layout)
+    pub(crate) fn make_water_build(&self, gpu: &Gpu) -> [wgpu::ComputePipeline; 4] {
+        ["waterPrep", "waterCount", "waterAlloc", "waterEmit"].map(|e| self.water_compute(gpu, "water build", e, true, &self.water.build_layout))
+    }
+
+    /// WATER-SPEED: the water shade and extra passes (one sample, multisampled) whose mirror
+    /// rays and sun are traced over the hardware sun's structures (`rt`, group 3). Blocks for
+    /// as long as the driver takes (RtxPipelines::build, off the frame path).
+    #[cfg(feature = "rtx")]
+    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout) -> Result<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]> {
+        let direct = self.water.modules.is_some();
+        let modules = [rtx_source(false, direct)?, rtx_source(true, direct)?].map(|s| {
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("water rtx shade"),
+                source: wgpu::ShaderSource::Wgsl(s.into()),
+            })
+        });
+        let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let make = |ms: bool, extra: bool| -> Result<wgpu::ComputePipeline> {
+            let group2 = if extra { &self.water.extra_layouts[usize::from(ms)] } else { &self.water.shade_layouts[usize::from(ms)] };
+            let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("water rtx shade"),
+                bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(group2), Some(rt)],
+                immediate_size: 0,
+            });
+            gpu.validated("water rtx shade", || {
+                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(if extra { "water rtx extra" } else { "water rtx shade" }),
+                    layout: Some(&layout),
+                    module: &modules[usize::from(ms)],
+                    entry_point: Some(if extra { "waterExtra" } else { "waterShade" }),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                }))
+            })
+        };
+        let built = std::thread::scope(|s| {
+            let jobs = [false, true].map(|ms| (s.spawn(move || make(ms, false)), s.spawn(move || make(ms, true))));
+            let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
+                j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a water rtx compile panicked")))
+            };
+            jobs.map(|(a, b)| (join(a), join(b)))
+        });
+        let [(a, b), (c, d)] = built;
+        Ok([(a?, b?), (c?, d?)])
     }
 
     pub(crate) fn make_water_shade(&self, gpu: &Gpu, ms: bool, extra: bool) -> wgpu::ComputePipeline {
@@ -285,6 +433,9 @@ pub(crate) struct MeshInputs<'a> {
     pub vis: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub keys: &'a wgpu::Buffer,
+    /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
+    /// structures (one sample, multisampled: shade, extra) and their group 3.
+    pub rt: Option<(&'a [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2], &'a wgpu::BindGroup)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.
     pub epoch: u64,
@@ -306,12 +457,14 @@ pub(crate) struct WaterFrame<'a> {
 }
 
 struct Targets {
-    key: ((u32, u32), u32, Option<u64>, u64),
+    /// The picture's size, samples, the mesh's attach epoch (none: the core is the primary),
+    /// the core targets' generation, and the pool's generation (its raster group binds the pool).
+    key: ((u32, u32), u32, Option<u64>, u64, u32),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
     /// pixels it leaves to the extra pass.
-    copies: [wgpu::Buffer; 4],
+    copies: Option<[wgpu::Buffer; 4]>,
     list: wgpu::Buffer,
     rows: (u32, u32),
     raster_group: wgpu::BindGroup,
@@ -324,11 +477,64 @@ fn row_texels(width: u32, bpp: u32) -> u32 {
     (width * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) / bpp
 }
 
+/// The most quads the pool can grow to (the device's storage binding).
+fn pool_limit(gpu: &Gpu) -> u64 {
+    (gpu.device.limits().max_storage_buffer_binding_size as u64 / 8).min(u64::from(u32::MAX / 2))
+}
+
+/// The pool the chunks' surfaces live in, and its layout's generation.
+struct Pool {
+    quads: wgpu::Buffer,
+    size: u32,
+    generation: u32,
+    build_group: wgpu::BindGroup,
+}
+
+/// The read-back of a build's counts (`MwAlloc`: tail, pool, overflow), mapped as the frame's
+/// encoder is submitted; never waited for.
+struct Counts {
+    read: wgpu::Buffer,
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    got: std::sync::Arc<std::sync::Mutex<Option<[u32; 4]>>>,
+    waited: u32,
+    /// A build ran whose counts no read-back has taken yet (one is queued at the next frame,
+    /// with or without a build: a held chunk waits on it).
+    owed: bool,
+}
+
+impl Counts {
+    fn new(gpu: &Gpu) -> Self {
+        Self {
+            read: gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("water build counts"),
+                size: 16,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            got: Default::default(),
+            waited: 0,
+            owed: false,
+        }
+    }
+}
+
 /// The water layer of one render core ([`super::super::render_core::RenderCore`]).
 pub struct WaterLayer {
     world: [u32; 3],
-    quads: wgpu::Buffer,
-    build_group: wgpu::BindGroup,
+    pool: Pool,
+    /// Per chunk: its range of the pool and counts (`MwChunk`), and its draw.
+    chunk_meta: wgpu::Buffer,
+    chunk_args: wgpu::Buffer,
+    alloc: wgpu::Buffer,
+    build_list: wgpu::Buffer,
+    chunks: (u32, u32),
+    /// The chunks to rebuild at the next frame, and how many the last build took.
+    dirty: Vec<bool>,
+    last_built: u32,
+    /// The pool must be laid out afresh (every range empty) at the next build.
+    relayout: bool,
+    counts: Counts,
     raster_cam: wgpu::Buffer,
     raster_cam_group: wgpu::BindGroup,
     laps_group: wgpu::BindGroup,
@@ -336,9 +542,8 @@ pub struct WaterLayer {
     shade_k: wgpu::Buffer,
     dummy_vis: [Image; 2],
     dummy_keys: wgpu::Buffer,
-    /// The visible top and look the quads were built for, and whether the water changed since.
+    /// The visible top and look the quads were built for.
     built: Option<(u32, u32)>,
-    stale: bool,
     /// Whether 4x visibility and depth are supported (the ray primary's samples).
     msaa: bool,
     targets: Option<Targets>,
@@ -348,14 +553,22 @@ pub struct WaterLayer {
 
 impl WaterLayer {
     pub(crate) fn new(gpu: &Gpu, pipes: &MeshPipelines, world: [u32; 3]) -> Self {
-        let quads_bytes = 16 + 8 * QUADS_PER_COLUMN * u64::from(world[0]) * u64::from(world[2]);
-        let quads = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("water quads"),
-            size: quads_bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let build_group = group(gpu, "water build", &pipes.water.build_layout, &[(29, quads.as_entire_binding())]);
+        let chunks = (world[0].div_ceil(CHUNK), world[2].div_ceil(CHUNK));
+        let n = u64::from(chunks.0 * chunks.1);
+        let storage_buffer = |label: &str, size: u64, extra: wgpu::BufferUsages| {
+            gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | extra,
+                mapped_at_creation: false,
+            })
+        };
+        let chunk_meta = storage_buffer("water chunks", 16 * n, wgpu::BufferUsages::empty());
+        let chunk_args = storage_buffer("water chunk draws", 16 * n, wgpu::BufferUsages::INDIRECT);
+        let alloc = storage_buffer("water pool head", 32, wgpu::BufferUsages::empty());
+        let build_list = storage_buffer("water build list", 4 * n, wgpu::BufferUsages::empty());
+        let size = (QUADS_PER_COLUMN * u64::from(world[0]) * u64::from(world[2])).max(1024) as u32;
+        let pool = Self::pool(gpu, pipes, size, 0, [&chunk_meta, &chunk_args, &alloc, &build_list]);
         let uniform_buffer = |label: &str, size: u64| {
             gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -396,8 +609,16 @@ impl WaterLayer {
         });
         Self {
             world,
-            quads,
-            build_group,
+            pool,
+            chunk_meta,
+            chunk_args,
+            alloc,
+            build_list,
+            chunks,
+            dirty: vec![true; n as usize],
+            last_built: 0,
+            relayout: true,
+            counts: Counts::new(gpu),
             raster_cam,
             raster_cam_group,
             laps_group,
@@ -406,7 +627,6 @@ impl WaterLayer {
             dummy_vis,
             dummy_keys,
             built: None,
-            stale: true,
             msaa,
             targets: None,
             head_read: gpu.buffer(&wgpu::BufferDescriptor {
@@ -418,9 +638,88 @@ impl WaterLayer {
         }
     }
 
-    /// The water was uploaded again: rebuild its quads at the next frame.
+    fn pool(gpu: &Gpu, pipes: &MeshPipelines, size: u32, generation: u32, rest: [&wgpu::Buffer; 4]) -> Pool {
+        let quads = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("water quads"),
+            size: 8 * u64::from(size),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let build_group = group(gpu, "water build", &pipes.water.build_layout, &[
+            (29, quads.as_entire_binding()),
+            (32, rest[0].as_entire_binding()),
+            (33, rest[1].as_entire_binding()),
+            (34, rest[2].as_entire_binding()),
+            (35, rest[3].as_entire_binding()),
+        ]);
+        Pool { quads, size, generation, build_group }
+    }
+
+    /// The water was uploaded again everywhere: rebuild every chunk's quads at the next frame.
     pub(crate) fn mark_stale(&mut self) {
-        self.stale = true;
+        self.dirty.fill(true);
+    }
+
+    /// The cells under `tiles` changed (boxes of columns, x on the ring): rebuild the chunks
+    /// whose faces they can change at the next frame (the tiles and `EDIT_REACH` past them).
+    pub(crate) fn mark_tiles(&mut self, tiles: &[super::super::render_core::TileBox]) {
+        let [w, _, d] = self.world;
+        let (nx, nz) = self.chunks;
+        for t in tiles {
+            if t.x.is_empty() || t.z.is_empty() {
+                continue;
+            }
+            let z0 = t.z.start.saturating_sub(EDIT_REACH).min(d - 1) / CHUNK;
+            let z1 = (t.z.end + EDIT_REACH).min(d).max(1).saturating_sub(1) / CHUNK;
+            // x on the ring: every column of the widened span, wrapped.
+            let (x0, x1) = (i64::from(t.x.start) - i64::from(EDIT_REACH), i64::from(t.x.end) + i64::from(EDIT_REACH));
+            let mut cols = vec![false; nx as usize];
+            for x in x0..x1.min(x0 + i64::from(w)) {
+                cols[(x.rem_euclid(i64::from(w)) as u32 / CHUNK) as usize] = true;
+            }
+            for (cx, _) in cols.iter().enumerate().filter(|c| *c.1) {
+                for cz in z0..=z1.min(nz - 1) {
+                    self.dirty[(cz * nx) as usize + cx] = true;
+                }
+            }
+        }
+    }
+
+    /// Chunks the last build rebuilt.
+    pub(crate) fn last_built(&self) -> u32 {
+        self.last_built
+    }
+
+    /// A finished read-back of the build's counts: the pool grows (and is laid out afresh)
+    /// when a chunk's faces found no room, or its tail ran past three quarters of it.
+    fn take_counts(&mut self, gpu: &Gpu, pipes: &MeshPipelines) {
+        use std::sync::atomic::Ordering;
+        if !self.counts.ready.load(Ordering::Acquire) {
+            self.counts.waited += 1;
+            if self.counts.waited > READ_PATIENCE {
+                self.counts = Counts::new(gpu);
+                self.counts.owed = true;
+            }
+            return;
+        }
+        let Some([tail, pool, overflow, _]) = self.counts.got.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        if pool != self.pool.size || self.relayout {
+            return;
+        }
+        let used = u64::from(tail.min(pool)) + u64::from(overflow);
+        if overflow == 0 && 4 * u64::from(tail) <= 3 * u64::from(pool) {
+            return;
+        }
+        let limit = pool_limit(gpu);
+        let size = (2 * used).next_power_of_two().max(u64::from(pool)).min(limit) as u32;
+        if overflow > 0 && size == pool {
+            // At the device's limit: the draws hold what the ranges do.
+            return;
+        }
+        let rest = [&self.chunk_meta, &self.chunk_args, &self.alloc, &self.build_list];
+        self.pool = Self::pool(gpu, pipes, size, self.pool.generation + 1, rest);
+        self.relayout = true;
+        self.dirty.fill(true);
     }
 
     /// The samples the water draws with on the ray primary: 4 (its edges antialiased by
@@ -444,7 +743,7 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation);
+        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation);
         if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
@@ -460,12 +759,16 @@ impl WaterLayer {
                 mapped_at_creation: false,
             })
         };
-        let copies = [
-            copy("water dry picture", 8 * u64::from(rows.0)),
-            copy("water life layer", 8 * u64::from(rows.0)),
-            copy("water surface", 16 * u64::from(rows.1)),
-            copy("water centre colour", 8 * u64::from(rows.0)),
-        ];
+        let direct = pipes.water.modules.is_some();
+        let copies = (!direct).then(|| {
+            [
+                copy("water dry picture", 8 * u64::from(rows.0)),
+                copy("water life layer", 8 * u64::from(rows.0)),
+                copy("water surface", 16 * u64::from(rows.1)),
+                copy("water centre colour", 8 * u64::from(rows.0)),
+            ]
+        });
+        let views = [io.final_, io.life, io.surface, io.colour].map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water extra list"),
             size: 16 + 4 * u64::from(f.size.0) * u64::from(f.size.1),
@@ -474,7 +777,7 @@ impl WaterLayer {
         });
         let tv = wgpu::BindingResource::TextureView;
         let raster_group = group(gpu, "water raster", &pipes.water.raster_layout, &[
-            (0, self.quads.as_entire_binding()),
+            (0, self.pool.quads.as_entire_binding()),
             (1, tv(io.depth)),
             (2, self.raster_k.as_entire_binding()),
         ]);
@@ -483,6 +786,10 @@ impl WaterLayer {
             Some(m) => (m.vis, m.keys),
             None => (&self.dummy_vis[usize::from(ms)].view, &self.dummy_keys),
         };
+        let read = |i: usize| match &copies {
+            Some(c) => c[i].as_entire_binding(),
+            None => tv(&views[i]),
+        };
         let shade_group = |extra: bool| {
             let layouts = if extra { &pipes.water.extra_layouts } else { &pipes.water.shade_layouts };
             group(gpu, if extra { "water extra" } else { "water shade" }, &layouts[usize::from(ms)], &[
@@ -490,10 +797,10 @@ impl WaterLayer {
                 (11, keys.as_entire_binding()),
                 (15, io.sky.as_entire_binding()),
                 (20, tv(&vis.view)),
-                (21, copies[0].as_entire_binding()),
-                (22, copies[1].as_entire_binding()),
-                (23, copies[2].as_entire_binding()),
-                (30, copies[3].as_entire_binding()),
+                (21, read(0)),
+                (22, read(1)),
+                (23, read(2)),
+                (30, read(3)),
                 (if extra { 4 } else { 31 }, list.as_entire_binding()),
                 (24, tv(io.out_final)),
                 (25, tv(io.out_centre)),
@@ -526,26 +833,79 @@ impl WaterLayer {
         let [w, h, d] = self.world;
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
+        let rt = mesh.as_ref().and_then(|m| m.rt);
         pipes.water_ready(gpu, f.samples, ray);
+        // A grown pool first: the raster's group binds it.
+        self.take_counts(gpu, pipes);
         self.ensure_targets(gpu, pipes, &f, &io, mesh.as_ref());
         let t = self.targets.as_ref().unwrap();
 
-        // The quads, when the water, the slicer or the look changed.
-        if self.stale || self.built != Some((top, f.look)) {
-            let head: Vec<u8> = [0u32, 1, 0, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
-            gpu.queue.write_buffer(&self.quads, 0, &head);
+        // The quads of the chunks the water changed in (all when the slicer or look did).
+        if self.built != Some((top, f.look)) {
+            self.dirty.fill(true);
+            self.built = Some((top, f.look));
+        }
+        let list: Vec<u32> = (0..self.dirty.len() as u32).filter(|&i| self.dirty[i as usize]).collect();
+        self.last_built = list.len() as u32;
+        if !list.is_empty() {
+            let n = list.len() as u32;
+            let bytes: Vec<u8> = list.iter().flat_map(|x| x.to_le_bytes()).collect();
+            gpu.queue.write_buffer(&self.build_list, 0, &bytes);
+            // A chunk without room keeps its last whole build until the pool grows
+            // (WATER-SPEED-FIX), unless the pool is laid out afresh (nothing kept to draw) or
+            // already at the device's limit (no growth comes): then it draws what fits.
+            let hold = u32::from(!self.relayout && u64::from(self.pool.size) < pool_limit(gpu));
+            if self.relayout {
+                encoder.clear_buffer(&self.chunk_meta, 0, None);
+                encoder.clear_buffer(&self.chunk_args, 0, None);
+                gpu.queue.write_buffer(&self.alloc, 0, &[0u32, self.pool.size, 0, n, hold].map(u32::to_le_bytes).concat());
+                self.relayout = false;
+            } else {
+                gpu.queue.write_buffer(&self.alloc, 12, &[n, hold].map(u32::to_le_bytes).concat());
+            }
+            let kernels = pipes.water.build.as_ref().unwrap();
+            let per = CHUNK / 4;
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("water build"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipes.water.build.as_ref().unwrap());
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
-            pass.set_bind_group(2, &self.build_group, &[]);
-            pass.dispatch_workgroups(w.div_ceil(4), top.div_ceil(4), d.div_ceil(4));
+            pass.set_bind_group(2, &self.pool.build_group, &[]);
+            for (k, kernel) in kernels.iter().enumerate() {
+                pass.set_pipeline(kernel);
+                if k % 2 == 0 {
+                    pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+                } else {
+                    pass.dispatch_workgroups(n * per, top.div_ceil(4), per);
+                }
+            }
             drop(pass);
-            self.stale = false;
-            self.built = Some((top, f.look));
+            self.dirty.fill(false);
+            self.counts.owed = true;
+        }
+        // The counts back as the frame is submitted (the pool grows on them later).
+        {
+            use std::sync::atomic::Ordering;
+            if self.counts.owed && self.counts.ready.load(Ordering::Acquire) {
+                self.counts.owed = false;
+                self.counts.ready.store(false, Ordering::Release);
+                self.counts.waited = 0;
+                encoder.copy_buffer_to_buffer(&self.alloc, 0, &self.counts.read, 0, 16);
+                let (read, ready, got) = (self.counts.read.clone(), self.counts.ready.clone(), self.counts.got.clone());
+                encoder.map_buffer_on_submit(&self.counts.read, wgpu::MapMode::Read, .., move |result| {
+                    if result.is_ok() {
+                        if let Ok(view) = read.slice(..).get_mapped_range() {
+                            let w = |i: usize| u32::from_le_bytes(view[4 * i..4 * i + 4].try_into().unwrap());
+                            let c = [w(0), w(1), w(2), w(3)];
+                            drop(view);
+                            read.unmap();
+                            *got.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                        }
+                    }
+                    ready.store(true, Ordering::Release);
+                });
+            }
         }
 
         // The raster.
@@ -603,9 +963,10 @@ impl WaterLayer {
             pass.set_pipeline(&pipes.water.rasters[&(f.samples, ray)]);
             pass.set_bind_group(0, &self.raster_cam_group, &[]);
             pass.set_bind_group(2, &t.raster_group, &[]);
+            let chunks = self.chunks.0 * self.chunks.1;
             for lap in laps {
                 pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
-                pass.draw_indirect(&self.quads, 0);
+                pass.multi_draw_indirect(&self.chunk_args, 0, chunks);
             }
         }
         stamp(encoder, 0);
@@ -629,6 +990,7 @@ impl WaterLayer {
         };
         let sources = [(io.final_, 0, 8), (io.life, 1, 8), (io.surface, 2, 16), (io.colour, 3, 8)];
         for (texture, i, bpp) in sources {
+            let Some(copies) = &t.copies else { break };
             if i == 1 && !io.life_drawn {
                 continue;
             }
@@ -636,7 +998,7 @@ impl WaterLayer {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &t.copies[i],
+                    buffer: &copies[i],
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(row * bpp),
@@ -654,7 +1016,13 @@ impl WaterLayer {
                 label: Some("water shade"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap());
+            match rt {
+                Some((p, g)) => {
+                    pass.set_pipeline(&p[ms].0);
+                    pass.set_bind_group(3, g, &[]);
+                }
+                None => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
+            }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, &t.shade_group, &[]);
@@ -667,7 +1035,13 @@ impl WaterLayer {
                 label: Some("water extra"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap());
+            match rt {
+                Some((p, g)) => {
+                    pass.set_pipeline(&p[ms].1);
+                    pass.set_bind_group(3, g, &[]);
+                }
+                None => pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap()),
+            }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, &t.extra_group, &[]);
@@ -691,26 +1065,120 @@ impl WaterLayer {
         Ok(n)
     }
 
-    /// The quads the last build wrote and the buffer's room (a read-back: captures and tests).
-    pub fn quads(&self, gpu: &Gpu) -> Result<(u32, u32)> {
+    /// Every chunk's draw and range (`MwChunk`), and the pool's head (a read-back: captures
+    /// and tests).
+    fn read_chunks(&self, gpu: &Gpu) -> Result<(Vec<[u32; 4]>, Vec<[u32; 4]>, [u32; 4])> {
+        let n = u64::from(self.chunks.0 * self.chunks.1);
         let read = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("water quads count"),
-            size: 16,
+            label: Some("water chunks read"),
+            size: 32 * n + 16,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = gpu.encoder("water quads count");
-        encoder.copy_buffer_to_buffer(&self.quads, 0, &read, 0, 16);
-        let submission = gpu.queue.submit([encoder.finish()]);
-        let slice = read.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
-        let n = {
-            let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water quads: {e:?}"))?;
-            u32::from_le_bytes(bytes[0..4].try_into().unwrap()) / 6
-        };
-        read.unmap();
-        let room = ((self.quads.size() - 16) / 8) as u32;
-        Ok((n, room))
+        let mut encoder = gpu.encoder("water chunks read");
+        encoder.copy_buffer_to_buffer(&self.chunk_args, 0, &read, 0, 16 * n);
+        encoder.copy_buffer_to_buffer(&self.chunk_meta, 0, &read, 16 * n, 16 * n);
+        encoder.copy_buffer_to_buffer(&self.alloc, 0, &read, 32 * n, 16);
+        let words = map_words(gpu, encoder, &read)?;
+        let quad = |at: usize| [words[at], words[at + 1], words[at + 2], words[at + 3]];
+        let args = (0..n as usize).map(|i| quad(4 * i)).collect();
+        let meta = (0..n as usize).map(|i| quad(4 * (n as usize + i))).collect();
+        Ok((args, meta, quad(8 * n as usize)))
+    }
+
+    /// The quads the last build stored and the pool's room (a read-back: captures and tests).
+    pub fn quads(&self, gpu: &Gpu) -> Result<(u32, u32)> {
+        let (args, _, _) = self.read_chunks(gpu)?;
+        Ok((args.iter().map(|a| a[0] / 6).sum(), self.pool.size))
+    }
+
+    /// What the build left for the raster (a read-back: tests): every quad the chunks' draws
+    /// take, the faces the last build counted, and whether any found no room.
+    pub fn stored(&self, gpu: &Gpu) -> Result<WaterStored> {
+        let (args, meta, head) = self.read_chunks(gpu)?;
+        let read = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("water quads read"),
+            size: self.pool.quads.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.encoder("water quads read");
+        encoder.copy_buffer_to_buffer(&self.pool.quads, 0, &read, 0, self.pool.quads.size());
+        let words = map_words(gpu, encoder, &read)?;
+        let mut quads = Vec::new();
+        let mut drawn_past_range = false;
+        for (a, m) in args.iter().zip(&meta) {
+            let (count, first) = (a[0] / 6, a[2] / 6);
+            drawn_past_range |= count > m[1] || (count > 0 && first != m[0]);
+            for i in first..first + count {
+                quads.push([words[2 * i as usize], words[2 * i as usize + 1]]);
+            }
+        }
+        Ok(WaterStored {
+            quads,
+            counted: meta.iter().map(|m| m[3]).sum(),
+            overflow: head[2],
+            pool: self.pool.size,
+            drawn_past_range,
+        })
+    }
+}
+
+/// [`WaterLayer::stored`]'s read-back.
+#[derive(Debug)]
+pub struct WaterStored {
+    /// Every quad a chunk's draw takes: the cell (x | y << 12 | z << 21) and k | lo << 3 | hi << 8.
+    pub quads: Vec<[u32; 2]>,
+    /// The faces the builds counted (what the chunks need).
+    pub counted: u32,
+    /// Faces no range held since the pool was last laid out.
+    pub overflow: u32,
+    pub pool: u32,
+    /// A chunk's draw reaching past its range.
+    pub drawn_past_range: bool,
+}
+
+fn map_words(gpu: &Gpu, encoder: wgpu::CommandEncoder, read: &wgpu::Buffer) -> Result<Vec<u32>> {
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let slice = read.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
+    let words = {
+        let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water read-back: {e:?}"))?;
+        bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+    };
+    read.unmap();
+    Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The shade read directly (no copies) is the copies' source with the marked lines
+    /// swapped, and validates, one sample and multisampled.
+    #[test]
+    fn the_direct_water_shade_validates() {
+        let shade = format!("{}\n{}\n{}", super::super::super::render_core::source().unwrap(), super::super::SHADE, super::WATER);
+        let direct = super::direct_source(&shade).unwrap();
+        assert!(!direct.contains("mwFinal[") && direct.contains("textureLoad(mwFinalT"), "the copies' reads are still there");
+        for source in [super::super::one_sample(&direct), direct] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
+    }
+
+    /// The hardware mirror's shade validates in all four forms, and its march stays beside it.
+    #[cfg(feature = "rtx")]
+    #[test]
+    fn the_ray_traced_water_shade_validates() {
+        for (ms, direct) in [(false, false), (false, true), (true, false), (true, true)] {
+            let source = super::rtx_source(ms, direct).unwrap();
+            assert!(source.contains("fn rcReflectHitMarch(") && source.contains("fn rcReflectHit("));
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
     }
 }

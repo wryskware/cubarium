@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::larva::LarvaHost;
-use crate::{FaunaCore, Food, FounderPhysiology, MobilityMode, Perch, PerchAnchor};
+use crate::{Food, FounderPhysiology, MobilityMode, Perch, PerchAnchor};
 use cubarium_voxel_flora::{CoveredFace, FloraView, Stand, Vine};
 
 /// One host a body looked into: its key (a stand or a vine, never confused: ECO-INT), the
@@ -149,7 +149,7 @@ pub fn hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), _fv: &FloraView<'
 pub(crate) fn recall(fauna: &(impl crate::live::AsSee + ?Sized), id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
     let fauna = &fauna.see();
     fauna
-        .side.tree_checks
+        .side.tree_checks()
         .get(&id)?
         .seen
         .iter()
@@ -185,7 +185,7 @@ pub(crate) fn order<H: Copy + PartialEq, T: Copy>(cands: &[(f64, H, T)], aim: Op
 #[cfg(test)]
 pub(crate) fn aim_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<LarvaHost> {
     let fauna = &fauna.see();
-    fauna.side.tree_checks.get(&id)?.aim
+    fauna.side.tree_checks().get(&id)?.aim
 }
 
 
@@ -293,15 +293,15 @@ pub(crate) fn note(fauna: &mut crate::live::Cx<'_>, i: usize, view: &cubarium_vo
     };
     let food = hidden_food(fauna, fv, host);
     let key = host.key();
-    let core: &mut FaunaCore = fauna;
+    let (core, _, side) = fauna.parts();
     let tally = &mut core.check_tally;
-    let m = core.side.tree_checks.entry(a.id).or_default();
+    let m = side.tree_checks.entry(a.id).or_default();
     if m.here != Some(key) {
         m.here = Some(key);
         tally.visits += 1;
         if m.aim == Some(key) {
             m.aim = None;
-            core.side.check_walks.remove(&a.id);
+            side.check_walks.remove(&a.id);
             tally.checks += 1;
             tally.found += u64::from(food);
             if m.checks == 0 {
@@ -316,7 +316,7 @@ pub(crate) fn note(fauna: &mut crate::live::Cx<'_>, i: usize, view: &cubarium_vo
 /// Body `id` remembers now that `host` held food (`food`) or not: its entry is refreshed, or
 /// a new one is added. **SP-CHURN**: no slot is taken from an older look; looks older than
 /// the memory go in [`prune`].
-pub(crate) fn remember(fauna: &mut FaunaCore, id: u64, host: LarvaHost, food: bool) {
+pub(crate) fn remember(fauna: &mut crate::live::Cx<'_>, id: u64, host: LarvaHost, food: bool) {
     let now = fauna.tick;
     let m = fauna.side.tree_checks.entry(id).or_default();
     match m.seen.iter_mut().find(|c| c.host == host) {

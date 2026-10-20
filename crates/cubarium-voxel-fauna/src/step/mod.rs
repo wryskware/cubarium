@@ -289,7 +289,7 @@ pub(crate) fn read(
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
     // it stands after the previous tick's feeding, before this tick's controllers.
-    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start, threads) });
+    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, bodies, &view, flora, senses.as_deref_mut(), start, threads) });
     cubarium_voxel::voxel_phase!(FaunaSense, {
         // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
         first_feedback(fauna, bodies);
@@ -303,7 +303,7 @@ pub(crate) fn read(
         // controller of the tick reads.
         // BRAIN-NEXT: the dry-run teachers read the layer as it stands before the stage,
         // after it, on a copy (`crate::dry`); the stage itself runs as without them.
-        let before = crate::dry::before(fauna);
+        let before = crate::dry::before(fauna, bodies);
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
@@ -313,7 +313,7 @@ pub(crate) fn read(
         bodies.to_frozen(fauna);
         fauna.nest.close();
         if let Some(copy) = before {
-            crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
+            crate::dry::after(fauna, bodies, copy, &view, flora, &start.sky, threads);
         }
     });
 }
@@ -337,25 +337,27 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         let mut hits: Vec<Hit> = Vec::new();
         // The balance measures: a free founder awake with its eating latch on wants
         // food this tick (a counter only).
-        for a in fauna.animals.iter() {
+        // ECS-S8b: an apply over the frozen view (the books are written only in one).
+        let mut books = bodies.apply(fauna);
+        for a in bodies.roster().iter() {
             if let Some(f) = a.founder
                 && a.attached.is_none()
             {
-                fauna.ledger.alive_ticks_by_founder[f.index()] += 1;
-                if fauna.horizon.up {
-                    fauna.ledger.alive_day_ticks_by_founder[f.index()] += 1;
+                books.ledger_mut().alive_ticks_by_founder[f.index()] += 1;
+                if books.horizon.up {
+                    books.ledger_mut().alive_day_ticks_by_founder[f.index()] += 1;
                 }
             }
             if let Some(f) = a.founder
                 && a.state != State::Asleep
                 && a.attached.is_none()
             {
-                fauna.ledger.awake_ticks_by_founder[f.index()] += 1;
-                if fauna.horizon.up {
-                    fauna.ledger.awake_day_ticks_by_founder[f.index()] += 1;
+                books.ledger_mut().awake_ticks_by_founder[f.index()] += 1;
+                if books.horizon.up {
+                    books.ledger_mut().awake_day_ticks_by_founder[f.index()] += 1;
                 }
                 if a.eating {
-                    fauna.ledger.wanting_ticks_by_founder[f.index()] += 1;
+                    books.ledger_mut().wanting_ticks_by_founder[f.index()] += 1;
                 }
             }
         }
@@ -392,7 +394,7 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
 
                 if let (true, Some(f)) = (lure_kill, prey_founder) {
                     if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
-                        fauna.ledger.lure_kills[f.index()] += 1;
+                        fauna.ledger_mut().lure_kills[f.index()] += 1;
                     }
                 }
                 // HUNTER-MEAL: a kill marks its place productive in the striker's memory.
@@ -403,12 +405,12 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
                 }
             }
             for k in kicks {
-                fauna.ledger.kicks_landed_by_founder[k.by.index()] += 1;
+                fauna.ledger_mut().kicks_landed_by_founder[k.by.index()] += 1;
                 // LS-CALM readout: was the kicked body hunting (its own bookkeeping, never read
                 // by a rule)?
                 let striking = fauna.animals.binary_search_by_key(&k.target, |a| a.id).ok().is_some_and(|j| fauna.animals[j].strike.is_some());
                 if striking || fauna.side.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
-                    fauna.ledger.kicks_at_hunters_by_founder[k.by.index()] += 1;
+                    fauna.ledger_mut().kicks_at_hunters_by_founder[k.by.index()] += 1;
                 }
                 wound(fauna, flora, k.target, k.damage, k.by, Some(&view));
                 // VH-FEED-KICK: a hound feels the kick that landed on it, and whose it was.

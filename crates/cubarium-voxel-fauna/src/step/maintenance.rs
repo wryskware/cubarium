@@ -18,13 +18,13 @@ pub(super) fn respire(fauna: &mut crate::live::Cx<'_>, i: usize, want: f64, kind
     };
     let paid = out.organic;
     let founder = fauna.animals[i].founder;
-    book_respired(fauna, paid, kind);
-    fauna.ledger.heat_out += out.energy;
+    book_respired(fauna.ledger_mut(), paid, kind);
+    fauna.ledger_mut().heat_out += out.energy;
     // The balance measures' spend by lineage (counters only).
     if let Some(f) = founder {
         match kind {
-            Respiration::Maintenance => fauna.ledger.upkeep_by_founder[f.index()] += paid,
-            Respiration::Motor | Respiration::Hunt => fauna.ledger.motor_by_founder[f.index()] += paid,
+            Respiration::Maintenance => fauna.ledger_mut().upkeep_by_founder[f.index()] += paid,
+            Respiration::Motor | Respiration::Hunt => fauna.ledger_mut().motor_by_founder[f.index()] += paid,
             _ => {}
         }
     }
@@ -145,8 +145,8 @@ pub(crate) fn cap_fuel(fauna: &mut crate::live::Cx<'_>, i: usize) {
     let excess = (fauna.animals[i].fuel - cap).max(0.0);
     if excess > 0.0 {
         let out = take_fuel(&mut fauna.animals[i], excess);
-        book_respired(fauna, out.organic, Respiration::Digestion);
-        fauna.ledger.heat_out += out.energy;
+        book_respired(fauna.ledger_mut(), out.organic, Respiration::Digestion);
+        fauna.ledger_mut().heat_out += out.energy;
     }
 }
 
@@ -184,13 +184,12 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
     if !(day > 0.0) || !(fauna.config.parasite_take_body_per_day > 0.0) {
         return;
     }
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     let bear_per_s = config.parasite_host_bear_per_day / day;
     // ECS-S2, component mode in three passes, so each pass writes only the body it is on:
     // 1. every rider, as it stands now (after its upkeep): its host and its body;
     let mut riders: Vec<(u64, u64, f64)> = bodies
-        .each_body(threads, |a, out: &mut Emit<'_, (u64, f64)>| {
+        .each_body(fauna, threads, |_, a, out: &mut Emit<'_, (u64, f64)>| {
             if let Some(hold) = a.attached {
                 out.push((hold.host, a.body));
             }
@@ -207,7 +206,7 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
     //    on different hosts never meet, and a host is never itself a rider);
     let riders = &riders;
     let mut given: Vec<(u64, Drained)> = bodies
-        .each_body(threads, |host, out: &mut Emit<'_, Drained>| {
+        .each_body(fauna, threads, |_, host, out: &mut Emit<'_, Drained>| {
             let id = host.id;
             let start = riders.partition_point(|&(h, _, _)| h < id);
             for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
@@ -231,7 +230,7 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
     given.sort_unstable_by_key(|&(rider, _)| rider);
     // 3. each rider keeps what fits its fuel cap; the rest is respired.
     let given = &given;
-    let kept = bodies.each_body(threads, |rider, out: &mut Emit<'_, Kept>| {
+    let kept = bodies.each_body(fauna, threads, |_, rider, out: &mut Emit<'_, Kept>| {
         let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
             return;
         };
@@ -254,13 +253,14 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         });
     });
     // The serial apply, in rider id order: the roster loop's bookings in its order.
+    let mut fauna = bodies.apply(fauna);
     for (_, k) in kept {
-        fauna.ledger.parasite_taken_organic += k.taken_organic;
+        fauna.ledger_mut().parasite_taken_organic += k.taken_organic;
         if let Some(f) = k.host_founder {
-            fauna.ledger.rider_take_lost_by_founder[f.index()] += k.taken_organic;
+            fauna.ledger_mut().rider_take_lost_by_founder[f.index()] += k.taken_organic;
         }
-        book_respired(fauna, k.respired, Respiration::Digestion);
-        fauna.ledger.heat_out += k.heat;
+        book_respired(fauna.ledger_mut(), k.respired, Respiration::Digestion);
+        fauna.ledger_mut().heat_out += k.heat;
     }
 }
 
@@ -305,7 +305,7 @@ pub(super) fn drop_off_grown(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
         }
         crate::release(&mut fauna.animals[r], &host);
         fauna.step_off_beside(view, r, &host);
-        fauna.ledger.rider_dropoffs += 1;
+        fauna.ledger_mut().rider_dropoffs += 1;
         if rider < line && fauna.config.parasite_switch {
             let (rid, until) = (fauna.animals[r].id, fauna.tick + give_up);
             fauna.side.host_quests.insert(rid, until);
@@ -385,7 +385,7 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
 pub(super) fn host_seek(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> Option<Actions> {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
-    if a.attached.is_some() || !fauna.side.host_quests.contains_key(&a.id) {
+    if a.attached.is_some() || !fauna.side.host_quests().contains_key(&a.id) {
         return None;
     }
     let lineage = a.founder?;
@@ -415,26 +415,26 @@ pub(super) fn carry_riders(fauna: &mut crate::live::Cx<'_>) {
 
 /// One respiration on the boundary: the total and its one split, the same addend at the
 /// same point, so the three splits sum to the total to the bit.
-pub(super) fn book_respired(fauna: &mut FaunaCore, paid: f64, kind: Respiration) {
-    fauna.ledger.respired_out += paid;
+pub(super) fn book_respired(l: &mut crate::FaunaLedger, paid: f64, kind: Respiration) {
+    l.respired_out += paid;
     match kind {
-        Respiration::Maintenance => fauna.ledger.respired_maintenance_out += paid,
-        Respiration::Motor => fauna.ledger.respired_motor_out += paid,
-        Respiration::Digestion => fauna.ledger.respired_digestion_out += paid,
-        Respiration::Gestation => fauna.ledger.respired_gestation_out += paid,
-        Respiration::Hunt => fauna.ledger.respired_hunt_out += paid,
-        Respiration::Heal => fauna.ledger.respired_heal_out += paid,
+        Respiration::Maintenance => l.respired_maintenance_out += paid,
+        Respiration::Motor => l.respired_motor_out += paid,
+        Respiration::Digestion => l.respired_digestion_out += paid,
+        Respiration::Gestation => l.respired_gestation_out += paid,
+        Respiration::Hunt => l.respired_hunt_out += paid,
+        Respiration::Heal => l.respired_heal_out += paid,
         Respiration::Provision => {}
     }
 }
 
 /// The provisioning loss (roster R3, [`crate::pack`]): `organic` respired and `energy`
 /// out as heat.
-pub(crate) fn book_provision_loss(fauna: &mut FaunaCore, organic: f64, energy: f64) {
+pub(crate) fn book_provision_loss(l: &mut crate::FaunaLedger, organic: f64, energy: f64) {
     if organic > 0.0 {
-        book_respired(fauna, organic, Respiration::Provision);
+        book_respired(l, organic, Respiration::Provision);
     }
-    fauna.ledger.heat_out += energy;
+    l.heat_out += energy;
 }
 
 /// Step 2, last: every animal whose age is a multiple of [`crate::LifeConfig::gut_void_s`]
@@ -442,17 +442,17 @@ pub(crate) fn book_provision_loss(fauna: &mut FaunaCore, organic: f64, energy: f
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
 pub(super) fn void_guts(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
-    bodies.to_components(fauna);
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.life.gut_void_s);
     // ECS-S2: each body empties its own gut; the deposits land in id order.
-    let dung = bodies.each_body(threads, |a, out: &mut Emit<'_, (Site, Taken)>| {
+    let dung = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, (Site, Taken)>| {
         if a.age_ticks % period != 0 {
             return;
         }
         out.push((a.site, std::mem::take(&mut a.gut)));
     });
+    let mut fauna = bodies.apply(fauna);
     for (_, (site, dung)) in dung {
-        fauna.book_deposit(flora, site, DepositKind::Litter, dung);
+        fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, dung);
     }
 }
 
@@ -462,10 +462,9 @@ pub(super) fn void_guts(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, flor
 /// over its [`crate::Flight::rain_ground_m_per_s`], and off once the rain is under that
 /// less [`crate::Flight::rain_ground_hysteresis_m_per_s`] or has stopped.
 pub(super) fn rain_latch(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, rain: f64, threads: usize) {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body's own latch, from its own state and the config.
-    bodies.each_body(threads, |a, _: &mut Emit<'_, ()>| {
+    bodies.each_body(fauna, threads, |_, a, _: &mut Emit<'_, ()>| {
         let Some(founder) = a.founder else {
             return;
         };
@@ -510,24 +509,27 @@ pub(super) fn circadian(
     daylight: f64,
     threads: usize,
 ) {
-    bodies.to_components(fauna);
-    // The roster is the bodies as they stand here (a scatter, or nothing written since the
-    // barrier): the frozen view the pass reads the others from.
+    // The roster is the bodies as they stand here (nothing written since the last frozen
+    // point): the frozen view the pass reads the others from.
     // RHYTHMS-CADENCE: the running bodies a sleeper may hear (none to read while nobody
     // sleeps).
-    let loud = if fauna.animals.iter().any(|a| a.state == State::Asleep) {
-        crate::rhythm::loud_bodies(fauna)
-    } else {
-        Vec::new()
+    let (loud, nurseries) = {
+        let fz = bodies.frozen(fauna);
+        let loud = if fz.animals.iter().any(|a| a.state == State::Asleep) {
+            crate::rhythm::loud_bodies(&fz)
+        } else {
+            Vec::new()
+        };
+        // The packs raising pups: an adult's bout there is a provisioning one.
+        let mut nurseries: Vec<u64> = fz
+            .animals
+            .iter()
+            .filter_map(|a| a.pack.filter(|m| m.pup).map(|m| m.pack))
+            .collect();
+        nurseries.sort_unstable();
+        nurseries.dedup();
+        (loud, nurseries)
     };
-    // The packs raising pups: an adult's bout there is a provisioning one.
-    let mut nurseries: Vec<u64> = fauna
-        .animals
-        .iter()
-        .filter_map(|a| a.pack.filter(|m| m.pup).map(|m| m.pack))
-        .collect();
-    nurseries.sort_unstable();
-    nurseries.dedup();
     // BRAIN-REST: the bouts and asks of bodies gone from the world go at the barrier, with
     // their entities (ECS-S7a, S7b).
     let c = Clock {
@@ -544,8 +546,7 @@ pub(super) fn circadian(
     // ECS-S2, component mode: each body settles its own rest from its own state and the
     // frozen layer. A body whose heuristic would ask the route caches (a pack adult's walk
     // home, a glider's better roost) bails, untouched, to the serial lane below.
-    let core: &FaunaCore = fauna;
-    let settled = bodies.each_body(threads, |a, out: &mut Emit<'_, Option<Settled>>| {
+    let settled = bodies.each_body(fauna, threads, |core, a, out: &mut Emit<'_, Option<Settled>>| {
         let mut me = *a;
         let mut s = Settled::default();
         let Some(before) = circadian_before(core, &c, &mut me, &mut s) else {
@@ -559,47 +560,51 @@ pub(super) fn circadian(
                     return;
                 }
             },
-            None => core.side.rest_asks.get(&me.id).copied().unwrap_or_default(),
+            None => core.side.rest_asks().get(&me.id).copied().unwrap_or_default(),
         };
         circadian_after(core, &c, &mut me, &before, ask, &mut s);
         *a = me;
         out.push(Some(s));
     });
-    // The serial apply, in id order; then the bailed bodies, in id order.
+    // The serial apply, in id order (ECS-S8b: in an apply over the frozen view, so its side
+    // writes land on the bodies); then the bailed bodies, in id order.
     let mut bailed = Vec::new();
-    for (id, s) in settled {
-        match s {
-            Some(s) => s.apply(fauna, view, id),
-            None => bailed.push(id),
+    bodies.frozen_lane(fauna, |cx| {
+        for (id, s) in settled {
+            match s {
+                Some(s) => s.apply(cx, view, id),
+                None => bailed.push(id),
+            }
         }
-    }
+    });
     // ECS-S8a: the bail lane reads the others from the frozen roster, as the roster loop did:
     // each redone body's frozen row is refreshed as it goes (a one-row frozen point: a later
     // bailed body hears and routes around it as redone, the rest as the pass found them), and
     // the redone bodies go to their components after, in id order. The route caches' asks
-    // run in a lane over the frozen roster's rows.
+    // run in a lane over the frozen roster's rows (ECS-S8b: `Bodies::refresh_lane`), and each
+    // redone body's apply in an apply over the frozen view, so the next one reads it.
     let mut redone = Vec::new();
     for id in bailed {
-        let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
+        let Ok(i) = bodies.roster().binary_search_by_key(&id, |a| a.id) else {
             continue;
         };
-        let mut me = fauna.animals[i];
+        let mut me = bodies.roster()[i];
         let mut s = Settled::default();
-        let Some(before) = circadian_before(fauna, &c, &mut me, &mut s) else {
+        let Some(before) = circadian_before(&bodies.frozen(fauna), &c, &mut me, &mut s) else {
             continue;
         };
         let ask = match before.rest {
-            Some(_) => fauna.lane(|frozen| {
+            Some(_) => bodies.refresh_lane(fauna, |frozen| {
                 frozen.animals[i] = me;
                 let ask = heuristic_rest_ask(frozen, i, view, fv, c.downpour);
                 me = frozen.animals[i];
                 ask
             }),
-            None => fauna.side.rest_asks.get(&me.id).copied().unwrap_or_default(),
+            None => bodies.frozen(fauna).side.rest_asks().get(&me.id).copied().unwrap_or_default(),
         };
-        circadian_after(fauna, &c, &mut me, &before, ask, &mut s);
-        fauna.animals.sync_rows()[i] = me;
-        s.apply(fauna, view, id);
+        circadian_after(&bodies.frozen(fauna), &c, &mut me, &before, ask, &mut s);
+        bodies.refresh_row(i, me);
+        bodies.frozen_lane(fauna, |cx| s.apply(cx, view, id));
         redone.push(me);
     }
     if !redone.is_empty() {
@@ -648,7 +653,7 @@ struct Settled {
 }
 
 impl Settled {
-    fn apply(self, fauna: &mut FaunaCore, view: &VoxelView<'_>, id: u64) {
+    fn apply(self, fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, id: u64) {
         if let Some((key, sky)) = self.sky {
             let version = view.terrain_version;
             if fauna.face_sky.0 != Some(version) {
@@ -674,7 +679,7 @@ impl Settled {
             return;
         };
         let k = founder.index();
-        let l = &mut fauna.ledger;
+        let l = fauna.ledger_mut();
         if self.rest_bout {
             l.rest_bouts_by_founder[k] += 1;
         }
@@ -848,7 +853,7 @@ fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
     // sample; not inside a deep bout. Any other outcome (the rhythm's sleep, a wake, an
     // emergency, no ask) ends the bout record.
     let id = a.id;
-    let was_bout = core.side.brain_bouts.get(&id).copied();
+    let was_bout = core.side.brain_bouts().get(&id).copied();
     let mut bout = was_bout;
     let rest = match (b.rest, ask) {
         (Some(_), crate::RestAsk::Stay) => {
@@ -1027,8 +1032,8 @@ pub(crate) fn settle_full(fauna: &mut crate::live::Cx<'_>, i: usize) {
     a.eating = false;
     if let Some(b) = a.bout.take() {
         let k = b.kind.index();
-        fauna.ledger.meals_by_founder_kind[f.index()][k] += 1;
-        fauna.ledger.meal_ticks_by_founder_kind[f.index()][k] += tick.saturating_sub(b.start_tick);
+        fauna.ledger_mut().meals_by_founder_kind[f.index()][k] += 1;
+        fauna.ledger_mut().meal_ticks_by_founder_kind[f.index()][k] += tick.saturating_sub(b.start_tick);
     }
 }
 
@@ -1040,7 +1045,7 @@ pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: 
     p.energy += t.energy;
     let (pup, founder) = (fauna.animals[i].pack.is_some_and(|m| m.pup), fauna.animals[i].founder);
     let cadence = founder.map(|f| fauna.config.manifest(f).cadence_ticks());
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.swallowed.organic += t.organic;
     l.swallowed.mineral += t.mineral;
     l.swallowed.energy += t.energy;
@@ -1107,11 +1112,10 @@ pub(super) fn gut_bite(a: &Animal, phys: &crate::FounderPhysiology, food: Food, 
 /// unfunded share to fuel and its overflow respired; what is not digested stays in the stomach. No mineral is
 /// invented.
 pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body digests its own stomach; the ledger is booked in id order after, food
     // class by food class as the roster loop booked it.
-    let digested = bodies.each_body(threads, |a, out: &mut Emit<'_, Digested>| {
+    let digested = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, Digested>| {
         let Some(f) = a.founder else {
             return;
         };
@@ -1165,17 +1169,18 @@ pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads
             out.push(Digested { founder: f, taken: t, assimilated, placed, ashore: a.mobility.ashore });
         }
     });
+    let mut fauna = bodies.apply(fauna);
     for (_, d) in digested {
         let k = d.founder.index();
-        let l = &mut fauna.ledger;
+        let l = fauna.ledger_mut();
         l.digested.organic += d.taken.organic;
         l.digested.mineral += d.taken.mineral;
         l.digested.energy += d.taken.energy;
         l.digested_by_founder[k] += d.taken.organic;
-        book_assimilated(fauna, Some(d.founder), &d.assimilated);
-        fauna.ledger.assimilated_by_founder[k] += d.placed;
+        book_assimilated(fauna.ledger_mut(), Some(d.founder), &d.assimilated);
+        fauna.ledger_mut().assimilated_by_founder[k] += d.placed;
         if d.ashore {
-            fauna.ledger.ashore_assimilated += d.placed;
+            fauna.ledger_mut().ashore_assimilated += d.placed;
         }
     }
 }
@@ -1190,11 +1195,10 @@ pub(super) struct Digested {
 }
 
 pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body pays its own upkeep ([`respire_body`]); the respiration, its heat and
     // the lineage's spend are booked in id order after, as [`respire`] booked them.
-    let paid = bodies.each_body(threads, |a, out: &mut Emit<'_, Upkept>| {
+    let paid = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, Upkept>| {
         // A founder body pays upkeep under its own physiology's rate.
         let sc = body::effective_config(config, a);
         let is_founder = a.founder.is_some();
@@ -1224,15 +1228,16 @@ pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         }
         out.push(Upkept { taken, founder: a.founder, pup });
     });
+    let mut fauna = bodies.apply(fauna);
     for (_, u) in paid {
         let paid = u.taken.organic;
-        book_respired(fauna, paid, Respiration::Maintenance);
-        fauna.ledger.heat_out += u.taken.energy;
+        book_respired(fauna.ledger_mut(), paid, Respiration::Maintenance);
+        fauna.ledger_mut().heat_out += u.taken.energy;
         if let Some(f) = u.founder {
-            fauna.ledger.upkeep_by_founder[f.index()] += paid;
+            fauna.ledger_mut().upkeep_by_founder[f.index()] += paid;
         }
         if u.pup {
-            fauna.ledger.pup_upkeep_organic += paid;
+            fauna.ledger_mut().pup_upkeep_organic += paid;
         }
     }
 }
@@ -1260,10 +1265,9 @@ pub(super) struct Upkept {
 ///
 /// ECS-S2: the stages around it run in component mode too (`begin`), so it costs no sync.
 pub(super) fn heal(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     let cfg = config.predation;
-    let healed = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Healed>| {
+    let healed = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, Healed>| {
         if !(a.wound > 0.0) || !(a.reserve > 0.0) || !(a.body > 0.0) {
             return;
         }
@@ -1282,13 +1286,14 @@ pub(super) fn heal(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         a.wound = (a.wound - healed).max(0.0);
         out.push(Healed { paid, healed, founder: a.founder });
     });
+    let mut fauna = bodies.apply(fauna);
     for (_, h) in healed {
         if let Some((out, _)) = h.paid {
-            book_respired(fauna, out.organic, Respiration::Heal);
-            fauna.ledger.heat_out += out.energy;
+            book_respired(fauna.ledger_mut(), out.organic, Respiration::Heal);
+            fauna.ledger_mut().heat_out += out.energy;
         }
         if let Some(f) = h.founder {
-            fauna.ledger.healed_by_founder[f.index()] += h.healed;
+            fauna.ledger_mut().healed_by_founder[f.index()] += h.healed;
         }
     }
 }
@@ -1304,7 +1309,7 @@ pub(super) struct Healed {
 /// Step 2: a **dormant egg's upkeep** (predation §2.13): [`crate::PredationConfig::egg_upkeep_per_s`] of
 /// its own organic matter, respired with the energy at its own density; its mineral stays
 /// in the egg.
-pub(super) fn egg_upkeep(fauna: &mut FaunaCore) {
+pub(super) fn egg_upkeep(fauna: &mut crate::live::Apply<'_>) {
     let upkeep = fauna.config.predation.egg_upkeep_per_s;
     for k in 0..fauna.clutches.len() {
         let c = &mut fauna.clutches[k];
@@ -1315,8 +1320,8 @@ pub(super) fn egg_upkeep(fauna: &mut FaunaCore) {
         let heat = pro_rata(c.energy, paid, c.organic);
         c.organic -= paid;
         c.energy -= heat;
-        book_respired(fauna, paid, Respiration::Maintenance);
-        fauna.ledger.heat_out += heat;
+        book_respired(fauna.ledger_mut(), paid, Respiration::Maintenance);
+        fauna.ledger_mut().heat_out += heat;
     }
 }
 
@@ -1331,11 +1336,10 @@ pub(super) fn egg_upkeep(fauna: &mut FaunaCore) {
 /// directly any more: it goes to the reserve ([`assimilate`]), and this is the only way
 /// in to the body.
 pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) -> Vec<u64> {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body builds its own structure; the lineage readouts and the matured ids
     // are booked in id order after.
-    let grown = bodies.each_body(threads, |a, out: &mut Emit<'_, Grown>| {
+    let grown = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, Grown>| {
         let sc = body::effective_config(config, a);
         // The brood is at most the reserve; structure is built only above it (D1b).
         a.reproduction.brood = a.reproduction.brood_held(a.reserve);
@@ -1369,13 +1373,14 @@ pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         }
     });
     let mut matured = Vec::new();
+    let mut fauna = bodies.apply(fauna);
     for (id, g) in grown {
         let k = g.founder.index();
-        fauna.ledger.growth_by_founder[k] += g.grew;
+        fauna.ledger_mut().growth_by_founder[k] += g.grew;
         if g.matured {
             matured.push(id);
-            fauna.ledger.matured_by_founder[k] += 1;
-            fauna.ledger.maturation_ticks_by_founder[k] += g.age_ticks;
+            fauna.ledger_mut().matured_by_founder[k] += 1;
+            fauna.ledger_mut().maturation_ticks_by_founder[k] += g.age_ticks;
         }
     }
     matured
@@ -1479,14 +1484,14 @@ pub(super) fn disperse(
         ) {
             continue;
         }
-        fauna.ledger.deposited_organic_out += parcel.organic;
-        fauna.ledger.deposited_mineral_out += parcel.mineral;
-        fauna.ledger.deposited_energy_out += parcel.energy;
+        fauna.ledger_mut().deposited_organic_out += parcel.organic;
+        fauna.ledger_mut().deposited_mineral_out += parcel.mineral;
+        fauna.ledger_mut().deposited_energy_out += parcel.energy;
         let fed = a.stomach.total();
-        fauna.ledger.stomach_out.organic += fed.organic;
-        fauna.ledger.stomach_out.mineral += fed.mineral;
-        fauna.ledger.stomach_out.energy += fed.energy;
-        fauna.ledger.dispersed_by_founder[f.index()] += 1;
+        fauna.ledger_mut().stomach_out.organic += fed.organic;
+        fauna.ledger_mut().stomach_out.mineral += fed.mineral;
+        fauna.ledger_mut().stomach_out.energy += fed.energy;
+        fauna.ledger_mut().dispersed_by_founder[f.index()] += 1;
         let a = fauna.animals.remove(i);
         pack_changed |= a.pack.is_some();
         fauna.controllers.take(a.id);
@@ -1520,10 +1525,9 @@ pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
 /// `n_tissue` × body; the decayed and overflowing N (deaminated: its N leaves as urea) goes
 /// to the gut and out with the next void as dung. Mineral only moves.
 pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body's own pool; the N-POOL readouts are booked in id order after.
-    let built = bodies.each_body(threads, |a, out: &mut Emit<'_, (Option<crate::Founder>, f64)>| {
+    let built = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, (Option<crate::Founder>, f64)>| {
         if !(a.n_pool > 0.0) {
             return;
         }
@@ -1543,7 +1547,8 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         a.gut.mineral += lost;
         out.push((a.founder, built));
     });
+    let mut fauna = bodies.apply(fauna);
     for (_, (founder, built)) in built {
-        book_assimilated_n(fauna, founder, 0.0, built);
+        book_assimilated_n(fauna.ledger_mut(), founder, 0.0, built);
     }
 }

@@ -132,7 +132,7 @@ impl Sight {
         let table = phys.senses.sensing(a.still_ticks);
         let day = !sky.clock_on || sky.daylight >= fauna.config.life.day_line;
         let down = fauna
-            .side.percepts
+            .side.percepts()
             .get(&a.id)
             .is_some_and(|p| p.vigil.head_down(fauna.tick));
         let scale = if down {
@@ -199,10 +199,12 @@ impl Sight {
 /// Merely seeing a place never learns or refreshes a home. A water visit is actual
 /// standing water; roost/nest visits use physical perch anchors; a den visit requires
 /// the body's footprint to reach its den face at the same support height.
-fn visits(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
-    for a in &fauna.animals {
+fn visits(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
+    let tick = fauna.tick;
+    let (core, animals, side) = fauna.parts();
+    for a in animals.iter() {
         let Some(f) = a.founder else { continue };
-        let phys = fauna.config.founder(f);
+        let phys = core.config.founder(f);
         let mut used = [None; 4];
         if a.attached.is_none() {
             if phys.glider.is_some() && a.mobility.mode == MobilityMode::Perched {
@@ -221,7 +223,7 @@ fn visits(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             }
             if let Some(den) = a
                 .pack
-                .and_then(|m| fauna.packs.iter().find(|p| p.id == m.pack))
+                .and_then(|m| core.packs.iter().find(|p| p.id == m.pack))
                 .map(|p| p.den)
             {
                 let p = Point::site(view, den);
@@ -245,10 +247,10 @@ fn visits(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             }
         }
         if used.iter().any(Option::is_some) {
-            let m = fauna.side.place_memory.entry(a.id).or_default();
+            let m = side.place_memory.entry(a.id).or_default();
             for (kind, p) in HOMES.into_iter().zip(used) {
                 if let Some(p) = p {
-                    m.visit(kind, p, fauna.tick);
+                    m.visit(kind, p, tick);
                 }
             }
         }
@@ -257,7 +259,7 @@ fn visits(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 
 /// Runs once per tick; queries only active brain/tapped bodies on their staggered
 /// remote tick. Cache hits encode bearings from the body's *current* frame.
-pub(crate) fn refresh(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, sky: &Sky) {
+pub(crate) fn refresh(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, sky: &Sky) {
     visits(fauna, view);
     // The memories and caches of the dead go at the barrier, with their entities (ECS-S7b).
     let period = fauna.config.perception.stagger_ticks();
@@ -437,18 +439,25 @@ pub(crate) fn refresh(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraVie
     fauna.place_queries = queries;
 }
 
+/// [`refresh`] between ticks (tests), in a lane.
+#[cfg(test)]
+pub(crate) fn refresh_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, sky: &Sky) {
+    fauna.lane(|cx| refresh(cx, view, fv, sky));
+}
+
 pub(crate) fn encode(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     a: &Animal,
     kind: &str,
     frame: &crate::observe_v3::Frame,
     v: f64,
 ) -> [f64; 5] {
+    let fauna = &fauna.see();
     let Some(k) = KINDS.iter().position(|&s| s == kind) else {
         return [0.0; 5];
     };
     let cache = fauna
-        .side.place_cache
+        .side.place_cache()
         .get(&a.id)
         .filter(|c| c.tick <= fauna.tick);
     let range = cache.map_or_else(
@@ -480,7 +489,7 @@ pub(crate) fn encode(
     };
     let (point, fresh) = if let Some(p) = sensed {
         (p, 1.0)
-    } else if let Some(m) = fauna.side.place_memory.get(&a.id).and_then(|m| m.get(kind)) {
+    } else if let Some(m) = fauna.side.place_memory().get(&a.id).and_then(|m| m.get(kind)) {
         let fade = fauna.config.perception.place_memory_fade_s;
         let age = fauna.tick.saturating_sub(m.visited) as f64 * crate::DT;
         let fresh = if fade > 0.0 {

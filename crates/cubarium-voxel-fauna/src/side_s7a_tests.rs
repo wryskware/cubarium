@@ -46,7 +46,7 @@ fn comp(fauna: &mut Fauna, id: u64) -> Sides {
 
 /// Every kind's entry of `id` in the table, as text (NaN-safe, every kind).
 fn row(fauna: &Fauna, id: u64) -> String {
-    format!("{:?}", fauna.side.sides_of(id))
+    format!("{:?}", fauna.side().sides_of(id))
 }
 
 /// Seedporters (whose frozen decisions bail on every driven sample with the clock off:
@@ -71,7 +71,7 @@ fn bailing_scene(seed: u64) -> (World, Flora, Fauna, Vec<u64>) {
     }
     let den = Site { x: 30, y: SURFACE_Y, z: 6 };
     f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).expect("a Veilhound pair");
-    for a in f.animals.clone() {
+    for a in f.animals().to_vec() {
         if a.founder == Some(Founder::Chorister) {
             assert!(f.set_controller(a.id, crate::heuristic(Founder::Chorister, teachers)));
         }
@@ -104,17 +104,17 @@ fn a_bailed_decisions_side_writes_land_once() {
                 case[k] = (samples + k) % 3;
                 let pressed = case[k] != 1;
                 {
-                    let a = animal_mut(&mut fauna, id);
+                    let mut a = animal_mut(&mut fauna, id);
                     a.founder_state.held.forward = 1.0;
                     a.founder_state.feedback.attempted_equivalent = 1.0;
                     a.founder_state.feedback.delivered_equivalent = if pressed { 0.0 } else { 1.0 };
                 }
                 match case[k] {
                     2 => {
-                        fauna.side.pressed.remove(&id);
+                        fauna.side_mut(|s| { s.pressed.remove(&id); });
                     }
                     _ => {
-                        fauna.side.pressed.insert(id, P0);
+                        fauna.side_mut(|s| { s.pressed.insert(id, P0); });
                     }
                 }
             }
@@ -128,7 +128,7 @@ fn a_bailed_decisions_side_writes_land_once() {
                 if after == before[k] || before[k] == 0 || !ground[k] {
                     continue;
                 }
-                let got = fauna.side.pressed.get(&id).copied();
+                let got = fauna.side().pressed.get(&id).copied();
                 let want = match case[k] {
                     0 => Some(P0 + cadence),
                     1 => None,
@@ -153,9 +153,13 @@ fn ex(since: u64) -> crate::roam::Excursion {
 
 /// One entry of every kind for body `id` (each value carries `id`, so bodies differ).
 fn fill_every_kind(fauna: &mut Fauna, id: u64) {
+    fauna.side_mut(|t| fill_every_kind_in(t, id));
+}
+
+/// [`fill_every_kind`] in a lane's side state (ECS-S8b: a lane that also spawns the body).
+fn fill_every_kind_in(t: &mut crate::side::LiveSide<'_>, id: u64) {
     use crate::step::jump::{DropPlan, Trapped, Wade};
     let s = Site { x: 1, y: SURFACE_Y, z: 2 };
-    let t = &mut fauna.side;
     t.percepts.insert(id, crate::Percept { tick: id, ..Default::default() });
     t.rest_asks.insert(id, crate::RestAsk::Rest);
     t.tree_checks.insert(id, crate::treecheck::TreeChecks::default());
@@ -180,7 +184,7 @@ fn fill_every_kind(fauna: &mut Fauna, id: u64) {
 
 /// Every kind's entry of `id`, `true` where it has one (the 20 kinds, by name).
 fn kinds_held(fauna: &Fauna, id: u64) -> Vec<(&'static str, bool)> {
-    let t = &fauna.side;
+    let t = &fauna.side();
     vec![
         ("percepts", t.percepts.contains_key(&id)),
         ("rest_asks", t.rest_asks.contains_key(&id)),
@@ -224,10 +228,19 @@ fn three_bodies() -> (World, Fauna, Vec<u64>) {
 /// after; and it holds exactly the table's values.
 #[test]
 fn a_newborn_bodys_side_entries_reach_its_component_at_the_barrier() {
-    let (w, mut fauna, _) = three_bodies();
-    let born = introduce(&mut fauna, &w, Founder::Loftstrider, StartingStores::FULL);
-    assert!(fauna.ecs().resource::<IdIndex>().get(born).is_none(), "fixture: no entity before the sync");
-    fill_every_kind(&mut fauna, born);
+    let (_w, mut fauna, _) = three_bodies();
+    // ECS-S8b: an edit's lane ends at a sync point, which gives a new body its entity; a body
+    // spawned in a lane is pending (no entity) for the rest of that lane, so its entries are
+    // written there, before it has one.
+    let born = fauna.lane(|cx| {
+        let mut a = cx.animals[1];
+        a.id = cx.ledger.births;
+        cx.ledger_mut().births += 1;
+        cx.animals.insert(a);
+        fill_every_kind_in(&mut cx.side, a.id);
+        a.id
+    });
+    assert!(fauna.ecs().resource::<IdIndex>().get(born).is_some(), "the lane's sync point gave it an entity");
     fauna.settle();
     let c = comp(&mut fauna, born);
     assert_eq!(c.excursions, Some(ex(born)));
@@ -236,10 +249,10 @@ fn a_newborn_bodys_side_entries_reach_its_component_at_the_barrier() {
     assert_eq!(c.percepts.map(|p| p.tick), Some(born));
     assert!(kinds_held(&fauna, born).iter().all(|k| k.1), "the newborn keeps every entry");
     assert!(fauna.sides_agree());
-    // Written after the entity exists: a roster-mode write, then the barrier.
-    fauna.side.excursions.get_mut(&born).unwrap().since = 77;
-    fauna.side.call_answer.remove(&born);
-    fauna.side.ls_teach.insert(born, crate::intent::Teach::default());
+    // Written after the entity exists: an edit between ticks, then the barrier.
+    fauna.side_mut(|s| { s.excursions.get_mut(&born).unwrap().since = 77; });
+    fauna.side_mut(|s| { s.call_answer.remove(&born); });
+    fauna.side_mut(|s| { s.ls_teach.insert(born, crate::intent::Teach::default()); });
     fauna.settle();
     let c = comp(&mut fauna, born);
     assert_eq!(c.excursions.map(|e| e.since), Some(77), "a changed entry reaches the component");
@@ -260,7 +273,7 @@ fn a_removed_bodys_entries_are_gone_for_every_kind_and_survivors_keep_theirs() {
     fauna.settle();
     fauna.settle();
     let kept: Vec<String> = [ids[0], ids[2]].iter().map(|&id| row(&fauna, id)).collect();
-    fauna.animals.retain(|a| a.id != ids[1]);
+    fauna.lane(|cx| cx.animals.retain(|a| a.id != ids[1]));
     fauna.settle();
     let left: Vec<&str> = kinds_held(&fauna, ids[1]).into_iter().filter(|k| k.1).map(|k| k.0).collect();
     assert!(left.is_empty(), "the removed body still has entries in {left:?}");
@@ -281,12 +294,12 @@ fn a_body_that_dies_in_a_tick_leaves_no_side_entries() {
     fill_every_kind(&mut fauna, ids[1]);
     fauna.settle();
     {
-        let a = animal_mut(&mut fauna, ids[1]);
+        let mut a = animal_mut(&mut fauna, ids[1]);
         a.lifespan_ticks = 1;
         a.age_ticks = 5;
     }
     fauna.step_with(&w, &mut flora, 1);
-    assert!(fauna.animals.iter().all(|a| a.id != ids[1]), "fixture: the aged body died");
+    assert!(fauna.animals().iter().all(|a| a.id != ids[1]), "fixture: the aged body died");
     let left: Vec<&str> = kinds_held(&fauna, ids[1]).into_iter().filter(|k| k.1).map(|k| k.0).collect();
     assert!(left.is_empty(), "the dead body still has entries in {left:?}");
     assert!(fauna.sides_agree());
@@ -321,23 +334,23 @@ fn an_entry_for_an_id_with_no_body_is_dropped_at_the_barrier() {
 fn a_live_owns_staged_reads_see_the_table_until_its_first_write() {
     let (_w, mut fauna, ids) = three_bodies();
     let id = ids[1];
-    fauna.side.excursions.insert(id, crate::roam::Excursion { track: 42, ..ex(5) });
-    fauna.side.call_answer.insert(id, 1);
-    fauna.side.pressed.insert(id, 9);
+    fauna.side_mut(|s| { s.excursions.insert(id, crate::roam::Excursion { track: 42, ..ex(5) }); });
+    fauna.side_mut(|s| { s.call_answer.insert(id, 1); });
+    fauna.side_mut(|s| { s.pressed.insert(id, 9); });
     fauna.settle();
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
     fauna.lane(|cx| Own::run(cx, i, |o| {
         assert_eq!(side_get!(o, excursions).map(|e| e.since), Some(5), "an untouched kind reads the table");
         side!(o, excursions).get_mut().expect("the table's excursion").since = 6;
         assert_eq!(side_get!(o, excursions).map(|e| (e.since, e.track)), Some((6, 42)), "its write, over the table's value");
-        assert_eq!(o.base.get().side.excursions.get(&id).map(|e| e.since), Some(5), "the table is not written before the finish");
+        assert_eq!(o.base.side().excursions().get(&id).map(|e| e.since), Some(5), "the table is not written before the finish");
         assert_eq!(side!(o, pressed).remove(), Some(9), "a first remove takes the table's value");
         assert_eq!(side_get!(o, pressed), None);
         assert_eq!(side_get!(o, call_answer), Some(&1), "still the table's, after other kinds were written");
     }));
-    assert_eq!(fauna.side.excursions.get(&id).map(|e| (e.since, e.track)), Some((6, 42)));
-    assert_eq!(fauna.side.pressed.get(&id), None);
-    assert_eq!(fauna.side.call_answer.get(&id), Some(&1), "an untouched kind is not deleted by the finish");
+    assert_eq!(fauna.side().excursions.get(&id).map(|e| (e.since, e.track)), Some((6, 42)));
+    assert_eq!(fauna.side().pressed.get(&id), None);
+    assert_eq!(fauna.side().call_answer.get(&id), Some(&1), "an untouched kind is not deleted by the finish");
     fauna.settle();
     assert!(fauna.sides_agree());
     assert_eq!(comp(&mut fauna, id).excursions.map(|e| e.since), Some(6));
@@ -359,8 +372,8 @@ fn one_and_four_threads_leave_the_same_side_state_of_every_kind() {
         fauna_4.step_with(&w, &mut flora_4, 4);
         assert!(fauna_1.sides_agree() && fauna_4.sides_agree(), "tick {tick}: a component differs from the table");
         if tick % 10 == 9 {
-            let ids: Vec<u64> = fauna_1.animals.iter().map(|a| a.id).collect();
-            assert_eq!(ids, fauna_4.animals.iter().map(|a| a.id).collect::<Vec<_>>(), "tick {tick}: the rosters differ");
+            let ids: Vec<u64> = fauna_1.animals().iter().map(|a| a.id).collect();
+            assert_eq!(ids, fauna_4.animals().iter().map(|a| a.id).collect::<Vec<_>>(), "tick {tick}: the rosters differ");
             for &id in &ids {
                 assert_eq!(row(&fauna_1, id), row(&fauna_4, id), "tick {tick} body {id}: the side state differs at 1 and 4 threads");
                 for (k, held) in kinds_held(&fauna_1, id) {
@@ -381,8 +394,8 @@ fn saved_state() -> (World, Flora, Fauna, Vec<u64>) {
     for _ in 0..5 {
         fauna.step_with(&w, &mut flora, 1);
     }
-    fauna.side.rest_asks.insert(ids[0], crate::RestAsk::Stay);
-    fauna.side.tree_checks.insert(ids[2], crate::treecheck::TreeChecks::default());
+    fauna.side_mut(|s| { s.rest_asks.insert(ids[0], crate::RestAsk::Stay); });
+    fauna.side_mut(|s| { s.tree_checks.insert(ids[2], crate::treecheck::TreeChecks::default()); });
     fauna.settle();
     (w, flora, fauna, ids)
 }
@@ -393,20 +406,20 @@ fn saved_state() -> (World, Flora, Fauna, Vec<u64>) {
 #[test]
 fn save_load_step_equals_step_with_saved_side_state() {
     let (w, mut flora, mut fauna, ids) = saved_state();
-    assert!(ids.iter().all(|id| fauna.side.percepts.contains_key(id)), "fixture: the senses wrote percepts");
+    assert!(ids.iter().all(|id| fauna.side().percepts.contains_key(id)), "fixture: the senses wrote percepts");
     let mut loaded = Fauna::load(&fauna.save()).expect("the save loads");
     let mut flora_l = flora.clone();
     assert!(loaded.sides_agree(), "a loaded layer's components are its table");
     for &id in &ids {
-        let saved = |f: &Fauna| format!("{:?}", f.side.saved_of(id));
+        let saved = |f: &Fauna| format!("{:?}", f.side().saved_of(id));
         assert_eq!(saved(&loaded), saved(&fauna), "body {id}: its saved kinds come back");
     }
     for _ in 0..20 {
         fauna.step_with(&w, &mut flora, 1);
         loaded.step_with(&w, &mut flora_l, 1);
     }
-    assert_eq!(fauna.animals.len(), loaded.animals.len());
-    for a in &fauna.animals {
+    assert_eq!(fauna.animals().len(), loaded.animals().len());
+    for a in fauna.animals() {
         assert_eq!(row(&loaded, a.id), row(&fauna, a.id), "body {}: side state after stepping", a.id);
     }
     assert!(loaded.save() == fauna.save(), "the loaded world stepped to another state");
@@ -421,19 +434,19 @@ fn equal_side_states_save_equal_bytes_whatever_the_map_history() {
     let (_w, _flora, fauna, _ids) = saved_state();
     let bytes = fauna.save();
     let mut other = fauna.clone();
-    let mut held: Vec<(u64, crate::Percept)> = other.side.percepts.iter().map(|(&k, &v)| (k, v)).collect();
+    let mut held: Vec<(u64, crate::Percept)> = other.side().percepts.iter().map(|(&k, &v)| (k, v)).collect();
     held.sort_by_key(|e| std::cmp::Reverse(e.0));
     for &(k, _) in &held {
-        other.side.percepts.remove(&k);
+        other.side_mut(|s| { s.percepts.remove(&k); });
     }
     for junk in 1_000_000..1_002_000 {
-        other.side.percepts.insert(junk, crate::Percept::default());
+        other.side_mut(|s| { s.percepts.insert(junk, crate::Percept::default()); });
     }
     for (k, v) in held {
-        other.side.percepts.insert(k, v);
+        other.side_mut(|s| { s.percepts.insert(k, v); });
     }
     for junk in 1_000_000..1_002_000 {
-        other.side.percepts.remove(&junk);
+        other.side_mut(|s| { s.percepts.remove(&junk); });
     }
     other.settle();
     assert!(other.save() == bytes, "the same state saved other bytes");

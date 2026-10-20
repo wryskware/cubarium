@@ -69,22 +69,21 @@ pub(super) fn act(
     let threads = fauna.pool_threads.max(1);
     // FLUSH: the bodies a flyer may sense coming at it, the hunters (indices into the roster
     // the motion pass reads: no body leaves during the act).
-    let hunters: Vec<usize> = (0..fauna.animals.len())
+    let roster = bodies.roster();
+    let hunters: Vec<usize> = (0..roster.len())
         .filter(|&k| {
-            let o = &fauna.animals[k];
+            let o = &roster[k];
             o.attached.is_none() && o.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some())
         })
         .collect();
-    bodies.to_components(fauna);
     let acted = {
-        let core: &FaunaCore = fauna;
         let plants: &Flora = flora;
         let hunters = &hunters;
-        bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Acted>| {
-            let Ok(i) = core.animals.binary_search_by_key(&a.id, |b| b.id) else {
+        bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, Acted>| {
+            let Ok(i) = fz.animals.binary_search_by_key(&a.id, |b| b.id) else {
                 return;
             };
-            let mut o = Own::frozen(core, i);
+            let mut o = Own::frozen(*fz, i);
             let before = o.me.pose;
             let mut flush = None;
             let tail = act_motion(&mut o, view, plants, sky, hunters, &mut flush);
@@ -96,21 +95,21 @@ pub(super) fn act(
     // escape readout (`flush::fled`) reads the prey's flush as its motion left it, as its
     // contact reads its pose, whichever of the two has the lower id. (It was the body's own
     // claim, applied at its turn, so a lower-id hunter read a higher-id flyer's old entry.)
-    let mut acted = acted;
-    for (id, acted) in &mut acted {
-        let id = *id;
-        match acted.flush.take() {
-            Some(Some(f)) => {
-                fauna.side.flushes.insert(id, f);
-            }
-            Some(None) => {
-                fauna.side.flushes.remove(&id);
-            }
-            None => {}
-        }
-    }
     // ECS-S8a: the serial pass in a lane, on the components, in id order; then the riders.
     bodies.lane(fauna, |fauna| {
+        let mut acted = acted;
+        for (id, acted) in &mut acted {
+            let id = *id;
+            match acted.flush.take() {
+                Some(Some(f)) => {
+                    fauna.side.flushes.insert(id, f);
+                }
+                Some(None) => {
+                    fauna.side.flushes.remove(&id);
+                }
+                None => {}
+            }
+        }
         for (id, acted) in acted {
             let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
                 continue;
@@ -244,7 +243,7 @@ pub(super) fn act_serial(
 /// The lineage's alive tick, as a claim.
 fn founder_tick(o: &mut Own<'_>, f: Founder) {
     let k = f.index();
-    claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.founder_ticks_by_founder[k] += 1);
+    claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().founder_ticks_by_founder[k] += 1);
 }
 
 /// [`respire`] on the acting body: its body side now ([`respire_body`]), the ledger side
@@ -257,12 +256,12 @@ pub(super) fn respire_own(o: &mut Own<'_>, want: f64, kind: Respiration) -> (f64
     let founder = o.me.founder;
     claim!(o, move |fauna: &mut crate::live::Cx<'_>| {
         let paid = out.organic;
-        book_respired(fauna, paid, kind);
-        fauna.ledger.heat_out += out.energy;
+        book_respired(fauna.ledger_mut(), paid, kind);
+        fauna.ledger_mut().heat_out += out.energy;
         if let Some(f) = founder {
             match kind {
-                Respiration::Maintenance => fauna.ledger.upkeep_by_founder[f.index()] += paid,
-                Respiration::Motor | Respiration::Hunt => fauna.ledger.motor_by_founder[f.index()] += paid,
+                Respiration::Maintenance => fauna.ledger_mut().upkeep_by_founder[f.index()] += paid,
+                Respiration::Motor | Respiration::Hunt => fauna.ledger_mut().motor_by_founder[f.index()] += paid,
                 _ => {}
             }
         }
@@ -308,7 +307,7 @@ pub(super) fn brush_pollen(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
     fauna.animals[i].last_bloom = carries;
     for f in visited {
         if flora.visit_face(f) {
-            fauna.ledger.contact_visits_by_founder[founder.index()] += 1;
+            fauna.ledger_mut().contact_visits_by_founder[founder.index()] += 1;
         }
     }
 }
@@ -370,14 +369,14 @@ pub(super) fn founder_tail(
                     if fauna.config.hunt.meal_first
                         && crate::hunt::mouth_on_carcass(&flora.view(), view, &fauna.animals[i], &geometry) =>
                 {
-                    fauna.ledger.hunt_strikes_withheld += 1;
+                    fauna.ledger_mut().hunt_strikes_withheld += 1;
                     None
                 }
                 t => t,
             };
             if let Some(prey) = target {
                 if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey)) {
-                    fauna.ledger.hound_substitutions += 1;
+                    fauna.ledger_mut().hound_substitutions += 1;
                 }
                 start_strike(fauna, i, prey);
                 return;
@@ -459,7 +458,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     // On a wall the tick is the climb's, and nothing else: no feeding, no sweep.
     if o.me.mobility.climb.is_some() {
         let k = founder.index();
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.wall_ticks_by_founder[k] += 1);
+        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().wall_ticks_by_founder[k] += 1);
         climb_tick(o, view, &manifest, &phys, held);
         return Tail::Done;
     }
@@ -491,7 +490,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     let wall_friction = o.config.life.wall_friction;
     // WADE-OUT: a body wading its way out admits the way's water (`jump::Wade`). Its own
     // wading entry: nothing in the act wrote it before this.
-    let wade_m = o.wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
+    let wade_m = crate::own::Layer::layer(&*o).wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
     let (motion, standing_y) = {
         let a: &mut Animal = &mut o.me;
         let mut standing_y = a.site.y;
@@ -520,9 +519,9 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
         let from = o.me.site.y;
         let k = founder.index();
         if standing_y > from {
-            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.ledges_up_by_founder[k] += 1);
+            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().ledges_up_by_founder[k] += 1);
         } else if standing_y < from {
-            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.ledges_down_by_founder[k] += 1);
+            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().ledges_down_by_founder[k] += 1);
         }
     }
     // The pose is authoritative for a founder: the support site follows the centre
@@ -620,7 +619,7 @@ pub(super) fn flyer_motion(
     hunters: &[usize],
     out: &mut Option<Option<crate::flush::Flush>>,
 ) -> Tail {
-    let start = o.table().flushes.get(&o.id).copied();
+    let start = o.table().flushes().get(&o.id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
     // Its flush entry, written back for every mover before the tails ([`act`]).
@@ -707,7 +706,7 @@ fn flyer_motion_in(
                 m.mode = MobilityMode::Fly;
                 m.perch = None;
                 m.falling = true;
-                claim!(o, |fauna: &mut crate::live::Cx<'_>| fauna.ledger.drops += 1);
+                claim!(o, |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().drops += 1);
             }
         }
     }
@@ -788,7 +787,7 @@ fn flyer_motion_in(
         };
         let cost = (factor - 1.0).max(0.0) * basal * DT * shower * speed;
         let (paid, body) = respire_own(o, cost, Respiration::Motor);
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.respired_flight_out += paid);
+        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().respired_flight_out += paid);
         motor_paid += paid;
         motor_body += body;
     }
@@ -826,7 +825,7 @@ fn flyer_motion_in(
     };
     if let Some(p) = moved.landed {
         let k = p.kind.index();
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.landings_by_perch[k] += 1);
+        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().landings_by_perch[k] += 1);
         // A flush that runs into a face ends there.
         if escape.is_some() {
             *flush = None;
@@ -835,7 +834,7 @@ fn flyer_motion_in(
     if !falling && moved.rise_m > 0.0 {
         let work = flight.climb_work_per_m * o.me.body * moved.rise_m;
         let (paid, body) = respire_own(o, work, Respiration::Motor);
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.respired_flight_out += paid);
+        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().respired_flight_out += paid);
         motor_paid += paid;
         motor_body += body;
     }
@@ -864,8 +863,8 @@ fn flyer_motion_in(
 pub(super) fn flyer_takeoff(o: &mut Own<'_>, cost: f64) {
     let (paid, body) = respire_own(o, cost, Respiration::Motor);
     claim!(o, move |fauna: &mut crate::live::Cx<'_>| {
-        fauna.ledger.respired_flight_out += paid;
-        fauna.ledger.takeoffs += 1;
+        fauna.ledger_mut().respired_flight_out += paid;
+        fauna.ledger_mut().takeoffs += 1;
     });
     let a = &mut o.me;
     a.founder_state.feedback.motor_respiration += paid;
@@ -900,7 +899,7 @@ pub(super) fn flyer_sip(
     let reach = shape.r + phys.body_at(fauna.animals[i].body).mouth_reach_m;
     let p = crate::flight::mouth_point(&fauna.animals[i], shape);
     let Some((bloom, stock)) = crate::flight::bloom_in_reach(view, &flora.view(), p, reach) else {
-        fauna.ledger.sip_misses_by_founder[founder.index()] += 1;
+        fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
         return false;
     };
     forage::note_bite(fauna, i, phys, Food::Nectar, manifest.controller_period_s, effort, stock, None);
@@ -924,8 +923,8 @@ pub(super) fn flyer_sip(
     let Some(taken) = taken else {
         return false;
     };
-    let taken = fauna.book_eaten(taken, Food::Nectar);
-    let l = &mut fauna.ledger;
+    let taken = fauna.ledger_mut().book_eaten(taken, Food::Nectar);
+    let l = fauna.ledger_mut();
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Nectar.index()] += 1;
     l.sips_by_bloom[match bloom {
@@ -1327,7 +1326,7 @@ pub(super) fn strike_tick(
                 Some(b) => {
                     let ring = f64::from(view.config.width) * view.config.voxel_m;
                     let window = crate::pack::window_body(fauna, i, ring);
-                    fauna.ledger.lunges_blocked += 1;
+                    fauna.ledger_mut().lunges_blocked += 1;
                     if crate::predation::is_prey_in_window(&fauna.config, &a, &b, window) {
                         Some(b)
                     } else {
@@ -1352,7 +1351,7 @@ pub(super) fn strike_tick(
         // FLUSH: a jaw that closed on air because its prey had burst away from it.
         if !contact && crate::flush::fled(fauna, p.id) {
             if let Some(pf) = p.founder {
-                fauna.ledger.flush_escapes_by_founder[pf.index()] += 1;
+                fauna.ledger_mut().flush_escapes_by_founder[pf.index()] += 1;
             }
         }
         // HUNT-ESCAPE: a grown body with a counter-strike answers the strike that reached it.
@@ -1380,9 +1379,9 @@ pub(super) fn strike_tick(
             };
             if pp.senses.live && p.state != State::Asleep {
                 if aware {
-                    fauna.ledger.vigil.aware_strikes[pf.index()] += 1;
+                    fauna.ledger_mut().vigil.aware_strikes[pf.index()] += 1;
                 } else {
-                    fauna.ledger.vigil.unaware_strikes[pf.index()] += 1;
+                    fauna.ledger_mut().vigil.unaware_strikes[pf.index()] += 1;
                 }
             }
             // HUNKER: a hunkered prey neither dodges nor runs; its shield may turn the strike,
@@ -1410,9 +1409,9 @@ pub(super) fn strike_tick(
             if covered {
                 // A missed reach: no damage, no body transfers, and normal recovery below.
             } else if glanced {
-                fauna.ledger.vigil.glances[pf.index()] += 1;
+                fauna.ledger_mut().vigil.glances[pf.index()] += 1;
             } else if crate::dodges(chance, seed, a.id, p.id, tick) {
-                fauna.ledger.dodges_by_founder[founder.index()] += 1;
+                fauna.ledger_mut().dodges_by_founder[founder.index()] += 1;
             } else {
                 // Counted when `apply_hit` lands it on a live prey, not here.
                 let damage = if p.body > 0.0 {
@@ -1487,7 +1486,7 @@ pub(crate) fn apply_hit(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey
         return;
     }
     // A hit is counted where it lands: on a prey still alive.
-    fauna.ledger.hits_by_founder[by.index()] += 1;
+    fauna.ledger_mut().hits_by_founder[by.index()] += 1;
     wound(fauna, flora, prey, damage, by, view);
 }
 
@@ -1498,8 +1497,8 @@ pub(super) fn apply_counter(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, 
     if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
         return;
     }
-    fauna.ledger.counters_by_founder[hit.by.index()] += 1;
-    fauna.ledger.counter_wound_by_founder[hit.by.index()] += hit.damage;
+    fauna.ledger_mut().counters_by_founder[hit.by.index()] += 1;
+    fauna.ledger_mut().counter_wound_by_founder[hit.by.index()] += hit.damage;
     if let Ok(k) = fauna.animals.binary_search_by_key(&hit.striker, |a| a.id) {
         let phys = *fauna.config.founder(hit.by);
         if let Some(c) = phys.counter {
@@ -1525,7 +1524,7 @@ pub(super) fn wound(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey: u6
             t.young_wounds[by.index()][f.index()] += 1;
         }
     }
-    let (core, animals) = fauna.split();
+    let (mut core, animals) = fauna.split();
     let a = &mut animals[j];
     if harmed {
         a.wound += damage;
@@ -1533,7 +1532,7 @@ pub(super) fn wound(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey: u6
     if a.state == State::Asleep {
         a.state = State::Resting;
         if let Some(f) = a.founder {
-            core.ledger.sleep_flips_by_founder[f.index()] += 1;
+            core.ledger_mut().sleep_flips_by_founder[f.index()] += 1;
         }
     }
     a.rest = None;
@@ -1558,16 +1557,16 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
     if fauna.animals[j].pack.is_some_and(|m| m.pup) {
-        fauna.ledger.pups_lost_other += 1;
+        fauna.ledger_mut().pups_lost_other += 1;
     }
     // S3: a kill of a prey drawn to a lure.
     if let (Departure::Killed { by }, Some(f)) = (cause, fauna.animals[j].founder) {
         if crate::light::drawn_to_lure(fauna, fauna.animals[j].id) {
-            fauna.ledger.lure_kills[f.index()] += 1;
+            fauna.ledger_mut().lure_kills[f.index()] += 1;
         }
         // S3b: a prey with a light sense still naive about the lure's class to its eye (cyan, or near-IR when the lure mimics a flower).
         if fauna.config.founder(f).senses.light_m > 0.0 && crate::light::naive(fauna, fauna.animals[j].id, f) {
-            fauna.ledger.naive_kills[by.index()][f.index()] += 1;
+            fauna.ledger_mut().naive_kills[by.index()][f.index()] += 1;
         }
     }
     if let (Departure::Killed { by }, Some(Founder::Browser)) = (cause, fauna.animals[j].founder) {
@@ -1575,7 +1574,7 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
         let posture = if prey.body < fauna.config.founder(Founder::Browser).core.birth_body {
             if fauna.world_geometry.is_some_and(|(ring, vm)| crate::vigil::sheltered(fauna, prey, ring, vm)) { 0 } else { 1 }
         } else if prey.hunkered { 2 } else if fauna.percept(prey.id).is_some_and(|p| p.vigil.running(fauna.tick)) { 3 } else { 4 };
-        fauna.ledger.vigil.grazer_kills_by_posture[by.index()][posture] += 1;
+        fauna.ledger_mut().vigil.grazer_kills_by_posture[by.index()][posture] += 1;
     }
     sp_miss_depart(fauna, &fauna.animals[j], cause);
     let a = fauna.animals.remove(j);
@@ -1586,15 +1585,15 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     fauna.side.flushes.remove(&a.id);
     fauna.free_riders(&a, view);
     if let (Departure::Killed { by }, Some(f)) = (cause, a.founder) {
-        fauna.ledger.funnel[by.index()][f.index()][crate::perception::KILLED] += 1;
-        if let Some(r) = &mut fauna.census_readout {
+        fauna.ledger_mut().funnel[by.index()][f.index()][crate::perception::KILLED] += 1;
+        if let Some(r) = fauna.census_readout_mut() {
             r.predation.push(crate::CensusPredation { prey_id: a.id, predator: by, prey: f, prey_body: a.body, kill: true });
         }
         // HUNKER's readout: the kill by the prey's age class.
         if a.body < fauna.config.founder(f).core.birth_body {
-            fauna.ledger.vigil.kills_juvenile[f.index()] += 1;
+            fauna.ledger_mut().vigil.kills_juvenile[f.index()] += 1;
         } else {
-            fauna.ledger.vigil.kills_adult[f.index()] += 1;
+            fauna.ledger_mut().vigil.kills_adult[f.index()] += 1;
         }
     }
     let (laid, organic) = bury_corpse_into(fauna, flora, &a, cause, eater);
@@ -1631,28 +1630,28 @@ pub(super) fn bury_corpse_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flor
         let taken = take_from_pool(&mut corpse, room);
         if taken.organic > 0.0 {
             // Internal body-to-stomach transfer, not an intake across the flora boundary.
-            fauna.ledger.bites += 1;
-            fauna.ledger.bites_by_food[Food::Carrion.index()] += 1;
+            fauna.ledger_mut().bites += 1;
+            fauna.ledger_mut().bites_by_food[Food::Carrion.index()] += 1;
             fauna.animals[i].bite = crate::LastBite(Some(Site { y: a.site.y + 1, ..a.site }));
             if let Some(prey) = a.founder {
-                fauna.ledger.eaten_carrion_by_founder_prey[f.index()][prey.index()] += taken.organic;
+                fauna.ledger_mut().eaten_carrion_by_founder_prey[f.index()][prey.index()] += taken.organic;
             }
             let taken = ingest_bite(fauna, i, flora, Food::Carrion, taken);
-            fauna.ledger.eaten_carrion_by_founder[f.index()] += taken.organic;
+            fauna.ledger_mut().eaten_carrion_by_founder[f.index()] += taken.organic;
         }
     }
-    let laid = fauna.book_deposit(
+    let laid = fauna.ledger_mut().book_deposit(
         flora,
         a.site,
         DepositKind::Carrion,
         corpse,
     );
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.stomach_out.organic += fed.organic;
     l.stomach_out.mineral += fed.mineral;
     l.stomach_out.energy += fed.energy;
-    fauna.ledger.deaths += 1;
-    fauna.book_departure(a, cause);
+    fauna.ledger_mut().deaths += 1;
+    fauna.ledger_mut().book_departure(a, cause);
     (laid, corpse.organic)
 }
 
@@ -1922,9 +1921,9 @@ pub(super) fn climb_tick(
         a.site = to;
         let k = founder.index();
         if climb.ascending {
-            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.wall_ascents_by_founder[k] += 1);
+            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().wall_ascents_by_founder[k] += 1);
         } else {
-            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.wall_descents_by_founder[k] += 1);
+            claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().wall_descents_by_founder[k] += 1);
         }
     } else {
         // Back where it started, facing away from the face.
@@ -1992,7 +1991,7 @@ pub(super) fn back_off_face(
 /// The shared raw-food ingestion path for normal bites and groomed prey.
 pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut Flora, food: Food, taken: Taken) -> Taken {
     let founder = fauna.animals[i].founder.expect("a feeding founder");
-    fauna.ledger.eaten_by_founder_food[founder.index()][food.index()] += taken.organic;
+    fauna.ledger_mut().eaten_by_founder_food[founder.index()][food.index()] += taken.organic;
     // The sloppy feeder (roster R1): `bite_spill_fraction` of what the plant layer gave
     // falls at once to the litter at its standing face, pro rata in all three currencies,
     // booked `deposited_*`; only the rest reaches the gut.
@@ -2004,7 +2003,7 @@ pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut
             energy: taken.energy * spill_fraction,
         };
         let face = fauna.animals[i].site;
-        fauna.book_deposit(flora, face, DepositKind::Litter, spilt);
+        fauna.ledger_mut().book_deposit(flora, face, DepositKind::Litter, spilt);
         Taken {
             organic: taken.organic - spilt.organic,
             mineral: taken.mineral - spilt.mineral,
@@ -2013,8 +2012,8 @@ pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut
     } else {
         taken
     };
-    fauna.ledger.bites_by_founder[founder.index()] += 1;
-    fauna.ledger.bites_by_founder_food[founder.index()][food.index()] += 1;
+    fauna.ledger_mut().bites_by_founder[founder.index()] += 1;
+    fauna.ledger_mut().bites_by_founder_food[founder.index()][food.index()] += 1;
     swallow(fauna, i, food, taken);
     taken
 }
@@ -2039,8 +2038,8 @@ pub(crate) fn groom_prey(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, gro
     // A grooming removal is neither a grown drop-off nor a freed rider.
     fauna.animals[j].attached = None;
     kill_into(fauna, flora, j, Departure::Groomed, Some(view), Some(groomer));
-    fauna.ledger.groomed_by_groomer[gf.index()] += 1;
-    fauna.ledger.groomed_by_rider[pf.index()] += 1;
+    fauna.ledger_mut().groomed_by_groomer[gf.index()] += 1;
+    fauna.ledger_mut().groomed_by_rider[pf.index()] += 1;
 }
 
 /// Use the same terrain route and directed walking machinery as a fruit approach.
@@ -2203,11 +2202,11 @@ pub(super) fn founder_feed(
     if food == Food::Foliage
         && let Some(plant) = plant
     {
-        fauna.ledger.foliage_bites_by_founder_plant[founder.index()][plant.index()] += 1;
+        fauna.ledger_mut().foliage_bites_by_founder_plant[founder.index()][plant.index()] += 1;
     }
     fauna.animals[i].bite = crate::LastBite(bitten);
-    fauna.ledger.eaten_mycelium_by_founder[founder.index()] += mycelium;
-    let mut taken = fauna.book_eaten(taken, food);
+    fauna.ledger_mut().eaten_mycelium_by_founder[founder.index()] += mycelium;
+    let mut taken = fauna.ledger_mut().book_eaten(taken, food);
     // The larvae ride in the bite as foliage: a transfer inside this layer, not eaten in.
     if let Some((id, edible)) = host_before
         && edible > 0.0
@@ -2221,15 +2220,15 @@ pub(super) fn founder_feed(
     if let Some((prey, _)) = carcass_of
         && prey < Founder::COUNT
     {
-        fauna.ledger.eaten_carrion_by_founder_prey[founder.index()][prey] += taken.organic;
+        fauna.ledger_mut().eaten_carrion_by_founder_prey[founder.index()][prey] += taken.organic;
     }
     let taken = ingest_bite(fauna, i, flora, food, taken);
     if let Some(plant) = plant {
-        fauna.ledger.bites_by_plant[plant.index()] += 1;
-        fauna.ledger.eaten_by_plant[plant.index()] += taken.organic;
+        fauna.ledger_mut().bites_by_plant[plant.index()] += 1;
+        fauna.ledger_mut().eaten_by_plant[plant.index()] += taken.organic;
     }
     if food == Food::Carrion {
-        fauna.ledger.eaten_carrion_by_founder[founder.index()] += taken.organic;
+        fauna.ledger_mut().eaten_carrion_by_founder[founder.index()] += taken.organic;
         if let Some((prey, site)) = carcass_of {
             let id = fauna.animals[i].id;
             crate::perception::eaten(fauna, id, founder, prey, site);
@@ -2338,7 +2337,7 @@ pub(super) fn assimilate_food(
 ) -> f64 {
     let (placed, booked) = assimilate_body(&mut fauna.animals[i], sc, t, yield_fraction, digestibility);
     let founder = fauna.animals[i].founder;
-    book_assimilated(fauna, founder, &booked);
+    book_assimilated(fauna.ledger_mut(), founder, &booked);
     placed
 }
 
@@ -2413,16 +2412,16 @@ pub(super) fn assimilate_body(
 
 /// [`assimilate_body`]'s ledger side, for a body of lineage `founder`: the N-POOL readouts,
 /// the respiration and the heat, in that order.
-pub(super) fn book_assimilated(fauna: &mut FaunaCore, founder: Option<crate::Founder>, s: &Assimilated) {
-    book_assimilated_n(fauna, founder, s.n_in, s.built);
-    book_respired(fauna, s.respired, Respiration::Digestion);
-    fauna.ledger.heat_out += s.heat;
+pub(super) fn book_assimilated(l: &mut crate::FaunaLedger, founder: Option<crate::Founder>, s: &Assimilated) {
+    book_assimilated_n(l, founder, s.n_in, s.built);
+    book_respired(l, s.respired, Respiration::Digestion);
+    l.heat_out += s.heat;
 }
 
 /// [`assimilate_food`] for a bite whose protein is wholly digestible: the per-bite cases'
 /// entry, where the digestibility is not what is being asked about.
 #[cfg(test)]
-pub(super) fn assimilate(fauna: &mut FaunaCore, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
+pub(super) fn assimilate(fauna: &mut crate::Fauna, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
     fauna.lane(|cx| assimilate_food(cx, i, sc, t, yield_fraction, 1.0))
 }
 
@@ -2434,10 +2433,10 @@ pub(super) fn take_pool_n(a: &mut Animal, sc: &SpeciesConfig, placed: f64) {
 }
 
 /// The N-POOL diagnostics: N into the pool and N it built, by lineage.
-pub(super) fn book_assimilated_n(fauna: &mut FaunaCore, founder: Option<crate::Founder>, absorbed: f64, built: f64) {
+pub(super) fn book_assimilated_n(l: &mut crate::FaunaLedger, founder: Option<crate::Founder>, absorbed: f64, built: f64) {
     if let Some(f) = founder {
-        fauna.ledger.n_absorbed_by_founder[f.index()] += absorbed;
-        fauna.ledger.n_built_by_founder[f.index()] += built;
+        l.n_absorbed_by_founder[f.index()] += absorbed;
+        l.n_built_by_founder[f.index()] += built;
     }
 }
 
@@ -2490,13 +2489,13 @@ pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64)
         lure,
     });
     a.state = State::Resting;
-    fauna.ledger.strikes_by_founder[founder.index()] += 1;
+    fauna.ledger_mut().strikes_by_founder[founder.index()] += 1;
     if let Ok(j) = fauna.animals.binary_search_by_key(&prey, |p| p.id) {
         if let Some(pf) = fauna.animals[j].founder {
-            fauna.ledger.strikes_on_by_founder[pf.index()] += 1;
-            fauna.ledger.funnel[founder.index()][pf.index()][crate::perception::STRUCK] += 1;
+            fauna.ledger_mut().strikes_on_by_founder[pf.index()] += 1;
+            fauna.ledger_mut().funnel[founder.index()][pf.index()][crate::perception::STRUCK] += 1;
             let prey_body = fauna.animals[j].body;
-            if let Some(r) = &mut fauna.census_readout {
+            if let Some(r) = fauna.census_readout_mut() {
                 r.predation.push(crate::CensusPredation { prey_id: prey, predator: founder, prey: pf, prey_body, kill: false });
             }
             // D2b readout: a patroller's strike its choice did not accept.
@@ -2510,7 +2509,7 @@ pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64)
                     fauna.tick,
                 )
             {
-                fauna.ledger.strikes_unchosen_by_prey[pf.index()] += 1;
+                fauna.ledger_mut().strikes_unchosen_by_prey[pf.index()] += 1;
             }
         }
     }

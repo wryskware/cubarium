@@ -150,7 +150,7 @@ pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, i: usize, phys: &Founde
 /// heuristic (and the reflexes before this one) asked. `Some` replaces them: the walk off
 /// a patch given up. `ring` is the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn leave(fauna: &mut FaunaCore, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+pub(crate) fn leave(fauna: &mut crate::Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| leave_own(o, actions, ring)))
 }
 
@@ -302,22 +302,7 @@ impl FaunaCore {
         self.forage_tally
     }
 
-    /// LS-ROAM: body `id`'s remembered intake while foraging (fractions of its fill rate),
-    /// if it keeps one ([`crate::FounderPhysiology::give_up_vs_memory`]).
-    pub fn forage_memory(&self, id: u64) -> Option<f64> {
-        self.side.forage.get(&id).and_then(|p| p.memory)
-    }
 
-    /// FORAGE-LEAVE: the stays under way, `(id, seconds on the patch so far, trailing offer)`.
-    pub fn forage_stays(&self) -> Vec<(u64, f64, Option<f64>)> {
-        let mut v: Vec<_> = self
-            .side.forage
-            .iter()
-            .filter_map(|(&id, p)| p.stay.map(|s| (id, self.tick.saturating_sub(s.since) as f64 * DT, s.rate)))
-            .collect();
-        v.sort_by_key(|e| e.0);
-        v
-    }
 }
 
 #[cfg(test)]
@@ -331,3 +316,24 @@ mod ls_roam_tests;
 #[cfg(test)]
 #[path = "ls_browse_tests.rs"]
 mod ls_browse_tests;
+
+/// ECS-S8b: the readouts of the side state, over the frozen view.
+impl crate::Fauna {
+    /// LS-ROAM: body `id`'s remembered intake while foraging (fractions of its fill rate),
+    /// if it keeps one ([`crate::FounderPhysiology::give_up_vs_memory`]).
+    pub fn forage_memory(&self, id: u64) -> Option<f64> {
+        self.side().forage.get(&id).and_then(|p| p.memory)
+    }
+
+    /// FORAGE-LEAVE: the stays under way, `(id, seconds on the patch so far, trailing offer)`.
+    pub fn forage_stays(&self) -> Vec<(u64, f64, Option<f64>)> {
+        let mut v: Vec<_> = self
+            .side()
+            .forage
+            .iter()
+            .filter_map(|(&id, p)| p.stay.map(|s| (id, self.tick.saturating_sub(s.since) as f64 * DT, s.rate)))
+            .collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+}

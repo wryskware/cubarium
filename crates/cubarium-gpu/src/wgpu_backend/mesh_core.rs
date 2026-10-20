@@ -776,7 +776,7 @@ impl MeshPipelines {
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
         let constants = super::shader::constants(&module, Specialization(spec));
-        let shade_modules = [one_source, ms_source].map(|s| {
+        let shade_modules = [one_source, ms_source.clone()].map(|s| {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("mesh shade"),
                 source: wgpu::ShaderSource::Wgsl(s.into()),
@@ -834,7 +834,7 @@ impl MeshPipelines {
                 cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
             }))
         })?;
-        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout);
+        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
         let mut pipes = Self {
             world_layout: world_layout.clone(),
             raster_cam_layout,
@@ -2122,10 +2122,15 @@ impl MeshCore {
     /// What the water layer reads of the last frame drawn into the core's targets: the
     /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
     pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
+        #[cfg(feature = "rtx")]
+        let rt = self.rt_shade.as_ref().and_then(|r| r.water.as_ref().map(|w| (w, &r.group)));
+        #[cfg(not(feature = "rtx"))]
+        let rt = None;
         self.attached.as_ref().map(|a| water::MeshInputs {
             vis: &a.vis.view,
             depth: &a.depth.view,
             keys: &a.keys,
+            rt,
             epoch: a.epoch,
         })
     }

@@ -8,7 +8,8 @@
 //!   every later lane of the tick and keeps its entity until the barrier; a spawn gets its
 //!   entity only at the barrier; the frozen roster changes only at a frozen point;
 //! - the frozen roster read through the core inside a lane is a stale read: a debug build
-//!   panics on it;
+//!   panics on it (ECS-S8b: the roster left the core, so the read no longer compiles; the two
+//!   runtime tests of it are retired, see below);
 //! - eaters on one stock bite in id order, each what the lower ids left;
 //! - two groomers on one rider: the lower id takes it, once; a rider killed earlier in the
 //!   same lane (the hits) is not groomed, dies once, and despawns at the barrier;
@@ -21,7 +22,8 @@
 //! - between the split tick's parts the roster is readable and equals the components, and
 //!   the split tick saves what a whole step saves;
 //! - with `profile`, a tick scatters the roster into the components only after a
-//!   between-ticks write, and then once;
+//!   between-ticks write, and then once (ECS-S8b: roster mode is gone, so never: a
+//!   between-ticks write goes to the components in its own lane);
 //! - (ASTRA-FIX-1 R1) the owner's snapshot encoder writes the save extensions.
 //!
 //! Cases that need the in-tick lane itself go through `Fauna::with_bodies` and
@@ -33,7 +35,7 @@
 mod fixture;
 
 use crate::ecs::{AnimalId, IdIndex};
-use crate::{Actions, Activity, Animal, Attachment, Command, Departure, Fauna, FaunaConfig, FaunaCore, Founder, Grooming, Scripted, StartingStores};
+use crate::{Actions, Activity, Animal, Attachment, Command, Departure, Fauna, FaunaConfig, Founder, Grooming, Scripted, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site, Species as Plant};
 use fixture::*;
@@ -59,8 +61,10 @@ fn lane_ids(cx: &crate::live::Cx<'_>) -> Vec<u64> {
     cx.animals.iter().map(|a| a.id).collect()
 }
 
-fn roster_ids(core: &FaunaCore) -> Vec<u64> {
-    core.animals.iter().map(|a| a.id).collect()
+/// The frozen roster's ids (ECS-S8b: the roster is the bodies' own resource, read through
+/// the stage's bodies).
+fn roster_ids(rows: &[Animal]) -> Vec<u64> {
+    rows.iter().map(|a| a.id).collect()
 }
 
 fn has_entity(f: &Fauna, id: u64) -> bool {
@@ -111,7 +115,7 @@ fn a_lane_lists_bodies_in_id_order_with_spawns_at_the_tail_and_removals_gone_unt
             let k = cx.animals.index_of(ids[1]).expect("the middle body");
             let mut n = cx.animals.remove(k);
             n.id = cx.ledger.births;
-            cx.ledger.births += 1;
+            cx.ledger_mut().births += 1;
             cx.insert(n);
             assert_eq!(lane_ids(cx), vec![ids[0], ids[2], n.id], "the spawn at the tail at once");
             n.id
@@ -121,9 +125,9 @@ fn a_lane_lists_bodies_in_id_order_with_spawns_at_the_tail_and_removals_gone_unt
             assert!(cx.animal_by_id(ids[1]).is_none(), "the removed body is not found by id");
             assert_eq!(cx.animal_by_id(born).map(|a| a.id), Some(born), "the spawn is found by id");
         });
-        assert_eq!(roster_ids(core), ids, "the frozen roster changes only at a frozen point");
+        assert_eq!(roster_ids(bodies.roster()), ids, "the frozen roster changes only at a frozen point");
         bodies.to_frozen(core);
-        assert_eq!(roster_ids(core), vec![ids[0], ids[2], born], "a frozen point gathers the lane's bodies in id order");
+        assert_eq!(roster_ids(bodies.roster()), vec![ids[0], ids[2], born], "a frozen point gathers the lane's bodies in id order");
         born
     });
     assert!(has_entity(&f, ids[1]), "a removed body keeps its entity until the barrier");
@@ -134,33 +138,12 @@ fn a_lane_lists_bodies_in_id_order_with_spawns_at_the_tail_and_removals_gone_unt
     assert!(f.bodies_agree(), "after the barrier the components are the roster");
 }
 
-/// **The frozen roster read through the core inside an in-tick lane panics in a debug
-/// build**: the lane holds the bodies, so the roster is stale there.
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "the frozen roster read through the core inside a lane")]
-fn reading_the_roster_through_the_core_inside_an_in_tick_lane_panics() {
-    let (_w, mut f, _) = three_bodies();
-    f.with_bodies(|core, bodies| {
-        bodies.lane(core, |cx| {
-            let core: &FaunaCore = cx;
-            core.animals.len()
-        })
-    });
-}
-
-/// The same for an out-of-tick lane (`Fauna::lane`: a tool's edit), where the roster's rows
-/// are moved out into the lane, so a read through the core would see no bodies at all.
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "the frozen roster read through the core inside a lane")]
-fn reading_the_roster_through_the_core_inside_an_out_of_tick_lane_panics() {
-    let (_w, mut f, _) = three_bodies();
-    f.lane(|cx| {
-        let core: &FaunaCore = cx;
-        core.animals.len()
-    });
-}
+// ECS-S8b: the two tests that a debug build panics on the frozen roster read through the
+// core inside a lane (in-tick through `Bodies::lane`, out-of-tick through `Fauna::lane`) are
+// retired, not weakened: the roster moved out of `FaunaCore` into its own resource, so the
+// read they made (`let core: &FaunaCore = cx; core.animals`) no longer compiles, and inside a
+// lane neither the stage's bodies nor the owner (each mutably borrowed by the lane) can reach
+// the roster at all. The stale read is now a compile error rather than a debug panic.
 
 // ------------------------------------------------------------------ eaters on one stock
 
@@ -173,7 +156,7 @@ fn eater(f: &mut Fauna, w: &World) -> u64 {
         w,
         Command::IntroduceFounder { x: i64::from(FACE.x), z: FACE.z, founder: Founder::Browser, stores: StartingStores { body: 0.8, reserve: 0.5 }, heading_rad: 0.0 }
     ));
-    let id = f.animals.last().unwrap().id;
+    let id = f.animals().last().unwrap().id;
     still(f, id, 1.0);
     id
 }
@@ -363,18 +346,18 @@ fn mother_scene(gestation_ticks: f64, flora: FloraConfig) -> (World, Flora, Faun
     sc.reproduction.gestation_s = gestation_ticks * crate::DT;
     let mut f = Fauna::new(c);
     assert!(f.apply(&w, Command::IntroduceFounderOnFace { site: MOTHER_AT, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let m = f.animals[0].id;
+    let m = f.animals()[0].id;
     still(&mut f, m, 0.0);
     (w, flora, f, m)
 }
 
 /// Step until a body is born (bounded); its id.
 fn until_born(w: &World, flora: &mut Flora, f: &mut Fauna) -> u64 {
-    let n = f.animals.len();
+    let n = f.animals().len();
     for _ in 0..40 {
         f.step_with(w, flora, 1);
-        if f.animals.len() > n {
-            return f.animals.last().unwrap().id;
+        if f.animals().len() > n {
+            return f.animals().last().unwrap().id;
         }
     }
     panic!("fixture: no birth in 40 ticks");
@@ -382,7 +365,7 @@ fn until_born(w: &World, flora: &mut Flora, f: &mut Fauna) -> u64 {
 
 /// One face east, pose and site together (a between-ticks edit).
 fn step_east(f: &mut Fauna, id: u64) {
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.pose.x += VOXEL_M;
     a.site.x += 1;
 }
@@ -455,7 +438,7 @@ fn bodies_dying_together_on_one_face_depart_once_free_the_rider_and_close_the_bo
         let mut others = Vec::new();
         for (founder, stores) in [(Founder::Browser, StartingStores::FULL), (Founder::Browser, StartingStores::FULL), (LJ, StartingStores { body: 0.08, reserve: 0.3 })] {
             assert!(f.apply(&w, Command::IntroduceFounderOnFace { site: MOTHER_AT, founder, stores, heading_rad: 0.0 }));
-            let id = f.animals.last().unwrap().id;
+            let id = f.animals().last().unwrap().id;
             still(&mut f, id, 0.0);
             others.push(id);
         }
@@ -467,7 +450,7 @@ fn bodies_dying_together_on_one_face_depart_once_free_the_rider_and_close_the_bo
         assert!(animal(&f, m).reproduction.escrow.is_some_and(|e| e.organic > 0.0), "fixture: the mother is gestating");
         assert_eq!(animal(&f, rider).attached.map(|a| a.host), Some(host), "fixture: the rider is on its host");
         for id in [m, host, third] {
-            let a = animal_mut(&mut f, id);
+            let mut a = animal_mut(&mut f, id);
             a.lifespan_ticks = a.age_ticks + 1;
         }
         let scale = f.view().organic();
@@ -529,7 +512,7 @@ fn colony_scene() -> (World, Flora, Fauna, u64, u64) {
     let mut fauna = Fauna::new(config);
     let colony = fauna.introduce_colony(&world, &flora, host, start).expect("a colony on a crowned tree");
     assert!(fauna.apply(&world, Command::IntroduceFounder { x: 8, z: 8, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let other = fauna.animals.last().unwrap().id;
+    let other = fauna.animals().last().unwrap().id;
     still(&mut fauna, other, 0.0);
     fauna.settle();
     (world, flora, fauna, colony, other)
@@ -549,7 +532,7 @@ fn an_anchored_colony_is_out_between_the_parts_and_back_a_tick_older() {
     let age = |f: &Fauna, id| animal(f, id).age_ticks;
     let (c0, o0) = (age(&f, colony), age(&f, other));
     let t = f.begin_tick(&w, &mut flora);
-    assert!(f.animals.iter().all(|a| a.id != colony), "between the parts the colony is out of the roster");
+    assert!(f.animals().iter().all(|a| a.id != colony), "between the parts the colony is out of the roster");
     assert!(f.view().animal(colony).is_none(), "and out of the view");
     assert_eq!(age(&f, other), o0 + 1, "the roster shows begin's maintenance");
     f.read_tick(&t, &w, &flora, None, 1);
@@ -591,9 +574,9 @@ fn between_the_split_ticks_parts_the_roster_is_the_components_and_the_tick_is_a_
     let (w, mut flora, mut f) = walkers();
     let (_, mut flora2, mut twin) = walkers();
     for _ in 0..4 {
-        let ages: Vec<u64> = f.animals.iter().map(|a| a.age_ticks).collect();
+        let ages: Vec<u64> = f.animals().iter().map(|a| a.age_ticks).collect();
         let t = f.begin_tick(&w, &mut flora);
-        let between: Vec<u64> = f.animals.iter().map(|a| a.age_ticks).collect();
+        let between: Vec<u64> = f.animals().iter().map(|a| a.age_ticks).collect();
         assert_eq!(between, ages.iter().map(|a| a + 1).collect::<Vec<_>>(), "the roster shows begin's maintenance");
         assert!(f.bodies_agree(), "between the parts the roster is the components");
         f.read_tick(&t, &w, &flora, None, 1);
@@ -611,31 +594,36 @@ fn between_the_split_ticks_parts_the_roster_is_the_components_and_the_tick_is_a_
 /// six ticks with no write between them, while the frozen points gather; one between-ticks
 /// write (a body moved through `&mut Fauna`) costs exactly one scatter in the next tick, and
 /// the tick sees the moved body.
+///
+/// ECS-S8b: roster mode is deleted, so a between-ticks write (`Fauna::body_mut`, a lane)
+/// writes the body's component and the roster together and the next tick scatters nothing;
+/// the "one scatter for the write" expectation becomes none, and the tick still sees the
+/// moved body.
 #[cfg(feature = "profile")]
 #[test]
 fn a_tick_scatters_only_after_a_between_ticks_write_and_then_once() {
     use cubarium_voxel::profile::{count, Count};
     let (w, mut flora, mut f, m) = mother_scene(4.0, FloraConfig::default());
     assert!(f.apply(&w, Command::IntroduceFounder { x: 20, z: 6, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let old = f.animals.last().unwrap().id;
+    let old = f.animals().last().unwrap().id;
     still(&mut f, old, 0.0);
     {
-        let a = animal_mut(&mut f, old);
+        let mut a = animal_mut(&mut f, old);
         a.lifespan_ticks = a.age_ticks + 4;
     }
     f.step_with(&w, &mut flora, 2);
-    let (s0, g0, n0) = (count(Count::FaunaScatters), count(Count::FaunaGathers), f.animals.len());
+    let (s0, g0, n0) = (count(Count::FaunaScatters), count(Count::FaunaGathers), f.animals().len());
     for _ in 0..6 {
         f.step_with(&w, &mut flora, 2);
     }
-    assert!(f.view().animal(old).is_none() && f.animals.len() >= n0, "fixture: a death and a birth in the window");
+    assert!(f.view().animal(old).is_none() && f.animals().len() >= n0, "fixture: a death and a birth in the window");
     assert_eq!(count(Count::FaunaScatters) - s0, 0, "no scatter without a between-ticks write");
     assert!(count(Count::FaunaGathers) > g0, "the frozen points gather");
     let x = animal(&f, m).pose.x + 2.0;
     animal_mut(&mut f, m).pose.x = x;
     let s1 = count(Count::FaunaScatters);
     f.step_with(&w, &mut flora, 2);
-    assert_eq!(count(Count::FaunaScatters) - s1, 1, "one scatter for the write");
+    assert_eq!(count(Count::FaunaScatters) - s1, 0, "ECS-S8b: no scatter for the write (it went to the components in its lane)");
     assert!((animal(&f, m).pose.x - x).abs() < 0.5, "the tick saw the moved body");
     let s2 = count(Count::FaunaScatters);
     f.step_with(&w, &mut flora, 2);

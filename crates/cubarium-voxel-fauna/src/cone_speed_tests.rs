@@ -765,8 +765,8 @@ fn a_held_occupancy_patched_after_a_bite_and_a_death_equals_a_fresh_build() {
     );
 
     // A death: the body leaves and its carrion lands on a face that had no pool.
-    let dead = fauna.animals[0];
-    fauna.animals.remove(0);
+    let dead = fauna.animals()[0];
+    fauna.lane(|cx| cx.animals.remove(0));
     let face = Site {
         x: dead.site.x,
         y: dead.site.y,
@@ -788,7 +788,7 @@ fn a_held_occupancy_patched_after_a_bite_and_a_death_equals_a_fresh_build() {
     );
 
     // Bodies move between stages: re-indexed, nothing else rebuilt.
-    fauna.animals[1].pose.x += 1.3 * V;
+    fauna.body_mut(fauna.animals()[1].id).pose.x += 1.3 * V;
     assert_eq!(
         *held.refresh(&v, &flora.view(), &fauna.view()),
         fresh(&flora, &fauna),
@@ -883,9 +883,9 @@ fn the_light_memo_reads_what_the_direct_call_reads() {
     // is moved to another face (ledges included).
     let light_slots = |fauna: &Fauna, senses: &mut senses::Senses| {
         let fv = flora.view();
-        (0..fauna.animals.len())
+        (0..fauna.animals().len())
             .map(|i| {
-                let m = fauna.animals[i].founder.expect("a founder").manifest();
+                let m = fauna.animals()[i].founder.expect("a founder").manifest();
                 let lm = m
                     .modules
                     .iter()
@@ -902,17 +902,19 @@ fn the_light_memo_reads_what_the_direct_call_reads() {
     let mut fauna = fauna;
     // A browser's observation also needs a cone occupancy; the Light slot is all that is
     // compared here, so the shredders carry it.
-    fauna.animals.retain(|a| a.founder == Some(Founder::Blind));
-    assert!(!fauna.animals.is_empty());
+    fauna.lane(|cx| cx.animals.retain(|a| a.founder == Some(Founder::Blind)));
+    assert!(!fauna.animals().is_empty());
     for (h, d) in light_slots(&fauna, &mut senses) {
         assert_eq!(h, d, "as placed");
     }
-    for (k, a) in fauna.animals.iter_mut().enumerate() {
+    let mut k = 0;
+    fauna.each_body_mut(|a| {
         let (x, y, z) = faces[(k * 37 + 11) % faces.len()];
         a.site = Site { x: x as u32, y, z };
         a.pose.x = (x as f64 + 0.5) * V;
         a.pose.z = (f64::from(z) + 0.5) * V;
-    }
+        k += 1;
+    });
     for (h, d) in light_slots(&fauna, &mut senses) {
         assert_eq!(h, d, "after the bodies moved");
     }
@@ -988,21 +990,21 @@ fn the_live_grid_patched_reads_as_a_fresh_build() {
         assert!(flora.take_litter(pool, 0.25).is_some());
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
         // A death: the body leaves, its carrion lands.
-        let dead = fauna.animals.remove(2);
+        let dead = fauna.lane(|cx| cx.animals.remove(2));
         assert!(flora.deposit(
             dead.site,
             Deposit { kind: DepositKind::Carrion, organic: 0.9, mineral: 0.02, energy: 1.8 },
         ));
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
         // Bodies move.
-        fauna.animals[1].pose.x += 1.3 * V;
-        fauna.animals[3].pose.z += 0.6 * V;
+        fauna.body_mut(fauna.animals()[1].id).pose.x += 1.3 * V;
+        fauna.body_mut(fauna.animals()[3].id).pose.z += 0.6 * V;
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
         // One of the two sharing a cell leaves it, then joins another body.
-        let last = fauna.animals.len() - 1;
-        fauna.animals[last].pose.x += 2.0 * V;
+        let last = fauna.animals().len() - 1;
+        fauna.body_mut(fauna.animals()[last].id).pose.x += 2.0 * V;
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
-        fauna.animals[last].pose = fauna.animals[1].pose;
+        fauna.body_mut(fauna.animals()[last].id).pose = fauna.animals()[1].pose;
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
         assert_live_is_fresh(&mut live, &world, &flora, &fauna, threads);
         // A stand seeded, another cleared.
@@ -1071,7 +1073,7 @@ fn the_controller_stage_reads_and_chooses_the_same_on_one_thread_and_four() {
         let (world, flora, mut fauna) = landscape(29);
         // Awake whatever the hour, so every lineage's controller is consulted.
         for f in Founder::ALL {
-            fauna.config.founders[f.index()].active = crate::Activity::Always;
+            fauna.config_mut().founders[f.index()].active = crate::Activity::Always;
         }
         assert!(fauna.apply(
             &world,

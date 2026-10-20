@@ -54,7 +54,7 @@ fn founder(fauna: &mut Fauna, world: &World, which: Founder, reserve: f64) -> us
             heading_rad: std::f64::consts::FRAC_PI_2,
         }
     ));
-    fauna.animals.len() - 1
+    fauna.animals().len() - 1
 }
 
 /// What one tick of `fauna` respired, organic matter.
@@ -148,9 +148,9 @@ fn a_diurnal_browser_sleeps_at_midnight_and_pays_half_upkeep() {
     let mut fauna = Fauna::new(crate::rhythm::fixed_config());
     let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
     let phys = *fauna.config.founder(Founder::Browser);
-    let body = fauna.animals[i].body;
+    let body = fauna.animals()[i].body;
     let paid = respired_by_one_tick(&mut fauna, &world, &mut flora);
-    assert_eq!(fauna.animals[i].state, State::Asleep);
+    assert_eq!(fauna.animals()[i].state, State::Asleep);
     let basal = phys.core.maintenance_per_s * body * DT;
     assert!(
         (paid - phys.sleep_upkeep * basal).abs() <= 1e-15,
@@ -169,9 +169,9 @@ fn the_same_browser_is_awake_at_noon_and_pays_full_upkeep() {
     let mut fauna = Fauna::new(crate::rhythm::fixed_config());
     let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
     let phys = *fauna.config.founder(Founder::Browser);
-    let body = fauna.animals[i].body;
+    let body = fauna.animals()[i].body;
     let paid = respired_by_one_tick(&mut fauna, &world, &mut flora);
-    assert_ne!(fauna.animals[i].state, State::Asleep);
+    assert_ne!(fauna.animals()[i].state, State::Asleep);
     let basal = phys.core.maintenance_per_s * body * DT;
     assert!(
         (paid - basal).abs() <= 1e-15,
@@ -189,8 +189,8 @@ fn a_starving_browser_stays_awake_at_midnight() {
     let starving = founder(&mut fauna, &world, Founder::Browser, 0.0);
     let fed = founder(&mut fauna, &world, Founder::Browser, 1.0);
     fauna.step_with(&world, &mut flora, 1);
-    assert_ne!(fauna.animals[starving].state, State::Asleep);
-    assert_eq!(fauna.animals[fed].state, State::Asleep);
+    assert_ne!(fauna.animals()[starving].state, State::Asleep);
+    assert_eq!(fauna.animals()[fed].state, State::Asleep);
 }
 
 /// A nocturnal shredder is awake at midnight and asleep at noon.
@@ -203,7 +203,7 @@ fn a_nocturnal_shredder_is_awake_at_midnight_and_asleep_at_noon() {
         let i = founder(&mut fauna, &world, Founder::Blind, 1.0);
         fauna.step_with(&world, &mut flora, 1);
         assert_eq!(
-            fauna.animals[i].state == State::Asleep,
+            fauna.animals()[i].state == State::Asleep,
             asleep,
             "shredder at hour {hour}"
         );
@@ -224,8 +224,8 @@ fn with_the_clock_off_no_animal_sleeps() {
     let shredder = founder(&mut fauna, &world, Founder::Blind, 1.0);
     for _ in 0..5 {
         fauna.step_with(&world, &mut flora, 1);
-        assert_ne!(fauna.animals[browser].state, State::Asleep);
-        assert_ne!(fauna.animals[shredder].state, State::Asleep);
+        assert_ne!(fauna.animals()[browser].state, State::Asleep);
+        assert_ne!(fauna.animals()[shredder].state, State::Asleep);
     }
 }
 
@@ -239,18 +239,18 @@ fn an_asleep_animal_is_not_consulted_and_does_not_move() {
         let mut fauna = Fauna::new(crate::rhythm::fixed_config());
         let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
         let calls = Arc::new(AtomicUsize::new(0));
-        let id = fauna.animals[i].id;
+        let id = fauna.animals()[i].id;
         fauna.controllers.set(id, Box::new(Counting(calls.clone())));
-        let from = fauna.animals[i].pose;
+        let from = fauna.animals()[i].pose;
         let period = Founder::Browser.manifest().cadence_ticks();
         for _ in 0..(3 * period) {
             fauna.step_with(&world, &mut flora, 1);
         }
-        let moved = fauna.animals[i].pose != from;
+        let moved = fauna.animals()[i].pose != from;
         if asleep {
             assert_eq!(calls.load(Ordering::Relaxed), 0, "consulted while asleep");
             assert!(!moved, "walked while asleep");
-            assert_eq!(fauna.animals[i].state, State::Asleep);
+            assert_eq!(fauna.animals()[i].state, State::Asleep);
         } else {
             assert!(calls.load(Ordering::Relaxed) > 0, "never consulted awake");
             assert!(moved, "did not walk awake");
@@ -277,7 +277,7 @@ fn a_browser_sleeps_and_wakes_over_a_day_and_the_ledgers_stay_closed() {
     for tick in 0..360 {
         world.step();
         fauna.step_with(&world, &mut flora, 1);
-        let s = fauna.animals[i].state;
+        let s = fauna.animals()[i].state;
         if s == State::Asleep {
             slept += 1;
         } else {
@@ -317,20 +317,20 @@ fn both_layers_sleep_without_sampling_and_gliders_sleep_only_perched() {
         fauna.set_births_enabled(false);
         let calls = Arc::new(AtomicUsize::new(0));
         let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
-        let id = fauna.animals[i].id;
-        fauna.animals[i].age_ticks = Founder::Browser.manifest().cadence_ticks() - 1;
+        let id = fauna.animals()[i].id;
+        fauna.body_mut(fauna.animals()[i].id).age_ticks = Founder::Browser.manifest().cadence_ticks() - 1;
         fauna.set_controller(id, Box::new(LayerCounter(Counting(Arc::clone(&calls)), layer)));
         fauna.step_with(&world, &mut flora, 1);
-        assert_eq!(fauna.animals[i].state, State::Asleep, "{layer:?}");
+        assert_eq!(fauna.animals()[i].state, State::Asleep, "{layer:?}");
         assert_eq!(calls.load(Ordering::Relaxed), 0, "no sleeping controller is sampled");
         let j = founder(&mut fauna, &world, Founder::Seedporter, 1.0);
-        let id = fauna.animals[j].id;
+        let id = fauna.animals()[j].id;
         fauna.set_controller(id, Box::new(LayerCounter(Counting(Arc::clone(&calls)), layer)));
         for mode in [crate::MobilityMode::Ground, crate::MobilityMode::Perched] {
-            fauna.animals[j].mobility.mode = mode;
-            fauna.animals[j].state = State::Resting;
+            fauna.body_mut(fauna.animals()[j].id).mobility.mode = mode;
+            fauna.body_mut(fauna.animals()[j].id).state = State::Resting;
             fauna.in_stage(|c, b| super::circadian(c, b, &world.view(), &flora.view(), true, 0.0, 1));
-            assert_eq!(fauna.animals[j].state == State::Asleep, mode == crate::MobilityMode::Perched, "{layer:?} {mode:?}");
+            assert_eq!(fauna.animals()[j].state == State::Asleep, mode == crate::MobilityMode::Perched, "{layer:?} {mode:?}");
         }
     }
 }

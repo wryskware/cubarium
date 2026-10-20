@@ -878,7 +878,7 @@ fn the_cone_reads_fruit_and_not_plain_foliage() {
         assert_eq!(stand_fruit(&flora, site) > 0.0, fruit, "fixture: fruit hangs: {fruit}");
         let mut fauna = Fauna::new(FaunaConfig::default());
         let id = on_ground(&mut fauna, &world, SP, 5, 4, StartingStores::FULL);
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
         seen.push(cone_class(&fauna, i, &world, &flora));
     }
     assert!(
@@ -1017,9 +1017,9 @@ fn a_seedporter_gliding_off_a_vine_face_lands_once_and_does_not_relaunch() {
     let id = on_ground(&mut fauna, &world, SP, 3, 2, HUNGRY_ADULT);
     // ROOSTS (2026-10-08): a climb up to a lip it reaches now pulls itself over onto the top,
     // so the body is put clinging at the face's top by hand, as the climb used to leave it.
-    let k = fauna.animals.iter().position(|a| a.id == id).expect("the body");
+    let k = fauna.animals().iter().position(|a| a.id == id).expect("the body");
     {
-        let a = &mut fauna.animals[k];
+        let mut a = fauna.body_mut(fauna.animals()[k].id);
         a.pose.y_m = 10.0 * V;
         a.mobility.mode = MobilityMode::Perched;
         a.mobility.falling = false;
@@ -1028,8 +1028,8 @@ fn a_seedporter_gliding_off_a_vine_face_lands_once_and_does_not_relaunch() {
             anchor: PerchAnchor::Vine(Face::new(6, 10, 2, FaceDir::NegX)),
         });
     }
-    fauna.animals[k].pose.x = 6.0 * V - 0.02;
-    fauna.animals[k].pose.z = centre(5, 2).1;
+    fauna.body_mut(fauna.animals()[k].id).pose.x = 6.0 * V - 0.02;
+    fauna.body_mut(fauna.animals()[k].id).pose.z = centre(5, 2).1;
     hold(&mut fauna, id, 1.0, 0.0);
     let climbs = fauna.view().ledger.climbs;
     let mut launches = 0;
@@ -1361,8 +1361,8 @@ fn a_seedporter_resting_against_the_same_flowers_adds_no_visits() {
     let (pose, booked) = (animal(&fauna, id).pose, flora.view().ledger.flower_visits[1]);
     assert!(booked > 0, "fixture: its climb pollinated");
     // It carries pollen from far along the wall, as if it came from another vine.
-    let k = fauna.animals.iter().position(|a| a.id == id).expect("the body");
-    fauna.animals[k].last_bloom = Some(crate::Bloom::Vine(Face::new(6, 10, 0, FaceDir::NegX)));
+    let k = fauna.animals().iter().position(|a| a.id == id).expect("the body");
+    fauna.body_mut(fauna.animals()[k].id).last_bloom = Some(crate::Bloom::Vine(Face::new(6, 10, 0, FaceDir::NegX)));
     steps(&mut fauna, &world, &mut flora, 200);
     assert_eq!(animal(&fauna, id).pose, pose, "fixture: it held still");
     assert_eq!(flora.view().ledger.flower_visits[1], booked, "no visit while it rests");
@@ -1458,7 +1458,7 @@ fn remember_vine(fauna: &mut Fauna, id: u64, world: &World, face: Face) {
     let key = (1 << 63) | (1 << 62) | ((world.config().index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir;
     let food = crate::perception::class::FOOD;
     let tick = fauna.tick;
-    fauna.side.percepts.entry(id).or_default().best[food as usize] = crate::Track {
+    fauna.side_mut(|s| { s.percepts.entry(id).or_default().best[food as usize] = crate::Track {
         known: true,
         id: key,
         class: food,
@@ -1469,7 +1469,7 @@ fn remember_vine(fauna: &mut Fauna, id: u64, world: &World, face: Face) {
         site: (x as u32, 2, z),
         tick,
         ..crate::Track::default()
-    };
+    }; });
 }
 
 /// A wall resolved more finely than the body's radius. Its reachable cover is real,
@@ -1528,8 +1528,8 @@ fn juvenile_fruit_wall_press_replans_within_the_configured_bound() {
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let id = on_ground(&mut fauna, &world, SP, 12, 4, juvenile_stores());
-    let k = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    fauna.animals[k].pose.x = 16.0 * v - r - 1e-9;
+    let k = fauna.animals().iter().position(|a| a.id == id).unwrap();
+    fauna.body_mut(fauna.animals()[k].id).pose.x = 16.0 * v - r - 1e-9;
     let start = animal(&fauna, id).pose;
     remember_vine(&mut fauna, id, &world, fruit);
     use_teacher(&mut fauna, id);
@@ -1544,7 +1544,7 @@ fn juvenile_fruit_wall_press_replans_within_the_configured_bound() {
             || (a.pose.y_m - start.y_m).abs() > 0.1 * r
             || !fauna.walk_shunned(id, SP).is_empty();
     }
-    assert!(escaped, "pressed {pressed}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
+    assert!(escaped, "pressed {pressed}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side().steer.get(&id));
 }
 
 /// Standing on a ledge above remembered fruit, the old wall-centre target is exactly
@@ -1571,7 +1571,7 @@ fn juvenile_beside_unreachable_vine_replans_instead_of_holding_zero_actions() {
             || (a.pose.y_m - start.y_m).abs() > 0.1 * V
             || !fauna.walk_shunned(id, SP).is_empty();
     }
-    assert!(escaped, "held zero actions {zero}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
+    assert!(escaped, "held zero actions {zero}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side().steer.get(&id));
 }
 
 /// A nearby low bellwing is within the catch reflex's horizontal and height window,
@@ -1589,9 +1589,9 @@ fn juvenile_clinging_escape_does_not_turn_forever_with_zero_forward() {
         let mut fauna = Fauna::new(c);
         fauna.set_births_enabled(false);
         let id = on_ground(&mut fauna, &world, SP, 5, 2, juvenile_stores());
-        let k = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        let r = fauna.config().founder(SP).body_at(fauna.animals[k].body).footprint_radius();
-        let a = &mut fauna.animals[k];
+        let k = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        let r = fauna.config().founder(SP).body_at(fauna.animals()[k].body).footprint_radius();
+        let mut a = fauna.body_mut(fauna.animals()[k].id);
         a.pose.x = 6.0 * V - r;
         a.pose.y_m = 6.0 * V;
         a.mobility.mode = initial;
@@ -1605,6 +1605,7 @@ fn juvenile_clinging_escape_does_not_turn_forever_with_zero_forward() {
         a.stomach = crate::Stomach::default();
         a.eating = true;
         let start = a.pose;
+        drop(a);
         assert!(fauna.apply(&world, Command::IntroduceAloft {
             pose: Pose { x: start.x - 0.3, z: start.z, y_m: start.y_m, heading_rad: 0.0 },
             founder: Founder::Bellwing,
@@ -1626,7 +1627,7 @@ fn juvenile_clinging_escape_does_not_turn_forever_with_zero_forward() {
                 || (a.pose.y_m - start.y_m).abs() > 0.1 * V;
         }
         assert!(fauna.view().animal(prey).is_some(), "fixture: a bellwing behind the face is not a reachable meal");
-        assert!(escaped, "{initial:?}: futile turn {futile_turns}/{bound} ticks with no displacement: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
+        assert!(escaped, "{initial:?}: futile turn {futile_turns}/{bound} ticks with no displacement: {:?}, {:?}", animal(&fauna, id), fauna.side().steer.get(&id));
     }
 }
 
@@ -1729,10 +1730,10 @@ fn lineage_give_up_override_can_inherit_enable_and_disable_the_patch_rule() {
         let period = cfg.manifest(SP).cadence_ticks().max(1);
         let mut fauna = Fauna::new(cfg);
         let id = on_ground(&mut fauna, &world, SP, 3, 2, juvenile_stores());
-        let k = fauna.animals.iter().position(|a| a.id == id).unwrap();
+        let k = fauna.animals().iter().position(|a| a.id == id).unwrap();
         let still_feeding = Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
-        fauna.animals[k].eating = true;
-        fauna.animals[k].founder_state.held = still_feeding;
+        fauna.body_mut(fauna.animals()[k].id).eating = true;
+        fauna.body_mut(fauna.animals()[k].id).founder_state.held = still_feeding;
         let phys = *fauna.config().founder(SP);
         let ring = f64::from(world.config().width) * V;
         let mut left = false;
@@ -1768,9 +1769,9 @@ fn a_hungry_vine_climber_or_perch_replans_after_the_configured_stall_clock() {
         let period = cfg.manifest(SP).cadence_ticks().max(1);
         let mut fauna = Fauna::new(cfg);
         let id = on_ground(&mut fauna, &world, SP, 5, 2, juvenile_stores());
-        let k = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        let r = fauna.config().founder(SP).body_at(fauna.animals[k].body).footprint_radius();
-        let a = &mut fauna.animals[k];
+        let k = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        let r = fauna.config().founder(SP).body_at(fauna.animals()[k].body).footprint_radius();
+        let mut a = fauna.body_mut(fauna.animals()[k].id);
         a.pose.x = 6.0 * V - r;
         a.pose.y_m = 6.0 * V;
         a.mobility.mode = initial;
@@ -1781,6 +1782,7 @@ fn a_hungry_vine_climber_or_perch_replans_after_the_configured_stall_clock() {
         a.stomach = crate::Stomach::default();
         a.eating = true;
         let start = a.pose;
+        drop(a);
         assert!(fauna.set_controller(id, Box::new(StillFruitTeacher)));
         let mut replanned = None;
         for elapsed in 1..=threshold + 3 * period {
@@ -1870,7 +1872,7 @@ fn a_juvenile_on_a_shallow_ringed_by_water_over_its_depth_wades_ashore() {
     let id = on_ground(&mut fauna, &world, SP, 45, 20, juvenile_stores());
     use_teacher(&mut fauna, id);
     let t = walks_ashore(&mut fauna, &world, &mut flora, id, cap);
-    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
+    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side().steer.get(&id));
 }
 
 /// WADE-OUT, out of its depth with the shallows past deeper water: the motor lets a body
@@ -1894,7 +1896,7 @@ fn a_juvenile_out_of_its_depth_with_deeper_water_round_it_wades_ashore() {
     let id = on_ground(&mut fauna, &world, SP, 45, 20, juvenile_stores());
     use_teacher(&mut fauna, id);
     let t = walks_ashore(&mut fauna, &world, &mut flora, id, cap);
-    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
+    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side().steer.get(&id));
 }
 
 /// WADE-OUT never takes a body under water it drowns in for longer than its drown clock: a
@@ -1959,7 +1961,7 @@ fn the_wade_out_switch_lets_a_seedporter_swim_out_and_keeps_a_lanternjaw_in() {
         for _ in 0..cap {
             fauna.step(&world, &mut flora);
             let a = *fauna.view().animal(id).expect("alive: it is never under water it drowns in");
-            waded |= fauna.side.steer.get(&id) == Some(&crate::Steer::Wade);
+            waded |= fauna.side().steer.get(&id) == Some(&crate::Steer::Wade);
             if !(30..=60).contains(&a.site.x) && world.view().water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) <= 0.0 {
                 return (waded, true);
             }

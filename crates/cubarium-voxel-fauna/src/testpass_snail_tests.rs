@@ -180,11 +180,13 @@ fn a_snail_retracts_at_a_fresh_threat_seen_or_felt_and_not_at_one_only_heard() {
         let id = snail(&mut fauna, &world);
         fauna.tick = 1000;
         let now = fauna.tick;
-        let p = fauna.side.percepts.entry(id).or_default();
-        p.tracks[0] = Track { known: true, id: 999, class: class::THREAT, modes, tick: now - age, ..Track::default() };
-        p.n = 1;
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        super::retract(&mut fauna, i);
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(id).or_default();
+            p.tracks[0] = Track { known: true, id: 999, class: class::THREAT, modes, tick: now - age, ..Track::default() };
+            p.n = 1;
+        });
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        fauna.lane(|cx| super::retract(cx, i));
         let want = if closes { crate::Hunter::ticks(2.0) } else { 0 };
         assert_eq!(animal(&fauna, id).mobility.retract_ticks, want, "modes {modes} age {age}");
     }

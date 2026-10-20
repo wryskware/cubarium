@@ -331,7 +331,7 @@ fn lost_ticks(y: &Young, k: f64) -> u64 {
 /// calls; `k` its roam.
 fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) -> Option<End> {
     let a = &fauna.animal(i);
-    let heard = crate::calls::heard(fauna.layer().core(), a.id);
+    let heard = fauna.layer().heard(a.id);
     if heard.iter().any(|r| r.relation == 1 && r.tick >= e.since) {
         return Some(End::MotherCalled);
     }
@@ -397,7 +397,7 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 /// chance for its roam; returns the walk toward its goal while one is under way. `period_s`
 /// is its controller period.
 #[cfg(test)]
-pub(crate) fn excursion(fauna: &mut crate::FaunaCore, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+pub(crate) fn excursion(fauna: &mut crate::Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| excursion_own(o, calm, period_s, seed, ring)))
 }
 
@@ -472,7 +472,7 @@ pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, rin
         return None;
     }
     let now = fauna.layer().tick;
-    let r = crate::calls::heard(fauna.layer().core(), a.id)
+    let r = fauna.layer().heard(a.id)
         .iter()
         .filter(|r| r.kind == 1 && r.relation == 2 && now.saturating_sub(r.tick) as f64 * DT <= t.heed_s[1])
         .max_by_key(|r| r.tick)

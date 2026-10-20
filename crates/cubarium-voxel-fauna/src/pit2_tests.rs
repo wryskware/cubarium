@@ -118,8 +118,8 @@ fn animal(fauna: &Fauna, id: u64) -> Animal {
     *fauna.view().animal(id).expect("alive")
 }
 
-fn animal_mut(fauna: &mut Fauna, id: u64) -> &mut Animal {
-    fauna.animals.iter_mut().find(|a| a.id == id).expect("alive")
+fn animal_mut(fauna: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    fauna.body_mut(id)
 }
 
 fn centre(x: u32, z: u32) -> (f64, f64) {
@@ -128,7 +128,7 @@ fn centre(x: u32, z: u32) -> (f64, f64) {
 
 fn place(fauna: &mut Fauna, id: u64, x: u32, z: u32, heading_rad: f64) {
     let (px, pz) = centre(x, z);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose = Pose { x: px, z: pz, heading_rad, y_m: crate::surface_m(TOP, V) };
     a.site = Site { x, y: TOP, z };
     a.founder_state.held = crate::controller::Actions::REST;
@@ -193,7 +193,7 @@ fn pack(fauna: &mut Fauna, world: &World) -> (Site, u64, u64) {
     let den = Site { x: XC + MID, y: TOP, z: ZB - 2 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
     let p = fauna.packs()[0].id;
-    let adult = fauna.animals.iter().find(|a| a.founder == Some(CH)).expect("founded").id;
+    let adult = fauna.animals().iter().find(|a| a.founder == Some(CH)).expect("founded").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(adult, crate::controller::heuristic(CH, teachers));
     (den, p, adult)
@@ -222,7 +222,7 @@ fn a_pup_walking_home_round_a_bend_keeps_to_its_route_graph() {
             heading_rad: EAST,
         }
     ));
-    let pup = fauna.animals.last().expect("introduced").id;
+    let pup = fauna.animals().last().expect("introduced").id;
     animal_mut(&mut fauna, pup).pack = Some(PackMember { pack: p, pup: true, calling_ticks: 0 });
     let teachers = fauna.config.teachers;
     fauna.controllers.set(pup, crate::controller::heuristic(CH, teachers));

@@ -50,9 +50,10 @@ impl Case {
         let mut fauna = Fauna::new(cfg);
         let id = introduce(&mut fauna, &world, GRAZER, StartingStores { body: 1.0, reserve: 0.3 });
         place(&mut fauna, id, 3.0, 1.5, EAST);
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.eating = hungry;
         a.emergency = false;
+        drop(a);
         Case { fauna, world, id }
     }
 
@@ -70,7 +71,7 @@ impl Case {
 
     /// One controller sample: the layer's answer to `seek`, then the clock moves a period.
     fn sample(&mut self, seek: Seek) -> Option<Actions> {
-        let i = self.fauna.animals.iter().position(|a| a.id == self.id).expect("alive");
+        let i = self.fauna.animals().iter().position(|a| a.id == self.id).expect("alive");
         let (period_s, ring) = (self.period_s(), self.ring());
         let out = search(&mut self.fauna, i, WANDER, seek, period_s, ring);
         self.fauna.tick += GRAZER.manifest().cadence_ticks().max(1);
@@ -225,7 +226,7 @@ fn a_zero_leg_turns_the_search_off() {
     let mut c = Case::new(cfg.clone(), true);
     let n = 3 * c.samples(cfg.teachers.search_patience_s);
     assert!(c.walk_east(n, 0.1).iter().all(Option::is_none), "off");
-    assert!(c.fauna.side.rove.is_empty(), "and it keeps no memory");
+    assert!(c.fauna.side().rove.is_empty(), "and it keeps no memory");
 }
 
 /// A config whose lead budget runs out on the grazer's `samples`-th sample of leading.

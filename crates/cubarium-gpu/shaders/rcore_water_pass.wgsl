@@ -3,8 +3,8 @@
 // terrain visibility decode, `visTex` and `msKeys` they share): RC-WATER's water drawn from its
 // rastered surfaces (`mesh_water.wgsl`) instead of walked from the camera and refined 3x3.
 //
-// - `waterBuild` (whenever the water is uploaded): the quads of every face of the water volume
-//   open to air, one a cell face, for the raster.
+// - `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit` (for the chunks whose water changed):
+//   the quads of every face of the water volume open to air, one a cell face, for the raster.
 // - `waterShade` (every pixel, after the life passes): the samples the raster found water at,
 //   grouped by the face texel they met (each group shaded once, as terrain texels are): the
 //   volume walk from that entry to the sample's own terrain, the entry's surface terms (the
@@ -13,18 +13,43 @@
 //   where it is behind the surface and over it where it is in front.
 
 // --- the surface builder ---------------------------------------------------------------------
+//
+// WATER-SPEED (D3, R2): the quads live in chunks of MW_CHUNK x MW_CHUNK columns (full height),
+// each a range of one pool with its own draw (`mwArgs`, drawn by one multi-draw), so an edit
+// rebuilds only the chunks it touches and a chunk's faces are never cut short silently. A
+// build over the listed chunks (`mwBuildList`, `mwAlloc.chunks` of them) runs four kernels:
+// `waterPrep` (counts to 0), `waterCount` (each chunk's faces counted), `waterAlloc` (a chunk
+// whose faces outgrow its range takes a new one, half as big again, from the pool's tail; the
+// draw is what is stored) and `waterEmit` (the faces written). A pool too small adds what no
+// range held to `mwAlloc.overflow`; the host reads that back and grows the pool. Until it has,
+// a chunk whose faces found no room keeps its range, its draw and the quads in it (the last
+// build that fit) whole (`mwAlloc.hold`; WATER-SPEED-FIX: water never pops), unless the host
+// says no growth can come (the device's limit) or the pool was just laid out afresh (nothing
+// to keep): then its draw is what its range holds.
 
-struct MwHead {
-    vertices: atomic<u32>,   // the raster's indirect draw: six vertices a quad
-    instances: u32,
-    first: u32,
-    base: u32,
+const MW_CHUNK = 16;
+// A held chunk's write cursor (`waterAlloc`): past every range, with room for any count.
+const MW_HELD = 0x80000000u;
+struct MwChunk {
+    offset: u32,             // its range of the pool
+    cap: u32,
+    count: atomic<u32>,      // counted faces (`waterCount`), then the write cursor (`waterEmit`)
+    needed: u32,             // the faces the last build counted
 }
-struct MwQuads {
-    head: MwHead,
-    quads: array<vec2<u32>>,
+struct MwAlloc {
+    tail: atomic<u32>,       // the pool's first unused quad
+    pool: u32,               // the pool's size, quads
+    overflow: atomic<u32>,   // faces no range held since the pool was last laid out
+    chunks: u32,             // chunks listed for this build
+    hold: u32,               // 1: a chunk without room keeps its last whole build
 }
-@group(2) @binding(29) var<storage, read_write> mwQuads: MwQuads;
+@group(2) @binding(29) var<storage, read_write> mwQuads: array<vec2<u32>>;
+@group(2) @binding(32) var<storage, read_write> mwChunks: array<MwChunk>;
+@group(2) @binding(33) var<storage, read_write> mwArgs: array<vec4<u32>>;
+@group(2) @binding(34) var<storage, read_write> mwAlloc: MwAlloc;
+@group(2) @binding(35) var<storage, read> mwBuildList: array<u32>;
+var<private> MW_EMIT: bool;
+var<private> MW_CH: u32;
 
 // RC-STREAM B's field cells (`rcWaterWalk`'s smooth branch marches them): falling water, a pool
 // cell under a fall above its water line, and dry open cells beside a fall.
@@ -54,19 +79,28 @@ fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
 }
 
 fn mwEmit(c: vec3<i32>, k: u32, lo: i32, hi: i32) {
-    let i = atomicAdd(&mwQuads.head.vertices, 6u) / 6u;
-    if (i >= arrayLength(&mwQuads.quads)) { return; }
+    let i = atomicAdd(&mwChunks[MW_CH].count, 1u);
+    if (!MW_EMIT || i >= mwChunks[MW_CH].cap) { return; }
+    let at = mwChunks[MW_CH].offset + i;
+    if (at >= arrayLength(&mwQuads)) { return; }
     let cell = u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
-    mwQuads.quads[i] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u));
+    mwQuads[at] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u));
 }
 
-// A workgroup a 4^3 brick: one without water (for B, without water in it or a face neighbour)
-// holds no box.
-@compute @workgroup_size(4, 4, 4)
-fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
+// A workgroup a 4^3 brick of a listed chunk (x: the list's chunks, MW_CHUNK / 4 bricks each;
+// y: the bricks up to the cut; z: the chunk's rows of bricks): one without water (for B,
+// without water in it or a face neighbour) holds no box.
+fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
     rcSetup();
+    let per = u32(MW_CHUNK / 4);
+    let li = wid.x / per;
+    if (li >= mwAlloc.chunks) { return; }
+    let ch = mwBuildList[li];
+    MW_CH = ch;
+    let nx = (u32(W) + u32(MW_CHUNK) - 1u) / u32(MW_CHUNK);
+    let b = vec3<i32>(i32((ch % nx) * per + wid.x % per), i32(wid.y), i32((ch / nx) * per + wid.z));
+    if (b.x * 4 >= W || b.z * 4 >= D) { return; }
     let look = rcStreamLook();
-    let b = vec3<i32>(wid);
     var wet = (textureLoad(brick1, b, 0).r & BIT_WATER) != 0u;
     if (!wet && look == SL_SMOOTH) {
         let dims = vec3<i32>(textureDimensions(brick1));
@@ -80,7 +114,7 @@ fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
         }
     }
     if (!wet) { return; }
-    let c = vec3<i32>(gid);
+    let c = b * 4 + vec3<i32>(lid);
     if (c.x >= W || c.y >= TOP || c.z >= D) { return; }
     let rows = mwBoxRows(c.x, c.y, c.z, look);
     if (rows == 0) { return; }
@@ -112,17 +146,65 @@ fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     }
 }
 
+@compute @workgroup_size(64)
+fn waterPrep(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= mwAlloc.chunks) { return; }
+    atomicStore(&mwChunks[mwBuildList[gid.x]].count, 0u);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn waterCount(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    MW_EMIT = false;
+    mwBuild(wid, lid);
+}
+
+@compute @workgroup_size(64)
+fn waterAlloc(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= mwAlloc.chunks) { return; }
+    let ch = mwBuildList[gid.x];
+    let need = atomicLoad(&mwChunks[ch].count);
+    var off = mwChunks[ch].offset;
+    var cap = mwChunks[ch].cap;
+    if (need > cap) {
+        let want = (need + need / 2u + 63u) / 64u * 64u;
+        let at = atomicAdd(&mwAlloc.tail, want);
+        if (at + want <= mwAlloc.pool) {
+            off = at;
+            cap = want;
+        } else {
+            atomicAdd(&mwAlloc.overflow, need - cap);
+            if (mwAlloc.hold != 0u) {
+                // Its last build stays drawn: the cursor starts past any range, so
+                // `waterEmit` writes none of its quads, and its draw is left as it was.
+                mwChunks[ch].needed = need;
+                atomicStore(&mwChunks[ch].count, MW_HELD);
+                return;
+            }
+        }
+    }
+    mwChunks[ch].offset = off;
+    mwChunks[ch].cap = cap;
+    mwChunks[ch].needed = need;
+    atomicStore(&mwChunks[ch].count, 0u);
+    // The draw: what the range holds.
+    mwArgs[ch] = vec4(min(need, cap) * 6u, 1u, off * 6u, 0u);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn waterEmit(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    MW_EMIT = true;
+    mwBuild(wid, lid);
+}
+
 // --- the shade ---------------------------------------------------------------------------------
 
 // The world's inputs leave a pass two images: the water's visibility and the mesh's
 // (`visTex`). The core's images it reads come as copies in storage buffers, rows of
 // `mwc.rows.x` texels (`rows.y` for the surface): the dry picture (antialiased), the centre
-// colour, the life layer (premultiplied) and the surface after the life passes.
+// colour, the life layer (premultiplied) and the surface after the life passes. (WATER-SPEED:
+// a device with the images to spare reads them directly instead, `water.rs`'s DIRECT in place
+// of the lines between the markers.)
 @group(2) @binding(20) var waterVis: texture_multisampled_2d<u32>;
-@group(2) @binding(21) var<storage, read> mwFinal: array<vec2<u32>>;
-@group(2) @binding(22) var<storage, read> mwLife: array<vec2<u32>>;
-@group(2) @binding(23) var<storage, read> mwSurface: array<vec4<u32>>;
-@group(2) @binding(30) var<storage, read> mwCentre: array<vec2<u32>>;
 @group(2) @binding(24) var outFinal: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(25) var outCentre: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(26) var outWater: texture_storage_2d<r32float, write>;
@@ -136,6 +218,11 @@ struct MwCam {
 }
 @group(2) @binding(28) var<uniform> mwc: MwCam;
 
+// <water copies>
+@group(2) @binding(21) var<storage, read> mwFinal: array<vec2<u32>>;
+@group(2) @binding(22) var<storage, read> mwLife: array<vec2<u32>>;
+@group(2) @binding(23) var<storage, read> mwSurface: array<vec4<u32>>;
+@group(2) @binding(30) var<storage, read> mwCentre: array<vec2<u32>>;
 fn mwHalf4(v: vec2<u32>) -> vec4<f32> { return vec4(unpack2x16float(v.x), unpack2x16float(v.y)); }
 fn mwAt8(q: vec2<i32>) -> u32 { return u32(q.y) * mwc.rows.x + u32(q.x); }
 fn mwFinalAt(q: vec2<i32>) -> vec4<f32> { return mwHalf4(mwFinal[mwAt8(q)]); }
@@ -145,6 +232,7 @@ fn mwLifeAt(q: vec2<i32>) -> vec4<f32> {
     return mwHalf4(mwLife[mwAt8(q)]);
 }
 fn mwSurfaceAt(q: vec2<i32>) -> vec4<u32> { return mwSurface[u32(q.y) * mwc.rows.y + u32(q.x)]; }
+// </water copies>
 
 const MW_MAX = 8;
 
@@ -361,23 +449,77 @@ fn mwKeyIs(m: vec2<u32>, want: vec2<u32>) -> bool {
     return m.x == want.x && (m.y & KEY_TEXEL) == want.y;
 }
 
-// The floor colour under sample `s` of mesh pixel `p` (alpha 1; the sky's placeholder with
-// alpha 0), found as the mesh's own passes find a texel's: the pixel's main texel's or a
-// neighbour's; alpha -1 if neither is it.
-fn mwFloor(p: vec2<i32>, isize: vec2<i32>, s: i32, dPix: vec3<f32>) -> vec4<f32> {
-    let v = textureLoad(visTex, p, s);
-    if ((v.w & 1u) == 0u) { return vec4(rcSkyDir(dPix), 0.0); }
+// The floor under a water sample of a mesh pixel, as a code (4 bits): which of the 3 x 3
+// pixels' main texel it is, found as the mesh's own passes find a texel's (4 the pixel's own),
+// 9 the sky, 10 the pixel's centre colour (its samples' most common texel: the extra pass's
+// rule), 15 none of them (the pixel is listed).
+const MW_FLOOR_SKY = 9u;
+const MW_FLOOR_CENTRE = 10u;
+const MW_FLOOR_NONE = 15u;
+
+fn mwFloorKey(v: vec4<u32>) -> vec2<u32> {
     let h = msDecode(v);
     let f = rcFrame(h.c, h.n, h.p);
-    let want = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
-    // The pixel itself first, then its eight neighbours.
-    if (mwKeyIs(msKeys[p.y * isize.x + p.x], want)) { return vec4(mwCentreAt(p).rgb, 1.0); }
+    return vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
+}
+
+fn mwFloorCode(p: vec2<i32>, isize: vec2<i32>, s: i32) -> u32 {
+    let v = textureLoad(visTex, p, s);
+    if ((v.w & 1u) == 0u) { return MW_FLOOR_SKY; }
+    let want = mwFloorKey(v);
+    if (mwKeyIs(msKeys[p.y * isize.x + p.x], want)) { return 4u; }
     for (var i = 0; i < 9; i++) {
         if (i == 4) { continue; }
         let q = clamp(p + vec2(i % 3 - 1, i / 3 - 1), vec2(0), isize - 1);
-        if (mwKeyIs(msKeys[q.y * isize.x + q.x], want)) { return vec4(mwCentreAt(q).rgb, 1.0); }
+        if (mwKeyIs(msKeys[q.y * isize.x + q.x], want)) { return u32(i); }
     }
-    return vec4(0.0, 0.0, 0.0, -1.0);
+    return MW_FLOOR_NONE;
+}
+
+// The most common terrain texel among pixel `p`'s `n` samples, as the extra pass picks the one
+// it takes the centre colour for (the sky counted as one more; none when the sky is most).
+fn mwFloorBest(p: vec2<i32>, n: i32) -> vec3<u32> {
+    var keys: array<vec2<u32>, MW_MAX>;
+    var counts: array<i32, MW_MAX>;
+    var kn = 0;
+    var sky = 0;
+    for (var s = 0; s < n; s++) {
+        let v = textureLoad(visTex, p, s);
+        if ((v.w & 1u) == 0u) {
+            sky++;
+            continue;
+        }
+        let k = mwFloorKey(v);
+        var found = -1;
+        for (var i = 0; i < kn; i++) {
+            if (all(keys[i] == k)) { found = i; }
+        }
+        if (found < 0) {
+            found = kn;
+            keys[kn] = k;
+            counts[kn] = 0;
+            kn++;
+        }
+        counts[found] += 1;
+    }
+    var best = -1;
+    var most = sky;
+    for (var i = 0; i < kn; i++) {
+        if (counts[i] > most || (best < 0 && counts[i] == most)) {
+            best = i;
+            most = counts[i];
+        }
+    }
+    if (best < 0) { return vec3(0u); }
+    return vec3(keys[best], 1u);
+}
+
+fn mwFloorOf(code: u32, p: vec2<i32>, isize: vec2<i32>, centre: vec3<f32>, dPix: vec3<f32>) -> vec4<f32> {
+    if (code == MW_FLOOR_SKY) { return vec4(rcSkyDir(dPix), 0.0); }
+    if (code == MW_FLOOR_CENTRE) { return vec4(centre, 1.0); }
+    let i = i32(code);
+    let q = clamp(p + vec2(i % 3 - 1, i / 3 - 1), vec2(0), isize - 1);
+    return vec4(mwCentreAt(q).rgb, 1.0);
 }
 
 fn mwListPixel(p: vec2<i32>) {
@@ -386,13 +528,20 @@ fn mwListPixel(p: vec2<i32>) {
     mwList.px[i] = u32(p.x) | (u32(p.y) << 16u);
 }
 
-// What a workgroup shares: each thread's two entry texels (xy its key; w 1 where its terms
-// can be shared), and each distinct texel's slot (taken by its first asker): where its ray
-// met it, and its terms, worked by the slots' own threads, one a slot (a GPU runs a warp's
-// threads in step, so terms worked by any one thread of a warp would cost them all).
+// What a workgroup shares: each distinct entry texel's slot (taken by its first asker): where
+// its ray met it, and its terms, worked by the slots' own threads, one a slot (a GPU runs a
+// warp's threads in step, so terms worked by any one thread of a warp would cost them all);
+// likewise each distinct face texel the mirrors met, shaded by a thread of its own. The
+// askers of a texel find each other in a table of the workgroup's own (WATER-SPEED: a hash
+// table in place of WATER-RASTER's scan over every earlier thread's asks): each ask claims
+// the entry of its key's hash; the entry keeps its lowest asker (the slot's owner: the first
+// asker, as before) and the range of the keys that claimed it, so two keys of one hash are
+// seen and work their own.
 const MW_GROUP = 128u;
+const MW_KEYS = 4u;
 const MW_SLOTS = 32u;
 const MW_HITS = 24u;
+const MW_TABLE = 512u;     // every ask a workgroup can make (MW_GROUP * MW_KEYS): never full
 struct MwSlot {
     o: vec3<f32>,
     t: f32,
@@ -401,14 +550,11 @@ struct MwSlot {
     ec: vec3<i32>,
     en: vec3<i32>,
 }
-var<workgroup> wgKey: array<vec4<u32>, MW_GROUP>;
-var<workgroup> wgKey1: array<vec4<u32>, MW_GROUP>;
-var<workgroup> wgSlot: array<vec2<u32>, MW_GROUP>;
-var<workgroup> wgCount: atomic<u32>;
 var<workgroup> wgSlots: array<MwSlot, MW_SLOTS>;
 var<workgroup> wgTerms: array<RcTerms, MW_SLOTS>;
-// The mirrors' hits likewise (the asks reuse `wgKey`, `wgKey1`): each distinct face texel a
-// sample's mirror met, shaded by a thread of its own.
+// Each thread's texels' own Fresnel and depth (the terms of a ray of its own).
+var<workgroup> wgTF: array<vec4<f32>, MW_GROUP>;
+var<workgroup> wgTD: array<vec4<f32>, MW_GROUP>;
 struct MwHitSlot {
     kind: u32,
     c: vec3<i32>,
@@ -419,33 +565,135 @@ struct MwHitSlot {
     d: vec3<f32>,
     depth0: f32,
 }
-var<workgroup> wgHitSlot: array<vec2<u32>, MW_GROUP>;
-var<workgroup> wgHitCount: atomic<u32>;
 var<workgroup> wgHits: array<MwHitSlot, MW_HITS>;
 var<workgroup> wgHitCol: array<vec3<f32>, MW_HITS>;
+// The tables (the terms' at 0, the hits' at MW_TABLE), zeroed with the workgroup: the hash
+// (0 empty), the complement of the lowest asker, the complement of the lowest second hash of
+// the keys that claimed it and the highest (one key alone where they are equal), and the slot
+// its owner took. The owners' bits (each table's 512 asks): a slot is its owner's rank among
+// them, so which texels find a slot does not hang on the order the threads ran in.
+var<workgroup> tbTag: array<atomic<u32>, 1024>;
+var<workgroup> tbOwner: array<atomic<u32>, 1024>;
+var<workgroup> tbLo: array<atomic<u32>, 1024>;
+var<workgroup> tbHi: array<atomic<u32>, 1024>;
+var<workgroup> tbSlot: array<u32, 1024>;
+var<workgroup> tbOwners: array<atomic<u32>, 32>;
 
-// The first asker (thread, its ask 0 or 1) of texel `key` before ask `g` of thread `li`
-// (which is its own first if none).
-fn mwOwner(key: vec2<u32>, li: u32, g: u32) -> vec2<u32> {
-    if (g == 1u) {
-        let a = wgKey[li];
-        if (a.w == 1u && all(a.xy == key)) { return vec2(li, 0u); }
-    }
-    for (var i = 0u; i < li; i++) {
-        let a = wgKey[i];
-        if (a.w == 1u && all(a.xy == key)) { return vec2(i, 0u); }
-        let b = wgKey1[i];
-        if (b.w == 1u && all(b.xy == key)) { return vec2(i, 1u); }
-    }
-    return vec2(li, g);
+// Sample `s`'s texel among a pixel's (`bits`: 4 bits a sample), -1 for none.
+fn mwSampleKey(bits: u32, s: i32) -> i32 {
+    let g = (bits >> (4u * u32(s))) & 15u;
+    return select(i32(g), -1, g == 15u);
+}
+fn mwSetKey(bits: u32, s: i32, g: i32) -> u32 {
+    let at = 4u * u32(s);
+    return (bits & ~(15u << at)) | (u32(g) << at);
 }
 
-// Every pixel. The common one, with no life under its water, whose water samples met at most two face
-// texels on one face plane, each sample's floor a texel the mesh shaded here or beside (any,
-// on the ray primary): one walk from the first entry, each texel's terms (a lit texel's
-// worked once a workgroup: they depend on the texel alone, but for the mirror's share, which
-// each ray takes for itself), each sample's own mirror and its water over its own floor
-// colour. Any other is listed for `waterExtra`, which writes it.
+fn tbHash(key: vec2<u32>, seed: u32) -> u32 {
+    var h = (key.x ^ seed) * 0x9E3779B1u ^ (key.y * 0x85EBCA77u + seed);
+    h ^= h >> 15u;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12u;
+    h *= 0x297A2D39u;
+    h ^= h >> 15u;
+    return h;
+}
+
+// Ask `who` for `key` in table `base`: its entry (MW_TABLE when it found none, which an
+// exchange failing without cause over and over alone can leave).
+fn tbAsk(base: u32, key: vec2<u32>, who: u32) -> u32 {
+    let h = max(tbHash(key, 0x632BE5ABu), 1u);
+    let h2 = tbHash(key, 0x165667B1u);
+    var i = h % MW_TABLE;
+    var tries = 0u;
+    loop {
+        if (tries >= 2u * MW_TABLE) { return MW_TABLE; }
+        tries++;
+        let r = atomicCompareExchangeWeak(&tbTag[base + i], 0u, h);
+        if (r.exchanged || r.old_value == h) { break; }
+        // A weak exchange may fail with the entry still empty: try it again.
+        if (r.old_value != 0u) { i = (i + 1u) % MW_TABLE; }
+    }
+    let e = base + i;
+    atomicMax(&tbOwner[e], ~who);
+    atomicMax(&tbLo[e], ~h2);
+    atomicMax(&tbHi[e], h2);
+    return i;
+}
+
+// After the asks: whether entry `i` of table `base` holds one key alone, and its owner.
+fn tbOne(base: u32, i: u32) -> bool {
+    return ~atomicLoad(&tbLo[base + i]) == atomicLoad(&tbHi[base + i]);
+}
+fn tbOwnerOf(base: u32, i: u32) -> u32 {
+    return ~atomicLoad(&tbOwner[base + i]);
+}
+
+// The owners of table `t` (0 terms, 1 hits): mark one; then its rank among them, and their
+// number.
+fn tbMark(t: u32, who: u32) {
+    atomicOr(&tbOwners[16u * t + who / 32u], 1u << (who % 32u));
+}
+fn tbRank(t: u32, who: u32) -> u32 {
+    var r = countOneBits(atomicLoad(&tbOwners[16u * t + who / 32u]) & ((1u << (who % 32u)) - 1u));
+    for (var i = 0u; i < who / 32u; i++) { r += countOneBits(atomicLoad(&tbOwners[16u * t + i])); }
+    return r;
+}
+fn tbOwnersOf(t: u32) -> u32 {
+    var r = 0u;
+    for (var i = 0u; i < 16u; i++) { r += countOneBits(atomicLoad(&tbOwners[16u * t + i])); }
+    return r;
+}
+
+// A mirror hit's normal as the core numbers faces (`msNormalOf`), and back from a record.
+fn mwNormalCode(n: vec3<i32>) -> u32 {
+    if (n.z < 0) { return 0u; }
+    if (n.y > 0) { return 1u; }
+    if (n.z > 0) { return 2u; }
+    if (n.x < 0) { return 3u; }
+    if (n.x > 0) { return 4u; }
+    return 5u;
+}
+fn mwRecCell(rec: vec4<u32>) -> vec3<i32> {
+    return vec3(bitcast<i32>(rec.x), i32(rec.y & 0x1FFu), i32((rec.y >> 9u) & 0x7FFu));
+}
+fn mwRecNormal(rec: vec4<u32>) -> vec3<i32> {
+    return msNormalOf(i32(rec.y >> 20u));
+}
+
+// A hit's probe made again from its record: the ray of the sample that met it, off its
+// texel's terms.
+fn mwHitOf(rec: vec4<u32>, p: vec2<i32>, n: i32, skBits: u32, tr0: RcTerms, tr1: RcTerms, tSlots: u32, li: u32) -> MwHitSlot {
+    let s = i32(rec.w);
+    let g = mwSampleKey(skBits, s);
+    var tr = tr0;
+    if (g == 1) {
+        tr = tr1;
+    } else if (g >= 2) {
+        tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
+        tr.mdepth = wgTD[li][g];
+    }
+    var hs: MwHitSlot;
+    hs.c = mwRecCell(rec);
+    hs.n = mwRecNormal(rec);
+    hs.v = at(hs.c.x, hs.c.y, hs.c.z);
+    hs.kind = select(KIND_STAMPED, KIND_TERRAIN, solidV(hs.v));
+    hs.t = bitcast<f32>(rec.z);
+    hs.o = tr.mo;
+    hs.d = rcMirrorRay(tr, mwSampleDir(p, s, n));
+    hs.depth0 = tr.mdepth;
+    return hs;
+}
+
+// Every pixel. The common one, with no life under its water, whose water samples met at most
+// MW_KEYS face texels on one face plane, each sample's floor a texel the mesh shaded here or
+// beside (any, on the ray primary): one walk from the first entry, each texel's terms (a lit
+// texel's worked once a workgroup: they depend on the texel alone, but for the mirror's share,
+// which each ray takes for itself), each sample's own mirror and its water over its own floor
+// colour. Any other is listed for `waterExtra`, which writes it. (WATER-SPEED: up to four
+// texels where WATER-RASTER took two, so a pixel at a corner of texels on one plane, most of
+// the listed ones, stays here; the third and fourth texels' terms are read from their slots
+// where they are used, and a third or fourth texel with no slot lists the pixel.)
 @compute @workgroup_size(16, 8)
 fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     rcSetup();
@@ -458,12 +706,14 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     let surf = mwSurfaceAt(p);
     let centreDry = mwCentreAt(p);
     let n = min(i32(textureNumSamples(waterVis)), MW_MAX);
-    // The water samples' texels: the first's and (on its plane) one more.
+    // The water samples' texels (on the first's plane), each sample's among them.
+    var keys: array<vec3<u32>, MW_KEYS>;
+    var fk = array(-1, -1, -1, -1);
+    var skBits = 0xFFFFFFFFu;   // each sample's texel among them, 4 bits a sample (15: none)
+    var floorBits = 0xFFFFFFFFu; // each water sample's floor (`mwFloorCode`), 4 bits a sample
+    var nk = 0;
     var f0 = -1;
-    var f1 = -1;
     var lw = -1;
-    var key0 = vec3(0u);
-    var key1 = vec3(0u);
     var nw = 0;
     var simple = true;
     for (var s = 0; s < n; s++) {
@@ -472,43 +722,55 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         let k = mwKey(v);
         nw++;
         lw = s;
-        if (f0 < 0) {
-            f0 = s;
-            key0 = k;
-        } else if (all(k == key0)) {
-        } else if (f1 < 0) {
-            f1 = s;
-            key1 = k;
-        } else if (any(k != key1)) {
-            simple = false;
+        if (f0 < 0) { f0 = s; }
+        var g = -1;
+        for (var i = 0; i < nk; i++) {
+            if (all(keys[i] == k)) { g = i; }
         }
+        if (g < 0) {
+            if (nk < i32(MW_KEYS)) {
+                keys[nk] = k;
+                fk[nk] = s;
+                g = nk;
+                nk++;
+            } else {
+                simple = false;
+            }
+        }
+        if (g >= 0) { skBits = mwSetKey(skBits, s, g); }
     }
     // What this thread does: 0 nothing (outside the picture), 1 the dry picture, 2 list the
     // pixel, 3 the water.
     var state = select(0u, 1u, inside);
     var h0: MwHit;
-    var h1: MwHit;
     var r: MwRay;
     var w: RcWalk;
     let mesh = mwc.k.x > 0.5;
     let dPix = msPixelRay(p);
     if (inside && nw > 0) {
         h0 = mwDecode(textureLoad(waterVis, p, f0));
-        h1 = h0;
-        if (f1 >= 0) {
-            h1 = mwDecode(textureLoad(waterVis, p, f1));
-            let a = select(select(2, 1, h0.n.y != 0), 0, h0.n.x != 0);
-            simple = simple && all(h1.n == h0.n) && abs(h1.p[a] - h0.p[a]) < 1e-4;
+        let a = select(select(2, 1, h0.n.y != 0), 0, h0.n.x != 0);
+        for (var g = 1; g < nk && simple; g++) {
+            let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+            simple = all(hg.n == h0.n) && abs(hg.p[a] - h0.p[a]) < 1e-4;
         }
         if (simple && mesh) {
+            var best = vec3(0u, 0u, 2u);
             for (var s = 0; s < n && simple; s++) {
-                if ((textureLoad(waterVis, p, s).w & 1u) == 0u) { continue; }
-                simple = mwFloor(p, isize, s, dPix).a >= 0.0;
+                if (mwSampleKey(skBits, s) < 0) { continue; }
+                var code = mwFloorCode(p, isize, s);
+                if (code == MW_FLOOR_NONE) {
+                    // The extra pass's rule: the samples' most common texel takes the centre.
+                    if (best.z == 2u) { best = mwFloorBest(p, n); }
+                    if (best.z == 1u && all(mwFloorKey(textureLoad(visTex, p, s)) == best.xy)) { code = MW_FLOOR_CENTRE; }
+                }
+                floorBits = mwSetKey(floorBits, s, i32(code));
+                simple = code != MW_FLOOR_NONE;
             }
         }
         state = select(2u, 3u, simple);
     }
-    var share = vec4(0u);
+    var canShare = false;
     if (state == 3u) {
         r = mwRay(p, f0, n, h0.p, h0.n);
         var tEnd = cam.originY.w;
@@ -532,60 +794,72 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             // No water past the face after all.
             state = 1u;
         } else if (w.mode == WM_LIT && cam.opts2.y == 0u) {
-            share = vec4(rcWaterKey(r.o, r.d, w), 0u, 1u);
+            canShare = true;
+        } else if (nk > 2) {
+            // Terms a thread works for itself: two at most.
+            state = 2u;
         }
     }
-    // The second texel's: the same walk, entered at that texel along its own ray.
-    var share1 = vec4(0u);
-    var r1: MwRay;
-    if (state == 3u && f1 >= 0) {
-        r1 = mwRay(p, f1, n, h1.p, h1.n);
-        if (share.w == 1u) {
-            let fr = rcFrame(h1.c, h1.n, h1.p);
-            let cell = u32(wrapX(h1.c.x)) | (u32(h1.c.y) << 12u) | (u32(h1.c.z) << 21u);
-            share1 = vec4(cell, u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u), 0u, 1u);
+    // The asks: the first texel's entered by the walk, the others at the samples that met
+    // them; each ask's entry in the table (MW_TABLE: none).
+    var entries = vec4(MW_TABLE);
+    if (state == 3u && canShare) {
+        for (var g = 0; g < nk; g++) {
+            var key: vec2<u32>;
+            if (g == 0) {
+                key = rcWaterKey(r.o, r.d, w);
+            } else {
+                let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+                let fr = rcFrame(hg.c, hg.n, hg.p);
+                key = vec2(u32(wrapX(hg.c.x)) | (u32(hg.c.y) << 12u) | (u32(hg.c.z) << 21u), u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u));
+            }
+            entries[g] = tbAsk(0u, key, li * MW_KEYS + u32(g));
         }
     }
-    wgKey[li] = share;
-    wgKey1[li] = share1;
     workgroupBarrier();
-    // The first asker of each distinct texel takes a slot and leaves its ray there.
-    var owner = vec2(li, 0u);
-    var owner1 = vec2(li, 1u);
-    if (share.w == 1u || share1.w == 1u) {
-        if (share.w == 1u) { owner = mwOwner(share.xy, li, 0u); }
-        if (share1.w == 1u) { owner1 = mwOwner(share1.xy, li, 1u); }
-    var mine = vec2(MW_SLOTS);
-        for (var g = 0u; g < 2u; g++) {
-            let ask = select(share1, share, g == 0u);
-            let own = select(owner1, owner, g == 0u);
-            if (ask.w != 1u || any(own != vec2(li, g))) { continue; }
-            let slot = atomicAdd(&wgCount, 1u);
-            mine[g] = slot;
+    // The owners of the texels of one key mark themselves; each takes the slot of its rank
+    // and leaves its ray there.
+    var owns = 0u;
+    if (state == 3u && canShare) {
+        for (var g = 0; g < nk; g++) {
+            let e = entries[g];
+            if (e >= MW_TABLE || !tbOne(0u, e) || tbOwnerOf(0u, e) != li * MW_KEYS + u32(g)) { continue; }
+            owns |= 1u << u32(g);
+            tbMark(0u, li * MW_KEYS + u32(g));
+        }
+    }
+    workgroupBarrier();
+    if (owns != 0u) {
+        for (var g = 0; g < nk; g++) {
+            if ((owns & (1u << u32(g))) == 0u) { continue; }
+            let e = entries[g];
+            let slot = tbRank(0u, li * MW_KEYS + u32(g));
+            tbSlot[e] = slot;
             if (slot < MW_SLOTS) {
                 var sl: MwSlot;
-                if (g == 0u) {
+                if (g == 0) {
                     sl.o = r.o;
                     sl.d = r.d;
                     sl.t = w.t;
                     sl.ec = w.ec;
                     sl.en = w.en;
                 } else {
-                    sl.o = r1.o;
-                    sl.d = r1.d;
-                    sl.t = r1.t;
-                    sl.ec = h1.c;
-                    sl.en = h1.n;
+                    let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+                    let rg = mwRay(p, fk[g], n, hg.p, hg.n);
+                    sl.o = rg.o;
+                    sl.d = rg.d;
+                    sl.t = rg.t;
+                    sl.ec = hg.c;
+                    sl.en = hg.n;
                 }
                 sl.mode = w.mode;
                 wgSlots[slot] = sl;
             }
         }
-        wgSlot[li] = mine;
     }
     workgroupBarrier();
     // The slots' terms, a thread a slot.
-    let slots = min(atomicLoad(&wgCount), MW_SLOTS);
+    let slots = min(tbOwnersOf(0u), MW_SLOTS);
     if (li < slots) {
         let sl = wgSlots[li];
         var ws: RcWalk;
@@ -596,30 +870,52 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         wgTerms[li] = rcWaterTerms(sl.o, sl.d, ws, false);
     }
     workgroupBarrier();
-    // Each texel's terms from its slot, or (no slot, or not a lit texel) worked here.
+    // Each texel's terms: the first two here (from their slots, or worked here where there was
+    // no slot or the texel's are not shared), the others' slots and their own Fresnel and
+    // depth, read where they are used; a third or fourth texel without a slot lists the pixel.
     var tr0: RcTerms;
     var tr1: RcTerms;
+    var tSlots = 0xFFFFFFFFu;    // the slots of the texels, 8 bits each
     if (state == 3u) {
-        var own = vec2(true, f1 >= 0);
-        for (var g = 0u; g < 2u; g++) {
-            let ask = select(share1, share, g == 0u);
-            let o = select(owner1, owner, g == 0u);
-            if (ask.w != 1u) { continue; }
-            let slot = wgSlot[o.x][o.y];
-            if (slot >= MW_SLOTS) { continue; }
-            var t = wgTerms[slot];
-            let d = select(r1.d, r.d, g == 0u);
-            t.f = rcWaterFresnel(t, d);
-            t.mdepth = select(r1.t, w.t, g == 0u) * dot(d, cam.fwd.xyz);
-            if (g == 0u) { tr0 = t; } else { tr1 = t; }
-            own[g] = false;
+        var own = vec2(true, nk > 1);
+        for (var g = 0; g < nk; g++) {
+            var slot = MW_SLOTS;
+            let e = entries[g];
+            if (canShare && e < MW_TABLE && tbOne(0u, e)) { slot = tbSlot[e]; }
+            if (slot < MW_SLOTS) {
+                var d = r.d;
+                var t = w.t;
+                if (g > 0) {
+                    let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+                    let rg = mwRay(p, fk[g], n, hg.p, hg.n);
+                    d = rg.d;
+                    t = rg.t;
+                }
+                tSlots = (tSlots & ~(0xFFu << (8u * u32(g)))) | (slot << (8u * u32(g)));
+                wgTF[li][g] = rcWaterFresnel(wgTerms[slot], d);
+                wgTD[li][g] = t * dot(d, cam.fwd.xyz);
+                if (g < 2) { own[g] = false; }
+            } else if (g >= 2) {
+                state = 2u;
+            }
+        }
+        if (!own[0]) {
+            tr0 = wgTerms[tSlots & 0xFFu];
+            tr0.f = wgTF[li].x;
+            tr0.mdepth = wgTD[li].x;
+        }
+        if (nk > 1 && !own[1]) {
+            tr1 = wgTerms[(tSlots >> 8u) & 0xFFu];
+            tr1.f = wgTF[li].y;
+            tr1.mdepth = wgTD[li].y;
         }
         for (var g = 0; g < 2; g++) {
-            if (!own[g]) { continue; }
+            if (g >= nk || !own[g]) { continue; }
             var rg = r;
             var wg = w;
             if (g == 1) {
-                rg = r1;
+                let h1 = mwDecode(textureLoad(waterVis, p, fk[1]));
+                rg = mwRay(p, fk[1], n, h1.p, h1.n);
                 wg.t = rg.t;
                 wg.ec = h1.c;
                 wg.en = h1.n;
@@ -628,16 +924,18 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             if (g == 0) { tr0 = trg; } else { tr1 = trg; }
         }
     }
-    // Each sample's own mirror, traced (`msrc`: -1 none; 0, 1 the thread's first or second
-    // distinct face texel met, shaded below; 2 the colour in `mcol`). The samples taken first
-    // and last go first, so a texel's first trace decides for the rest: a later sample whose
-    // ray meets the face texel it met takes its shade; after two traces that met the sky, the
-    // rest take the sky. A third distinct face texel lists the pixel.
+    // Each sample's own mirror, traced (`msrc`: -1 none; 0..3 the distinct face texels the
+    // pixel's mirrors met, shaded below; 4 the colour in `mcol`). The samples taken first and
+    // last go first, so a texel's first trace decides for the rest: a later sample whose ray
+    // meets the face texel it met takes its shade; after two traces that met the sky, the rest
+    // take the sky. A fifth distinct face texel lists the pixel. A hit is kept small (`lhRec`:
+    // its cell's x; y | z << 9 | normal << 20; t; the sample that met it), its probe made again
+    // where it is shaded.
     var msrc: array<i32, MW_MAX>;
     var mcol: array<vec3<f32>, MW_MAX>;
-    var lhOn = vec2(false);
-    var lhKey: array<vec2<u32>, 2>;
-    var lhHit: array<MwHitSlot, 2>;
+    var nh = 0u;
+    var lhKey: array<vec2<u32>, MW_KEYS>;
+    var lhRec: array<vec4<u32>, MW_KEYS>;
     if (state == 3u) {
         var order: array<i32, MW_MAX>;
         var no = 1;
@@ -648,35 +946,43 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         }
         for (var s = 0; s < n; s++) {
             msrc[s] = -1;
-            if (s != f0 && s != lw && (textureLoad(waterVis, p, s).w & 1u) != 0u) {
+            if (s != f0 && s != lw && mwSampleKey(skBits, s) >= 0) {
                 order[no] = s;
                 no++;
             }
         }
-        var traced = vec2(0);
-        var skyOnly = vec2(true);
-        var gHit = vec2(-1);
+        var traced = vec4(0);
+        var skyOnly = vec4(true);
+        var gHit = vec4(-1);
         for (var j = 0; j < no; j++) {
             let s = order[j];
-            var g = 0;
-            if (f1 >= 0 && all(mwKey(textureLoad(waterVis, p, s)) == key1)) { g = 1; }
+            let g = mwSampleKey(skBits, s);
             var tr = tr0;
-            if (g == 1) { tr = tr1; }
+            if (g == 1) {
+                tr = tr1;
+            } else if (g >= 2) {
+                tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
+                tr.f = wgTF[li][g];
+                tr.mdepth = wgTD[li][g];
+            }
             if (tr.f <= 0.0) { continue; }
             let rs = rcMirrorRay(tr, mwSampleDir(p, s, n));
-            if (gHit[g] >= 0 && mwSameTexel(tr.mo, rs, lhHit[gHit[g]].c, lhHit[gHit[g]].n, lhKey[gHit[g]])) {
-                msrc[s] = gHit[g];
-                continue;
+            if (gHit[g] >= 0) {
+                let rec = lhRec[gHit[g]];
+                if (mwSameTexel(tr.mo, rs, mwRecCell(rec), mwRecNormal(rec), lhKey[gHit[g]])) {
+                    msrc[s] = gHit[g];
+                    continue;
+                }
             }
             if (traced[g] >= 2 && skyOnly[g]) {
-                msrc[s] = 2;
+                msrc[s] = 4;
                 mcol[s] = mwMirrorSkyAlong(tr.mo, rs);
                 continue;
             }
             let pr = rcReflectHit(tr.mo, rs);
             traced[g] += 1;
             if (pr.kind == KIND_SKY) {
-                msrc[s] = 2;
+                msrc[s] = 4;
                 mcol[s] = rcSkyDir(rs);
                 if (mwc.k.y > 0.5) { mcol[s] = mwMirrorSky(RC_MIRROR_END.xyz, mcol[s]); }
                 continue;
@@ -684,66 +990,69 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             skyOnly[g] = false;
             let key = rcKey(pr);
             var at = -1;
-            for (var i = 0; i < 2; i++) {
-                if (lhOn[i] && all(lhKey[i] == key)) { at = i; }
+            for (var i = 0u; i < nh; i++) {
+                if (all(lhKey[i] == key)) { at = i32(i); }
             }
             if (at < 0) {
-                at = select(1, 0, !lhOn[0]);
-                if (lhOn[at]) {
+                if (nh >= MW_KEYS) {
                     state = 2u;
                     break;
                 }
-                lhOn[at] = true;
-                lhKey[at] = key;
-                var hs: MwHitSlot;
-                hs.kind = pr.kind;
-                hs.c = pr.c;
-                hs.n = pr.n;
-                hs.v = pr.v;
-                hs.t = pr.t;
-                hs.o = pr.o;
-                hs.d = pr.d;
-                hs.depth0 = tr.mdepth;
-                lhHit[at] = hs;
+                at = i32(nh);
+                lhKey[nh] = key;
+                lhRec[nh] = vec4(bitcast<u32>(pr.c.x), u32(pr.c.y) | (u32(pr.c.z) << 9u) | (mwNormalCode(pr.n) << 20u), bitcast<u32>(pr.t), u32(s));
+                nh++;
             }
             msrc[s] = at;
             if (gHit[g] < 0) { gHit[g] = at; }
         }
     }
-    let hit0 = state == 3u && lhOn[0];
-    let hit1 = state == 3u && lhOn[1];
-    wgKey[li] = select(vec4(0u), vec4(lhKey[0], 0u, 1u), hit0);
-    wgKey1[li] = select(vec4(0u), vec4(lhKey[1], 0u, 1u), hit1);
-    workgroupBarrier();
-    var hOwner = vec2(li, 0u);
-    var hOwner1 = vec2(li, 1u);
-    if (hit0) { hOwner = mwOwner(lhKey[0], li, 0u); }
-    if (hit1) { hOwner1 = mwOwner(lhKey[1], li, 1u); }
-    var hMine = vec2(MW_HITS);
-    for (var g = 0u; g < 2u; g++) {
-        let ask = select(hit1, hit0, g == 0u);
-        let own = select(hOwner1, hOwner, g == 0u);
-        if (!ask || any(own != vec2(li, g))) { continue; }
-        let slot = atomicAdd(&wgHitCount, 1u);
-        hMine[g] = slot;
-        if (slot < MW_HITS) { wgHits[slot] = lhHit[g]; }
+    // The hits' askers in the second table.
+    if (state != 3u) { nh = 0u; }
+    var hEntry = vec4(MW_TABLE);  // each hit's entry
+    for (var g = 0u; g < nh; g++) {
+        hEntry[g] = tbAsk(MW_TABLE, lhKey[g], MW_KEYS * li + g);
     }
-    wgHitSlot[li] = hMine;
     workgroupBarrier();
-    // The hits' shades: a thread a hit, and a thread's own where the slots ran out.
-    let hits = min(atomicLoad(&wgHitCount), MW_HITS);
-    var hitRgb: array<vec3<f32>, 2>;
-    for (var task = 0u; task < 3u; task++) {
+    // Each hit's owner marks itself, takes the slot of its rank and leaves the hit there.
+    var hShared = 0u;
+    var hOwns = 0u;
+    for (var g = 0u; g < nh; g++) {
+        let e = hEntry[g];
+        if (e >= MW_TABLE || !tbOne(MW_TABLE, e)) { continue; }
+        hShared |= 1u << g;
+        if (tbOwnerOf(MW_TABLE, e) != MW_KEYS * li + g) { continue; }
+        hOwns |= 1u << g;
+        tbMark(1u, MW_KEYS * li + g);
+    }
+    workgroupBarrier();
+    for (var g = 0u; g < nh; g++) {
+        if ((hOwns & (1u << g)) == 0u) { continue; }
+        let slot = tbRank(1u, MW_KEYS * li + g);
+        tbSlot[MW_TABLE + hEntry[g]] = slot;
+        if (slot < MW_HITS) { wgHits[slot] = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tSlots, li); }
+    }
+    workgroupBarrier();
+    // The hits' shades: a thread a hit, and a thread's own where none was shared or the slots
+    // ran out.
+    let hits = min(tbOwnersOf(1u), MW_HITS);
+    var hSlots = 0xFFFFFFFFu;    // each hit's slot, 8 bits each
+    for (var g = 0u; g < nh; g++) {
+        if ((hShared & (1u << g)) != 0u) {
+            let slot = tbSlot[MW_TABLE + hEntry[g]];
+            hSlots = (hSlots & ~(0xFFu << (8u * g))) | (min(slot, 0xFFu) << (8u * g));
+        }
+    }
+    var hitRgb: array<vec3<f32>, MW_KEYS>;
+    for (var task = 0u; task <= MW_KEYS; task++) {
         var hs: MwHitSlot;
         if (task == 0u) {
             if (li >= hits) { continue; }
             hs = wgHits[li];
         } else {
             let g = task - 1u;
-            let ask = select(hit1, hit0, g == 0u);
-            let o = select(hOwner1, hOwner, g == 0u);
-            if (!ask || wgHitSlot[o.x][o.y] < MW_HITS) { continue; }
-            hs = lhHit[g];
+            if (g >= nh || ((hSlots >> (8u * g)) & 0xFFu) < MW_HITS) { continue; }
+            hs = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tSlots, li);
         }
         var pr: Probe;
         pr.kind = hs.kind;
@@ -763,11 +1072,8 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         mwDry(p, dry, life, centreDry, surf);
         return;
     }
-    for (var g = 0u; g < 2u; g++) {
-        let ask = select(hit1, hit0, g == 0u);
-        if (!ask) { continue; }
-        let o = select(hOwner1, hOwner, g == 0u);
-        let slot = wgHitSlot[o.x][o.y];
+    for (var g = 0u; g < nh; g++) {
+        let slot = (hSlots >> (8u * g)) & 0xFFu;
         if (slot < MW_HITS) { hitRgb[g] = wgHitCol[slot]; }
     }
     if (state == 2u) {
@@ -779,18 +1085,24 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     var xFirst = vec3(0.0);
     var trans = vec3(0.0);
     for (var s = 0; s < n; s++) {
-        let v = textureLoad(waterVis, p, s);
-        if ((v.w & 1u) == 0u) { continue; }
+        let g = mwSampleKey(skBits, s);
+        if (g < 0) { continue; }
         var tr = tr0;
-        if (f1 >= 0 && all(mwKey(v) == key1)) { tr = tr1; }
+        if (g == 1) {
+            tr = tr1;
+        } else if (g >= 2) {
+            tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
+            tr.f = wgTF[li][g];
+            tr.mdepth = wgTD[li][g];
+        }
         let src = msrc[s];
-        if (src >= 2) {
+        if (src >= 4) {
             tr.refl = mcol[s];
         } else if (src >= 0) {
             tr.refl = hitRgb[src];
         }
         var b = vec4(dry.rgb, dry.a);
-        if (mesh) { b = mwFloor(p, isize, s, dPix); }
+        if (mesh) { b = mwFloorOf((floorBits >> (4u * u32(s))) & 15u, p, isize, centreDry.rgb, dPix); }
         let x = rcWaterCompose(w, tr, b.rgb);
         delta += x - b.rgb;
         aDelta += 1.0 - b.a;

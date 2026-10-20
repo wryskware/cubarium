@@ -154,7 +154,7 @@ fn a_sleeping_adult_grazer_is_hit_for_037_and_the_third_hit_kills() {
             assert_eq!(g.rest, None, "a hit ends its rest");
             assert_eq!(dodged(&fauna), 0, "asleep, it could not dodge");
             // Awake now: take its dodge away so the next two hits are certain.
-            fauna.config.founders[Founder::Browser.index()].agility = 0.0;
+            fauna.config_mut().founders[Founder::Browser.index()].agility = 0.0;
         }
         if k < 2 {
             let g = animal(&fauna, grazer);
@@ -439,12 +439,12 @@ fn in_the_world_dodges_follow_awareness_and_aspect() {
         let mut escapes = 0u64;
         for seed in 1..=worlds {
             let (world, mut flora, mut fauna) = arena(Some(hour), seed);
-            fauna.config.founders[Founder::Browser.index()].agility = 0.5;
+            fauna.config_mut().founders[Founder::Browser.index()].agility = 0.5;
             // The state column's dodge (S1): the grazer's senses off (S2's D5 has its own case).
-            fauna.config.founders[Founder::Browser.index()].senses.live = false;
-            fauna.config.predation.awareness_resting = 0.7;
-            fauna.config.predation.dodge_rear_aspect = 0.5;
-            fauna.config.predation.dodge_condition_floor = 0.5;
+            fauna.config_mut().founders[Founder::Browser.index()].senses.live = false;
+            fauna.config_mut().predation.awareness_resting = 0.7;
+            fauna.config_mut().predation.dodge_rear_aspect = 0.5;
+            fauna.config_mut().predation.dodge_condition_floor = 0.5;
             let (_, prey, feed) = striker_and_prey(
                 &mut fauna,
                 &world,
@@ -484,7 +484,7 @@ fn a_kill_departs_killed_leaves_the_whole_body_and_two_wounds_add() {
     // Two lanternjaws strike a sleeping adult grazer together: the wounds add. The first
     // hit wakes it, so its dodge is taken away (agility 0) to make the second certain.
     let (world, mut flora, mut fauna) = arena(Some(0.0), 7);
-    fauna.config.founders[Founder::Browser.index()].agility = 0.0;
+    fauna.config_mut().founders[Founder::Browser.index()].agility = 0.0;
     let grazer = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, grazer, STRIKER_X + IN_CAPSULE_M, LANE_Z, WEST);
     let pair: Vec<u64> = (0..2)
@@ -502,7 +502,7 @@ fn a_kill_departs_killed_leaves_the_whole_body_and_two_wounds_add() {
 
     // Already wounded 0.7: either hit alone kills. It dies once.
     let (world, mut flora, mut fauna) = arena(Some(0.0), 7);
-    fauna.config.founders[Founder::Browser.index()].agility = 0.0;
+    fauna.config_mut().founders[Founder::Browser.index()].agility = 0.0;
     let grazer = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, grazer, STRIKER_X + IN_CAPSULE_M, LANE_Z, WEST);
     animal_mut(&mut fauna, grazer).wound = 0.7;
@@ -566,7 +566,7 @@ fn a_wound_heals_at_the_set_rate_paying_reserve_and_the_speed_cap_follows_it() {
     let run = |wound: f64, reserve: f64| -> Fauna {
         let (world, mut flora, mut fauna) = arena(None, 8);
         // The minimal gut: an empty founding stomach, so a starving body stays at zero.
-        fauna.config.founders[Founder::Browser.index()].gut.s0 = 0.0;
+        fauna.config_mut().founders[Founder::Browser.index()].gut.s0 = 0.0;
         let g = introduce(
             &mut fauna,
             &world,
@@ -581,7 +581,7 @@ fn a_wound_heals_at_the_set_rate_paying_reserve_and_the_speed_cap_follows_it() {
     };
     let wounded = run(0.5, 1.0);
     let whole = run(0.0, 1.0);
-    let a = wounded.animals[0];
+    let a = wounded.animals()[0];
     let healed = 0.5 - a.wound;
     let want = f64::from(TICKS) * DT * wounded.config.predation.wound_heal_per_s;
     assert!(
@@ -599,7 +599,7 @@ fn a_wound_heals_at_the_set_rate_paying_reserve_and_the_speed_cap_follows_it() {
 
     // Starving: no reserve, no healing.
     let starving = run(0.5, 0.0);
-    assert_eq!(starving.animals[0].wound, 0.5, "a starving animal does not heal");
+    assert_eq!(starving.animals()[0].wound, 0.5, "a starving animal does not heal");
 
     // The speed cap: two grazers walking flat out, one wounded 0.5.
     let (world, mut flora, mut fauna) = arena(None, 8);

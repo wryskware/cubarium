@@ -311,13 +311,13 @@ pub fn hatch_draw(chance: f64, seed: u64, egg_serial: u64, dusk_tick: u64) -> bo
 /// carcass record. A prey already gone — killed by an earlier hit this tick — is left
 /// alone, so it dies once.
 pub fn apply_hit(
-    fauna: &mut crate::FaunaCore,
+    fauna: &mut crate::Fauna,
     flora: &mut cubarium_voxel_flora::Flora,
     prey: u64,
     damage: f64,
     by: Founder,
 ) {
-    // ECS-S8a: an out-of-tick lane on the core (a tool, a test).
+    // ECS-S8b: a lane between ticks (a tool, a test).
     fauna.lane(|cx| crate::step::apply_hit(cx, flora, prey, damage, by, None));
 }
 

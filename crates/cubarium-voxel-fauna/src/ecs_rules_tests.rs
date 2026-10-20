@@ -68,7 +68,7 @@ fn put(fauna: &mut Fauna, w: &World, founder: Founder, x: i64, z: u32) -> u64 {
         "fixture: introduce {}",
         founder.name()
     );
-    fauna.animals.last().expect("introduced").id
+    fauna.animals().last().expect("introduced").id
 }
 
 /// Whether every body entity's `Brain` is empty, and how many there are.
@@ -117,13 +117,13 @@ fn minds_return_to_the_table_as_the_same_instances_and_brains_are_empty_at_rest(
         fauna.step_with(&w, &mut flora, 4);
         let (empty, n) = brains_at_rest(&mut fauna);
         assert!(empty, "tick {tick}: a Brain holds a mind at rest");
-        assert_eq!(n, fauna.animals.len(), "tick {tick}: every body entity has a Brain");
+        assert_eq!(n, fauna.animals().len(), "tick {tick}: every body entity has a Brain");
         for &id in &minded {
             assert!(fauna.has_controller(id), "tick {tick}: body {id}'s mind is not in the table");
         }
         assert!(!fauna.has_controller(bare), "tick {tick}: the bare body gained a mind");
     }
-    assert_eq!(fauna.animals.len(), 10, "fixture: no body died or was born");
+    assert_eq!(fauna.animals().len(), 10, "fixture: no body died or was born");
     let tap = fauna.take_tap().expect("the tap ran");
     let answers = std::mem::take(&mut *log.lock().unwrap());
     for &id in &minded {
@@ -172,7 +172,7 @@ fn bailing_scene() -> (World, Flora, Fauna, Vec<(u64, Founder)>) {
     }
     let den = Site { x: 30, y: SURFACE_Y, z: 6 };
     f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).expect("a Veilhound pair");
-    for a in f.animals.clone() {
+    for a in f.animals().to_vec() {
         if a.founder == Some(Founder::Chorister) {
             assert!(f.set_controller(a.id, crate::heuristic(Founder::Chorister, teachers)));
         }
@@ -233,7 +233,7 @@ fn one_and_four_threads_step_to_the_same_bytes_with_bailing_rules() {
         cubarium_voxel_flora::snapshot::encode(&flora_1) == cubarium_voxel_flora::snapshot::encode(&flora_4),
         "the plant layers differ at 1 and 4 threads"
     );
-    assert_eq!(fauna_1.animals.len(), fauna_4.animals.len());
+    assert_eq!(fauna_1.animals().len(), fauna_4.animals().len());
 }
 
 /// **`merge_back`'s tie: an entry already in the table wins, the returning mind is dropped**;

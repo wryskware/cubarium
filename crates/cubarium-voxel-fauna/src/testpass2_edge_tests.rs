@@ -93,8 +93,8 @@ fn centre(x: i64, z: u32) -> (f64, f64) {
 fn put(fauna: &mut Fauna, world: &World, f: Founder, (x_m, z_m): (f64, f64), heading: f64, stores: StartingStores) -> u64 {
     let (x, z) = ((x_m / V).floor() as i64, (z_m / V).floor() as u32);
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: f, stores, heading_rad: heading }), "placing a {}", f.name());
-    let id = fauna.animals.last().expect("just placed").id;
-    let a = animal_mut(fauna, id);
+    let id = fauna.animals().last().expect("just placed").id;
+    let mut a = animal_mut(fauna, id);
     a.pose.x = x_m;
     a.pose.z = z_m;
     a.pose.heading_rad = heading;
@@ -114,19 +114,21 @@ fn hold(fauna: &mut Fauna, id: u64, act: Actions) {
 fn remember_fruit(fauna: &mut Fauna, id: u64, flora: &Flora, site: Site) {
     let (x, z) = centre(i64::from(site.x), site.z);
     let tick = fauna.tick;
-    let p = fauna.side.percepts.entry(id).or_default();
-    p.best[class::FOOD as usize] = Track {
-        known: true,
-        id: stand_id(flora, site),
-        class: class::FOOD,
-        modes: perception::SIGHT,
-        x,
-        z,
-        y_m: crate::surface_m(site.y, V),
-        site: (site.x, site.y, site.z),
-        tick,
-        ..Track::default()
-    };
+    fauna.side_mut(|s| {
+        let p = s.percepts.entry(id).or_default();
+        p.best[class::FOOD as usize] = Track {
+            known: true,
+            id: stand_id(flora, site),
+            class: class::FOOD,
+            modes: perception::SIGHT,
+            x,
+            z,
+            y_m: crate::surface_m(site.y, V),
+            site: (site.x, site.y, site.z),
+            tick,
+            ..Track::default()
+        };
+    });
 }
 
 fn ticks(s: f64) -> u64 {
@@ -152,8 +154,8 @@ fn a_pressed_walk_gives_up_at_press_replan_s_and_its_shun_lapses_at_press_shun_s
     let case = |since: u64, pressed: u64, last: u64| -> Vec<u64> {
         let mut fauna = Fauna::new(c.clone());
         fauna.tick = now;
-        fauna.side.walk_targets.insert(1, (77, since, last));
-        fauna.side.pressed.insert(1, pressed);
+        fauna.side_mut(|s| { s.walk_targets.insert(1, (77, since, last)); });
+        fauna.side_mut(|s| { s.pressed.insert(1, pressed); });
         fauna.walk_shunned(1, SP)
     };
     assert_eq!(case(now - p, p, now), vec![77], "pressed press_replan_s on a walk that old: given up");
@@ -163,10 +165,10 @@ fn a_pressed_walk_gives_up_at_press_replan_s_and_its_shun_lapses_at_press_shun_s
     // The shun's span.
     let mut fauna = Fauna::new(c.clone());
     fauna.tick = now;
-    fauna.side.walk_targets.insert(1, (77, now - p, now));
-    fauna.side.pressed.insert(1, p);
+    fauna.side_mut(|s| { s.walk_targets.insert(1, (77, now - p, now)); });
+    fauna.side_mut(|s| { s.pressed.insert(1, p); });
     assert_eq!(fauna.walk_shunned(1, SP), vec![77]);
-    assert!(fauna.side.walk_targets.get(&1).is_none(), "the walk is dropped with its target");
+    assert!(fauna.side().walk_targets.get(&1).is_none(), "the walk is dropped with its target");
     fauna.tick = now + shun - 1;
     assert_eq!(fauna.walk_shunned(1, SP), vec![77], "a tick before press_shun_s");
     fauna.tick = now + shun;
@@ -187,9 +189,9 @@ fn the_shun_list_is_bounded_and_drops_the_soonest_to_lapse() {
     fauna.tick = now;
     let slots = crate::WALK_SHUN_SLOTS as u64;
     // Live shuns lapsing at now + 10, now + 11, ...: the first lapses soonest.
-    fauna.side.walk_shun.insert(1, (0..slots).map(|k| (100 + k, now + 10 + k)).collect());
-    fauna.side.walk_targets.insert(1, (999, now - p, now));
-    fauna.side.pressed.insert(1, p);
+    fauna.side_mut(|s| { s.walk_shun.insert(1, (0..slots).map(|k| (100 + k, now + 10 + k)).collect()); });
+    fauna.side_mut(|s| { s.walk_targets.insert(1, (999, now - p, now)); });
+    fauna.side_mut(|s| { s.pressed.insert(1, p); });
     let got = fauna.walk_shunned(1, SP);
     assert_eq!(got.len() as u64, slots, "the list's bound: {got:?}");
     assert!(got.contains(&999), "the new give-up is held: {got:?}");
@@ -223,7 +225,7 @@ fn a_seedporter_takes_its_only_fruit_stand_again_once_the_press_shun_lapses() {
     heuristic(&mut fauna, sp);
     let id = stand_id(&flora, site);
     let until = fauna.tick + ticks(3.0);
-    fauna.side.walk_shun.insert(sp, vec![(id, until)]);
+    fauna.side_mut(|s| { s.walk_shun.insert(sp, vec![(id, until)]); });
     let mut fruit_while_shunned = 0;
     let mut fruit_after: Option<u64> = None;
     let period = c.manifest(SP).cadence_ticks().max(1);
@@ -262,10 +264,10 @@ fn end_response(z: f64, heading: f64, threat: (f64, f64)) -> Actions {
     heuristic(&mut fauna, sp);
     let vh = put(&mut fauna, &world, VH, threat, (x - threat.0).atan2(z - threat.1), StartingStores::FULL);
     hold(&mut fauna, vh, Actions::REST);
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
-    perception::refresh(&mut fauna, i, &world.view(), &flora.view(), None, perception::Want::default());
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound");
     animal_mut(&mut fauna, sp).pose.heading_rad = heading;
@@ -317,21 +319,22 @@ fn open_flight(cornered: bool, pressed_ticks: Option<i64>) -> (Fauna, u64, Actio
     hold(&mut fauna, vh, Actions::REST);
     animal_mut(&mut fauna, vh).speed_m_s = 1.0;
     animal_mut(&mut fauna, vh).still_ticks = 0;
-    let i = fauna.animals.iter().position(|a| a.id == gr).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == gr).unwrap();
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
-    perception::refresh(&mut fauna, i, &world.view(), &flora.view(), None, perception::Want::default());
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(gr).is_some_and(|p| p.vigil.fleeing), "fixture: the grazer flees");
     if cornered {
         let still = c.predation.still_after_ticks();
         fauna.tick += still + 1;
-        fauna.side.percepts.get_mut(&gr).unwrap().vigil.close_tick = fauna.tick;
+        let side_value = fauna.tick;
+        fauna.side_mut(|s| { s.percepts.get_mut(&gr).unwrap().vigil.close_tick = side_value; });
         animal_mut(&mut fauna, gr).still_ticks = still + 1;
     }
     if let Some(k) = pressed_ticks {
         let p = ticks(c.teachers.press_replan_s) as i64 + k;
-        fauna.side.pressed.insert(gr, p.max(0) as u64);
+        fauna.side_mut(|s| { s.pressed.insert(gr, p.max(0) as u64); });
     }
     animal_mut(&mut fauna, gr).pose.heading_rad = EAST;
     let act = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST).expect("in flight");
@@ -354,10 +357,10 @@ fn a_cornered_flight_on_open_ground_steps_on_along_its_graph() {
 fn a_pressed_flight_goes_by_its_graph_from_press_replan_s() {
     let (fauna, gr, _) = open_flight(false, Some(-1));
     let flee = fauna.percept(gr).unwrap().vigil.flee_tick;
-    assert_ne!(fauna.side.route_flee.get(&gr), Some(&flee), "a tick short of press_replan_s");
+    assert_ne!(fauna.side().route_flee.get(&gr), Some(&flee), "a tick short of press_replan_s");
     let (fauna, gr, _) = open_flight(false, Some(0));
     let flee = fauna.percept(gr).unwrap().vigil.flee_tick;
-    assert_eq!(fauna.side.route_flee.get(&gr), Some(&flee), "at press_replan_s");
+    assert_eq!(fauna.side().route_flee.get(&gr), Some(&flee), "at press_replan_s");
 }
 
 // ------------------------------------------------------------------ EDGE-2: the motor out of solid

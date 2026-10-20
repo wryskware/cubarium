@@ -160,7 +160,7 @@ fn a_capgnawer_lays_within_the_radius_of_a_glowcap_and_not_beyond() {
 
 /// The capgnawer's `Chem(fungal)` response at body `id` (validity 1).
 fn chem(fauna: &Fauna, id: u64, world: &World, flora: &Flora, senses: &mut crate::Senses) -> f64 {
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let manifest = fauna.config().manifest(GNAWER);
     let m = *manifest.modules.iter().find(|m| m.name == "Chem(fungal)").expect("the fungal chem");
     let (view, fv) = (world.view(), flora.view());
