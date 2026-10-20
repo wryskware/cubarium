@@ -86,6 +86,11 @@ impl Solid {
         self.cells[i] = u8::from(solid);
     }
 
+    /// Cells set.
+    pub fn count(&self) -> usize {
+        self.cells.iter().filter(|&&c| c != 0).count()
+    }
+
     /// Chunks along each axis.
     pub fn chunk_dims(&self) -> [u32; 3] {
         self.dims.map(|v| v.div_ceil(CHUNK))
