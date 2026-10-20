@@ -109,6 +109,51 @@ enum Respiration {
 
 pub(crate) use cubarium_voxel::KeyedRng as Rng;
 
+/// FAUNA-PAR: whether a rule's answer took its body over, for the per-rule profile
+/// (`cubarium_voxel::profile::rules`).
+#[cfg_attr(not(feature = "profile"), allow(dead_code))]
+pub(crate) trait Took {
+    fn took(&self) -> bool;
+}
+impl<T> Took for Option<T> {
+    fn took(&self) -> bool {
+        self.is_some()
+    }
+}
+impl Took for bool {
+    fn took(&self) -> bool {
+        *self
+    }
+}
+impl Took for () {
+    fn took(&self) -> bool {
+        false
+    }
+}
+impl<A, B> Took for (A, B) {
+    fn took(&self) -> bool {
+        false
+    }
+}
+
+/// FAUNA-PAR: evaluate `$e`, booking its time and whether it took the body over against
+/// the profile rule `$rule` (`cubarium_voxel::profile::rules::Rule`). With the `profile`
+/// feature off it is `$e`.
+macro_rules! timed {
+    ($rule:ident, $e:expr) => {{
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
+        let out = $e;
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(
+            cubarium_voxel::profile::rules::Rule::$rule,
+            at,
+            $crate::step::Took::took(&out),
+        );
+        out
+    }};
+}
+
 #[path = "glider.rs"]
 mod glider;
 #[path = "places.rs"]
@@ -2011,7 +2056,7 @@ pub(crate) fn controllers(
         let mut src = if driven { crate::Steer::Heuristic } else { crate::Steer::Rest };
         // EDGE: the interval just ended pressed (held forward, its motor refused), on the
         // ground: the run of pressed ticks the reflexes below re-plan by.
-        {
+        timed!(Pressed, {
             let a = &fauna.animals[i];
             let fb = a.founder_state.feedback;
             let pressed = a.mobility.mode == crate::MobilityMode::Ground
@@ -2039,7 +2084,7 @@ pub(crate) fn controllers(
             } else {
                 fauna.pressed.remove(&id);
             }
-        }
+        });
         // HUNGRY-SEARCH (`rove`): a heuristic forager wanting food, `search_patience_s`
         // after its last taste of food, ranges on straight legs away from ground it has
         // covered wherever its own answer is its no-signal search. First, so every layer
@@ -2052,13 +2097,15 @@ pub(crate) fn controllers(
             let seek = sensed[k].seek;
             let ring = f64::from(view.config.width) * view.config.voxel_m;
             let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-            if let Some(go) = rove::search(fauna, i, actions, seek, period_s, ring) {
+            if let Some(go) = timed!(Rove, rove::search(fauna, i, actions, seek, period_s, ring)) {
                 actions = go;
                 src = crate::Steer::Search;
                 searched = Some(go);
             }
         }
         if driven && !heuristic {
+            #[cfg(feature = "profile")]
+            let _at = std::time::Instant::now();
             let body = sensed[k].body;
             let top = crate::gait::sprint_forward(&fauna.config, founder);
             if fauna.animals[i].mobility.mode == crate::MobilityMode::Ground && fauna.animals[i].mobility.climb.is_none() {
@@ -2072,6 +2119,8 @@ pub(crate) fn controllers(
             if body.retract > 0.0 {
                 retract_action(fauna, i);
             }
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BrainBody, _at, false);
         }
         // The prey heuristics' flee rule (predation §2.7): a body driven by its own
         // heuristic — not a saved policy, whose behaviour changes only through the world
@@ -2083,7 +2132,7 @@ pub(crate) fn controllers(
         // stand in reach. Flight from a threat and the roost come after it and win.
         if driven && prey && fauna.config.founder(founder).glider.is_some() {
             let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
-            if let Some((go, kind)) = glider::fruit_reflex(fauna, i, view, &fv, day) {
+            if let Some((go, kind)) = timed!(GliderFruit, glider::fruit_reflex(fauna, i, view, &fv, day)) {
                 actions = go;
                 src = kind;
             }
@@ -2092,7 +2141,7 @@ pub(crate) fn controllers(
         // meal gives it up and walks on (`forage`). Flight and the reflexes below still win.
         if driven && forager {
             let ring = f64::from(view.config.width) * view.config.voxel_m;
-            if let Some(go) = forage::leave(fauna, i, actions, ring) {
+            if let Some(go) = timed!(ForageLeave, forage::leave(fauna, i, actions, ring)) {
                 actions = go;
                 src = crate::Steer::Leave;
             }
@@ -2107,7 +2156,7 @@ pub(crate) fn controllers(
         {
             let ring = f64::from(view.config.width) * view.config.voxel_m;
             let seek = fauna.controllers.seek(id);
-            if let Some(go) = crate::herding::steer(fauna, i, actions, seek, ring) {
+            if let Some(go) = timed!(HerdPull, crate::herding::steer(fauna, i, actions, seek, ring)) {
                 actions = go;
                 herded = true;
                 if src == crate::Steer::Search {
@@ -2125,12 +2174,12 @@ pub(crate) fn controllers(
                 && m.mode == crate::MobilityMode::Ground
                 && m.climb.is_none();
             let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-            if let Some(go) = crate::roam::excursion(fauna, i, calm, period_s, view.config.seed, ring) {
+            if let Some(go) = timed!(RoamYoung, crate::roam::excursion(fauna, i, calm, period_s, view.config.seed, ring)) {
                 actions = go;
                 src = crate::Steer::Explore;
                 herded = false;
             } else if calm {
-                if let Some((go, _)) = crate::roam::answer(fauna, i, ring) {
+                if let Some((go, _)) = timed!(RoamYoung, crate::roam::answer(fauna, i, ring)) {
                     actions = go;
                     src = crate::Steer::Answer;
                     herded = false;
@@ -2141,12 +2190,12 @@ pub(crate) fn controllers(
         // instead of fleeing: a threat it sees or feels stops and closes it.
         let retracts = fauna.config.founder(founder).amphibious.is_some_and(|am| am.retract_hold_s > 0.0);
         if driven && hunters_here && retracts && prey {
-            retract(fauna, i);
+            timed!(Retract, retract(fauna, i));
         }
         // SHREDDER-NEST: a layer the crowd refused walks to the free egg face it chose, over
         // its forager, its search and the herd; flight, deep water and thirst (below) win.
         if driven && prey {
-            if let Some(go) = nest_seek_reflex(fauna, i, view, &fv) {
+            if let Some(go) = timed!(NestSeek, nest_seek_reflex(fauna, i, view, &fv)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2159,7 +2208,7 @@ pub(crate) fn controllers(
         fauna.ls_teach.remove(&id);
         fauna.call_answer.remove(&id);
         if driven && hunters_here && !retracts && prey {
-            if let Some(flee) = flee(fauna, i, view, &fv, predation_occupancy, actions) {
+            if let Some(flee) = timed!(Flee, flee(fauna, i, view, &fv, predation_occupancy, actions)) {
                 actions = flee;
                 lure = 0.0;
                 lift = 0.0;
@@ -2169,7 +2218,7 @@ pub(crate) fn controllers(
             // LS-DEFEND: the loftstrider's defence layer over its ground response, while it
             // holds a defence intent (watch, move off, go to adults or calf, guard).
             if crate::defend::on(&fauna.config, founder) {
-                if let Some((go, kick)) = crate::defend::steer(fauna, i, view) {
+                if let Some((go, kick)) = timed!(Defend, crate::defend::steer(fauna, i, view)) {
                     defend_kick = kick;
                     actions = go;
                     lure = 0.0;
@@ -2182,7 +2231,7 @@ pub(crate) fn controllers(
         // CALLS-REST step 5: about to rest, a body smelling hunters walks down their scent to
         // a bed (`sleep::bed_reflex`). Flight wins.
         if driven && prey && !fled {
-            if let Some(go) = crate::sleep::bed_reflex(fauna, i, view) {
+            if let Some(go) = timed!(Bed, crate::sleep::bed_reflex(fauna, i, view)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2192,7 +2241,7 @@ pub(crate) fn controllers(
         // A glider's roost reflex (F3): at its rest hour or in a downpour, its own
         // heuristic gives way to a walk to the nearest crown it can climb.
         if driven && prey && fauna.config.founder(founder).glider.is_some() {
-            if let Some(roost) = glider::roost_reflex(fauna, i, view, &fv, sky) {
+            if let Some(roost) = timed!(Roost, glider::roost_reflex(fauna, i, view, &fv, sky)) {
                 actions = roost;
                 src = crate::Steer::Roost;
             }
@@ -2202,11 +2251,11 @@ pub(crate) fn controllers(
         // she does), and holds still beside her to nurse; flight wins, as do the reflexes
         // below (deep water, thirst, a trapped body's way out), but not its catch.
         if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
-            let go = match crate::nurse::mother_goal(fauna, i, view) {
+            let go = timed!(Nurse, match crate::nurse::mother_goal(fauna, i, view) {
                 Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
                 Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
                 None => None,
-            };
+            });
             if let Some(go) = go {
                 actions = go;
                 lure = 0.0;
@@ -2218,6 +2267,7 @@ pub(crate) fn controllers(
         // when fed (the bellwing's hover-sip teacher) and whose eating latch is off holds
         // still on its perch, or comes down onto what is below it, read from the latch.
         if driven && flyer && !fauna.animals[i].eating {
+            timed!(FedRest, true);
             actions = Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
             lure = 0.0;
             src = crate::Steer::FedRest;
@@ -2230,7 +2280,7 @@ pub(crate) fn controllers(
         // The shallows reflex (roster mechanics fix 2): a body in water deeper than it wades
         // heads for the nearest face it wades, over everything its heuristic asked.
         if driven && prey {
-            if let Some(out) = shallows_reflex(fauna, i, view) {
+            if let Some(out) = timed!(Shallows, shallows_reflex(fauna, i, view)) {
                 actions = out;
                 lure = 0.0;
                 lift = 0.0;
@@ -2241,7 +2291,7 @@ pub(crate) fn controllers(
         // that is not thirsty and not feeding where it stands walks out onto wet ground,
         // to land film where there is any.
         if driven && prey {
-            if let Some((go, key)) = roam_reflex(fauna, i, view, &fv, sky, actions) {
+            if let Some((go, key)) = timed!(RoamReflex, roam_reflex(fauna, i, view, &fv, sky, actions)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2253,7 +2303,7 @@ pub(crate) fn controllers(
         // edible film under `graze_give_up` of a site's capacity) walks to a richer face in
         // reach.
         if driven && prey {
-            if let Some((go, key)) = graze_reflex(fauna, i, view, &fv, sky) {
+            if let Some((go, key)) = timed!(Graze, graze_reflex(fauna, i, view, &fv, sky)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2264,7 +2314,7 @@ pub(crate) fn controllers(
         // its drying clock can afford, and outside its roam hours one ashore that is not
         // ready goes back to the water. Thirst (below) still wins.
         if driven && prey {
-            if let Some((go, key)) = shore_reflex(fauna, i, view, &fv, sky) {
+            if let Some((go, key)) = timed!(Shore, shore_reflex(fauna, i, view, &fv, sky)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2273,7 +2323,7 @@ pub(crate) fn controllers(
         }
         // AMPHIBIOUS-SNAIL: a thirsty body out of water heads for the nearest water.
         if driven && prey {
-            if let Some((go, key)) = water_reflex(fauna, i, view, &fv) {
+            if let Some((go, key)) = timed!(Water, water_reflex(fauna, i, view, &fv)) {
                 actions = go;
                 src = crate::Steer::Roam;
                 amphibious_walk(fauna, id, key, src);
@@ -2299,7 +2349,7 @@ pub(crate) fn controllers(
             && founder == crate::Founder::Seedporter
             && (!sky.clock_on || sky.daylight >= fauna.config.life.day_line)
         {
-            if let Some(go) = crate::hunt::catch_step(fauna, i, view, &fv) {
+            if let Some(go) = timed!(Catch, crate::hunt::catch_step(fauna, i, view, &fv)) {
                 actions = go;
                 lure = 0.0;
             }
@@ -2308,7 +2358,7 @@ pub(crate) fn controllers(
         // world's `hunt.patrol` is on). The carcass yield below still wins.
         if driven && patrol && !fauna.controllers.at_carcass(id) {
             if let Some((go, lit)) =
-                crate::hunt::steer(fauna, i, view, &fv, predation_occupancy)
+                timed!(Patrol, crate::hunt::steer(fauna, i, view, &fv, predation_occupancy))
             {
                 actions = go;
                 src = crate::Steer::Patrol;
@@ -2338,7 +2388,7 @@ pub(crate) fn controllers(
             let at_carcass = fauna.controllers.at_carcass(id);
             if at_carcass || fauna.animals[i].yielding {
                 let ring = f64::from(view.config.width) * view.config.voxel_m;
-                if let Some(away) = crate::pack::carcass_yield(fauna, i, ring, at_carcass) {
+                if let Some(away) = timed!(CarcassYield, crate::pack::carcass_yield(fauna, i, ring, at_carcass)) {
                     actions = away;
                     lure = 0.0;
                     src = crate::Steer::Yield;
@@ -2348,7 +2398,7 @@ pub(crate) fn controllers(
         // LJ-HOSTSWITCH: an outgrown rider looking for a new host walks to the nearest one
         // in reach that bears it, over its patrol (its own heuristic only).
         if driven && patrol {
-            if let Some(go) = host_seek(fauna, i, view) {
+            if let Some(go) = timed!(HostSeek, host_seek(fauna, i, view)) {
                 actions = go;
                 lure = 0.0;
                 src = crate::Steer::Host;
@@ -2356,7 +2406,7 @@ pub(crate) fn controllers(
         }
         if driven && pack {
             if let Some(tactic) =
-                crate::pack::steer(fauna, i, view, &fv, sky.clock_on, sky.daylight, actions, predation_occupancy)
+                timed!(Pack, crate::pack::steer(fauna, i, view, &fv, sky.clock_on, sky.daylight, actions, predation_occupancy))
             {
                 actions = tactic;
                 lure = 0.0;
@@ -2367,7 +2417,7 @@ pub(crate) fn controllers(
         // to one it can find (over its own heuristic only, the hover-sip teacher); the light
         // below still turns it from a looming shadow and a hungry one to food.
         if driven && !fled && flyer {
-            if let Some((go, up)) = nest_reflex(fauna, i, view, flora) {
+            if let Some((go, up)) = timed!(VineNest, nest_reflex(fauna, i, view, flora)) {
                 actions = go;
                 lift = up;
                 lure = 0.0;
@@ -2387,7 +2437,7 @@ pub(crate) fn controllers(
             if light_heuristic && table.live && (table.light_m > 0.0 || table.loom_m > 0.0) {
                 let daylight = if sky.clock_on { sky.daylight } else { 1.0 };
                 if phys.flight.is_some() {
-                    if let Some((go, up)) = crate::light::steer_flyer(fauna, i, view, &fv, daylight, actions, lift) {
+                    if let Some((go, up)) = timed!(Light, crate::light::steer_flyer(fauna, i, view, &fv, daylight, actions, lift)) {
                         actions = go;
                         lift = up;
                         lure = 0.0;
@@ -2404,7 +2454,7 @@ pub(crate) fn controllers(
                         }
                         _ => None,
                     };
-                    if let Some(go) = crate::light::steer_glow(fauna, i, view, &fv, daylight, actions, fungal) {
+                    if let Some(go) = timed!(Light, crate::light::steer_glow(fauna, i, view, &fv, daylight, actions, fungal)) {
                         actions = go;
                         src = crate::Steer::Light;
                     }
@@ -2420,6 +2470,7 @@ pub(crate) fn controllers(
         // (DROP, WADE-OUT) and the shallows still win.
         let forced = driven && !fauna.forced_own.is_empty() && fauna.forced_own.contains(&id) && src != crate::Steer::Shallows;
         if forced {
+            timed!(Forced, true);
             (actions, lure, lift) = own;
             src = crate::Steer::Heuristic;
             fled = false;
@@ -2429,12 +2480,12 @@ pub(crate) fn controllers(
         // DROP: a body trapped off its route graph (no walking way back on, no glide) for its
         // lineage's `drop.after_s` jumps down; last, as it is the only way out.
         if driven {
-            if let Some(go) = jump::reflex(fauna, i, view, &fv) {
+            if let Some(go) = timed!(Drop, jump::reflex(fauna, i, view, &fv)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
                 src = crate::Steer::Drop;
-            } else if let Some(go) = jump::wade_reflex(fauna, i, view) {
+            } else if let Some(go) = timed!(Wade, jump::wade_reflex(fauna, i, view)) {
                 // WADE-OUT: held in water it may not wade, or on a pocket of its graph, it
                 // walks out through water short of its drown depth; as DROP, a last way out.
                 actions = go;
@@ -2444,6 +2495,8 @@ pub(crate) fn controllers(
             }
         }
         if lure > 0.0 && sky.clock_on && !fauna.config.founder(founder).lure_daylight {
+            #[cfg(feature = "profile")]
+            let _at = std::time::Instant::now();
             let a = &fauna.animals[i];
             let v = view.config.voxel_m;
             let face_sky = a.pose.column(v, view.config.depth).map_or(1.0, |(cx, cz)| {
@@ -2456,6 +2509,8 @@ pub(crate) fn controllers(
             if face_sky * sky.daylight >= fauna.config.life.day_line {
                 lure = 0.0;
             }
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LureDay, _at, lure == 0.0);
         }
         if searched.is_some_and(|go| (go.forward, go.turn) != (actions.forward, actions.turn)) {
             rove::overridden(fauna, id);
@@ -2465,7 +2520,7 @@ pub(crate) fn controllers(
         // does a dependent young's walk to its mother (SP-FOLLOW).
         if driven && !fled && !forced && !matches!(src, crate::Steer::Drop | crate::Steer::Wade | crate::Steer::Nurse) {
             let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
-            if let Some(go) = crate::groom::steer(fauna, i, view, &fv, day) {
+            if let Some(go) = timed!(Groom, crate::groom::steer(fauna, i, view, &fv, day)) {
                 actions = go;
                 lure = 0.0;
                 lift = 0.0;
@@ -2478,15 +2533,23 @@ pub(crate) fn controllers(
         // the leg.
         if driven && !fled && (prey || pack) {
             let period = manifest.cadence_ticks().max(1);
+            #[cfg(feature = "profile")]
+            let (at, asked) = (std::time::Instant::now(), actions);
             actions = pace(fauna, i, view.config.seed, src, actions, period);
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Pace, at, (asked.forward, asked.turn) != (actions.forward, actions.turn));
         }
-        if let (Some(t), crate::Steer::Defend) = (defend_kick, src) {
-            crate::defend::kick_now(fauna, i, t);
-        }
-        fauna.steer.insert(id, src);
-        // EDGE: a reflex walk overridden by a later layer is not the one held.
-        fauna.walk_commit(id, founder, src);
+        timed!(Steer, {
+            if let (Some(t), crate::Steer::Defend) = (defend_kick, src) {
+                crate::defend::kick_now(fauna, i, t);
+            }
+            fauna.steer.insert(id, src);
+            // EDGE: a reflex walk overridden by a later layer is not the one held.
+            fauna.walk_commit(id, founder, src);
+        });
         // CONTRACTS: the intent record (records only; no rule reads it).
+        #[cfg(feature = "profile")]
+        let intent_at = std::time::Instant::now();
         if driven {
             let held_before = fauna.animals[i].intent;
             match (sensed[k].decision, sensed[k].prep.as_ref()) {
@@ -2560,6 +2623,10 @@ pub(crate) fn controllers(
                 }
             }
         }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Intent, intent_at, driven);
+        #[cfg(feature = "profile")]
+        let hold_at = std::time::Instant::now();
         let a = &mut fauna.animals[i];
         a.founder_state.held = actions;
         a.founder_state.lure = if lure.is_finite() { lure.clamp(0.0, 1.0) } else { 0.0 };
@@ -2596,6 +2663,8 @@ pub(crate) fn controllers(
                 t.push(id, founder, sample);
             }
         }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Hold, hold_at, false);
     }
     if let Some(s) = senses {
         s.return_cone(held);
@@ -5601,8 +5670,8 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
         dormant_eggs(fauna, view, flora, false, &mut none);
         return;
     }
-    clutch_fate(fauna, view, flora);
-    shore_eggs(fauna, view, flora);
+    timed!(BirthClutch, clutch_fate(fauna, view, flora));
+    timed!(BirthShore, shore_eggs(fauna, view, flora));
     let parents = fauna.animals.len();
     let mut newborns: Vec<Animal> = Vec::new();
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
@@ -5611,25 +5680,36 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     // appends a clutch.
     fauna.nest.open();
     for i in 0..parents {
-        let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
-        let rule = sc.reproduction;
-        advance_eligibility(fauna, i, &sc, &rule);
+        let (sc, rule) = timed!(BirthEligibility, {
+            let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
+            let rule = sc.reproduction;
+            advance_eligibility(fauna, i, &sc, &rule);
+            (sc, rule)
+        });
         match rule.mode {
             crate::BirthMode::Gestation => {
+                #[cfg(feature = "profile")]
+                let (at, before) = (std::time::Instant::now(), newborns.len());
                 gestate(fauna, i, &sc, &rule, (view.config.seed, year), &mut newborns);
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
-            crate::BirthMode::Eggs => lay(fauna, i, view, flora, &sc, &rule),
+            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule)),
         }
     }
     fauna.nest.close();
-    hatch(fauna, view, &mut newborns);
+    timed!(BirthHatch, hatch(fauna, view, &mut newborns));
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
-    crate::larva::step_field(fauna, view, flora, &mut newborns);
+    timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
     // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
     // the larva field's clock right after it (colony plan §3), and for the deaths.
-    restore_anchored(fauna);
-    crate::colony::step(fauna, view, flora, &mut newborns);
-    dormant_eggs(fauna, view, flora, dusk, &mut newborns);
+    timed!(BirthColony, {
+        restore_anchored(fauna);
+        crate::colony::step(fauna, view, flora, &mut newborns);
+    });
+    timed!(BirthDormant, dormant_eggs(fauna, view, flora, dusk, &mut newborns));
+    #[cfg(feature = "profile")]
+    let insert_at = std::time::Instant::now();
     let fresh: Vec<(u64, Founder)> = newborns
         .iter()
         .filter_map(|n| n.founder.map(|f| (n.id, f)))
@@ -5653,6 +5733,8 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
             fauna.controllers.set(id, controller);
         }
     }
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthInsert, insert_at, false);
 }
 
 /// The refractory counts down, and the surplus counter moves: up on an eligible tick,
