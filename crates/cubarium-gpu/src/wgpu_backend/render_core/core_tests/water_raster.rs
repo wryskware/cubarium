@@ -727,3 +727,7 @@ fn an_emitter_under_water_blooms_by_the_light_the_water_lets_through() {
 // WATER-SPEED-TESTS: the chunked pool, edits by chunk, the shade's sharing, the hardware mirror.
 #[path = "water_speed.rs"]
 mod speed;
+
+// WATER-FAR's lent floors, own terms, chunk culling and counters (WATER-FAR-TESTS).
+#[path = "water_far.rs"]
+mod far;
