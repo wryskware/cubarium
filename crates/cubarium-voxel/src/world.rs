@@ -2238,3 +2238,7 @@ mod default_threads_tests {
         assert_eq!(threads_for(0), 1, "a count the OS could not report is one");
     }
 }
+
+#[cfg(test)]
+#[path = "world_record_tests.rs"]
+mod record_tests;

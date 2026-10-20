@@ -6196,3 +6196,7 @@ mod clock_tests {
 #[cfg(test)]
 #[path = "seedling_reflush_tests.rs"]
 mod seedling_reflush_tests;
+
+#[cfg(test)]
+#[path = "step_sky_record_tests.rs"]
+mod sky_record_tests;

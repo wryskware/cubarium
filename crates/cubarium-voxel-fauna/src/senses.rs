@@ -3331,3 +3331,7 @@ pub(crate) fn film_emission(view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site
     let v = view.config.voxel_m;
     Some(film_strength(fv.edible_film(g), fv.config.film_capacity_per_m2 * v * v))
 }
+
+#[cfg(test)]
+#[path = "senses_record_tests.rs"]
+mod record_tests;
