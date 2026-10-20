@@ -554,6 +554,15 @@ latticevine is built.
   - **DECIDED by Wrysk 2026-10-19: found rock drier first, then switch it on.** "yeah probably try B
     for the vines, am curious." Building as ROCK-FOUNDING (drier founding as the default, seep drinker
     on by default, paired read of the wet-cliff map).
+  - **Outcome (2026-10-19): merged e8f26a4b.** Paired read on the wide world (8 seeds × 2 h, plus 4 dry
+    season): the map shows at founding (vines sit on wet walls ~1.7× their share for the first 30 min),
+    but rain rewets open walls from 44 % to 75 % wet within ~60 min, because rock pores don't evaporate
+    (roofed walls stay dry). The drinker then dries the walls its vines sit on, so vines end up on
+    drier-than-average rock. In the dry season the walls keep their contrast, but vines still don't
+    gather on wet walls or springs (spring share 3 % in every arm): their spread doesn't depend on the
+    wall. Vines +16 %, flowers +19 %, fruit +25 %; populations, tick time and ledger unchanged. Open for
+    Wrysk: whether vines should map wet cliffs by rock faces drying between rains, new vine faces needing
+    a wet wall, or both.
 - **V4. Host-tapper** (dodder-like).
   - The vine climbs woody crowns as well as rock, and draws reserve from vaulttree or
     lanternberry stands through a link per host.
