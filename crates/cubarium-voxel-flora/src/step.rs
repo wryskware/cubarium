@@ -2001,10 +2001,14 @@ fn drink_settle(
             }
         }
         world.withdraw_pores(batch, gave);
+        // Summed, then booked once: the world's own arithmetic (`withdraw_pores`), so the
+        // two ledgers agree to the bit.
+        let mut total = 0.0;
         for (&(voxel, _), &got) in batch.iter().zip(gave.iter()) {
-            flora.ledger.transpired_m3 += got;
+            total += got;
             cell[voxel][1] = got;
         }
+        flora.ledger.transpired_m3 += total;
     }
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
@@ -2190,11 +2194,13 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         ..
     } = &mut scratch;
     *pending = false;
-    // The receipts in the world's own order, so the two ledgers add the same numbers in
-    // the same sequence and agree to the bit.
+    // The receipts in the world's own order, summed and then booked once as the world
+    // books them (`withdraw_pores`), so the two ledgers agree to the bit.
+    let mut total = 0.0;
     for &got in receipts.iter() {
-        flora.ledger.transpired_m3 += got;
+        total += got;
     }
+    flora.ledger.transpired_m3 += total;
     receipts.clear();
     // A shortfall comes off whoever asked, by the same split that credited them.
     if !short.is_empty() {
@@ -5651,6 +5657,10 @@ mod tests {
             }
         }
         wants.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Every voxel's total and bound, ascending, then one batched withdrawal: the world
+        // books a batch's sum once (SEEP-LEDGER), and so does the flora.
+        let mut groups: Vec<(usize, usize, f64)> = Vec::new();
+        let mut batch: Vec<(usize, f64)> = Vec::new();
         let mut at = 0;
         while at < wants.len() {
             let voxel = wants[at].0;
@@ -5660,24 +5670,23 @@ mod tests {
                 total += wants[end].2;
                 end += 1;
             }
-            let (x, y, z) = world.config().coords(voxel);
             let volume = total.min(drinkable_m3(&before.view(), voxel));
-            let accepted = if volume > 0.0 {
-                -world.apply(WorldCommand::WithdrawPore {
-                    x: x as i64,
-                    y,
-                    z,
-                    volume_m3: volume,
-                })
-            } else {
-                0.0
-            };
-            flora.ledger.transpired_m3 += accepted;
-            for &(_, stand, want) in &wants[at..end] {
-                out[stand].taken_m3 += split_proportional(accepted, want, total);
+            if volume > 0.0 {
+                groups.push((at, end, total));
+                batch.push((voxel, volume));
             }
             at = end;
         }
+        let mut gave = Vec::new();
+        world.withdraw_pores(&batch, &mut gave);
+        let mut booked = 0.0;
+        for (&(at, end, total), &accepted) in groups.iter().zip(&gave) {
+            booked += accepted;
+            for &(_, stand, want) in &wants[at..end] {
+                out[stand].taken_m3 += split_proportional(accepted, want, total);
+            }
+        }
+        flora.ledger.transpired_m3 += booked;
         out
     }
 

@@ -1673,7 +1673,10 @@ impl World {
     /// the cap at the cell's pore water, `transpiration_out`, the closed budget's
     /// atmosphere, the cell's damp and drainable marks — with what each cell gave
     /// (positive) pushed onto `gave`, one per entry. A plant layer's drink, which touches
-    /// tens of thousands of cells a step, without a command per cell.
+    /// tens of thousands of cells a step, without a command per cell. The aquifer,
+    /// `transpiration_out` and the atmosphere each take the batch's sum in one step, not
+    /// each cell's receipt ([`crate::water`]'s `withdraw_pores`); a caller booking the
+    /// receipts itself sums `gave` in order and adds the sum once, to agree to the bit.
     pub fn withdraw_pores(&mut self, cells: &[(usize, f64)], gave: &mut Vec<f64>) {
         crate::water::withdraw_pores(self, cells, gave);
     }
