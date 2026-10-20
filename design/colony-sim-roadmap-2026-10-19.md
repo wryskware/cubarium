@@ -453,6 +453,14 @@ Asked one at a time; recommendations are provisional.
   rebuild it to bring back wetness". The dry season is the Core's maintenance cycle; a broken Core (stuck
   dry) is a progression beat, and rebuilding it restores the wet. Dry-season skies should read clear, not
   overcast ("being overcast all the time in the dry season will feel weird").
+- **The long game (2026-10-19): the Core wearing out.** From the genre research
+  (design/7_Research/colony-progression-2026-10-19.md, options 1 + 2): each dry season (the Core's
+  maintenance cycle) runs longer and harsher as the Core wears out, warned by real signs in the world,
+  until it breaks; studying the Core is the long thread and rebuilding it the big project. Wrysk: "yeah
+  sounds like a plan". Next: needs that grow with the colony, with wildlife drawn to stores and middens by
+  its own senses (no wealth counter). After the prototype: an asteroid chain, and Frostpunk-style society
+  shown through what colonists do (no hope bar). Safeguard (Timberborn's failure): a P0 probe shows one big
+  water store can't beat every dry season, since the wild web still has to survive it.
 
 ## 9. Risks, and what not to build
 
