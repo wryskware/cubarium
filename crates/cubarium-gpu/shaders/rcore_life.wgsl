@@ -11,6 +11,8 @@ struct LifeCam {
                             // picture's width and height (pixels)
     ndc: vec4<f32>,         // view depth from clip depth z: b / (z - a) where x is 1 (a, b in
                             // y, z), z times the reach (w) where x is 0
+    lod: vec4<f32>,         // RC-LOD: x, plant cells whose texels span fewer pixels are shaded
+                            // as one box (0 off)
 }
 @group(2) @binding(3) var<uniform> life: LifeCam;
 
