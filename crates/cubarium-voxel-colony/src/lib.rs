@@ -13,9 +13,34 @@
 //! - the dev op [`make_colonist`]: the placeholder colonist is an existing founder body that
 //!   keeps its lineage's body and rules (real colonists are a later lineage, roadmap Q1, and
 //!   take the same place);
-//! - the colony pass ([`ColonyParam::step`]), which the sim runs in `TickPhase::Colony`,
-//!   between the controllers' decisions (the animals' reads) and the act. It reads the
-//!   colonists and changes nothing; jobs will set their bodies' held actions there.
+//! - **the colony boundary** ([`ColonyParam::boundary`], COLONY-BRIDGE; Astra's Phase C review
+//!   R1 and R2): the one point of the tick where colony jobs run, between the controllers'
+//!   decisions (the animals' reads) and the act, on every schedule and thread count;
+//! - two **probe jobs** behind the dev op [`set_job`] ([`Job::WalkTo`], [`Job::Take`]), which
+//!   exercise the boundary. They are not gameplay: real jobs are later packages.
+//!
+//! # The boundary
+//!
+//! **One driver, one point.** Every colony job is a stage of [`ColonyParam::boundary`], never
+//! a system of its own: the sim calls the boundary inline in its one-thread overlapped tick
+//! (whose animal tick runs whole before the water) and as the one system of
+//! `TickPhase::Colony` on the others, each time after `FaunaParam::read_tick` and before
+//! `FaunaParam::finish_tick`. A job added there runs at the same point of the same tick on
+//! every driver.
+//!
+//! **Plan, then one apply** (the animals' write discipline, plan §1): each colonist that may
+//! take a job — standing in the layer with an entity ([`ExtView::body`]: not removed this
+//! tick, not an anchored body set aside, not a pending spawn) and carrying [`Colonist`] — plans
+//! from the frozen view alone (the bodies as the act will start from them, its own colony
+//! components, the items and claims as the boundary found them) and returns outputs
+//! ([`Out`]). The outputs are applied serially, in `(colonist id, sequence)` order, in **one**
+//! animal-layer lane for the whole batch ([`FaunaParam::ext_lane`]): a held action is written
+//! on the body there, which leaves the components ahead, so the act's frozen point gathers it
+//! before the motion pass reads it. Shared reservations resolve in that order (a claim goes to
+//! the lowest id that asks; a colonist whose claim fails drops the rest of its outputs and its
+//! job), and a stock moves as one value (a loose item into a carry), so mass is conserved
+//! exactly. Nothing depends on the query's order or the thread count: the colonists are sorted
+//! by id before they plan.
 //!
 //! Determinism: everything saved is written in id order (bodies by animal id, records by
 //! their own ids, claims by target); nothing is keyed by `Entity`.
@@ -24,11 +49,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bevy_ecs::prelude::{Component, Resource};
+use bevy_ecs::prelude::{Component, Entity, Resource, With};
 use bevy_ecs::system::{Query, ResMut, SystemParam};
 use bevy_ecs::world::World as EcsWorld;
-use cubarium_voxel_fauna::ecs::{AnimalId, IdIndex, Roster};
-use cubarium_voxel_fauna::{Fauna, SaveExt};
+use cubarium_voxel::World;
+use cubarium_voxel_fauna::ecs::{AnimalId, Body, IdIndex, Roster};
+use cubarium_voxel_fauna::{Actions, Animal, ExtView, Fauna, FaunaParam, SaveExt};
 use serde::{Deserialize, Serialize};
 
 /// The name the colony's state is saved under in the animal layer's snapshot.
@@ -52,13 +78,30 @@ pub struct Colonist {
 }
 
 /// A colonist's current job. P1 brings fell, gather, hunt, dig, haul, build, craft, eat and
-/// sleep (roadmap §5); until then every colonist is idle and its lineage's rules drive it.
+/// sleep (roadmap §5); until then a colonist is idle and its lineage's rules drive it, unless
+/// a dev op gave it a **probe** (COLONY-BRIDGE: [`set_job`]), which exercises the colony
+/// boundary and is not gameplay. A job that ends sets it back to [`Job::Idle`].
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
 pub enum Job {
     #[default]
     Idle,
+    /// **Probe: walk to the centre of column `(x, z)`.** Each tick it holds the body's actions
+    /// (forward and turn toward the centre, no feeding) for that tick's act; idle on arrival,
+    /// within [`ARRIVE_VOXELS`] of the centre.
+    WalkTo { x: u32, z: u32 },
+    /// **Probe: take loose item `item`** (one item from a finite stock). It claims the item,
+    /// walks to it and, within [`REACH_VOXELS`] with empty hands, picks it up into its
+    /// [`Carry`] (the item's whole load: the stock moves as one value). Idle once carried, and
+    /// when the item is gone, claimed by another colonist, or its hands are full.
+    Take { item: u64 },
 }
+
+/// [`Job::WalkTo`]'s arrival: this many voxels from the column's centre, horizontally.
+pub const ARRIVE_VOXELS: f64 = 0.5;
+
+/// [`Job::Take`]'s reach: this many voxels from the item, horizontally.
+pub const REACH_VOXELS: f64 = 2.0;
 
 /// What a colonist carries: at most one load.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -173,6 +216,11 @@ pub enum Target {
 pub struct Claims(pub BTreeMap<Target, u64>);
 
 impl Claims {
+    /// Every claim colonist `by` holds released.
+    fn release_by(&mut self, by: u64) {
+        self.0.retain(|_, holder| *holder != by);
+    }
+
     /// Every claim held by, or on, one of `ids` (rising) released.
     fn release(&mut self, ids: &[u64]) {
         let has = |id: u64| ids.binary_search(&id).is_ok();
@@ -180,43 +228,255 @@ impl Claims {
     }
 }
 
-/// What the last colony pass saw. Session state, not saved.
+/// What the colony boundary saw and did, the last time it ran. Session state, not saved.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ColonyPass {
-    /// Passes run in this session.
+    /// Boundaries run in this session (one a tick).
     pub runs: u64,
-    /// Colonists the last pass read (a body the tick removed before the pass still counts
+    /// Colonists the last boundary read (a body the tick removed before it still counts
     /// until the barrier despawns it).
     pub colonists: u32,
+    /// Of them, the colonists that could take a job ([`ExtView::body`]: standing in the
+    /// layer with an entity).
+    pub eligible: u32,
+    /// Held actions the last boundary wrote on bodies.
+    pub held: u32,
+    /// Claims it refused (the target held by another colonist, or gone): each drops its
+    /// colonist's job.
+    pub lost: u32,
+    /// Loose items it moved into a carry.
+    pub taken: u32,
     /// Colonist records the load dropped because their bodies no longer stand (a colonist
     /// that died while no colony codec was installed: the parent's call, ASTRA-FIX-1).
     pub dropped_on_load: u32,
 }
 
-// ------------------------------------------------------------------ the pass
+// ------------------------------------------------------------------ the boundary
 
-/// **The colony pass's reads and writes**: the colonists' components and the pass record.
-/// The sim's `TickPhase::Colony` system takes it; the one-thread overlapped tick calls
-/// [`ColonyParam::step`] inline at the same point.
+/// **The colony boundary's reads and writes**: the colonists' colony components, the loose
+/// items, the claims and the boundary's record. It holds no animal component and no animal
+/// resource (the bodies come through the [`FaunaParam`] it is handed), so a system may take it
+/// beside [`FaunaParam`]. The sim's one-thread overlapped tick calls [`ColonyParam::boundary`]
+/// inline at the point where `TickPhase::Colony` runs it on the other schedules.
 #[derive(SystemParam)]
 pub struct ColonyParam<'w, 's> {
-    colonists: Query<'w, 's, (&'static Colonist, &'static Job, &'static Carry, &'static Needs)>,
+    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry), With<Colonist>>,
+    items: ResMut<'w, Items>,
+    claims: ResMut<'w, Claims>,
     pass: ResMut<'w, ColonyPass>,
 }
 
+/// One colonist's output of its plan, applied in `(colonist id, sequence)` order in the
+/// boundary's one serial apply.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Out {
+    /// Hold these actions on its body for this tick's act.
+    Hold(Actions),
+    /// Claim this target. It fails when another colonist holds it, or when it is gone (an
+    /// item no longer loose, an animal no longer standing); a failed claim drops the
+    /// colonist's remaining outputs this tick and its job.
+    Claim(Target),
+    /// Pick loose item `id` up into its carry: it must hold the item's claim and have empty
+    /// hands. The item's whole load moves; its claim goes with it (the item is no longer
+    /// loose). The job ends either way.
+    PickUp(u64),
+    /// Its job is done: idle, its claims released.
+    Done,
+}
+
+/// One colonist as the boundary found it.
+#[derive(Clone, Copy)]
+struct Seat {
+    id: u64,
+    entity: Entity,
+    job: Job,
+    carry: Carry,
+}
+
+/// What a colonist's plan reads: the frozen view, and the colony as the boundary found it.
+struct Frozen<'a> {
+    view: ExtView<'a>,
+    items: &'a Items,
+    claims: &'a Claims,
+    voxel_m: f64,
+    /// The `x` ring's length, metres.
+    ring_m: f64,
+}
+
 impl ColonyParam<'_, '_> {
-    /// One pass, after the controllers decided and before the act: reads every colonist. A no-op for the world: no job sets a held action yet. (Jobs that write will
-    /// walk the bodies in id order, `IdIndex`, as every serial stage does.)
-    pub fn step(&mut self) {
-        let seen = self.colonists.iter().count();
-        self.pass.runs += 1;
-        self.pass.colonists = seen as u32;
+    /// **The colony boundary** (COLONY-BRIDGE; module note): every colony job, at the one point
+    /// of every driver — after the animals' reads ([`FaunaParam::read_tick`]) and before their
+    /// act ([`FaunaParam::finish_tick`]) of the same tick. Each colonist that may take a job
+    /// plans from the frozen view; then one serial apply, in `(id, sequence)` order, in one
+    /// animal-layer lane for every colonist, writes the bodies ([`FaunaParam::ext_lane`]) and
+    /// the colony's state. With no colonist it touches nothing of the animal layer; with no
+    /// output it opens no lane. `world` is the world the animals read this tick.
+    pub fn boundary(&mut self, fauna: &mut FaunaParam, world: &World) {
+        let pass = &mut *self.pass;
+        *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, ..ColonyPass::default() };
+        let mut seats: Vec<Seat> =
+            self.colonists.iter().map(|(entity, id, job, carry)| Seat { id: id.0, entity, job: *job, carry: *carry }).collect();
+        pass.colonists = seats.len() as u32;
+        if seats.is_empty() {
+            return;
+        }
+        // Id order, whatever order the query found them in.
+        seats.sort_unstable_by_key(|s| s.id);
+        let config = world.config();
+        let plans: Vec<(Seat, Vec<Out>)> = {
+            let f = Frozen {
+                view: fauna.ext_view(),
+                items: &self.items,
+                claims: &self.claims,
+                voxel_m: config.voxel_m,
+                ring_m: f64::from(config.width) * config.voxel_m,
+            };
+            seats
+                .into_iter()
+                .filter_map(|seat| {
+                    let body = f.view.body(seat.id)?;
+                    let mut out = Vec::new();
+                    plan(&seat, body, &f, &mut out);
+                    Some((seat, out))
+                })
+                .collect()
+        };
+        pass.eligible = plans.len() as u32;
+        if plans.iter().all(|(_, out)| out.is_empty()) {
+            return;
+        }
+        let (items, claims, colonists) = (&mut *self.items, &mut *self.claims, &mut self.colonists);
+        fauna.ext_lane(|lane| {
+            for (seat, outs) in plans {
+                // Checked again where it writes (nothing in the boundary removes a body).
+                if lane.body(seat.id).is_none() {
+                    continue;
+                }
+                let Ok((_, _, mut job, mut carry)) = colonists.get_mut(seat.entity) else { continue };
+                for out in outs {
+                    match out {
+                        Out::Hold(held) => {
+                            if lane.hold(seat.id, held) {
+                                pass.held += 1;
+                            }
+                        }
+                        Out::Claim(target) => {
+                            let stands = |a: u64| lane.body(a).is_some();
+                            if !claim(claims, items, &stands, target, seat.id) {
+                                pass.lost += 1;
+                                claims.release_by(seat.id);
+                                *job = Job::Idle;
+                                break;
+                            }
+                        }
+                        Out::PickUp(item) => {
+                            if pick_up(items, claims, &mut carry, item, seat.id) {
+                                pass.taken += 1;
+                            }
+                            claims.release_by(seat.id);
+                            *job = Job::Idle;
+                        }
+                        Out::Done => {
+                            claims.release_by(seat.id);
+                            *job = Job::Idle;
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
-/// The colony pass as a system.
-pub fn sys_colony(mut colony: ColonyParam) {
-    colony.step();
+/// One colonist's plan: what its job does this tick, from the frozen view alone.
+fn plan(me: &Seat, body: &Animal, f: &Frozen<'_>, out: &mut Vec<Out>) {
+    match me.job {
+        Job::Idle => {}
+        Job::WalkTo { x, z } => {
+            let to = ((f64::from(x) + 0.5) * f.voxel_m, (f64::from(z) + 0.5) * f.voxel_m);
+            match steer(body, to, ARRIVE_VOXELS * f.voxel_m, f.ring_m) {
+                Some(held) => out.push(Out::Hold(held)),
+                None => {
+                    out.push(Out::Hold(Actions::REST));
+                    out.push(Out::Done);
+                }
+            }
+        }
+        Job::Take { item } => {
+            let Ok(k) = f.items.0.binary_search_by_key(&item, |i| i.id) else {
+                out.push(Out::Done);
+                return;
+            };
+            let by = f.claims.0.get(&Target::Item(item)).copied();
+            if me.carry.load.is_some() || by.is_some_and(|by| by != me.id) {
+                out.push(Out::Done);
+                return;
+            }
+            if by.is_none() {
+                out.push(Out::Claim(Target::Item(item)));
+            }
+            let at = f.items.0[k].at;
+            match steer(body, (at[0], at[2]), REACH_VOXELS * f.voxel_m, f.ring_m) {
+                Some(held) => out.push(Out::Hold(held)),
+                None => {
+                    out.push(Out::Hold(Actions::REST));
+                    out.push(Out::PickUp(item));
+                }
+            }
+        }
+    }
+}
+
+/// The actions that take `body` toward `to` (metres, `(x, z)`; `x` wraps on a ring of
+/// `ring_m`): turn toward it (full turn at a quarter turn off or more) and walk at cruise ×
+/// the cosine of the heading error (none while facing away). `None` within `arrive_m`.
+fn steer(body: &Animal, to: (f64, f64), arrive_m: f64, ring_m: f64) -> Option<Actions> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let p = body.pose;
+    let mut dx = to.0 - p.x;
+    if ring_m > 0.0 && ring_m.is_finite() {
+        dx = dx.rem_euclid(ring_m);
+        if dx > 0.5 * ring_m {
+            dx -= ring_m;
+        }
+    }
+    let dz = to.1 - p.z;
+    if dx.hypot(dz) <= arrive_m {
+        return None;
+    }
+    // The heading is from +z toward +x, and a positive turn raises it.
+    let err = (dx.atan2(dz) - p.heading_rad + PI).rem_euclid(TAU) - PI;
+    Some(Actions { forward: err.cos().max(0.0), turn: (err / FRAC_PI_2).clamp(-1.0, 1.0), feed: 0.0 })
+}
+
+/// Claim `target` for colonist `by` (it keeps a claim it holds already). Refused when another
+/// colonist holds it, or when it is gone: an item no longer loose, an animal not standing.
+fn claim(claims: &mut Claims, items: &Items, stands: &dyn Fn(u64) -> bool, target: Target, by: u64) -> bool {
+    let there = match target {
+        Target::Item(id) => items.0.binary_search_by_key(&id, |i| i.id).is_ok(),
+        Target::Animal(id) => stands(id),
+        Target::Plant(_) | Target::Site(_) => true,
+    };
+    if !there {
+        return false;
+    }
+    match claims.0.get(&target) {
+        Some(&holder) => holder == by,
+        None => {
+            claims.0.insert(target, by);
+            true
+        }
+    }
+}
+
+/// Loose item `item` into colonist `by`'s empty `carry`, when `by` holds its claim: the
+/// item's record leaves [`Items`] and its load, the same value, is the carry's.
+fn pick_up(items: &mut Items, claims: &Claims, carry: &mut Carry, item: u64, by: u64) -> bool {
+    if carry.load.is_some() || claims.0.get(&Target::Item(item)) != Some(&by) {
+        return false;
+    }
+    let Ok(k) = items.0.binary_search_by_key(&item, |i| i.id) else { return false };
+    carry.load = Some(items.0.remove(k).load);
+    true
 }
 
 // ------------------------------------------------------------------ install, dev op, reads
@@ -264,6 +524,52 @@ pub fn make_colonist(fauna: &mut Fauna, id: u64) -> Result<(), String> {
     }
     world.entity_mut(entity).insert(Colonist { colony: PLACEHOLDER_COLONY });
     Ok(())
+}
+
+/// **Dev op (COLONY-BRIDGE): set colonist `id`'s job** — a probe ([`Job::WalkTo`],
+/// [`Job::Take`]) or [`Job::Idle`]; not gameplay. The claims it held go with the job it had.
+/// Between ticks only.
+pub fn set_job(fauna: &mut Fauna, id: u64, job: Job) -> Result<(), String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    fauna.reconcile();
+    let world = fauna.ecs_mut();
+    let entity = world.resource::<IdIndex>().get(id).ok_or_else(|| format!("no animal {id}"))?;
+    if world.get::<Colonist>(entity).is_none() {
+        return Err(format!("animal {id} is not a colonist"));
+    }
+    *world.get_mut::<Job>(entity).ok_or_else(|| format!("colonist {id} has no job component"))? = job;
+    world.resource_mut::<Claims>().release_by(id);
+    Ok(())
+}
+
+/// **Dev op (COLONY-BRIDGE): lay a loose item** of `load` at `at` (metres) for the probes, with
+/// the colony's next record id, which it returns. It makes matter (a god tool's), so it is never
+/// gameplay. Refuses a mass below zero or not finite, and a place not finite. Between ticks only.
+pub fn place_item(fauna: &mut Fauna, load: Load, at: [f64; 3]) -> Result<u64, String> {
+    if !mass_ok(load.kg) || !at.iter().all(|c| c.is_finite()) {
+        return Err(format!("an item of {} kg at {at:?}", load.kg));
+    }
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    let world = fauna.ecs_mut();
+    let id = {
+        let mut ids = world.resource_mut::<ColonyIds>();
+        let id = ids.next;
+        ids.next = id.checked_add(1).ok_or("the colony's record ids are spent")?;
+        id
+    };
+    // Ids only rise, so the new item goes last: the list stays in id order.
+    world.resource_mut::<Items>().0.push(LooseItem { id, load, at });
+    Ok(id)
+}
+
+/// The loose items, in id order.
+pub fn items(fauna: &Fauna) -> Vec<LooseItem> {
+    fauna.ecs().get_resource::<Items>().map(|i| i.0.clone()).unwrap_or_default()
+}
+
+/// The claims, `(target, claimant)`, in target order.
+pub fn claims(fauna: &Fauna) -> Vec<(Target, u64)> {
+    fauna.ecs().get_resource::<Claims>().map(|c| c.0.iter().map(|(&t, &by)| (t, by)).collect()).unwrap_or_default()
 }
 
 /// Every colonist standing in the roster, `(animal id, colonist)`, in id order.
@@ -513,6 +819,33 @@ impl SaveExt for ColonyCodec {
     fn departed(&self, world: &mut EcsWorld, ids: &[u64]) {
         if let Some(mut claims) = world.get_resource_mut::<Claims>() {
             claims.release(ids);
+        }
+    }
+
+    /// ECS-C-TESTS-6 (Astra's Phase C note: a departure hands the carry to a stock that stays):
+    /// a colonist leaving for good with a load sets it down where it stood, a loose item with
+    /// the colony's next record id, so the items' mass is kept. A lift keeps its carry instead.
+    fn leaving(&self, world: &mut EcsWorld, ids: &[u64]) {
+        let set_down: Vec<(Load, [f64; 3])> = {
+            let index = world.resource::<IdIndex>();
+            ids.iter()
+                .filter_map(|&id| {
+                    let e = world.entity(index.get(id)?);
+                    let load = e.get::<Carry>()?.load?;
+                    let p = e.get::<Body>()?.0.pose;
+                    Some((load, [p.x, p.y_m, p.z]))
+                })
+                .collect()
+        };
+        for (load, at) in set_down {
+            let id = {
+                let mut ids = world.get_resource_or_insert_with(ColonyIds::default);
+                let id = ids.next;
+                ids.next = id.checked_add(1).expect("the colony's record ids are spent");
+                id
+            };
+            // Ids only rise, so the item goes last: the list stays in id order.
+            world.get_resource_or_insert_with(Items::default).0.push(LooseItem { id, load, at });
         }
     }
 

@@ -18,7 +18,7 @@
 //! `Vec<(String, Vec<u8>)>` after the envelope), checked before use.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{colonist, colonists, Carry, ColonyPass, Item, Load, Needs};
+use cubarium_voxel_colony::{colonist, colonists, items, Carry, ColonyPass, Item, Load, Needs};
 use cubarium_voxel_fauna::ecs::IdIndex;
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
@@ -213,8 +213,9 @@ fn make_colonist_refuses_a_non_founder_body_and_takes_a_body_placed_since_the_ti
 // ------------------------------------------------------------------ death
 
 /// **A colonist that dies takes its components with it**: after the tick it dies in, no
-/// colonist stands, no entity holds colony components, the pass reads none, and the save
-/// (and a clone's) is the core's.
+/// colonist stands, no entity holds colony components and the pass reads none. Its load stays
+/// (ECS-C-TESTS-6: the items' mass is kept), set down as a loose item, the only colony state
+/// left; a clone saves the same bytes.
 #[test]
 fn a_colonist_that_dies_leaves_no_colony_state() {
     let (w, f, ids) = layers(|doc, ids| set_body(doc, ids[3], &[("lifespan_ticks", 4.into()), ("age_ticks", 0.into())]));
@@ -236,8 +237,11 @@ fn a_colonist_that_dies_leaves_no_colony_state() {
     assert_eq!(left, 0, "an entity still holds a Colonist");
     sim.step();
     assert_eq!(pass(&mut sim).colonists, 0);
-    assert!(sim.fauna().save() == sim.fauna().save_core_only(), "nothing left to save");
-    assert!(sim.fauna().clone().save() == sim.fauna().save_core_only(), "nor in a clone");
+    let loose: Vec<Load> = items(sim.fauna()).iter().map(|i| i.load).collect();
+    assert_eq!(loose, vec![Load { item: Item::Stone, kg: 2.5 }], "its load set down, mass kept");
+    assert!(cubarium_voxel_colony::claims(sim.fauna()).is_empty(), "no claim left");
+    assert!(sim.fauna().save() != sim.fauna().save_core_only(), "the set-down load is colony state");
+    assert!(sim.fauna().clone().save() == sim.fauna().save(), "a clone saves the same");
 }
 
 // ------------------------------------------------------------------ pending bytes, refusals

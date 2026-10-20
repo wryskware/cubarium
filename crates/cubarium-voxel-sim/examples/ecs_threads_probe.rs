@@ -9,13 +9,21 @@
 //! With `--features profile`, each run also prints its animal phases in ms per tick (a
 //! `fauna:` line; `sync` is the roster/component syncs and the barrier).
 //!
-//! `ecs_threads_probe load=DIR [ticks=600] [threads=12] [churn] [save=FILE]` — `load=` is a saved world (a
-//! founded or study checkpoint: `world.bin`, `flora.bin`, `fauna.bin`), run on frozen water;
-//! `churn` makes its births and deaths happen inside the run ([`churn`]); `save=` writes the
-//! one-thread frozen-world save, to compare across builds.
+//! `ecs_threads_probe load=DIR [ticks=600] [threads=12] [churn | churn=both] [save=FILE]
+//! [colonists=N,M,..] [colony_ticks=T]` — `load=` is a saved world (a founded or study
+//! checkpoint: `world.bin`, `flora.bin`, `fauna.bin`), run on frozen water; `churn` makes its
+//! births and deaths happen inside the run ([`churn`]), `churn=both` runs the world plain and
+//! churned; `save=` writes the one-thread frozen-world save, to compare across builds (with
+//! `churn=both`, the plain one to FILE and the churned one to FILE.churn).
+//!
+//! COLONY-BRIDGE: `colonists=` then runs the plain frozen world again for each count, with
+//! that many founder bodies made colonists and given probe jobs ([`colonize`]), `colony_ticks`
+//! (default `ticks`) at one thread and at `threads=`, saves compared; with `--features
+//! profile` each run's `colony:` line is the colony boundary's ms per tick.
 //! Headless; exits non-zero on a mismatch.
 use std::path::Path;
 
+use cubarium_voxel_colony::{Item, Job, Load};
 use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_sim::params::Params;
 use cubarium_voxel_sim::{Arena, ArenaGrid, LayerConfig, ScheduleMode, Sim, SimConfig};
@@ -65,6 +73,17 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
         );
         // ECS-S3: the controller stage's other parts (inside `sense`, beside `windows`).
         eprintln!("  sense: observe={:.3} reflex={:.3}", ms(Phase::FaunaObserve), ms(Phase::FaunaReflex));
+        // COLONY-BRIDGE: the colony boundary (outside `total`), and what it did on the last tick.
+        let p = *sim.ecs().resource::<cubarium_voxel_colony::ColonyPass>();
+        eprintln!(
+            "  colony: ms={:.4} colonists={} eligible={} (last tick: held={} lost={} taken={})",
+            ms(Phase::Colony),
+            p.colonists,
+            p.eligible,
+            p.held,
+            p.lost,
+            p.taken
+        );
         // ECS-S8a: the whole-roster syncs a tick (the due bodies' own sync not counted).
         let per = |c: cubarium_voxel::profile::Count| cubarium_voxel::profile::count(c) as f64 / ticks as f64;
         eprintln!(
@@ -151,6 +170,36 @@ fn churn(sim: &mut Sim) -> Result<(), String> {
     Ok(())
 }
 
+/// COLONY-BRIDGE: `n` founder bodies (free, not anchored, spread evenly through the id order)
+/// made colonists with probe jobs: every third walks to a column twelve to its east, the
+/// next takes a stone laid a voxel and a half east of it, the next goes after that same
+/// stone (one stock, two takers). Through the dev ops: the same at both thread counts.
+fn colonize(sim: &mut Sim, n: usize) -> Result<(), String> {
+    let (width, v) = (sim.world().config().width, sim.world().config().voxel_m);
+    let free: Vec<cubarium_voxel_fauna::Animal> =
+        sim.fauna().view().animals.iter().filter(|a| a.founder.is_some() && a.anchor.is_none() && a.attached.is_none()).copied().collect();
+    if n > free.len() {
+        return Err(format!("colonists={n}: only {} free founder bodies", free.len()));
+    }
+    let mut last_item = None;
+    for k in 0..n {
+        let a = free[k * free.len() / n];
+        sim.make_colonist(a.id)?;
+        let job = match k % 3 {
+            0 => Job::WalkTo { x: (a.site.x + 12) % width, z: a.site.z },
+            1 => {
+                let at = [a.pose.x + 1.5 * v, a.pose.y_m, a.pose.z];
+                let item = cubarium_voxel_colony::place_item(sim.fauna_mut(), Load { item: Item::Stone, kg: 1.0 }, at)?;
+                last_item = Some(item);
+                Job::Take { item }
+            }
+            _ => last_item.map_or(Job::Idle, |item| Job::Take { item }),
+        };
+        sim.set_colonist_job(a.id, job)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |key: &str| args.iter().find_map(|a| a.strip_prefix(key));
@@ -166,23 +215,48 @@ fn main() -> Result<(), String> {
     eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, a1.0.len(), digest(&a1.0), a1.2, an.2);
     ok &= same && a1.2 && an.2;
 
-    let churned = args.iter().any(|a| a == "churn");
-    let frozen = |threads: usize| -> Result<Sim, String> {
-        let mut sim = frozen(threads, load)?;
-        if churned {
-            churn(&mut sim)?;
-        }
-        Ok(sim)
+    let variants: Vec<bool> = if args.iter().any(|a| a == "churn=both") {
+        vec![false, true]
+    } else {
+        vec![args.iter().any(|a| a == "churn")]
     };
-    eprintln!("frozen-water world{}:", if churned { " (churn)" } else { "" });
-    let f1 = run(frozen(1)?, ticks);
-    let fnn = run(frozen(n)?, ticks);
-    let same = f1.0 == fnn.0;
-    eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), digest(&f1.0), f1.2, fnn.2);
-    ok &= same && f1.2 && fnn.2;
-    // `save=FILE`: the one-thread frozen-world save, to compare against another build's.
-    if let Some(path) = get("save=") {
-        std::fs::write(path, &f1.0).map_err(|e| format!("{path}: {e}"))?;
+    let both = variants.len() == 2;
+    for churned in variants {
+        let frozen = |threads: usize| -> Result<Sim, String> {
+            let mut sim = frozen(threads, load)?;
+            if churned {
+                churn(&mut sim)?;
+            }
+            Ok(sim)
+        };
+        eprintln!("frozen-water world{}:", if churned { " (churn)" } else { "" });
+        let f1 = run(frozen(1)?, ticks);
+        let fnn = run(frozen(n)?, ticks);
+        let same = f1.0 == fnn.0;
+        eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), digest(&f1.0), f1.2, fnn.2);
+        ok &= same && f1.2 && fnn.2;
+        // `save=FILE`: the one-thread frozen-world save, to compare against another build's.
+        if let Some(path) = get("save=") {
+            let path = if both && churned { format!("{path}.churn") } else { path.to_string() };
+            std::fs::write(&path, &f1.0).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+
+    // COLONY-BRIDGE: the plain frozen world with probe colonists, 1 vs `threads`.
+    let colony_ticks: u64 = get("colony_ticks=").map_or(Ok(ticks), str::parse).map_err(|e| format!("colony_ticks: {e}"))?;
+    for count in get("colonists=").into_iter().flat_map(|s| s.split(',')) {
+        let count: usize = count.parse().map_err(|e| format!("colonists: {e}"))?;
+        let colonized = |threads: usize| -> Result<Sim, String> {
+            let mut sim = frozen(threads, load)?;
+            colonize(&mut sim, count)?;
+            Ok(sim)
+        };
+        eprintln!("frozen-water world, {count} probe colonists, {colony_ticks} ticks:");
+        let c1 = run(colonized(1)?, colony_ticks);
+        let cn = run(colonized(n)?, colony_ticks);
+        let same = c1.0 == cn.0;
+        eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, c1.0.len(), digest(&c1.0), c1.2, cn.2);
+        ok &= same && c1.2 && cn.2;
     }
 
     if ok {

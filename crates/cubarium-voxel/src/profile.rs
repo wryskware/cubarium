@@ -114,10 +114,14 @@ pub enum Phase {
     /// stages' mode switches (inside `FaunaStep`), and the pre-tick structural sync and the
     /// barrier (spawn, despawn, the end-of-tick refresh), which run outside it.
     FaunaSync,
+    /// COLONY-BRIDGE: the colony boundary (`cubarium_voxel_colony`'s jobs: their plans and the
+    /// one serial apply that writes the colonists' bodies), between the animals' reads and
+    /// their act, outside `FaunaStep`.
+    Colony,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 59] = [
+    pub const ALL: [Phase; 60] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -177,6 +181,7 @@ impl Phase {
         Phase::FaunaCone,
         Phase::FaunaConeFruit,
         Phase::FaunaSync,
+        Phase::Colony,
     ];
     pub const COUNT: usize = Phase::ALL.len();
 
@@ -258,6 +263,7 @@ impl Phase {
             Phase::FaunaCone => "      material cone ray fans (part of observe)",
             Phase::FaunaConeFruit => "        fruit judgement at a cone hit (part of the cone)",
             Phase::FaunaSync => "animal roster/component syncs and barrier (ECS)",
+            Phase::Colony => "colony boundary: the colonists' jobs and their body writes",
         }
     }
 }
