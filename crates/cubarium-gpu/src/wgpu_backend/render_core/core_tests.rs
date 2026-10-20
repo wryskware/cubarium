@@ -1391,3 +1391,13 @@ mod warm;
 
 // RC-LOD: the far-zoom shade cap, the lap law and the plants' one box (LOD-TESTS).
 mod lod;
+
+// MESH-GLYPHS on the mesh primary, the synced pool, the emitter word, LOD-EDGES' classes
+// (RENDER-TESTS-A).
+mod mesh_glyphs;
+
+// SKY-CUT's cached fan (RENDER-TESTS-A).
+mod sky_cut;
+
+// RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
+mod hw_sun;
