@@ -65,7 +65,7 @@ use crate::perception::{SIGHT, Track, class};
 use crate::vigil::Threat;
 use crate::{Animal, Founder};
 #[cfg(test)]
-use crate::Fauna;
+use crate::FaunaCore;
 
 /// **A lineage's defence** (module note): its knobs. Placeholders at the terrarium's scale,
 /// untuned: the topic-8 target is reached by turning them, not asserted.
@@ -622,7 +622,7 @@ fn calm(k: usize) -> bool {
 /// a defence intent and replaces the actions; `None` leaves them (a calm intent held). Its
 /// teacher labels go to [`Fauna::ls_teach`] for its intent record.
 #[cfg(test)]
-pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
+pub(crate) fn steer(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
     crate::own::Own::run(fauna, i, |o| steer_own(o, view))
 }
 

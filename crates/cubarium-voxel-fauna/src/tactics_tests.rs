@@ -711,9 +711,10 @@ fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
 fn end_rush(f: &mut Fauna, w: &World, flora: &Flora, h: u64, all: &[(u64, u8)]) {
     let rush = cubarium_voxel::ticks_at_least_one(tac(f).test_rush_s);
     f.tick += rush + 1;
+    let now = f.tick;
     let m = f.hounds.get_mut(&h).unwrap();
     m.test = TestPhase::Rush;
-    m.phase_tick = f.tick - rush - 1;
+    m.phase_tick = now - rush - 1;
     sees(f, h, all);
     decide(f, w, flora, h);
 }
@@ -944,7 +945,8 @@ fn an_interception_is_bounded_by_terrain() {
         let calf = strider(&mut f, &w, true, 14.0, MID_Z - 0.5, 0.0);
         // Its last two sightings: running +z (north) at a walk's pace.
         let v = f.config.manifest(LS).cruise_m_per_s;
-        f.hounds.insert(h, Hound { target: Some(calf), committed: true, vel: [0.0, v], last_tick: f.tick, ..Hound::default() });
+        let now = f.tick;
+        f.hounds.insert(h, Hound { target: Some(calf), committed: true, vel: [0.0, v], last_tick: now, ..Hound::default() });
         let mut t = seen(&f, h, calf, class::PREY);
         t.moving = true;
         set_percept(&mut f, h, &[t]);
@@ -1455,7 +1457,8 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         assert_eq!(r[2], 0.0, "not lost");
 
         let shun = cubarium_voxel::ticks_at_least_one(tac(&f).shun_s);
-        f.hounds.entry(h).or_default().shun(calf, f.tick + shun);
+        let now = f.tick;
+        f.hounds.entry(h).or_default().shun(calf, now + shun);
         assert_eq!(reach(&f, i, &view, &t, fresh)[2], 1.0, "lost within its shun");
         let mut later = seen(&f, h, calf, class::PREY);
         f.tick += shun;
@@ -1638,7 +1641,8 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
     felt_kick(&mut f, h, ls);
     assert_eq!(f.hounds[&h].kick_seen(ls), None, "off: no felt kick");
-    f.hounds.entry(h).or_default().saw_kick(ls, f.tick);
+    let now = f.tick;
+    f.hounds.entry(h).or_default().saw_kick(ls, now);
     sees(&mut f, h, &[(ls, class::PREY)]);
     assert_eq!(decide(&mut f, &w, &flora, h).feed, 1.0, "off: it eats on beside the kicker");
 

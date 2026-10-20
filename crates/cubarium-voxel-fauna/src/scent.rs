@@ -507,7 +507,7 @@ pub(crate) fn plume_kernel(config: &FaunaConfig, voxel_m: f64) -> Option<(f64, f
 /// `lure_scent` × its lit fraction × a full flower's (the mimic holds none). The light
 /// layer's beacons and lures: the same flowers the eye sees.
 #[cfg(test)]
-pub(crate) fn nectar_sources(fauna: &crate::Fauna, view: &VoxelView<'_>, except: Option<u64>) -> Vec<((f64, f64, f64), f64)> {
+pub(crate) fn nectar_sources(fauna: &crate::FaunaCore, view: &VoxelView<'_>, except: Option<u64>) -> Vec<((f64, f64, f64), f64)> {
     let s = fauna.config.scent;
     if !(s.nectar_per_s > 0.0) {
         return Vec::new();
@@ -526,7 +526,7 @@ pub(crate) fn nectar_sources(fauna: &crate::Fauna, view: &VoxelView<'_>, except:
 /// affect the reading. If their sum misses the floor, refine the tree's aggregate
 /// emission bounds (many individually weak flowers can collectively clear it).
 pub(crate) fn nectar_plume_indexed(
-    fauna: &crate::Fauna,
+    fauna: &crate::FaunaCore,
     view: &VoxelView<'_>,
     p: (f64, f64, f64),
     observer: u64,

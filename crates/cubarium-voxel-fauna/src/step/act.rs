@@ -5,7 +5,7 @@ use super::*;
 /// Step 5: resolve each founder's held actions, in id order. A body with no lineage
 /// rests.
 pub(super) fn act(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     seed: u64,
@@ -91,7 +91,7 @@ pub(super) fn act(
 /// another flower ([`crate::flight::brushed_flowers`] has the rule), booked to the flowers
 /// ([`Flora::visit_face`]) and to the lineage's contact visits. A body that did not move
 /// touched nothing new, so it is not scanned; nor is a world without vines.
-pub(super) fn brush_pollen(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, before: &crate::Pose, i: usize) {
+pub(super) fn brush_pollen(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, before: &crate::Pose, i: usize) {
     let a = &fauna.animals[i];
     if a.pose == *before {
         return;
@@ -128,7 +128,7 @@ pub(super) fn brush_pollen(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut 
 
 /// One body's act (step 5).
 pub(super) fn act_one(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     seed: u64,
@@ -156,7 +156,7 @@ pub(super) fn act_one(
 /// attempt the one local bite. A founder with a zero held action set (no controller
 /// yet, or a controller at rest) pays no motor budget and eats nothing.
 pub(super) fn founder_act(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -407,7 +407,7 @@ pub(super) fn founder_act(
 /// 5. **A sip** ([`flyer_sip`]): on the due tick, `feed` with a bloom in reach while
 ///    hovering (forward 0) or perched.
 pub(super) fn flyer_act(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     sky: &Sky,
@@ -638,7 +638,7 @@ pub(super) fn flyer_act(
 
 /// A paid takeoff: `takeoff_s` of flight out of the reserve (the caller checked it holds
 /// it), and the body is aloft where it was.
-pub(super) fn flyer_takeoff(fauna: &mut Fauna, i: usize, cost: f64) {
+pub(super) fn flyer_takeoff(fauna: &mut FaunaCore, i: usize, cost: f64) {
     let (paid, body) = respire(fauna, i, cost, Respiration::Motor);
     fauna.ledger.respired_flight_out += paid;
     fauna.ledger.takeoffs += 1;
@@ -659,7 +659,7 @@ pub(super) fn flyer_takeoff(fauna: &mut Fauna, i: usize, cost: f64) {
 /// latch is on.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flyer_sip(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -860,7 +860,7 @@ pub(super) fn band_meets(view: &VoxelView<'_>, s0: f64, geometry: &crate::Body, 
 /// `strike_reach` over the jaw band — nearest the jaw first; `None` when there is none
 /// (predation §2.3). The prey list and the size window are [`crate::is_prey_of`]'s.
 pub(crate) fn prey_in_capsule(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     geometry: &crate::Body,
@@ -934,7 +934,7 @@ pub(crate) fn prey_in_capsule(
 /// **Bodies block** (VH-TACTICS, §11.4): the first body a lunge's jaw sweep from `from` to
 /// `to` meets, if it is not `prey` and lies before it along the sweep — an adult standing
 /// between a hound and a calf. `None`: nothing comes before the prey.
-pub(super) fn first_in_sweep(config: &crate::FaunaConfig, view: &VoxelView<'_>, fauna: &Fauna, a: &Animal, geometry: &crate::Body, h: &crate::Hunter, from: (f64, f64), to: (f64, f64), prey: &Animal) -> Option<Animal> {
+pub(super) fn first_in_sweep(config: &crate::FaunaConfig, view: &VoxelView<'_>, fauna: &FaunaCore, a: &Animal, geometry: &crate::Body, h: &crate::Hunter, from: (f64, f64), to: (f64, f64), prey: &Animal) -> Option<Animal> {
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let (sx, sz) = crate::pose::wrapped_delta(from.0, from.1, to.0, to.1, ring);
     let len2 = sx * sx + sz * sz;
@@ -1040,7 +1040,7 @@ pub(super) fn lunge_jaws(
 /// geometry, or a contact, which the prey then dodges or takes as a [`Hit`] event.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn strike_tick(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     phys: &crate::FounderPhysiology,
@@ -1254,7 +1254,7 @@ pub(super) const GLANCE_KEY: u64 = 0x6c61_6e63_6500_0001;
 /// and keeps it up for [`crate::PredationConfig::alert_s`], and a wound of 1 kills — the whole body to
 /// carrion on its face, a carcass record on the pool, departed `Killed { by }`. A prey
 /// that is gone already is left alone: it dies once.
-pub(crate) fn apply_hit(fauna: &mut Fauna, flora: &mut Flora, prey: u64, damage: f64, by: Founder, view: Option<&VoxelView<'_>>) {
+pub(crate) fn apply_hit(fauna: &mut FaunaCore, flora: &mut Flora, prey: u64, damage: f64, by: Founder, view: Option<&VoxelView<'_>>) {
     if fauna.animals.binary_search_by_key(&prey, |a| a.id).is_err() {
         return;
     }
@@ -1266,7 +1266,7 @@ pub(crate) fn apply_hit(fauna: &mut Fauna, flora: &mut Flora, prey: u64, damage:
 /// **A counter-strike applied** ([`counter_answer`], HUNT-ESCAPE): the attacker `hit.prey`
 /// takes the wound by the hit path ([`wound`]); the answering body `hit.striker`, if it
 /// still lives, pays its counter's cost. Booked as a counter, not a hit.
-pub(super) fn apply_counter(fauna: &mut Fauna, flora: &mut Flora, hit: &Hit, view: Option<&VoxelView<'_>>) {
+pub(super) fn apply_counter(fauna: &mut FaunaCore, flora: &mut Flora, hit: &Hit, view: Option<&VoxelView<'_>>) {
     if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
         return;
     }
@@ -1283,7 +1283,7 @@ pub(super) fn apply_counter(fauna: &mut Fauna, flora: &mut Flora, hit: &Hit, vie
 }
 
 /// The wound of a hit on the live body `prey` ([`apply_hit`]'s, less its booking).
-pub(super) fn wound(fauna: &mut Fauna, flora: &mut Flora, prey: u64, damage: f64, by: Founder, view: Option<&VoxelView<'_>>) {
+pub(super) fn wound(fauna: &mut FaunaCore, flora: &mut Flora, prey: u64, damage: f64, by: Founder, view: Option<&VoxelView<'_>>) {
     let Ok(j) = fauna.animals.binary_search_by_key(&prey, |a| a.id) else {
         return;
     };
@@ -1320,12 +1320,12 @@ pub(super) fn wound(fauna: &mut Fauna, flora: &mut Flora, prey: u64, damage: f64
 /// A death by `cause` of the body at `j`, now: an open gestation is resolved first, then
 /// the whole body goes to carrion on its face and the death is booked; a kill also lays
 /// the carcass record.
-pub(super) fn kill(fauna: &mut Fauna, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>) {
+pub(super) fn kill(fauna: &mut FaunaCore, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>) {
     kill_into(fauna, flora, j, cause, view, None);
 }
 
 /// The same kill path; an immediate eater takes fresh corpse matter before it pools.
-pub(super) fn kill_into(fauna: &mut Fauna, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
+pub(super) fn kill_into(fauna: &mut FaunaCore, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
     if fauna.animals[j].pack.is_some_and(|m| m.pup) {
@@ -1385,11 +1385,11 @@ pub(super) fn kill_into(fauna: &mut Fauna, flora: &mut Flora, j: usize, cause: D
 
 /// The whole animal to carrion on its face, and the death booked. Whether the plant
 /// layer took the corpse.
-pub(super) fn bury_corpse(fauna: &mut Fauna, flora: &mut Flora, a: &Animal, cause: Departure) -> bool {
+pub(super) fn bury_corpse(fauna: &mut FaunaCore, flora: &mut Flora, a: &Animal, cause: Departure) -> bool {
     bury_corpse_into(fauna, flora, a, cause, None).0
 }
 
-pub(super) fn bury_corpse_into(fauna: &mut Fauna, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>) -> (bool, f64) {
+pub(super) fn bury_corpse_into(fauna: &mut FaunaCore, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>) -> (bool, f64) {
     // The whole animal, whatever is left of it: a corpse with no organic matter left is
     // still a corpse with mineral in it, and keeping an inert remainder on a dead animal
     // is how a ledger stops closing.
@@ -1486,7 +1486,7 @@ pub(super) fn beside_plane(col: i64, dir: i64, voxel_m: f64, r: f64, side: f64) 
 /// wades refuses the face the way it refuses a step, without a turn. An open way is
 /// climbed on the following ticks by [`climb_tick`].
 pub(super) fn attach(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     phys: &crate::FounderPhysiology,
@@ -1530,7 +1530,7 @@ pub(super) fn attach(
         ),
         other => (other, true),
     };
-    let turn_back = |fauna: &mut Fauna| {
+    let turn_back = |fauna: &mut FaunaCore| {
         let a = &mut fauna.animals[i];
         a.pose.heading_rad =
             (a.pose.heading_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
@@ -1617,7 +1617,7 @@ pub(super) fn attach(
 /// or a cliff's foot. If the far face is gone by then (terrain moved) it slides back to
 /// where it started and turns round.
 pub(super) fn climb_tick(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     manifest: &crate::Manifest,
@@ -1717,7 +1717,7 @@ pub(super) fn climb_tick(
 /// side, facing away from the face. The interval's feedback books the move as delivered
 /// (it is not forward progress).
 pub(super) fn back_off_face(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     manifest: &crate::Manifest,
@@ -1764,7 +1764,7 @@ pub(super) fn back_off_face(
 }
 
 /// The shared raw-food ingestion path for normal bites and groomed prey.
-pub(super) fn ingest_bite(fauna: &mut Fauna, i: usize, flora: &mut Flora, food: Food, taken: Taken) -> Taken {
+pub(super) fn ingest_bite(fauna: &mut FaunaCore, i: usize, flora: &mut Flora, food: Food, taken: Taken) -> Taken {
     let founder = fauna.animals[i].founder.expect("a feeding founder");
     fauna.ledger.eaten_by_founder_food[founder.index()][food.index()] += taken.organic;
     // The sloppy feeder (roster R1): `bite_spill_fraction` of what the plant layer gave
@@ -1805,7 +1805,7 @@ pub(super) fn corpse_contents(a: &Animal) -> Taken {
 }
 
 /// SP-GROOM: reuse the catch's kill-to-carcass and raw-food ingestion paths.
-pub(crate) fn groom_prey(fauna: &mut Fauna, flora: &mut Flora, groomer: u64, rider: u64, view: &VoxelView<'_>) {
+pub(crate) fn groom_prey(fauna: &mut FaunaCore, flora: &mut Flora, groomer: u64, rider: u64, view: &VoxelView<'_>) {
     let Ok(j) = fauna.animals.binary_search_by_key(&rider, |a| a.id) else { return; };
     let prey = fauna.animals[j];
     let Some(pf) = prey.founder else { return; };
@@ -1837,7 +1837,7 @@ pub(crate) fn groom_approach<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
 /// the class's `yield` ([`crate::FounderPhysiology::yield_for`]) later.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn founder_feed(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -2102,7 +2102,7 @@ pub(crate) fn browse_factors(
 /// caller adds the fuel change when recording total assimilation and prior-interval intake
 /// feedback, so fuel moved into the reserve is not counted twice.
 pub(super) fn assimilate_food(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     sc: &SpeciesConfig,
     t: Taken,
@@ -2166,7 +2166,7 @@ pub(super) fn assimilate_food(
 /// [`assimilate_food`] for a bite whose protein is wholly digestible: the per-bite cases'
 /// entry, where the digestibility is not what is being asked about.
 #[cfg(test)]
-pub(super) fn assimilate(fauna: &mut Fauna, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
+pub(super) fn assimilate(fauna: &mut FaunaCore, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
     assimilate_food(fauna, i, sc, t, yield_fraction, 1.0)
 }
 
@@ -2178,7 +2178,7 @@ pub(super) fn take_pool_n(a: &mut Animal, sc: &SpeciesConfig, placed: f64) {
 }
 
 /// The N-POOL diagnostics: N into the pool and N it built, by lineage.
-pub(super) fn book_pool(fauna: &mut Fauna, i: usize, absorbed: f64, built: f64) {
+pub(super) fn book_pool(fauna: &mut FaunaCore, i: usize, absorbed: f64, built: f64) {
     if let Some(f) = fauna.animals[i].founder {
         fauna.ledger.n_absorbed_by_founder[f.index()] += absorbed;
         fauna.ledger.n_built_by_founder[f.index()] += built;
@@ -2219,7 +2219,7 @@ pub(super) fn pair_pool_with_fuel(a: &mut Animal, sc: &SpeciesConfig) -> f64 {
 }
 
 /// Begin the common windup, used by walking and perched catchers.
-pub(crate) fn start_strike(fauna: &mut Fauna, i: usize, prey: u64) {
+pub(crate) fn start_strike(fauna: &mut FaunaCore, i: usize, prey: u64) {
     let founder = fauna.animals[i].founder.expect("founder");
     let phys = *fauna.config.founder(founder);
     let h = phys.active_hunter().expect("a hunter");
@@ -2274,7 +2274,7 @@ pub(super) fn sp_miss_tap(a: &Animal, p: &Animal) -> bool {
         && p.founder == Some(crate::Founder::Bellwing)
 }
 
-pub(super) fn sp_miss_depart(fauna: &Fauna, a: &Animal, cause: Departure) {
+pub(super) fn sp_miss_depart(fauna: &FaunaCore, a: &Animal, cause: Departure) {
     if !sp_miss_enabled() { return; }
     if a.founder == Some(crate::Founder::Bellwing) {
         eprintln!("SPMISS departure tick={} prey={} cause={:?}", fauna.tick, a.id, cause);

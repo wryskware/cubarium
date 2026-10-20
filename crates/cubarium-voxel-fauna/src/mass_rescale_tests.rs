@@ -252,7 +252,8 @@ fn an_unchanged_mass_preserves_saved_stocks_bit_for_bit() {
     let animals = loaded.animals.clone();
     let clutches = loaded.clutches.clone();
     let ledger = loaded.ledger.clone();
-    loaded.replace_config(*loaded.config).unwrap();
+    let config = *loaded.config;
+    loaded.replace_config(config).unwrap();
     for (before, after) in animals.iter().zip(&loaded.animals) {
         assert_eq!(
             stocks(before)

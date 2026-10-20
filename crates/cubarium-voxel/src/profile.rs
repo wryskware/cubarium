@@ -110,10 +110,14 @@ pub enum Phase {
     FaunaCone,
     /// Inside `FaunaCone`: a fruit cone's judgement of a hit (`fruit_at_hit`).
     FaunaConeFruit,
+    /// ECS-S1b: the animal layer's roster ↔ component syncs: the scatters and gathers at the
+    /// stages' mode switches (inside `FaunaStep`), and the pre-tick structural sync and the
+    /// barrier (spawn, despawn, the end-of-tick refresh), which run outside it.
+    FaunaSync,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 58] = [
+    pub const ALL: [Phase; 59] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -172,6 +176,7 @@ impl Phase {
         Phase::FaunaIntent,
         Phase::FaunaCone,
         Phase::FaunaConeFruit,
+        Phase::FaunaSync,
     ];
     pub const COUNT: usize = Phase::ALL.len();
 
@@ -252,6 +257,7 @@ impl Phase {
             Phase::FaunaIntent => "      intent records and subject candidates (part of observe and reflexes)",
             Phase::FaunaCone => "      material cone ray fans (part of observe)",
             Phase::FaunaConeFruit => "        fruit judgement at a cone hit (part of the cone)",
+            Phase::FaunaSync => "animal roster/component syncs and barrier (ECS)",
         }
     }
 }

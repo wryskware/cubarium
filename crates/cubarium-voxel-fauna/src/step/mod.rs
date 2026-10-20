@@ -68,7 +68,10 @@ mod testpass3_snail_taste_tests;
 use crate::controller::Actions;
 use crate::manifest::Founder;
 use crate::predation::{Hit, Rest, Strike, StrikePhase};
-use crate::{Animal, Departure, Fauna, Food, IntervalFeedback, SpeciesConfig, State};
+use crate::{Animal, Departure, FaunaCore, Food, IntervalFeedback, SpeciesConfig, State};
+#[cfg(test)]
+use crate::Fauna;
+use crate::ecs::Bodies;
 
 #[cfg(test)]
 #[path = "../groom_tests.rs"]
@@ -212,34 +215,40 @@ pub(crate) use births::*;
 pub use births::shore_egg_site;
 pub(crate) use deaths::*;
 
-pub(crate) fn step(fauna: &mut Fauna, world: &World, flora: &mut Flora, threads: usize) {
-    tick_inner(fauna, world, flora, None, threads);
+pub(crate) fn step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, threads: usize) {
+    tick_inner(fauna, bodies, world, flora, None, threads);
 }
 
 /// The static arena's tick: [`step`] with the per-arena [`Senses`] handle. The camera-free
 /// side effect is the field update, which the tick fires at [`UPDATE_TICKS`] cadence
 /// before any controller samples, per the frozen arena's tick order.
 pub(crate) fn step_with_senses(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     world: &World,
     flora: &mut Flora,
     senses: &mut crate::Senses,
     threads: usize,
 ) {
-    tick_inner(fauna, world, flora, Some(senses), threads);
+    tick_inner(fauna, bodies, world, flora, Some(senses), threads);
 }
 
+/// ECS-S1b: every stage runs in **roster mode** (on `&mut FaunaCore`) except the ported ones,
+/// which run in **component mode** over `bodies` (`crate::ecs`); the switches between them
+/// are explicit at each call (`Bodies::to_roster`, `Bodies::to_components`). Ported so far:
+/// `heal` (maintenance), the template the other stages copy.
 fn tick_inner(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     world: &World,
     flora: &mut Flora,
     mut senses: Option<&mut crate::Senses>,
     threads: usize,
 ) {
     cubarium_voxel::voxel_phase!(FaunaStep, {
-        let start = begin(fauna, world, flora);
-        read(fauna, world, flora, senses.as_deref_mut(), &start, threads);
-        finish(fauna, world, flora, start);
+        let start = begin(fauna, bodies, world, flora, threads);
+        read(fauna, bodies, world, flora, senses.as_deref_mut(), &start, threads);
+        finish(fauna, bodies, world, flora, start);
     });
 }
 
@@ -259,13 +268,16 @@ pub(crate) struct TickStart {
 /// plant step's own reads (light and the planned drink), which write nothing it reads.
 /// Writes the animals' held actions and the senses.
 pub(crate) fn read(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     world: &World,
     flora: &Flora,
     mut senses: Option<&mut crate::Senses>,
     start: &TickStart,
     threads: usize,
 ) {
+    // Roster mode: the field and the controller stage are legacy stages.
+    bodies.to_roster(fauna);
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
     // it stands after the previous tick's feeding, before this tick's controllers.
@@ -290,7 +302,9 @@ pub(crate) fn read(
 
 /// **The animal tick's writes**: the act (motion, feeding through the plant layer's
 /// `take_*`, strikes), births, deaths and the burr pass.
-pub(crate) fn finish(fauna: &mut Fauna, world: &World, flora: &mut Flora, start: TickStart) {
+pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, start: TickStart) {
+    // Roster mode: the act, births, deaths and burrs are legacy stages.
+    bodies.to_roster(fauna);
     let TickStart { tick, seed, dusk, sky } = start;
     let view = world.view();
     cubarium_voxel::voxel_phase!(FaunaAct, {

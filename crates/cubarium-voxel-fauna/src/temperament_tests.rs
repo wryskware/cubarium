@@ -260,13 +260,14 @@ fn scores_do_not_change_over_steps_or_a_save_and_load() {
         }
     }
     assert!(fauna.animals.iter().any(|a| before.iter().any(|(id, _)| *id == a.id)), "fixture: a founder lived");
+    let laid_tick = fauna.tick;
     fauna.clutches.push(Clutch {
         site: Site { x: 3, y: 2, z: 3 },
         count: 1,
         organic: 0.1,
         mineral: 0.005,
         energy: 0.5,
-        laid_tick: fauna.tick,
+        laid_tick,
         lineage: Founder::Blind,
         dormancy: None,
         wet_ticks: 0,

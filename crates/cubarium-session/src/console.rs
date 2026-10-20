@@ -443,13 +443,14 @@ impl Console {
                 };
                 // A grown frondgrazer (the browser founder) with half a reserve, as the
                 // seeder founds one, with its lineage's controller.
+                let stores = habitat::founder_arrival(&fauna.config().founding);
                 if fauna.apply(
                     world,
                     FaunaCommand::IntroduceFounder {
                         x,
                         z,
                         founder: Founder::Browser,
-                        stores: habitat::founder_arrival(&fauna.config().founding),
+                        stores,
                         heading_rad: 0.0,
                     },
                 ) {

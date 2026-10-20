@@ -398,7 +398,7 @@ pub(crate) enum Wake {
 ///
 /// This replaces RHYTHMS-CADENCE's alarm wake (a running body's emission with no terrain ray):
 /// that is the footfall clause, now through the ray.
-pub(crate) fn wakes(fauna: &crate::Fauna, view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
+pub(crate) fn wakes(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
     let b = &fauna.animals[i];
     let f = b.founder?;
     let phys = fauna.config.founder(f);
@@ -457,7 +457,7 @@ pub(crate) fn wakes(fauna: &crate::Fauna, view: &cubarium_voxel::VoxelView<'_>, 
 
 /// The indices of every awake body that is running (fleeing or bolting) or moving faster than
 /// its lineage's cruise: the footfalls a sleeper may hear ([`wakes`]).
-pub(crate) fn loud_bodies(fauna: &crate::Fauna) -> Vec<usize> {
+pub(crate) fn loud_bodies(fauna: &crate::FaunaCore) -> Vec<usize> {
     let now = fauna.tick;
     fauna
         .animals

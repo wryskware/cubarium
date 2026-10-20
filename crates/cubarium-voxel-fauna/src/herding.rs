@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::Seek;
 use crate::perception::class;
-use crate::{Actions, Fauna, Founder, MobilityMode};
+use crate::{Actions, FaunaCore, Founder, MobilityMode};
 
 /// **A lineage's group pull** (module note): its knobs. Off with `comfort_m` 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,7 +182,7 @@ fn turn_to(heading: f64, want: f64) -> f64 {
 /// walk at full forward toward the kin's mean point (turning in place when it lies more than
 /// 60° off), not feeding; `None` within it, or knowing no kin. Any lineage may call it; a
 /// lineage with no table is comfortable nowhere but beside its kin (`comfort_m` 0).
-pub fn stay_with_group(fauna: &Fauna, i: usize, ring: f64) -> Option<Actions> {
+pub fn stay_with_group(fauna: &FaunaCore, i: usize, ring: f64) -> Option<Actions> {
     use crate::own::Layer;
     let a = fauna.layer().animals.get(i)?;
     let comfort = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().config.founder(a.founder?).herding).comfort_m;
@@ -278,7 +278,7 @@ pub struct HerdTally {
     pub scan_samples: u64,
 }
 
-impl Fauna {
+impl FaunaCore {
     /// The herding readout per lineage ([`HerdTally`]).
     pub fn herd_tally(&self) -> [HerdTally; Founder::COUNT] {
         self.herd_tally
