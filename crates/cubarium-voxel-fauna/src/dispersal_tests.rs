@@ -546,7 +546,7 @@ fn the_session_dispersal_counter_does_not_change_saved_state_bytes() {
     let mut f = Fauna::new(configuration(L, 1, DispersalAt::Adult));
     member(&mut f, &world, L, 2.0, 1.5, false);
     let before = f.save();
-    f.ledger.dispersed_by_founder[L.index()] = 7;
+    f.ledger_mut().dispersed_by_founder[L.index()] = 7;
     assert_eq!(
         f.save(),
         before,

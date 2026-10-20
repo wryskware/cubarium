@@ -72,8 +72,8 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
     // ECS-S8a: the frozen point the births read the bodies from (the clutches' fates, the
     // parents' decisions): the bodies as the act, the kicks, the hits and grooming left them.
     bodies.to_frozen(fauna);
-    timed!(BirthClutch, clutch_fate(fauna, view, flora));
-    timed!(BirthShore, shore_eggs(fauna, view, flora));
+    timed!(BirthClutch, clutch_fate(&mut bodies.apply(fauna), view, flora));
+    timed!(BirthShore, shore_eggs(&mut bodies.apply(fauna), view, flora));
     let parents = bodies.roster().len();
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
@@ -213,7 +213,7 @@ pub(super) fn gestate(
         // LIFE-HISTORY: a breeding season conceives only inside its window, and no more
         // than `litters_per_year` times a year (a pack's count is the pack's).
         if !rule.season_allows(year, season_of(fauna, i)) {
-            fauna.ledger.season_waits += 1;
+            fauna.ledger_mut().season_waits += 1;
             return;
         }
         if let Some(y) = year.filter(|_| rule.litters_per_year > 0) {
@@ -223,7 +223,7 @@ pub(super) fn gestate(
             young,
             ..crate::Escrow::default()
         });
-        fauna.ledger.gestations_opened += 1;
+        fauna.ledger_mut().gestations_opened += 1;
     }
     let n = rule.gestation_ticks();
     let (paid, young) = {
@@ -252,7 +252,7 @@ pub(super) fn gestate(
         let a = &mut fauna.animals[i];
         let paid = take_from_reserve(a, want);
         if let Some(f) = a.founder {
-            fauna.ledger.reproduction_by_founder[f.index()] += paid.organic;
+            fauna.ledger_mut().reproduction_by_founder[f.index()] += paid.organic;
         }
         let a = &mut fauna.animals[i];
         let e = a.reproduction.escrow.as_mut().expect("an open escrow");
@@ -277,13 +277,13 @@ pub(super) fn gestate(
         .take()
         .expect("an open escrow");
     book_first_young(fauna, i);
-    let (core, animals) = fauna.split();
+    let (mut core, animals) = fauna.split();
     let a = &mut animals[i];
     a.reproduction.refractory_ticks = rule.interval_ticks();
     a.reproduction.surplus_ticks = 0;
     a.reproduction.window.reset();
     a.reproduction.given += e.organic;
-    if let (Some(r), Some(f)) = (&mut core.census_readout, a.founder) {
+    if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += e.organic;
     }
     let (site, species, pose, founder, pack, mother) = (a.site, a.species, a.pose, a.founder, a.pack, a.id);
@@ -336,8 +336,8 @@ pub(super) fn gestate(
         if let Some(p) = fauna.pack_mut(m.pack) {
             p.last_litter_tick = Some(tick);
         }
-        fauna.ledger.litters += 1;
-        fauna.ledger.pups_born += u64::from(young);
+        fauna.ledger_mut().litters += 1;
+        fauna.ledger_mut().pups_born += u64::from(young);
     }
 }
 
@@ -356,18 +356,18 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, pack:
     }
     let paid = take_from_reserve(&mut fauna.animals[i], cost);
     if let Some(f) = fauna.animals[i].founder {
-        fauna.ledger.reproduction_by_founder[f.index()] += paid.organic;
+        fauna.ledger_mut().reproduction_by_founder[f.index()] += paid.organic;
     }
     if let Some(y) = view.year().filter(|_| rule.litters_per_year > 0) {
         count_season(fauna, i, y.number);
     }
-    let (core, animals) = fauna.split();
+    let (mut core, animals) = fauna.split();
     let a = &mut animals[i];
     a.reproduction.refractory_ticks = rule.interval_ticks();
     a.reproduction.surplus_ticks = 0;
     a.reproduction.window.reset();
     a.reproduction.given += paid.organic;
-    if let (Some(r), Some(f)) = (&mut core.census_readout, a.founder) {
+    if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += paid.organic;
     }
     let (species, founder, mut pose, dials) = (a.species, a.founder, a.pose, a.temperament);
@@ -396,8 +396,8 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, pack:
     if let Some(p) = fauna.pack_mut(pack) {
         p.last_litter_tick = Some(tick);
     }
-    fauna.ledger.litters += 1;
-    fauna.ledger.pups_born += u64::from(young);
+    fauna.ledger_mut().litters += 1;
+    fauna.ledger_mut().pups_born += u64::from(young);
     Ok(ids)
 }
 
@@ -519,10 +519,10 @@ pub(crate) fn newborn(
         Some(f) => crate::temperament::at_birth(&fauna.config.founder(f).temperament, mother, id, salt),
         None => crate::Temperament::NEUTRAL,
     };
-    fauna.ledger.births += 1;
-    fauna.ledger.born += 1;
+    fauna.ledger_mut().births += 1;
+    fauna.ledger_mut().born += 1;
     if let Some(f) = founder {
-        fauna.born_by_founder[f.index()] += 1;
+        fauna.born_by_founder_mut()[f.index()] += 1;
     }
     Animal {
         id,
@@ -613,7 +613,7 @@ pub(super) fn fail_gestation(fauna: &mut crate::live::Cx<'_>, i: usize, rule: &c
     let Some(e) = fauna.animals[i].reproduction.escrow.take() else {
         return;
     };
-    fauna.ledger.gestations_failed += 1;
+    fauna.ledger_mut().gestations_failed += 1;
     let lost = (e.organic * rule.gestation_loss_fraction).clamp(0.0, e.organic);
     let heat = pro_rata(e.energy, lost, e.organic);
     // The lost share's mineral is shed to the gut, as every respiration sheds it.
@@ -624,8 +624,8 @@ pub(super) fn fail_gestation(fauna: &mut crate::live::Cx<'_>, i: usize, rule: &c
     a.gut.mineral += shed;
     a.energy += e.energy - heat;
     if lost > 0.0 || heat > 0.0 {
-        book_respired(fauna, lost, Respiration::Gestation);
-        fauna.ledger.heat_out += heat;
+        book_respired(fauna.ledger_mut(), lost, Respiration::Gestation);
+        fauna.ledger_mut().heat_out += heat;
     }
 }
 
@@ -823,7 +823,7 @@ pub(super) fn lay_held(fauna: &mut crate::live::Cx<'_>, i: usize, sc: &SpeciesCo
     if let Some(f) = a.founder
         && a.body >= sc.birth_body
     {
-        fauna.lay_refusals_by_founder[f.index()][gate] += 1;
+        fauna.lay_refusals_mut()[f.index()][gate] += 1;
     }
 }
 
@@ -944,7 +944,7 @@ pub(super) fn lay(
     // the clutch wait (FINDINGS-FIX-2), so the wait is not spent while the window is shut.
     let year = view.year();
     if !rule.season_allows(year, season_of(fauna, i)) {
-        fauna.ledger.season_waits += 1;
+        fauna.ledger_mut().season_waits += 1;
         return;
     }
     // **A full clutch first** (the capgnawer package): with a clutch from surplus and a
@@ -1070,12 +1070,12 @@ pub(super) fn lay(
             let since = fauna.tick;
             fauna.side.nest_trips.insert(id, crate::NestTrip { target, since });
             fauna.nest_seek_tally[lineage.index()].walk_offs += 1;
-            fauna.ledger.nest_refusals_by_founder[lineage.index()] += 1;
+            fauna.ledger_mut().nest_refusals_by_founder[lineage.index()] += 1;
             lay_held(fauna, i, sc, LAY_CROWDED);
             return;
         }
         fauna.animals[i].reproduction.retry_ticks = rule.retry_ticks();
-        fauna.ledger.nest_refusals_by_founder[lineage.index()] += 1;
+        fauna.ledger_mut().nest_refusals_by_founder[lineage.index()] += 1;
         lay_held(fauna, i, sc, LAY_CROWDED);
         return;
     }
@@ -1089,7 +1089,7 @@ pub(super) fn lay(
         count_season(fauna, i, y.number);
     }
     book_first_young(fauna, i);
-    let (core, animals) = fauna.split();
+    let (mut core, animals) = fauna.split();
     let a = &mut animals[i];
     let Taken {
         organic: paid,
@@ -1099,7 +1099,7 @@ pub(super) fn lay(
     // The clutch is paid out of the brood first (D1b).
     a.reproduction.brood = (a.reproduction.brood - paid).max(0.0).min(a.reserve);
     a.reproduction.given += paid;
-    if let (Some(r), Some(f)) = (&mut core.census_readout, a.founder) {
+    if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += paid;
     }
     a.reproduction.refractory_ticks = rule.interval_ticks();
@@ -1110,7 +1110,7 @@ pub(super) fn lay(
     let laid_tick = fauna.tick;
     if let Some(at) = larva_at {
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
-        fauna.ledger.eggs_laid += u64::from(eggs);
+        fauna.ledger_mut().eggs_laid += u64::from(eggs);
     } else if rule.dormant {
         // One clutch per egg, each with its own dormancy; the last egg takes the
         // remainder so the three currencies add back up to what was paid.
@@ -1143,7 +1143,7 @@ pub(super) fn lay(
                 face: None,
                 temperament: dials,
             });
-            fauna.ledger.eggs_laid += 1;
+            fauna.ledger_mut().eggs_laid += 1;
         }
     } else {
         fauna.clutches.push(crate::Clutch {
@@ -1160,15 +1160,15 @@ pub(super) fn lay(
             face: vine.map(|(f, _)| f),
             temperament: dials,
         });
-        fauna.ledger.eggs_laid += u64::from(eggs);
+        fauna.ledger_mut().eggs_laid += u64::from(eggs);
     }
-    fauna.ledger.clutches_laid += 1;
-    fauna.ledger.clutches_by_founder[lineage.index()] += 1;
+    fauna.ledger_mut().clutches_laid += 1;
+    fauna.ledger_mut().clutches_by_founder[lineage.index()] += 1;
     if vine.is_some() {
-        fauna.ledger.vine_clutches_by_founder[lineage.index()] += 1;
+        fauna.ledger_mut().vine_clutches_by_founder[lineage.index()] += 1;
     }
-    fauna.ledger.eggs_laid_by_founder[lineage.index()] += u64::from(eggs);
-    fauna.ledger.reproduction_by_founder[lineage.index()] += cost;
+    fauna.ledger_mut().eggs_laid_by_founder[lineage.index()] += u64::from(eggs);
+    fauna.ledger_mut().reproduction_by_founder[lineage.index()] += cost;
 }
 
 /// **Looking for a nest in the vines** (VINE-C, [`crate::EggSite::Vine`]). For a flyer whose
@@ -1204,21 +1204,21 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     let t = if phys.larva.is_some() {
         match larva_goal(fauna, i, view, flora)? {
             LarvaGoal::Here(_) => {
-                claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger.nest_holds_by_founder[founder.index()] += 1);
+                claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
             LarvaGoal::Fly(t) => t,
         }
     } else {
         if vine_egg_site(fauna, i, view, flora, sc.body_min).is_some() && !nest_crowded(fauna, i, view, &rule) {
-            claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger.nest_holds_by_founder[founder.index()] += 1);
+            claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
             return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
         }
         nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
     };
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
-    claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger.nest_searches_by_founder[founder.index()] += 1);
+    claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_searches_by_founder[founder.index()] += 1);
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
     let cfg = fauna.config.light;
     let lift = (cfg.lift_per_m * (t.y_m - a.pose.y_m)).clamp(-1.0, 1.0);
@@ -1529,7 +1529,7 @@ pub fn shore_egg_site(view: &VoxelView<'_>, am: &crate::Amphibious, site: Site) 
 /// standing water and on ground drier than `egg_dry_moisture`; past `egg_drown_s` or
 /// `egg_dry_s` the clutch dies, its material to the litter of its face, booked drowned or
 /// dried.
-pub(super) fn shore_eggs(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(super) fn shore_eggs(fauna: &mut crate::live::Apply<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
     let mut k = 0;
     while k < fauna.clutches.len() {
         let c = fauna.clutches[k];
@@ -1556,13 +1556,13 @@ pub(super) fn shore_eggs(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mu
         }
         let c = fauna.clutches.remove(k);
         let n = u64::from(c.count);
-        fauna.ledger.eggs_died += n;
+        fauna.ledger_mut().eggs_died += n;
         if drowned {
-            fauna.ledger.eggs_drowned_by_founder[c.lineage.index()] += n;
+            fauna.ledger_mut().eggs_drowned_by_founder[c.lineage.index()] += n;
         } else {
-            fauna.ledger.eggs_dried_by_founder[c.lineage.index()] += n;
+            fauna.ledger_mut().eggs_dried_by_founder[c.lineage.index()] += n;
         }
-        fauna.book_deposit(
+        fauna.ledger_mut().book_deposit(
             flora,
             c.site,
             DepositKind::Litter,
@@ -1617,8 +1617,8 @@ pub(super) fn book_first_young(fauna: &mut crate::live::Cx<'_>, i: usize) {
     let a = &fauna.animals[i].clone();
     let Some(f) = a.founder else { return };
     if a.reproduction.native && !(a.reproduction.given > 0.0) {
-        fauna.ledger.first_clutches_by_founder[f.index()] += 1;
-        fauna.ledger.first_clutch_age_ticks_by_founder[f.index()] += a.age_ticks;
+        fauna.ledger_mut().first_clutches_by_founder[f.index()] += 1;
+        fauna.ledger_mut().first_clutch_age_ticks_by_founder[f.index()] += a.age_ticks;
     }
 }
 
@@ -1639,7 +1639,7 @@ pub(super) fn at_body_ceiling(fauna: &mut crate::live::Cx<'_>, i: usize, rule: &
         return false;
     }
     fauna.animals[i].reproduction.retry_ticks = rule.retry_ticks();
-    fauna.ledger.ceiling_refusals_by_founder[f.index()] += 1;
+    fauna.ledger_mut().ceiling_refusals_by_founder[f.index()] += 1;
     eprintln!(
         "fauna compute guard: {} holds {living} bodies, at its ceiling of {ceiling}; a breeding was refused at tick {} (the ecological brakes failed)",
         f.name(),
@@ -1676,7 +1676,7 @@ pub(super) fn nest_crowded_at(fauna: &(impl crate::live::AsSee + ?Sized), me: u6
 /// than its lineage drowns in, is **lost to carrion where it lies** — the same deposit
 /// path a death uses, so the material goes back to the plant layer's pools and the
 /// ledger books it.
-pub(super) fn clutch_fate(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(super) fn clutch_fate(fauna: &mut crate::live::Apply<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
     if fauna.clutches.is_empty() {
         return;
     }
@@ -1693,9 +1693,9 @@ pub(super) fn clutch_fate(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &m
     let mut keep = kept.into_iter();
     fauna.clutches.retain(|_| keep.next().unwrap_or(true));
     for c in lost {
-        fauna.ledger.eggs_lost += u64::from(c.count);
-        fauna.ledger.eggs_lost_by_founder[c.lineage.index()] += u64::from(c.count);
-        fauna.book_deposit(
+        fauna.ledger_mut().eggs_lost += u64::from(c.count);
+        fauna.ledger_mut().eggs_lost_by_founder[c.lineage.index()] += u64::from(c.count);
+        fauna.ledger_mut().book_deposit(
             flora,
             c.site,
             DepositKind::Carrion,
@@ -1797,8 +1797,8 @@ pub(super) fn hatchling(
 ) -> Animal {
     let voxel_m = view.config.voxel_m;
     let lifespan_median_s = fauna.config.founder(c.lineage).core.lifespan_median_s;
-    fauna.ledger.hatched += 1;
-    fauna.ledger.eggs_hatched_by_founder[c.lineage.index()] += 1;
+    fauna.ledger_mut().hatched += 1;
+    fauna.ledger_mut().eggs_hatched_by_founder[c.lineage.index()] += 1;
     let parcel = Taken {
         organic: o,
         mineral: m,
@@ -1864,8 +1864,8 @@ pub(super) fn dormant_eggs(
         let phys = *fauna.config.founder(c.lineage);
         if tick >= d.viable_until_tick || c.organic < phys.core.body_min {
             fauna.clutches.remove(k);
-            fauna.ledger.eggs_died += 1;
-            fauna.book_deposit(
+            fauna.ledger_mut().eggs_died += 1;
+            fauna.ledger_mut().book_deposit(
                 flora,
                 c.site,
                 DepositKind::Litter,
@@ -1921,7 +1921,7 @@ pub(super) fn dormant_eggs(
                 young.attached = Some(crate::Attachment { host: host.id });
                 young.site = host.site;
                 young.pose = host.pose;
-                fauna.ledger.riders_attached += 1;
+                fauna.ledger_mut().riders_attached += 1;
                 newborns.push(young);
                 continue;
             }

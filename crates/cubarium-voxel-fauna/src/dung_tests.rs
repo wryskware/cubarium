@@ -87,9 +87,9 @@ fn give_gut(fauna: &mut Fauna, i: usize, t: Taken) {
     fauna.body_mut(fauna.animals()[i].id).gut.organic += t.organic;
     fauna.body_mut(fauna.animals()[i].id).gut.mineral += t.mineral;
     fauna.body_mut(fauna.animals()[i].id).gut.energy += t.energy;
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
 }
 
 fn period() -> u64 {
@@ -272,9 +272,9 @@ fn death_puts_the_gut_into_the_carrion() {
         a.mineral -= m;
         a.energy -= e;
     }
-    fauna.ledger.removed_organic_out += cut;
-    fauna.ledger.removed_mineral_out += m;
-    fauna.ledger.removed_energy_out += e;
+    fauna.ledger_mut().removed_organic_out += cut;
+    fauna.ledger_mut().removed_mineral_out += m;
+    fauna.ledger_mut().removed_energy_out += e;
     let before = fauna.animals()[i];
     assert_ne!(before.age_ticks % period(), period() - 1, "no void this tick");
 
@@ -392,9 +392,9 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
 /// Hand animal `i` one bite `t` straight to [`assimilate`] at yield `y`, booked as
 /// introduced so the layer's residuals stay closed. Returns what was placed in the reserve.
 fn feed_directly(fauna: &mut Fauna, i: usize, t: Taken, y: f64) -> f64 {
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
     let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     assimilate(fauna, i, &sc, t, y)
 }

@@ -123,8 +123,8 @@ fn colony_save_refuses_unfinished_tick_and_round_trips_finished_tick() {
 #[test]
 fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
     let (world, mut flora, mut fauna, id) = fixture();
-    fauna.config.colony.deter = 1.0;
-    fauna.config.colony.defend_cost = 1.0;
+    fauna.config_mut().colony.deter = 1.0;
+    fauna.config_mut().colony.defend_cost = 1.0;
     let mut a = fauna.body_mut(id);
     a.intent.held = crate::intent::menu_of(Founder::Colony)
         .index("defend")

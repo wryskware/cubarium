@@ -235,7 +235,7 @@ fn a_newborn_bodys_side_entries_reach_its_component_at_the_barrier() {
     let born = fauna.lane(|cx| {
         let mut a = cx.animals[1];
         a.id = cx.ledger.births;
-        cx.ledger.births += 1;
+        cx.ledger_mut().births += 1;
         cx.animals.insert(a);
         fill_every_kind_in(&mut cx.side, a.id);
         a.id

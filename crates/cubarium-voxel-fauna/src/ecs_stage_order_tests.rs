@@ -528,10 +528,10 @@ fn gate_before(fauna: &mut Fauna, i: usize, founder: Founder, may: bool, held: &
         let fs = &mut fauna.animals[i].founder_state;
         let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, fs, held.forward, may, cubarium_voxel::DT);
         if forward > 1.0 {
-            fauna.ledger.sprint_ticks_by_founder[founder.index()] += 1;
+            fauna.ledger_mut().sprint_ticks_by_founder[founder.index()] += 1;
         }
         if winded {
-            fauna.ledger.winded_by_founder[founder.index()] += 1;
+            fauna.ledger_mut().winded_by_founder[founder.index()] += 1;
         }
         held.forward = forward;
         let (id, tick) = (fauna.animals[i].id, fauna.tick);

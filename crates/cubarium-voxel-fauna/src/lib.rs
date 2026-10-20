@@ -4482,6 +4482,24 @@ pub struct Fauna {
 }
 
 impl Fauna {
+    /// Begin a fresh run-scoped readout, or disable it. Loading a save disables it.
+    pub fn set_census_readout(&mut self, enabled: bool) {
+        *self.census_readout_mut() = enabled.then(CensusReadout::default);
+    }
+
+    /// Put one cohort of `lineage`'s larvae on `host` (an introduction, booked
+    /// `introduced_*`): for tests, tools and editors.
+    pub fn introduce_larvae(
+        &mut self,
+        lineage: Founder,
+        host: larva::LarvaHost,
+        site: Site,
+        anchor: Option<cubarium_voxel_flora::Face>,
+        cohort: larva::Cohort,
+    ) {
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort);
+    }
+
     /// An animal layer on a **valid** config. Panics with the offending field named if
     /// [`FaunaConfig::validate`] refuses it, exactly as
     /// [`cubarium_voxel_flora::Flora::new`] does and for the same reason: a preset that
@@ -4832,11 +4850,16 @@ impl<'de> Deserialize<'de> for Fauna {
 }
 
 /// **The animal layer's core** (ECS-S1b; design/fauna-ecs-plan-2026-10-19.md §1): what was
-/// the whole `Fauna` until the move into the ECS — the config, clock, roster, ledger,
-/// tallies, caches and packs — now a resource in the owner's bevy world ([`Fauna`]). Its
-/// `animals` is the **roster**: the id-ordered frozen copy of the bodies (the [`Body`]
-/// components), the view every reader reads, rebuilt from or scattered to the components at
-/// the stages' mode switches ([`RosterSync`]) and equal to them at the end of a tick.
+/// the whole `Fauna` until the move into the ECS — the config, clock, ledger, tallies, caches
+/// and packs — now a resource in the owner's bevy world ([`Fauna`]). The bodies are not in it
+/// (ECS-S8b): they are the [`Body`] components, and their frozen copy is the [`live::Roster`]
+/// resource. ECS-S8b CORE-SPLIT, by what may write each part:
+/// - the **config** is shared and read only (`Arc`, no `DerefMut`): no stage writes it;
+///   between ticks [`Fauna::config_mut`] copies it on write;
+/// - the **books** (the ledger and the tallies, [`live::Books`]) are read anywhere and written
+///   only in a lane or an apply ([`live::Cx`], [`live::Apply`]): a per-body pass claims;
+/// - the rest is the **caches and state** (clock, packs, clutches, larvae, route caches, scent,
+///   beacons, …), written by a stage's serial code.
 /// Internal stages take `&mut FaunaCore`; a `&mut Fauna` coerces to it.
 #[derive(Clone, Debug, Serialize, Deserialize, bevy_ecs::prelude::Resource)]
 pub struct FaunaCore {
@@ -4848,8 +4871,10 @@ pub struct FaunaCore {
     /// its positional bytes: a new knob is not a new state layout.
     /// Boxed (STACK-FIX): the config is tens of kilobytes, and a `Fauna` held by value in a
     /// debug build's frames (founding, a loaded start) copied it with it.
+    /// ECS-S8b CORE-SPLIT: shared and read only — no `DerefMut` — so no stage writes it;
+    /// between ticks [`Fauna::config_mut`] copies it on write.
     #[serde(skip)]
-    config: Box<FaunaConfig>,
+    config: std::sync::Arc<FaunaConfig>,
     /// Last world's (ring circumference, voxel size), rebuilt on introduction/step for
     /// exact death readouts that need cover geometry. Runtime cache, never saved.
     #[serde(skip)]
@@ -4873,17 +4898,18 @@ pub struct FaunaCore {
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
     larvae: larva::LarvaField,
-    ledger: FaunaLedger,
+    /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
+    ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
     #[serde(skip)]
-    born_by_founder: [u64; Founder::COUNT],
+    born_by_founder: live::Books<[u64; Founder::COUNT]>,
     /// ROLES5: body-ticks an adult egg-layer's laying was held at each gate of `lay`
     /// ([`LAY_GATES`]), by lineage, since construction or load. Runtime instrumentation
     /// only, never saved; no rule reads it.
     #[serde(skip)]
-    lay_refusals_by_founder: [[u64; LAY_GATES.len()]; Founder::COUNT],
+    lay_refusals_by_founder: live::Books<[[u64; LAY_GATES.len()]; Founder::COUNT]>,
     #[serde(skip)]
-    census_readout: Option<CensusReadout>,
+    census_readout: live::Books<Option<CensusReadout>>,
     /// Whether paid births run in [`step`]. Defaults to **true**, which is the live world's
     /// rule and changes nothing. An isolated arena sets it false
     /// (`design/voxel-senses-phase1-plan.md`, "Frozen arena contract"); a fresh episode
@@ -6237,16 +6263,16 @@ impl FaunaCore {
     pub(crate) fn try_new(config: FaunaConfig) -> Result<FaunaCore, String> {
         config.validate()?;
         Ok(FaunaCore {
-            config: Box::new(config),
+            config: std::sync::Arc::new(config),
             world_geometry: None,
             tick: 0,
             anchored_aside: Vec::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
-            ledger: FaunaLedger::default(),
-            born_by_founder: [0; Founder::COUNT],
-            lay_refusals_by_founder: [[0; LAY_GATES.len()]; Founder::COUNT],
-            census_readout: None,
+            ledger: live::Books::new(FaunaLedger::default()),
+            born_by_founder: live::Books::new([0; Founder::COUNT]),
+            lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
+            census_readout: live::Books::new(None),
             births_enabled: true,
             controllers: FounderControllers::default(),
             grid_scratch: senses::LiveGrid::default(),
@@ -6487,11 +6513,6 @@ impl FaunaCore {
         &self.config
     }
 
-    /// Begin a fresh run-scoped readout, or disable it. Loading a save disables it.
-    pub fn set_census_readout(&mut self, enabled: bool) {
-        self.census_readout = enabled.then(CensusReadout::default);
-    }
-
     pub fn census_readout(&self) -> Option<&CensusReadout> {
         self.census_readout.as_ref()
     }
@@ -6504,7 +6525,7 @@ impl FaunaCore {
     }
 
     pub fn born_by_founder(&self) -> [u64; Founder::COUNT] {
-        self.born_by_founder
+        *self.born_by_founder
     }
 
     /// Whether paid births run. Live-world default: `true`.
@@ -6576,282 +6597,21 @@ impl FaunaCore {
 
 
 
-    /// Put one cohort of `lineage`'s larvae on `host` (an introduction, booked
-    /// `introduced_*`): for tests, tools and editors.
-    pub fn introduce_larvae(
-        &mut self,
-        lineage: Founder,
-        host: larva::LarvaHost,
-        site: Site,
-        anchor: Option<cubarium_voxel_flora::Face>,
-        cohort: larva::Cohort,
-    ) {
-        larva::introduce(self, lineage, host, site, anchor, cohort);
-    }
 
 
 
 
 
-    /// [`Command::BuryClutch`]'s placement: `eggs` dormant eggs, one clutch each.
-    fn bury_clutch(&mut self, world: &World, site: Site, lineage: Founder, eggs: u32) -> bool {
-        let view = world.view();
-        let c = view.config;
-        if eggs == 0
-            || site.x >= c.width
-            || site.z >= c.depth
-            || site.y + 1 >= c.height
-            || !view.is_support(i64::from(site.x), site.y, site.z)
-        {
-            return false;
-        }
-        let sc = self.config.founder(lineage).core;
-        let rule = sc.reproduction;
-        if !(rule.mode == BirthMode::Eggs && rule.dormant && rule.egg_organic > 0.0) {
-            return false;
-        }
-        for _ in 0..eggs {
-            let organic = rule.egg_organic;
-            let mineral = sc.n_tissue * organic;
-            let energy = sc.energy_density * organic;
-            let serial = self.ledger.eggs_laid + self.ledger.eggs_buried;
-            self.clutches.push(Clutch {
-                site,
-                count: 1,
-                organic,
-                mineral,
-                energy,
-                laid_tick: self.tick,
-                lineage,
-                dormancy: Some(Dormancy::draw(&self.config.predation, c.seed, serial, self.tick)),
-                wet_ticks: 0,
-                dry_ticks: 0,
-                face: None,
-                temperament: None,
-            });
-            self.ledger.eggs_buried += 1;
-            self.ledger.introduced_organic_in += organic;
-            self.ledger.introduced_mineral_in += mineral;
-            self.ledger.introduced_energy_in += energy;
-        }
-        true
-    }
-
-
-
-    /// The arrival [`Self::introduce_body`] places: the new body, its founding booked
-    /// introduced; `None` (nothing booked) where the placement is refused.
-    #[allow(clippy::too_many_arguments)]
-    fn arrival(
-        &mut self,
-        world: &World,
-        site: Site,
-        species: Species,
-        founder: Option<Founder>,
-        body: f64,
-        reserve: Option<f64>,
-        heading_rad: f64,
-    ) -> Option<Animal> {
-        // COLONY C1: a colony body exists only anchored to its host
-        // ([`Fauna::introduce_colony`]); no walker's placement makes one.
-        if founder == Some(Founder::Colony) {
-            return None;
-        }
-        let view = world.view();
-        self.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
-        // A founder body is introduced under its **own** physiology: thresholds,
-        // densities and tissue mineral content come from the founder table, not from
-        // the placeholder species it shares a [`Species`] tag with.
-        let sc = match founder {
-            Some(f) => self.config.founder(f).core,
-            None => *self.config.species(species),
-        };
-        if !(body.is_finite() && body >= sc.body_min) {
-            return None;
-        }
-        if !heading_rad.is_finite() {
-            return None;
-        }
-        let reserve = reserve.unwrap_or_else(|| sc.reserve_of(body));
-        if !(reserve.is_finite() && (0.0..=sc.reserve_of(body)).contains(&reserve)) {
-            return None;
-        }
-        let organic = body + reserve;
-        let pose = Pose {
-            heading_rad,
-            ..Pose::at_site(site, view.config.voxel_m)
-        };
-        let animal = Animal {
-            id: self.ledger.births,
-            species,
-            site,
-            pose,
-            founder,
-            founder_state: FounderState::default(),
-            reproduction: ReproductionState::default(),
-            body,
-            reserve,
-            fuel: 0.0,
-            fuel_energy: 0.0,
-            mineral: sc.n_tissue * organic,
-            energy: sc.energy_density * organic,
-            age_ticks: 0,
-            // An introduced body arrives part way through a life, so a founding cohort
-            // does not age out together.
-            lifespan_ticks: draw_lifespan_ticks(
-                &self.config.life,
-                sc.lifespan_median_s,
-                self.ledger.births,
-                lifespan_salt(site, self.tick),
-                true,
-            ),
-            gut: Taken::default(),
-            n_pool: 0.0,
-            state: State::Resting,
-            mobility: crate::Mobility::default(),
-            wound: 0.0,
-            strike: None,
-            rest: None,
-            // It arrives still: it has not moved.
-            still_ticks: self.config.predation.still_after_ticks(),
-            speed_m_s: 0.0,
-            alert_ticks: 0,
-            attached: None,
-            last_bloom: None,
-            gut_seeds: GutSeedLots::default(),
-            pack: None,
-            homing_ticks: 0,
-            rest_ticks: 0,
-            doze: sleep::Doze::default(),
-            yielding: false,
-            hunkered: false,
-            stomach: Stomach::default(),
-            eating: false,
-            emergency: false,
-            bout: None,
-            hunt: crate::HuntMemory::default(),
-            mother: None,
-            // TEMPERAMENT: a founder or an arrival draws its dials fresh over the whole range.
-            temperament: crate::temperament::fresh(self.ledger.births, lifespan_salt(site, self.tick)),
-            intent: IntentRecord::default(),
-            kick: kick::KickState::default(),
-            stance: 0,
-            bite: LastBite::default(),
-            anchor: None,
-            colony: colony::ColonyStores::default(),
-        };
-        let mut animal = animal;
-        // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own
-        // first food (repair 2 item 3), at its own tissue's mineral and energy densities
-        // (so no yield up to 1 is mineral-limited), booked introduced with the rest of it.
-        if let Some(f) = founder {
-            let p = self.config.founder(f);
-            if let Some(food) = p.diet.foods().next() {
-                let organic = p.gut.s0 * p.gut.capacity(body);
-                if organic > 0.0 {
-                    animal.stomach.pools[food.index()] = Taken {
-                        organic,
-                        mineral: sc.n_tissue * organic,
-                        energy: sc.energy_density * organic,
-                    };
-                }
-            }
-        }
-        // A flyer on a face is perched on it (F1).
-        if founder.is_some_and(|f| self.config.founder(f).flight.is_some()) {
-            flight::perch_on_face(&mut animal, site);
-        }
-        self.ledger.births += 1;
-        self.ledger.introduced += 1;
-        if let (Some(r), Some(f)) = (&mut self.census_readout, founder) {
-            r.introduced[f.index()] += 1;
-        }
-        let fed = animal.stomach.total();
-        self.ledger.introduced_organic_in += organic + fed.organic;
-        self.ledger.introduced_mineral_in += animal.mineral + fed.mineral;
-        self.ledger.introduced_energy_in += animal.energy + fed.energy;
-        Some(animal)
-    }
 
 
 
 
-    /// One withdrawal on the boundary: the three `eaten_*` flows, and the same
-    /// [`Taken`] back, so what this ledger books and what the animal received are one
-    /// value and cannot drift from the plant layer's `consumed_*`.
-    fn book_eaten(&mut self, taken: Taken, food: Food) -> Taken {
-        self.ledger.eaten_organic_in += taken.organic;
-        self.ledger.eaten_mineral_in += taken.mineral;
-        self.ledger.eaten_energy_in += taken.energy;
-        self.ledger.bites += 1;
-        // The same addend, at the same point, into the per-class split: so
-        // `sum(eaten_by_food) == eaten_organic_in` and `sum(bites_by_food) == bites`
-        // hold for every run, the way the respiration splits do.
-        self.ledger.bites_by_food[food.index()] += 1;
-        self.ledger.eaten_by_food[food.index()] += taken.organic;
-        taken
-    }
 
-    /// Material out of this layer and into the plant layer's pools, booked whichever way
-    /// it went.
-    ///
-    /// A triplet whose three numbers are all zero is not a deposit and the plant layer
-    /// refuses it; there is nothing to lose and nothing is booked. A triplet it refuses
-    /// for any *other* reason would otherwise strand material on a dead animal, so it is
-    /// booked out as `removed_*` instead — this layer never keeps an inert remainder.
-    fn book_deposit(&mut self, flora: &mut Flora, site: Site, kind: DepositKind, d: Taken) -> bool {
-        if d.organic <= 0.0 && d.mineral <= 0.0 && d.energy <= 0.0 {
-            return false;
-        }
-        let deposit = Deposit {
-            kind,
-            organic: d.organic.max(0.0),
-            mineral: d.mineral.max(0.0),
-            energy: d.energy.max(0.0),
-        };
-        if flora.deposit(site, deposit) {
-            self.ledger.deposited_organic_out += deposit.organic;
-            self.ledger.deposited_mineral_out += deposit.mineral;
-            self.ledger.deposited_energy_out += deposit.energy;
-            true
-        } else {
-            self.ledger.removed_organic_out += deposit.organic;
-            self.ledger.removed_mineral_out += deposit.mineral;
-            self.ledger.removed_energy_out += deposit.energy;
-            false
-        }
-    }
-
-    /// An animal leaving the world without a corpse takes **everything it holds**, the
-    /// escrowed offspring included: an unborn package is not left behind on an empty
-    /// face, and it is not a death, so it is not carrion either. **Removal is export**
-    /// (the minimal gut's repair 3 item 7): its stomach leaves with it, booked
-    /// `removed_*` (and `stomach_out`); only a death deposits a stomach.
-    fn book_removed(&mut self, a: &Animal) {
-        let fed = a.stomach.total();
-        self.ledger.stomach_out.organic += fed.organic;
-        self.ledger.stomach_out.mineral += fed.mineral;
-        self.ledger.stomach_out.energy += fed.energy;
-        self.ledger.removed_organic_out += a.stored_organic();
-        self.ledger.removed_mineral_out += a.stored_mineral();
-        self.ledger.removed_energy_out += a.stored_energy();
-        self.book_departure(a, Departure::Removed);
-    }
-
-
-    /// The one place a departure's cause is counted, so the totals and the per-lineage
-    /// split cannot drift: the same body books the same addend into both at the same
-    /// point, exactly as [`FaunaLedger::respired_out`]'s three splits do.
-    pub(crate) fn book_departure(&mut self, a: &Animal, cause: Departure) {
-        self.ledger.deaths_by_cause[cause.index()] += 1;
-        if let Some(founder) = a.founder {
-            self.ledger.deaths_by_founder_cause[founder.index()][cause.index()] += 1;
-        }
-    }
 }
 
 /// ECS-S8a: the body writes a lane makes (`crate::live`), by the names the core's were.
 impl live::Cx<'_> {
+
     /// [`FaunaCore::set_controller`] on a lane's body (ECS-S8a).
     pub(crate) fn set_controller(&mut self, animal_id: u64, controller: Box<dyn Controller>) -> bool {
         if self.animals.index_of(animal_id).is_none() {
@@ -6892,9 +6652,9 @@ impl live::Cx<'_> {
             }
         }
         let after = a.stomach.total();
-        self.ledger.introduced_organic_in += after.organic - before.organic;
-        self.ledger.introduced_mineral_in += after.mineral - before.mineral;
-        self.ledger.introduced_energy_in += after.energy - before.energy;
+        self.ledger_mut().introduced_organic_in += after.organic - before.organic;
+        self.ledger_mut().introduced_mineral_in += after.mineral - before.mineral;
+        self.ledger_mut().introduced_energy_in += after.energy - before.energy;
         true
     }
 
@@ -6910,7 +6670,7 @@ impl live::Cx<'_> {
         reserve: Option<f64>,
         heading_rad: f64,
     ) -> bool {
-        let Some(animal) = (**self).arrival(world, site, species, founder, body, reserve, heading_rad) else {
+        let Some(animal) = self.apply().arrival(world, site, species, founder, body, reserve, heading_rad) else {
             return false;
         };
         self.insert(animal);
@@ -6932,7 +6692,7 @@ impl live::Cx<'_> {
             if let Some(view) = view {
                 self.step_off_beside(view, r, host);
             }
-            self.ledger.riders_freed += 1;
+            self.ledger_mut().riders_freed += 1;
         }
     }
 
@@ -7269,7 +7029,7 @@ impl Fauna {
     /// with no larva table or no host.
     pub fn found_larvae(&mut self, world: &World, flora: &Flora, lineage: Founder) -> f64 {
         let view = world.view();
-        self.with_parts(|core, bodies| larva::found(core, bodies.roster(), &view, flora, lineage))
+        self.with_parts(|core, bodies| larva::found(&mut bodies.apply(core), bodies.roster(), &view, flora, lineage))
     }
 
 
@@ -7392,14 +7152,14 @@ impl Fauna {
             // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
             temperament: crate::Temperament::NEUTRAL,
         };
-        self.ledger.births += 1;
-        self.ledger.introduced += 1;
-        if let Some(r) = &mut self.census_readout {
+        self.ledger_mut().births += 1;
+        self.ledger_mut().introduced += 1;
+        if let Some(r) = self.census_readout_mut() {
             r.introduced[founder.index()] += 1;
         }
-        self.ledger.introduced_organic_in += animal.stored_organic();
-        self.ledger.introduced_mineral_in += animal.stored_mineral();
-        self.ledger.introduced_energy_in += animal.stored_energy();
+        self.ledger_mut().introduced_organic_in += animal.stored_organic();
+        self.ledger_mut().introduced_mineral_in += animal.stored_mineral();
+        self.ledger_mut().introduced_energy_in += animal.stored_energy();
         self.insert(animal);
         Some(id)
     }
@@ -7476,7 +7236,7 @@ impl Fauna {
         config.validate()?;
         // ECS-S8a: between ticks, an out-of-tick lane.
         self.lane(|cx| {
-            let (core, animals) = cx.split();
+            let (mut core, animals) = cx.split();
             for a in animals.iter_mut() {
                 let Some(f) = a.founder else { continue };
                 let k = config.founder(f).mass_scale / core.config.founder(f).mass_scale;
@@ -7508,15 +7268,16 @@ impl Fauna {
                     lot.mineral *= k;
                     lot.energy *= k;
                 }
-                core.ledger.introduced_organic_in += a.stored_organic() - before[0];
-                core.ledger.introduced_mineral_in += a.stored_mineral() - before[1];
-                core.ledger.introduced_energy_in += a.stored_energy() - before[2];
+                core.ledger_mut().introduced_organic_in += a.stored_organic() - before[0];
+                core.ledger_mut().introduced_mineral_in += a.stored_mineral() - before[1];
+                core.ledger_mut().introduced_energy_in += a.stored_energy() - before[2];
             }
         });
         // egg_organic follows SpeciesConfig::scale_mass; a clutch is a paid package
         // of that lineage's future bodies. Keep egg counts and incubation clocks.
-        let core = self.core_mut();
-        for c in &mut core.clutches {
+        let mut core = self.edit_core();
+        let mut clutches = std::mem::take(&mut core.clutches);
+        for c in &mut clutches {
             let k = config.founder(c.lineage).mass_scale / core.config.founder(c.lineage).mass_scale;
             if k == 1.0 {
                 continue;
@@ -7525,11 +7286,12 @@ impl Fauna {
             c.organic *= k;
             c.mineral *= k;
             c.energy *= k;
-            core.ledger.introduced_organic_in += c.organic - before[0];
-            core.ledger.introduced_mineral_in += c.mineral - before[1];
-            core.ledger.introduced_energy_in += c.energy - before[2];
+            core.ledger_mut().introduced_organic_in += c.organic - before[0];
+            core.ledger_mut().introduced_mineral_in += c.mineral - before[1];
+            core.ledger_mut().introduced_energy_in += c.energy - before[2];
         }
-        *core.config = config;
+        core.clutches = clutches;
+        core.config = std::sync::Arc::new(config);
         self.lane(|cx| {
             for i in 0..cx.animals.len() {
                 step::cap_fuel(cx, i);
@@ -7639,7 +7401,7 @@ impl Fauna {
             a.reserve = want;
             a.mineral += dm;
             a.energy += de;
-            let l = &mut cx.ledger;
+            let l = cx.ledger_mut();
             if d >= 0.0 {
                 l.introduced_organic_in += d;
                 l.introduced_mineral_in += dm;
@@ -7823,7 +7585,7 @@ impl Fauna {
                 site,
                 lineage,
                 eggs,
-            } => self.bury_clutch(world, site, lineage, eggs),
+            } => self.edit_core().bury_clutch(world, site, lineage, eggs),
             Command::FoundPack {
                 den,
                 founder,
@@ -7903,7 +7665,7 @@ impl Fauna {
                         // The body is gone, so its controller is too: ids are never reused,
                         // and a table that only grows is a leak in a world that breeds.
                         cx.controllers.take(a.id);
-                        cx.book_removed(&a);
+                        cx.ledger_mut().book_removed(&a);
                         cx.free_riders(&a, Some(&world.view()));
                     }
                     cx.animals.len() != before
@@ -8028,4 +7790,265 @@ impl live::Cx<'_> {
     pub(crate) fn walking_to(&mut self, id: u64, key: u64, kind: Steer) {
         self.side.walk_pending.insert(id, (key, kind));
     }
+}
+
+
+/// ECS-S8b CORE-SPLIT: the ledger's bookings, on the ledger itself — a lane or an apply
+/// writes them through its `ledger_mut()` (`crate::live::Books`).
+impl FaunaLedger {
+    /// One withdrawal on the boundary: the three `eaten_*` flows, and the same
+    /// [`Taken`] back, so what this ledger books and what the animal received are one
+    /// value and cannot drift from the plant layer's `consumed_*`.
+    pub(crate) fn book_eaten(&mut self, taken: Taken, food: Food) -> Taken {
+        self.eaten_organic_in += taken.organic;
+        self.eaten_mineral_in += taken.mineral;
+        self.eaten_energy_in += taken.energy;
+        self.bites += 1;
+        // The same addend, at the same point, into the per-class split: so
+        // `sum(eaten_by_food) == eaten_organic_in` and `sum(bites_by_food) == bites`
+        // hold for every run, the way the respiration splits do.
+        self.bites_by_food[food.index()] += 1;
+        self.eaten_by_food[food.index()] += taken.organic;
+        taken
+    }
+
+    /// Material out of this layer and into the plant layer's pools, booked whichever way
+    /// it went.
+    ///
+    /// A triplet whose three numbers are all zero is not a deposit and the plant layer
+    /// refuses it; there is nothing to lose and nothing is booked. A triplet it refuses
+    /// for any *other* reason would otherwise strand material on a dead animal, so it is
+    /// booked out as `removed_*` instead — this layer never keeps an inert remainder.
+    pub(crate) fn book_deposit(&mut self, flora: &mut Flora, site: Site, kind: DepositKind, d: Taken) -> bool {
+        if d.organic <= 0.0 && d.mineral <= 0.0 && d.energy <= 0.0 {
+            return false;
+        }
+        let deposit = Deposit {
+            kind,
+            organic: d.organic.max(0.0),
+            mineral: d.mineral.max(0.0),
+            energy: d.energy.max(0.0),
+        };
+        if flora.deposit(site, deposit) {
+            self.deposited_organic_out += deposit.organic;
+            self.deposited_mineral_out += deposit.mineral;
+            self.deposited_energy_out += deposit.energy;
+            true
+        } else {
+            self.removed_organic_out += deposit.organic;
+            self.removed_mineral_out += deposit.mineral;
+            self.removed_energy_out += deposit.energy;
+            false
+        }
+    }
+
+    /// An animal leaving the world without a corpse takes **everything it holds**, the
+    /// escrowed offspring included: an unborn package is not left behind on an empty
+    /// face, and it is not a death, so it is not carrion either. **Removal is export**
+    /// (the minimal gut's repair 3 item 7): its stomach leaves with it, booked
+    /// `removed_*` (and `stomach_out`); only a death deposits a stomach.
+    pub(crate) fn book_removed(&mut self, a: &Animal) {
+        let fed = a.stomach.total();
+        self.stomach_out.organic += fed.organic;
+        self.stomach_out.mineral += fed.mineral;
+        self.stomach_out.energy += fed.energy;
+        self.removed_organic_out += a.stored_organic();
+        self.removed_mineral_out += a.stored_mineral();
+        self.removed_energy_out += a.stored_energy();
+        self.book_departure(a, Departure::Removed);
+    }
+
+    /// The one place a departure's cause is counted, so the totals and the per-lineage
+    /// split cannot drift: the same body books the same addend into both at the same
+    /// point, exactly as [`FaunaLedger::respired_out`]'s three splits do.
+    pub(crate) fn book_departure(&mut self, a: &Animal, cause: Departure) {
+        self.deaths_by_cause[cause.index()] += 1;
+        if let Some(founder) = a.founder {
+            self.deaths_by_founder_cause[founder.index()][cause.index()] += 1;
+        }
+    }
+}
+
+/// ECS-S8b CORE-SPLIT: placements that book introduced matter, on an apply or an edit's
+/// hold on the core ([`live::Apply`]).
+impl live::Apply<'_> {
+    /// [`Command::BuryClutch`]'s placement: `eggs` dormant eggs, one clutch each.
+    fn bury_clutch(&mut self, world: &World, site: Site, lineage: Founder, eggs: u32) -> bool {
+        let view = world.view();
+        let c = view.config;
+        if eggs == 0
+            || site.x >= c.width
+            || site.z >= c.depth
+            || site.y + 1 >= c.height
+            || !view.is_support(i64::from(site.x), site.y, site.z)
+        {
+            return false;
+        }
+        let sc = self.config.founder(lineage).core;
+        let rule = sc.reproduction;
+        if !(rule.mode == BirthMode::Eggs && rule.dormant && rule.egg_organic > 0.0) {
+            return false;
+        }
+        for _ in 0..eggs {
+            let organic = rule.egg_organic;
+            let mineral = sc.n_tissue * organic;
+            let energy = sc.energy_density * organic;
+            let serial = self.ledger.eggs_laid + self.ledger.eggs_buried;
+            let clutch = Clutch {
+                site,
+                count: 1,
+                organic,
+                mineral,
+                energy,
+                laid_tick: self.tick,
+                lineage,
+                dormancy: Some(Dormancy::draw(&self.config.predation, c.seed, serial, self.tick)),
+                wet_ticks: 0,
+                dry_ticks: 0,
+                face: None,
+                temperament: None,
+            };
+            self.clutches.push(clutch);
+            self.ledger_mut().eggs_buried += 1;
+            self.ledger_mut().introduced_organic_in += organic;
+            self.ledger_mut().introduced_mineral_in += mineral;
+            self.ledger_mut().introduced_energy_in += energy;
+        }
+        true
+    }
+
+    /// The arrival [`Self::introduce_body`] places: the new body, its founding booked
+    /// introduced; `None` (nothing booked) where the placement is refused.
+    #[allow(clippy::too_many_arguments)]
+    fn arrival(
+        &mut self,
+        world: &World,
+        site: Site,
+        species: Species,
+        founder: Option<Founder>,
+        body: f64,
+        reserve: Option<f64>,
+        heading_rad: f64,
+    ) -> Option<Animal> {
+        // COLONY C1: a colony body exists only anchored to its host
+        // ([`Fauna::introduce_colony`]); no walker's placement makes one.
+        if founder == Some(Founder::Colony) {
+            return None;
+        }
+        let view = world.view();
+        self.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
+        // A founder body is introduced under its **own** physiology: thresholds,
+        // densities and tissue mineral content come from the founder table, not from
+        // the placeholder species it shares a [`Species`] tag with.
+        let sc = match founder {
+            Some(f) => self.config.founder(f).core,
+            None => *self.config.species(species),
+        };
+        if !(body.is_finite() && body >= sc.body_min) {
+            return None;
+        }
+        if !heading_rad.is_finite() {
+            return None;
+        }
+        let reserve = reserve.unwrap_or_else(|| sc.reserve_of(body));
+        if !(reserve.is_finite() && (0.0..=sc.reserve_of(body)).contains(&reserve)) {
+            return None;
+        }
+        let organic = body + reserve;
+        let pose = Pose {
+            heading_rad,
+            ..Pose::at_site(site, view.config.voxel_m)
+        };
+        let animal = Animal {
+            id: self.ledger.births,
+            species,
+            site,
+            pose,
+            founder,
+            founder_state: FounderState::default(),
+            reproduction: ReproductionState::default(),
+            body,
+            reserve,
+            fuel: 0.0,
+            fuel_energy: 0.0,
+            mineral: sc.n_tissue * organic,
+            energy: sc.energy_density * organic,
+            age_ticks: 0,
+            // An introduced body arrives part way through a life, so a founding cohort
+            // does not age out together.
+            lifespan_ticks: draw_lifespan_ticks(
+                &self.config.life,
+                sc.lifespan_median_s,
+                self.ledger.births,
+                lifespan_salt(site, self.tick),
+                true,
+            ),
+            gut: Taken::default(),
+            n_pool: 0.0,
+            state: State::Resting,
+            mobility: crate::Mobility::default(),
+            wound: 0.0,
+            strike: None,
+            rest: None,
+            // It arrives still: it has not moved.
+            still_ticks: self.config.predation.still_after_ticks(),
+            speed_m_s: 0.0,
+            alert_ticks: 0,
+            attached: None,
+            last_bloom: None,
+            gut_seeds: GutSeedLots::default(),
+            pack: None,
+            homing_ticks: 0,
+            rest_ticks: 0,
+            doze: sleep::Doze::default(),
+            yielding: false,
+            hunkered: false,
+            stomach: Stomach::default(),
+            eating: false,
+            emergency: false,
+            bout: None,
+            hunt: crate::HuntMemory::default(),
+            mother: None,
+            // TEMPERAMENT: a founder or an arrival draws its dials fresh over the whole range.
+            temperament: crate::temperament::fresh(self.ledger.births, lifespan_salt(site, self.tick)),
+            intent: IntentRecord::default(),
+            kick: kick::KickState::default(),
+            stance: 0,
+            bite: LastBite::default(),
+            anchor: None,
+            colony: colony::ColonyStores::default(),
+        };
+        let mut animal = animal;
+        // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own
+        // first food (repair 2 item 3), at its own tissue's mineral and energy densities
+        // (so no yield up to 1 is mineral-limited), booked introduced with the rest of it.
+        if let Some(f) = founder {
+            let p = self.config.founder(f);
+            if let Some(food) = p.diet.foods().next() {
+                let organic = p.gut.s0 * p.gut.capacity(body);
+                if organic > 0.0 {
+                    animal.stomach.pools[food.index()] = Taken {
+                        organic,
+                        mineral: sc.n_tissue * organic,
+                        energy: sc.energy_density * organic,
+                    };
+                }
+            }
+        }
+        // A flyer on a face is perched on it (F1).
+        if founder.is_some_and(|f| self.config.founder(f).flight.is_some()) {
+            flight::perch_on_face(&mut animal, site);
+        }
+        self.ledger_mut().births += 1;
+        self.ledger_mut().introduced += 1;
+        if let (Some(r), Some(f)) = (self.census_readout_mut(), founder) {
+            r.introduced[f.index()] += 1;
+        }
+        let fed = animal.stomach.total();
+        self.ledger_mut().introduced_organic_in += organic + fed.organic;
+        self.ledger_mut().introduced_mineral_in += animal.mineral + fed.mineral;
+        self.ledger_mut().introduced_energy_in += animal.energy + fed.energy;
+        Some(animal)
+    }
+
 }

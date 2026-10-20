@@ -168,7 +168,7 @@ fn fill_stomach(fauna: &mut Fauna, id: u64) {
     a.stomach.pools[crate::Food::Carrion.index()] = new;
     a.eating = false;
     drop(a);
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += new.organic - old.organic;
     l.introduced_mineral_in += new.mineral - old.mineral;
     l.introduced_energy_in += new.energy - old.energy;

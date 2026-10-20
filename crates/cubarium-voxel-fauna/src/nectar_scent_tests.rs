@@ -172,7 +172,7 @@ fn indexed_plume_matches_complete_sources() {
     let mut world = plain_of_height(DayClock::default(), 806, 24);
     let flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(FaunaConfig::default());
-    fauna.config.scent.threshold = 0.0;
+    fauna.config_mut().scent.threshold = 0.0;
     let ring = f64::from(world.config().width) * world.config().voxel_m;
     let flowers: Vec<_> = (0..96)
         .map(|i| {

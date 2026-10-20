@@ -96,7 +96,7 @@ fn pack_world() -> (cubarium_voxel::World, Fauna, u64) {
 }
 
 fn set_inheritance(fauna: &mut Fauna, f: Founder, nudge_sd: f64, fresh_share: f64, inherit: bool) {
-    let t = &mut fauna.config.founders[f.index()].temperament;
+    let t = &mut fauna.config_mut().founders[f.index()].temperament;
     t.nudge_sd = nudge_sd;
     t.fresh_share = fresh_share;
     t.inherit = inherit;

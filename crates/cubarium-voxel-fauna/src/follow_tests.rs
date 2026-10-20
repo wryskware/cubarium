@@ -301,7 +301,7 @@ fn lost_scene(memory_s: f64) -> f64 {
     steps(&mut f, &w, &mut flora, 20);
     assert!(f.side().mother_seen.contains_key(&y), "fixture: it has sensed her");
     let x0 = animal(&f, y).pose.x;
-    f.config.founders[SP.index()].senses = SenseTable { live: true, ..SenseTable::default() };
+    f.config_mut().founders[SP.index()].senses = SenseTable { live: true, ..SenseTable::default() };
     place(&mut f, m, 1.0, LANE_Z, EAST);
     steps(&mut f, &w, &mut flora, 60);
     animal(&f, y).pose.x - x0

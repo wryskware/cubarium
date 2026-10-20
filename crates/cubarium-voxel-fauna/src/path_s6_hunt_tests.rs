@@ -108,7 +108,7 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
         assert!(dx.hypot(dz) > 4.0 * dstar, "fixture: the lanternjaw is not beside the flower");
         for (radius, found) in [(dstar, true), (under(dstar), false)] {
             let mut f = fauna.clone();
-            f.config.founders[Founder::Lanternjaw.index()].flower_ambush_m = radius;
+            f.config_mut().founders[Founder::Lanternjaw.index()].flower_ambush_m = radius;
             let got = f.lane(|cx| flower_ambush(cx, i, &view));
             if found {
                 assert!(got.is_some_and(|act| act.forward != 0.0 || act.turn != 0.0), "{what}: radius {radius}: a travel toward the goal");
@@ -179,7 +179,7 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
         assert!(at_or_over.1 - dstar <= 1e-12 * dstar && dstar - below.1 <= 1e-12 * dstar, "{what}: fixture: reaches {at_or_over:?} {below:?} about {dstar}");
         for ((frac, _), found) in [(at_or_over, true), (below, false)] {
             let mut f = fauna.clone();
-            let h = f.config.founders[SP.index()].hunter.as_mut().expect("a hunter");
+            let h = f.config_mut().founders[SP.index()].hunter.as_mut().expect("a hunter");
             h.jaw_forward_length_fraction = 0.0;
             h.strike_reach_length_fraction = frac;
             let reach = (h.jaw_forward_length_fraction + h.strike_reach_length_fraction) * len;

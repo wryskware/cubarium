@@ -329,7 +329,7 @@ fn the_stalker_freezes_while_its_prey_looks_up() {
     let pk = c.founders[VH.index()].pack.expect("a pack lineage");
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
-    fauna.config.founders[VH.index()].pack = Some(crate::Pack { stalk_freeze: true, ..pk });
+    fauna.config_mut().founders[VH.index()].pack = Some(crate::Pack { stalk_freeze: true, ..pk });
     let vh = body(&mut fauna, &world, VH, 1.0, EAST, 0.0);
     let d = pk.commit_m + 1.0;
     let g = body(&mut fauna, &world, GRAZER, 1.0 + d, EAST, 0.0);

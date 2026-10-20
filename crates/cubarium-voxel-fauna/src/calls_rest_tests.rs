@@ -182,7 +182,7 @@ fn each_loftstrider_call_is_heard_in_range_muffled_behind_rock_and_unheard_beyon
         let mut f = Fauna::new(c.clone());
         f.set_births_enabled(false);
         f.world_geometry = Some((48.0 * VOXEL_M, VOXEL_M));
-        f.config.founders[LS.index()].calls.range_m = 2.0;
+        f.config_mut().founders[LS.index()].calls.range_m = 2.0;
         let caller = body(&mut f, &open, LS, 1.0, EAST, 0.0);
         let far = body(&mut f, &open, LS, 4.0, EAST, 0.0);
         let close = body(&mut f, &open, LS, 2.5, EAST, 0.0);

@@ -770,7 +770,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     // The stay-on-food readout: a heuristic body holding still to feed.
     if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
-        fauna.claim(move |f| f.ledger.feed_still_ticks_by_founder[founder.index()] += 1);
+        fauna.claim(move |f| f.ledger_mut().feed_still_ticks_by_founder[founder.index()] += 1);
     }
     // TWO-LAYER staged scenes (`Fauna::force_own`): a forced body holds its controller's
     // own answer over every heuristic-layer override above; the physical ways out below
@@ -1003,9 +1003,9 @@ pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed:
     let p = cadence.at(seed, a.id, fauna.layer().tick);
     let paused = p.paused;
     fauna.defer(move |f| {
-        f.ledger.paced_ticks_by_founder[founder.index()] += period;
+        f.ledger_mut().paced_ticks_by_founder[founder.index()] += period;
         if paused {
-            f.ledger.paused_ticks_by_founder[founder.index()] += period;
+            f.ledger_mut().paused_ticks_by_founder[founder.index()] += period;
         }
     });
     if p.paused {
@@ -1145,7 +1145,7 @@ pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
         return;
     }
     if fauna.animal(i).mobility.retract_ticks == 0 {
-        fauna.defer(|f| f.ledger.retracts += 1);
+        fauna.defer(|f| f.ledger_mut().retracts += 1);
     }
     let m = &mut fauna.me_mut(i).mobility;
     m.retract_ticks = m.retract_ticks.max(crate::Hunter::ticks(am.retract_hold_s));

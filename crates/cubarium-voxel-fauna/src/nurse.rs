@@ -316,10 +316,11 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
         }
     });
     // The serial apply, mother by mother in id order, as the roster loop booked them.
+    let mut fauna = bodies.apply(fauna);
     for (_, t) in given {
-        crate::step::book_provision_loss(fauna, t.lost_organic, t.lost_energy);
+        crate::step::book_provision_loss(fauna.ledger_mut(), t.lost_organic, t.lost_energy);
         if let Some(f) = t.founder {
-            let l = &mut fauna.ledger;
+            let l = fauna.ledger_mut();
             l.nursed_given_by_founder[f.index()] += t.given;
             l.nursed_received_by_founder[f.index()] += t.organic;
             l.provision_by_founder[f.index()] += t.given;

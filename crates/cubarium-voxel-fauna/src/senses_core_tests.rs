@@ -319,7 +319,7 @@ fn scent_does_not_cross_a_wall_but_crosses_a_connected_ledge() {
     for rise in [step_vox + 4, step_vox.max(1)] {
         let world = walled(32, &[(0.0, 0.5, step_vox + 4), (5.0, 5.5, rise)], 8);
         let mut fauna = Fauna::new(config(table(0.0, 90.0, 0.0, 0.0)));
-        fauna.config.founders[PREY.index()].senses.scent = Some(ScentChannel::Grazer);
+        fauna.config_mut().founders[PREY.index()].senses.scent = Some(ScentChannel::Grazer);
         body(&mut fauna, &world, PREY, 3.0, LANE_Z, 0.0);
         settle(&mut fauna, &world, &flora, 200);
         assert!(level(&fauna, &world, ScentChannel::Grazer, 4.0) > 0.0, "the pen holds its scent");
@@ -352,7 +352,7 @@ fn scent_follows_mass_and_its_gradient_points_to_the_source() {
     assert!((ratio - want).abs() < 1e-9, "deposit by mass: {ratio} against {want}");
 
     let mut fauna = Fauna::new(config(table(0.0, 90.0, 0.0, 0.0)));
-    fauna.config.founders[PREY.index()].senses.scent = Some(ScentChannel::Grazer);
+    fauna.config_mut().founders[PREY.index()].senses.scent = Some(ScentChannel::Grazer);
     body(&mut fauna, &world, PREY, 2.5, LANE_Z, 0.0);
     settle(&mut fauna, &world, &flora, 60);
     let receptor = body(&mut fauna, &world, Founder::Lanternjaw, 4.0, LANE_Z, 0.0);

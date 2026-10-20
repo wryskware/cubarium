@@ -506,8 +506,8 @@ fn herd_config_readouts_and_vigil_state_survive_a_postcard_round_trip() {
     sense(&mut f, &w);
     respond(&mut f, &w, &flora, g);
     let k = GRAZER.index();
-    f.ledger.vigil.runs_to_hunker[k] = 4;
-    f.ledger.vigil.grazer_kills_by_posture[VH.index()] = [1, 2, 3, 4, 5];
+    f.ledger_mut().vigil.runs_to_hunker[k] = 4;
+    f.ledger_mut().vigil.grazer_kills_by_posture[VH.index()] = [1, 2, 3, 4, 5];
     let back = Fauna::load(&f.save()).expect("round trip");
     assert_eq!(back.config.founder(GRAZER).hunker, f.config.founder(GRAZER).hunker);
     assert_eq!(back.ledger.vigil, f.ledger.vigil);

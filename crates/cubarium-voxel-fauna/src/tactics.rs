@@ -1468,10 +1468,10 @@ fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, pick: &Pi
             p.chase_since_tick = now;
             p.target_site = Some(pick.track.face());
         }
-        fauna.ledger.pack_chases += 1;
+        fauna.ledger_mut().pack_chases += 1;
         for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
             if pick.track.modes & bit != 0 {
-                fauna.ledger.pack_chases_by_sense[k] += 1;
+                fauna.ledger_mut().pack_chases_by_sense[k] += 1;
             }
         }
         fauna.log_pack_event(crate::PackEvent::ChaseStart {
@@ -1498,9 +1498,9 @@ fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64, w
     }
     let now = fauna.tick;
     match why {
-        crate::ChaseEnd::BrokeOff => fauna.ledger.pack_break_offs += 1,
-        crate::ChaseEnd::Lost => fauna.ledger.pack_targets_lost += 1,
-        crate::ChaseEnd::Killed => fauna.ledger.pack_chase_kills += 1,
+        crate::ChaseEnd::BrokeOff => fauna.ledger_mut().pack_break_offs += 1,
+        crate::ChaseEnd::Lost => fauna.ledger_mut().pack_targets_lost += 1,
+        crate::ChaseEnd::Killed => fauna.ledger_mut().pack_chase_kills += 1,
         _ => {}
     }
     if let Some(p) = fauna.pack_mut(own) {
@@ -1557,7 +1557,7 @@ fn bookkeep_take(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64) 
     let Some(l) = lineage_of(fauna, tid) else { return };
     let held = memory(fauna, me).target.and_then(|t| lineage_of(fauna, t)) == Some(l);
     if !held && !pack_holds(fauna, own, me, l) {
-        fauna.ledger.pack_hunts_by_prey[l] += 1;
+        fauna.ledger_mut().pack_hunts_by_prey[l] += 1;
     }
 }
 
@@ -1567,7 +1567,7 @@ fn bookkeep_take(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64) 
 fn bookkeep_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, lineage: usize) {
     let me = fauna.animals[i].id;
     if lineage < crate::Founder::COUNT && !pack_holds(fauna, own, me, lineage) {
-        fauna.ledger.pack_standoffs_by_prey[lineage] += 1;
+        fauna.ledger_mut().pack_standoffs_by_prey[lineage] += 1;
     }
 }
 
@@ -1831,7 +1831,7 @@ pub(crate) fn tactic(
         return Some(Actions::REST);
     }
     if hungry {
-        fauna.ledger.pack_hungry_samples += 1;
+        fauna.ledger_mut().pack_hungry_samples += 1;
     }
 
     // ---- the hunt in hand: killed, lost, given up.
@@ -2037,7 +2037,7 @@ pub(crate) fn tactic(
         if let Some(p) = pick {
             if p.assess.in_group && p.assess.value >= tac.test_floor {
                 // A group: test it.
-                fauna.ledger.hound_tests += 1;
+                fauna.ledger_mut().hound_tests += 1;
                 bookkeep_take(fauna, i, own, p.track.id);
                 let mm = fauna.side.hounds.entry(id).or_default();
                 mm.target = Some(p.track.id);
@@ -2220,7 +2220,7 @@ fn start_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([k.x, k.z], |q| [q.x, q.z]);
     fauna.side.hounds.insert(a.id, mem);
-    fauna.ledger.hound_give_ups += 1;
+    fauna.ledger_mut().hound_give_ups += 1;
     bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
     bookkeep_end(fauna, i, own, tid, why.chase_end());
     let call = call_kind(fauna, i, REGROUP_HOWL);
@@ -2329,7 +2329,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
     });
     // One that bolts and is worth it is taken at once (selection by pursuit).
     if let Some(q) = best.filter(|q| q.assess.value >= tac.commit_value && (q.assess.fleeing || !q.assess.in_group)) {
-        fauna.ledger.hound_test_commits += 1;
+        fauna.ledger_mut().hound_test_commits += 1;
         commit(fauna, i, own, &q, tac);
         return chase(fauna, i, view, own, tac, pk, h, geometry, memory(fauna, a.id)).unwrap_or(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
     }
@@ -2369,7 +2369,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
             if since >= tac.test_rush_s {
                 match best.filter(|q| q.assess.value >= tac.commit_value) {
                     Some(q) => {
-                        fauna.ledger.hound_test_commits += 1;
+                        fauna.ledger_mut().hound_test_commits += 1;
                         commit(fauna, i, own, &q, tac);
                         return chase(fauna, i, view, own, tac, pk, h, geometry, memory(fauna, a.id)).unwrap_or(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
                     }
@@ -2385,7 +2385,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
                         mem.gave_up_tick = now;
                         mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
                         fauna.side.hounds.insert(a.id, mem);
-                        fauna.ledger.hound_give_ups += 1;
+                        fauna.ledger_mut().hound_give_ups += 1;
                         bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
                         bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
                         let call = call_kind(fauna, i, REGROUP_HOWL);

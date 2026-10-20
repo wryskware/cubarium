@@ -300,7 +300,7 @@ fn a_grown_loftstrider_does_not_flee_a_pair_of_hounds_and_a_lone_calf_still_runs
 fn an_adult_watches_a_still_hound_moves_off_from_one_approaching_at_range_and_guards_one_inside_guard_m() {
     let (w, mut f) = world(5);
     // No charge: this case reads the guard's stand (the charge is step 3's case).
-    f.config.founders[LS.index()].defence.charge_m = 0.0;
+    f.config_mut().founders[LS.index()].defence.charge_m = 0.0;
     let dd = d(&f);
     let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
     // Still, at range: watch, facing it.
@@ -495,8 +495,8 @@ fn kick_of(f: &Fauna) -> crate::kick::Kick {
 /// neither dodging nor healing.
 fn kick_scene(seed: u64, ahead_m: f64) -> (World, Fauna, u64, u64) {
     let (w, mut f) = world(seed);
-    f.config.founders[CH.index()].agility = 0.0;
-    f.config.predation.wound_heal_per_s = 0.0;
+    f.config_mut().founders[CH.index()].agility = 0.0;
+    f.config_mut().predation.wound_heal_per_s = 0.0;
     let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
     let vh = hound(&mut f, &w, 20.0 + ahead_m, MID_Z, WEST);
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
@@ -586,8 +586,8 @@ fn a_guard_charges_a_hound_near_its_post_and_does_not_kick_one_behind_it() {
 fn bite_case(dodge: bool) -> (Phase, u64, f64) {
     let (w, mut f) = world(13);
     let mut flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
-    f.config.predation.awareness_sensed = 1.0;
-    f.config.founders[LS.index()].agility = if dodge { 1.0 } else { 0.0 };
+    f.config_mut().predation.awareness_sensed = 1.0;
+    f.config_mut().founders[LS.index()].agility = if dodge { 1.0 } else { 0.0 };
     let h = f.config.founder(CH).active_hunter().expect("a hunter");
     let vh = hound(&mut f, &w, 10.0, MID_Z, EAST);
     animal_mut(&mut f, vh).eating = true;
@@ -729,7 +729,7 @@ fn make_young(f: &mut Fauna, id: u64) {
 /// young; `meet`: the lineage's `defence.meet_young`.
 fn young_hound_case(young: bool, meet: bool) -> (Option<&'static str>, bool, Option<&'static str>) {
     let (w, mut f, adult, vh) = kick_scene(31, 0.0);
-    f.config.founders[LS.index()].defence.meet_young = meet;
+    f.config_mut().founders[LS.index()].defence.meet_young = meet;
     if young {
         make_young(&mut f, vh);
     }
@@ -765,11 +765,11 @@ fn a_young_looking_hound_is_no_threat_the_defence_meets_unless_switched_on() {
 /// hound is not closing: `kick_not_closing` on, so only the intent gate decides.
 fn watched_in_reach(any: bool) -> (Option<&'static str>, bool) {
     let (w, mut f, adult, vh) = kick_scene(32, 0.0);
-    f.config.founders[LS.index()].defence.kick_any_intent = any;
-    f.config.founders[LS.index()].defence.kick_not_closing = true;
+    f.config_mut().founders[LS.index()].defence.kick_any_intent = any;
+    f.config_mut().founders[LS.index()].defence.kick_not_closing = true;
     // LS-CALM: with `keep_m` the still hound is moved off, not watched; this case reads the
     // kick's intent gate in watch.
-    f.config.founders[LS.index()].defence.keep_m = 0.0;
+    f.config_mut().founders[LS.index()].defence.keep_m = 0.0;
     let ahead = in_reach(&f, adult, vh);
     assert!(ahead > f.config.predation.still_threat_near_m, "the premise: a still hound in reach reads as watched");
     place(&mut f, vh, 20.0 + ahead, MID_Z, WEST);
@@ -794,7 +794,7 @@ fn the_aimed_kick_is_guards_alone_unless_switched_to_any_intent() {
 /// `defence.kick_not_closing` as given: (the intent it holds, the hound its aimed kick took).
 fn closing_case(moving: bool, heading: f64, calf: bool, not_closing: bool) -> (Option<&'static str>, Option<u64>) {
     let (w, mut f, adult, vh) = kick_scene(33, 0.0);
-    f.config.founders[LS.index()].defence.kick_not_closing = not_closing;
+    f.config_mut().founders[LS.index()].defence.kick_not_closing = not_closing;
     let ahead = in_reach(&f, adult, vh);
     place(&mut f, vh, 20.0 + ahead, MID_Z, heading);
     let side = (20.0, MID_Z + 0.5 * (d(&f).guard_m + in_reach(&f, adult, vh) + kick_of(&f).reach_m));

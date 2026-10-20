@@ -357,9 +357,9 @@ fn a_calm_young_sets_off_at_its_chance_and_never_as_an_infant_or_under_threat() 
         };
         let (mother, calf) = family(&mut f, &w, founder, 10.0, 2.0, 0.3, 0.5 * (start + end));
         // The goal's distance fits the 40 m ring unwrapped (the defaults may not).
-        f.config.founders[founder.index()].young.excursion_m = 0.25 * RING;
+        f.config_mut().founders[founder.index()].young.excursion_m = 0.25 * RING;
         // A certain chance: it sets off, toward a goal, recorded.
-        f.config.founders[founder.index()].young.excursion_per_h = [1e9, 1e9];
+        f.config_mut().founders[founder.index()].young.excursion_per_h = [1e9, 1e9];
         let go = run_excursion(&mut f, calf).expect("it sets off");
         let e = f.excursion_of(calf).expect("under way");
         assert!(go.forward > 0.0 || go.turn != 0.0);
@@ -373,13 +373,13 @@ fn a_calm_young_sets_off_at_its_chance_and_never_as_an_infant_or_under_threat() 
         }
         // No chance: it never sets off.
         f.side_mut(|s| { s.excursions.clear(); });
-        f.config.founders[founder.index()].young.excursion_per_h = [0.0, 0.0];
+        f.config_mut().founders[founder.index()].young.excursion_per_h = [0.0, 0.0];
         for _ in 0..50 {
             f.tick += 1;
             assert!(run_excursion(&mut f, calf).is_none());
         }
         // Under threat it never sets off, whatever the chance.
-        f.config.founders[founder.index()].young.excursion_per_h = [1e9, 1e9];
+        f.config_mut().founders[founder.index()].young.excursion_per_h = [1e9, 1e9];
         let vh = introduce(&mut f, &w, Founder::Chorister, StartingStores::FULL);
         place(&mut f, vh, 25.0, MID_Z, WEST);
         sees(&mut f, calf, &[(mother, class::KIN, false), (vh, class::THREAT, false)]);
@@ -395,7 +395,7 @@ fn a_calm_young_sets_off_at_its_chance_and_never_as_an_infant_or_under_threat() 
     // A seedporter infant before weaning never sets off, whatever the chance.
     let (w, mut f) = world(6);
     let n = f.config.founder(SP).nursing;
-    f.config.founders[SP.index()].young.excursion_per_h = [1e9, 1e9];
+    f.config_mut().founders[SP.index()].young.excursion_per_h = [1e9, 1e9];
     let (_, infant) = family(&mut f, &w, SP, 10.0, 0.3, 0.3, 0.5 * n.weaning_age_s);
     for _ in 0..50 {
         f.tick += 1;
@@ -473,7 +473,7 @@ fn an_older_young_walks_on_out_of_sight_until_its_lost_time_which_kin_in_sense_r
         // `lost_s` from none at the roam's start to the excursion's whole time at independence;
         // the calf is midway through its roam, so its lost time is half the excursion's.
         let set = |f: &mut Fauna| {
-            let y = &mut f.config.founders[founder.index()].young;
+            let y = &mut f.config_mut().founders[founder.index()].young;
             y.lost_s = [0.0, y.excursion_s];
         };
         let half = 0.5 * config().founder(founder).young.excursion_s;

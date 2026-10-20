@@ -170,9 +170,9 @@ fn clutch(c: FaunaConfig, s: Site) -> Fauna {
         face: None,
         temperament: None,
     };
-    f.ledger.introduced_organic_in += egg.organic;
-    f.ledger.introduced_mineral_in += egg.mineral;
-    f.ledger.introduced_energy_in += egg.energy;
+    f.ledger_mut().introduced_organic_in += egg.organic;
+    f.ledger_mut().introduced_mineral_in += egg.mineral;
+    f.ledger_mut().introduced_energy_in += egg.energy;
     f.clutches.push(egg);
     f
 }
@@ -234,11 +234,11 @@ fn drowning_is_strictly_past_the_configured_duration_and_closes_all_books() {
     });
     let limit = (f.config.founder(SN).amphibious.unwrap().egg_drown_s / DT).round() as u32;
     for _ in 0..limit {
-        shore_eggs(&mut f, &w.view(), &mut flora);
+        shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     }
     assert_eq!(f.clutches[0].wet_ticks, limit);
     assert_eq!(f.ledger.eggs_died, 0);
-    shore_eggs(&mut f, &w.view(), &mut flora);
+    shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     assert!(f.clutches.is_empty());
     assert_eq!(
         f.ledger.eggs_drowned_by_founder[SN.index()],
@@ -263,10 +263,10 @@ fn drying_is_strictly_past_the_configured_duration_and_closes_all_books() {
     });
     let limit = (f.config.founder(SN).amphibious.unwrap().egg_dry_s / DT).round() as u32;
     for _ in 0..limit {
-        shore_eggs(&mut f, &w.view(), &mut flora);
+        shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     }
     assert_eq!(f.clutches[0].dry_ticks, limit);
-    shore_eggs(&mut f, &w.view(), &mut flora);
+    shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     assert!(f.clutches.is_empty());
     assert_eq!(
         f.ledger.eggs_dried_by_founder[SN.index()],
@@ -286,7 +286,7 @@ fn a_safe_tick_resets_both_consecutive_egg_clocks() {
     f.clutches[0].wet_ticks = 3;
     f.clutches[0].dry_ticks = 3;
     let mut flora = Flora::new(FloraConfig::default());
-    shore_eggs(&mut f, &w.view(), &mut flora);
+    shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     assert_eq!((f.clutches[0].wet_ticks, f.clutches[0].dry_ticks), (0, 0));
     ledgers(&f, &flora);
 }
@@ -295,14 +295,14 @@ fn a_safe_tick_resets_both_consecutive_egg_clocks() {
 fn wet_exposure_clears_dry_clock_and_cannot_count_as_both() {
     let w = shore();
     let mut f = clutch(cfg(), site(5));
-    f.config.founders[SN.index()]
+    f.config_mut().founders[SN.index()]
         .amphibious
         .as_mut()
         .unwrap()
         .egg_dry_moisture = 1.0;
     f.clutches[0].dry_ticks = 3;
     let mut flora = Flora::new(FloraConfig::default());
-    shore_eggs(&mut f, &w.view(), &mut flora);
+    shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     assert_eq!((f.clutches[0].wet_ticks, f.clutches[0].dry_ticks), (1, 0));
 }
 
@@ -314,7 +314,7 @@ fn disabling_shore_egg_site_restores_no_shore_mortality() {
     let mut f = clutch(c, site(5));
     let mut flora = Flora::new(FloraConfig::default());
     for _ in 0..8 {
-        shore_eggs(&mut f, &w.view(), &mut flora);
+        shore_eggs(&mut f.edit_core(), &w.view(), &mut flora);
     }
     assert_eq!(f.clutches.len(), 1);
     assert_eq!(f.clutches[0].wet_ticks, 0);
@@ -414,13 +414,13 @@ fn graze_give_up_zero_disables_the_reflex_on_a_refuge_only_shore() {
     let mut flora = film(&w);
     assert!(flora.take_film(site(6), 1e6).is_some());
     assert_eq!(flora.view().edible_film_at(site(6)), 0.0);
-    f.config.founders[SN.index()]
+    f.config_mut().founders[SN.index()]
         .amphibious
         .as_mut()
         .unwrap()
         .graze_give_up = 0.0;
     assert!(f.lane(|cx| graze_reflex(cx, 0, &w.view(), &flora.view(), &sky())).is_none());
-    f.config.founders[SN.index()]
+    f.config_mut().founders[SN.index()]
         .amphibious
         .as_mut()
         .unwrap()
@@ -603,7 +603,7 @@ fn places_film_and_shore_egg_point_at_the_reflexes_faces() {
             if s != target { flora.take_film(s, 1e6); }
         }
     }
-    let p = &mut f.config.founders[SN.index()];
+    let p = &mut f.config_mut().founders[SN.index()];
     p.senses.sight_m = 4.0;
     p.senses.sight_night_m = 4.0;
     p.senses.sight_still_fraction = 1.0;

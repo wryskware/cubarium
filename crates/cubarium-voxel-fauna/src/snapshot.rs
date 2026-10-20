@@ -280,7 +280,7 @@ pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
-        config: cubarium_voxel::savedoc::to_doc(&fauna.config),
+        config: cubarium_voxel::savedoc::to_doc(&*fauna.config),
         fauna: fauna.core(),
         bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: fauna.controllers.memories(),
@@ -315,7 +315,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             let mut core = env.fauna;
-            *core.config = config;
+            core.config = std::sync::Arc::new(config);
             // ECS-S8b: the bodies and their side state into the roster before the layer is made
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
@@ -651,7 +651,7 @@ mod tests {
         let mut fauna = Fauna::new(FaunaConfig::default());
         let before = encode(&fauna);
         fauna.set_census_readout(true);
-        let r = fauna.census_readout.as_mut().unwrap();
+        let r = fauna.census_readout_mut().as_mut().unwrap();
         r.introduced[0] = 2;
         r.organic_given[0] = 0.25;
         r.predation.push(crate::CensusPredation { prey_id: 1, predator: crate::Founder::Lanternjaw,
@@ -729,7 +729,7 @@ mod tests {
 
     fn layer_with(config: FaunaConfig, animals: Vec<Animal>, births: u64) -> Fauna {
         let mut fauna = Fauna::new(config);
-        fauna.ledger = FaunaLedger {
+        *fauna.ledger_mut() = FaunaLedger {
             births,
             ..FaunaLedger::default()
         };
@@ -829,8 +829,8 @@ mod tests {
         let mut fauna = layer(vec![body], 1);
         fauna.set_policy_driven(crate::Founder::Browser, true);
         fauna.set_policy_digest(crate::Founder::Browser, 0xdead_beef_cafe_1234);
-        fauna.ledger.bites_by_founder[crate::Founder::Browser.index()] = 3;
-        fauna.ledger.assimilated_by_founder[crate::Founder::Browser.index()] = 2.5e-4;
+        fauna.ledger_mut().bites_by_founder[crate::Founder::Browser.index()] = 3;
+        fauna.ledger_mut().assimilated_by_founder[crate::Founder::Browser.index()] = 2.5e-4;
         // A mind installed before the save is not part of the save.
         assert!(fauna.set_controller(
             0,

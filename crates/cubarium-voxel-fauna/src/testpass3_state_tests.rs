@@ -186,12 +186,12 @@ fn postcard_preserves_fall_wound_and_every_drop_ledger() {
     let i = introduce(&mut f, &w, Founder::Seedporter, 8, 6);
     f.body_mut(f.animals()[i].id).wound = 0.375;
     let k = Founder::Seedporter.index();
-    f.ledger.drops_by_founder[k] = 3;
-    f.ledger.drop_m_by_founder[k] = 0.9;
-    f.ledger.drop_wound_by_founder[k] = 0.2;
+    f.ledger_mut().drops_by_founder[k] = 3;
+    f.ledger_mut().drop_m_by_founder[k] = 0.9;
+    f.ledger_mut().drop_wound_by_founder[k] = 0.2;
     // A fall departure is represented by both the total and lineage counts.
-    f.ledger.deaths_by_cause[Departure::Fell.index()] = 2;
-    f.ledger.deaths_by_founder_cause[k][Departure::Fell.index()] = 2;
+    f.ledger_mut().deaths_by_cause[Departure::Fell.index()] = 2;
+    f.ledger_mut().deaths_by_founder_cause[k][Departure::Fell.index()] = 2;
     let back = Fauna::load(&f.save()).unwrap();
     assert_eq!(back.animals(), f.animals());
     assert_eq!(back.ledger, f.ledger);
@@ -214,8 +214,8 @@ fn postcard_preserves_both_consecutive_clutch_clocks() {
         face: None,
         temperament: None,
     });
-    f.ledger.eggs_drowned_by_founder[Founder::RippleSnail.index()] = 3;
-    f.ledger.eggs_dried_by_founder[Founder::RippleSnail.index()] = 4;
+    f.ledger_mut().eggs_drowned_by_founder[Founder::RippleSnail.index()] = 3;
+    f.ledger_mut().eggs_dried_by_founder[Founder::RippleSnail.index()] = 4;
     let back = Fauna::load(&f.save()).unwrap();
     assert_eq!(back.clutches, f.clutches);
     assert_eq!(back.ledger, f.ledger);

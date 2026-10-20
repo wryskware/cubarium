@@ -496,12 +496,12 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     fauna.last_rain_tick = Some(321);
     let pack_id = fauna.packs()[0].id;
     fauna.pack_mut(pack_id).unwrap().shunned = [(g, 2000), (snail, 1500), (0, 0), (0, 0)];
-    fauna.ledger.vigil.opens[0] = 3;
-    fauna.ledger.vigil.glances[0] = 4;
-    fauna.ledger.pack_break_offs = 5;
-    fauna.ledger.stalled_visits[BW.index()] = 6;
-    fauna.ledger.naive_kills[LJ.index()][BW.index()] = 7;
-    fauna.ledger.winded_by_founder[Founder::Chorister.index()] = 8;
+    fauna.ledger_mut().vigil.opens[0] = 3;
+    fauna.ledger_mut().vigil.glances[0] = 4;
+    fauna.ledger_mut().pack_break_offs = 5;
+    fauna.ledger_mut().stalled_visits[BW.index()] = 6;
+    fauna.ledger_mut().naive_kills[LJ.index()][BW.index()] = 7;
+    fauna.ledger_mut().winded_by_founder[Founder::Chorister.index()] = 8;
 
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("a live layer's own bytes load");
     assert_eq!(back.config, fauna.config, "the config's new knobs");

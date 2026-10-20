@@ -94,9 +94,9 @@ fn a_full_lanternjaw_rests_awake_at_its_basal_upkeep() {
         food.mineral += 0.05 * extra;
         food.energy += 2.0 * extra;
         drop(a);
-        fauna.ledger.introduced_organic_in += extra;
-        fauna.ledger.introduced_mineral_in += 0.05 * extra;
-        fauna.ledger.introduced_energy_in += 2.0 * extra;
+        fauna.ledger_mut().introduced_organic_in += extra;
+        fauna.ledger_mut().introduced_mineral_in += 0.05 * extra;
+        fauna.ledger_mut().introduced_energy_in += 2.0 * extra;
     }
     fauna.step_with(&world, &mut flora, 1);
     let a = animal(&fauna, lj);
@@ -136,9 +136,9 @@ fn the_ambush_heuristic_eats_a_carcass_to_the_full_event() {
         let s = a.stomach.total();
         a.stomach = crate::Stomach::default();
         drop(a);
-        fauna.ledger.introduced_organic_in -= s.organic;
-        fauna.ledger.introduced_mineral_in -= s.mineral;
-        fauna.ledger.introduced_energy_in -= s.energy;
+        fauna.ledger_mut().introduced_organic_in -= s.organic;
+        fauna.ledger_mut().introduced_mineral_in -= s.mineral;
+        fauna.ledger_mut().introduced_energy_in -= s.energy;
     }
     let site = animal(&fauna, lj).site;
     assert!(flora.deposit(

@@ -69,7 +69,7 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         n_pool_step(fauna, bodies, threads);
         heal(fauna, bodies, threads);
         // The dormant eggs are the clutches', not bodies: either mode.
-        egg_upkeep(fauna);
+        egg_upkeep(&mut bodies.apply(fauna));
         let matured = grow(fauna, bodies, threads);
         // ECS-S2: the voids and nursing before dispersal and the drop-offs (they were after
         // them), so they share the component-mode run.
@@ -144,7 +144,7 @@ pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         fauna.side.drop_plans.remove(&a.id);
         fauna.side.wading.remove(&a.id);
         fauna.side.flushes.remove(&a.id);
-        fauna.book_removed(a);
+        fauna.ledger_mut().book_removed(a);
         fauna.free_riders(a, Some(view));
     }
 }

@@ -1213,7 +1213,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
         let struck = a.wound > v.wound_seen + 1e-12;
         v.wound_seen = a.wound;
         if let Some(kind) = crate::calls::heuristic_calls_own(fauna, ts, struck, ring) {
-            fauna.claim(move |f| f.ledger.vigil.calls[k][kind] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.calls[k][kind] += 1);
         }
     }
     let kin = if hk.enabled { kin_of(&fauna.config, &a, &p, now, ring) } else { None };
@@ -1221,7 +1221,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
     if herd && !v.hunkered {
         let run = Vigilance { flee_start_m: hk.run_start_m, ..vg };
         if flight(&mut v, &run, &a, &th, need, now, ring) {
-            fauna.claim(move |f| f.ledger.vigil.flees[k] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.flees[k] += 1);
         }
     }
     let mut bunch = None;
@@ -1243,7 +1243,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
                 if walk_clear(fauna, view, &a, (dx, dz)) {
                     bunch = Some(head(&a, dx.atan2(dz), 1.0, 0.0));
                     if now >= v.bolt_until {
-                        fauna.claim(move |f| f.ledger.vigil.bunches[k] += 1);
+                        fauna.claim(move |f| f.ledger_mut().vigil.bunches[k] += 1);
                     }
                     v.bolt_until = now + ticks(vg.alarm_bolt_s).max(1);
                     v.bolt_heading = dx.atan2(dz);
@@ -1252,14 +1252,14 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
         }
         if !v.hunkered && (!herd || adult) && cond >= hk.min_condition && caught && bunch.is_none() {
             if herd && p.vigil.running(now) {
-                fauna.claim(move |f| f.ledger.vigil.runs_to_hunker[k] += 1);
+                fauna.claim(move |f| f.ledger_mut().vigil.runs_to_hunker[k] += 1);
             }
             v.hunkered = true;
             v.hunker_close = now;
             v.pry = 0.0;
             v.fleeing = false;
             v.bolt_until = now;
-            fauna.claim(move |f| f.ledger.vigil.hunkers[k] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.hunkers[k] += 1);
         }
         if v.hunkered {
             if th.iter().any(|t| t.pressing && t.d <= leave) {
@@ -1283,14 +1283,14 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
     } else {
         v.hunkered = false;
         if flight(&mut v, &vg, &a, &th, need, now, ring) {
-            fauna.claim(move |f| f.ledger.vigil.flees[k] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.flees[k] += 1);
         }
     }
     if p.vigil.hunkered && !v.hunkered && now < p.vigil.opened_until {
-        fauna.claim(move |f| f.ledger.vigil.open_exits[k] += 1);
+        fauna.claim(move |f| f.ledger_mut().vigil.open_exits[k] += 1);
     }
     if !p.vigil.hunkered && v.hunkered && now < v.opened_until {
-        fauna.claim(move |f| f.ledger.vigil.bared_entries[k] += 1);
+        fauna.claim(move |f| f.ledger_mut().vigil.bared_entries[k] += 1);
     }
     fauna.me.hunkered = v.hunkered;
     if v.hunkered {
@@ -1317,7 +1317,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
             if nearest > hk.ring_m && th.iter().any(|t| t.pressing && t.d <= vg.flee_start_m) {
                 v.bolt_until = now + ticks(vg.alarm_bolt_s).max(1);
                 v.bolt_heading = kx.atan2(kz);
-                fauna.claim(move |f| f.ledger.vigil.bunches[k] += 1);
+                fauna.claim(move |f| f.ledger_mut().vigil.bunches[k] += 1);
             }
         }
     }
@@ -1333,7 +1333,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
                 _ => t.heading,
             };
             v.alarm_ready = v.bolt_until + ticks(vg.alarm_refractory_s);
-            fauna.claim(move |f| f.ledger.vigil.alarm_bolts[k] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.alarm_bolts[k] += 1);
         }
     }
     let (reaction, heard_from) = crate::calls::reaction(fauna, i, v.heard_from, ring);
@@ -1349,7 +1349,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
     } else if let Some(r) = reaction {
         // CALLS-REST: a heeded call (an alarm gathers it to its kin, head up; a distress call
         // draws it to the caller).
-        fauna.claim(move |f| f.ledger.vigil.call_reactions[k] += 1);
+        fauna.claim(move |f| f.ledger_mut().vigil.call_reactions[k] += 1);
         // LS-TEACH: which call it answers, for its intent record only.
         let call = match r {
             crate::calls::Reaction::Walk { call, .. } => call,
@@ -1371,7 +1371,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
         if let Some(t) = th.iter().find(|t| t.pressing && t.id != v.orient_id).filter(|_| now >= v.orient_until) {
             v.orient_id = t.id;
             v.orient_until = now + ticks(vg.orient_s);
-            fauna.claim(move |f| f.ledger.vigil.orients[k] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.orients[k] += 1);
         }
         let facing = if now < v.orient_until { th.iter().find(|t| t.id == v.orient_id) } else { None };
         if let Some(t) = facing.or(standing) {
@@ -1403,7 +1403,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
             if now >= v.next_scan {
                 v.scan_until = now + ticks(vg.scan_s).max(1);
                 v.next_scan = v.scan_until + every;
-                fauna.claim(move |f| f.ledger.vigil.scans[k] += 1);
+                fauna.claim(move |f| f.ledger_mut().vigil.scans[k] += 1);
             }
         }
         if v.scanning(now) {
@@ -1468,7 +1468,7 @@ fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>,
     }
     v.refuge = false;
     if flight(&mut v, &vg, &a, &sensed, 1, now, ring) && grounded {
-        fauna.claim(move |f| f.ledger.vigil.flees[k] += 1);
+        fauna.claim(move |f| f.ledger_mut().vigil.flees[k] += 1);
     }
     let mut out = None;
     if v.fleeing {
@@ -1476,7 +1476,7 @@ fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>,
             MobilityMode::Ground => {
                 match crate::step::refuge_step(fauna, i, view, fv, vg.refuge_search_m) {
                     Some(go) => {
-                        fauna.claim(move |f| f.ledger.vigil.refuges[k] += 1);
+                        fauna.claim(move |f| f.ledger_mut().vigil.refuges[k] += 1);
                         Some(crate::gait::dash(&fauna.config, founder, v.close_tick == now, go))
                     }
                     None => {
@@ -1538,7 +1538,7 @@ fn freeze_own(fauna: &mut crate::own::Own<'_>, _i: usize, ring: f64) -> Option<A
     let felt = left + right;
     if vg.freeze_tremor > 0.0 && felt >= vg.freeze_tremor {
         if now >= v.freeze_until {
-            fauna.claim(move |f| f.ledger.vigil.freezes[founder.index()] += 1);
+            fauna.claim(move |f| f.ledger_mut().vigil.freezes[founder.index()] += 1);
         }
         v.freeze_until = now + ticks(vg.freeze_s).max(1);
         v.withdraw_turn = if vg.withdraw_tremor > 0.0 && felt >= vg.withdraw_tremor {
@@ -1621,10 +1621,10 @@ pub(crate) fn hunker_action_own(fauna: &mut crate::own::Own<'_>, effort: f64) ->
     if hunkers || open_exit {
         fauna.claim(move |f| {
             if hunkers {
-                f.ledger.vigil.hunkers[founder.index()] += 1;
+                f.ledger_mut().vigil.hunkers[founder.index()] += 1;
             }
             if open_exit {
-                f.ledger.vigil.open_exits[founder.index()] += 1;
+                f.ledger_mut().vigil.open_exits[founder.index()] += 1;
             }
         });
     }
@@ -1705,7 +1705,7 @@ pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: f64) {
         }
         let adult = fauna.config.founder(f).core.birth_body;
         let resist = hk.resist_of(p.body, adult, ringed);
-        let l = &mut fauna.ledger.vigil;
+        let l = &mut fauna.ledger_mut().vigil;
         l.hunker_ticks[f.index()] += 1;
         if members > 0 {
             l.worked_ticks[f.index()] += 1;
@@ -1719,7 +1719,7 @@ pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: f64) {
         if v.pry >= 1.0 {
             v.pry = 0.0;
             v.opened_until = now + ticks(hk.opened_s).max(1);
-            fauna.ledger.vigil.opens[f.index()] += 1;
+            fauna.ledger_mut().vigil.opens[f.index()] += 1;
         }
     }
 }
@@ -1742,12 +1742,12 @@ pub(crate) fn stalk(fauna: &mut crate::live::Cx<'_>, a: &Animal, t: &Track, d: f
     // tactic (the comparison arm) its flight state.
     let running = crate::pack::tactics::seen_running(fauna, a, t).unwrap_or_else(|| pv.running(now));
     if d <= pk.commit_m || running {
-        fauna.ledger.vigil.rush_samples += 1;
+        fauna.ledger_mut().vigil.rush_samples += 1;
         // GAIT: the rush is its sprint.
         return Some(asked * crate::gait::sprint_forward(&fauna.config, a.founder?));
     }
     if pk.stalk_freeze && t.modes & SIGHT != 0 && pv.scanning(now) {
-        fauna.ledger.vigil.stalk_freezes += 1;
+        fauna.ledger_mut().vigil.stalk_freezes += 1;
         return Some(0.0);
     }
     let pt = fauna.config.founder(prey.founder?).senses;
@@ -1757,7 +1757,7 @@ pub(crate) fn stalk(fauna: &mut crate::live::Cx<'_>, a: &Animal, t: &Track, d: f
     if !(pt.hearing_m > 0.0) || d > pt.hearing_m || !(cruise > 0.0) || !(pc.hearing_speed_exp > 0.0) {
         return Some(asked);
     }
-    fauna.ledger.vigil.stalk_samples += 1;
+    fauna.ledger_mut().vigil.stalk_samples += 1;
     let emission = pk.stalk_margin * pt.hearing_min * d.max(pc.hearing_near_m) / geometry.length_m.max(1e-9).powf(pc.hearing_size_exp);
     let speed = emission.max(0.0).powf(1.0 / pc.hearing_speed_exp);
     Some(asked.min(speed / cruise))

@@ -92,7 +92,7 @@ fn facing_boundary_is_a_threat_on_both_sides_of_heading() {
 #[test]
 fn facing_reads_short_bearing_across_the_ring_seam() {
     let (w, _, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.calm_facing_deg = 45.0;
+    f.config_mut().founders[SP.index()].vigilance.calm_facing_deg = 45.0;
     let mut a = f.animals()[0];
     a.pose.x = 0.1;
     let mut t = track(&a);
@@ -137,7 +137,7 @@ fn contact_boundary_overrides_facing_away_but_not_sleep() {
 #[test]
 fn watch_off_restores_unwatched_contact_threat() {
     let (w, _, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.watch_calm = false;
+    f.config_mut().founders[SP.index()].vigilance.watch_calm = false;
     let a = f.animals()[0];
     let mut t = track(&a);
     t.posture = posture::ASLEEP;
@@ -345,7 +345,7 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
 #[test]
 fn zero_lost_calm_preserves_unseen_refuge_hold() {
     let (w, flora, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.lost_calm_s = 0.0;
+    f.config_mut().founders[SP.index()].vigilance.lost_calm_s = 0.0;
     f.body_mut(f.animals()[0].id).mobility.mode = MobilityMode::Perched;
     f.body_mut(f.animals()[0].id).pose.y_m += crate::step::refuge_height_m(&f.config) + V;
     let id = f.animals()[0].id;

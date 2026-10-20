@@ -30,9 +30,9 @@ fn config(founder: Founder, fuel_cap: f64) -> FaunaConfig {
 /// A measured bite introduced directly, as in the dung tests. All three incoming
 /// currencies are booked, so the existing conservation helper can check each law.
 fn feed(fauna: &mut Fauna, i: usize, t: Taken, yield_fraction: f64) -> f64 {
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
     let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     assimilate(fauna, i, &sc, t, yield_fraction)
 }
@@ -486,7 +486,7 @@ fn a_parasite_takes_fuel_as_fuel_and_respires_only_its_cap_overflow() {
             "the host's fuel pays the whole drain"
         );
         let cap = room_share * want;
-        fauna.config.founders[Founder::Lanternjaw.index()]
+        fauna.config_mut().founders[Founder::Lanternjaw.index()]
             .core
             .fuel_cap = cap / r0.body;
         let (digestion, heat, drain) = (
@@ -643,9 +643,9 @@ fn a_fueled_pup_survives_empty_reserve_and_stomach_while_fuel_pays_upkeep() {
         .expect("new pup");
     let reserve = fauna.animals()[i].reserve;
     let removed = super::take_from_reserve(&mut fauna.body_mut(fauna.animals()[i].id), reserve);
-    fauna.ledger.removed_organic_out += removed.organic;
-    fauna.ledger.removed_mineral_out += removed.mineral;
-    fauna.ledger.removed_energy_out += removed.energy;
+    fauna.ledger_mut().removed_organic_out += removed.organic;
+    fauna.ledger_mut().removed_mineral_out += removed.mineral;
+    fauna.ledger_mut().removed_energy_out += removed.energy;
     let bite = fauna.animals()[i].body * 0.1;
     feed(
         &mut fauna,

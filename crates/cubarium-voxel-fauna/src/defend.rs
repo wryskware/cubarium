@@ -698,7 +698,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
     }
     side!(fauna, ls_teach).insert(Teach { name: Some(prop.name), subject: plan.subject, held: Some(plan.name), call, kick: false });
     let k = ix(plan.name);
-    fauna.claim(move |f| f.ledger.defence_samples[k] += 1);
+    fauna.claim(move |f| f.ledger_mut().defence_samples[k] += 1);
     Some((act, target))
 }
 

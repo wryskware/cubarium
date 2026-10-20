@@ -352,8 +352,8 @@ fn the_shore_state_round_trips_through_save_and_load() {
     let (mut fauna, _flora, _) = laid(&world, cfg, 6, 1);
     fauna.clutches[0].wet_ticks = 3;
     fauna.clutches[0].dry_ticks = 4;
-    fauna.ledger.eggs_drowned_by_founder[SNAIL.index()] = 5;
-    fauna.ledger.eggs_dried_by_founder[SNAIL.index()] = 6;
+    fauna.ledger_mut().eggs_drowned_by_founder[SNAIL.index()] = 5;
+    fauna.ledger_mut().eggs_dried_by_founder[SNAIL.index()] = 6;
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("its own bytes load");
     assert_eq!(back.config, fauna.config, "the shore knobs");
     assert_eq!(back.config.founder(SNAIL).egg_site, crate::EggSite::Shore);

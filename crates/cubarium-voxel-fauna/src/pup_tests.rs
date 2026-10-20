@@ -45,7 +45,7 @@ fn config(edit: impl FnOnce(&mut crate::Pack)) -> FaunaConfig {
 fn pack_at_den(fauna: &mut Fauna, world: &World, adults: usize) -> (u64, Vec<u64>) {
     let mut p = fauna.config.founder(C).pack.expect("pack");
     p.pack_size = adults;
-    fauna.config.founders[C.index()].pack = Some(p);
+    fauna.config_mut().founders[C.index()].pack = Some(p);
     assert!(fauna.apply(world, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: EAST }));
     let pack = fauna.packs().last().expect("founded").id;
     let ids: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
@@ -89,7 +89,7 @@ fn fill_stomach(fauna: &mut Fauna, id: u64, fraction: f64) {
     a.stomach = crate::Stomach::default();
     a.stomach.pools[Food::Carrion.index()] = t;
     drop(a);
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += t.organic;
     l.introduced_mineral_in += t.mineral;
     l.introduced_energy_in += t.energy;
@@ -237,7 +237,7 @@ fn ration_case(scramble: bool, young: u32, ration: f64, start: f64, ticks: u64) 
     let giver = animal(&fauna, adults[0]);
     let mut t = fauna.config.founder(C).pack.expect("pack");
     t.provision_rate_per_s = ration * u / (giver.body * crate::DT);
-    fauna.config.founders[C.index()].pack = Some(t);
+    fauna.config_mut().founders[C.index()].pack = Some(t);
     set_reserve_fraction(&mut fauna, adults[0], 1.0);
     animal_mut(&mut fauna, adults[0]).stomach = crate::Stomach::default();
     let mut died = vec![None; pups.len()];
@@ -401,7 +401,7 @@ fn with_an_ample_ration_every_pup_of_the_litter_is_fed_through_a_night() {
     let mut t = fauna.config.founder(C).pack.expect("pack");
     let litter_cap: f64 = pups.iter().map(|&id| reserve_cap(&fauna, id)).sum();
     t.provision_rate_per_s = t.provision_rate_per_s.max(litter_cap / (t.provision_efficiency * giver.body * crate::DT));
-    fauna.config.founders[C.index()].pack = Some(t);
+    fauna.config_mut().founders[C.index()].pack = Some(t);
     let stock = |fauna: &Fauna, id: u64| -> Option<f64> { fauna.view().animal(id).map(|a| a.body + a.reserve) };
     let windows = 10;
     let per = (night_s / crate::DT) as u64 / windows;

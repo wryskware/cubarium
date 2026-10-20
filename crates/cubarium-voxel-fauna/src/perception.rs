@@ -729,7 +729,7 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
     if !new.is_empty() {
         fauna.defer(move |f| {
             for prey in new {
-                f.ledger.funnel[founder.index()][prey][SENSED] += 1;
+                f.ledger_mut().funnel[founder.index()][prey][SENSED] += 1;
             }
         });
     }
@@ -789,7 +789,7 @@ pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
         fold(fauna, id, founder, &tracks, None);
         // CALLS-REST step 2: the sensed calls (the frondgrazer's bolt alarm) are heard here.
         crate::calls::sense_alarms(fauna, id, founder);
-        let l = &mut fauna.ledger;
+        let l = fauna.ledger_mut();
         l.percept_sensings += 1;
         l.percept_pairs += cost.pairs;
         l.percept_ray_cells += cost.cells;
@@ -1071,7 +1071,7 @@ pub(crate) fn approach(fauna: &mut crate::live::Cx<'_>, hunter: u64, prey: u64) 
     let Some(pf) = fauna.animal_by_id(prey).and_then(|a| a.founder) else { return };
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
     if fauna.side.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
-        fauna.ledger.funnel[hf.index()][pf.index()][APPROACHED] += 1;
+        fauna.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1;
     }
 }
 
@@ -1089,7 +1089,7 @@ pub(crate) fn eaten(fauna: &mut crate::live::Cx<'_>, hunter: u64, hf: Founder, p
     let key = (u64::from(face.x) << 42) | (u64::from(face.y) << 21) | u64::from(face.z);
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
     if fauna.side.percepts.entry(hunter).or_default().first(EATEN, key, now, window) {
-        fauna.ledger.funnel[hf.index()][prey][EATEN] += 1;
+        fauna.ledger_mut().funnel[hf.index()][prey][EATEN] += 1;
     }
 }
 

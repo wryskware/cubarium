@@ -1073,7 +1073,7 @@ fn the_controller_stage_reads_and_chooses_the_same_on_one_thread_and_four() {
         let (world, flora, mut fauna) = landscape(29);
         // Awake whatever the hour, so every lineage's controller is consulted.
         for f in Founder::ALL {
-            fauna.config.founders[f.index()].active = crate::Activity::Always;
+            fauna.config_mut().founders[f.index()].active = crate::Activity::Always;
         }
         assert!(fauna.apply(
             &world,

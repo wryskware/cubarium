@@ -5,7 +5,7 @@ use crate::size_not_mass_tests::{close, get, rescale, scene};
 
 fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
     let (world, mut fauna, hid, pid) = scene(hf, pf);
-    let phys = &mut fauna.config.founders[hf.index()];
+    let phys = &mut fauna.config_mut().founders[hf.index()];
     let h = phys.hunter.as_mut().unwrap();
     h.strike_power = 0.2;
     h.jaw_forward_length_fraction = 0.0;
@@ -117,7 +117,7 @@ fn kill_meal_energy(k: f64) -> f64 {
     let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
     let before = fauna.animals()[i].energy;
     let sc = fauna.config.founder(Founder::Lanternjaw).core;
-    let t = fauna.book_eaten(t, Food::Carrion);
+    let t = fauna.ledger_mut().book_eaten(t, Food::Carrion);
     assimilate(&mut fauna, i, &sc, t, 0.5);
     let gained = fauna.animals()[i].energy - before;
     assert!(gained > 0.0, "the hunter assimilates the killed prey");

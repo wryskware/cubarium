@@ -150,9 +150,9 @@ fn saved_fixture() -> Fauna {
     }
     // The fixture's extra stores are introduced, just as manually founding them is.
     let held = totals(&f);
-    f.ledger.introduced_organic_in = held[0];
-    f.ledger.introduced_mineral_in = held[1];
-    f.ledger.introduced_energy_in = held[2];
+    f.ledger_mut().introduced_organic_in = held[0];
+    f.ledger_mut().introduced_mineral_in = held[1];
+    f.ledger_mut().introduced_energy_in = held[2];
     let back = Fauna::load(&f.save()).expect("saved inventories round-trip");
     books_close(&back);
     back

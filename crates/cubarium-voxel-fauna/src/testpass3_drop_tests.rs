@@ -115,7 +115,7 @@ fn disabling_drop_reach_clears_clock_and_pending_landing() {
     let (w, flora, mut f) = fixture();
     arm(&mut f);
     let id = f.animals()[0].id;
-    f.config.founders[SP.index()].drop.max_m = 0.0;
+    f.config_mut().founders[SP.index()].drop.max_m = 0.0;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
     assert!(!f.side().drop_plans.contains_key(&id) && !f.side().trapped.contains_key(&id));
     take_off(&mut f, 0, SP, &w.view(), go());
@@ -221,7 +221,7 @@ fn accumulated_fall_wound_kills_as_fell_and_conserves_all_currencies() {
     let plan = arm(&mut f);
     f.body_mut(f.animals()[0].id).wound = 0.75;
     let excess = f64::from(plan.from.y - plan.land.y) * V - f.config.founder(SP).step_down_m;
-    f.config.founders[SP.index()].drop.wound_per_m = 0.25 / excess;
+    f.config_mut().founders[SP.index()].drop.wound_per_m = 0.25 / excess;
     let id = f.animals()[0].id;
     take_off(&mut f, 0, SP, &w.view(), go());
     assert_eq!(f.animals()[0].wound, 1.0);
@@ -236,8 +236,8 @@ fn accumulated_fall_wound_kills_as_fell_and_conserves_all_currencies() {
 fn calm_watch_does_not_block_a_trapped_preys_due_drop() {
     let (w, flora, mut f) = fixture();
     let id = f.animals()[0].id;
-    f.config.founders[SP.index()].vigilance.watch_calm = true;
-    f.config.founders[SP.index()].vigilance.calm_margin_m = 0.0;
+    f.config_mut().founders[SP.index()].vigilance.watch_calm = true;
+    f.config_mut().founders[SP.index()].vigilance.calm_margin_m = 0.0;
     let a = f.animals()[0];
     let mut p = crate::Percept {
         n: 1,

@@ -56,7 +56,7 @@ fn fill(fauna: &mut Fauna, id: u64, organic: f64) {
     a.stomach = crate::Stomach::default();
     a.stomach.pools[Food::Carrion.index()] = t;
     drop(a);
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += t.organic;
     l.introduced_mineral_in += t.mineral;
     l.introduced_energy_in += t.energy;
@@ -74,9 +74,9 @@ fn empty(fauna: &mut Fauna, id: u64) {
 fn rebase(fauna: &mut Fauna) {
     let v = fauna.view();
     let (o, m, e) = (v.organic() - v.ledger.expected_organic(), v.mineral() - v.ledger.expected_mineral(), v.energy() - v.ledger.expected_energy());
-    fauna.ledger.introduced_organic_in += o;
-    fauna.ledger.introduced_mineral_in += m;
-    fauna.ledger.introduced_energy_in += e;
+    fauna.ledger_mut().introduced_organic_in += o;
+    fauna.ledger_mut().introduced_mineral_in += m;
+    fauna.ledger_mut().introduced_energy_in += e;
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn pup_switches_fraction_and_readouts_survive_a_postcard_round_trip() {
     }));
     let (_, pups) = den_scene(&mut fauna, &world, 1);
     animal_mut(&mut fauna, pups[0]).eating = true;
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.pup_swallowed_organic = 0.125;
     l.pup_regurgitated_surplus = 0.25;
     l.pup_regurgitated_lean = 0.5;

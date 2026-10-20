@@ -331,7 +331,7 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
     b.wound += w;
     let k = founder.index();
     claim!(o, move |f: &mut crate::live::Cx<'_>| {
-        let l = &mut f.ledger;
+        let l = f.ledger_mut();
         l.drops_by_founder[k] += 1;
         l.drop_m_by_founder[k] += drop_m;
         l.drop_wound_by_founder[k] += w;

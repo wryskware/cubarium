@@ -49,7 +49,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
                 m.patch = (a.pose.x, a.pose.z);
                 m.samples = 0;
             }
-            fauna.ledger.hunt_wait_samples += 1;
+            fauna.ledger_mut().hunt_wait_samples += 1;
             return Some(Actions {
                 forward: 0.0,
                 turn: 0.0,
@@ -88,7 +88,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             m.samples = 0;
         }
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
-        fauna.ledger.hunt_travel_samples += 1;
+        fauna.ledger_mut().hunt_travel_samples += 1;
         return Some(head(
             a.pose.heading_rad,
             dx.atan2(dz),

@@ -238,8 +238,8 @@ fn a_remembered_herd_draws_for_its_memory_only() {
     // The kin goes out of sense (beyond its sight, across the ring), its last place remembered.
     let far_x = 3.0 + 0.5 * ring(&w);
     place(&mut f, kin[0], far_x, LANE_Z, NORTH);
-    f.config.founders[GRAZER.index()].senses.sight_m = 1.0;
-    f.config.founders[GRAZER.index()].senses.sight_night_m = 1.0;
+    f.config_mut().founders[GRAZER.index()].senses.sight_m = 1.0;
+    f.config_mut().founders[GRAZER.index()].senses.sight_night_m = 1.0;
     let go = steer(&mut f, &w, g, WALK, Seek::Search).expect("no kin in sense: the remembered one draws it");
     assert!(turns_east(go), "toward where it last sensed the kin: {go:?}");
     f.tick += cubarium_voxel::ticks_at_least_one(memory_s) + 1;

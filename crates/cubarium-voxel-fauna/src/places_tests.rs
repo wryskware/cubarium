@@ -121,20 +121,20 @@ fn water_is_empty_past_range_out_of_field_or_behind_terrain() {
     });
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water")[0], 1.0, "it sees the surface");
-    let p = &mut f.config.founders[Founder::RippleSnail.index()];
+    let p = &mut f.config_mut().founders[Founder::RippleSnail.index()];
     p.senses.sight_m = 0.5;
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water"), [0.0; 5]);
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_m = 4.0;
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_half_angle_deg = 30.0;
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water"), [0.0; 5]);
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_half_angle_deg = 180.0;
     w.apply(WCommand::SetMaterial {
@@ -342,7 +342,7 @@ fn roost_and_fruit_use_the_reflexes_climbable_tree_queries() {
     let keep = flora.config().clone();
     flora = serde_json::from_value(doc).unwrap();
     flora.set_config_rebinned(keep);
-    f.config.founders[Founder::Seedporter.index()]
+    f.config_mut().founders[Founder::Seedporter.index()]
         .senses
         .sight_m = 8.0;
     f.tick += f.config.perception.stagger_ticks();
@@ -461,7 +461,7 @@ fn a_vine_nest_bearing_points_where_the_nest_reflex_flies() {
     assert_eq!(b[0], 1.0);
     assert!((b[1] - sin).abs() < 1e-12 && (b[2] - cos).abs() < 1e-12);
     assert!(b[1] > 0.0 && go.turn > 0.0, "both point at the vine face");
-    f.config.founders[Founder::Bellwing.index()].senses.light_m = 0.2;
+    f.config_mut().founders[Founder::Bellwing.index()].senses.light_m = 0.2;
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "nest"), [0.0; 5]);
@@ -479,15 +479,15 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     );
     let mut f = Fauna::new(config());
     let id = body(&mut f, &w, Founder::Loftstrider);
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_m = 20.0;
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_night_m = 20.0;
     // A thin film beyond this fixture body's wade, with its surface below the
     // exposed bank point. The shoreline is actually visible above that water.
-    f.config.founders[Founder::Loftstrider.index()].wade_height_fraction = 0.0;
+    f.config_mut().founders[Founder::Loftstrider.index()].wade_height_fraction = 0.0;
     let rows = 1;
     for z in 0..w.config().depth {
         for x in 4..=12 {
@@ -526,7 +526,7 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
         (b[1] - sin).abs() < 1e-12 && (b[2] - cos).abs() < 1e-12,
         "same face: {b:?}"
     );
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_m = 0.1;
     f.tick += f.config.perception.stagger_ticks();
@@ -556,7 +556,7 @@ fn an_eyeless_shore_is_contact_local_and_cannot_borrow_tremor_range() {
         .body_at(f.animals()[0].body)
         .footprint_radius();
     assert!(f.side().place_cache[&id].range_m <= r + std::f64::consts::SQRT_2 * 0.5 * VOXEL_M);
-    f.config.founders[Founder::Blind.index()].wade_height_fraction = 0.0;
+    f.config_mut().founders[Founder::Blind.index()].wade_height_fraction = 0.0;
     water(&mut w, f.animals()[0].site);
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);

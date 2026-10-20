@@ -262,6 +262,13 @@ impl Bodies<'_, '_> {
         over.apply(table, &mut home, homeless);
     }
 
+    /// **A stage's serial apply** (ECS-S8b CORE-SPLIT): the core with the books' write methods
+    /// ([`crate::live::Apply`]), for the id-order fold after a per-body pass. Only a stage holds
+    /// the bodies, so only an apply (or a lane) writes the books; a per-body pass claims.
+    pub(crate) fn apply<'c>(&mut self, core: &'c mut FaunaCore) -> crate::live::Apply<'c> {
+        crate::live::Apply::over(core, self)
+    }
+
     /// **Read the roster as the frozen view** (ECS-S6): the components gathered if they are
     /// ahead, after which the two sides are equal ([`RosterSync::Fresh`]); otherwise the roster
     /// is already current.

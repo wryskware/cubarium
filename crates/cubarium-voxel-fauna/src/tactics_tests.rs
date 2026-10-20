@@ -668,7 +668,7 @@ fn family_scene() -> (World, Flora, Fauna, u64, [u64; 3]) {
 fn a_test_ends_in_a_commitment_or_a_break_off_by_the_commit_value() {
     for (commit_value, commits) in [(f64::MIN, true), (f64::MAX, false)] {
         let (w, flora, mut f, h, fam) = family_scene();
-        if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+        if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
             p.tactics.commit_value = commit_value;
             p.tactics.test_floor = f64::MIN;
         }
@@ -735,7 +735,7 @@ fn a_pack_hunt_given_up_is_one_standoff_however_many_hounds_gave_up() {
     let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, 2);
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.commit_value = f64::MAX;
         p.tactics.test_floor = f64::MIN;
     }
@@ -1017,7 +1017,7 @@ fn a_prey_is_seen_running_only_from_the_hounds_track() {
     assert_eq!(seen_running(&f, &a, &t), Some(true), "moving away from the hound");
     t.heading = WEST;
     assert_eq!(seen_running(&f, &a, &t), Some(false), "moving at the hound");
-    old_tactic(&mut f.config);
+    old_tactic(&mut f.config_mut());
     assert_eq!(seen_running(&f, &a, &t), None);
 }
 
@@ -1059,7 +1059,7 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
 #[test]
 fn a_lone_calf_in_the_open_within_a_hounds_reach_is_caught() {
     let (w, mut flora, mut f, [h, mate], calf) = lone_calf_scene();
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.commit_value = f64::MIN;
         p.tactics.test_floor = f64::MIN;
         p.tactics.give_up_value = f64::MIN;
@@ -1106,7 +1106,7 @@ fn the_usable_meals_are_the_hounds_gut_room_and_what_it_can_absorb_in_the_keep()
     let (_, _, mut f, [h, _], _) = lone_calf_scene();
     let usable = |f: &Fauna, keep: f64| {
         let mut g = f.clone();
-        g.config.founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = keep;
+        g.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = keep;
         Me::usable_meals(&g, &animal(&g, h))
     };
     fill(&mut f, h, 0.25, 0.2);
@@ -1122,7 +1122,7 @@ fn the_usable_meals_are_the_hounds_gut_room_and_what_it_can_absorb_in_the_keep()
     fill(&mut f, h, 1.0, 1.0);
     assert_eq!(usable(&f, 0.0), 0.0, "full and no keep: nothing");
     let mut off = f.clone();
-    off.config.founders[CH.index()].pack.as_mut().unwrap().tactics.usable_meals = false;
+    off.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.usable_meals = false;
     assert_eq!(Me::usable_meals(&off, &animal(&off, h)), f64::INFINITY, "the switch off: no bound");
 }
 
@@ -1173,7 +1173,7 @@ fn a_test_breaks_off_when_the_value_falls_below_zero() {
     decide(&mut f, &w, &flora, h);
     assert!(f.side().hounds[&h].test == TestPhase::Approach, "a group is tested");
     // Mid-test it has eaten its fill, with no time to come back for more.
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = 0.0;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.carcass_keep_s = 0.0;
     fill(&mut f, h, 1.0, 1.0);
     let rush = cubarium_voxel::ticks_at_least_one(t.test_rush_s);
     f.tick += rush + 1;
@@ -1323,7 +1323,7 @@ fn a_held_breeder_joins_a_packmate_it_sees_leave() {
     assert!(turn_toward, "it turns toward its packmate: {act:?}");
     // The switch off: hunger alone breaks the hold.
     let mut off = f.clone();
-    off.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = false;
+    off.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = false;
     let (act, label) = held(&mut off, out, EAST, true, SIGHT);
     assert_eq!((act, label), (Actions::REST, "den"), "the switch off: held");
 }
@@ -1370,7 +1370,7 @@ fn a_hungry_breeder_whose_packmates_came_back_sated_is_released_by_its_own_hunge
     for join in [true, false] {
         for (hunger, released) in [(0.5 * t.whelp_leave_hunger, false), (t.whelp_leave_hunger, true), (0.5 * (1.0 + t.whelp_leave_hunger), true)] {
             let (w, flora, mut f, hs, (dx, dz)) = whelping(3, hunger);
-            f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = join;
+            f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.whelp_join_hunt = join;
             let b = hs[0];
             for (k, &m) in hs[1..].iter().enumerate() {
                 place(&mut f, m, dx + 0.5, dz + 0.5 * k as f64, WEST);
@@ -1590,7 +1590,7 @@ fn kicker_scene(ls_at: (f64, f64), ls_heading: f64) -> (World, Flora, Fauna, u64
     f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(site); });
     // A kick costs more than any meal: the carcass is never worth the kicker's kicks (follow-up
     // 2 weighs it, [`weigh_carcass`]; these cases are the keeping clear).
-    f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics.wound_cost = 1e9;
+    f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.wound_cost = 1e9;
     sees(&mut f, h, &[(ls, class::PREY)]);
     (w, flora, f, h, ls)
 }
@@ -1645,7 +1645,7 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
 
     // The switch off: it eats on (and the felt kick is not remembered).
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
     f.lane(|cx| felt_kick(cx, h, ls));
     assert_eq!(f.side().hounds[&h].kick_seen(ls), None, "off: no felt kick");
     let now = f.tick;
@@ -1757,7 +1757,7 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
+    f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
     shows_guard(&mut f, h, ls);
     let _ = decide(&mut f, &w, &flora, h);
     assert!(!f.side().kickers_seen.contains_key(&h), "off: no kicker remembered");
@@ -1890,7 +1890,7 @@ fn guarded_carcass_scene(hunger: f64) -> (World, Flora, Fauna, u64, u64, Site, f
 }
 
 fn tactics_mut(f: &mut Fauna) -> &mut Tactics {
-    &mut f.config.founders[CH.index()].pack.as_mut().expect("the pack table").tactics
+    &mut f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics
 }
 
 fn held_of(f: &Fauna, h: u64) -> (&'static str, Subject) {
@@ -2074,7 +2074,7 @@ fn a_hound_at_the_lie_up_wound_starts_no_hunt_and_hunts_again_healed_under_the_r
 
     // A family: not tested while lying up.
     let (w, flora, mut f, h, fam) = family_scene();
-    if let Some(p) = f.config.founders[CH.index()].pack.as_mut() {
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.test_floor = f64::MIN;
     }
     let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();

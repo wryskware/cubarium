@@ -284,7 +284,7 @@ fn a_subject_dying_or_vanishing_ends_the_hold() {
 #[test]
 fn a_recognised_mother_keeps_the_first_kin_slot_over_nearer_kin() {
     let (_, mut f, me, ids) = observer_world(&[Founder::Loftstrider, Founder::Loftstrider]);
-    f.config.founders[Founder::Loftstrider.index()].intent.kin_slots = 1;
+    f.config_mut().founders[Founder::Loftstrider.index()].intent.kin_slots = 1;
     let (near, mother) = (ids[0], ids[1]);
     let i = index_of(&f, me);
     f.body_mut(f.animals()[i].id).mother = Some(mother);
@@ -532,7 +532,7 @@ fn a_lineage_without_a_kick_table_cannot_kick() {
     let c = FaunaConfig::default();
     assert!(Founder::ALL.iter().filter(|&&f| f != Founder::Loftstrider).all(|&f| c.founder(f).kick.is_none()));
     let (_, _, mut f, ls, vh) = kick_world(1.0, Kick::LOFTSTRIDER);
-    f.config.founders[Founder::Loftstrider.index()].kick = None;
+    f.config_mut().founders[Founder::Loftstrider.index()].kick = None;
     let i = index_of(&f, ls);
     assert_eq!(f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)), Err(Refused::NoKick));
 }
@@ -602,8 +602,8 @@ fn a_call_is_heard_in_range_muffled_behind_rock_and_unheard_beyond_it() {
 #[test]
 fn hearing_is_by_range_not_through_the_candidate_cap() {
     let (w, mut f, caller, ids) = call_world(&[3.0, 4.0, 4.5], None, |_| {});
-    f.config.perception.max_candidates = 0;
-    f.config.founders[Founder::Loftstrider.index()].senses.kin_tracks = 0;
+    f.config_mut().perception.max_candidates = 0;
+    f.config_mut().founders[Founder::Loftstrider.index()].senses.kin_tracks = 0;
     call_and_hear(&w, &mut f, caller, 0);
     assert!(ids.iter().all(|&id| calls::heard(&f, id).len() == 1));
 }

@@ -156,7 +156,7 @@ fn grooming_snapshot_keeps_partial_contact() {
 fn grooming_overflow_uses_the_existing_carcass_pool() {
     let (world, mut flora, mut fauna, a, h, r) = scene(SP, SP, true);
     let prey = whole(&animal(&fauna, r));
-    fauna.config.founders[SP.index()].gut.stomach_k = 0.01;
+    fauna.config_mut().founders[SP.index()].gut.stomach_k = 0.01;
     let room = fauna
         .config
         .founder(SP)

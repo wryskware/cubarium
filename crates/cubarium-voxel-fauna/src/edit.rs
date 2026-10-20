@@ -432,7 +432,7 @@ impl crate::live::Cx<'_> {
             a.attached = Some(Attachment { host: h });
             a.site = site;
             a.pose = pose;
-            self.ledger.riders_attached += 1;
+            self.ledger_mut().riders_attached += 1;
         }
         let pack_id = match pack {
             None => None,
@@ -555,7 +555,7 @@ impl crate::live::Cx<'_> {
             return Err(format!("the {} lineage bears live young", lineage.name()));
         }
         if rule.dormant {
-            return if self.bury_clutch(world, site, lineage, 1) { Ok(1) } else { Err("the bank refused the egg".into()) };
+            return if self.apply().bury_clutch(world, site, lineage, 1) { Ok(1) } else { Err("the bank refused the egg".into()) };
         }
         let ground = flora.view().ground_at(site);
         let fits = match self.config.founder(lineage).egg_site {
@@ -589,10 +589,10 @@ impl crate::live::Cx<'_> {
             face: None,
             temperament: None,
         });
-        self.ledger.eggs_buried += 1;
-        self.ledger.introduced_organic_in += organic;
-        self.ledger.introduced_mineral_in += mineral;
-        self.ledger.introduced_energy_in += energy;
+        self.ledger_mut().eggs_buried += 1;
+        self.ledger_mut().introduced_organic_in += organic;
+        self.ledger_mut().introduced_mineral_in += mineral;
+        self.ledger_mut().introduced_energy_in += energy;
         Ok(1)
     }
 
@@ -603,7 +603,7 @@ impl crate::live::Cx<'_> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
         let a = self.animals.remove(i);
         self.controllers.take(id);
-        self.book_removed(&a);
+        self.ledger_mut().book_removed(&a);
         self.free_riders(&a, None);
         self.forget_body(id);
         self.side.place_memory.remove(&id);
@@ -627,9 +627,9 @@ impl crate::live::Cx<'_> {
             out.2 += c.energy;
             false
         });
-        self.ledger.removed_organic_out += out.0;
-        self.ledger.removed_mineral_out += out.1;
-        self.ledger.removed_energy_out += out.2;
+        self.ledger_mut().removed_organic_out += out.0;
+        self.ledger_mut().removed_mineral_out += out.1;
+        self.ledger_mut().removed_energy_out += out.2;
         eggs
     }
 
@@ -662,7 +662,7 @@ impl crate::live::Cx<'_> {
         }
         let mut animal = self.animals.remove(i);
         if animal.attached.take().is_some() {
-            self.ledger.riders_freed += 1;
+            self.ledger_mut().riders_freed += 1;
         }
         let mut riders = Vec::new();
         self.animals.retain(|a| {
@@ -685,9 +685,9 @@ impl crate::live::Cx<'_> {
                 lifted.memory.push((a.id, m));
             }
             self.forget_body(a.id);
-            self.ledger.removed_organic_out += a.stored_organic();
-            self.ledger.removed_mineral_out += a.stored_mineral();
-            self.ledger.removed_energy_out += a.stored_energy();
+            self.ledger_mut().removed_organic_out += a.stored_organic();
+            self.ledger_mut().removed_mineral_out += a.stored_mineral();
+            self.ledger_mut().removed_energy_out += a.stored_energy();
         }
         if let Some(m) = animal.pack {
             let record = self.pack(m.pack).copied();
@@ -754,12 +754,12 @@ impl crate::live::Cx<'_> {
             self.packs.insert(at, p);
         }
         for a in std::iter::once(animal).chain(riders.iter().copied()) {
-            if let (Some(r), Some(f)) = (&mut self.census_readout, a.founder) {
+            if let (Some(r), Some(f)) = (self.census_readout_mut(), a.founder) {
                 r.introduced[f.index()] += 1;
             }
-            self.ledger.introduced_organic_in += a.stored_organic();
-            self.ledger.introduced_mineral_in += a.stored_mineral();
-            self.ledger.introduced_energy_in += a.stored_energy();
+            self.ledger_mut().introduced_organic_in += a.stored_organic();
+            self.ledger_mut().introduced_mineral_in += a.stored_mineral();
+            self.ledger_mut().introduced_energy_in += a.stored_energy();
         }
         for (id, p) in percepts {
             self.side.percepts.insert(*id, *p);
@@ -783,10 +783,10 @@ impl crate::live::Cx<'_> {
         let a = self.animals[i];
         let founder = a.founder.ok_or("not a founder body")?;
         let stance = self.stance(&world.view(), founder, a.body, spot, a.pose.heading_rad)?;
-        let (core, animals) = self.split();
+        let (mut core, animals) = self.split();
         let a = &mut animals[i];
         if a.attached.take().is_some() {
-            core.ledger.riders_freed += 1;
+            core.ledger_mut().riders_freed += 1;
         }
         place_at(a, &stance);
         let (site, pose) = (a.site, a.pose);

@@ -191,7 +191,7 @@ fn a_wake_or_an_emergency_ends_a_brains_bout_early() {
     until_asleep(&mut f, &w, &mut flora, id, 4 * LS.manifest().cadence_ticks() as u32);
     f.step_with(&w, &mut flora, 1);
     assert!(asleep(&f, id));
-    f.config.founders[LS.index()].wake_hunger = 0.0;
+    f.config_mut().founders[LS.index()].wake_hunger = 0.0;
     f.step_with(&w, &mut flora, 1);
     assert!(!asleep(&f, id), "the emergency wakes it");
     assert!(!f.side().brain_bouts.contains_key(&id), "the emergency ended the bout");

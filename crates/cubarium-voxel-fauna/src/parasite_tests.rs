@@ -172,9 +172,9 @@ fn set_stores(fauna: &mut Fauna, id: u64, body: f64, reserve: f64) {
     a.reserve = reserve;
     drop(a);
     if delta >= 0.0 {
-        fauna.ledger.introduced_organic_in += delta;
+        fauna.ledger_mut().introduced_organic_in += delta;
     } else {
-        fauna.ledger.removed_organic_out -= delta;
+        fauna.ledger_mut().removed_organic_out -= delta;
     }
 }
 
@@ -542,7 +542,7 @@ fn a_rider_cannot_be_struck_on_its_own() {
         },
         0.0,
     );
-    s.fauna.config.founders[Founder::Lanternjaw.index()].agility = 0.0;
+    s.fauna.config_mut().founders[Founder::Lanternjaw.index()].agility = 0.0;
     let at = animal(&s.fauna, young).pose;
     let striker = introduce(&mut s.fauna, &s.world, Founder::Lanternjaw, HUNTING);
     place(&mut s.fauna, striker, at.x - IN_CAPSULE_M, at.z, EAST);
@@ -658,7 +658,7 @@ fn a_drained_host_starves_as_usual() {
     // 70 of the host's starting bodies a world day (MASS-DEFAULT: a fixed 200 rider bodies
     // was heavy only while both shared one mass).
     let rider_body = animal(&s.fauna, rider).body;
-    s.fauna.config.parasite_take_body_per_day = 70.0 * min / rider_body;
+    s.fauna.config_mut().parasite_take_body_per_day = 70.0 * min / rider_body;
     for _ in 0..2_000 {
         if s.fauna.view().animal(host).is_none() {
             break;
@@ -916,7 +916,7 @@ fn the_loader_refuses_a_missing_host_a_lanternjaw_host_and_too_many_riders() {
     s.past_next_dusk();
     assert_eq!(riders_of(&s.fauna, host).len(), 2);
     Fauna::load(&s.fauna.save()).expect("two riders where two are allowed load");
-    s.fauna.config.parasite_max_per_host = 1;
+    s.fauna.config_mut().parasite_max_per_host = 1;
     refused(&s.fauna, "two riders where one is allowed");
 }
 
@@ -1289,9 +1289,9 @@ fn ticks_to_adult_on_fixed_meals(config: FaunaConfig, cap: u64) -> u64 {
                 pool.mineral += 0.03 * meal;
                 pool.energy += 2.0 * meal;
             }
-            fauna.ledger.introduced_organic_in += meal;
-            fauna.ledger.introduced_mineral_in += 0.03 * meal;
-            fauna.ledger.introduced_energy_in += 2.0 * meal;
+            fauna.ledger_mut().introduced_organic_in += meal;
+            fauna.ledger_mut().introduced_mineral_in += 0.03 * meal;
+            fauna.ledger_mut().introduced_energy_in += 2.0 * meal;
         }
         if animal(&fauna, id).body >= lj.birth_body {
             assert_closes(&fauna, "grown on fixed meals");
@@ -1362,7 +1362,7 @@ fn ticks_to_drop_off_with_take(take_scale: f64) -> u64 {
     let (mut s, host, rider) = ride(short_ride_config());
     s.fauna.set_births_enabled(false);
     // Both arms hatch with identical stores on the same host; change only the take.
-    s.fauna.config.parasite_take_body_per_day *= take_scale;
+    s.fauna.config_mut().parasite_take_body_per_day *= take_scale;
     for t in 0..240 {
         assert!(s.fauna.animals().iter().any(|a| a.id == host), "the host survives");
         if animal(&s.fauna, rider).attached.is_none() {
@@ -1402,7 +1402,7 @@ fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
             }
             assert_eq!(riders.len(), 1, "fixture: {} bears a hatchling", founder.name());
             let rider = riders[0];
-            *s.fauna.config = short_ride_config();
+            *s.fauna.config_mut() = short_ride_config();
             s.fauna.set_births_enabled(false);
             let mut dropped = false;
             for _ in 0..240 {

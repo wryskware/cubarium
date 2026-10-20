@@ -67,9 +67,9 @@ fn grazer(fauna: &mut Fauna, world: &World, x: i64, reserve: f64) -> usize {
 /// One bite `t` straight to [`assimilate_food`], booked as introduced. Returns what it
 /// placed in the reserve.
 fn bite(fauna: &mut Fauna, i: usize, t: Taken, y: f64, d: f64) -> f64 {
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
     let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     fauna.lane(|cx| assimilate_food(cx, i, &sc, t, y, d))
 }

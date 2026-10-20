@@ -69,7 +69,7 @@ fn resting_in_reach(seed: u64, pose: u8, heading: f64, contact: bool, calf: bool
     let dd = d(&f);
     assert!(ahead <= dd.guard_m && ahead < dd.keep_m, "the premise: kick reach lies inside guard_m and keep_m");
     if contact {
-        f.config.predation.still_threat_near_m = ahead + 0.25;
+        f.config_mut().predation.still_threat_near_m = ahead + 0.25;
     }
     place(&mut f, vh, 20.0 + ahead, MID_Z, heading);
     let mut bodies = vec![(vh, class::THREAT, false)];
@@ -126,7 +126,7 @@ fn ls_calm_a_resting_asleep_or_dozing_hound_in_kick_reach_is_moved_off_never_gua
 fn ls_calm_fear2_contact_no_longer_presses_a_loftstrider_but_still_presses_a_frondgrazer() {
     for heading in [EAST, WEST] {
         let (w, mut f) = world(260);
-        f.config.predation.still_threat_near_m = 2.0;
+        f.config_mut().predation.still_threat_near_m = 2.0;
         let near = f.config.predation.still_threat_near_m;
         let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
         let fg = body_of(&mut f, &w, FG, 20.0, MID_Z + 10.0, EAST);
@@ -150,7 +150,7 @@ fn ls_calm_fear2_contact_no_longer_presses_a_loftstrider_but_still_presses_a_fro
 #[test]
 fn ls_calm_a_hound_walking_off_presses_at_no_distance_and_one_walking_at_a_kin_presses() {
     let (w, mut f) = world(270);
-    f.config.predation.still_threat_near_m = 2.0;
+    f.config_mut().predation.still_threat_near_m = 2.0;
     let near = f.config.predation.still_threat_near_m;
     let dd = d(&f);
     let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
@@ -198,7 +198,7 @@ struct Keep {
 fn keep_case(seed: u64, keep: Option<f64>, dist: f64, walking: bool, kin_dz: Option<f64>) -> Keep {
     let (w, mut f) = world(seed);
     if let Some(k) = keep {
-        f.config.founders[LS.index()].defence.keep_m = k;
+        f.config_mut().founders[LS.index()].defence.keep_m = k;
     }
     let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
     let vh = hound(&mut f, &w, 20.0 - dist, MID_Z, WEST);
@@ -290,7 +290,7 @@ fn ls_calm_no_move_off_from_a_non_hunting_hound_beyond_keep_m_or_with_keep_m_zer
         assert_ne!(intent, Some("guard"), "walking {walking}: keep_m 0: no guard");
         // A calf, keep_m 0.
         let (w, mut f) = world(303);
-        f.config.founders[LS.index()].defence.keep_m = 0.0;
+        f.config_mut().founders[LS.index()].defence.keep_m = 0.0;
         let calf = strider(&mut f, &w, true, 20.0, MID_Z, EAST);
         let adult = strider(&mut f, &w, false, 22.0, MID_Z + 1.0, WEST);
         let vh = hound(&mut f, &w, 20.0 - 0.5 * dd.keep_m, MID_Z, WEST);
@@ -346,8 +346,8 @@ fn ls_calm_a_hound_closing_on_a_calf_is_met_with_go_to_calf_guard_and_kick() {
 #[test]
 fn ls_calm_read_hunt_off_restores_the_old_threat_rule() {
     let (w, mut f) = world(320);
-    f.config.founders[LS.index()].vigilance.read_hunt = false;
-    f.config.predation.still_threat_near_m = 2.0;
+    f.config_mut().founders[LS.index()].vigilance.read_hunt = false;
+    f.config_mut().predation.still_threat_near_m = 2.0;
     let near = f.config.predation.still_threat_near_m;
     let dd = d(&f);
     let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
@@ -371,7 +371,7 @@ fn ls_calm_read_hunt_off_restores_the_old_threat_rule() {
     }
     // The defence on the old rule: a hound walking off in reach is guarded.
     let (w, mut f, adult, vh) = kick_scene(321, 0.0);
-    f.config.founders[LS.index()].vigilance.read_hunt = false;
+    f.config_mut().founders[LS.index()].vigilance.read_hunt = false;
     let ahead = in_reach(&f, adult, vh);
     place(&mut f, vh, 20.0 + ahead, MID_Z, EAST);
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);

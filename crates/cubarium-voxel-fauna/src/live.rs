@@ -712,9 +712,96 @@ impl AsSee for crate::Fauna {
     }
 }
 
+/// **The books** (ECS-S8b CORE-SPLIT): the ledger and the tallies, each held in one of these in
+/// the core. Read anywhere (`Deref`); written only in a lane ([`Cx::ledger_mut`] and its
+/// siblings: a serial apply in id order, or a claim it applies), or between ticks by a test
+/// ([`crate::Fauna::ledger_mut`]). A per-body pass holds the frozen view and the core shared,
+/// so its write is a compile error: it claims. Saved and compared as the value it holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Books<T>(T);
+
+impl<T> Books<T> {
+    pub(crate) fn new(v: T) -> Books<T> {
+        Books(v)
+    }
+}
+
+impl<T> Deref for Books<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// The books' write methods, on each holder that may write them ([`Books`]): a lane ([`Cx`]),
+/// an apply ([`Apply`]) and, between ticks, the owner ([`crate::Fauna`]).
+macro_rules! book_writes {
+    () => {
+        /// The ledger, to write ([`Books`]).
+        #[allow(dead_code)] // the same surface on each holder; not each writes each
+        pub(crate) fn ledger_mut(&mut self) -> &mut crate::FaunaLedger {
+            &mut self.books_core().ledger.0
+        }
+
+        /// The paid births by lineage, to write ([`Books`]).
+        #[allow(dead_code)] // the same surface on each holder; not each writes each
+        pub(crate) fn born_by_founder_mut(&mut self) -> &mut [u64; crate::Founder::COUNT] {
+            &mut self.books_core().born_by_founder.0
+        }
+
+        /// The laying refusals by gate and lineage, to write ([`Books`]).
+        #[allow(dead_code)] // the same surface on each holder; not each writes each
+        pub(crate) fn lay_refusals_mut(&mut self) -> &mut [[u64; crate::LAY_GATES.len()]; crate::Founder::COUNT] {
+            &mut self.books_core().lay_refusals_by_founder.0
+        }
+
+        /// The census readout, to write ([`Books`]).
+        #[allow(dead_code)] // the same surface on each holder; not each writes each
+        pub(crate) fn census_readout_mut(&mut self) -> &mut Option<crate::CensusReadout> {
+            &mut self.books_core().census_readout.0
+        }
+    };
+}
+
+/// **An apply's hold on the core** (ECS-S8b CORE-SPLIT): the core (`Deref`/`DerefMut`) with the
+/// books' write methods. A stage's serial apply takes one from its bodies
+/// ([`crate::ecs::Bodies::apply`]) after its per-body pass; a lane hands one to a callee
+/// ([`Cx::apply`], [`Cx::split`]). A per-body pass holds neither the bodies nor a lane, so it
+/// cannot make one: it claims.
+pub(crate) struct Apply<'b> {
+    core: &'b mut FaunaCore,
+}
+
+impl<'b> Apply<'b> {
+    /// The apply over `core` ([`crate::ecs::Bodies::apply`]'s; the owner's between ticks).
+    pub(crate) fn over(core: &'b mut FaunaCore, _bodies: &mut crate::ecs::Bodies<'_, '_>) -> Apply<'b> {
+        Apply { core }
+    }
+
+    fn books_core(&mut self) -> &mut FaunaCore {
+        self.core
+    }
+
+    book_writes!();
+}
+
+impl Deref for Apply<'_> {
+    type Target = FaunaCore;
+    fn deref(&self) -> &FaunaCore {
+        self.core
+    }
+}
+
+impl DerefMut for Apply<'_> {
+    fn deref_mut(&mut self) -> &mut FaunaCore {
+        self.core
+    }
+}
+
 /// **A lane** (module note): the bodies ([`Cx::animals`], written where they live) and their side
-/// state ([`Cx::side`]) beside the rest of the core (`Deref<Target = FaunaCore>`: the config, the
-/// ledger, the packs, the caches).
+/// state ([`Cx::side`]) beside the rest of the core (`Deref<Target = FaunaCore>`: the config, read only; the
+/// books, written through the lane's own methods ([`Books`]); the packs and the caches).
 pub(crate) struct Cx<'a> {
     pub(crate) animals: Live<'a>,
     pub(crate) side: LiveSide<'a>,
@@ -745,6 +832,18 @@ impl<'a> Cx<'a> {
         Cx { animals: Live { s: store }, side, core }
     }
 
+    fn books_core(&mut self) -> &mut FaunaCore {
+        self.core
+    }
+
+    book_writes!();
+
+    /// The core as an apply holds it ([`Apply`]: the books written too), for a callee that
+    /// takes one.
+    pub(crate) fn apply(&mut self) -> Apply<'_> {
+        Apply { core: &mut *self.core }
+    }
+
     /// The same lane, for a callee that holds it by value (a live [`crate::own::Own`]).
     pub(crate) fn reborrow(&mut self) -> Cx<'_> {
         Cx { animals: Live { s: &mut *self.animals.s }, side: self.side.reborrow(), core: &mut *self.core }
@@ -761,12 +860,35 @@ impl<'a> Cx<'a> {
     }
 
     /// The core and the bodies at once (a callee that borrows both).
-    pub(crate) fn split(&mut self) -> (&mut FaunaCore, &mut Live<'a>) {
-        (self.core, &mut self.animals)
+    pub(crate) fn split(&mut self) -> (Apply<'_>, &mut Live<'a>) {
+        (Apply { core: &mut *self.core }, &mut self.animals)
     }
 
     /// The core, the bodies and their side state at once (a callee that borrows all three).
     pub(crate) fn parts(&mut self) -> (&mut FaunaCore, &mut Live<'a>, &mut LiveSide<'a>) {
         (self.core, &mut self.animals, &mut self.side)
     }
+}
+
+/// ECS-S8b CORE-SPLIT: the read-only parts of the core, written between ticks.
+impl crate::Fauna {
+    /// **The config, to write between ticks**: copied on write when another owner shares it
+    /// (a clone's), so the write is this layer's alone. Inside a tick the config is read only.
+    pub fn config_mut(&mut self) -> &mut crate::FaunaConfig {
+        std::sync::Arc::make_mut(&mut self.core_mut().config)
+    }
+
+    /// The core, for the books' write methods: between ticks the owner's edit writes them (a
+    /// placement's introduced matter, a test's opening books).
+    fn books_core(&mut self) -> &mut FaunaCore {
+        self.core_mut()
+    }
+
+    /// **The core as an edit between ticks holds it** ([`Apply`]: the books written too), for
+    /// a callee that takes one.
+    pub(crate) fn edit_core(&mut self) -> Apply<'_> {
+        Apply { core: self.core_mut() }
+    }
+
+    book_writes!();
 }

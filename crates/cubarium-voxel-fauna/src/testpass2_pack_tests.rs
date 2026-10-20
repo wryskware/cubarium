@@ -773,7 +773,7 @@ fn every_new_state_field_and_knob_round_trips_a_snapshot() {
         p.season = crate::Season { year: 3, litters: 1 };
     }
     animal_mut(&mut fauna, g).reproduction.season = crate::Season { year: -1, litters: 2 };
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.pups_independent = 3;
     l.season_waits = 4;
     l.pack_switches = 5;

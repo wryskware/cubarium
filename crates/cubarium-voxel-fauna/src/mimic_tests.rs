@@ -324,7 +324,7 @@ fn a_daytime_lanternjaw_moves_to_and_holds_a_flower_ambush() {
         let mut fauna = Fauna::new(config());
         fauna.set_births_enabled(false);
         // Keep DarkActive: the flower rule itself must make the daytime exception.
-        fauna.config.founders[LJ.index()].active = Activity::DarkActive;
+        fauna.config_mut().founders[LJ.index()].active = Activity::DarkActive;
         let lj = waiting_lanternjaw(&mut fauna, &world, 3.0);
         let target = 3.0 + offset;
         fauna.beacons.fixed(
@@ -996,8 +996,8 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
         (2, 0.0, true, true, 1e9),
     ] {
         let (world, flora, mut fauna, sp) = foray_scene(count, lift);
-        fauna.config.founders[SP.index()].catch_bellwings = enabled;
-        fauna.config.founders[SP.index()].catch_gain_min = gain;
+        fauna.config_mut().founders[SP.index()].catch_bellwings = enabled;
+        fauna.config_mut().founders[SP.index()].catch_gain_min = gain;
         if !seen { fauna.side_mut(|s| { s.percepts.get_mut(&sp).unwrap().n = 0; }); }
         let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
         assert!(fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none());
@@ -1007,7 +1007,7 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
 #[test]
 fn a_seedporter_foray_uses_a_reachable_ground_route() {
     let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
-    fauna.config.hunt.reachable_only = true;
+    fauna.config_mut().hunt.reachable_only = true;
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     let go = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).expect("the low cluster has a reachable catch face");
     assert!(go.forward > 0.0);

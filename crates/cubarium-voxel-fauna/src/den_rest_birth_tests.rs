@@ -209,7 +209,7 @@ fn sleep_waits_for_home_but_an_unaffordable_trip_sleeps_in_the_field() {
     assert_eq!(fauna.animals()[0].state, State::Asleep);
     assert_eq!(fauna.animals()[0].rest, Some(Rest::Sleep));
     place(&mut fauna, site(7, 6));
-    fauna.config.founders[C.index()]
+    fauna.config_mut().founders[C.index()]
         .pack
         .as_mut()
         .unwrap()
@@ -286,7 +286,7 @@ fn a_fed_pregnant_breeder_rests_at_home_even_with_a_held_feed_action() {
     let den = site(10, 6);
     let (mut fauna, _) = found(&world, den);
     place(&mut fauna, den);
-    fauna.config.founders[C.index()]
+    fauna.config_mut().founders[C.index()]
         .pack
         .as_mut()
         .unwrap()
@@ -318,7 +318,7 @@ fn a_fed_pregnant_breeder_rests_at_home_even_with_a_held_feed_action() {
         "a finished meal rests even while gestating"
     );
     place(&mut fauna, site(7, 6));
-    fauna.config.founders[C.index()]
+    fauna.config_mut().founders[C.index()]
         .pack
         .as_mut()
         .unwrap()
@@ -594,7 +594,7 @@ fn a_den_floods_only_above_the_configured_share_of_the_wade_depth() {
     // The knob decides: raised over the water's depth, the same den is no flood.
     let deep = world.view().water_depth_m(i64::from(old.x), old.y, old.z);
     let wade = { let p = fauna.config.founder(C); p.wade_depth_m(&p.adult_body()) };
-    fauna.config.founders[C.index()].pack.as_mut().unwrap().den_flood_wade_fraction = 2.0 * deep / wade;
+    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_flood_wade_fraction = 2.0 * deep / wade;
     let (phys, t) = (*fauna.config.founder(C), fauna.config.founder(C).pack.unwrap());
     assert!(!crate::pack::flooded(&world.view(), &phys, &t, old));
 }
@@ -608,7 +608,7 @@ fn an_adult_against_a_wall_anchors_its_packs_den_search() {
     // The route graph's clearance keeps the disc's graph off the face against the wall;
     // the body itself (its own footprint) stands there.
     let r = { let p = fauna.config.founder(C); p.adult_body().footprint_radius() };
-    fauna.config.route_clearance_m = V;
+    fauna.config_mut().route_clearance_m = V;
     place(&mut fauna, site(11, 6));
     let graph = fauna.pack_routes(&world.view(), C);
     assert!(graph.face(site(11, 6)).is_none(), "fixture: the face against the wall is off the graph");
@@ -944,11 +944,11 @@ fn a_den_only_the_breeder_walks_to_moves_to_where_the_rest_of_the_pack_stands() 
     let flora = Flora::new(FloraConfig::default());
     let glowcap = flora.config().species(Species::Glowcap);
     // The rule before DEN-REACH (the breeder's reach alone) keeps the pocket den.
-    fauna.config.founders[C.index()].pack.as_mut().unwrap().den_reach_share = 0.0;
+    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 0.0;
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     assert_eq!(fauna.pack(pack).unwrap().den, den);
     // Judged by every member on the graph, it moves to the range the others stand on.
-    fauna.config.founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
+    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     let new_den = fauna.pack(pack).unwrap().den;
     assert_ne!(new_den, den);
@@ -966,7 +966,7 @@ fn a_den_every_member_walks_to_is_kept_and_an_even_split_keeps_its_den() {
     let (world, mut fauna, pack, den, b) = split_pack(2);
     let flora = Flora::new(FloraConfig::default());
     let glowcap = flora.config().species(Species::Glowcap);
-    fauna.config.founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
+    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
     // Both on the den's range: kept, though the other range has a roof too.
     place_at(&mut fauna, 0, site(18, 6));
     place_at(&mut fauna, 1, site(22, 6));
@@ -993,7 +993,7 @@ fn a_den_with_pups_in_it_is_kept_though_most_grown_members_cannot_walk_to_it() {
     fauna.body_mut(fauna.animals()[others[2]].id).pack = Some(m);
     let flora = Flora::new(FloraConfig::default());
     let glowcap = flora.config().species(Species::Glowcap);
-    fauna.config.founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
+    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     assert_eq!(fauna.pack(pack).unwrap().den, den);
     // Grown, the same body leaves the den to move to where most of the pack stands.
