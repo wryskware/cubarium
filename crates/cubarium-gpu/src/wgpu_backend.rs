@@ -276,7 +276,13 @@ impl Gpu {
             ..wgpu::Limits::default().using_resolution(adapter.limits())
         };
         let required_limits = if extras.acceleration_structures {
-            required_limits.using_acceleration_structure_values(adapter.limits())
+            // The trial's own device also takes the adapter's buffer sizes (RTX-MESH: the
+            // walk's upload ring for a 512x128x512 world is 418 MB, over the default 256).
+            wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+                ..required_limits.using_acceleration_structure_values(adapter.limits())
+            }
         } else {
             required_limits
         };

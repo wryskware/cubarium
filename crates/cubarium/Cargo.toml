@@ -22,6 +22,10 @@ test = true
 name = "rtx_trial"
 required-features = ["rtx-trial"]
 
+[[example]]
+name = "rtx_mesh"
+required-features = ["rtx-trial"]
+
 [features]
 # `examples/pack_profile.rs`'s per-phase pack times. Off, the phase marks compile to
 # nothing (`sink/gpu/pack_timer.rs`).
