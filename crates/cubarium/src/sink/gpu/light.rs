@@ -1621,6 +1621,11 @@ impl GlowSet {
     }
 }
 
+/// SKY-BAKE-TESTS: the local sky re-bake against the whole bake, and the worker around it.
+#[cfg(test)]
+#[path = "light_local_sky_tests.rs"]
+mod local_sky_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
