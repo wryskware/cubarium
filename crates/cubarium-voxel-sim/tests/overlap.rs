@@ -434,7 +434,10 @@ fn an_animal_sees_the_water_of_the_tick_before() {
         ));
         let mut sim = Sim::new(world, flora, fauna, config(threads, overlap), None);
         sim.ecs().insert_resource(Flood { on_tick: 0 });
-        sim.add_live_systems(|| flood_hook.in_set(TickPhase::Water));
+        // After the water leg (its restore of the read copy's water would otherwise undo a
+        // flood that ran first: the two are ambiguous inside `Water`, so their order was the
+        // executor's), before the animals' writes.
+        sim.add_live_systems(|| flood_hook.after(TickPhase::Water).before(TickPhase::Fauna));
         let name = format!("overlap {overlap}, {threads} threads");
 
         sim.step();

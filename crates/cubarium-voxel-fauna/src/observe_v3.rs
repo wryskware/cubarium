@@ -35,7 +35,7 @@ use cubarium_voxel_flora::{FloraView, Site};
 use crate::manifest::{HEIGHT_REFERENCE_M, Manifest, SCENT_REFERENCE, TREMOR_REFERENCE};
 use crate::perception::{Percept, Track, class, posture};
 use crate::scent::{ScentChannel, ScentReading};
-use crate::{Animal, Fauna, MobilityMode};
+use crate::{Animal, FaunaCore, MobilityMode};
 
 /// The clock a tail reads: the sky's daylight (with the clock on) and the day's phase (0
 /// midnight, 0.5 noon).
@@ -154,7 +154,7 @@ pub fn tremor(t: [f64; 2]) -> [f64; 2] {
 /// tick-rate parts — tremor, scent and the photoreceptor's reading — computed now, read
 /// only. A lineage whose table is not live reads the interim tremor rule. The light needs
 /// the beacons refreshed when due (the step does it before its read side).
-pub(crate) fn fresh_record(fauna: &Fauna, i: usize, view: &VoxelView<'_>, clock: Clock) -> Percept {
+pub(crate) fn fresh_record(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, clock: Clock) -> Percept {
     let a = &fauna.animals[i];
     let mut p = fauna.percepts.get(&a.id).copied().unwrap_or_default();
     let Some(founder) = a.founder else { return p };
@@ -175,7 +175,7 @@ pub(crate) fn fresh_record(fauna: &Fauna, i: usize, view: &VoxelView<'_>, clock:
 /// ([`fresh_record`]). Each tail module is written at its own slot; a block a body cannot
 /// fill reads all zero, validity included.
 pub(crate) fn encode(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     _fv: &FloraView<'_>,
@@ -256,7 +256,7 @@ pub(crate) fn encode(
 /// **The herd alarm** as the vigil hears it: a kin track heard in the latest sensings whose
 /// loudness at its distance is at least the lineage's `alarm_emission_factor` times a
 /// walking kin's. 0 for a lineage that hears no alarm.
-pub(crate) fn kin_alarm(fauna: &Fauna, a: &Animal, _p: &Percept) -> f64 {
+pub(crate) fn kin_alarm(fauna: &FaunaCore, a: &Animal, _p: &Percept) -> f64 {
     let Some(founder) = a.founder else { return 0.0 };
     if !(fauna.config.founder(founder).vigilance.alarm_emission_factor > 0.0) {
         return 0.0;
@@ -283,7 +283,7 @@ pub fn nearest_carcass(sites: &[Site], frame: &Frame, v: f64, range_m: f64) -> [
 }
 
 /// The bellwing's nectar plume at its eye, as its light steering smells it.
-fn nectar(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, frame: &Frame) -> [f64; 3] {
+fn nectar(fauna: &FaunaCore, a: &Animal, view: &VoxelView<'_>, frame: &Frame) -> [f64; 3] {
     let Some(founder) = a.founder else { return [0.0; 3] };
     let floor = fauna.config.founder(founder).senses.smell_min;
     let Some(eye) = crate::light::eye_of(&fauna.config, a, view.config.voxel_m) else { return [0.0; 3] };
@@ -293,7 +293,7 @@ fn nectar(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, frame: &Frame) -> [f6
 
 /// The photoreceptor (`ambient, loom, loom_sin, loom_cos, beacon, beacon_level, beacon_sin,
 /// beacon_cos, beacon_cyan, moving_level, moving_sin, moving_cos`).
-fn light_v3(fauna: &Fauna, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 12] {
+fn light_v3(fauna: &FaunaCore, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 12] {
     let r = &p.light;
     let mut out = [0.0; 12];
     out[0] = clamp01(r.ambient);
@@ -312,7 +312,7 @@ fn light_v3(fauna: &Fauna, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 12] 
 }
 
 /// The brightest still beacon (`valid, level, sin, cos, cyan`).
-fn beacon(fauna: &Fauna, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 5] {
+fn beacon(fauna: &FaunaCore, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 5] {
     let r = &p.light;
     if !r.beacon || !(r.beacon_level > 0.0) {
         return [0.0; 5];
@@ -329,7 +329,7 @@ fn beacon(fauna: &Fauna, a: &Animal, p: &Percept, frame: &Frame) -> [f64; 5] {
 }
 
 /// The capgnawer's glow (`beacon, beacon_level, beacon_sin, beacon_cos, marked_here`).
-fn glow(fauna: &Fauna, p: &Percept, frame: &Frame) -> [f64; 5] {
+fn glow(fauna: &FaunaCore, p: &Percept, frame: &Frame) -> [f64; 5] {
     let r = &p.light;
     let mut out = [0.0; 5];
     if r.beacon && r.beacon_level > 0.0 {
@@ -362,7 +362,7 @@ fn mode(a: &Animal, view: &VoxelView<'_>) -> [f64; 5] {
 /// The Veilhound's pack (`breeder, pup, target ×4, feast ×4`); all zero outside a pack.
 /// VH-TACTICS (§2.1): the target at its last-known point in the body's own record, and a
 /// carcass it knows, never a true pose ([`crate::pack::tactics::social_target`]).
-fn social(fauna: &Fauna, a: &Animal, frame: &Frame, v: f64, range_m: f64) -> [f64; 10] {
+fn social(fauna: &FaunaCore, a: &Animal, frame: &Frame, v: f64, range_m: f64) -> [f64; 10] {
     let mut out = [0.0; 10];
     let Some(member) = a.pack else { return out };
     let Some(pack) = fauna.packs.iter().find(|p| p.id == member.pack) else { return out };
@@ -383,6 +383,6 @@ fn social(fauna: &Fauna, a: &Animal, frame: &Frame, v: f64, range_m: f64) -> [f6
 /// **One place** (P6): `kind` is the name inside `Place(…)`. The current pack den
 /// is always known (item 24); other kinds read the cached reflex query within the
 /// body's sight, else the fading memory of a home place it physically used.
-pub(crate) fn place(fauna: &Fauna, a: &Animal, kind: &str, frame: &Frame, v: f64) -> [f64; 5] {
+pub(crate) fn place(fauna: &FaunaCore, a: &Animal, kind: &str, frame: &Frame, v: f64) -> [f64; 5] {
     crate::places::encode(fauna, a, kind, frame, v)
 }

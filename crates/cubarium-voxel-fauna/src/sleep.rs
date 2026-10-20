@@ -27,7 +27,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Animal, Fauna, Founder, State};
+use crate::{Animal, FaunaCore, Founder, State};
 
 /// **A lineage's rest physiology** (module note). Off by default: the whole rest is deep.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,7 +180,7 @@ fn ticks(s: f64) -> u64 {
 
 /// **Sight of a relative up** (module note): the latest tick body `i`'s record holds a sight
 /// track of its own lineage that is not in deep sleep (up, still, or in light rest).
-fn note_kin(fauna: &mut Fauna, i: usize) {
+fn note_kin(fauna: &mut FaunaCore, i: usize) {
     use crate::perception::{SIGHT, class, posture};
     let id = fauna.animals[i].id;
     let Some(p) = fauna.percepts.get(&id) else { return };
@@ -200,7 +200,7 @@ fn note_kin(fauna: &mut Fauna, i: usize) {
 /// after the circadian stage has settled whether it rests: `was_asleep` is its state before.
 /// Keyed draws (`seed`, the body, the tick) keep it stateless across a save. Returns whether a
 /// deep bout began this tick (for a lineage without light rest: whether it fell asleep).
-pub(crate) fn step(fauna: &mut Fauna, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
+pub(crate) fn step(fauna: &mut FaunaCore, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
     // TEMPERAMENT: a restless body sleeps deep less often.
     let t = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).rest(&fauna.config.founder(f).rest);
     let now = fauna.tick;
@@ -261,7 +261,7 @@ pub(crate) fn step(fauna: &mut Fauna, i: usize, f: Founder, was_asleep: bool, se
 /// The hunter scent body `a` smells where it stands, over its smell floor
 /// (`senses.smell_min`), and the field's gradient there (per metre, toward more scent);
 /// `None` when it does not smell.
-fn hunter_smell(fauna: &Fauna, view: &cubarium_voxel::VoxelView<'_>, a: &Animal) -> Option<(f64, f64, f64)> {
+fn hunter_smell(fauna: &FaunaCore, view: &cubarium_voxel::VoxelView<'_>, a: &Animal) -> Option<(f64, f64, f64)> {
     let f = a.founder?;
     let t = fauna.config.founder(f).senses;
     if !t.live || !(t.smell_min > 0.0) {
@@ -275,7 +275,7 @@ fn hunter_smell(fauna: &Fauna, view: &cubarium_voxel::VoxelView<'_>, a: &Animal)
 /// body its rhythm would put to rest, keeps looking — asks to stay up — while its search lasts
 /// (`rest.bed_search_s` from the rest's onset) and the hunter scent where it stands is at least
 /// `rest.bed_scent` × its smell floor. Reads only its own smell. `false`: it rests here.
-pub(crate) fn bed_ask(fauna: &mut Fauna, i: usize, view: &cubarium_voxel::VoxelView<'_>) -> bool {
+pub(crate) fn bed_ask(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::VoxelView<'_>) -> bool {
     let a = fauna.animals[i];
     let Some(f) = a.founder else { return false };
     let t = fauna.config.founder(f).rest;
@@ -292,7 +292,7 @@ pub(crate) fn bed_ask(fauna: &mut Fauna, i: usize, view: &cubarium_voxel::VoxelV
 /// **The walk to a bed** (step 5): a body searching for one ([`bed_ask`]: its search under way
 /// and hunter scent where it stands) walks down the hunter-scent gradient, not feeding; on a
 /// flat reading it walks on as it faces.
-pub(crate) fn bed_reflex(fauna: &Fauna, i: usize, view: &cubarium_voxel::VoxelView<'_>) -> Option<crate::Actions> {
+pub(crate) fn bed_reflex(fauna: &FaunaCore, i: usize, view: &cubarium_voxel::VoxelView<'_>) -> Option<crate::Actions> {
     let a = &fauna.animals[i];
     let f = a.founder?;
     let t = fauna.config.founder(f).rest;

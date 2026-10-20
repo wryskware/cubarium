@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use cubarium_voxel::VoxelView;
 
-use crate::{Fauna, Founder};
+use crate::{FaunaCore, Founder};
 
 /// The grid's target cell edge, metres. Any edge gives the same counts (a query covers
 /// the cells its radius reaches); ~the nest radius keeps a query to a few cells.
@@ -54,7 +54,7 @@ pub(crate) struct NestIndex {
 }
 
 impl NestIndex {
-    fn build(fauna: &Fauna, ring: f64, voxel: f64, depth_m: f64) -> NestIndex {
+    fn build(fauna: &FaunaCore, ring: f64, voxel: f64, depth_m: f64) -> NestIndex {
         let mut cols = (ring / CELL_M).floor().max(1.0);
         let mut rows = (depth_m / CELL_M).ceil().max(1.0);
         if cols * rows > MAX_CELLS {
@@ -131,7 +131,7 @@ impl NestIndex {
     }
 
     /// Whether this picture is still the layer as it stands.
-    fn current(&self, fauna: &Fauna, ring: f64, voxel: f64) -> bool {
+    fn current(&self, fauna: &FaunaCore, ring: f64, voxel: f64) -> bool {
         self.tick == fauna.tick
             && self.animals == fauna.animals.len()
             && self.clutches <= fauna.clutches.len()
@@ -141,7 +141,7 @@ impl NestIndex {
 
     /// The count, with `near` the scan's own predicate. The cell ranges carry a cell of
     /// margin each way, so a rounding at a cell edge can only add candidates, never drop one.
-    fn count(&self, fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, r: f64, near: &impl Fn(f64, f64) -> bool) -> u64 {
+    fn count(&self, fauna: &FaunaCore, me: u64, f: Founder, px: f64, pz: f64, r: f64, near: &impl Fn(f64, f64) -> bool) -> u64 {
         let mut n = 0u64;
         let slot = self.slot[f.index()];
         if slot != usize::MAX {
@@ -200,7 +200,7 @@ impl NestWindow {
 }
 
 /// The scan [`count`] replaces: every body and clutch of the layer.
-pub(crate) fn scan(fauna: &Fauna, me: u64, f: Founder, near: &impl Fn(f64, f64) -> bool, voxel: f64) -> u64 {
+pub(crate) fn scan(fauna: &FaunaCore, me: u64, f: Founder, near: &impl Fn(f64, f64) -> bool, voxel: f64) -> u64 {
     let mut n: u64 = fauna
         .animals
         .iter()
@@ -217,7 +217,7 @@ pub(crate) fn scan(fauna: &Fauna, me: u64, f: Founder, near: &impl Fn(f64, f64) 
 
 /// Lineage `f`'s living bodies other than `me` and waiting eggs within `r` metres of
 /// `(px, pz)`, the ring wrapped on x. `r` above 0.
-pub(crate) fn count(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, r: f64, view: &VoxelView<'_>) -> u64 {
+pub(crate) fn count(fauna: &FaunaCore, me: u64, f: Founder, px: f64, pz: f64, r: f64, view: &VoxelView<'_>) -> u64 {
     #[cfg(feature = "profile")]
     let t0 = std::time::Instant::now();
     let voxel = view.config.voxel_m;

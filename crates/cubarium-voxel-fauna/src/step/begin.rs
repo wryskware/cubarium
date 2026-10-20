@@ -6,7 +6,10 @@ use super::*;
 /// state, upkeep, the gut and its voiding (dung and gut seeds onto the plant layer's
 /// ground), eggs, growth and the packs. Writes the animals and, through the voiding, the
 /// plant layer's `ground`.
-pub(crate) fn begin(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> TickStart {
+///
+/// ECS-S1b: roster mode, except [`heal`] (component mode over `bodies`, split over `threads`).
+pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, threads: usize) -> TickStart {
+    bodies.to_roster(fauna);
     // The tick counter moves first, so `fauna.tick` is the tick this step produces — the
     // flora layer's own rule, and the tick the keyed streams are keyed by.
     fauna.tick += 1;
@@ -52,7 +55,9 @@ pub(crate) fn begin(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Tick
         // take just made.
         digest(fauna);
         n_pool_step(fauna);
-        heal(fauna);
+        // ECS-S1b's template port: component mode, then back to the roster.
+        heal(fauna, bodies, threads);
+        bodies.to_roster(fauna);
         egg_upkeep(fauna);
         let matured = grow(fauna);
         disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);
@@ -96,7 +101,7 @@ pub(crate) fn begin(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Tick
 }
 
 /// Step 1: an animal standing on what is no longer a support face leaves the world.
-pub(super) fn terrain(fauna: &mut Fauna, view: &VoxelView<'_>) {
+pub(super) fn terrain(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     if fauna
         .animals
         .iter()

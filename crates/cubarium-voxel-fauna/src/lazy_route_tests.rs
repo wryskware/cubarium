@@ -198,7 +198,8 @@ fn lazy_route_ambush_decides_as_the_eager_one() {
             flora.step(&mut world);
             {
                 let (view, fv) = (world.view(), flora.view());
-                fauna.beacons.refresh(&view, &fv, fauna.config.scent.nectar_full);
+                let full = fauna.config.scent.nectar_full;
+                fauna.beacons.refresh(&view, &fv, full);
                 let (w, t) = assert_same(&fauna, &view, &format!("seed {seed} tick {tick}"));
                 (waits, travels) = (waits + w, travels + t);
                 if tick % 8 == 0 {

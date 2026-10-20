@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use cubarium_voxel::{DT, VoxelView};
 
-use crate::{Animal, Fauna, Founder};
+use crate::{Animal, FaunaCore, Founder};
 
 /// The most call kinds a lineage has.
 pub const MAX_CALL_KINDS: usize = 2;
@@ -243,7 +243,7 @@ pub struct Heard {
 
 /// **Emit** call kind `kind` from body `i`: `false` when its lineage has no such kind, no
 /// range, or the kind is cooling down.
-pub fn emit(fauna: &mut Fauna, i: usize, kind: usize) -> bool {
+pub fn emit(fauna: &mut FaunaCore, i: usize, kind: usize) -> bool {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else { return false };
     let t = fauna.config.founder(f).calls;
@@ -305,7 +305,7 @@ fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
 }
 
 /// **Hear** every call in the buffer (module note), then empty it; drop old records.
-pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
+pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     let now = fauna.tick;
     if !fauna.heard.is_empty() && now % 16 == 0 {
         let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
@@ -394,7 +394,7 @@ pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
 }
 
 /// Body `id`'s call records.
-pub fn heard(fauna: &Fauna, id: u64) -> &[CallRecord] {
+pub fn heard(fauna: &FaunaCore, id: u64) -> &[CallRecord] {
     fauna.heard.get(&id).map_or(&[], |h| h.records.as_slice())
 }
 
@@ -403,7 +403,7 @@ pub const PER_KIND: usize = 6;
 
 /// **Encode** body `a`'s freshest record of each kind as `valid, sin, cos, proximity, fresh,
 /// mine` (mine: its mother's or its own young's voice).
-pub(crate) fn encode(fauna: &Fauna, a: &Animal, frame: &crate::observe_v3::Frame, out: &mut [f64]) {
+pub(crate) fn encode(fauna: &FaunaCore, a: &Animal, frame: &crate::observe_v3::Frame, out: &mut [f64]) {
     let Some(f) = a.founder else { return };
     let keep = fauna.config.founder(f).calls.keep_s;
     for (k, chunk) in out.chunks_mut(PER_KIND).enumerate() {
@@ -499,7 +499,7 @@ pub(crate) enum Reaction {
 /// `heed_s` and, for a voice it does not recognise, heard at least `stranger_delay_s` ago
 /// (`heard_from`: the tick its current heeding began; 0 none). Returns it and the new
 /// `heard_from` (0 when it heeds nothing).
-pub(crate) fn heeded(fauna: &Fauna, i: usize, heard_from: u64) -> (Option<CallRecord>, u64) {
+pub(crate) fn heeded(fauna: &FaunaCore, i: usize, heard_from: u64) -> (Option<CallRecord>, u64) {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else { return (None, 0) };
     let t = fauna.config.founder(f).calls;
@@ -583,7 +583,7 @@ fn bolting_kin(config: &crate::FaunaConfig, f: Founder, t: &crate::Track, now: u
 /// sensing's: the nearest kin it heard running loud enough ([`bolting_kin`]), at the runner's
 /// point and heading, or none. So the record says exactly what the sensing's tracks say, as
 /// the herd alarm read them before (S2).
-pub(crate) fn sense_alarms(fauna: &mut Fauna, id: u64, f: Founder) {
+pub(crate) fn sense_alarms(fauna: &mut FaunaCore, id: u64, f: Founder) {
     let t = fauna.config.founder(f).calls;
     let n = kinds_of(f).len();
     if !(0..n).any(|k| t.sensed_kind(k)) {
@@ -622,7 +622,7 @@ pub(crate) fn sense_alarms(fauna: &mut Fauna, id: u64, f: Founder) {
 /// lineage's first sensed kind, heard at a sensing within the last two staggers (as the herd
 /// alarm read a track), when it heeds that kind; `None` else. The frondgrazer's herd alarm
 /// and its observation's kin-alarm channel read this.
-pub fn sensed_alarm(fauna: &Fauna, a: &Animal, now: u64) -> Option<CallRecord> {
+pub fn sensed_alarm(fauna: &FaunaCore, a: &Animal, now: u64) -> Option<CallRecord> {
     let f = a.founder?;
     let t = fauna.config.founder(f).calls;
     let k = (0..kinds_of(f).len()).find(|&k| t.sensed_kind(k))?;

@@ -35,19 +35,19 @@ use std::ops::Deref;
 
 use rustc_hash::FxHashMap;
 
-use crate::{Animal, Fauna};
+use crate::{Animal, FaunaCore};
 
 /// A deferred write to shared state or to another body.
-pub(crate) type Claim = Box<dyn FnOnce(&mut Fauna) + Send>;
+pub(crate) type Claim = Box<dyn FnOnce(&mut FaunaCore) + Send>;
 
 /// What a body's write side reads through: the frozen layer, or the live one.
 pub(crate) enum Base<'a> {
-    Frozen(&'a Fauna),
-    Live(&'a mut Fauna),
+    Frozen(&'a FaunaCore),
+    Live(&'a mut FaunaCore),
 }
 
 impl Base<'_> {
-    pub(crate) fn get(&self) -> &Fauna {
+    pub(crate) fn get(&self) -> &FaunaCore {
         match self {
             Base::Frozen(f) => f,
             Base::Live(f) => f,
@@ -188,7 +188,7 @@ macro_rules! side_maps {
             $(pub(crate) $m: Slot<$v>,)*
         }
         impl Side {
-            fn apply(self, fauna: &mut Fauna, id: u64) {
+            fn apply(self, fauna: &mut FaunaCore, id: u64) {
                 $(self.$m.apply(&mut fauna.$m, id);)*
             }
         }
@@ -236,8 +236,8 @@ pub(crate) struct Own<'a> {
 }
 
 impl Deref for Own<'_> {
-    type Target = Fauna;
-    fn deref(&self) -> &Fauna {
+    type Target = FaunaCore;
+    fn deref(&self) -> &FaunaCore {
         self.base.get()
     }
 }
@@ -252,19 +252,19 @@ pub(crate) struct Writes {
 }
 
 impl<'a> Own<'a> {
-    pub(crate) fn frozen(fauna: &'a Fauna, i: usize) -> Own<'a> {
+    pub(crate) fn frozen(fauna: &'a FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
         Own { base: Base::Frozen(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
     }
 
-    pub(crate) fn live(fauna: &'a mut Fauna, i: usize) -> Own<'a> {
+    pub(crate) fn live(fauna: &'a mut FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
         Own { base: Base::Live(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
     }
 
     /// Run `f` for body `i` on the live layer and apply what it wrote: the old `&mut Fauna`
     /// rule's behaviour, for callers outside the parallel pass.
-    pub(crate) fn run<T>(fauna: &mut Fauna, i: usize, f: impl FnOnce(&mut Own<'_>) -> T) -> T {
+    pub(crate) fn run<T>(fauna: &mut FaunaCore, i: usize, f: impl FnOnce(&mut Own<'_>) -> T) -> T {
         let mut o = Own::live(fauna, i);
         let out = f(&mut o);
         o.finish();
@@ -273,7 +273,7 @@ impl<'a> Own<'a> {
 
     /// [`Own::run`] for the body with id `id`; `None` (and `f` not run) when there is none.
     #[cfg(test)]
-    pub(crate) fn run_id<T>(fauna: &mut Fauna, id: u64, f: impl FnOnce(&mut Own<'_>) -> T) -> Option<T> {
+    pub(crate) fn run_id<T>(fauna: &mut FaunaCore, id: u64, f: impl FnOnce(&mut Own<'_>) -> T) -> Option<T> {
         let i = fauna.animals.iter().position(|a| a.id == id)?;
         Some(Own::run(fauna, i, f))
     }
@@ -286,7 +286,7 @@ impl<'a> Own<'a> {
     /// Defer a write to shared state or to another body. Never to this body's own record
     /// (that is `me`): a claim lands after the body's own write-back. Deferred on either
     /// base, so a live decision and a frozen one read the same things.
-    pub(crate) fn claim(&mut self, c: impl FnOnce(&mut Fauna) + Send + 'static) {
+    pub(crate) fn claim(&mut self, c: impl FnOnce(&mut FaunaCore) + Send + 'static) {
         self.claims.push(Box::new(c));
     }
 
@@ -304,7 +304,7 @@ impl<'a> Own<'a> {
     /// Reach a rule that still takes `&mut Fauna`: on a live base this body's writes so far
     /// are applied, `f` runs on the layer and the body is read back; on a frozen base the
     /// decision bails and `None` comes back.
-    pub(crate) fn with_live<T>(&mut self, f: impl FnOnce(&mut Fauna) -> T) -> Option<T> {
+    pub(crate) fn with_live<T>(&mut self, f: impl FnOnce(&mut FaunaCore) -> T) -> Option<T> {
         if self.is_frozen() {
             self.bail();
             return None;
@@ -318,7 +318,7 @@ impl<'a> Own<'a> {
 
     /// The mutable layer, on a live base only (caches a live decision fills as the old rule
     /// did). `None` on a frozen base.
-    pub(crate) fn live_mut(&mut self) -> Option<&mut Fauna> {
+    pub(crate) fn live_mut(&mut self) -> Option<&mut FaunaCore> {
         match &mut self.base {
             Base::Live(f) => Some(f),
             Base::Frozen(_) => None,
@@ -457,7 +457,7 @@ impl Own<'_> {
 /// body's decision ([`Own`], where the body at its own index reads as it now stands and a
 /// cold cache bails the decision).
 pub(crate) trait Layer {
-    fn layer(&self) -> &Fauna;
+    fn layer(&self) -> &FaunaCore;
     /// Body `i`, as this layer has it now.
     fn animal(&self, i: usize) -> Animal;
     /// [`Fauna::open_air`].
@@ -466,15 +466,15 @@ pub(crate) trait Layer {
     fn percept_now(&self, id: u64) -> Option<&crate::Percept>;
 }
 
-impl Layer for Fauna {
-    fn layer(&self) -> &Fauna {
+impl Layer for FaunaCore {
+    fn layer(&self) -> &FaunaCore {
         self
     }
     fn animal(&self, i: usize) -> Animal {
         self.animals[i]
     }
     fn open_air(&mut self, view: &cubarium_voxel::VoxelView<'_>, flight: &crate::Flight) -> std::sync::Arc<crate::flight::OpenAir> {
-        Fauna::open_air(self, view, flight)
+        FaunaCore::open_air(self, view, flight)
     }
     fn percept_now(&self, id: u64) -> Option<&crate::Percept> {
         self.percepts.get(&id)
@@ -482,7 +482,7 @@ impl Layer for Fauna {
 }
 
 impl Layer for Own<'_> {
-    fn layer(&self) -> &Fauna {
+    fn layer(&self) -> &FaunaCore {
         self.base.get()
     }
     fn animal(&self, i: usize) -> Animal {
@@ -519,7 +519,7 @@ pub(crate) trait Rules: Layer {
     fn ledges(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<crate::Ledge>;
     /// A write to shared state or another body: now on the live layer, deferred on a
     /// decision ([`Own::claim`]).
-    fn defer(&mut self, c: impl FnOnce(&mut Fauna) + Send + 'static);
+    fn defer(&mut self, c: impl FnOnce(&mut FaunaCore) + Send + 'static);
     /// Body `id`'s percept record, to write (made when it has none): on a decision only its
     /// own body's.
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept;
@@ -527,23 +527,23 @@ pub(crate) trait Rules: Layer {
     fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site>;
 }
 
-impl Rules for Fauna {
+impl Rules for FaunaCore {
     fn me_mut(&mut self, i: usize) -> &mut Animal {
         &mut self.animals[i]
     }
     fn routes(&mut self, view: &cubarium_voxel::VoxelView<'_>, founder: crate::Founder) -> std::sync::Arc<crate::encounter::RouteGraph> {
-        Fauna::routes(self, view, founder)
+        FaunaCore::routes(self, view, founder)
     }
     fn walk_shunned(&mut self, id: u64, founder: crate::Founder) -> Vec<u64> {
-        Fauna::walk_shunned(self, id, founder)
+        FaunaCore::walk_shunned(self, id, founder)
     }
     fn walking_to(&mut self, id: u64, key: u64, kind: crate::Steer) {
-        Fauna::walking_to(self, id, key, kind)
+        FaunaCore::walking_to(self, id, key, kind)
     }
     fn ledges(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<crate::Ledge> {
         crate::step::ledges_of(self, view, fv)
     }
-    fn defer(&mut self, c: impl FnOnce(&mut Fauna) + Send + 'static) {
+    fn defer(&mut self, c: impl FnOnce(&mut FaunaCore) + Send + 'static) {
         c(self)
     }
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
@@ -551,6 +551,52 @@ impl Rules for Fauna {
     }
     fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site> {
         self.carcass_sites(fv).to_vec()
+    }
+}
+
+/// ECS-S1b: tests hand the owner ([`crate::Fauna`]) to the shared helpers; it reads and
+/// writes through its core (a write marks the roster ahead).
+#[cfg(test)]
+impl Layer for crate::Fauna {
+    fn layer(&self) -> &FaunaCore {
+        self.core()
+    }
+    fn animal(&self, i: usize) -> Animal {
+        Layer::animal(self.core(), i)
+    }
+    fn open_air(&mut self, view: &cubarium_voxel::VoxelView<'_>, flight: &crate::Flight) -> std::sync::Arc<crate::flight::OpenAir> {
+        Layer::open_air(self.core_mut(), view, flight)
+    }
+    fn percept_now(&self, id: u64) -> Option<&crate::Percept> {
+        Layer::percept_now(self.core(), id)
+    }
+}
+
+#[cfg(test)]
+impl Rules for crate::Fauna {
+    fn me_mut(&mut self, i: usize) -> &mut Animal {
+        Rules::me_mut(self.core_mut(), i)
+    }
+    fn routes(&mut self, view: &cubarium_voxel::VoxelView<'_>, founder: crate::Founder) -> std::sync::Arc<crate::encounter::RouteGraph> {
+        Rules::routes(self.core_mut(), view, founder)
+    }
+    fn walk_shunned(&mut self, id: u64, founder: crate::Founder) -> Vec<u64> {
+        Rules::walk_shunned(self.core_mut(), id, founder)
+    }
+    fn walking_to(&mut self, id: u64, key: u64, kind: crate::Steer) {
+        Rules::walking_to(self.core_mut(), id, key, kind)
+    }
+    fn ledges(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<crate::Ledge> {
+        Rules::ledges(self.core_mut(), view, fv)
+    }
+    fn defer(&mut self, c: impl FnOnce(&mut FaunaCore) + Send + 'static) {
+        Rules::defer(self.core_mut(), c)
+    }
+    fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
+        Rules::percept_mut(self.core_mut(), id)
+    }
+    fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site> {
+        Rules::carcass_sites_now(self.core_mut(), fv)
     }
 }
 
@@ -580,7 +626,7 @@ impl Rules for Own<'_> {
             }
         }
     }
-    fn defer(&mut self, c: impl FnOnce(&mut Fauna) + Send + 'static) {
+    fn defer(&mut self, c: impl FnOnce(&mut FaunaCore) + Send + 'static) {
         self.claim(c)
     }
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
@@ -604,7 +650,7 @@ impl Rules for Own<'_> {
 /// Apply the parallel pass's writes, in body order: first every body's own body and side
 /// entries, then every body's claims (so a claim on another body's record is never undone
 /// by that body's own write-back).
-pub(crate) fn apply_all(fauna: &mut Fauna, writes: Vec<Writes>) {
+pub(crate) fn apply_all(fauna: &mut FaunaCore, writes: Vec<Writes>) {
     let mut claims = Vec::with_capacity(writes.len());
     for w in writes {
         debug_assert_eq!(fauna.animals[w.i].id, w.id);

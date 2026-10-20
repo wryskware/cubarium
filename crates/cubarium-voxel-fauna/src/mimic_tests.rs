@@ -83,9 +83,8 @@ fn config() -> FaunaConfig {
 }
 
 fn heuristic(fauna: &mut Fauna, id: u64, f: Founder) {
-    fauna
-        .controllers
-        .set(id, crate::controller::heuristic(f, fauna.config.teachers));
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(id, crate::controller::heuristic(f, teachers));
 }
 
 fn flower(x: f64, y_m: f64) -> Beacon {

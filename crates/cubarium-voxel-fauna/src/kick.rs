@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use cubarium_voxel::{DT, VoxelView};
 
-use crate::{Animal, Fauna, Founder};
+use crate::{Animal, FaunaCore, Founder};
 
 /// **A lineage's kick** (module note). Placeholders sized from §3.3 and topic 6.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,7 +126,7 @@ pub enum Refused {
     OutOfArc,
 }
 
-fn table(fauna: &Fauna, a: &Animal) -> Option<Kick> {
+fn table(fauna: &FaunaCore, a: &Animal) -> Option<Kick> {
     a.founder.and_then(|f| fauna.config.founder(f).kick)
 }
 
@@ -137,7 +137,7 @@ fn bearing(a: &Animal, x: f64, z: f64, ring: f64) -> f64 {
     if d > std::f64::consts::PI { d - std::f64::consts::TAU } else { d }
 }
 
-fn ring_of(fauna: &Fauna) -> f64 {
+fn ring_of(fauna: &FaunaCore) -> f64 {
     fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r)
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn request<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ta
 
 /// **A bite landed** on body `bitten` by `biter`: the kick-back hook. With its lineage's
 /// `kick_back` on, the kick ready and the biter in the arc, the one kick winds up at it.
-pub(crate) fn kick_back(fauna: &mut Fauna, bitten: u64, biter: u64) -> bool {
+pub(crate) fn kick_back(fauna: &mut FaunaCore, bitten: u64, biter: u64) -> bool {
     let Ok(i) = fauna.animals.binary_search_by_key(&bitten, |a| a.id) else { return false };
     if !table(fauna, &fauna.animals[i]).is_some_and(|k| k.kick_back) {
         return false;
@@ -178,7 +178,7 @@ pub(crate) fn kick_back(fauna: &mut Fauna, bitten: u64, biter: u64) -> bool {
 }
 
 /// Whether kicker `a`'s kick reaches body `t` now (module note's contact, without the dodge).
-pub fn lands(fauna: &Fauna, view: &VoxelView<'_>, k: &Kick, a: &Animal, t: &Animal) -> bool {
+pub fn lands(fauna: &FaunaCore, view: &VoxelView<'_>, k: &Kick, a: &Animal, t: &Animal) -> bool {
     let (Some(ag), Some(tg)) = (crate::body_of(&fauna.config, a), crate::body_of(&fauna.config, t)) else { return false };
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -213,7 +213,7 @@ pub(crate) struct KickHit {
 /// **One tick of every kick** (after the act, before the strikes land): windups turn the body
 /// toward its target and count down, contacts resolve, recoveries count down. The landed
 /// kicks, for the step to wound.
-pub(crate) fn advance(fauna: &mut Fauna, view: &VoxelView<'_>, seed: u64) -> Vec<KickHit> {
+pub(crate) fn advance(fauna: &mut FaunaCore, view: &VoxelView<'_>, seed: u64) -> Vec<KickHit> {
     let mut out = Vec::new();
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).kick.is_some()) {
         return out;

@@ -89,7 +89,8 @@ fn a_failed_visit_mark_on_a_lure_holds_against_the_lures_scent() {
         let lj = lanternjaw(&mut fauna, &world, lj_x, 1.0);
         let (view, fv) = (world.view(), flora.view());
         for _ in 0..400 {
-            fauna.scent.update(&view, &fv, &fauna.animals, &fauna.config);
+            let core: &mut crate::FaunaCore = &mut fauna;
+            core.scent.update(&view, &fv, &core.animals, &core.config);
         }
         let bw = bellwing(&mut fauna, &world, lj_x - 1.0);
         fauna.beacons.fixed(&view, &fv, Vec::new());
@@ -197,7 +198,8 @@ fn lure_smell(lit: f64, asleep: bool, updates: usize) -> f64 {
     }
     let (view, fv) = (world.view(), flora.view());
     for _ in 0..updates {
-        fauna.scent.update(&view, &fv, &fauna.animals, &fauna.config);
+        let core: &mut crate::FaunaCore = &mut fauna;
+        core.scent.update(&view, &fv, &core.animals, &core.config);
     }
     let a = animal(&fauna, lj);
     let sources = crate::scent::nectar_sources(&fauna, &view, None);

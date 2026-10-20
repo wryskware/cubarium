@@ -22,7 +22,7 @@ pub(crate) fn grounded(a: &Animal) -> bool {
 /// One body as the plant layer's burr pass sees it ([`cubarium_voxel_flora::Carrier`]):
 /// its face, its place, whether it is on the ground, and its lineage's coat factor (0 for a
 /// body with no lineage).
-pub(crate) fn burr_carrier(fauna: &Fauna, a: &Animal) -> cubarium_voxel_flora::Carrier {
+pub(crate) fn burr_carrier(fauna: &FaunaCore, a: &Animal) -> cubarium_voxel_flora::Carrier {
     let coat = a.founder.map_or(0.0, |f| fauna.config.founder(f).burr_coat);
     cubarium_voxel_flora::Carrier {
         id: a.id,
@@ -35,7 +35,7 @@ pub(crate) fn burr_carrier(fauna: &Fauna, a: &Animal) -> cubarium_voxel_flora::C
 }
 
 /// The burr pass: every body handed to [`Flora::carry_burrs`] once a tick.
-pub(super) fn burrs(fauna: &Fauna, world: &World, flora: &mut Flora) {
+pub(super) fn burrs(fauna: &FaunaCore, world: &World, flora: &mut Flora) {
     let carriers: Vec<cubarium_voxel_flora::Carrier> =
         fauna.animals.iter().filter(|a| !crate::anchored(a)).map(|a| burr_carrier(fauna, a)).collect();
     flora.carry_burrs(world, &carriers);
@@ -64,7 +64,7 @@ pub(super) fn water_over_feet(view: &VoxelView<'_>, a: &Animal) -> f64 {
 /// [`body::ground_moisture`] sets, times the day factor while the sun is up (clock on,
 /// daylight at or above the day line) and the rain factor while rain falls. The
 /// readouts count its ticks in water and ashore, by day and by night.
-pub(super) fn desiccation(fauna: &mut Fauna, view: &VoxelView<'_>, sky: &Sky) {
+pub(super) fn desiccation(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) {
     let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
     let raining = view.is_raining();
     if raining {
@@ -113,7 +113,7 @@ pub(super) fn desiccation(fauna: &mut Fauna, view: &VoxelView<'_>, sky: &Sky) {
 /// grooming — so none of them sees it or moves it, and none of their per-body loops needs a
 /// guard of its own. [`restore_anchored`] puts them back for the colony phase and the deaths.
 /// A no-op with no anchored body.
-pub(crate) fn set_anchored_aside(fauna: &mut Fauna) {
+pub(crate) fn set_anchored_aside(fauna: &mut FaunaCore) {
     // A tick begun and never finished left them out: back first, unaged.
     merge_anchored(fauna, false);
     if !fauna.animals.iter().any(crate::anchored) {
@@ -127,13 +127,13 @@ pub(crate) fn set_anchored_aside(fauna: &mut Fauna) {
 /// **Put the anchored bodies back** (COLONY C1), in id order, each a tick older (the age
 /// `maintenance` gives every other body): their own phase follows, then the deaths, where
 /// a colony departs `Aged` past its drawn lifespan or `Starved` under its floor.
-pub(crate) fn restore_anchored(fauna: &mut Fauna) {
+pub(crate) fn restore_anchored(fauna: &mut FaunaCore) {
     merge_anchored(fauna, true);
 }
 
 /// The set-aside anchored bodies back into [`Fauna::animals`] in id order, a tick older when
 /// `age`.
-pub(super) fn merge_anchored(fauna: &mut Fauna, age: bool) {
+pub(super) fn merge_anchored(fauna: &mut FaunaCore, age: bool) {
     if fauna.anchored_aside.is_empty() {
         return;
     }
@@ -166,7 +166,7 @@ pub(super) fn desiccated(config: &crate::FaunaConfig, a: &Animal) -> bool {
 }
 
 /// Step 7: starvation, drowning and old age, and the carrion they leave.
-pub(super) fn deaths(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(super) fn deaths(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
     // A founder drowns **by its own height and over time** (package mobility, decision
     // 3): each tick the water over its feet is deeper than its drown depth advances its
     // count, any other tick resets it, and it drowns when the count reaches the lineage's

@@ -27,7 +27,7 @@
 //!   that began on a lured flyer ([`crate::Strike::lure`]) is not sensed by it.
 
 use crate::predation::StrikePhase;
-use crate::{Animal, Fauna, Founder};
+use crate::{Animal, FaunaCore, Founder};
 
 /// One flyer's escape, kept in [`Fauna::flushes`] (session state).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +65,7 @@ fn ticks(s: f64) -> u64 {
 
 /// The nearest body among `hunters` (indices into the animals) that the flyer `a` senses
 /// looming at it now (module note), `None` when there is none.
-pub(crate) fn sensed_threat(fauna: &Fauna, a: &Animal, hunters: &[usize], v: f64, ring: f64) -> Option<usize> {
+pub(crate) fn sensed_threat(fauna: &FaunaCore, a: &Animal, hunters: &[usize], v: f64, ring: f64) -> Option<usize> {
     let founder = a.founder?;
     let table = fauna.config.founder(founder).senses;
     if !(table.loom_m > 0.0) {
@@ -152,7 +152,7 @@ fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64
 
 /// **The flush's tick** for the flyer at `i` (module note): `calm` when it cannot flush
 /// now (asleep, falling, grounded). `None` leaves the flyer to its controller.
-pub(crate) fn step(fauna: &mut Fauna, i: usize, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
+pub(crate) fn step(fauna: &mut FaunaCore, i: usize, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
     let a = fauna.animals[i];
     let founder: Founder = a.founder?;
     if calm || !(flight.flush_speed_factor > 0.0) || !fauna.config.founder(founder).senses.live || a.attached.is_some() {
@@ -206,6 +206,6 @@ pub(crate) fn step(fauna: &mut Fauna, i: usize, flight: &crate::Flight, hunters:
 
 /// Whether the body `id` has burst from a threat and is still in its flush (the strike's
 /// escape readout).
-pub(crate) fn fled(fauna: &Fauna, id: u64) -> bool {
+pub(crate) fn fled(fauna: &FaunaCore, id: u64) -> bool {
     fauna.flushes.get(&id).is_some_and(|f| f.heading.is_some())
 }

@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use cubarium_voxel::DT;
 
 use crate::perception::class;
-use crate::{Fauna, Founder};
+use crate::{FaunaCore, Founder};
 
 /// **A lineage's young** (module note): its knobs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,7 +171,7 @@ pub fn pace_scale(phys: &crate::FounderPhysiology, body: f64) -> f64 {
 
 /// The age at which body `i`'s roam begins: its lineage's weaning age when it nurses (an
 /// infant does not stray), else birth.
-fn roam_start_s(fauna: &Fauna, i: usize) -> f64 {
+fn roam_start_s(fauna: &FaunaCore, i: usize) -> f64 {
     let Some(f) = fauna.animals.get(i).and_then(|a| a.founder) else { return 0.0 };
     let n = fauna.config.founder(f).nursing;
     if n.on() { n.weaning_age_s.max(0.0) } else { 0.0 }
@@ -180,7 +180,7 @@ fn roam_start_s(fauna: &Fauna, i: usize) -> f64 {
 /// **Body `i`'s roam**, 0 at its start (birth, or weaning) to 1 at `independence_s`: `Some`
 /// for a young body of a roaming lineage that knows its mother, past the start and short of
 /// independence; `None` else (an infant before weaning included).
-pub fn progress(fauna: &Fauna, i: usize) -> Option<f64> {
+pub fn progress(fauna: &FaunaCore, i: usize) -> Option<f64> {
     let a = fauna.animals.get(i)?;
     let y = fauna.config.founder(a.founder?).young;
     if !y.roams() || crate::mother_body(a).is_none() {
@@ -197,7 +197,7 @@ pub fn progress(fauna: &Fauna, i: usize) -> Option<f64> {
 
 /// **The leash** (module note) of body `i`: its comfort distance from its mother at its age
 /// and the pull's weight, or `None` when it has none ([`progress`]).
-pub fn leash(fauna: &Fauna, i: usize) -> Option<(f64, f64)> {
+pub fn leash(fauna: &FaunaCore, i: usize) -> Option<(f64, f64)> {
     let k = progress(fauna, i)?;
     let a = &fauna.animals[i];
     // TEMPERAMENT: a loner roams farther.
@@ -394,7 +394,7 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 /// chance for its roam; returns the walk toward its goal while one is under way. `period_s`
 /// is its controller period.
 #[cfg(test)]
-pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+pub(crate) fn excursion(fauna: &mut FaunaCore, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
     crate::own::Own::run(fauna, i, |o| excursion_own(o, calm, period_s, seed, ring))
 }
 

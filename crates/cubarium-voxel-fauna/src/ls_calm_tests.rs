@@ -455,7 +455,8 @@ fn kick_booked(seed: u64, memory: &str) -> (u64, u64) {
             f.hounds.insert(vh, crate::Hound { target: Some(adult), ..Default::default() });
         }
         "gave_up" => {
-            f.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: f.tick, ..Default::default() });
+            let now = f.tick;
+            f.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: now, ..Default::default() });
         }
         "none" => {
             f.hounds.remove(&vh);

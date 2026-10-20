@@ -12,7 +12,7 @@
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::{Fauna, FaunaConfig};
+use crate::{Fauna, FaunaCore, FaunaConfig};
 
 /// The animal layer's state format.
 ///
@@ -233,7 +233,7 @@ pub const SCHEMA: u32 = 94;
 struct EnvelopeOut<'a> {
     schema: u32,
     config: Vec<u8>,
-    fauna: &'a Fauna,
+    fauna: &'a FaunaCore,
     /// CONTRACTS: each brain's memory that has one (§11.3), restored before its next sample.
     brains: Vec<(u64, crate::BrainMemory)>,
 }
@@ -251,7 +251,7 @@ struct EnvelopeIn {
 /// light channel is near-IR, not UV (Wrysk: "its a red dwarf sun").
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
-pub fn encode(fauna: &Fauna) -> Vec<u8> {
+pub fn encode(fauna: &FaunaCore) -> Vec<u8> {
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
@@ -309,7 +309,7 @@ const DUST_PER_BODY: f64 = 1e-9;
 /// [`DUST_PER_BODY`]: every animal's stock that is negative within its dust is set to zero
 /// before [`validate`] reads it. Anything further below zero, or not finite, is left for
 /// [`validate`] to refuse.
-fn clear_dust(fauna: &mut Fauna) {
+fn clear_dust(fauna: &mut FaunaCore) {
     for a in &mut fauna.animals {
         let dust = DUST_PER_BODY * if a.body.is_finite() { a.body.abs() } else { 0.0 };
         for stock in [
@@ -331,7 +331,7 @@ fn clear_dust(fauna: &mut Fauna) {
 /// lineage, does not itself ride, and carries no more than `parasite_max_per_host`
 /// riders — the conditions the hatching rule establishes and the drain and the carry
 /// read.
-fn riders(fauna: &Fauna) -> Result<(), String> {
+fn riders(fauna: &FaunaCore) -> Result<(), String> {
     let animals = &fauna.view().animals;
     let most = fauna.config().parasite_max_per_host as usize;
     for a in animals.iter() {
@@ -391,7 +391,7 @@ fn riders(fauna: &Fauna) -> Result<(), String> {
 ///
 /// Postcard bytes are not the only way in: a hand-built or hand-edited snapshot is exactly
 /// what this is for, and a round trip of a live layer cannot fail it.
-fn validate(fauna: &Fauna) -> Result<(), String> {
+fn validate(fauna: &FaunaCore) -> Result<(), String> {
     let v = fauna.view();
     riders(fauna)?;
     let mut last: Option<u64> = None;
