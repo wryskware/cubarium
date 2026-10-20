@@ -15,11 +15,15 @@
 //!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
 //! 4. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
+//! Between the refine and the resolve, RC-SKY's passes ([`sky`]): the whole sky, the
+//! weather and the bloom over the core's outputs, as [`SkyLook`] says.
+//!
 //! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
 //! final colour are its hook.
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod sky;
 
 use anyhow::{Context, Result, ensure};
 
@@ -27,6 +31,7 @@ use super::Gpu;
 use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
+pub use sky::{HazeRule, SkyLook, SkyMap};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,6 +110,9 @@ pub struct CoreTimes {
     pub primary: f64,
     pub flag: f64,
     pub refine: f64,
+    /// RC-SKY: the sky and weather pass, and the bloom.
+    pub atmos: f64,
+    pub bloom: f64,
     pub resolve: f64,
     pub refined: u32,
 }
@@ -114,7 +122,15 @@ impl CoreTimes {
     pub fn core(&self) -> f64 {
         self.primary + self.flag + self.refine
     }
+
+    /// The core and the sky passes: the frame but the readback resolve.
+    pub fn frame(&self) -> f64 {
+        self.core() + self.atmos + self.bloom
+    }
 }
+
+/// The timestamps [`RenderCore::record`] writes.
+pub const STAMPS: u32 = 7;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -126,10 +142,13 @@ pub struct CoreOutputs<'a> {
     pub centre: &'a wgpu::TextureView,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
-    /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits.
+    /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
+    /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm).
     pub surface: &'a wgpu::TextureView,
     /// rg32float: where the surface was last frame minus where it is, pixels.
     pub motion: &'a wgpu::TextureView,
+    /// rgba16float, linear: the picture after the sky passes (sky, weather, bloom), when on.
+    pub shown: Option<&'a wgpu::TextureView>,
 }
 
 struct Image {
@@ -183,18 +202,22 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    sky: sky::CoreSky,
+    sky_look: SkyLook,
 }
 
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16;
+const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
-/// The primary and refine passes' WGSL: `voxel.wgsl` and its imports, then `rcore.wgsl`.
+/// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
+/// `rcore.wgsl`, then `rcore_sky.wgsl`.
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
-        strip_imports(include_str!("../../shaders/rcore.wgsl"))
+        strip_imports(include_str!("../../shaders/rcore.wgsl")),
+        sky::SKY
     ))
 }
 const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
@@ -388,6 +411,7 @@ impl RenderCore {
         let refine = compute(gpu, "core refine", &core_module, "refine",
             &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
+        let sky = sky::CoreSky::new(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
         let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
@@ -507,6 +531,8 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            sky,
+            sky_look: SkyLook::default(),
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -613,6 +639,15 @@ impl RenderCore {
         }))
     }
 
+    /// What the sky passes draw from the next frame on ([`sky`]).
+    pub fn set_sky(&mut self, look: SkyLook) {
+        self.sky_look = look;
+    }
+
+    pub fn sky_look(&self) -> SkyLook {
+        self.sky_look
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -701,11 +736,16 @@ impl RenderCore {
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
+            shown: self
+                .sky_look
+                .on
+                .then(|| self.sky.targets.as_ref().map(|s| &s.shown.view))
+                .flatten(),
         })
     }
 
     /// Record a frame of `renderer`'s newest world through `view` at `size` into `encoder`,
-    /// its passes stamped into `timing` (5 stamps) when given.
+    /// its passes stamped into `timing` ([`STAMPS`] stamps) when given.
     pub fn record(
         &mut self,
         gpu: &Gpu,
@@ -753,6 +793,16 @@ impl RenderCore {
         for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        // RC-SKY: the haze by distance starts half the strip's depth before the focus.
+        let mut sky = self.sky_look;
+        if sky.focus_depth <= 0.0 {
+            sky.focus_depth = sky::view_focus_depth(view, size, self.world_size.1, self.world_size.2);
+        }
+        let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
+        let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
+        for x in [haze_start, by_distance, 0.0, 0.0] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
@@ -760,6 +810,10 @@ impl RenderCore {
         };
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
+        if sky.on {
+            let t = self.targets.as_ref().unwrap();
+            self.sky.ensure_targets(gpu, t, &self.resolve_layout);
+        }
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
@@ -805,6 +859,15 @@ impl RenderCore {
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
         stamp(encoder, 3);
+        let resolve_group = if sky.on {
+            let params = renderer.params();
+            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 4 + i));
+            &self.sky.targets.as_ref().unwrap().resolve_group
+        } else {
+            stamp(encoder, 4);
+            stamp(encoder, 5);
+            &t.resolve_group
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
@@ -823,10 +886,10 @@ impl RenderCore {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.resolve);
-            pass.set_bind_group(0, &t.resolve_group, &[]);
+            pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 4);
+        stamp(encoder, 6);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok(())
     }
@@ -841,7 +904,7 @@ impl RenderCore {
         size: (u32, u32),
     ) -> Result<(Vec<u8>, Option<CoreTimes>)> {
         let mut encoder = gpu.encoder("render core");
-        let frame = self.timing.begin(gpu, 5);
+        let frame = self.timing.begin(gpu, STAMPS);
         self.record(gpu, &mut encoder, renderer, view, look, size, frame.as_ref())?;
         if let Some(f) = frame {
             self.timing.finish(&mut encoder, f);
@@ -876,7 +939,9 @@ impl RenderCore {
                 primary: ms(0, 1),
                 flag: ms(1, 2),
                 refine: ms(2, 3),
-                resolve: ms(3, 4),
+                atmos: ms(3, 4),
+                bloom: ms(4, 5),
+                resolve: ms(5, 6),
                 refined,
             }
         });
@@ -886,7 +951,7 @@ impl RenderCore {
 }
 
 impl RenderCore {
-    /// The surface output read back (`[cell, info, depth bits, 0]` a pixel, rows top to
+    /// The surface output read back (`[cell, info, depth bits, emission]` a pixel, rows top to
     /// bottom): what a picking tool asks for the cell under the cursor.
     pub fn read_surface(&self, gpu: &Gpu) -> Result<Vec<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
@@ -1003,6 +1068,7 @@ mod tests {
         validate(&super::source().unwrap());
         validate(super::POST);
         validate(super::BRICKS);
+        validate(include_str!("../../shaders/rcore_bloom.wgsl"));
     }
 }
 

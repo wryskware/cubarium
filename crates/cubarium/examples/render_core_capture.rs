@@ -168,6 +168,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         primary: med(&|t| t.primary),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
+        atmos: med(&|t| t.atmos),
+        bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
     })
