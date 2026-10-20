@@ -1,0 +1,187 @@
+//! Step 4's read side, first part: the controller stage's entry, the remote senses and the occupancy windows every observation reads.
+
+use super::*;
+
+/// Step 3: the **controller stage** — sample every founder whose controller period is
+/// due, consume its prior-interval feedback into the observation, and hold the resolved
+/// actions until the next sampling.
+///
+/// This is the tick's one sampling point, and it is shared: it runs inside the fauna
+/// tick, after maintenance and age, before any motion or feeding, and every driver —
+/// the live schedule, the static arena, an ES episode harness — reaches it through
+/// [`Fauna::step`]. A post-tick sampler is not this stage. Every controller of the tick
+/// reads the same pre-action state.
+///
+/// **Read side, then write side.** The read side — the occupancy windows, every due body's
+/// observation and its controller's answer — reads only and runs on the compute pool
+/// with `threads`. The senses' writes follow, serially. FAUNA-PAR: the write side — the
+/// reflexes, the intent records and the held actions ([`decide`]) — is decided for every due
+/// body side by side on the pool too, each against the layer as it stands after the senses'
+/// writes and its own body ([`crate::own`]); the decisions' writes are applied in body order;
+/// a decision that reached a rule still on the live layer (the Veilhound's pack tactic, the
+/// lanternjaw's patrol, the seedporter's catch) or a cold cache is thrown away and the body
+/// decided again after, serially, in body order. The world does not depend on `threads`.
+pub(crate) fn controllers(
+    fauna: &mut Fauna,
+    view: &VoxelView<'_>,
+    flora: &Flora,
+    mut senses: Option<&mut crate::Senses>,
+    sky: &Sky,
+    threads: usize,
+    only: Option<&[u64]>,
+) {
+    #[cfg(feature = "profile")]
+    let mut timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindows);
+    // SENSES-CORE: the live lineages' remote senses, staggered by id, before any controller
+    // of the tick reads a record.
+    crate::perception::sense_pass(fauna, view, sky.clock_on, sky.daylight, threads);
+    // CONTRACTS: the calls emitted since the last tick, heard by their own range, asleep too.
+    crate::calls::hear(fauna, view);
+    crate::places::refresh(fauna, view, &flora.view(), sky);
+    // VH-TEACH: the den route fields the observations' `Reach.den` reads, current with the
+    // route graphs as last built (no graph is built here).
+    crate::pack::warm_den_paths(fauna);
+    let due: Vec<usize> = fauna
+        .animals
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            let Some(founder) = a.founder else {
+                return false;
+            };
+            // An asleep body's controller is not consulted.
+            // WX4: a phase input for trained brains is the next training round's job; the
+            // sensor manifest gains it there, not here.
+            // A rider has no controller of its own while it rides (parasite §2).
+            a.state != State::Asleep
+                && a.attached.is_none()
+                && a.age_ticks % founder.manifest().cadence_ticks() == 0
+                // BRAIN-NEXT: a dry-run copy samples only its dry bodies.
+                && only.is_none_or(|o| o.contains(&a.id))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    // "Initial intake/loss/motion feedback is zero" (the plan's manifest rules).
+    // The ticks before a body's *first* sampling are not an interval it acted in:
+    // it held nothing, so there is nothing to report back about an action, and the
+    // upkeep it paid while standing there is not feedback. Clear the accumulator
+    // before the first observation is built.
+    //
+    // This was invisible until P2-C. A founder used to arrive with a full reserve,
+    // so those ticks' maintenance came out of the reserve, `structural_loss` was
+    // never incremented, and channel 3 read zero by accident. A hungry founder pays
+    // upkeep out of its structure from tick one (P2-T finding 3).
+    //
+    // A body's feedback is read only by its own observation, so every due body's is
+    // cleared here, before any observation.
+    for &i in &due {
+        let founder = fauna.animals[i].founder.expect("a due founder");
+        if fauna.animals[i].age_ticks == fauna.config.manifest(founder).cadence_ticks() {
+            fauna.animals[i].founder_state.feedback = IntervalFeedback::default();
+        }
+    }
+    let fv = flora.view();
+    let full_observation: Vec<bool> = fauna.animals.iter().map(|a| !fauna.controllers.taste_only(a.id)).collect();
+    // Contract v3: which due bodies' v3 blocks are encoded — a controller that reads them
+    // (a brain), or every body while the executed-action tap records. Encoding reads only;
+    // the two caches its read side borrows (the beacons, the carcass faces) are keyed by
+    // the plants' tick and the world's, so filling them here first changes nothing.
+    let wants_tail: Vec<bool> = {
+        let tap = fauna.tap.is_some();
+        let mut w = vec![false; fauna.animals.len()];
+        for &i in &due {
+            w[i] = tap || fauna.controllers.reads_tail(fauna.animals[i].id);
+        }
+        w
+    };
+    let clock = crate::observe_v3::Clock { clock_on: sky.clock_on, daylight: sky.daylight, day_phase: fauna.day_phase };
+    {
+        let tailed = || due.iter().filter(|&&i| wants_tail[i]).filter_map(|&i| fauna.animals[i].founder);
+        let light = tailed().any(|f| {
+            let m = fauna.config.manifest(f);
+            fauna.config.founder(f).senses.light_m > 0.0 || m.modules.iter().any(|m| m.name == "Scent(nectar)")
+        });
+        let carcass = tailed().any(|f| fauna.config.manifest(f).modules.iter().any(|m| m.name == "Carcass"));
+        if light {
+            fauna.beacons.refresh(view, &fv, fauna.config.scent.nectar_full);
+        }
+        if carcass {
+            let _ = fauna.carcass_sites(&fv);
+        }
+    }
+    let uses_cone = |i: usize| {
+        fauna.animals[i].founder.is_some_and(|f| {
+            fauna.config.founder(f).flight.is_none() || full_observation[i]
+        })
+    };
+    // The occupancies every due body's rays read: one grid of stand classes and ground
+    // pools held across stages and patched where something moved (SPEED-MATURE,
+    // `senses::LiveGrid`), with the bodies laid in two flavours — the v2 cone's one cell
+    // per body (every sighted forager's: a cone and no hunter's table) and the predation
+    // occupancy's bodies with volume (predation §2.2: the lanternjaw's own sight and a
+    // heuristic prey's look for a threat). A static episode's senses hold the v2 cone
+    // instead (cone-speed item 4): built once, patched from bites and deaths, bodies
+    // re-indexed — the same grid either way.
+    let v2_cone: [bool; Founder::COUNT] = Founder::ALL
+        .map(|f| f.manifest().cone_range_m > 0.0 && fauna.config.founder(f).active_hunter().is_none());
+    let observers = due
+        .iter()
+        .any(|&i| uses_cone(i) && fauna.animals[i].founder.is_some_and(|f| v2_cone[f.index()]));
+    // Every flyer reads the same pre-action flowers. Build their heads once per stage,
+    // only while a controller consumes its fan, and lend them to the parallel readers.
+    let blooms = due.iter().any(|&i| full_observation[i] && fauna.animals[i].founder
+        .is_some_and(|f| fauna.config.founder(f).flight.is_some()))
+        .then(|| crate::flight::Blooms::of(&fv));
+    let mut held = senses.as_deref_mut().and_then(|s| s.take_cone());
+    // The predation occupancy is read only while a hunter is in the world.
+    let hunters_here = fauna
+        .animals
+        .iter()
+        .any(|a| a.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some()));
+    let predators = hunters_here
+        && due
+            .iter()
+            .any(|&i| uses_cone(i) && fauna.animals[i].founder.is_some_and(|f| f.manifest().cone_range_m > 0.0));
+    let mut live = std::mem::take(&mut fauna.grid_scratch);
+    let flat = observers && held.is_none();
+    if predators || flat {
+        live.refresh(view, &fv, &fauna.view(), threads, (flat, predators));
+    }
+    let predation_occupancy =
+        predators.then(|| crate::senses::Occ::Live(live.view(view, crate::senses::Flavour::Volume)));
+    let cone_occupancy = if !observers {
+        None
+    } else if let Some(held) = held.as_mut() {
+        Some(crate::senses::Occ::Grid(held.refresh(view, &fv, &fauna.view())))
+    } else {
+        Some(crate::senses::Occ::Live(live.view(view, crate::senses::Flavour::Flat)))
+    };
+
+    observe_and_decide(
+        fauna,
+        view,
+        flora,
+        &fv,
+        senses.as_deref_mut(),
+        sky,
+        threads,
+        &due,
+        &full_observation,
+        &wants_tail,
+        clock,
+        &v2_cone,
+        &blooms,
+        hunters_here,
+        predation_occupancy,
+        cone_occupancy,
+        #[cfg(feature = "profile")]
+        &mut timer,
+    );
+    if let Some(s) = senses {
+        s.return_cone(held);
+    }
+    fauna.grid_scratch = live;
+}
