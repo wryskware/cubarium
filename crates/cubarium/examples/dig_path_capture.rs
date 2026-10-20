@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use cubarium::sink::GpuTargetKind;
 use cubarium::sink::gpu::voxel::hosted::free_cam::{self, FreeFlight};
 use cubarium::sink::gpu::voxel::snapshot::{PackSnapshot, SnapshotCopier};
-use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
+use cubarium::sink::gpu::voxel::{TerrainPack, VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::project::Projection;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView, Primary};
@@ -37,28 +37,54 @@ fn sink(cfg: &VoxelConfig, proj: Projection) -> Result<VoxelGpuSink> {
     )
 }
 
-/// Stage the live world through the snapshot path until the sky plane is current (bounded).
-fn stage_snap(sink: &mut VoxelGpuSink, copier: &mut SnapshotCopier, snap: &mut PackSnapshot, sim: &Sim) -> Result<f64> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+/// Stage the live world through the snapshot path until the sky plane is current (bounded):
+/// the first pack's ms and the seconds until the sky plane for this terrain landed. The
+/// pack must land within [`PACK_WAIT`]; the sky plane is baked whole on every terrain edit
+/// (about 16 s of the wide world on 15 threads, longer under load) and gets [`SKY_WAIT`].
+fn stage_snap(sink: &mut VoxelGpuSink, copier: &mut SnapshotCopier, snap: &mut PackSnapshot, sim: &Sim) -> Result<(f64, f64, TerrainPack)> {
+    let at = Instant::now();
     copier.fill(&sim.world().view(), sim.flora().view(), sim.fauna().view(), snap);
     let mut first = None;
+    let (mut staged, mut refused) = (0u32, 0u32);
     loop {
         let ok = sink.stage_snapshot(snap);
+        if ok {
+            staged += 1;
+        } else {
+            refused += 1;
+        }
         if ok && first.is_none() {
-            first = Some(sink.last_pack().0);
+            // The pack that took the snapshot in: what it did with the terrain (later packs
+            // of the same snapshot see the terrain unmoved).
+            first = Some((sink.last_pack().0, sink.last_terrain_pack()));
         }
         if ok && !sink.light_pending() {
             break;
         }
-        if Instant::now() > deadline {
-            bail!("the pack or its sky plane did not land in 20 s");
+        // A still world waits for the plane without packing again (bounded), as the app's
+        // still-world poll does; one more pack takes it in.
+        while ok && sink.light_pending() && !sink.wait_sky(Duration::from_millis(50)) && at.elapsed() <= SKY_WAIT {}
+        let waited = at.elapsed();
+        if (first.is_none() && waited > PACK_WAIT) || waited > SKY_WAIT {
+            bail!(
+                "the pack or its sky plane did not land in {:.0} s ({staged} packs staged, {refused} refused; light pending {}; last terrain {:?})",
+                waited.as_secs_f64(),
+                sink.light_pending(),
+                sink.last_terrain_pack()
+            );
         }
         std::thread::sleep(Duration::from_millis(5));
         copier.fill(&sim.world().view(), sim.flora().view(), sim.fauna().view(), snap);
     }
     sink.set_clock(sim.world().tick(), 0.0);
-    Ok(first.unwrap_or(f64::NAN))
+    let (ms, terrain) = first.unwrap_or((f64::NAN, TerrainPack::default()));
+    Ok((ms, at.elapsed().as_secs_f64(), terrain))
 }
+
+/// How long a pack may be refused, and how long the sky plane may take, before the probe
+/// gives up.
+const PACK_WAIT: Duration = Duration::from_secs(20);
+const SKY_WAIT: Duration = Duration::from_secs(180);
 
 fn stage_live(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -128,12 +154,12 @@ fn main() -> Result<()> {
     live.set_terrain_patch(patch);
     let mut copier = SnapshotCopier::new(cfg.pack.pore_sweep);
     let mut snap = PackSnapshot::default();
-    stage_snap(&mut live, &mut copier, &mut snap, &sim)?;
+    let (_, sky0, _) = stage_snap(&mut live, &mut copier, &mut snap, &sim)?;
     stage_snap(&mut live, &mut copier, &mut snap, &sim)?;
     let p = live.params();
     let (w, h, d) = (p.width, p.height, p.depth);
     let hw = cubarium_gpu::wgpu_backend::ray_queries_allowed() && live.renderer_parts().0.ray_queries();
-    note(&mut log, format!("arm {arm}; world {w}x{h}x{d}; picture {}x{}; device {}; hardware sun {hw}", size.0, size.1, live.renderer_parts().0.name));
+    note(&mut log, format!("arm {arm}; world {w}x{h}x{d}; picture {}x{}; device {}; hardware sun {hw}; first sky plane in {sky0:.1} s", size.0, size.1, live.renderer_parts().0.name));
     let mesh = free_cam::app_look();
     let ray = CoreLook { primary: Primary::Ray, ..mesh };
     let mut flight = FreeFlight::<u32>::default();
@@ -151,7 +177,7 @@ fn main() -> Result<()> {
     }
     note(&mut log, format!("warm in {:.1} s; sun traced {:?}", t.elapsed().as_secs_f64(), live.free_core_state().map(|s| s.0)));
     let mut tsv = String::from(
-        "arm\tworld\tdig\tside\tcells\tbricks\tpatched\tterrain_ms\tpack_ms\tsubmit_ms\ttiles\tterrain_change\tremesh_chunks\tremesh_mesh_ms\tremesh_upload_ms\tsteady_ms\tdig_ms\tdig_gpu_ms\tafter_ms\tsky_cells\tpx_mesh\tpx_ray\tpx_mesh_cut\tpx_ray_cut\n",
+        "arm\tworld\tdig\tside\tcells\tbricks\tpatched\tterrain_ms\tpack_ms\tsubmit_ms\ttiles\tterrain_change\tremesh_chunks\tremesh_mesh_ms\tremesh_upload_ms\tsteady_ms\tdig_ms\tdig_gpu_ms\tafter_ms\tsky_s\tsky_cells\tpx_mesh\tpx_ray\tpx_mesh_cut\tpx_ray_cut\n",
     );
     let n = SIDES.len() as u32;
     for (k, &side) in SIDES.iter().enumerate() {
@@ -185,8 +211,7 @@ fn main() -> Result<()> {
         }
         let cells = edits.len();
         sim.world_mut().apply_batch(&edits);
-        let pack_ms = stage_snap(&mut live, &mut copier, &mut snap, &sim)?;
-        let tp = live.last_terrain_pack();
+        let (pack_ms, sky_s, tp) = stage_snap(&mut live, &mut copier, &mut snap, &sim)?;
         let (sub, dig_ms, dig_gpu) = frame(&mut live, &mut flight, &uncut, mesh, size, true)?;
         let mut after = Vec::new();
         for _ in 0..3 {
@@ -215,12 +240,12 @@ fn main() -> Result<()> {
         };
         let (sm, am) = (med(steady), med(after));
         note(&mut log, format!(
-            "dig {k} ({side}^3 pit at x {x0}, z {z0}, top {sy}): {cells} cells; terrain {} over {} bricks ({} cells changed) {:.2} ms; pack {pack_ms:.2} ms; submit {:.2} ms (tiles {:?}, terrain change {:?}, remesh {} chunks {:.2}+{:.2} ms); frames steady {sm:.2} / dig {dig_ms:.2} (GPU {dig_gpu:.2}) / after {am:.2} ms; sky cells cast {} ({} partial); px off vs fresh: mesh {}, ray {}, mesh cut {}, ray cut {}",
+            "dig {k} ({side}^3 pit at x {x0}, z {z0}, top {sy}): {cells} cells; terrain {} over {} bricks ({} cells changed) {:.2} ms; pack {pack_ms:.2} ms; sky plane in {sky_s:.1} s; submit {:.2} ms (tiles {:?}, terrain change {:?}, remesh {} chunks {:.2}+{:.2} ms); frames steady {sm:.2} / dig {dig_ms:.2} (GPU {dig_gpu:.2}) / after {am:.2} ms; sky cells cast {} ({} partial); px off vs fresh: mesh {}, ray {}, mesh cut {}, ray cut {}",
             if tp.patched { "patched" } else { "packed whole" }, tp.bricks, tp.cells, tp.ms, sub.wall_ms, sub.tiles, sub.terrain,
             r.chunks, r.mesh_ms, r.upload_ms, sky.0, sky.1, px[0], px[1], px[2], px[3]
         ));
         tsv.push_str(&format!(
-            "{arm}\t{w}x{h}x{d}\t{k}\t{side}\t{cells}\t{}\t{}\t{:.3}\t{pack_ms:.3}\t{:.3}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{sm:.3}\t{dig_ms:.3}\t{dig_gpu:.3}\t{am:.3}\t{}\t{}\t{}\t{}\t{}\n",
+            "{arm}\t{w}x{h}x{d}\t{k}\t{side}\t{cells}\t{}\t{}\t{:.3}\t{pack_ms:.3}\t{:.3}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{sm:.3}\t{dig_ms:.3}\t{dig_gpu:.3}\t{am:.3}\t{sky_s:.2}\t{}\t{}\t{}\t{}\t{}\n",
             tp.bricks, tp.patched, tp.ms, sub.wall_ms, sub.tiles.map_or(-1, |t| t as i64), sub.terrain.0, r.chunks, r.mesh_ms, r.upload_ms, sky.0, px[0], px[1], px[2], px[3]
         ));
         cubarium_gpu::target::write_png(&out.join("panels").join(format!("{arm}-dig{k}-mesh.png")), size.0, size.1, &mine[0])?;
