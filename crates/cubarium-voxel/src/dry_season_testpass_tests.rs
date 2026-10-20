@@ -29,6 +29,11 @@ fn seasonal(every: f64, len: f64, phase: f64, rain: f64) -> Climate {
     c.dry_season_len_days = len;
     c.dry_season_phase_days = phase;
     c.dry_season_rain = rain;
+    // DRY-SEASON's season, kept as levers by CORE-SEASON: the valve held, no warmth, no cloud
+    // stage. These tests pin those levers; CORE-SEASON's season has its own.
+    c.dry_season_hold_valve = true;
+    c.dry_season_warm_c = 0.0;
+    c.cloud_stage = false;
     c
 }
 

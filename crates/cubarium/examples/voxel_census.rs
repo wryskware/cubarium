@@ -2270,6 +2270,13 @@ fn print_header() {
         header.push_str(&format!(",wall_aw_{b},vine_on_{b}"));
     }
     header.push_str(",wall_aw_spring,vine_on_spring,wall_aw_roofed,vine_on_roofed,wall_cells,wall_wet,wall_dry");
+    // CORE-SEASON (2026-10-19): the cloud stage and the Core. The cloud store and the Core's
+    // reservoir (m3); the whole sky's RH (vapour and cloud over what the air holds); the drawn
+    // cloud cover; the season's warmth (degC); the cloud's own rain (mode, m/s over the sky);
+    // then cumulative ledger terms (m3): evaporation, transpiration, the outlet, rain out of the
+    // sky, of it out of the cloud, condensed, cloud burned off, the Core's seep and pump.
+    header.push_str(",cloud_m3,reservoir_m3,sky_rh,cloud_cover,season_c,cloud_mode,cloud_rain_m_s");
+    header.push_str(",evap_out,transp_out,outlet_out,atm_out,cloud_rain,condensed,cloud_evap,core_seep,core_pumped");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2869,6 +2876,31 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(format!("{:.4}", f.ground.iter().map(|g| g.film).sum::<f64>()));
         row.push(format!("{:.3e}", view.ledger.transpiration_out - f.ledger.transpired_m3));
         wall_map(&view, f.cover, vc, &mut row);
+    }
+    {
+        let world = sim.world();
+        let v = world.view();
+        let l = v.ledger;
+        row.push(format!("{:.4}", world.cloud_m3()));
+        row.push(format!("{:.4}", world.reservoir_m3()));
+        row.push(format!("{:.4}", world.sky_rh()));
+        row.push(format!("{:.3}", v.weather.cloud_cover));
+        row.push(format!("{:.3}", world.weather().season_c()));
+        row.push(format!("{:?}", world.weather().cloud_mode()));
+        row.push(format!("{:.3e}", world.weather().cloud_rain_m_s()));
+        for x in [
+            l.evaporation_out,
+            l.transpiration_out,
+            l.outlet_out,
+            l.atmosphere_out,
+            l.cloud_rain,
+            l.condensed,
+            l.cloud_evaporated,
+            l.core_seep,
+            l.core_pumped,
+        ] {
+            row.push(format!("{x:.4}"));
+        }
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());

@@ -624,34 +624,58 @@ fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
     }
 }
 
-/// One tick of the closed budget's rain at `rate_m_per_s`, out of the atmosphere store:
-/// reserve, spread evenly over every sky-exposed cell, refund what the world refused.
-/// Returns what actually fell, cubic metres; zero when there is no sky, no store, or no
-/// room (a brim-full world), which ends the event.
+/// What one tick of the closed budget's rain put down ([`deliver_sky`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Fell {
+    /// The running event's share, cubic metres.
+    pub event_m3: f64,
+    /// The cloud stage's own rain, cubic metres, and that as a rate over the sky-open
+    /// cells, metres per second.
+    pub cloud_m3: f64,
+    pub cloud_m_per_s: f64,
+}
+
+/// One tick of the closed budget's rain out of the sky: the running event's at
+/// `event_rate_m_per_s`, and `cloud_m3` of the cloud stage's own rain (CORE-SEASON). Reserve,
+/// spread evenly over every sky-exposed cell, refund what the world refused. Returns what
+/// actually fell of each; zero when there is no sky, no store, or no room (a brim-full
+/// world), which ends the event.
+///
+/// The cloud's own rain comes out of the cloud store; the event's out of what cloud is left,
+/// then the vapour (a storm rains what the air carries). With no cloud this is the event's
+/// rain out of the vapour alone, exactly as before the stage.
 ///
 /// The volume is reserved *before* it is distributed — withdrawn from the store, then
 /// spread, with whatever a full cell refuses refunded in the same call
 /// (`design/terrain-and-ecosystem-proposal-2026-09-16.md`, "reserve water before
 /// distributing a rain event"). Spatially uniform; choosing *where* it rains is route
 /// C's job, not this store's.
-pub(crate) fn deliver(w: &mut World, rate_m_per_s: f64) -> f64 {
+pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64) -> Fell {
     {
-        let per_column = rate_m_per_s * DT * w.config.cell_area();
-        if !(per_column > 0.0) {
-            return 0.0;
+        let per_column = event_rate_m_per_s.max(0.0) * DT * w.config.cell_area();
+        let cloud_m3 = cloud_m3.max(0.0);
+        if !(per_column > 0.0) && !(cloud_m3 > 0.0) {
+            return Fell::default();
         }
         let targets = sky_cells(w);
         if targets.is_empty() {
-            return 0.0;
+            return Fell::default();
         }
 
         // Reserve first: the volume leaves the store before a drop of it is placed.
-        let reserved = (per_column * targets.len() as f64).min(w.atmosphere_m3);
+        let own = cloud_m3.min(w.cloud_m3);
+        let event_m3 = per_column * targets.len() as f64;
+        let event_cloud = event_m3.min(w.cloud_m3 - own);
+        let event_vapour = (event_m3 - event_cloud).min(w.atmosphere_m3);
+        let from_cloud = own + event_cloud;
+        let reserved = from_cloud + event_vapour;
         if reserved <= 0.0 {
-            return 0.0;
+            return Fell::default();
         }
-        w.atmosphere_m3 -= reserved;
+        w.cloud_m3 -= from_cloud;
+        w.atmosphere_m3 -= event_vapour;
         w.ledger.atmosphere_out += reserved;
+        w.ledger.cloud_rain += from_cloud;
 
         let mut left = reserved;
         let mut credited = 0.0;
@@ -671,13 +695,25 @@ pub(crate) fn deliver(w: &mut World, rate_m_per_s: f64) -> f64 {
             }
         }
         w.ledger.rain_in += credited;
-        // Refund what the world refused, so the reservation never invents or loses water.
+        // Refund what the world refused, so the reservation never invents or loses water:
+        // to each store its share.
         let refund = reserved - credited;
+        let kept = if reserved > 0.0 { credited / reserved } else { 0.0 };
         if refund > 0.0 {
-            w.atmosphere_m3 += refund;
+            let to_cloud = if from_cloud > 0.0 { refund * (from_cloud / reserved) } else { 0.0 };
+            w.cloud_m3 += to_cloud;
+            w.ledger.cloud_rain -= to_cloud;
+            w.atmosphere_m3 += refund - to_cloud;
             w.ledger.atmosphere_out -= refund;
         }
-        credited
+        let event_fell = if from_cloud > 0.0 { (event_cloud + event_vapour) * kept } else { credited };
+        let cloud_fell = own * kept;
+        let sky_m2 = targets.len() as f64 * w.config.cell_area();
+        Fell {
+            event_m3: event_fell,
+            cloud_m3: cloud_fell,
+            cloud_m_per_s: cloud_fell / (DT * sky_m2),
+        }
     }
 }
 
@@ -2584,6 +2620,10 @@ pub fn reentry(w: &mut World) {
         // an internal transfer the ledger has nothing to say about, and the weather keeps
         // every drop of its own store. It stops at the floor the world set, so it cannot
         // pump the water table out from under the lake.
+        if w.config.reentry_from_aquifer && w.config.core.enabled {
+            core_pump(w, (x, y, z));
+            return;
+        }
         if w.config.reentry_from_aquifer {
             let floor = w
                 .config
@@ -2615,6 +2655,54 @@ pub fn reentry(w: &mut World) {
             w.ledger.reentry_in += got;
         }
     }
+}
+
+/// **The Core** (CORE-SEASON, [`crate::Config::core`]): the aquifer seeps into its
+/// reservoir and its pump lifts the stream out at the spring cell.
+///
+/// The seep runs at `seep_per_pump` base flows while the water table stands above the
+/// stream's floor, up to the reservoir's set point outside a dry season (so the wet
+/// season's stream is the spring's own, the reservoir a pass-through and a storm buffer)
+/// and up to its capacity inside one (the season's draw on the table). The pump runs at the
+/// base flow swollen by the storm, plus the return surge while the reservoir stands over its
+/// set point, and at `dry_pump_share` of the swollen flow inside a season; never more than
+/// the reservoir holds. A blocked spring keeps its water in the reservoir.
+fn core_pump(w: &mut World, cell: (u32, u32, u32)) {
+    let core = w.config.core;
+    let base = w.config.reentry_m3_per_s;
+    let dt = w.water_dt();
+    let season = w.config.climate.in_dry_season(&w.config.day, w.tick);
+    let set = core.reservoir_set_s * base;
+    let cap = core.reservoir_cap_s.max(core.reservoir_set_s) * base;
+
+    // The seep, out of the aquifer above the stream's floor.
+    let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
+    let room = (if season { cap } else { set }) - w.reservoir_m3;
+    let seep = (core.seep_per_pump * base * dt).min(room).min(w.aquifer_m3 - floor);
+    if seep > 0.0 {
+        w.aquifer_m3 -= seep;
+        w.reservoir_m3 += seep;
+        w.ledger.core_seep += seep;
+    }
+
+    // The pump.
+    let swollen = stream_m3_per_s(w);
+    let rate = if season {
+        core.dry_pump_share * swollen
+    } else {
+        let over = w.reservoir_m3 - set;
+        let band = core.surge_band_s * base;
+        let surge = if over > 0.0 && band > 0.0 { (over / band).min(1.0) } else if over > 0.0 { 1.0 } else { 0.0 };
+        swollen + core.surge_per_pump * base * surge
+    };
+    let want = (rate * dt).min(w.reservoir_m3);
+    if !(want > 0.0) {
+        return;
+    }
+    let got = emerge(w, cell, want);
+    w.reservoir_m3 -= got;
+    w.ledger.core_pumped += got;
+    w.weather.stream_m3_s = got / dt;
 }
 
 /// The stream's asked-for flow: [`crate::Config::reentry_m3_per_s`] swollen by the storm

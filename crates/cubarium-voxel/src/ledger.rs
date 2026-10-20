@@ -56,6 +56,23 @@ pub struct Ledger {
     /// `atmosphere_out` — and **into** the in-world stores, so it is an inflow here
     /// exactly as `rain_in` is. Zero under the open budget, which has no store to draw on.
     pub reentry_in: f64,
+    /// **The cloud stage** (CORE-SEASON): vapour aloft that condensed into
+    /// [`crate::World::cloud_m3`], cubic metres. Internal to the sky (both halves sit in
+    /// [`Ledger::expected_atmosphere`]); booked so the cloud store has its own identity,
+    /// [`Ledger::expected_cloud`].
+    pub condensed: f64,
+    /// Cloud water that evaporated back into vapour as the air warmed (burn-off).
+    pub cloud_evaporated: f64,
+    /// Of `atmosphere_out`, what fell out of the cloud store (its own rain-out and the
+    /// convective events' draw on it).
+    pub cloud_rain: f64,
+    /// **The Core** (CORE-SEASON): groundwater that seeped from the aquifer into the Core's
+    /// reservoir ([`crate::World::reservoir_m3`]), cubic metres, the founding charge
+    /// included. Internal to the in-world stores; booked so the reservoir has its own
+    /// identity, [`Ledger::expected_reservoir`].
+    pub core_seep: f64,
+    /// What the Core's pump lifted out of its reservoir to the spring.
+    pub core_pumped: f64,
 }
 
 impl Ledger {
@@ -90,5 +107,17 @@ impl Ledger {
     /// the user's additions less `displaced_out`: nothing else leaves.
     pub fn expected_total(&self) -> f64 {
         self.expected_stored() + self.expected_atmosphere()
+    }
+
+    /// What the cloud store should hold: condensed, less what burned off and what rained
+    /// out of it. The vapour is the rest of [`Ledger::expected_atmosphere`]. The cloud is
+    /// founded empty.
+    pub fn expected_cloud(&self) -> f64 {
+        self.condensed - self.cloud_evaporated - self.cloud_rain
+    }
+
+    /// What the Core's reservoir should hold: what seeped in less what the pump lifted.
+    pub fn expected_reservoir(&self) -> f64 {
+        self.core_seep - self.core_pumped
     }
 }

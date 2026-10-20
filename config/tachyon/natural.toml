@@ -53,15 +53,18 @@ preset = "tropical_jungle"
 # dry_gap_max_s = 900   # 0 / 0 turns the gap off
 # The dry season (DRY-SEASON, Wrysk 2026-10-06: "lets add the dry season. or at least make
 # it an option"; design/webmodel/meadow.md §11.6): every 5 world days, from day 5, a 1-day
-# season in which natural rain falls at dry_season_rain of its hazards, so drained ground
-# dries to about half its root water, the turf cures brown and woody seedlings starve
-# back. The forced downpour at rh_max waits for the season to end. `dry_season = false`
+# season in which drained ground dries, the turf cures brown and woody seedlings starve
+# back. `dry_season = false`
 # turns it off.
 # Wrysk 2026-10-06: off by default; on only in his desktop display (config/desktop/terrarium.toml).
 dry_season = false
 dry_season_every_days = 5.0   # world days (the day clock's, as the plants count)
 dry_season_len_days = 1.0
 dry_season_phase_days = 5.0
-dry_season_rain = 0.05           # the natural hazards' multiplier in the season (dry-hills fixture: about half the root water)
+# CORE-SEASON (Wrysk 2026-10-19): the season is the Core's maintenance. Its pump stops, so the
+# spring stops and the season's seep draws the water table and the lake down ([world.core]);
+# the air runs dry_season_warm_c (4 degC) warmer, so the skies clear; the rain runs by the
+# ordinary weather and cloud stage. DRY-SEASON's levers stay for comparison:
+# dry_season_rain = 0.05 and dry_season_hold_valve = true.
 # [world.climate.downpour]
 # rate_r0 = 1.5         # a mode's key, e.g. the rate it rains at in multiples of R0
