@@ -522,22 +522,56 @@ pub(crate) struct Teach {
     pub kick: bool,
 }
 
-/// The nearest track of `class` in body `id`'s record, as a body subject.
-fn nearest(fauna: &crate::Fauna, id: u64, class: u8) -> Subject {
-    fauna
-        .percepts
-        .get(&id)
-        .map(|p| p.best[usize::from(class)])
+/// The nearest track of `class` in a body's record `rec`, as a body subject.
+fn nearest(rec: Option<&crate::Percept>, class: u8) -> Subject {
+    rec.map(|p| p.best[usize::from(class)])
         .filter(|t| t.known)
         .map_or(Subject::None, |t| Subject::of_track(&t))
 }
 
-/// Body `id` as body `me`'s subject: where its record last sensed it, else unplaced.
-fn body_subject(fauna: &crate::Fauna, me: u64, id: u64) -> Subject {
-    fauna.percepts.get(&me).and_then(|p| p.track(id)).map_or(
+/// Body `id` as the subject of the body whose record is `rec`: where it last sensed it, else
+/// unplaced.
+fn body_subject(fauna: &crate::Fauna, rec: Option<&crate::Percept>, id: u64) -> Subject {
+    rec.and_then(|p| p.track(id)).map_or(
         Subject::Body { id, seen_tick: fauna.tick, at: None },
         Subject::of_track,
     )
+}
+
+/// What [`teacher_label`] reads of a body's own side state, as it now stands (FAUNA-PAR: the
+/// live layer's maps, or a decision's own entries, [`crate::own`]).
+pub(crate) struct OwnSide<'a> {
+    pub(crate) percept: Option<&'a crate::Percept>,
+    pub(crate) ls_teach: Option<Teach>,
+    pub(crate) excursion: Option<crate::roam::Excursion>,
+    pub(crate) call_answer: Option<u8>,
+    pub(crate) pressed: u64,
+}
+
+impl<'a> OwnSide<'a> {
+    /// Body `id`'s, on the live layer.
+    #[cfg(test)]
+    pub(crate) fn of(fauna: &'a crate::Fauna, id: u64) -> OwnSide<'a> {
+        OwnSide {
+            percept: fauna.percepts.get(&id),
+            ls_teach: fauna.ls_teach.get(&id).copied(),
+            excursion: fauna.excursions.get(&id).copied(),
+            call_answer: fauna.call_answer.get(&id).copied(),
+            pressed: fauna.pressed.get(&id).copied().unwrap_or(0),
+        }
+    }
+
+    /// The deciding body's.
+    pub(crate) fn own(o: &'a crate::own::Own<'_>) -> OwnSide<'a> {
+        use crate::own::side_get;
+        OwnSide {
+            percept: o.percept(o.id),
+            ls_teach: side_get!(o, ls_teach).copied(),
+            excursion: side_get!(o, excursions).copied(),
+            call_answer: side_get!(o, call_answer).copied(),
+            pressed: o.pressed_now(),
+        }
+    }
 }
 
 /// **Read the rules' mode as an intent** (§10.2's label sources) for heuristic body `i`
@@ -564,6 +598,7 @@ fn body_subject(fauna: &crate::Fauna, me: u64, id: u64) -> Subject {
 ///   `rest`, else `ambush`. It has no other threat response — the prey flee rule excludes
 ///   it and the yield starts only at a carcass — so nothing maps to `flee`.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn teacher_label(
     fauna: &crate::Fauna,
     i: usize,
@@ -573,21 +608,37 @@ pub(crate) fn teacher_label(
     herded: bool,
     at_carcass: bool,
 ) -> Teach {
+    let a = &fauna.animals[i];
+    teacher_label_of(fauna, a, &OwnSide::of(fauna, a.id), founder, src, actions, herded, at_carcass)
+}
+
+/// [`teacher_label`] for body `a` with its own side state `side` as it now stands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn teacher_label_of(
+    fauna: &crate::Fauna,
+    a: &crate::Animal,
+    side: &OwnSide<'_>,
+    founder: Founder,
+    src: crate::Steer,
+    actions: crate::Actions,
+    herded: bool,
+    at_carcass: bool,
+) -> Teach {
     use crate::Steer as S;
     use crate::perception::class;
-    let a = &fauna.animals[i];
+    let rec = side.percept;
     let resting = a.rest_ticks > 0 || a.state == crate::State::Resting && actions == crate::Actions::REST;
     let still = actions.forward <= fauna.config.teachers.forage_stay_forward;
     let t = |name: &'static str, subject: Subject| Teach { name: Some(name), subject, ..Teach::default() };
     match founder {
         Founder::Seedporter => match src {
-            S::Flee => t("flee_to_trees", nearest(fauna, a.id, class::THREAT)),
+            S::Flee => t("flee_to_trees", nearest(rec, class::THREAT)),
             S::Roost => t("roost", Subject::None),
             S::Groom => t("groom", Subject::None),
-            S::Nurse => t("follow_mother", a.mother.map_or(Subject::None, |m| body_subject(fauna, a.id, m))),
-            S::Explore => t("explore", fauna.excursions.get(&a.id).map_or(Subject::None, crate::roam::subject)),
+            S::Nurse => t("follow_mother", a.mother.map_or(Subject::None, |m| body_subject(fauna, rec, m))),
+            S::Explore => t("explore", side.excursion.as_ref().map_or(Subject::None, crate::roam::subject)),
             S::Heuristic | S::Search | S::Leave | S::Fruit | S::Light if herded => {
-                t("stay_with_troop", nearest(fauna, a.id, class::KIN))
+                t("stay_with_troop", nearest(rec, class::KIN))
             }
             // BRAIN-REST: its `rest` is the pause, a rest bout it holds still in. A glider sleeps
             // only perched (`roost`), so on open ground its heuristic walks on through a rest
@@ -600,8 +651,8 @@ pub(crate) fn teacher_label(
         Founder::Loftstrider => match src {
             // LS-DEFEND: the defence layer's own proposal, hold and call; under the hold of a
             // calm intent, its proposal only.
-            _ if fauna.ls_teach.contains_key(&a.id) => fauna.ls_teach[&a.id],
-            S::Explore => t("explore", fauna.excursions.get(&a.id).map_or(Subject::None, crate::roam::subject)),
+            _ if side.ls_teach.is_some() => side.ls_teach.expect("checked"),
+            S::Explore => t("explore", side.excursion.as_ref().map_or(Subject::None, crate::roam::subject)),
             // YOUNG-ROAM: a mother walking to her own calf's bleat.
             S::Answer => t("go_to_calf", Subject::None),
             // LS-TEACH: its ground response answering a heeded alarm (CALLS-REST,
@@ -611,8 +662,8 @@ pub(crate) fn teacher_label(
             // that only heard the snort has none in its record, so `watch` (which needs one)
             // was masked (traced on the held-out training world: all 2046 masked `watch`
             // labels, and 401 of 603 `move_off`, were this answer with no threat track).
-            S::Flee if fauna.call_answer.get(&a.id) == Some(&0) => t("stay_with_family", nearest(fauna, a.id, class::KIN)),
-            S::Flee if still => t("watch", nearest(fauna, a.id, class::THREAT)),
+            S::Flee if side.call_answer == Some(0) => t("stay_with_family", nearest(rec, class::KIN)),
+            S::Flee if still => t("watch", nearest(rec, class::THREAT)),
             // LS-MOVEOFF: a flight walk its motor refused (EDGE's pressed clock, [`Fauna::pressed`]:
             // the interval just ended with forward held and `Self.motor_delivery` under
             // `teachers.motor_refused`) is a body standing, awake and taking no food: `rest`, as
@@ -623,9 +674,9 @@ pub(crate) fn teacher_label(
             // still past `still_after_s`; the clone read 1852 of 2364 as `rest`). Not `watch`:
             // that faces a threat it does not take as calm, and these face away from a calm one
             // or have none in their record.
-            S::Flee if fauna.pressed.get(&a.id).is_some_and(|&n| n > 0) => t("rest", Subject::None),
-            S::Flee => t("move_off", nearest(fauna, a.id, class::THREAT)),
-            S::Heuristic | S::Search | S::Leave if herded => t("stay_with_family", nearest(fauna, a.id, class::KIN)),
+            S::Flee if side.pressed > 0 => t("rest", Subject::None),
+            S::Flee => t("move_off", nearest(rec, class::THREAT)),
+            S::Heuristic | S::Search | S::Leave if herded => t("stay_with_family", nearest(rec, class::KIN)),
             // CLONE-AGREE: its `rest` is a body standing that takes no food — still in a rest
             // bout, or still with its eating latch off (sated: the latch off, it takes no
             // bite, `step::gut_bite`). Its forager stands a sated body with its mouth asking
@@ -647,7 +698,7 @@ pub(crate) fn teacher_label(
                 let name = fauna.pack_hint.get(&a.id).copied().unwrap_or("search");
                 let target = a.pack.and_then(|m| fauna.pack(m.pack)).and_then(|p| p.target);
                 let subject = match (name, target) {
-                    ("stalk" | "drive", Some(id)) => body_subject(fauna, a.id, id),
+                    ("stalk" | "drive", Some(id)) => body_subject(fauna, rec, id),
                     ("den", _) => a.pack.and_then(|m| fauna.pack(m.pack)).map_or(Subject::None, |p| {
                         let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
                         Subject::Place {
@@ -670,7 +721,7 @@ pub(crate) fn teacher_label(
             S::Patrol if a.hunt.mode == crate::HuntMode::Meal => t("feed", Subject::None),
             S::Patrol if a.hunt.mode == crate::HuntMode::Wait => t("ambush", Subject::None),
             S::Patrol => t("patrol", Subject::None),
-            S::Yield => t("give_way", nearest(fauna, a.id, class::THREAT)),
+            S::Yield => t("give_way", nearest(rec, class::THREAT)),
             // BRAIN-FIX-2 step 2: the ambush answers "eat" to carrion at its mouth from taste
             // alone, and the patrol then stands back; with the eating latch off the body takes
             // nothing and digests where it stands (traced: sated, still, stomach falling).
@@ -687,12 +738,18 @@ pub(crate) fn teacher_label(
 /// **Whether a body subject still holds** at `now` for body `me`: `Err` with the early end
 /// when it is dead (no living body has its id) or unsensed past `lost_s`; else the subject
 /// with its `seen_tick` refreshed from the record. Places and none always hold.
+#[cfg(test)]
 pub(crate) fn check_subject(fauna: &crate::Fauna, me: u64, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
+    check_subject_of(fauna, fauna.percepts.get(&me), subject, lost_s)
+}
+
+/// [`check_subject`] with body `me`'s record `rec` as it now stands.
+pub(crate) fn check_subject_of(fauna: &crate::Fauna, rec: Option<&crate::Percept>, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
     let Subject::Body { id, seen_tick, .. } = subject else { return Ok(subject) };
     if fauna.animals.binary_search_by_key(&id, |a| a.id).is_err() {
         return Err(EarlyEnd::SubjectDead);
     }
-    let fresh = fauna.percepts.get(&me).and_then(|p| p.track(id)).filter(|t| t.tick >= seen_tick).map(Subject::of_track);
+    let fresh = rec.and_then(|p| p.track(id)).filter(|t| t.tick >= seen_tick).map(Subject::of_track);
     let s = fresh.unwrap_or(subject);
     let Subject::Body { seen_tick: seen, .. } = s else { return Ok(s) };
     if fauna.tick.saturating_sub(seen) as f64 * cubarium_voxel::DT > lost_s {
@@ -713,17 +770,55 @@ pub(crate) fn record(
     valid: &[bool],
     executed: Executed,
 ) {
+    let a = fauna.animals[i];
+    let n = crate::calls::kinds_of(founder).len();
+    let called = (0..n).find(|&k| fauna.last_call.get(&(a.id, k as u8)) == Some(&fauna.tick)).map(|k| k as u8);
+    let rec = record_of(fauna, &a, fauna.percepts.get(&a.id), called, founder, src, teach, valid, executed);
+    fauna.animals[i].intent = rec;
+}
+
+/// [`record`] for the deciding body ([`crate::own`]): its own record, and the calls it made
+/// in this decision.
+pub(crate) fn record_own(
+    fauna: &mut crate::own::Own<'_>,
+    founder: Founder,
+    src: crate::Steer,
+    teach: Teach,
+    valid: &[bool],
+    executed: Executed,
+) {
+    let a = fauna.me;
+    let n = crate::calls::kinds_of(founder).len();
+    let called = (0..n)
+        .find(|&k| fauna.called & (1 << k) != 0 || fauna.last_call.get(&(a.id, k as u8)) == Some(&fauna.tick))
+        .map(|k| k as u8);
+    let rec = record_of(fauna, &a, fauna.percept(a.id), called, founder, src, teach, valid, executed);
+    fauna.me.intent = rec;
+}
+
+/// Body `a`'s new intent record ([`record`]), `rec` its percept record and `called` the call
+/// kind it made this tick, as they now stand.
+#[allow(clippy::too_many_arguments)]
+fn record_of(
+    fauna: &crate::Fauna,
+    a: &crate::Animal,
+    percept: Option<&crate::Percept>,
+    called: Option<u8>,
+    founder: Founder,
+    src: crate::Steer,
+    teach: Teach,
+    valid: &[bool],
+    executed: Executed,
+) -> IntentRecord {
     let menu = menu_of(founder);
     let knobs = fauna.config.founder(founder).intent;
     let now = fauna.tick;
-    let a = &fauna.animals[i];
     let mut rec = a.intent;
     let hit = a.wound > rec.last_wound + 1e-12;
     rec.overridden = match Override::of_steer(src) {
         Override::None if hit => Override::Hit,
         o => o,
     };
-    let me = a.id;
     // The proposal before the hold.
     if let Some(k) = teach.name.and_then(|n| menu.index(n)) {
         rec.proposal = k as u8;
@@ -731,7 +826,7 @@ pub(crate) fn record(
     }
     // Early ends: the subject dead or lost, the intent masked, a physical emergency.
     let mut ended = None;
-    match check_subject(fauna, me, rec.subject, knobs.subject_lost_s) {
+    match check_subject_of(fauna, percept, rec.subject, knobs.subject_lost_s) {
         Ok(s) => rec.subject = s,
         Err(why) => {
             rec.subject = Subject::None;
@@ -774,17 +869,15 @@ pub(crate) fn record(
     } else if executed.call == 0 {
         // YOUNG-ROAM: a call its rules made this sample (a young's bleat at an excursion's
         // end) is an executed action too.
-        let id = fauna.animals[i].id;
-        let n = crate::calls::kinds_of(founder).len();
-        if let Some(k) = (0..n).find(|&k| fauna.last_call.get(&(id, k as u8)) == Some(&now)) {
-            executed.call = k as u8 + 1;
+        if let Some(k) = called {
+            executed.call = k + 1;
         }
     }
     executed.kick |= teach.kick;
     rec.executed = executed;
     rec.sample_tick = now;
-    rec.last_wound = fauna.animals[i].wound;
-    fauna.animals[i].intent = rec;
+    rec.last_wound = a.wound;
+    rec
 }
 
 /// Whether body `a` is young for its lineage's menu ([`IntentKnobs::adult_fraction`]).
@@ -793,31 +886,30 @@ pub(crate) fn young(fauna: &crate::Fauna, a: &crate::Animal, founder: Founder) -
     a.body < phys.intent.adult_fraction * phys.core.body_max
 }
 
-/// Body `i`'s intent mask for its record: spares masked, the menu's "who" applied, and an
+/// Body `a`'s intent mask for its record (`rec` its percept record as it now stands): spares masked, the menu's "who" applied, and an
 /// intent that requires a subject valid only while one of its candidates fits.
-pub(crate) fn body_mask(fauna: &crate::Fauna, i: usize, founder: Founder) -> Vec<bool> {
-    let a = &fauna.animals[i];
+pub(crate) fn body_mask_of(fauna: &crate::Fauna, a: &crate::Animal, rec: Option<&crate::Percept>, founder: Founder) -> Vec<bool> {
     let menu = menu_of(founder);
     if menu.plain() {
         return vec![true];
     }
-    let c = crate::subjects::candidates(fauna, i, founder, a.intent.subject);
+    let c = crate::subjects::candidates_of(fauna, a, rec, founder, a.intent.subject);
     intent_mask(menu, young(fauna, a, founder), |f| c.any(f))
 }
 
 /// **Write a brain's decision** into body `i`'s record: its proposal (the most probable
 /// intent), its held intent and the subject its row stands for (`prep`'s candidates), the
 /// executed actions and any physical override. The brain ran its own hold.
-pub(crate) fn record_brain(
-    fauna: &mut crate::Fauna,
+pub(crate) fn record_brain<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     src: crate::Steer,
     decision: &crate::Decision,
     prep: &crate::subjects::DecisionPrep,
     executed: Executed,
 ) {
-    let now = fauna.tick;
-    let a = &fauna.animals[i];
+    let now = fauna.layer().tick;
+    let a = fauna.animal(i);
     let mut rec = a.intent;
     let hit = a.wound > rec.last_wound + 1e-12;
     rec.overridden = match Override::of_steer(src) {
@@ -838,6 +930,6 @@ pub(crate) fn record_brain(
     rec.ended = prep.early_end;
     rec.executed = executed;
     rec.sample_tick = now;
-    rec.last_wound = fauna.animals[i].wound;
-    fauna.animals[i].intent = rec;
+    rec.last_wound = a.wound;
+    fauna.me_mut(i).intent = rec;
 }

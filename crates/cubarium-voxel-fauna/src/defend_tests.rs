@@ -150,7 +150,7 @@ fn decide(f: &mut Fauna, w: &World, me: u64) -> Option<crate::Actions> {
     let i = index(f, me);
     let (act, kick) = steer(f, i, &w.view())?;
     if let Some(t) = kick {
-        kick_now(f, i, t);
+        crate::own::Own::run(f, i, |o| kick_now(o, t));
     }
     Some(act)
 }

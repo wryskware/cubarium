@@ -90,7 +90,8 @@ pub enum Phase {
     FaunaWindows,
     /// Inside `FaunaSense`: the due bodies' observations and their controllers' answers.
     FaunaObserve,
-    /// Inside `FaunaSense`: the reflexes and holding the actions, serially.
+    /// Inside `FaunaSense`: the reflexes and holding the actions (FAUNA-PAR: decided on the
+    /// pool, applied in body order, the bailed bodies decided serially after).
     FaunaReflex,
     /// Inside `FaunaWindows`: the stand discs and pool tops read once for the stage.
     FaunaWindowRead,
@@ -470,6 +471,7 @@ pub fn reset() {
         READER_NS[r as usize].store(0, Ordering::Relaxed);
         READER_WHOLE[r as usize].store(0, Ordering::Relaxed);
     }
+    rules::reset();
 }
 
 /// **A reader of the terrain** (TERRAIN-EDITS' readout, `terrain_edit_cost`): each system
@@ -604,6 +606,131 @@ impl ReaderTimer {
 impl Drop for ReaderTimer {
     fn drop(&mut self) {
         reader(self.reader, self.at.elapsed().as_nanos() as u64, self.whole);
+    }
+}
+
+/// FAUNA-PAR: **per-rule cost of the animal controller stage's write side** (the override
+/// rules in `cubarium-voxel-fauna`'s `controllers`, in their priority order) and of the
+/// births' parts. Each slot holds the nanoseconds spent in the rule, the bodies it ran for
+/// (its guard held and it was evaluated) and the bodies it took over (it answered).
+///
+/// Measurement only, like the rest of this module. The accumulators are global atomics: a
+/// rule evaluated on several threads at once adds its threads' times, so a slot is CPU
+/// time summed over workers, not wall time.
+pub mod rules {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    macro_rules! rule_table {
+        ($($v:ident => $n:literal),* $(,)?) => {
+            /// One timed rule or births part.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Rule { $($v),* }
+            impl Rule {
+                pub const ALL: &'static [Rule] = &[$(Rule::$v),*];
+                /// Its short name on the census's `fauna-rules:` / `fauna-births:` lines.
+                pub fn name(self) -> &'static str {
+                    match self { $(Rule::$v => $n),* }
+                }
+            }
+        };
+    }
+
+    rule_table! {
+        // The write side, in priority order (`controllers`).
+        Pressed => "pressed",
+        Rove => "rove",
+        BrainBody => "brain_body",
+        GliderFruit => "glider_fruit",
+        ForageLeave => "forage_leave",
+        HerdPull => "herd_pull",
+        RoamYoung => "roam_young",
+        Retract => "retract",
+        NestSeek => "nest_seek",
+        Flee => "flee",
+        Defend => "defend",
+        Bed => "bed",
+        Roost => "roost",
+        Nurse => "nurse",
+        FedRest => "fed_rest",
+        Shallows => "shallows",
+        RoamReflex => "roam_reflex",
+        Graze => "graze",
+        Shore => "shore",
+        Water => "water",
+        Catch => "catch",
+        Patrol => "patrol",
+        CarcassYield => "carcass_yield",
+        HostSeek => "host_seek",
+        Pack => "pack",
+        VineNest => "vine_nest",
+        Light => "light",
+        Forced => "forced",
+        Drop => "drop",
+        Wade => "wade",
+        LureDay => "lure_day",
+        Groom => "groom",
+        Pace => "pace",
+        Steer => "steer_commit",
+        Intent => "intent",
+        Hold => "hold_tap",
+        // The shared caches warmed before the parallel pass (route graphs, beacons, ...).
+        Warm => "warm",
+        // The serial apply pass of the bodies' claims and own writes.
+        Apply => "apply",
+        // The serial lane: bodies whose frozen decision bailed, decided on the live layer.
+        Serial => "serial",
+        // The births' parts (`reproduce`), in their order.
+        BirthClutch => "clutch_fate",
+        BirthShore => "shore_eggs",
+        BirthEligibility => "eligibility",
+        BirthQuery => "lay_query",
+        BirthGestate => "gestate",
+        BirthLay => "lay",
+        BirthHatch => "hatch",
+        BirthLarva => "larva",
+        BirthColony => "colony",
+        BirthDormant => "dormant_eggs",
+        BirthInsert => "insert",
+    }
+
+    impl Rule {
+        pub const COUNT: usize = Rule::ALL.len();
+        pub fn index(self) -> usize {
+            self as usize
+        }
+        /// Whether it is a births part rather than a write-side rule.
+        pub fn is_birth(self) -> bool {
+            self.index() >= Rule::BirthClutch.index()
+        }
+    }
+
+    #[allow(clippy::declare_interior_mutable_const)]
+    const ZERO: AtomicU64 = AtomicU64::new(0);
+    static NANOS: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+    static RAN: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+    static TOOK: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+
+    /// Book one evaluation of `rule` that started at `at`, and whether it took the body over.
+    pub fn book(rule: Rule, at: Instant, took: bool) {
+        let ns = at.elapsed().as_nanos() as u64;
+        NANOS[rule.index()].fetch_add(ns, Ordering::Relaxed);
+        RAN[rule.index()].fetch_add(1, Ordering::Relaxed);
+        TOOK[rule.index()].fetch_add(u64::from(took), Ordering::Relaxed);
+    }
+
+    /// `[nanoseconds, bodies run for, bodies taken over]` for `rule`, since the start.
+    pub fn read(rule: Rule) -> [u64; 3] {
+        let k = rule.index();
+        [NANOS[k].load(Ordering::Relaxed), RAN[k].load(Ordering::Relaxed), TOOK[k].load(Ordering::Relaxed)]
+    }
+
+    pub(super) fn reset() {
+        for k in 0..Rule::COUNT {
+            NANOS[k].store(0, Ordering::Relaxed);
+            RAN[k].store(0, Ordering::Relaxed);
+            TOOK[k].store(0, Ordering::Relaxed);
+        }
     }
 }
 

@@ -25,7 +25,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::glider::{OffGraph, off_graph_exit};
+use super::glider::{OffGraph, off_graph_exit_own};
+#[cfg(test)]
+use super::glider::off_graph_exit;
+use crate::own::{claim, side, Own};
 use crate::{Actions, Fauna, Founder, FounderPhysiology, Site};
 use rustc_hash::FxHashSet;
 use cubarium_voxel::VoxelView;
@@ -127,7 +130,7 @@ pub fn drop_of(founder: Founder) -> DropRule {
     }
 }
 
-/// **A lineage's wade-out** (WADE-OUT, [`wade_reflex`]): whether a walker held in water past
+/// **A lineage's wade-out** (WADE-OUT, [`wade_reflex_own`]): whether a walker held in water past
 /// its depth, or in a pocket ringed by it, swims the least-deep way out within its drown
 /// clock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,8 +173,14 @@ pub(crate) struct DropPlan {
 /// **The drop reflex** for the due body at `i`, on its controller sample: `None` unless it is
 /// trapped and has been for its lineage's `drop.after_s` and a jump is on offer; then the
 /// walk to the edge and over it (held by [`DropPlan`] for the motor).
+#[cfg(test)]
 pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
+    Own::run(fauna, i, |o| reflex_own(o, view, fv))
+}
+
+/// [`reflex`] for the deciding body ([`crate::own`]).
+pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+    let a = fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let rule = phys.drop;
@@ -184,8 +193,8 @@ pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &Flo
     let water_reach = rule.water_reach_m(&phys, &body);
     let wet = phys.wade.swim_out && !phys.aquatic && water_reach > f64::from(step.down) * v;
     if reach <= step.down && !wet {
-        fauna.trapped.remove(&a.id);
-        fauna.drop_plans.remove(&a.id);
+        side!(fauna, trapped).delete();
+        side!(fauna, drop_plans).delete();
         return None;
     }
     let now = fauna.tick;
@@ -195,37 +204,37 @@ pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &Flo
         // covered riser behind it every few seconds and slid back, and each climb restarted
         // its clock, so it never jumped. Off the ground longer than the wait, its clock
         // starts afresh when it is next read on its feet.
-        fauna.drop_plans.remove(&a.id);
-        if let Some(t) = fauna.trapped.get_mut(&a.id) {
+        side!(fauna, drop_plans).delete();
+        if let Some(t) = side!(fauna, trapped).get_mut() {
             let aloft = *t.aloft.get_or_insert(now);
             if (now.saturating_sub(aloft) as f64) * cubarium_voxel::DT > rule.after_s {
-                fauna.trapped.remove(&a.id);
+                side!(fauna, trapped).delete();
             }
         }
         return None;
     }
-    if let Some(t) = fauna.trapped.get_mut(&a.id) {
+    if let Some(t) = side!(fauna, trapped).get_mut() {
         t.aloft = None;
     }
     // Trapped: re-read only when it has moved to another face or the graph may have changed.
     let every = cubarium_voxel::ticks_at_least_one(fauna.config.teachers.route_refresh_s);
-    let cornered = match fauna.trapped.get(&a.id) {
+    let cornered = match side!(fauna, trapped).get() {
         Some(t) if t.site == a.site && now.saturating_sub(t.checked) < every => t.cornered,
         _ => {
-            let cornered = off_graph_exit(fauna, view, fv, &a, (0.0, 0.0)) == OffGraph::Cornered;
-            let since = match fauna.trapped.get(&a.id) {
+            let cornered = off_graph_exit_own(fauna, view, fv, &a, (0.0, 0.0)) == OffGraph::Cornered;
+            let since = match side!(fauna, trapped).get() {
                 Some(t) if t.cornered && cornered => t.since,
                 _ => now,
             };
-            fauna.trapped.insert(a.id, Trapped { since, site: a.site, checked: now, cornered, aloft: None });
+            side!(fauna, trapped).insert(Trapped { since, site: a.site, checked: now, cornered, aloft: None });
             cornered
         }
     };
     if !cornered {
-        fauna.drop_plans.remove(&a.id);
+        side!(fauna, drop_plans).delete();
         return None;
     }
-    let since = fauna.trapped[&a.id].since;
+    let since = side!(fauna, trapped).get().expect("set above").since;
     if (now.saturating_sub(since) as f64) * cubarium_voxel::DT < rule.after_s {
         return None;
     }
@@ -244,10 +253,10 @@ pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &Flo
         graph.drop_way(view, a.site, (a.pose.x, a.pose.z), r, headroom, step, reach, wade, own, cols)
     };
     let Some(way) = way else {
-        fauna.drop_plans.remove(&a.id);
+        side!(fauna, drop_plans).delete();
         return None;
     };
-    fauna.drop_plans.insert(a.id, DropPlan { from: way.from, land: way.land, edge: way.edge, at: way.at });
+    side!(fauna, drop_plans).insert(DropPlan { from: way.from, land: way.land, edge: way.edge, at: way.at });
     let aim = if a.site == way.from { way.landing(v, view.config.width) } else { ((f64::from(way.first.x) + 0.5) * v, (f64::from(way.first.z) + 0.5) * v) };
     let ring = f64::from(view.config.width) * v;
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, aim.0, aim.1, ring);
@@ -373,11 +382,11 @@ pub(crate) struct WadeWay {
 pub(crate) const WADE_TIME_FACTOR: f64 = 4.0;
 pub(crate) const WADE_TIME_MARGIN_S: f64 = 10.0;
 
-/// **The wade-out reflex** for the due body at `i` ([`Wade`]): `None` unless it is held, has
+/// **The wade-out reflex** for the deciding body ([`Wade`], [`crate::own`]): `None` unless it is held, has
 /// been for its lineage's `drop.after_s`, and has (or now finds) a way out; then the walk to
 /// the way's next face.
-pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
+pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Option<Actions> {
+    let a = fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let grounded = a.mobility.mode == crate::MobilityMode::Ground
@@ -386,7 +395,7 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
         && phys.flight.is_none()
         && !phys.aquatic;
     if !grounded || !phys.wade.swim_out {
-        fauna.wading.remove(&a.id);
+        side!(fauna, wading).delete();
         return None;
     }
     let v = view.config.voxel_m;
@@ -397,18 +406,18 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
         super::glider::walk_toward(a, dx, dz, 0.0)
     };
     // On its way: the next face, until the goal, off the way, or out of time.
-    if let Some(way) = fauna.wading.get(&a.id).and_then(|w| w.way.clone()) {
+    if let Some(way) = side!(fauna, wading).get().and_then(|w| w.way.clone()) {
         match way.faces.iter().position(|&f| f == a.site) {
             Some(k) if now < way.until && k + 1 < way.faces.len() => return Some(aim(&a, way.faces[k + 1])),
             Some(k) if k + 1 == way.faces.len() => {
-                fauna.wading.remove(&a.id);
-                fauna.wade_outs[founder.index()] += 1;
+                side!(fauna, wading).delete();
+                claim!(fauna, move |f: &mut Fauna| f.wade_outs[founder.index()] += 1);
                 return None;
             }
             // Off the way (a corner cut onto the next column) it looks again now; out of time,
             // at the next refresh.
             off => {
-                if let Some(w) = fauna.wading.get_mut(&a.id) {
+                if let Some(w) = side!(fauna, wading).get_mut() {
                     w.way = None;
                     if off.is_none() {
                         w.searched = None;
@@ -450,14 +459,14 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     let pocket = if deep {
         false
     } else if small {
-        let cached = fauna.wading.get(&a.id).and_then(|w| w.read.as_ref()).and_then(|(t, closed, faces)| {
+        let cached = side!(fauna, wading).get().and_then(|w| w.read.as_ref()).and_then(|(t, closed, faces)| {
             (now.saturating_sub(*t) < every && faces.contains(&a.site)).then_some(*closed)
         });
         match cached {
             Some(closed) => closed,
             None if beside() => {
                 let (closed, faces) = graph.wade_pocket(view, a.site, r, headroom, step, wade, cols);
-                let w = fauna.wading.entry(a.id).or_insert(Wade { since: None, searched: None, way: None, read: None });
+                let w = side!(fauna, wading).entry_with(|| Wade { since: None, searched: None, way: None, read: None });
                 w.read = Some((now, closed, faces.into_iter().collect()));
                 closed
             }
@@ -468,19 +477,22 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     };
     if !(deep || pocket) {
         // Not held: keep only a pocket reading worth reusing.
-        match fauna.wading.get_mut(&a.id) {
+        match side!(fauna, wading).get() {
             Some(w) if w.read.is_some() => {
-                w.since = None;
-                w.searched = None;
+                if w.since.is_some() || w.searched.is_some() {
+                    let w = side!(fauna, wading).get_mut().expect("read above");
+                    w.since = None;
+                    w.searched = None;
+                }
             }
             Some(_) => {
-                fauna.wading.remove(&a.id);
+                side!(fauna, wading).delete();
             }
             None => {}
         }
         return None;
     }
-    let w = fauna.wading.entry(a.id).or_insert(Wade { since: None, searched: None, way: None, read: None });
+    let w = side!(fauna, wading).entry_with(|| Wade { since: None, searched: None, way: None, read: None });
     let since = *w.since.get_or_insert(now);
     if !under && (now.saturating_sub(since) as f64) * cubarium_voxel::DT < phys.drop.after_s {
         return None;
@@ -489,7 +501,7 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
         return None;
     }
     w.searched = Some(now);
-    let reach = fauna.config.life.shallows_search_m;
+    let reach = fauna.base.get().config.life.shallows_search_m;
     let reach_cols = if reach.is_finite() && reach > 0.0 { (reach / v).ceil() as u32 } else { 0 };
     // The faces under it may cross: the way's time (`WADE_TIME_FACTOR` × its walk at cruise)
     // under water must end before the drown clock it has left runs out.
@@ -501,7 +513,7 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     // the very edge of its depth is out of it again on arrival. For a smaller body, the goal
     // lies outside its own pocket and any other it finds at that depth.
     let goal_wade = if wade > crate::body::LEVEL_TOLERANCE_M { wade - crate::body::LEVEL_TOLERANCE_M } else { wade };
-    let mut closed: FxHashSet<Site> = match fauna.wading.get(&a.id).and_then(|w| w.read.as_ref()) {
+    let mut closed: FxHashSet<Site> = match side!(fauna, wading).get().and_then(|w| w.read.as_ref()) {
         Some((_, true, faces)) => faces.clone(),
         _ => FxHashSet::default(),
     };
@@ -522,14 +534,14 @@ pub(crate) fn wade_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     let walk_s = (faces.len() as f64) * v / cruise;
     let until = now + cubarium_voxel::ticks_at_least_one(WADE_TIME_FACTOR * walk_s + WADE_TIME_MARGIN_S);
     let next = faces[1];
-    if let Some(w) = fauna.wading.get_mut(&a.id) {
+    if let Some(w) = side!(fauna, wading).get_mut() {
         w.way = Some(WadeWay { faces, wade_m: wade_m.max(wade), until });
     }
     Some(aim(&a, next))
 }
 
 /// **SP-CRAVE: whether a body landing on `land`** (under water deeper than it wades) **gets
-/// out**: the wade-out's own way ([`wade_reflex`]) from there, with its whole drown clock to
+/// out**: the wade-out's own way ([`wade_reflex_own`]) from there, with its whole drown clock to
 /// cross water it is under, out to `life.shallows_search_m` (`shallows_m`), to a face it wades
 /// on an open part of its graph (for a body smaller than the graph's adult, outside its own
 /// wading pockets).

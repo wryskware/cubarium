@@ -1796,6 +1796,8 @@ fn load_run(
 struct PhaseWindow {
     nanos: Vec<u64>,
     cone: [u64; 3],
+    /// FAUNA-PAR: the per-rule counters at the last report (`profile::rules::read`).
+    rules: Vec<[u64; 3]>,
 }
 
 impl PhaseWindow {
@@ -1909,6 +1911,30 @@ impl PhaseWindow {
                 if d[0] > 0.0 { d[1] / d[0] } else { 0.0 },
             );
             self.cone = c;
+        }
+        // FAUNA-PAR: the controller stage's write side rule by rule, and the births' parts:
+        // `name=ms_per_tick/bodies_run_per_tick/bodies_taken_per_tick`.
+        {
+            use cubarium_voxel::profile::rules::{Rule, read};
+            let now: Vec<[u64; 3]> = Rule::ALL.iter().map(|r| read(*r)).collect();
+            if self.rules.len() != now.len() {
+                self.rules = vec![[0; 3]; now.len()];
+            }
+            let t = TICKS_PER_MIN as f64;
+            let mut rules = format!("fauna-rules: min={minute}");
+            let mut births = format!("fauna-births: min={minute}");
+            for (k, r) in Rule::ALL.iter().enumerate() {
+                let d: Vec<f64> = (0..3).map(|j| now[k][j].saturating_sub(self.rules[k][j]) as f64).collect();
+                let item = format!(" {}={:.3}/{:.1}/{:.1}", r.name(), d[0] / t / 1e6, d[1] / t, d[2] / t);
+                if r.is_birth() {
+                    births.push_str(&item);
+                } else {
+                    rules.push_str(&item);
+                }
+            }
+            eprintln!("{rules}");
+            eprintln!("{births}");
+            self.rules = now;
         }
         self.nanos = now;
     }

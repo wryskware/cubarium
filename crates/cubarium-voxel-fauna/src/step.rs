@@ -109,15 +109,68 @@ enum Respiration {
 
 pub(crate) use cubarium_voxel::KeyedRng as Rng;
 
+/// FAUNA-PAR: whether a rule's answer took its body over, for the per-rule profile
+/// (`cubarium_voxel::profile::rules`).
+#[cfg_attr(not(feature = "profile"), allow(dead_code))]
+pub(crate) trait Took {
+    fn took(&self) -> bool;
+}
+impl<T> Took for Option<T> {
+    fn took(&self) -> bool {
+        self.is_some()
+    }
+}
+impl Took for bool {
+    fn took(&self) -> bool {
+        *self
+    }
+}
+impl Took for () {
+    fn took(&self) -> bool {
+        false
+    }
+}
+impl<T> Took for Vec<T> {
+    fn took(&self) -> bool {
+        false
+    }
+}
+impl<A, B> Took for (A, B) {
+    fn took(&self) -> bool {
+        false
+    }
+}
+
+/// FAUNA-PAR: evaluate `$e`, booking its time and whether it took the body over against
+/// the profile rule `$rule` (`cubarium_voxel::profile::rules::Rule`). With the `profile`
+/// feature off it is `$e`.
+macro_rules! timed {
+    ($rule:ident, $e:expr) => {{
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
+        let out = $e;
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(
+            cubarium_voxel::profile::rules::Rule::$rule,
+            at,
+            $crate::step::Took::took(&out),
+        );
+        out
+    }};
+}
+
 #[path = "glider.rs"]
 mod glider;
 #[path = "places.rs"]
 pub(crate) mod places;
 #[cfg(test)]
 pub(crate) use glider::{better_roost, safe_crown, Roost};
+pub(crate) use glider::{ledges_of, ledges_current, off_graph_exit_own};
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates;
-pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, leafy_vine_in_reach, off_graph_exit};
+pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, leafy_vine_in_reach};
+#[cfg(test)]
+pub(crate) use glider::off_graph_exit;
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates as glider_fruit_candidates;
 #[path = "jump.rs"]
@@ -314,6 +367,7 @@ pub(crate) fn read(
         let before = crate::dry::before(fauna);
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
+        fauna.pool_threads = threads.max(1);
         controllers(fauna, &view, flora, senses, &start.sky, threads, None);
         fauna.nest.close();
         if let Some(copy) = before {
@@ -1699,8 +1753,13 @@ const JOBS_PER_WORKER: usize = 4;
 ///
 /// **Read side, then write side.** The read side — the occupancy windows, every due body's
 /// observation and its controller's answer — reads only and runs on the compute pool
-/// with `threads`; the write side — the senses' writes, the reflexes, the held actions —
-/// runs after it, serially, in body order.
+/// with `threads`. The senses' writes follow, serially. FAUNA-PAR: the write side — the
+/// reflexes, the intent records and the held actions ([`decide`]) — is decided for every due
+/// body side by side on the pool too, each against the layer as it stands after the senses'
+/// writes and its own body ([`crate::own`]); the decisions' writes are applied in body order;
+/// a decision that reached a rule still on the live layer (the Veilhound's pack tactic, the
+/// lanternjaw's patrol, the seedporter's catch) or a cold cache is thrown away and the body
+/// decided again after, serially, in body order. The world does not depend on `threads`.
 pub(crate) fn controllers(
     fauna: &mut Fauna,
     view: &VoxelView<'_>,
@@ -1995,612 +2054,750 @@ pub(crate) fn controllers(
     // **Write side**, serially in body order: the reflexes and the held actions.
     #[cfg(feature = "profile")]
     timer.next(cubarium_voxel::profile::Phase::FaunaReflex);
-    for (k, &i) in due.iter().enumerate() {
-        let id = fauna.animals[i].id;
-        let founder = fauna.animals[i].founder.expect("a due founder");
-        let Sensed { ref manifest, actions, lure, lift, driven, .. } = sensed[k];
-        let (mut actions, mut lure, mut lift) = (actions, lure, lift);
-        let own = (actions, lure, lift);
-        let heuristic = fauna.controllers.layer(id) == crate::Layer::Heuristic;
-        let flyer = heuristic && fauna.config.founder(founder).flight.is_some();
-        let prey = heuristic && !flyer && !matches!(founder, crate::Founder::Lanternjaw | crate::Founder::Chorister);
-        let forager = prey || flyer;
-        let patrol = heuristic && founder == crate::Founder::Lanternjaw;
-        let pack = heuristic && founder == crate::Founder::Chorister;
-        // EDGE's readout: which layer sets the held actions, the last override winning.
-        let mut src = if driven { crate::Steer::Heuristic } else { crate::Steer::Rest };
-        // EDGE: the interval just ended pressed (held forward, its motor refused), on the
-        // ground: the run of pressed ticks the reflexes below re-plan by.
-        {
-            let a = &fauna.animals[i];
-            let fb = a.founder_state.feedback;
-            let pressed = a.mobility.mode == crate::MobilityMode::Ground
-                && a.founder_state.held.forward > 0.0
-                && fb.attempted_equivalent > 1e-12
-                && fb.delivered_equivalent / fb.attempted_equivalent < fauna.config.teachers.motor_refused;
-            // A fruit approach can stall without asking forward (its aim coincides
-            // with an unreachable wall centre). Count no displacement too, so that
-            // the same target/shun clock covers this path as well as a refused walk.
-            let fruit_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
-                && a.mobility.mode == crate::MobilityMode::Ground
-                && matches!(fauna.steer.get(&id), Some(crate::Steer::Fruit | crate::Steer::Check))
-                && fb.delivered_forward <= 1e-12 && fb.delivered_turn.abs() <= 1e-12
-                // ECO-INT: the stillness of a carcass meal is not a stalled walk.
-                && !(crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight)
-                    && crate::hunt::eating_carrion_here(fauna, i, view, &fv));
-            let vine_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
-                && matches!(a.mobility.mode, crate::MobilityMode::Climb | crate::MobilityMode::Perched)
-                && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
-                && a.eating && a.strike.is_none()
-                && fb.delivered_forward <= 1e-12
-                && glider::glider_fruit_in_reach(view, &fv, a, fauna.config.founder(founder)).is_none();
-            if pressed || fruit_stalled || vine_stalled {
-                *fauna.pressed.entry(id).or_default() += manifest.cadence_ticks().max(1);
-            } else {
-                fauna.pressed.remove(&id);
-            }
-        }
-        // HUNGRY-SEARCH (`rove`): a heuristic forager wanting food, `search_patience_s`
-        // after its last taste of food, ranges on straight legs away from ground it has
-        // covered wherever its own answer is its no-signal search. First, so every layer
-        // below still wins; a layer that overrides a leg's steering ends it (below).
-        // Brains share only LEADS-PAY here: brain_seek never requests no-signal search.
-        let mut searched = None;
-        // CONTRACTS: the herd pull bent its walk (the intent record's label).
-        let mut herded = false;
-        if driven && (forager || !heuristic) {
-            let seek = sensed[k].seek;
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-            if let Some(go) = rove::search(fauna, i, actions, seek, period_s, ring) {
-                actions = go;
-                src = crate::Steer::Search;
-                searched = Some(go);
-            }
-        }
-        if driven && !heuristic {
-            let body = sensed[k].body;
-            let top = crate::gait::sprint_forward(&fauna.config, founder);
-            if fauna.animals[i].mobility.mode == crate::MobilityMode::Ground && fauna.animals[i].mobility.climb.is_none() {
-                actions.forward *= 1.0 + body.sprint * (top - 1.0);
-            }
-            // A three-action diagnostic leaves a manually placed body pose alone.
-            // Explicit body responses (including zero) and full brain logits own it.
-            if sensed[k].body_controlled && crate::vigil::hunker_action(fauna, i, body.hunker) {
-                actions = Actions::REST;
-            }
-            if body.retract > 0.0 {
-                retract_action(fauna, i);
-            }
-        }
-        // The prey heuristics' flee rule (predation §2.7): a body driven by its own
-        // heuristic — not a saved policy, whose behaviour changes only through the world
-        // — turns away from a seen threat within 3 m, or from tremor, and resumes after.
-        // Only while a hunter is in the world: a teacher in a world with none behaves as
-        // it always did.
-        // A glider's fruit search (roster mechanics fix 4): hungry on the ground with no
-        // fruit at its mouth, its heuristic gives way to a walk to the nearest fruiting
-        // stand in reach. Flight from a threat and the roost come after it and win.
-        if driven && prey && fauna.config.founder(founder).glider.is_some() {
-            let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
-            if let Some((go, kind)) = glider::fruit_reflex(fauna, i, view, &fv, day) {
-                actions = go;
-                src = kind;
-            }
-        }
-        // FORAGE-LEAVE: a heuristic body holding still to feed on a patch that cannot end a
-        // meal gives it up and walks on (`forage`). Flight and the reflexes below still win.
-        if driven && forager {
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            if let Some(go) = forage::leave(fauna, i, actions, ring) {
-                actions = go;
-                src = crate::Steer::Leave;
-            }
-        }
-        // HERD-PULL (`crate::herding`): a heuristic body of a herding lineage, walking on its
-        // own steering, a search leg or off a spent patch, with its nearest known kin beyond
-        // its comfort, leans its turn back toward them. Its pace and feeding stay its own;
-        // flight and every reflex below still win. A bent search leg is still the leg.
-        if driven
-            && prey
-            && matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
-        {
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            let seek = fauna.controllers.seek(id);
-            if let Some(go) = crate::herding::steer(fauna, i, actions, seek, ring) {
-                actions = go;
-                herded = true;
-                if src == crate::Steer::Search {
-                    searched = Some(go);
-                }
-            }
-        }
-        // YOUNG-ROAM (`crate::roam`): a leashed young's excursion, over its own steering and the
-        // herd pull; else a mother's walk to her own young's distress call. Flight, the defence
-        // layer and every reflex below still win.
-        if driven && prey {
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            let m = fauna.animals[i].mobility;
-            let calm = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
-                && m.mode == crate::MobilityMode::Ground
-                && m.climb.is_none();
-            let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-            if let Some(go) = crate::roam::excursion(fauna, i, calm, period_s, view.config.seed, ring) {
-                actions = go;
-                src = crate::Steer::Explore;
-                herded = false;
-            } else if calm {
-                if let Some((go, _)) = crate::roam::answer(fauna, i, ring) {
-                    actions = go;
-                    src = crate::Steer::Answer;
-                    herded = false;
-                }
-            }
-        }
-        // AMPHIBIOUS-SNAIL: a body that retracts (its lineage's `retract_hold_s`) does so
-        // instead of fleeing: a threat it sees or feels stops and closes it.
-        let retracts = fauna.config.founder(founder).amphibious.is_some_and(|am| am.retract_hold_s > 0.0);
-        if driven && hunters_here && retracts && prey {
-            retract(fauna, i);
-        }
-        // SHREDDER-NEST: a layer the crowd refused walks to the free egg face it chose, over
-        // its forager, its search and the herd; flight, deep water and thirst (below) win.
-        if driven && prey {
-            if let Some(go) = nest_seek_reflex(fauna, i, view, &fv) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Nest;
-            }
-        }
-        let mut fled = false;
-        // LS-DEFEND: the defence layer's aimed kick, started below once its steering stands.
-        let mut defend_kick = None;
-        fauna.ls_teach.remove(&id);
-        fauna.call_answer.remove(&id);
-        if driven && hunters_here && !retracts && prey {
-            if let Some(flee) = flee(fauna, i, view, &fv, predation_occupancy, actions) {
-                actions = flee;
-                lure = 0.0;
-                lift = 0.0;
-                fled = true;
-                src = crate::Steer::Flee;
-            }
-            // LS-DEFEND: the loftstrider's defence layer over its ground response, while it
-            // holds a defence intent (watch, move off, go to adults or calf, guard).
-            if crate::defend::on(&fauna.config, founder) {
-                if let Some((go, kick)) = crate::defend::steer(fauna, i, view) {
-                    defend_kick = kick;
-                    actions = go;
-                    lure = 0.0;
-                    lift = 0.0;
-                    fled = true;
-                    src = crate::Steer::Defend;
-                }
-            }
-        }
-        // CALLS-REST step 5: about to rest, a body smelling hunters walks down their scent to
-        // a bed (`sleep::bed_reflex`). Flight wins.
-        if driven && prey && !fled {
-            if let Some(go) = crate::sleep::bed_reflex(fauna, i, view) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Bed;
-            }
-        }
-        // A glider's roost reflex (F3): at its rest hour or in a downpour, its own
-        // heuristic gives way to a walk to the nearest crown it can climb.
-        if driven && prey && fauna.config.founder(founder).glider.is_some() {
-            if let Some(roost) = glider::roost_reflex(fauna, i, view, &fv, sky) {
-                actions = roost;
-                src = crate::Steer::Roost;
-            }
-        }
-        // SP-FOLLOW (`crate::nurse::mother_goal`): a dependent young goes to its mother as to
-        // food, over its own heuristic, the fruit walk, the herd and the roost (it roosts where
-        // she does), and holds still beside her to nurse; flight wins, as do the reflexes
-        // below (deep water, thirst, a trapped body's way out), but not its catch.
-        if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
-            let go = match crate::nurse::mother_goal(fauna, i, view) {
-                Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
-                Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
-                None => None,
-            };
-            if let Some(go) = go {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Nurse;
-            }
-        }
-        // Fed perching (the minimal gut's repair 3 item 8): a body whose controller rests
-        // when fed (the bellwing's hover-sip teacher) and whose eating latch is off holds
-        // still on its perch, or comes down onto what is below it, read from the latch.
-        if driven && flyer && !fauna.animals[i].eating {
-            actions = Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
-            lure = 0.0;
-            src = crate::Steer::FedRest;
-            lift = if fauna.animals[i].mobility.mode == crate::MobilityMode::Perched {
-                0.0
-            } else {
-                -1.0
-            };
-        }
-        // The shallows reflex (roster mechanics fix 2): a body in water deeper than it wades
-        // heads for the nearest face it wades, over everything its heuristic asked.
-        if driven && prey {
-            if let Some(out) = shallows_reflex(fauna, i, view) {
-                actions = out;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Shallows;
-            }
-        }
-        // SNAIL-FIX: the roam drive. At night and in or after rain, an amphibious body
-        // that is not thirsty and not feeding where it stands walks out onto wet ground,
-        // to land film where there is any.
-        if driven && prey {
-            if let Some((go, key)) = roam_reflex(fauna, i, view, &fv, sky, actions) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Roam;
-                amphibious_walk(fauna, id, key, src);
-            }
-        }
-        // SNAIL-LAND-2: the giving-up density. A grazer wanting food on a grazed face (its
-        // edible film under `graze_give_up` of a site's capacity) walks to a richer face in
-        // reach.
-        if driven && prey {
-            if let Some((go, key)) = graze_reflex(fauna, i, view, &fv, sky) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                amphibious_walk(fauna, id, key, src);
-            }
-        }
-        // SNAIL-LAND: a ready layer whose eggs go on the shore walks to a shore egg face
-        // its drying clock can afford, and outside its roam hours one ashore that is not
-        // ready goes back to the water. Thirst (below) still wins.
-        if driven && prey {
-            if let Some((go, key)) = shore_reflex(fauna, i, view, &fv, sky) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                amphibious_walk(fauna, id, key, src);
-            }
-        }
-        // AMPHIBIOUS-SNAIL: a thirsty body out of water heads for the nearest water.
-        if driven && prey {
-            if let Some((go, key)) = water_reflex(fauna, i, view, &fv) {
-                actions = go;
-                src = crate::Steer::Roam;
-                amphibious_walk(fauna, id, key, src);
-            }
-        }
-        // A retracted body is stopped and closed; a desiccated one cannot feed.
-        {
-            let m = fauna.animals[i].mobility;
-            if m.retract_ticks > 0 {
-                actions = Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
-            }
-            if fauna.config.founder(founder).amphibious.is_some_and(|am| am.on_land) && m.dryness >= 1.0 {
-                actions.feed = 0.0;
-            }
-        }
-        // The seedporter's catch: its carrion meal, a prey in reach, a foray. SP-FOLLOW-2: not
-        // over a dependent young's walk to its mother or its nursing hold; it ran after them,
-        // left the readout at Nurse, and held young eating at a carcass 20 m from their mothers.
-        if driven
-            && !fled
-            && prey
-            && src != crate::Steer::Nurse
-            && founder == crate::Founder::Seedporter
-            && (!sky.clock_on || sky.daylight >= fauna.config.life.day_line)
-        {
-            if let Some(go) = crate::hunt::catch_step(fauna, i, view, &fv) {
-                actions = go;
-                lure = 0.0;
-            }
-        }
-        // The detritus web D2: the lanternjaw's patrol (its heuristic only, while the
-        // world's `hunt.patrol` is on). The carcass yield below still wins.
-        if driven && patrol && !fauna.controllers.at_carcass(id) {
-            if let Some((go, lit)) =
-                crate::hunt::steer(fauna, i, view, &fv, predation_occupancy)
-            {
-                actions = go;
-                src = crate::Steer::Patrol;
-                // S3 (D1): the lure is lit only where it is dark — the light at its face,
-                // `sky × daylight`, under the day line (at night, in caves, in deep shade).
-                lure = if lit > 0.0 && sky.clock_on {
-                    let a = &fauna.animals[i];
-                    let v = view.config.voxel_m;
-                    let face_sky = match a.pose.column(v, view.config.depth) {
-                        Some((cx, cz)) => {
-                            let wx = cx.rem_euclid(i64::from(view.config.width));
-                            let y = a.sense_layer(v);
-                            fauna.face_sky(view, wx, y, cz)
-                        }
-                        None => 1.0,
-                    };
-                    if fauna.config.founder(founder).lure_daylight
-                        || face_sky * sky.daylight < fauna.config.life.day_line { lit } else { 0.0 }
-                } else {
-                    lit
-                };
-            }
-        }
-        // R3: the lanternjaw's carcass yield (its heuristic only), and the chorister's
-        // scripted pack tactic.
-        if driven && heuristic && hunters_here {
-            let at_carcass = fauna.controllers.at_carcass(id);
-            if at_carcass || fauna.animals[i].yielding {
-                let ring = f64::from(view.config.width) * view.config.voxel_m;
-                if let Some(away) = crate::pack::carcass_yield(fauna, i, ring, at_carcass) {
-                    actions = away;
-                    lure = 0.0;
-                    src = crate::Steer::Yield;
-                }
-            }
-        }
-        // LJ-HOSTSWITCH: an outgrown rider looking for a new host walks to the nearest one
-        // in reach that bears it, over its patrol (its own heuristic only).
-        if driven && patrol {
-            if let Some(go) = host_seek(fauna, i, view) {
-                actions = go;
-                lure = 0.0;
-                src = crate::Steer::Host;
-            }
-        }
-        if driven && pack {
-            if let Some(tactic) =
-                crate::pack::steer(fauna, i, view, &fv, sky.clock_on, sky.daylight, actions, predation_occupancy)
-            {
-                actions = tactic;
-                lure = 0.0;
-                src = crate::Steer::Pack;
-            }
-        }
-        // VINE-C: a flyer nesting in the vines, ready to lay, holds at a vine nest site or flies
-        // to one it can find (over its own heuristic only, the hover-sip teacher); the light
-        // below still turns it from a looming shadow and a hungry one to food.
-        if driven && !fled && flyer {
-            if let Some((go, up)) = nest_reflex(fauna, i, view, flora) {
-                actions = go;
-                lift = up;
-                lure = 0.0;
-                src = crate::Steer::Nest;
-            }
-        }
-        // S3 LIGHT AND FLIGHT (`crate::light`): over a live lineage's heuristic with a light
-        // sense — the bellwing's looming, light and nectar smell over its hover-sip (the fed
-        // perching above stands but for a looming shadow), the capgnawer's cyan over its
-        // forager when hungry with no fungal scent near. Flight from a threat wins. Over its
-        // own heuristic only (the hover-sip teacher, which rests when fed; a forager, which
-        // flees): a saved policy or a scripted body behaves only through the world.
-        if driven && !fled {
-            let phys = *fauna.config.founder(founder);
-            let table = phys.senses;
-            let light_heuristic = if phys.flight.is_some() { flyer } else { prey };
-            if light_heuristic && table.live && (table.light_m > 0.0 || table.loom_m > 0.0) {
-                let daylight = if sky.clock_on { sky.daylight } else { 1.0 };
-                if phys.flight.is_some() {
-                    if let Some((go, up)) = crate::light::steer_flyer(fauna, i, view, &fv, daylight, actions, lift) {
-                        actions = go;
-                        lift = up;
-                        lure = 0.0;
-                        src = crate::Steer::Light;
-                    }
-                } else {
-                    let fungal = match (senses.as_deref(), manifest.modules.iter().any(|m| m.name == "Chem(fungal)")) {
-                        (Some(s), true) => {
-                            let a = &fauna.animals[i];
-                            s.sample_fungal(view, &a.pose, a.sense_layer(view.config.voxel_m)).map(|c| {
-                                let sat = manifest.tunings.chem_saturation;
-                                if c + sat > 0.0 { c / (c + sat) } else { 0.0 }
-                            })
-                        }
-                        _ => None,
-                    };
-                    if let Some(go) = crate::light::steer_glow(fauna, i, view, &fv, daylight, actions, fungal) {
-                        actions = go;
-                        src = crate::Steer::Light;
-                    }
-                }
-            }
-        }
-        // The stay-on-food readout: a heuristic body holding still to feed.
-        if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
-            fauna.ledger.feed_still_ticks_by_founder[founder.index()] += 1;
-        }
-        // TWO-LAYER staged scenes (`Fauna::force_own`): a forced body holds its controller's
-        // own answer over every heuristic-layer override above; the physical ways out below
-        // (DROP, WADE-OUT) and the shallows still win.
-        let forced = driven && !fauna.forced_own.is_empty() && fauna.forced_own.contains(&id) && src != crate::Steer::Shallows;
-        if forced {
-            (actions, lure, lift) = own;
-            src = crate::Steer::Heuristic;
-            fled = false;
-            herded = false;
-            fauna.ls_teach.remove(&id);
-        }
-        // DROP: a body trapped off its route graph (no walking way back on, no glide) for its
-        // lineage's `drop.after_s` jumps down; last, as it is the only way out.
-        if driven {
-            if let Some(go) = jump::reflex(fauna, i, view, &fv) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Drop;
-            } else if let Some(go) = jump::wade_reflex(fauna, i, view) {
-                // WADE-OUT: held in water it may not wade, or on a pocket of its graph, it
-                // walks out through water short of its drown depth; as DROP, a last way out.
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Wade;
-            }
-        }
-        if lure > 0.0 && sky.clock_on && !fauna.config.founder(founder).lure_daylight {
-            let a = &fauna.animals[i];
-            let v = view.config.voxel_m;
-            let face_sky = a.pose.column(v, view.config.depth).map_or(1.0, |(cx, cz)| {
-                view.sky_visibility(
-                    cx.rem_euclid(i64::from(view.config.width)),
-                    a.sense_layer(v),
-                    cz,
-                )
-            });
-            if face_sky * sky.daylight >= fauna.config.life.day_line {
-                lure = 0.0;
-            }
-        }
-        if searched.is_some_and(|go| (go.forward, go.turn) != (actions.forward, actions.turn)) {
-            rove::overridden(fauna, id);
-        }
-        // SP-GROOM: an available body approaches infested kin through its normal routes.
-        // Flight, a strike, and emergency feeding retain priority; escape routes also win, as
-        // does a dependent young's walk to its mother (SP-FOLLOW).
-        if driven && !fled && !forced && !matches!(src, crate::Steer::Drop | crate::Steer::Wade | crate::Steer::Nurse) {
-            let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
-            if let Some(go) = crate::groom::steer(fauna, i, view, &fv, day) {
-                actions = go;
-                lure = 0.0;
-                lift = 0.0;
-                src = crate::Steer::Groom;
-            }
-        }
-        // RHYTHMS-CADENCE: stop and go. A walker or climber searching or foraging on its own
-        // steering moves in bouts with pauses to look and listen; flight and every directed
-        // reflex above keep their pace. After the search leg's check, so a pause does not end
-        // the leg.
-        if driven && !fled && (prey || pack) {
-            let period = manifest.cadence_ticks().max(1);
-            actions = pace(fauna, i, view.config.seed, src, actions, period);
-        }
-        if let (Some(t), crate::Steer::Defend) = (defend_kick, src) {
-            crate::defend::kick_now(fauna, i, t);
-        }
-        fauna.steer.insert(id, src);
-        // EDGE: a reflex walk overridden by a later layer is not the one held.
-        fauna.walk_commit(id, founder, src);
-        // CONTRACTS: the intent record (records only; no rule reads it).
-        if driven {
-            let held_before = fauna.animals[i].intent;
-            match (sensed[k].decision, sensed[k].prep.as_ref()) {
-                (Some(d), Some(prep)) => {
-                    // The discrete actions: a rest request for the circadian stage, and a
-                    // kick at the subject (or the nearest threat it senses) when ready.
-                    if d.rest {
-                        fauna.rest_asks.insert(id, crate::RestAsk::Rest);
-                    } else {
-                        fauna.rest_asks.remove(&id);
-                    }
-                    let kicked = d.kick && {
-                        let target = d
-                            .subject
-                            .and_then(|r| prep.candidates.rows.get(r))
-                            .and_then(|c| c.subject.body())
-                            .or_else(|| fauna.percepts.get(&id).map(|p| p.best[usize::from(crate::perception::class::THREAT)]).filter(|t| t.known).map(|t| t.id));
-                        target.is_some_and(|t| crate::kick::request(fauna, i, t, crate::kick::Source::Aimed).is_ok())
-                    };
-                    // A call kind (none, or the lineage's kind `call − 1`) into the substrate.
-                    let called = d.call > 0 && crate::calls::emit(fauna, i, usize::from(d.call) - 1);
-                    let executed = crate::Executed {
-                        actions,
-                        kick: kicked,
-                        call: if called { d.call } else { 0 },
-                        rest: if d.rest { crate::RestAsk::Rest } else { crate::RestAsk::Default },
-                    };
-                    crate::intent::record_brain(fauna, i, src, &d, prep, executed);
-                }
-                _ => {
-                    #[cfg(feature = "profile")]
-                    let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
-                    let teach = if heuristic {
-                        crate::intent::teacher_label(fauna, i, founder, src, actions, herded, fauna.controllers.at_carcass(id))
-                    } else {
-                        crate::intent::Teach::default()
-                    };
-                    let valid = match sensed[k].prep.as_ref() {
-                        Some(p) => p.intent_mask.clone(),
-                        None => crate::intent::body_mask(fauna, i, founder),
-                    };
-                    let executed = crate::Executed { actions, ..crate::Executed::default() };
-                    crate::intent::record(fauna, i, founder, src, teach, &valid, executed);
-                }
-            }
-            // LS-DEFEND: the stance sight shows (§2.1): guard while the guard intent is held —
-            // a brain's held intent, or its defence layer's (never read off the record).
-            let guard = crate::intent::menu_of(founder).index("guard");
-            let guarding = match sensed[k].decision {
-                Some(_) => guard.is_some_and(|g| usize::from(fauna.animals[i].intent.held) == g),
-                None => fauna.ls_teach.get(&id).and_then(|t| t.held) == Some("guard"),
-            };
-            fauna.animals[i].stance = if guarding { crate::perception::stance::GUARD } else { crate::perception::stance::NONE };
-            // The decision tap: the sample's inputs, the label before the hold and what was
-            // held, for cloning (§10.2, §11.3).
-            if let (Some(prep), true) = (sensed[k].prep.as_ref(), fauna.tap.is_some()) {
-                let rec = fauna.animals[i].intent;
-                let sample = crate::TapDecision {
-                    tick: fauna.tick,
-                    prep: prep.clone(),
-                    held_before: held_before.held,
-                    proposal: rec.proposal,
-                    proposal_row: prep.candidates.row_of(rec.proposal_subject),
-                    held: rec.held,
-                    held_row: prep.candidates.row_of(rec.subject),
-                    executed: rec.executed,
-                    overridden: rec.overridden,
-                };
-                if let Some(t) = fauna.tap.as_mut() {
-                    t.push_decision(id, founder, sample);
-                }
-            }
-        }
-        let a = &mut fauna.animals[i];
-        a.founder_state.held = actions;
-        a.founder_state.lure = if lure.is_finite() { lure.clamp(0.0, 1.0) } else { 0.0 };
-        // The lift (F1): clamped and deadbanded as the turn is.
-        a.founder_state.lift = if lift.is_finite() && lift.abs() >= manifest.deadband {
-            lift.clamp(-1.0, 1.0)
-        } else {
-            0.0
+    // FAUNA-PAR: every due body's write side decided side by side against the layer as it
+    // stands now (`crate::own`), its writes applied in body order; a body whose decision
+    // reached a rule or a cache that needs the live layer is decided again after, serially,
+    // in body order.
+    timed!(Warm, warm(fauna, view, &fv, &due));
+    let stage = Stage {
+        view,
+        fv: &fv,
+        flora,
+        senses: senses.as_deref(),
+        sky,
+        hunters_here,
+        predation_occupancy,
+    };
+    let decided: Vec<Result<crate::own::Writes, crate::own::Bail>> = {
+        let fz: &Fauna = fauna;
+        let one = |k: usize, i: usize| {
+            let mut o = crate::own::Own::frozen(fz, i);
+            decide(&mut o, &stage, &sensed[k]);
+            o.into_writes()
         };
-        a.founder_state.feedback = IntervalFeedback::default();
-        // P0, the executed-action tap: the observation, its controller's own answer and
-        // what was held, after every layer above.
-        if let Some(obs) = sensed[k].tapped.clone() {
-            let a = &fauna.animals[i];
-            let clean_lure = |l: f64| if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
-            let clean_lift = |l: f64| if l.is_finite() && l.abs() >= manifest.deadband { l.clamp(-1.0, 1.0) } else { 0.0 };
-            let own = crate::Held {
-                actions: own.0,
-                body: crate::controller::BodyActions { lure: clean_lure(own.1), lift: clean_lift(own.2), ..sensed[k].body },
-            };
-            let executed = crate::Held {
-                actions: a.founder_state.held,
-                body: crate::controller::BodyActions {
-                    sprint: 0.0,
-                    hunker: f64::from(a.hunkered),
-                    retract: f64::from(a.mobility.retract_ticks > 0),
-                    lure: a.founder_state.lure,
-                    lift: a.founder_state.lift,
-                    ..crate::controller::BodyActions::default()
-                },
-            };
-            let sample = crate::TapSample { tick: fauna.tick, observation: obs, own, executed, steer: src };
-            if let Some(t) = fauna.tap.as_mut() {
-                t.push(id, founder, sample);
-            }
+        let ranges = crate::par::ranges(due.len(), threads * JOBS_PER_WORKER, BODIES_PER_JOB);
+        if ranges.len() <= 1 {
+            due.iter().enumerate().map(|(k, &i)| one(k, i)).collect()
+        } else {
+            let one = &one;
+            let due = &due;
+            let jobs: Vec<crate::par::Job<'_, Vec<Result<crate::own::Writes, crate::own::Bail>>>> = ranges
+                .into_iter()
+                .map(|r| -> crate::par::Job<'_, _> { Box::new(move || r.map(|k| one(k, due[k])).collect()) })
+                .collect();
+            crate::par::run(threads, jobs).into_iter().flatten().collect()
         }
+    };
+    #[cfg(feature = "profile")]
+    let apply_at = std::time::Instant::now();
+    let mut bailed = Vec::new();
+    let mut writes = Vec::with_capacity(decided.len());
+    for (k, d) in decided.into_iter().enumerate() {
+        match d {
+            Ok(w) => writes.push(w),
+            Err(_) => bailed.push(k),
+        }
+    }
+    crate::own::apply_all(fauna, writes);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());
+    for k in bailed {
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
+        crate::own::Own::run(fauna, due[k], |o| decide(o, &stage, &sensed[k]));
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Serial, at, true);
     }
     if let Some(s) = senses {
         s.return_cone(held);
     }
     fauna.grid_scratch = live;
+}
+
+/// What every body's write side reads beside the layer: the stage's world, plants, senses,
+/// sky and occupancy (FAUNA-PAR).
+#[derive(Clone, Copy)]
+struct Stage<'s, 'v> {
+    view: &'s VoxelView<'v>,
+    fv: &'s cubarium_voxel_flora::FloraView<'s>,
+    flora: &'s Flora,
+    senses: Option<&'s crate::Senses>,
+    sky: &'s Sky,
+    hunters_here: bool,
+    predation_occupancy: Option<crate::senses::Occ<'s>>,
+}
+
+/// FAUNA-PAR: the shared caches a frozen decision reads warmed for this stage, so it finds
+/// them current instead of bailing: the route graph of every walking lineage with a due body
+/// (a flyer's rules read none; one that does bails to the serial lane), the beacons, a vine
+/// nester's open air, a glider's roost ledges. Each is what the first reader would have
+/// brought up this tick.
+fn warm(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
+    let mut seen = [false; Founder::COUNT];
+    for &i in due {
+        if let Some(f) = fauna.animals[i].founder {
+            seen[f.index()] = true;
+        }
+    }
+    for f in Founder::ALL {
+        if seen[f.index()] && fauna.config.founder(f).flight.is_none() {
+            let _ = fauna.routes(view, f);
+        }
+    }
+    crate::light::warm_beacons(fauna, view, fv, &seen);
+    for f in Founder::ALL {
+        if !seen[f.index()] {
+            continue;
+        }
+        let phys = *fauna.config.founder(f);
+        if let Some(flight) = phys.flight.filter(|_| phys.egg_site == crate::EggSite::Vine) {
+            let _ = fauna.open_air(view, &flight);
+        }
+        if phys.glider.is_some_and(|g| g.roost_budget_m > 0.0) {
+            let _ = ledges_of(fauna, view, fv);
+        }
+    }
+}
+
+/// **One due body's write side** (step 3's reflexes and held actions), on `fauna`'s base:
+/// the override rules in their priority order, then the intent record and the held
+/// actions. Every write lands in `fauna` (own body, own side entries, claims); a rule that
+/// needs the live layer bails a frozen decision ([`crate::own`]).
+fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got: &Sensed) {
+    use crate::own::side;
+    let Stage { view, fv, flora, senses, sky, hunters_here, predation_occupancy } = *stage;
+    let i = fauna.i;
+    let id = fauna.me.id;
+    let founder = fauna.me.founder.expect("a due founder");
+    let Sensed { ref manifest, actions, lure, lift, driven, .. } = *got;
+    let (mut actions, mut lure, mut lift) = (actions, lure, lift);
+    let own = (actions, lure, lift);
+    let heuristic = fauna.controllers.layer(id) == crate::Layer::Heuristic;
+    let flyer = heuristic && fauna.config.founder(founder).flight.is_some();
+    let prey = heuristic && !flyer && !matches!(founder, crate::Founder::Lanternjaw | crate::Founder::Chorister);
+    let forager = prey || flyer;
+    let patrol = heuristic && founder == crate::Founder::Lanternjaw;
+    let pack = heuristic && founder == crate::Founder::Chorister;
+    // EDGE's readout: which layer sets the held actions, the last override winning.
+    let mut src = if driven { crate::Steer::Heuristic } else { crate::Steer::Rest };
+    // EDGE: the interval just ended pressed (held forward, its motor refused), on the
+    // ground: the run of pressed ticks the reflexes below re-plan by.
+    timed!(Pressed, {
+        let a = &fauna.me;
+        let fb = a.founder_state.feedback;
+        let pressed = a.mobility.mode == crate::MobilityMode::Ground
+            && a.founder_state.held.forward > 0.0
+            && fb.attempted_equivalent > 1e-12
+            && fb.delivered_equivalent / fb.attempted_equivalent < fauna.config.teachers.motor_refused;
+        // A fruit approach can stall without asking forward (its aim coincides
+        // with an unreachable wall centre). Count no displacement too, so that
+        // the same target/shun clock covers this path as well as a refused walk.
+        let fruit_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
+            && a.mobility.mode == crate::MobilityMode::Ground
+            && matches!(side!(fauna, steer).get(), Some(crate::Steer::Fruit | crate::Steer::Check))
+            && fb.delivered_forward <= 1e-12 && fb.delivered_turn.abs() <= 1e-12
+            // ECO-INT: the stillness of a carcass meal is not a stalled walk.
+            && !(crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight)
+                && crate::hunt::eating_carrion_here(fauna, i, view, &fv));
+        let vine_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
+            && matches!(a.mobility.mode, crate::MobilityMode::Climb | crate::MobilityMode::Perched)
+            && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
+            && a.eating && a.strike.is_none()
+            && fb.delivered_forward <= 1e-12
+            && glider::glider_fruit_in_reach(view, &fv, a, fauna.config.founder(founder)).is_none();
+        if pressed || fruit_stalled || vine_stalled {
+            *side!(fauna, pressed).entry() += manifest.cadence_ticks().max(1);
+        } else {
+            side!(fauna, pressed).remove();
+        }
+    });
+    // HUNGRY-SEARCH (`rove`): a heuristic forager wanting food, `search_patience_s`
+    // after its last taste of food, ranges on straight legs away from ground it has
+    // covered wherever its own answer is its no-signal search. First, so every layer
+    // below still wins; a layer that overrides a leg's steering ends it (below).
+    // Brains share only LEADS-PAY here: brain_seek never requests no-signal search.
+    let mut searched = None;
+    // CONTRACTS: the herd pull bent its walk (the intent record's label).
+    let mut herded = false;
+    if driven && (forager || !heuristic) {
+        let seek = got.seek;
+        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
+        if let Some(go) = timed!(Rove, rove::search_own(fauna, actions, seek, period_s, ring)) {
+            actions = go;
+            src = crate::Steer::Search;
+            searched = Some(go);
+        }
+    }
+    if driven && !heuristic {
+        #[cfg(feature = "profile")]
+        let _at = std::time::Instant::now();
+        let body = got.body;
+        let top = crate::gait::sprint_forward(&fauna.config, founder);
+        if fauna.me.mobility.mode == crate::MobilityMode::Ground && fauna.me.mobility.climb.is_none() {
+            actions.forward *= 1.0 + body.sprint * (top - 1.0);
+        }
+        // A three-action diagnostic leaves a manually placed body pose alone.
+        // Explicit body responses (including zero) and full brain logits own it.
+        if got.body_controlled && crate::vigil::hunker_action_own(fauna, body.hunker) {
+            actions = Actions::REST;
+        }
+        if body.retract > 0.0 {
+            retract_action(fauna, i);
+        }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BrainBody, _at, false);
+    }
+    // The prey heuristics' flee rule (predation §2.7): a body driven by its own
+    // heuristic — not a saved policy, whose behaviour changes only through the world
+    // — turns away from a seen threat within 3 m, or from tremor, and resumes after.
+    // Only while a hunter is in the world: a teacher in a world with none behaves as
+    // it always did.
+    // A glider's fruit search (roster mechanics fix 4): hungry on the ground with no
+    // fruit at its mouth, its heuristic gives way to a walk to the nearest fruiting
+    // stand in reach. Flight from a threat and the roost come after it and win.
+    if driven && prey && fauna.config.founder(founder).glider.is_some() {
+        let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
+        if let Some((go, kind)) = timed!(GliderFruit, glider::fruit_reflex(fauna, i, view, &fv, day)) {
+            actions = go;
+            src = kind;
+        }
+    }
+    // FORAGE-LEAVE: a heuristic body holding still to feed on a patch that cannot end a
+    // meal gives it up and walks on (`forage`). Flight and the reflexes below still win.
+    if driven && forager {
+        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        if let Some(go) = timed!(ForageLeave, forage::leave_own(fauna, actions, ring)) {
+            actions = go;
+            src = crate::Steer::Leave;
+        }
+    }
+    // HERD-PULL (`crate::herding`): a heuristic body of a herding lineage, walking on its
+    // own steering, a search leg or off a spent patch, with its nearest known kin beyond
+    // its comfort, leans its turn back toward them. Its pace and feeding stay its own;
+    // flight and every reflex below still win. A bent search leg is still the leg.
+    if driven
+        && prey
+        && matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
+    {
+        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let seek = fauna.controllers.seek(id);
+        if let Some(go) = timed!(HerdPull, crate::herding::steer(fauna, i, actions, seek, ring)) {
+            actions = go;
+            herded = true;
+            if src == crate::Steer::Search {
+                searched = Some(go);
+            }
+        }
+    }
+    // YOUNG-ROAM (`crate::roam`): a leashed young's excursion, over its own steering and the
+    // herd pull; else a mother's walk to her own young's distress call. Flight, the defence
+    // layer and every reflex below still win.
+    if driven && prey {
+        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let m = fauna.me.mobility;
+        let calm = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
+            && m.mode == crate::MobilityMode::Ground
+            && m.climb.is_none();
+        let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
+        if let Some(go) = timed!(RoamYoung, crate::roam::excursion_own(fauna, calm, period_s, view.config.seed, ring)) {
+            actions = go;
+            src = crate::Steer::Explore;
+            herded = false;
+        } else if calm {
+            if let Some((go, _)) = timed!(RoamYoung, crate::roam::answer(fauna, i, ring)) {
+                actions = go;
+                src = crate::Steer::Answer;
+                herded = false;
+            }
+        }
+    }
+    // AMPHIBIOUS-SNAIL: a body that retracts (its lineage's `retract_hold_s`) does so
+    // instead of fleeing: a threat it sees or feels stops and closes it.
+    let retracts = fauna.config.founder(founder).amphibious.is_some_and(|am| am.retract_hold_s > 0.0);
+    if driven && hunters_here && retracts && prey {
+        timed!(Retract, retract(fauna, i));
+    }
+    // SHREDDER-NEST: a layer the crowd refused walks to the free egg face it chose, over
+    // its forager, its search and the herd; flight, deep water and thirst (below) win.
+    if driven && prey {
+        if let Some(go) = timed!(NestSeek, nest_seek_reflex(fauna, i, view, &fv)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Nest;
+        }
+    }
+    let mut fled = false;
+    // LS-DEFEND: the defence layer's aimed kick, started below once its steering stands.
+    let mut defend_kick = None;
+    side!(fauna, ls_teach).remove();
+    side!(fauna, call_answer).remove();
+    if driven && hunters_here && !retracts && prey {
+        if let Some(flee) = timed!(Flee, flee_own(fauna, i, view, &fv, predation_occupancy, actions)) {
+            actions = flee;
+            lure = 0.0;
+            lift = 0.0;
+            fled = true;
+            src = crate::Steer::Flee;
+        }
+        // LS-DEFEND: the loftstrider's defence layer over its ground response, while it
+        // holds a defence intent (watch, move off, go to adults or calf, guard).
+        if crate::defend::on(&fauna.config, founder) {
+            if let Some((go, kick)) = timed!(Defend, crate::defend::steer_own(fauna, view)) {
+                defend_kick = kick;
+                actions = go;
+                lure = 0.0;
+                lift = 0.0;
+                fled = true;
+                src = crate::Steer::Defend;
+            }
+        }
+    }
+    // CALLS-REST step 5: about to rest, a body smelling hunters walks down their scent to
+    // a bed (`sleep::bed_reflex`). Flight wins.
+    if driven && prey && !fled {
+        if let Some(go) = timed!(Bed, crate::sleep::bed_reflex(fauna, i, view)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Bed;
+        }
+    }
+    // A glider's roost reflex (F3): at its rest hour or in a downpour, its own
+    // heuristic gives way to a walk to the nearest crown it can climb.
+    if driven && prey && fauna.config.founder(founder).glider.is_some() {
+        if let Some(roost) = timed!(Roost, glider::roost_reflex(fauna, i, view, &fv, sky)) {
+            actions = roost;
+            src = crate::Steer::Roost;
+        }
+    }
+    // SP-FOLLOW (`crate::nurse::mother_goal`): a dependent young goes to its mother as to
+    // food, over its own heuristic, the fruit walk, the herd and the roost (it roosts where
+    // she does), and holds still beside her to nurse; flight wins, as do the reflexes
+    // below (deep water, thirst, a trapped body's way out), but not its catch.
+    if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
+        let go = timed!(Nurse, match crate::nurse::mother_goal_own(fauna, view) {
+            Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
+            Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
+            None => None,
+        });
+        if let Some(go) = go {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Nurse;
+        }
+    }
+    // Fed perching (the minimal gut's repair 3 item 8): a body whose controller rests
+    // when fed (the bellwing's hover-sip teacher) and whose eating latch is off holds
+    // still on its perch, or comes down onto what is below it, read from the latch.
+    if driven && flyer && !fauna.me.eating {
+        timed!(FedRest, true);
+        actions = Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
+        lure = 0.0;
+        src = crate::Steer::FedRest;
+        lift = if fauna.me.mobility.mode == crate::MobilityMode::Perched {
+            0.0
+        } else {
+            -1.0
+        };
+    }
+    // The shallows reflex (roster mechanics fix 2): a body in water deeper than it wades
+    // heads for the nearest face it wades, over everything its heuristic asked.
+    if driven && prey {
+        if let Some(out) = timed!(Shallows, shallows_reflex(fauna, i, view)) {
+            actions = out;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Shallows;
+        }
+    }
+    // SNAIL-FIX: the roam drive. At night and in or after rain, an amphibious body
+    // that is not thirsty and not feeding where it stands walks out onto wet ground,
+    // to land film where there is any.
+    if driven && prey {
+        if let Some((go, key)) = timed!(RoamReflex, roam_reflex(fauna, i, view, &fv, sky, actions)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Roam;
+            amphibious_walk_own(fauna, key, src);
+        }
+    }
+    // SNAIL-LAND-2: the giving-up density. A grazer wanting food on a grazed face (its
+    // edible film under `graze_give_up` of a site's capacity) walks to a richer face in
+    // reach.
+    if driven && prey {
+        if let Some((go, key)) = timed!(Graze, graze_reflex(fauna, i, view, &fv, sky)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            amphibious_walk_own(fauna, key, src);
+        }
+    }
+    // SNAIL-LAND: a ready layer whose eggs go on the shore walks to a shore egg face
+    // its drying clock can afford, and outside its roam hours one ashore that is not
+    // ready goes back to the water. Thirst (below) still wins.
+    if driven && prey {
+        if let Some((go, key)) = timed!(Shore, shore_reflex(fauna, i, view, &fv, sky)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            amphibious_walk_own(fauna, key, src);
+        }
+    }
+    // AMPHIBIOUS-SNAIL: a thirsty body out of water heads for the nearest water.
+    if driven && prey {
+        if let Some((go, key)) = timed!(Water, water_reflex(fauna, i, view, &fv)) {
+            actions = go;
+            src = crate::Steer::Roam;
+            amphibious_walk_own(fauna, key, src);
+        }
+    }
+    // A retracted body is stopped and closed; a desiccated one cannot feed.
+    {
+        let m = fauna.me.mobility;
+        if m.retract_ticks > 0 {
+            actions = Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
+        }
+        if fauna.config.founder(founder).amphibious.is_some_and(|am| am.on_land) && m.dryness >= 1.0 {
+            actions.feed = 0.0;
+        }
+    }
+    // The seedporter's catch: its carrion meal, a prey in reach, a foray. SP-FOLLOW-2: not
+    // over a dependent young's walk to its mother or its nursing hold; it ran after them,
+    // left the readout at Nurse, and held young eating at a carcass 20 m from their mothers.
+    if driven
+        && !fled
+        && prey
+        && src != crate::Steer::Nurse
+        && founder == crate::Founder::Seedporter
+        && (!sky.clock_on || sky.daylight >= fauna.config.life.day_line)
+    {
+        if let Some(go) = timed!(Catch, fauna.with_live(|f| crate::hunt::catch_step(f, i, view, &fv)).flatten()) {
+            actions = go;
+            lure = 0.0;
+        }
+    }
+    // The detritus web D2: the lanternjaw's patrol (its heuristic only, while the
+    // world's `hunt.patrol` is on). The carcass yield below still wins.
+    if driven && patrol && !fauna.controllers.at_carcass(id) {
+        if let Some((go, lit)) =
+            timed!(Patrol, fauna.with_live(|f| crate::hunt::steer(f, i, view, &fv, predation_occupancy)).flatten())
+        {
+            actions = go;
+            src = crate::Steer::Patrol;
+            // S3 (D1): the lure is lit only where it is dark — the light at its face,
+            // `sky × daylight`, under the day line (at night, in caves, in deep shade).
+            lure = if lit > 0.0 && sky.clock_on {
+                let a = &fauna.me;
+                let v = view.config.voxel_m;
+                let face_sky = match a.pose.column(v, view.config.depth) {
+                    Some((cx, cz)) => {
+                        let wx = cx.rem_euclid(i64::from(view.config.width));
+                        let y = a.sense_layer(v);
+                        fauna.with_live(|f| f.face_sky(view, wx, y, cz)).unwrap_or(1.0)
+                    }
+                    None => 1.0,
+                };
+                if fauna.config.founder(founder).lure_daylight
+                    || face_sky * sky.daylight < fauna.config.life.day_line { lit } else { 0.0 }
+            } else {
+                lit
+            };
+        }
+    }
+    // R3: the lanternjaw's carcass yield (its heuristic only), and the chorister's
+    // scripted pack tactic.
+    if driven && heuristic && hunters_here {
+        let at_carcass = fauna.controllers.at_carcass(id);
+        if at_carcass || fauna.me.yielding {
+            let ring = f64::from(view.config.width) * view.config.voxel_m;
+            if let Some(away) = timed!(CarcassYield, crate::pack::carcass_yield(fauna, i, ring, at_carcass)) {
+                actions = away;
+                lure = 0.0;
+                src = crate::Steer::Yield;
+            }
+        }
+    }
+    // LJ-HOSTSWITCH: an outgrown rider looking for a new host walks to the nearest one
+    // in reach that bears it, over its patrol (its own heuristic only).
+    if driven && patrol {
+        if let Some(go) = timed!(HostSeek, host_seek(fauna, i, view)) {
+            actions = go;
+            lure = 0.0;
+            src = crate::Steer::Host;
+        }
+    }
+    if driven && pack {
+        if let Some(tactic) =
+            timed!(Pack, fauna.with_live(|f| crate::pack::steer(f, i, view, &fv, sky.clock_on, sky.daylight, actions, predation_occupancy)).flatten())
+        {
+            actions = tactic;
+            lure = 0.0;
+            src = crate::Steer::Pack;
+        }
+    }
+    // VINE-C: a flyer nesting in the vines, ready to lay, holds at a vine nest site or flies
+    // to one it can find (over its own heuristic only, the hover-sip teacher); the light
+    // below still turns it from a looming shadow and a hungry one to food.
+    if driven && !fled && flyer {
+        if let Some((go, up)) = timed!(VineNest, nest_reflex_own(fauna, view, flora)) {
+            actions = go;
+            lift = up;
+            lure = 0.0;
+            src = crate::Steer::Nest;
+        }
+    }
+    // S3 LIGHT AND FLIGHT (`crate::light`): over a live lineage's heuristic with a light
+    // sense — the bellwing's looming, light and nectar smell over its hover-sip (the fed
+    // perching above stands but for a looming shadow), the capgnawer's cyan over its
+    // forager when hungry with no fungal scent near. Flight from a threat wins. Over its
+    // own heuristic only (the hover-sip teacher, which rests when fed; a forager, which
+    // flees): a saved policy or a scripted body behaves only through the world.
+    if driven && !fled {
+        let phys = *fauna.config.founder(founder);
+        let table = phys.senses;
+        let light_heuristic = if phys.flight.is_some() { flyer } else { prey };
+        if light_heuristic && table.live && (table.light_m > 0.0 || table.loom_m > 0.0) {
+            let daylight = if sky.clock_on { sky.daylight } else { 1.0 };
+            if phys.flight.is_some() {
+                if let Some((go, up)) = timed!(Light, crate::light::steer_flyer_own(fauna, view, &fv, daylight, actions, lift)) {
+                    actions = go;
+                    lift = up;
+                    lure = 0.0;
+                    src = crate::Steer::Light;
+                }
+            } else {
+                let fungal = match (senses, manifest.modules.iter().any(|m| m.name == "Chem(fungal)")) {
+                    (Some(s), true) => {
+                        let a = &fauna.me;
+                        s.sample_fungal(view, &a.pose, a.sense_layer(view.config.voxel_m)).map(|c| {
+                            let sat = manifest.tunings.chem_saturation;
+                            if c + sat > 0.0 { c / (c + sat) } else { 0.0 }
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(go) = timed!(Light, crate::light::steer_glow_own(fauna, view, &fv, daylight, actions, fungal)) {
+                    actions = go;
+                    src = crate::Steer::Light;
+                }
+            }
+        }
+    }
+    // The stay-on-food readout: a heuristic body holding still to feed.
+    if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
+        fauna.claim(move |f| f.ledger.feed_still_ticks_by_founder[founder.index()] += 1);
+    }
+    // TWO-LAYER staged scenes (`Fauna::force_own`): a forced body holds its controller's
+    // own answer over every heuristic-layer override above; the physical ways out below
+    // (DROP, WADE-OUT) and the shallows still win.
+    let forced = driven && !fauna.forced_own.is_empty() && fauna.forced_own.contains(&id) && src != crate::Steer::Shallows;
+    if forced {
+        timed!(Forced, true);
+        (actions, lure, lift) = own;
+        src = crate::Steer::Heuristic;
+        fled = false;
+        herded = false;
+        side!(fauna, ls_teach).remove();
+    }
+    // DROP: a body trapped off its route graph (no walking way back on, no glide) for its
+    // lineage's `drop.after_s` jumps down; last, as it is the only way out.
+    if driven {
+        if let Some(go) = timed!(Drop, jump::reflex_own(fauna, view, &fv)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Drop;
+        } else if let Some(go) = timed!(Wade, jump::wade_reflex_own(fauna, view)) {
+            // WADE-OUT: held in water it may not wade, or on a pocket of its graph, it
+            // walks out through water short of its drown depth; as DROP, a last way out.
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Wade;
+        }
+    }
+    if lure > 0.0 && sky.clock_on && !fauna.config.founder(founder).lure_daylight {
+        #[cfg(feature = "profile")]
+        let _at = std::time::Instant::now();
+        let a = &fauna.me;
+        let v = view.config.voxel_m;
+        let face_sky = a.pose.column(v, view.config.depth).map_or(1.0, |(cx, cz)| {
+            view.sky_visibility(
+                cx.rem_euclid(i64::from(view.config.width)),
+                a.sense_layer(v),
+                cz,
+            )
+        });
+        if face_sky * sky.daylight >= fauna.config.life.day_line {
+            lure = 0.0;
+        }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LureDay, _at, lure == 0.0);
+    }
+    if searched.is_some_and(|go| (go.forward, go.turn) != (actions.forward, actions.turn)) {
+        rove::overridden_own(fauna);
+    }
+    // SP-GROOM: an available body approaches infested kin through its normal routes.
+    // Flight, a strike, and emergency feeding retain priority; escape routes also win, as
+    // does a dependent young's walk to its mother (SP-FOLLOW).
+    if driven && !fled && !forced && !matches!(src, crate::Steer::Drop | crate::Steer::Wade | crate::Steer::Nurse) {
+        let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
+        if let Some(go) = timed!(Groom, crate::groom::steer(fauna, i, view, &fv, day)) {
+            actions = go;
+            lure = 0.0;
+            lift = 0.0;
+            src = crate::Steer::Groom;
+        }
+    }
+    // RHYTHMS-CADENCE: stop and go. A walker or climber searching or foraging on its own
+    // steering moves in bouts with pauses to look and listen; flight and every directed
+    // reflex above keep their pace. After the search leg's check, so a pause does not end
+    // the leg.
+    if driven && !fled && (prey || pack) {
+        let period = manifest.cadence_ticks().max(1);
+        #[cfg(feature = "profile")]
+        let (at, asked) = (std::time::Instant::now(), actions);
+        actions = pace(fauna, i, view.config.seed, src, actions, period);
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Pace, at, (asked.forward, asked.turn) != (actions.forward, actions.turn));
+    }
+    timed!(Steer, {
+        if let (Some(t), crate::Steer::Defend) = (defend_kick, src) {
+            crate::defend::kick_now(fauna, t);
+        }
+        side!(fauna, steer).insert(src);
+        // EDGE: a reflex walk overridden by a later layer is not the one held.
+        fauna.walk_commit(id, founder, src);
+    });
+    // CONTRACTS: the intent record (records only; no rule reads it).
+    #[cfg(feature = "profile")]
+    let intent_at = std::time::Instant::now();
+    if driven {
+        let held_before = fauna.me.intent;
+        match (got.decision, got.prep.as_ref()) {
+            (Some(d), Some(prep)) => {
+                // The discrete actions: a rest request for the circadian stage, and a
+                // kick at the subject (or the nearest threat it senses) when ready.
+                if d.rest {
+                    side!(fauna, rest_asks).insert(crate::RestAsk::Rest);
+                } else {
+                    side!(fauna, rest_asks).remove();
+                }
+                let kicked = d.kick && {
+                    let target = d
+                        .subject
+                        .and_then(|r| prep.candidates.rows.get(r))
+                        .and_then(|c| c.subject.body())
+                        .or_else(|| side!(fauna, percepts).get().map(|p| p.best[usize::from(crate::perception::class::THREAT)]).filter(|t| t.known).map(|t| t.id));
+                    target.is_some_and(|t| crate::kick::request(fauna, i, t, crate::kick::Source::Aimed).is_ok())
+                };
+                // A call kind (none, or the lineage's kind `call − 1`) into the substrate.
+                let called = d.call > 0 && crate::calls::emit_own(fauna, usize::from(d.call) - 1);
+                let executed = crate::Executed {
+                    actions,
+                    kick: kicked,
+                    call: if called { d.call } else { 0 },
+                    rest: if d.rest { crate::RestAsk::Rest } else { crate::RestAsk::Default },
+                };
+                crate::intent::record_brain(fauna, i, src, &d, prep, executed);
+            }
+            _ => {
+                #[cfg(feature = "profile")]
+                let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
+                let teach = if heuristic {
+                    {
+                        let me = fauna.me;
+                        crate::intent::teacher_label_of(fauna, &me, &crate::intent::OwnSide::own(fauna), founder, src, actions, herded, fauna.controllers.at_carcass(id))
+                    }
+                } else {
+                    crate::intent::Teach::default()
+                };
+                let valid = match got.prep.as_ref() {
+                    Some(p) => p.intent_mask.clone(),
+                    None => crate::intent::body_mask_of(fauna, &fauna.me, fauna.percept(id), founder),
+                };
+                let executed = crate::Executed { actions, ..crate::Executed::default() };
+                crate::intent::record_own(fauna, founder, src, teach, &valid, executed);
+            }
+        }
+        // LS-DEFEND: the stance sight shows (§2.1): guard while the guard intent is held —
+        // a brain's held intent, or its defence layer's (never read off the record).
+        let guard = crate::intent::menu_of(founder).index("guard");
+        let guarding = match got.decision {
+            Some(_) => guard.is_some_and(|g| usize::from(fauna.me.intent.held) == g),
+            None => side!(fauna, ls_teach).get().and_then(|t| t.held) == Some("guard"),
+        };
+        fauna.me.stance = if guarding { crate::perception::stance::GUARD } else { crate::perception::stance::NONE };
+        // The decision tap: the sample's inputs, the label before the hold and what was
+        // held, for cloning (§10.2, §11.3).
+        if let (Some(prep), true) = (got.prep.as_ref(), fauna.tap.is_some()) {
+            let rec = fauna.me.intent;
+            let sample = crate::TapDecision {
+                tick: fauna.tick,
+                prep: prep.clone(),
+                held_before: held_before.held,
+                proposal: rec.proposal,
+                proposal_row: prep.candidates.row_of(rec.proposal_subject),
+                held: rec.held,
+                held_row: prep.candidates.row_of(rec.subject),
+                executed: rec.executed,
+                overridden: rec.overridden,
+            };
+            fauna.claim(move |f| {
+                if let Some(t) = f.tap.as_mut() {
+                    t.push_decision(id, founder, sample);
+                }
+            });
+        }
+    }
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Intent, intent_at, driven);
+    #[cfg(feature = "profile")]
+    let hold_at = std::time::Instant::now();
+    let a = &mut fauna.me;
+    a.founder_state.held = actions;
+    a.founder_state.lure = if lure.is_finite() { lure.clamp(0.0, 1.0) } else { 0.0 };
+    // The lift (F1): clamped and deadbanded as the turn is.
+    a.founder_state.lift = if lift.is_finite() && lift.abs() >= manifest.deadband {
+        lift.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    a.founder_state.feedback = IntervalFeedback::default();
+    // P0, the executed-action tap: the observation, its controller's own answer and
+    // what was held, after every layer above.
+    if let Some(obs) = got.tapped.clone() {
+        let a = &fauna.me;
+        let clean_lure = |l: f64| if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
+        let clean_lift = |l: f64| if l.is_finite() && l.abs() >= manifest.deadband { l.clamp(-1.0, 1.0) } else { 0.0 };
+        let own = crate::Held {
+            actions: own.0,
+            body: crate::controller::BodyActions { lure: clean_lure(own.1), lift: clean_lift(own.2), ..got.body },
+        };
+        let executed = crate::Held {
+            actions: a.founder_state.held,
+            body: crate::controller::BodyActions {
+                sprint: 0.0,
+                hunker: f64::from(a.hunkered),
+                retract: f64::from(a.mobility.retract_ticks > 0),
+                lure: a.founder_state.lure,
+                lift: a.founder_state.lift,
+                ..crate::controller::BodyActions::default()
+            },
+        };
+        let sample = crate::TapSample { tick: fauna.tick, observation: obs, own, executed, steer: src };
+        fauna.claim(move |f| {
+            if let Some(t) = f.tap.as_mut() {
+                t.push(id, founder, sample);
+            }
+        });
+    }
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Hold, hold_at, false);
 }
 
 /// **The stop-and-go pace** ([`crate::Cadence`]) over a heuristic body's held `actions`,
@@ -2609,24 +2806,28 @@ pub(crate) fn controllers(
 /// faster than a stay on food (the teachers' `forage_stay_forward`), so a grazer browsing on
 /// the go is paced and one holding still to feed is not; paused, it stands (no step, no turn,
 /// its feeding as asked), else its forward is the bout's share.
-pub(crate) fn pace(fauna: &mut Fauna, i: usize, seed: u64, src: crate::Steer, actions: Actions, period: u64) -> Actions {
-    let a = &fauna.animals[i];
+pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed: u64, src: crate::Steer, actions: Actions, period: u64) -> Actions {
+    let a = &fauna.animal(i);
     let Some(founder) = a.founder else {
         return actions;
     };
     // TEMPERAMENT: a restless body pauses less.
-    let cadence = crate::temperament::Dials::of(&fauna.config, a).cadence(&fauna.config.founder(founder).cadence);
+    let cadence = crate::temperament::Dials::of(&fauna.layer().config, a).cadence(&fauna.layer().config.founder(founder).cadence);
     let own = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave);
     let footed = matches!(a.mobility.mode, crate::MobilityMode::Ground | crate::MobilityMode::Wall | crate::MobilityMode::Climb);
-    let moving = actions.forward > fauna.config.teachers.forage_stay_forward.max(0.0);
+    let moving = actions.forward > fauna.layer().config.teachers.forage_stay_forward.max(0.0);
     if !cadence.on() || !own || !footed || !moving {
         return actions;
     }
-    let p = cadence.at(seed, a.id, fauna.tick);
-    let l = &mut fauna.ledger;
-    l.paced_ticks_by_founder[founder.index()] += period;
+    let p = cadence.at(seed, a.id, fauna.layer().tick);
+    let paused = p.paused;
+    fauna.defer(move |f| {
+        f.ledger.paced_ticks_by_founder[founder.index()] += period;
+        if paused {
+            f.ledger.paused_ticks_by_founder[founder.index()] += period;
+        }
+    });
     if p.paused {
-        l.paused_ticks_by_founder[founder.index()] += period;
         return Actions { forward: 0.0, turn: 0.0, feed: actions.feed };
     }
     Actions { forward: actions.forward * p.speed, ..actions }
@@ -2643,6 +2844,7 @@ pub(crate) fn pace(fauna: &mut Fauna, i: usize, seed: u64, src: crate::Steer, ac
 /// **S2**: a lineage whose table is live and that has a ground response
 /// ([`crate::Vigilance::mode`]) runs that instead ([`crate::vigil::respond`]), on its record
 /// alone; `held` is what its heuristic asked this sample.
+#[cfg(test)]
 fn flee(
     fauna: &mut Fauna,
     i: usize,
@@ -2651,7 +2853,19 @@ fn flee(
     occupancy: Option<crate::senses::Occ<'_>>,
     held: Actions,
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
+    crate::own::Own::run(fauna, i, |o| flee_own(o, i, view, fv, occupancy, held))
+}
+
+/// [`flee`] for the deciding body ([`crate::own`]).
+fn flee_own(
+    fauna: &mut crate::own::Own<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    occupancy: Option<crate::senses::Occ<'_>>,
+    held: Actions,
+) -> Option<Actions> {
+    let a = fauna.me;
     let founder = a.founder?;
     let config = &fauna.config;
     let hunted = Founder::ALL
@@ -2664,7 +2878,7 @@ fn flee(
     if phys.senses.live && phys.vigilance.mode != crate::VigilMode::None {
         let want = crate::perception::Want { tremor: phys.vigilance.mode == crate::VigilMode::Freeze, ..Default::default() };
         crate::perception::refresh(fauna, i, view, fv, occupancy, want);
-        return crate::vigil::respond(fauna, i, view, fv, held);
+        return crate::vigil::respond_own(fauna, i, view, fv, held);
     }
     let away = |turn: f64| Actions {
         forward: 1.0,
@@ -2677,13 +2891,13 @@ fn flee(
     }
     let want = crate::perception::Want { threats: !blind, tremor: blind, ..Default::default() };
     crate::perception::refresh(fauna, i, view, fv, occupancy, want);
-    let p = crate::perception::percept(fauna, a.id)?;
+    let p = *fauna.percept(a.id)?;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     if blind {
         // FROZEN-PREY: a live record counts its hunters' footfall only (the capgnawer fled a
         // grazer's step, 0.6 of its awake time); without one, the S1 reading of every step.
         let [left, right] = if fauna.config.founder(founder).senses.live {
-            crate::vigil::threat_tremor(&fauna.config, &a, p, fauna.tick, ring)
+            crate::vigil::threat_tremor(&fauna.config, &a, &p, fauna.tick, ring)
         } else {
             p.tremor
         };
@@ -2710,8 +2924,8 @@ fn flee(
 /// **The arboreal refuge** (S2, [`crate::vigil`]): a grounded glider's walk to the nearest
 /// stand it can climb within `search_m` that it can walk to (EDGE), walking into the stem
 /// climbs it.
-pub(crate) fn refuge_step(
-    fauna: &mut Fauna,
+pub(crate) fn refuge_step<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -2726,11 +2940,11 @@ pub(crate) fn refuge_step(
 /// ([`crate::Amphibious`]), renewed while the threat stays. Reads the live record
 /// ([`crate::perception`]); a lineage whose table is not live has no tracks and never
 /// retracts.
-fn retract(fauna: &mut Fauna, i: usize) {
-    let a = fauna.animals[i];
-    let window = fauna.config.perception.stagger_ticks();
-    let now = fauna.tick;
-    let Some(p) = crate::perception::percept(fauna, a.id) else { return };
+fn retract<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize) {
+    let a = fauna.animal(i);
+    let window = fauna.layer().config.perception.stagger_ticks();
+    let now = fauna.layer().tick;
+    let Some(p) = fauna.percept_now(a.id) else { return };
     let threat = p.tracks().iter().any(|t| {
         t.class == crate::perception::class::THREAT
             && t.modes & (crate::perception::SIGHT | crate::perception::TREMOR) != 0
@@ -2743,16 +2957,16 @@ fn retract(fauna: &mut Fauna, i: usize) {
 }
 
 /// Enter/renew retraction for its minimum hold, independently of the policy layer.
-fn retract_action(fauna: &mut Fauna, i: usize) {
-    let Some(founder) = fauna.animals[i].founder else { return };
-    let Some(am) = fauna.config.founder(founder).amphibious else { return };
+fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize) {
+    let Some(founder) = fauna.animal(i).founder else { return };
+    let Some(am) = fauna.layer().config.founder(founder).amphibious else { return };
     if am.retract_hold_s <= 0.0 {
         return;
     }
-    let m = &mut fauna.animals[i].mobility;
-    if m.retract_ticks == 0 {
-        fauna.ledger.retracts += 1;
+    if fauna.animal(i).mobility.retract_ticks == 0 {
+        fauna.defer(|f| f.ledger.retracts += 1);
     }
+    let m = &mut fauna.me_mut(i).mobility;
     m.retract_ticks = m.retract_ticks.max(crate::Hunter::ticks(am.retract_hold_s));
 }
 
@@ -2761,8 +2975,8 @@ fn retract_action(fauna: &mut Fauna, i: usize) {
 /// face with standing water within its lineage's `water_search_m`, at most its step up
 /// above its own face. A heuristic world query, not a sense (as the shallows reflex is).
 /// `None` when it is not thirsty ashore or no water is in reach.
-fn water_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
-    if !fauna.animals[i].mobility.thirsty {
+fn water_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
+    if !fauna.animal(i).mobility.thirsty {
         return None;
     }
     to_water(fauna, i, view, fv)
@@ -2771,15 +2985,15 @@ fn water_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium
 /// The water reflex's walk: an amphibious body allowed on land, ashore on the ground and
 /// free, to the nearest support face with standing water within `water_search_m` that it
 /// can walk to ([`walk_to_face`]; SNAIL-STUCK).
-fn to_water(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
-    let a = &fauna.animals[i];
+fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
+    let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.config.founder(founder);
+    let phys = fauna.layer().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.on_land)?;
     if !a.mobility.ashore || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
-    let faces = water_faces(fauna, i, view, am.water_search_m, |_| true, FACE_TRIES);
+    let faces = water_faces(fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.water_search_m, 0.0)
 }
 
@@ -2797,8 +3011,8 @@ fn to_water(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_vox
 /// over its own column, a few millimetres away across the plane, turned it round its own
 /// centre for hours; a face across a trench or up a wall it could not take held it
 /// pressing and turning back.
-fn walk_to_face(
-    fauna: &mut Fauna,
+fn walk_to_face<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -2818,12 +3032,10 @@ const FACE_TRIES: usize = 16;
 /// An amphibious reflex took body `id`'s held actions under layer `held`: its walk to the
 /// face `key` starts or continues the pressed-walk clock (EDGE, [`Fauna::walking_to`]); a
 /// hold that walks nowhere ends any walk an earlier layer of the sample put down.
-fn amphibious_walk(fauna: &mut Fauna, id: u64, key: Option<u64>, held: crate::Steer) {
+fn amphibious_walk_own(fauna: &mut crate::own::Own<'_>, key: Option<u64>, held: crate::Steer) {
     match key {
-        Some(key) => fauna.walking_to(id, key, held),
-        None => {
-            fauna.walk_pending.remove(&id);
-        }
+        Some(key) => fauna.walking_to(fauna.id, key, held),
+        None => crate::own::side!(fauna, walk_pending).delete(),
     }
 }
 
@@ -2920,16 +3132,16 @@ pub(crate) fn trip_ready(rule: &crate::Reproduction, st: &crate::ReproductionSta
 /// underwater capacity, walks to the face
 /// [`graze_target`] picks, feeding as it goes. `None` otherwise (its heuristic stays on
 /// the film it tastes). A heuristic world query over the plant layer, as the roam is.
-fn graze_reflex(
-    fauna: &mut Fauna,
+fn graze_reflex<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
     sky: &Sky,
 ) -> Option<(Actions, Option<u64>)> {
-    let a = &fauna.animals[i];
+    let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.config.founder(founder);
+    let phys = fauna.layer().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.graze_give_up > 0.0 && am.graze_search_m > 0.0)?;
     let m = &a.mobility;
     if !a.eating
@@ -2947,8 +3159,9 @@ fn graze_reflex(
     if !(k_site > 0.0) || fv.edible_film_at(a.site) >= am.graze_give_up * k_site {
         return None;
     }
-    let roam = am.on_land && roam_hours(fauna, &am, view, sky);
+    let roam = am.on_land && roam_hours(fauna.layer(), &am, view, sky);
     let others: Vec<Site> = fauna
+        .layer()
         .animals
         .iter()
         .filter(|b| b.id != a.id && b.founder == Some(founder))
@@ -3068,10 +3281,10 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
 ///   at — and with none, its heuristic steers;
 /// - **not ready**, ashore and outside its roam hours: back to the water ([`to_water`]):
 ///   after a laying, and a hatchling on the bank.
-fn shore_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, sky: &Sky) -> Option<(Actions, Option<u64>)> {
-    let a = &fauna.animals[i];
+fn shore_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, sky: &Sky) -> Option<(Actions, Option<u64>)> {
+    let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.config.founder(founder);
+    let phys = fauna.layer().config.founder(founder);
     if phys.egg_site != crate::EggSite::Shore {
         return None;
     }
@@ -3085,20 +3298,20 @@ fn shore_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium
     {
         return None;
     }
-    let sc = body::effective_config(&fauna.config, a);
+    let sc = body::effective_config(&fauna.layer().config, a);
     let rule = sc.reproduction;
     // SNAIL-LAND-2: ready by the laying's own rule — a layer saving for its full clutch
     // keeps feeding through its wait instead of holding still ashore.
     let ready = trip_ready(&rule, &a.reproduction, a.reserve, sc.reserve_of(a.body));
     if !ready {
-        return if m.ashore && !roam_hours(fauna, &am, view, sky) { to_water(fauna, i, view, fv) } else { None };
+        return if m.ashore && !roam_hours(fauna.layer(), &am, view, sky) { to_water(fauna, i, view, fv) } else { None };
     }
     // It holds to lay on a shore face whose nest is not crowded (the laying's own test).
-    if shore_egg_site(view, &am, a.site) && !nest_crowded(fauna, i, view, &rule) {
+    if shore_egg_site(view, &am, a.site) && !nest_crowded(fauna.layer(), i, view, &rule) {
         return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, None));
     }
     // SNAIL-STUCK: the nearest it can walk to.
-    let faces = shore_faces(fauna, i, view, sky, am.egg_search_m, |_| true, FACE_TRIES);
+    let faces = shore_faces(fauna.layer(), i, view, sky, am.egg_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.egg_search_m, 0.0)
 }
 
@@ -3215,17 +3428,17 @@ pub(crate) fn roam_hours(fauna: &Fauna, am: &crate::Amphibious, view: &VoxelView
 /// grazed patch. `None` otherwise: ashore with no land film in reach, its heuristic
 /// (film chemistry, or its wander) steers. A heuristic world query, not a sense, as the
 /// water reflex is.
-fn roam_reflex(
-    fauna: &mut Fauna,
+fn roam_reflex<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
     sky: &Sky,
     asked: Actions,
 ) -> Option<(Actions, Option<u64>)> {
-    let a = &fauna.animals[i];
+    let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.config.founder(founder);
+    let phys = fauna.layer().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.on_land && am.roam_search_m > 0.0)?;
     let m = &a.mobility;
     if m.thirsty
@@ -3234,7 +3447,7 @@ fn roam_reflex(
         || a.attached.is_some()
         || a.state == State::Asleep
         || (a.eating && asked.feed > 0.5)
-        || !roam_hours(fauna, &am, view, sky)
+        || !roam_hours(fauna.layer(), &am, view, sky)
     {
         return None;
     }
@@ -5116,7 +5329,7 @@ pub(crate) fn groom_prey(fauna: &mut Fauna, flora: &mut Flora, groomer: u64, rid
 }
 
 /// Use the same terrain route and directed walking machinery as a fruit approach.
-pub(crate) fn groom_approach(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, host: (f64,u64,Site), seek: f64) -> Option<Actions> {
+pub(crate) fn groom_approach<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, host: (f64,u64,Site), seek: f64) -> Option<Actions> {
     glider::walk_target(fauna, i, view, fv, &[host], seek, 0.0).map(|(go,_)| go)
 }
 
@@ -5601,8 +5814,8 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
         dormant_eggs(fauna, view, flora, false, &mut none);
         return;
     }
-    clutch_fate(fauna, view, flora);
-    shore_eggs(fauna, view, flora);
+    timed!(BirthClutch, clutch_fate(fauna, view, flora));
+    timed!(BirthShore, shore_eggs(fauna, view, flora));
     let parents = fauna.animals.len();
     let mut newborns: Vec<Animal> = Vec::new();
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
@@ -5610,26 +5823,44 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
     fauna.nest.open();
+    // FAUNA-PAR: every parent's eligibility clock first (each reads and writes its own body
+    // only, so this is the interleaved loop's result), then the layers' site queries side by
+    // side on the pool ([`lay_queries`]), then the gestations and layings in body order.
+    for i in 0..parents {
+        timed!(BirthEligibility, {
+            let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
+            let rule = sc.reproduction;
+            advance_eligibility(fauna, i, &sc, &rule);
+        });
+    }
+    let pre = timed!(BirthQuery, lay_queries(fauna, view, flora, parents));
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
-        advance_eligibility(fauna, i, &sc, &rule);
         match rule.mode {
             crate::BirthMode::Gestation => {
+                #[cfg(feature = "profile")]
+                let (at, before) = (std::time::Instant::now(), newborns.len());
                 gestate(fauna, i, &sc, &rule, (view.config.seed, year), &mut newborns);
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
-            crate::BirthMode::Eggs => lay(fauna, i, view, flora, &sc, &rule),
+            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i])),
         }
     }
     fauna.nest.close();
-    hatch(fauna, view, &mut newborns);
+    timed!(BirthHatch, hatch(fauna, view, &mut newborns));
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
-    crate::larva::step_field(fauna, view, flora, &mut newborns);
+    timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
     // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
     // the larva field's clock right after it (colony plan §3), and for the deaths.
-    restore_anchored(fauna);
-    crate::colony::step(fauna, view, flora, &mut newborns);
-    dormant_eggs(fauna, view, flora, dusk, &mut newborns);
+    timed!(BirthColony, {
+        restore_anchored(fauna);
+        crate::colony::step(fauna, view, flora, &mut newborns);
+    });
+    timed!(BirthDormant, dormant_eggs(fauna, view, flora, dusk, &mut newborns));
+    #[cfg(feature = "profile")]
+    let insert_at = std::time::Instant::now();
     let fresh: Vec<(u64, Founder)> = newborns
         .iter()
         .filter_map(|n| n.founder.map(|f| (n.id, f)))
@@ -5653,6 +5884,8 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
             fauna.controllers.set(id, controller);
         }
     }
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthInsert, insert_at, false);
 }
 
 /// The refractory counts down, and the surplus counter moves: up on an eligible tick,
@@ -6267,9 +6500,9 @@ fn nest_seek_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &F
 /// the face when the line is walkable, else along the route. A walk it presses against for
 /// `teachers.press_replan_s` ([`Fauna::walk_shunned`]), or a face it can no longer reach, is
 /// given up ([`give_up_nest_trip`]) and its heuristic steers: it forages through its retry.
-fn nest_seek_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let trip = *fauna.nest_trips.get(&a.id)?;
+fn nest_seek_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<Actions> {
+    let a = fauna.me;
+    let trip = *crate::own::side!(fauna, nest_trips).get()?;
     if a.state == State::Asleep || a.attached.is_some() || a.mobility.mode != crate::MobilityMode::Ground {
         return None;
     }
@@ -6289,7 +6522,11 @@ fn nest_seek_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cuba
         }
         None => {
             if let Some(lineage) = a.founder {
-                give_up_nest_trip(fauna, i, lineage, &sc.reproduction);
+                // [`give_up_nest_trip`] on the deciding body's own entries.
+                crate::own::side!(fauna, nest_trips).delete();
+                let retry = sc.reproduction.retry_ticks();
+                fauna.claim(move |f| f.nest_seek_tally[lineage.index()].give_ups += 1);
+                fauna.me.reproduction.retry_ticks = retry;
             }
             None
         }
@@ -6316,6 +6553,74 @@ fn lay_held(fauna: &mut Fauna, i: usize, sc: &SpeciesConfig, gate: usize) {
     }
 }
 
+/// FAUNA-PAR: what [`lay`] asks of the plants and the layer about where a clutch goes, before
+/// it writes anything: a larva lineage's goal ([`larva_goal`]), a vine nester's egg site
+/// ([`vine_egg_site`]). Neither reads anything another parent's laying writes (a larva
+/// clutch goes into the larva field, not the clutches a crowd counts).
+#[derive(Clone, Copy, Debug)]
+enum LaySite {
+    Larva(Option<LarvaGoal>),
+    Vine(Option<(cubarium_voxel_flora::Face, Site)>),
+}
+
+/// The query [`lay`] would make for parent `i`, on the layer as it stands; `None` for a
+/// parent that does not make one (or would not reach it: a retry, a hold not met, a wall),
+/// and for a query a cold cache refused (it is made in [`lay`] then).
+fn lay_query(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
+    let a = &fauna.animals[i];
+    let lineage = a.founder?;
+    let sc = body::effective_config(&fauna.config, a);
+    let rule = sc.reproduction;
+    if rule.mode != crate::BirthMode::Eggs || rule.dormant || a.reproduction.retry_ticks > 0 || !rule.hold_met(&a.reproduction) || a.mobility.climb.is_some() {
+        return None;
+    }
+    let phys = fauna.config.founder(lineage);
+    let mut o = crate::own::Own::frozen(fauna, i);
+    let got = if phys.larva.is_some() {
+        LaySite::Larva(larva_goal(&mut o, i, view, flora))
+    } else if phys.egg_site == crate::EggSite::Vine {
+        LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
+    } else {
+        return None;
+    };
+    (!o.bailed()).then_some(got)
+}
+
+/// The fewest parents one site-query job takes (a cost bound, not a knob).
+const PARENTS_PER_JOB: usize = 16;
+
+/// [`lay_query`] for parents `0..parents`, side by side on the compute pool; in body order.
+fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
+    // The open air the vine and larva queries read, current before they run.
+    let mut seen = [false; Founder::COUNT];
+    for a in &fauna.animals[..parents] {
+        if let Some(f) = a.founder {
+            seen[f.index()] = true;
+        }
+    }
+    for f in Founder::ALL {
+        let phys = *fauna.config.founder(f);
+        if seen[f.index()] && (phys.larva.is_some() || phys.egg_site == crate::EggSite::Vine) {
+            if let Some(flight) = phys.flight {
+                let _ = fauna.open_air(view, &flight);
+            }
+        }
+    }
+    let threads = fauna.pool_threads.max(1);
+    let fz: &Fauna = fauna;
+    // Most parents answer at once (no query): a job takes many of them.
+    let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, PARENTS_PER_JOB);
+    if ranges.len() <= 1 {
+        return (0..parents).map(|i| lay_query(fz, i, view, flora)).collect();
+    }
+    let jobs: Vec<crate::par::Job<'_, Vec<Option<LaySite>>>> = ranges
+        .into_iter()
+        .map(|r| -> crate::par::Job<'_, _> { Box::new(move || r.map(|i| lay_query(fz, i, view, flora)).collect()) })
+        .collect();
+    crate::par::run(threads, jobs).into_iter().flatten().collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lay(
     fauna: &mut Fauna,
     i: usize,
@@ -6323,6 +6628,7 @@ fn lay(
     flora: &mut Flora,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
+    pre: Option<LaySite>,
 ) {
     let seed = view.config.seed;
     end_nest_trip(fauna, i, view, flora, rule);
@@ -6369,7 +6675,11 @@ fn lay(
     // LARVA: a larva lineage's clutch goes into the larva field, on the host it is at (the
     // vine face it touches or the vaulttree crown it is in); with none here it keeps it.
     let larva_at = if fauna.config.founder(lineage).larva.is_some() && !rule.dormant {
-        match larva_goal(fauna, i, view, flora) {
+        let goal = match pre {
+            Some(LaySite::Larva(g)) => g,
+            _ => larva_goal(fauna, i, view, flora),
+        };
+        match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
             _ => {
                 lay_held(fauna, i, sc, LAY_SITE);
@@ -6383,7 +6693,10 @@ fn lay(
     // for its hatchling to cling there; `site` becomes the support face below it.
     let egg_site = fauna.config.founder(lineage).egg_site;
     let vine = if egg_site == crate::EggSite::Vine && !rule.dormant && larva_at.is_none() {
-        let found = vine_egg_site(fauna, i, view, flora, sc.body_min);
+        let found = match pre {
+            Some(LaySite::Vine(found)) => found,
+            _ => vine_egg_site(fauna, i, view, flora, sc.body_min),
+        };
         if found.is_none() {
             lay_held(fauna, i, sc, LAY_SITE);
             return;
@@ -6564,8 +6877,16 @@ fn lay(
 /// that would take its clutch and whose nest is not crowded, toward the pose it would cling
 /// to it at. With none, `None`: its own steering goes on and it keeps its clutch. Never a
 /// bloomcrown. `(actions, lift)`.
-fn nest_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
-    let a = fauna.animals[i];
+#[cfg(test)]
+pub(crate) fn nest_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
+    crate::own::Own::run(fauna, i, |o| nest_reflex_own(o, view, flora))
+}
+
+/// [`nest_reflex`] for the deciding body ([`crate::own`]).
+fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
+    use crate::own::claim;
+    let i = fauna.i;
+    let a = fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if phys.egg_site != crate::EggSite::Vine || a.attached.is_some() || a.state == State::Asleep {
@@ -6581,21 +6902,21 @@ fn nest_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora)
     let t = if phys.larva.is_some() {
         match larva_goal(fauna, i, view, flora)? {
             LarvaGoal::Here(_) => {
-                fauna.ledger.nest_holds_by_founder[founder.index()] += 1;
+                claim!(fauna, move |f: &mut Fauna| f.ledger.nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
             LarvaGoal::Fly(t) => t,
         }
     } else {
         if vine_egg_site(fauna, i, view, flora, sc.body_min).is_some() && !nest_crowded(fauna, i, view, &rule) {
-            fauna.ledger.nest_holds_by_founder[founder.index()] += 1;
+            claim!(fauna, move |f: &mut Fauna| f.ledger.nest_holds_by_founder[founder.index()] += 1);
             return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
         }
         nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
     };
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
-    fauna.ledger.nest_searches_by_founder[founder.index()] += 1;
+    claim!(fauna, move |f: &mut Fauna| f.ledger.nest_searches_by_founder[founder.index()] += 1);
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
     let cfg = fauna.config.light;
     let lift = (cfg.lift_per_m * (t.y_m - a.pose.y_m)).clamp(-1.0, 1.0);
@@ -6606,13 +6927,13 @@ fn nest_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora)
 }
 
 /// The nest reflex's nearest fitting vine face (bounded by NEST_CANDIDATES).
-pub(crate) fn nest_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, reach: f64, keep: impl Fn(crate::Pose) -> bool) -> Option<crate::Pose> {
+pub(crate) fn nest_target<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, reach: f64, keep: impl Fn(crate::Pose) -> bool) -> Option<crate::Pose> {
     nest_target_where(fauna, i, view, fv, reach, |_| true, keep)
 }
 
 /// [`nest_target`] over the vine faces `face_ok` accepts (LARVA: leafy ones).
-pub(crate) fn nest_target_where(
-    fauna: &mut Fauna,
+pub(crate) fn nest_target_where<L: crate::own::Layer + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -6620,11 +6941,11 @@ pub(crate) fn nest_target_where(
     face_ok: impl Fn(cubarium_voxel_flora::Face) -> bool,
     keep: impl Fn(crate::Pose) -> bool,
 ) -> Option<crate::Pose> {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().config.founder(founder);
     let flight = phys.flight?;
-    let sc = body::effective_config(&fauna.config, &a);
+    let sc = body::effective_config(&fauna.layer().config, &a);
     let rule = sc.reproduction;
     let c = view.config;
     let v = c.voxel_m;
@@ -6679,7 +7000,7 @@ pub(crate) fn nest_target_where(
             continue;
         };
         if !keep(pose) { continue; }
-        if nest_crowded_at(fauna, a.id, founder, pose.x, pose.z, view, &rule) {
+        if nest_crowded_at(fauna.layer(), a.id, founder, pose.x, pose.z, view, &rule) {
             continue;
         }
         target = Some(pose);
@@ -6710,16 +7031,16 @@ pub(crate) enum LarvaGoal {
 /// with none in range the nearest of the other kind. At it (a leafy vine face within its
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
-pub(crate) fn larva_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
-    let a = fauna.animals[i];
+pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
+    let a = fauna.animal(i);
     let lineage = a.founder?;
-    let phys = *fauna.config.founder(lineage);
+    let phys = *fauna.layer().config.founder(lineage);
     let t = phys.larva?;
     let flight = phys.flight?;
-    let stand_first = crate::larva::draws_vaulttree(fauna, i, view.config.seed, t.vaulttree_share);
+    let stand_first = crate::larva::draws_vaulttree(fauna.layer(), i, view.config.seed, t.vaulttree_share);
     for stand in [stand_first, !stand_first] {
         let goal = if stand {
-            larva_stand_goal(fauna, i, view, flora, &phys, &flight, &t)
+            larva_stand_goal(fauna.layer(), &a, view, flora, &phys, &flight, &t)
         } else {
             larva_vine_goal(fauna, i, view, flora, &flight)
         };
@@ -6730,9 +7051,10 @@ pub(crate) fn larva_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flor
     None
 }
 
-fn larva_vine_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora, flight: &crate::Flight) -> Option<LarvaGoal> {
-    let lineage = fauna.animals[i].founder?;
-    let body = crate::larva::emerge_size(fauna, lineage).map_or(fauna.animals[i].body, |(b, _)| b);
+fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora, flight: &crate::Flight) -> Option<LarvaGoal> {
+    let me = fauna.animal(i);
+    let lineage = me.founder?;
+    let body = crate::larva::emerge_size(fauna.layer(), lineage).map_or(me.body, |(b, _)| b);
     if let Some((face, _)) = vine_egg_site_where(fauna, i, view, flora, body, |c| c.leafiness > 0.0) {
         let fv = flora.view();
         let owner = fv.cover.face(face)?.owner;
@@ -6746,15 +7068,15 @@ fn larva_vine_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Fl
 
 #[allow(clippy::too_many_arguments)]
 fn larva_stand_goal(
-    fauna: &Fauna,
-    i: usize,
+    _fauna: &Fauna,
+    a: &Animal,
     view: &VoxelView<'_>,
     flora: &Flora,
     phys: &crate::FounderPhysiology,
     flight: &crate::Flight,
     t: &crate::larva::Larva,
 ) -> Option<LarvaGoal> {
-    let a = fauna.animals[i];
+    let a = *a;
     let fv = flora.view();
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -6800,21 +7122,21 @@ const NEST_CANDIDATES: usize = 24;
 /// [`crate::Flight::egg_headroom_m`] clear over it in the open air. `(the face, the support face
 /// below the hatchling)`; `None` for a body that does not fly or no such face. A bloomcrown is
 /// never one.
-pub(crate) fn vine_egg_site(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora, body_min: f64) -> Option<(cubarium_voxel_flora::Face, Site)> {
+pub(crate) fn vine_egg_site<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora, body_min: f64) -> Option<(cubarium_voxel_flora::Face, Site)> {
     vine_egg_site_where(fauna, i, view, flora, body_min, |_| true)
 }
 
 /// [`vine_egg_site`] over the covered faces `face_ok` accepts (LARVA: leafy ones).
-pub(crate) fn vine_egg_site_where(
-    fauna: &mut Fauna,
+pub(crate) fn vine_egg_site_where<L: crate::own::Layer + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     flora: &Flora,
     body_min: f64,
     face_ok: impl Fn(&cubarium_voxel_flora::CoveredFace) -> bool,
 ) -> Option<(cubarium_voxel_flora::Face, Site)> {
-    let a = fauna.animals[i];
-    let phys = *fauna.config.founder(a.founder?);
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().config.founder(a.founder?);
     let flight = phys.flight?;
     let fv = flora.view();
     let mut faces: Vec<cubarium_voxel_flora::Face> = Vec::new();
@@ -7395,10 +7717,10 @@ fn water_over_feet(view: &VoxelView<'_>, a: &Animal) -> f64 {
 /// and its centre is inside the strip's `z` ends. A heuristic world query, not a sense:
 /// read by this reflex only, never an observation. `None` when it is not in too-deep water
 /// or no such face is in reach.
-fn shallows_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
+fn shallows_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().config.founder(founder);
     if phys.aquatic || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
@@ -7408,16 +7730,16 @@ fn shallows_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<
     if here <= wade {
         return None;
     }
-    let face = shallows_target(fauna, i, view, fauna.config.life.shallows_search_m, |_| true)?;
+    let face = shallows_target(fauna, i, view, fauna.layer().config.life.shallows_search_m, |_| true)?;
     fauna.walking_to(a.id, Fauna::walk_key_face(face), crate::Steer::Shallows);
     Some(walk_to_place(&a, view, face, 0.0))
 }
 
 /// The shallows reflex's own way-on/standable-face query, without steering writes.
-pub(crate) fn shallows_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
-    let a = fauna.animals[i];
+pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().config.founder(founder);
     let geometry = phys.body_at(a.body);
     let wade = phys.wade_depth_m(&geometry);
     let c = view.config;

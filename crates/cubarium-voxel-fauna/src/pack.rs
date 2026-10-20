@@ -2708,14 +2708,15 @@ fn tactic(
 /// existing reading ([`crate::kind_of`]) — comes within `carcass_yield_radius_m` leaves
 /// it, walking directly away until none is within `threat_clear_m`, then resumes. `None`
 /// when it is not yielding.
-pub(crate) fn carcass_yield(fauna: &mut Fauna, i: usize, ring: f64, at_carcass: bool) -> Option<Actions> {
-    let a = fauna.animals[i];
+pub(crate) fn carcass_yield<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: f64, at_carcass: bool) -> Option<Actions> {
+    let a = fauna.animal(i);
+    let fz = fauna.layer();
     if !a.yielding && !at_carcass {
         return None;
     }
-    let cfg = fauna.config.predation;
+    let cfg = fz.config.predation;
     let mut nearest: Option<(f64, f64, f64)> = None;
-    for o in &fauna.animals {
+    for o in &fz.animals {
         if o.id == a.id {
             continue;
         }
@@ -2723,21 +2724,21 @@ pub(crate) fn carcass_yield(fauna: &mut Fauna, i: usize, ring: f64, at_carcass: 
         if d > cfg.threat_clear_m || nearest.is_some_and(|(n, _, _)| d >= n) {
             continue;
         }
-        if crate::kind_of(&fauna.config, &a, o, d) == crate::BodyKind::Threat {
+        if crate::kind_of(&fz.config, &a, o, d) == crate::BodyKind::Threat {
             nearest = Some((d, dx, dz));
         }
     }
     if !a.yielding {
         match nearest {
             Some((d, _, _)) if d <= cfg.carcass_yield_radius_m => {
-                fauna.animals[i].yielding = true;
-                fauna.ledger.carcass_yields += 1;
+                fauna.me_mut(i).yielding = true;
+                fauna.defer(|f| f.ledger.carcass_yields += 1);
             }
             _ => return None,
         }
     }
     let Some((_, dx, dz)) = nearest else {
-        fauna.animals[i].yielding = false;
+        fauna.me_mut(i).yielding = false;
         return None;
     };
     Some(head(&a, (-dx).atan2(-dz), 1.0, 0.0))

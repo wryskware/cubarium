@@ -149,9 +149,16 @@ pub(crate) fn note_bite(fauna: &mut Fauna, i: usize, phys: &FounderPhysiology, f
 /// **The giving-up layer**, at body `i`'s controller sample: `actions` is what its own
 /// heuristic (and the reflexes before this one) asked. `Some` replaces them: the walk off
 /// a patch given up. `ring` is the world's x circumference, metres.
+#[cfg(test)]
 pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+    crate::own::Own::run(fauna, i, |o| leave_own(o, actions, ring))
+}
+
+/// [`leave`] for the deciding body ([`crate::own`]).
+pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: f64) -> Option<Actions> {
+    use crate::own::side;
     let tc = fauna.config.teachers;
-    let a = fauna.animals[i];
+    let a = fauna.me;
     let founder = a.founder?;
     let id = a.id;
     let now = fauna.tick;
@@ -164,7 +171,7 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
     // A stop to feed: still, not turning (an escape's stop turns away from what refused it,
     // and is never walked on), feeding.
     let stopping = actions.feed > 0.5 && actions.forward <= tc.forage_stay_forward && actions.turn == 0.0;
-    if !fauna.forage.contains_key(&id) && !(stopping && a.eating) {
+    if !side!(fauna, forage).contains() && !(stopping && a.eating) {
         return None;
     }
     // Whether the interval just ended was spent trying to feed where it stood: one that a
@@ -181,7 +188,7 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
     };
     let period_s = founder.manifest().cadence_ticks().max(1) as f64 * DT;
     let ticks = |s: f64| if s.is_finite() && s > 0.0 { cubarium_voxel::ticks_at_least_one(s) } else { 0 };
-    let p = fauna.forage.entry(id).or_default();
+    let p = side!(fauna, forage).entry();
     // The interval just ended: the mean offer of its bites, zero when it bit nothing.
     let sample = if p.bites > 0 { p.offer / f64::from(p.bites) } else { 0.0 };
     // LS-ROAM: its intake while hungry, the interval just ended folded in (zero when it bit
@@ -269,21 +276,23 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
         }
     }
     if p.stay.is_none() && p.shun.is_none() && p.memory.is_none() {
-        fauna.forage.remove(&id);
+        side!(fauna, forage).delete();
     }
     if let Some((k, until)) = shun_key {
         fauna.shun_target(id, k, until);
     }
-    let t = &mut fauna.forage_tally[founder.index()];
-    t.stays += tally.stays;
-    t.stay_samples += tally.stay_samples;
-    t.stay_s += tally.stay_s;
-    t.stay_max_s = t.stay_max_s.max(tally.stay_max_s);
-    t.offer_samples += tally.offer_samples;
-    t.offer_sum += tally.offer_sum;
-    t.offer_low += tally.offer_low;
-    t.give_ups += tally.give_ups;
-    t.leave_samples += tally.leave_samples;
+    fauna.claim(move |f| {
+        let t = &mut f.forage_tally[founder.index()];
+        t.stays += tally.stays;
+        t.stay_samples += tally.stay_samples;
+        t.stay_s += tally.stay_s;
+        t.stay_max_s = t.stay_max_s.max(tally.stay_max_s);
+        t.offer_samples += tally.offer_samples;
+        t.offer_sum += tally.offer_sum;
+        t.offer_low += tally.offer_low;
+        t.give_ups += tally.give_ups;
+        t.leave_samples += tally.leave_samples;
+    });
     out
 }
 

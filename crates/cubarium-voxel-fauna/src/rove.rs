@@ -64,6 +64,7 @@
 
 use crate::controller::{Actions, Seek};
 use crate::Fauna;
+use crate::own::{claim, side, Own};
 use cubarium_voxel::DT;
 
 /// The most cells a body remembers: a memory bound, not a knob; the faintest goes first.
@@ -138,25 +139,26 @@ fn lead_budget_s(lead_give_up_bl: f64, cruise: f64) -> Option<f64> {
 /// steers one controller sample (`period_s`) by a lead. `true` when that spends its budget:
 /// the caller gives the lead up, and the count starts over (counted in
 /// [`Fauna::lead_give_ups`]).
-pub(crate) fn lead_spent(fauna: &mut Fauna, i: usize, period_s: f64) -> bool {
-    let a = fauna.animals[i];
+pub(crate) fn lead_spent(fauna: &mut Own<'_>, period_s: f64) -> bool {
+    let a = fauna.me;
     let Some(founder) = a.founder else { return false };
     let Some(budget) = lead_budget_s(fauna.config.teachers.lead_give_up_bl, fauna.config.founder(founder).cruise_body_lengths_per_s) else {
         return false;
     };
-    let r = fauna.rove.entry(a.id).or_default();
+    let r = side!(fauna, rove).entry();
     r.lead_s += period_s;
     if r.lead_s < budget {
         return false;
     }
     r.lead_s = 0.0;
-    fauna.lead_give_ups[founder.index()] += 1;
+    claim!(fauna, move |f: &mut Fauna| f.lead_give_ups[founder.index()] += 1);
     true
 }
 
-/// LEADS-PAY: body `id` tasted food (a later layer saw it sip): the lead count starts over.
-pub(crate) fn tasted(fauna: &mut Fauna, id: u64) {
-    if let Some(r) = fauna.rove.get_mut(&id) {
+/// LEADS-PAY: the deciding body tasted food (a later layer saw it sip): the lead count
+/// starts over.
+pub(crate) fn tasted(fauna: &mut Own<'_>) {
+    if let Some(r) = side!(fauna, rove).get_mut() {
         r.lead_s = 0.0;
     }
 }
@@ -257,12 +259,17 @@ impl Rove {
 /// (and nothing yet over it) asked, and `seek` what that answer was for. `Some` replaces
 /// the actions: the leg's heading at the heuristic's own pace. `period_s` is the body's
 /// controller period, `ring` the world's x circumference, metres.
+#[cfg(test)]
 pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
+    Own::run(fauna, i, |o| search_own(o, actions, seek, period_s, ring))
+}
+
+/// [`search`] for the deciding body ([`crate::own`]).
+pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
     let tc = fauna.config.teachers;
-    let a = fauna.animals[i];
-    let id = a.id;
-    if !(tc.search_leg_bl > 0.0) || seek == Seek::Unknown && !fauna.rove.contains_key(&id) {
-        fauna.rove.remove(&id);
+    let a = fauna.me;
+    if !(tc.search_leg_bl > 0.0) || seek == Seek::Unknown && !side!(fauna, rove).contains() {
+        side!(fauna, rove).remove();
         return None;
     }
     let founder = a.founder?;
@@ -274,7 +281,8 @@ pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, 
     let here = (a.pose.x, a.pose.z);
     let half_ticks = tc.search_memory_half_life_s.max(0.0) / DT;
     let leg_m = tc.search_leg_bl * length;
-    let r = fauna.rove.entry(id).or_default();
+    let fz: &Fauna = fauna.base.get();
+    let r = side!(fauna, rove).entry();
     let cell_m = tc.search_cell_bl.max(0.0) * length;
     r.mark(here, cell_m, period_s, 0.0, now, half_ticks, ring);
     if !(a.eating || a.emergency) {
@@ -309,7 +317,7 @@ pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, 
             if let Some(leg) = r.leg.filter(|l| l.dropped && !l.lapsed(here, now, leg_m, ring)) {
                 return Some(along(&a, Some(leg), actions));
             }
-            let cruise = fauna.config.founder(founder).cruise_body_lengths_per_s;
+            let cruise = fz.config.founder(founder).cruise_body_lengths_per_s;
             r.lead_s += period_s;
             if lead_budget_s(tc.lead_give_up_bl, cruise).is_none_or(|b| r.lead_s < b) {
                 return None;
@@ -319,7 +327,7 @@ pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, 
             r.leg = Some(Leg { heading, from: here, until: leg_until(now, tc.search_leg_bl, cruise), dropped: true });
             r.blocked = None;
             let leg = r.leg;
-            fauna.lead_give_ups[founder.index()] += 1;
+            claim!(fauna, move |f: &mut Fauna| f.lead_give_ups[founder.index()] += 1);
             Some(along(&a, leg, actions))
         }
         Seek::Obstacle => {
@@ -337,7 +345,7 @@ pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, 
             if lapsed {
                 let blocked = r.blocked.take();
                 let heading = r.least_covered(here, a.pose.heading_rad, blocked, leg_m, now, half_ticks, ring);
-                let cruise = fauna.config.founder(founder).cruise_body_lengths_per_s;
+                let cruise = fz.config.founder(founder).cruise_body_lengths_per_s;
                 r.leg = Some(Leg { heading, from: here, until: leg_until(now, tc.search_leg_bl, cruise), dropped: false });
             }
             Some(along(&a, r.leg, actions))
@@ -371,8 +379,14 @@ pub(crate) fn turned_back(fauna: &mut Fauna, i: usize, period_s: f64, ring: f64)
 /// leg's answer at body `id`'s sample: the leg ends as if something were in its way, and the
 /// next one turns at least square to it — so a leg never tugs against the layer that
 /// overrode it.
+#[cfg(test)]
 pub(crate) fn overridden(fauna: &mut Fauna, id: u64) {
-    if let Some(r) = fauna.rove.get_mut(&id)
+    let _ = Own::run_id(fauna, id, overridden_own);
+}
+
+/// [`overridden`] for the deciding body ([`crate::own`]).
+pub(crate) fn overridden_own(fauna: &mut Own<'_>) {
+    if let Some(r) = side!(fauna, rove).get_mut()
         && let Some(leg) = r.leg.take()
     {
         r.blocked = Some(leg.heading);

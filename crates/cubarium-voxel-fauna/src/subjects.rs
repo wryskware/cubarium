@@ -282,6 +282,12 @@ pub(crate) fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f
 /// record and its lineage's slots ([`crate::IntentKnobs`]). A plain lineage has none.
 pub fn candidates(fauna: &Fauna, i: usize, founder: Founder, held: Subject) -> Candidates {
     let a = &fauna.animals[i];
+    candidates_of(fauna, a, fauna.percepts.get(&a.id), founder, held)
+}
+
+/// [`candidates`] for body `a` with its record `rec` as it now stands (FAUNA-PAR: a
+/// decision's own body, [`crate::own`]).
+pub(crate) fn candidates_of(fauna: &Fauna, a: &Animal, rec: Option<&crate::Percept>, founder: Founder, held: Subject) -> Candidates {
     let manifest = fauna.config.manifest(founder);
     let knobs = fauna.config.founder(founder).intent;
     let (nk, nt, np, nplace) = (manifest.kin_slots, manifest.threat_slots, manifest.prey_slots, manifest.place_slots);
@@ -295,7 +301,7 @@ pub fn candidates(fauna: &Fauna, i: usize, founder: Founder, held: Subject) -> C
     let lost_s = knobs.subject_lost_s;
     let own_length = fauna.config.founder(founder).body_at(a.body).length_m;
     let fresh = |t: &&Track| t.known && t.age(fauna.tick) as f64 * cubarium_voxel::DT <= lost_s;
-    let mut tracks: Vec<Track> = fauna.percepts.get(&a.id).map(|p| p.tracks().iter().filter(fresh).copied().collect()).unwrap_or_default();
+    let mut tracks: Vec<Track> = rec.map(|p| p.tracks().iter().filter(fresh).copied().collect()).unwrap_or_default();
     tracks.sort_by(|p, q| p.d_m.total_cmp(&q.d_m).then(p.id.cmp(&q.id)));
     // The held body: kept in its class's rows whatever its rank, and as remembered at its
     // last-known point when the latest sensing lost it but it is not yet given up.
@@ -400,7 +406,7 @@ pub fn decision_prep(fauna: &Fauna, i: usize, founder: Founder) -> DecisionPrep 
     let menu = crate::intent::menu_of(founder);
     let knobs = fauna.config.founder(founder).intent;
     let rec = a.intent;
-    let held_subject = crate::intent::check_subject(fauna, a.id, rec.subject, knobs.subject_lost_s);
+    let held_subject = crate::intent::check_subject_of(fauna, fauna.percepts.get(&a.id), rec.subject, knobs.subject_lost_s);
     let candidates = candidates(fauna, i, founder, held_subject.unwrap_or(Subject::None));
     let young = crate::intent::young(fauna, a, founder);
     let intent_mask = crate::intent::intent_mask(menu, young, |f| candidates.any(f));

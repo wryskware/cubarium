@@ -92,6 +92,7 @@
 //! [`LightConfig::glow_scent_gate`] and no food at its mouth, does a still cyan light within
 //! its short `light_m` draw it; the inspection and the mark are the bellwing's.
 
+use crate::own::{claim, side, Own};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraView, Species, StandLayer};
 use serde::{Deserialize, Serialize};
@@ -301,14 +302,14 @@ pub fn expectation_of(cfg: &LightConfig, p: &crate::perception::Percept, c: usiz
 /// Move the class `kind` has to the eye of `founder` ([`BeaconKind::class_seen`]) in the
 /// record of `id` toward `outcome` (1 a sip, 0 a failed visit) by `learn_rate` (module
 /// note); both offsets are brought up to now first.
-fn learn(fauna: &mut Fauna, id: u64, founder: crate::Founder, kind: BeaconKind, outcome: f64) {
+fn learn(fauna: &mut Own<'_>, founder: crate::Founder, kind: BeaconKind, outcome: f64) {
     let cfg = fauna.config.light;
     if !cfg.learn {
         return;
     }
     let c = kind.class_seen(&cfg, fauna.config.founder(founder).senses.nir);
     let now = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
+    let p = side!(fauna, percepts).entry();
     let now_e = [expectation_of(&cfg, p, NIR, now), expectation_of(&cfg, p, CYAN, now)];
     let innate = [cfg.nir_innate, cfg.cyan_innate];
     let mut e = now_e;
@@ -930,10 +931,10 @@ const MAX_LIGHT_RAYS: usize = 4;
 /// [`crate::perception::LightReading`]: the looming every call, the beacons at the remote
 /// senses' rate (staggered by id) or when it has none yet. `daylight` is the sky's (1 with
 /// the clock off).
-pub(crate) fn refresh_light(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, daylight: f64) {
+pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, daylight: f64) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaLight);
-    let a = fauna.animals[i];
+    let a = fauna.me;
     let Some(founder) = a.founder else { return };
     let table = fauna.config.founder(founder).senses;
     if !(table.light_m > 0.0) && !(table.loom_m > 0.0) {
@@ -942,27 +943,64 @@ pub(crate) fn refresh_light(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, f
     if eye_of(&fauna.config, &a, view.config.voxel_m).is_none() {
         return;
     }
-    if light_due(fauna, &a) && table.light_m > 0.0 {
-        fauna.beacons.refresh(view, fv, fauna.config.scent.nectar_full);
+    if light_due_of(fauna, fauna.percept(a.id), &a) && table.light_m > 0.0 && !beacons_warm(fauna, view, fv) {
+        // FAUNA-PAR: the beacons are warmed before the parallel pass ([`warm_beacons`]); a
+        // live decision brings them up as the old rule did.
+        match fauna.live_mut() {
+            Some(f) => {
+                let full = f.config.scent.nectar_full;
+                f.beacons.refresh(view, fv, full);
+            }
+            None => {
+                fauna.bail();
+                return;
+            }
+        }
     }
-    if let Some(reading) = light_reading(fauna, &a, view, daylight) {
-        fauna.percepts.entry(a.id).or_default().light = reading;
+    if let Some(reading) = light_reading_of(fauna, fauna.percept(a.id), &a, view, daylight) {
+        side!(fauna, percepts).entry().light = reading;
+    }
+}
+
+/// FAUNA-PAR: whether the beacons are current for this tick's plants and terrain (their
+/// refresh would do nothing).
+pub(crate) fn beacons_warm(fauna: &Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>) -> bool {
+    fauna.beacons.stamp == Some((fv.tick, view.terrain_version))
+}
+
+/// FAUNA-PAR: bring the beacons up before the parallel pass when any lineage with a due body
+/// reads them (a light sense or a nectar smell).
+pub(crate) fn warm_beacons(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, founders: &[bool; crate::Founder::COUNT]) {
+    let reads = crate::Founder::ALL.iter().any(|&f| {
+        founders[f.index()] && {
+            let t = fauna.config.founder(f).senses;
+            t.live && (t.light_m > 0.0 || t.smell_min > 0.0)
+        }
+    });
+    if reads {
+        let full = fauna.config.scent.nectar_full;
+        fauna.beacons.refresh(view, fv, full);
     }
 }
 
 /// Whether body `a`'s beacons are read this tick: at the remote senses' rate (staggered by
-/// id), or when it has never read them.
-pub(crate) fn light_due(fauna: &Fauna, a: &Animal) -> bool {
+/// id), or when it has never read them; `p` its record as it now stands.
+pub(crate) fn light_due_of(fauna: &Fauna, p: Option<&crate::Percept>, a: &Animal) -> bool {
     let stagger = fauna.config.perception.stagger_ticks();
-    let p = fauna.percepts.get(&a.id);
     p.is_none_or(|p| p.light.tick == 0) || a.id % stagger == fauna.tick % stagger
 }
 
 /// **The photoreceptor's reading** of body `a` as [`refresh_light`] writes it, read only:
-/// the beacons must already be refreshed when they are due ([`light_due`]). `None` for a
+/// the beacons must already be refreshed when they are due ([`light_due_of`]). `None` for a
 /// body with no light sense or no eye. The v3 observation reads it for a body whose
 /// reflexes do not refresh its record ([`crate::observe_v3`]).
 pub(crate) fn light_reading(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
+    light_reading_of(fauna, fauna.percepts.get(&a.id), a, view, daylight)
+}
+
+/// [`light_reading`] with body `a`'s record `own` as it now stands (FAUNA-PAR: a decision's
+/// own record, [`crate::own`]).
+pub(crate) fn light_reading_of(fauna: &Fauna, own: Option<&crate::Percept>, a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
     let founder = a.founder?;
     let table = fauna.config.founder(founder).senses;
     if !(table.light_m > 0.0) && !(table.loom_m > 0.0) {
@@ -976,7 +1014,7 @@ pub(crate) fn light_reading(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, day
     // LJ-HUNT (`lure_masks_loom`): drawn to a lure, it sees no loom in a lit lanternjaw, nor in
     // a strike begun on it while lured; and that lure, moving, is still its beacon (below).
     let masks = fauna.config.light.lure_masks_loom;
-    let lured = masks && drawn_to_lure(fauna, a.id);
+    let lured = masks && drawn_to_lure_of(own);
     let striking_me = |o: &Animal| masks && o.strike.is_some_and(|s| s.prey == a.id && s.lure);
     let mut loom: Option<(f64, f64)> = None;
     if table.loom_m > 0.0 {
@@ -1008,15 +1046,15 @@ pub(crate) fn light_reading(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, day
             }
         }
     }
-    let due = light_due(fauna, a);
+    let due = light_due_of(fauna, own, a);
     let ambient = daylight.clamp(0.0, 1.0) * view.sky_visibility(eye.0.div_euclid(v) as i64, a.sense_layer(v), a.site.z);
-    let mut reading = fauna.percepts.get(&a.id).map(|p| p.light).unwrap_or_default();
+    let mut reading = own.map(|p| p.light).unwrap_or_default();
     reading.ambient = ambient;
     reading.looming = loom.map_or(0.0, |(d, _)| (1.0 - d / table.loom_m).clamp(0.0, 1.0).max(1e-9));
     reading.loom_bearing = loom.map_or(0.0, |(_, b)| b);
     if due && table.light_m > 0.0 {
         let cfg = fauna.config.light;
-        let record = fauna.percepts.get(&a.id).copied().unwrap_or_default();
+        let record = own.copied().unwrap_or_default();
         let lures = lures(fauna, view);
         // S3b: a still beacon draws by level × its class's expectation; a class expected to
         // pay under `expect_min` is passed by. Moving lights repel by level.
@@ -1118,12 +1156,12 @@ enum Inspection {
 /// The inspection of the beacon in the record of the body at `i`, which is within
 /// `visit_m` of it: begun now (counted), going on, or failed after `visit_s` (marked and
 /// counted).
-fn inspect(fauna: &mut Fauna, i: usize, ring: f64) -> Inspection {
-    let a = fauna.animals[i];
+fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
+    let a = fauna.me;
     let Some(founder) = a.founder else { return Inspection::Going };
     let cfg = fauna.config.light;
     let tick = fauna.tick;
-    let p = fauna.percepts.entry(a.id).or_default();
+    let p = side!(fauna, percepts).entry();
     let (bx, bz, kind) = (p.light.beacon_x, p.light.beacon_z, p.light.beacon_kind);
     let same = p.visit.active && {
         let (dx, dz) = crate::pose::wrapped_delta(p.visit.x, p.visit.z, bx, bz, ring);
@@ -1131,7 +1169,7 @@ fn inspect(fauna: &mut Fauna, i: usize, ring: f64) -> Inspection {
     };
     if !same {
         p.visit = Visit { active: true, kind, x: bx, z: bz, since: tick };
-        fauna.ledger.beacon_visits[founder.index()][usize::from(kind).min(BeaconKind::COUNT - 1)] += 1;
+        claim!(fauna, move |f: &mut Fauna| f.ledger.beacon_visits[founder.index()][usize::from(kind).min(BeaconKind::COUNT - 1)] += 1);
         return Inspection::Going;
     }
     if tick.saturating_sub(p.visit.since) < cubarium_voxel::ticks_at_least_one(cfg.visit_s) {
@@ -1141,17 +1179,17 @@ fn inspect(fauna: &mut Fauna, i: usize, ring: f64) -> Inspection {
     p.mark(bx, bz, until);
     p.visit = Visit::default();
     p.light.beacon = false;
-    fauna.ledger.failed_visits[founder.index()][usize::from(kind).min(BeaconKind::COUNT - 1)] += 1;
+    claim!(fauna, move |f: &mut Fauna| f.ledger.failed_visits[founder.index()][usize::from(kind).min(BeaconKind::COUNT - 1)] += 1);
     Inspection::Failed
 }
 
 /// The open inspection of body `id`, at `(x, z)`, closed as failed when the body is farther
 /// than `visit_m` + `visit_leave_m` from it (horizontally): marked for `mark_s`, counted in
 /// `failed_visits` and `left_visits`, and its class taught 0.
-fn left_visit(fauna: &mut Fauna, id: u64, x: f64, z: f64, founder: crate::Founder, ring: f64) {
+fn left_visit(fauna: &mut Own<'_>, x: f64, z: f64, founder: crate::Founder, ring: f64) {
     let cfg = fauna.config.light;
     let tick = fauna.tick;
-    let Some(p) = fauna.percepts.get_mut(&id) else { return };
+    let Some(p) = side!(fauna, percepts).get_mut() else { return };
     if !p.visit.active {
         return;
     }
@@ -1164,14 +1202,16 @@ fn left_visit(fauna: &mut Fauna, id: u64, x: f64, z: f64, founder: crate::Founde
     p.mark(vx, vz, tick + cubarium_voxel::ticks_at_least_one(cfg.mark_s));
     p.visit = Visit::default();
     let k = usize::from(kind).min(BeaconKind::COUNT - 1);
-    fauna.ledger.failed_visits[founder.index()][k] += 1;
-    fauna.ledger.left_visits[founder.index()][k] += 1;
-    learn(fauna, id, founder, BeaconKind::from_index(kind), 0.0);
+    claim!(fauna, move |f: &mut Fauna| {
+        f.ledger.failed_visits[founder.index()][k] += 1;
+        f.ledger.left_visits[founder.index()][k] += 1;
+    });
+    learn(fauna, founder, BeaconKind::from_index(kind), 0.0);
 }
 
 /// The inspection of the body `id` ended in a meal (its mouth took food): no mark.
-fn rewarded(fauna: &mut Fauna, id: u64) {
-    if let Some(p) = fauna.percepts.get_mut(&id) {
+fn rewarded(fauna: &mut Own<'_>) {
+    if let Some(p) = side!(fauna, percepts).get_mut() {
         p.visit = Visit::default();
     }
 }
@@ -1185,6 +1225,7 @@ fn away(bearing: f64) -> f64 {
 /// **The bellwing's light and smell** over its heuristic (module note): `asked` and
 /// `asked_lift` are its heuristic's answer this sample; `Some((actions, lift))` replaces
 /// them, `None` leaves them. Only a live table with a light sense on a flyer.
+#[cfg(test)]
 pub(crate) fn steer_flyer(
     fauna: &mut Fauna,
     i: usize,
@@ -1194,7 +1235,19 @@ pub(crate) fn steer_flyer(
     asked: Actions,
     asked_lift: f64,
 ) -> Option<(Actions, f64)> {
-    let a = fauna.animals[i];
+    Own::run(fauna, i, |o| steer_flyer_own(o, view, fv, daylight, asked, asked_lift))
+}
+
+/// [`steer_flyer`] for the deciding body ([`crate::own`]).
+pub(crate) fn steer_flyer_own(
+    fauna: &mut Own<'_>,
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    daylight: f64,
+    asked: Actions,
+    asked_lift: f64,
+) -> Option<(Actions, f64)> {
+    let a = fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;
@@ -1204,7 +1257,7 @@ pub(crate) fn steer_flyer(
     }
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
-    let budget = |fauna: &mut Fauna, m: LightMode| fauna.ledger.light_budget[founder.index()][m as usize] += 1;
+    let budget = |fauna: &mut Own<'_>, m: LightMode| claim!(fauna, move |f: &mut Fauna| f.ledger.light_budget[founder.index()][m as usize] += 1);
     // Its controller period: one sample of a lead (LEADS-PAY).
     let period_s = fauna.config.manifest(founder).cadence_ticks().max(1) as f64 * cubarium_voxel::DT;
     // 1. A sip at its mouth stands: an inspection that ends in a sip is rewarded, and (S3b) a
@@ -1213,37 +1266,41 @@ pub(crate) fn steer_flyer(
         budget(fauna, LightMode::Sip);
         let tick = fauna.tick;
         let gap = cubarium_voxel::ticks_at_least_one(fauna.config.light.visit_s);
-        let p = fauna.percepts.entry(a.id).or_default();
+        let visit_m = fauna.config.light.visit_m;
+        let p = side!(fauna, percepts).entry();
         let bout = p.last_sip == 0 || tick.saturating_sub(p.last_sip) > gap;
         p.last_sip = tick;
         // FINDINGS-FIX: the sip credits the inspected beacon only at it (within `visit_m`);
         // elsewhere it is a flower's, and the far visit closes with the sip, unlearned.
         let at_visit = {
             let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, p.visit.x, p.visit.z, ring);
-            dx * dx + dz * dz <= fauna.config.light.visit_m * fauna.config.light.visit_m
+            dx * dx + dz * dz <= visit_m * visit_m
         };
         let visited = (p.visit.active && at_visit).then_some(p.visit.kind);
         if bout {
             let kind = visited.map_or(BeaconKind::Flower, BeaconKind::from_index);
             if let Some(k) = visited {
-                fauna.ledger.sipped_visits[founder.index()][usize::from(k).min(BeaconKind::COUNT - 1)] += 1;
+                claim!(fauna, move |f: &mut Fauna| f.ledger.sipped_visits[founder.index()][usize::from(k).min(BeaconKind::COUNT - 1)] += 1);
             }
-            learn(fauna, a.id, founder, kind, 1.0);
+            learn(fauna, founder, kind, 1.0);
         }
-        rewarded(fauna, a.id);
-        crate::step::rove::tasted(fauna, a.id);
+        rewarded(fauna);
+        crate::step::rove::tasted(fauna);
         return None;
     }
     // FINDINGS-FIX: an open inspection it has flown away from (beyond `visit_m` +
     // `visit_leave_m`) is closed as failed: marked, counted, its class taught 0.
-    left_visit(fauna, a.id, a.pose.x, a.pose.z, founder, ring);
-    refresh_light(fauna, i, view, fv, daylight);
-    let p = *fauna.percepts.get(&a.id)?;
+    left_visit(fauna, a.pose.x, a.pose.z, founder, ring);
+    refresh_light(fauna, view, fv, daylight);
+    if fauna.bailed() {
+        return None;
+    }
+    let p = *fauna.percept(a.id)?;
     // 2. A looming shadow repels: away and up.
     if p.light.looming > 0.0 {
-        fauna.ledger.loom_samples[founder.index()] += 1;
+        claim!(fauna, move |f: &mut Fauna| f.ledger.loom_samples[founder.index()] += 1);
         budget(fauna, LightMode::Loom);
-        rewarded(fauna, a.id);
+        rewarded(fauna);
         return Some((Actions { forward: 1.0, turn: away(p.light.loom_bearing), feed: 0.0 }, 1.0));
     }
     // 3. Fed, perched, dropping or blocked: its heuristic's.
@@ -1256,7 +1313,7 @@ pub(crate) fn steer_flyer(
     let cfg = fauna.config.light;
     // 4. A moving light repels when it outshines the brightest still one.
     if p.light.repel_level > 0.0 && p.light.repel_level >= p.light.beacon_level {
-        fauna.ledger.repel_samples[founder.index()] += 1;
+        claim!(fauna, move |f: &mut Fauna| f.ledger.repel_samples[founder.index()] += 1);
         budget(fauna, LightMode::Repel);
         return Some((Actions { forward: 1.0, turn: away(p.light.repel_bearing), feed: 0.0 }, asked_lift));
     }
@@ -1276,12 +1333,12 @@ pub(crate) fn steer_flyer(
         };
         if dh <= cfg.visit_m && (p.light.beacon_kind != BeaconKind::Flower as u8 || can_sip()) {
             let kind = p.light.beacon_kind;
-            if let Inspection::Failed = inspect(fauna, i, ring) {
-                learn(fauna, a.id, founder, BeaconKind::from_index(kind), 0.0);
+            if let Inspection::Failed = inspect(fauna, ring) {
+                learn(fauna, founder, BeaconKind::from_index(kind), 0.0);
                 budget(fauna, LightMode::inspect(kind));
                 return None;
             }
-            fauna.ledger.beacon_samples[founder.index()] += 1;
+            claim!(fauna, move |f: &mut Fauna| f.ledger.beacon_samples[founder.index()] += 1);
             budget(fauna, LightMode::inspect(kind));
             let mut act = crate::hunt::head(a.pose.heading_rad, want, 0.0, 1.0);
             act.forward = 0.0;
@@ -1289,22 +1346,22 @@ pub(crate) fn steer_flyer(
         }
         // S3b: short of it and not moving for `visit_s` — wedged — it gives the beacon up;
         // LEADS-PAY: so it does when its leads have run past their budget without a sip.
-        let spent = crate::step::rove::lead_spent(fauna, i, period_s);
+        let spent = crate::step::rove::lead_spent(fauna, period_s);
         if spent || a.still_ticks >= cubarium_voxel::ticks_at_least_one(cfg.visit_s) {
             let until = fauna.tick + cubarium_voxel::ticks_at_least_one(cfg.mark_s);
-            let rec = fauna.percepts.entry(a.id).or_default();
+            let rec = side!(fauna, percepts).entry();
             rec.mark(p.light.beacon_x, p.light.beacon_z, until);
             rec.visit = Visit::default();
             rec.light.beacon = false;
             if spent {
                 budget(fauna, LightMode::Search);
             } else {
-                fauna.ledger.stalled_visits[founder.index()] += 1;
+                claim!(fauna, move |f: &mut Fauna| f.ledger.stalled_visits[founder.index()] += 1);
                 budget(fauna, LightMode::Stall);
             }
             return None;
         }
-        fauna.ledger.beacon_samples[founder.index()] += 1;
+        claim!(fauna, move |f: &mut Fauna| f.ledger.beacon_samples[founder.index()] += 1);
         budget(fauna, LightMode::approach(p.light.beacon_kind));
         let forward = if dh <= cfg.near_m { cfg.near_forward } else { 1.0 };
         return Some((crate::hunt::head(a.pose.heading_rad, want, forward, 1.0), lift));
@@ -1312,20 +1369,20 @@ pub(crate) fn steer_flyer(
     // 6. Smell leads: up the nectar plume's gradient (NECTAR-SCENT: in the air, around the
     //    bloom, so up it in 3D leads to the flower head itself).
     if table.smell_min > 0.0 {
-        let s = smell_nectar(fauna, &a, view, fv, table.smell_min);
+        let Some(s) = smell_nectar_own(fauna, &a, view, fv, table.smell_min) else { return None };
         let gh = (s.gx * s.gx + s.gz * s.gz).sqrt();
-        if s.level >= table.smell_min && (gh > 0.0 || s.gy != 0.0) && !scent_from_marked(fauna, &a, view, s.source) {
+        if s.level >= table.smell_min && (gh > 0.0 || s.gy != 0.0) && !scent_from_marked_of(fauna, fauna.percept(a.id), view, s.source) {
             // LEADS-PAY: a scent followed past the budget without a sip: its source is
             // marked, and the scent from it passed by.
-            if crate::step::rove::lead_spent(fauna, i, period_s) {
+            if crate::step::rove::lead_spent(fauna, period_s) {
                 if let Some((x, _, z)) = s.source {
                     let until = fauna.tick + cubarium_voxel::ticks_at_least_one(cfg.mark_s);
-                    fauna.percepts.entry(a.id).or_default().mark(x, z, until);
+                    side!(fauna, percepts).entry().mark(x, z, until);
                 }
                 budget(fauna, LightMode::Search);
                 return None;
             }
-            fauna.ledger.scent_led_samples[founder.index()] += 1;
+            claim!(fauna, move |f: &mut Fauna| f.ledger.scent_led_samples[founder.index()] += 1);
             budget(fauna, LightMode::Scent);
             // Along the gradient: its level part sets the heading and the forward effort, its
             // height part the lift, in proportion (full lift is the flight's
@@ -1346,8 +1403,8 @@ pub(crate) fn steer_flyer(
 /// of it, [`crate::scent::Plume::source`]) under one of its marks, by the light rule's own
 /// mark test (`mark_radius_m`, for the mark's `mark_s`). Such a scent is passed by as the
 /// marked beacon is.
-fn scent_from_marked(fauna: &Fauna, a: &Animal, view: &VoxelView<'_>, source: Option<(f64, f64, f64)>) -> bool {
-    let Some(record) = fauna.percepts.get(&a.id) else { return false };
+fn scent_from_marked_of(fauna: &Fauna, record: Option<&crate::Percept>, view: &VoxelView<'_>, source: Option<(f64, f64, f64)>) -> bool {
+    let Some(record) = record else { return false };
     let Some((x, _, z)) = source else { return false };
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     record.marked(x, z, fauna.tick, fauna.config.light.mark_radius_m, ring)
@@ -1365,9 +1422,29 @@ pub(crate) fn smell_nectar(fauna: &mut Fauna, a: &Animal, view: &VoxelView<'_>, 
     crate::scent::nectar_plume_indexed(fauna, view, eye, a.id, floor)
 }
 
+/// [`smell_nectar`] for the deciding body: `None` when the beacons are not warm on a frozen
+/// base (the decision bailed).
+fn smell_nectar_own(fauna: &mut Own<'_>, a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>, floor: f64) -> Option<crate::scent::Plume> {
+    if !beacons_warm(fauna, view, fv) {
+        match fauna.live_mut() {
+            Some(f) => return Some(smell_nectar(f, a, view, fv, floor)),
+            None => {
+                fauna.bail();
+                return None;
+            }
+        }
+    }
+    #[cfg(feature = "profile")]
+    let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
+    let v = view.config.voxel_m;
+    let Some(eye) = eye_of(&fauna.config, a, v) else { return Some(crate::scent::Plume::default()) };
+    Some(crate::scent::nectar_plume_indexed(fauna, view, eye, a.id, floor))
+}
+
 /// **The capgnawer's cyan** (D2, module note) over its forager: `asked` is its forager's
 /// answer, `fungal` the response its `Chem` reads (`None` when it reads none). `Some`
 /// replaces the answer. Only a live table with a light sense on a body that walks.
+#[cfg(test)]
 pub(crate) fn steer_glow(
     fauna: &mut Fauna,
     i: usize,
@@ -1377,7 +1454,19 @@ pub(crate) fn steer_glow(
     asked: Actions,
     fungal: Option<f64>,
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
+    Own::run(fauna, i, |o| steer_glow_own(o, view, fv, daylight, asked, fungal))
+}
+
+/// [`steer_glow`] for the deciding body ([`crate::own`]).
+pub(crate) fn steer_glow_own(
+    fauna: &mut Own<'_>,
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    daylight: f64,
+    asked: Actions,
+    fungal: Option<f64>,
+) -> Option<Actions> {
+    let a = fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;
@@ -1386,20 +1475,23 @@ pub(crate) fn steer_glow(
     }
     // Food at its mouth: its forager eats, and an inspection that ends here is rewarded.
     if asked.feed > 0.5 {
-        rewarded(fauna, a.id);
-        reset_glow_approach(fauna, i);
+        rewarded(fauna);
+        reset_glow_approach(fauna);
         return None;
     }
     let cfg = fauna.config.light;
     // Its chemistry leads; fed, it does not look.
     if !a.eating || fungal.is_some_and(|q| q >= cfg.glow_scent_gate) {
-        reset_glow_approach(fauna, i);
+        reset_glow_approach(fauna);
         return None;
     }
-    refresh_light(fauna, i, view, fv, daylight);
-    let p = *fauna.percepts.get(&a.id)?;
+    refresh_light(fauna, view, fv, daylight);
+    if fauna.bailed() {
+        return None;
+    }
+    let p = *fauna.percept(a.id)?;
     if !p.light.beacon {
-        reset_glow_approach(fauna, i);
+        reset_glow_approach(fauna);
         return None;
     }
     let ring = f64::from(view.config.width) * view.config.voxel_m;
@@ -1411,7 +1503,9 @@ pub(crate) fn steer_glow(
     // catch it. Allow one sensed-range traversal at cruise plus visit_s, then mark
     // the unrewarded place just as a stalled bellwing does. No new saved state.
     if founder == crate::Founder::Capgnawer {
-        let m = &mut fauna.animals[i].hunt;
+        let manifest = fauna.config.manifest(founder);
+        let tick = fauna.tick;
+        let m = &mut fauna.me.hunt;
         let (px, pz) = crate::pose::wrapped_delta(m.patch.0, m.patch.1,
             p.light.beacon_x, p.light.beacon_z, ring);
         if m.mode != crate::HuntMode::Travel || px.hypot(pz) > cfg.mark_radius_m {
@@ -1419,29 +1513,28 @@ pub(crate) fn steer_glow(
             m.samples = 0;
             m.patch = (p.light.beacon_x, p.light.beacon_z);
         }
-        let manifest = fauna.config.manifest(founder);
         let travel_s = table.light_m / manifest.cruise_m_per_s.max(1e-9);
         let cadence_s = manifest.cadence_ticks() as f64 / f64::from(crate::TICK_HZ);
         let budget = ((travel_s + cfg.visit_s) / cadence_s).ceil().max(1.0);
         if f64::from(m.samples) >= budget {
-            let rec = fauna.percepts.entry(a.id).or_default();
+            let rec = side!(fauna, percepts).entry();
             rec.mark(p.light.beacon_x, p.light.beacon_z,
-                fauna.tick + cubarium_voxel::ticks_at_least_one(cfg.mark_s));
+                tick + cubarium_voxel::ticks_at_least_one(cfg.mark_s));
             rec.visit = Visit::default();
             rec.light.beacon = false;
-            fauna.ledger.stalled_visits[founder.index()] += 1;
-            reset_glow_approach(fauna, i);
+            claim!(fauna, move |f: &mut Fauna| f.ledger.stalled_visits[founder.index()] += 1);
+            reset_glow_approach(fauna);
             return None;
         }
         m.samples = m.samples.saturating_add(1);
     }
-    fauna.ledger.beacon_samples[founder.index()] += 1;
+    claim!(fauna, move |f: &mut Fauna| f.ledger.beacon_samples[founder.index()] += 1);
     // A walking body's centre need not reach the light: its footprint or turning
     // circle can hold it just outside visit_m. Start the existing no-reward timer
     // in the near band while it keeps approaching, so this cannot orbit forever.
     if dh <= cfg.near_m.max(cfg.visit_m) {
-        if let Inspection::Failed = inspect(fauna, i, ring) {
-            reset_glow_approach(fauna, i);
+        if let Inspection::Failed = inspect(fauna, ring) {
+            reset_glow_approach(fauna);
             return None;
         }
     }
@@ -1454,18 +1547,23 @@ pub(crate) fn steer_glow(
     Some(crate::hunt::head(a.pose.heading_rad, want, forward, 1.0))
 }
 
-fn reset_glow_approach(fauna: &mut Fauna, i: usize) {
-    if fauna.animals[i].founder == Some(crate::Founder::Capgnawer) {
-        fauna.animals[i].hunt.mode = crate::HuntMode::Idle;
-        fauna.animals[i].hunt.samples = 0;
+fn reset_glow_approach(fauna: &mut Own<'_>) {
+    if fauna.me.founder == Some(crate::Founder::Capgnawer) {
+        fauna.me.hunt.mode = crate::HuntMode::Idle;
+        fauna.me.hunt.samples = 0;
     }
 }
 
 /// Whether the body `id` is drawn to a lure now — inspecting one, or with a lure its
 /// brightest still beacon (the lure-kill readout).
 pub(crate) fn drawn_to_lure(fauna: &Fauna, id: u64) -> bool {
+    drawn_to_lure_of(fauna.percepts.get(&id))
+}
+
+/// [`drawn_to_lure`] on the body's record `p` as it now stands.
+pub(crate) fn drawn_to_lure_of(p: Option<&crate::Percept>) -> bool {
     let lure = BeaconKind::Lure.index() as u8;
-    fauna.percepts.get(&id).is_some_and(|p| (p.visit.active && p.visit.kind == lure) || (p.light.beacon && p.light.beacon_kind == lure))
+    p.is_some_and(|p| (p.visit.active && p.visit.kind == lure) || (p.light.beacon && p.light.beacon_kind == lure))
 }
 
 #[cfg(test)]

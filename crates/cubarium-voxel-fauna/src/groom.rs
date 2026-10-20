@@ -40,16 +40,16 @@ pub(crate) struct Contact {
     ticks: u64,
 }
 
-fn eligible(fauna: &Fauna, a: &Animal) -> Option<Grooming> {
-    let g = fauna.config.founder(a.founder?).grooming;
+fn eligible<L: crate::own::Layer + ?Sized>(fauna: &L, a: &Animal) -> Option<Grooming> {
+    let g = fauna.layer().config.founder(a.founder?).grooming;
     if !(g.groom_radius_m > 0.0 && g.groom_s > 0.0)
         || a.state == State::Asleep
         || a.attached.is_some()
         || a.strike.is_some()
-        || fauna.steer_of(a.id) == Some(crate::Steer::Flee)
+        || fauna.layer().steer_of(a.id) == Some(crate::Steer::Flee)
         || fauna
-            .percept(a.id)
-            .is_some_and(|p| p.vigil.running(fauna.tick))
+            .percept_now(a.id)
+            .is_some_and(|p| p.vigil.running(fauna.layer().tick))
     {
         return None;
     }
@@ -91,17 +91,17 @@ pub(crate) fn holding(fauna: &Fauna, i: usize, view: &VoxelView<'_>) -> bool {
 }
 
 /// Reuse the existing directed walking action and target machinery, with fresh kin sight.
-pub(crate) fn steer(
-    fauna: &mut Fauna,
+pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     day: bool,
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let g = eligible(fauna, &a)?;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
-    if contact(fauna, &a, ring, g.groom_radius_m).is_some() {
+    if contact(fauna.layer(), &a, ring, g.groom_radius_m).is_some() {
         return Some(Actions::REST);
     }
     if a.emergency
@@ -110,10 +110,10 @@ pub(crate) fn steer(
     {
         return None;
     }
-    let phys = fauna.config.founder(a.founder?);
+    let phys = fauna.layer().config.founder(a.founder?);
     let seek = g.groom_seek_m.min(phys.senses.sight_range_m(day));
-    let p = fauna.percept(a.id)?;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+    let p = fauna.percept_now(a.id)?;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let host = p
         .tracks()
         .iter()
@@ -121,16 +121,16 @@ pub(crate) fn steer(
             t.class == crate::perception::class::KIN
                 && t.id != a.id
                 && t.modes & crate::perception::SIGHT != 0
-                && fauna.tick.saturating_sub(t.tick) <= fresh
+                && fauna.layer().tick.saturating_sub(t.tick) <= fresh
         })
         .filter_map(|t| {
-            let host = fauna.view().animal(t.id)?;
+            let host = fauna.layer().view().animal(t.id)?;
             if host.founder != a.founder {
                 return None;
             }
             let d = distance(&a, host, ring);
             (d <= seek
-                && fauna.animals.iter().any(|r| {
+                && fauna.layer().animals.iter().any(|r| {
                     r.founder == Some(Founder::Lanternjaw)
                         && r.attached.is_some_and(|h| h.host == host.id)
                 }))
