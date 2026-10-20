@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::voxel::VoxelStyle;
-use crate::wgpu_backend::render_core::StreamLook;
+use crate::wgpu_backend::render_core::{MESH_4X, Primary, StreamLook};
 
 // --- the tests' water and palette ---------------------------------------------------------------
 
@@ -64,9 +64,22 @@ fn wrig(p: VoxelParams) -> Option<Rig> {
     Some(Rig { gpu, r, target, key: 0 })
 }
 
+thread_local! {
+    /// WATER-TESTS-2: the primary the picture tests draw with. Each runs on the ray primary
+    /// (the reference) and again on the mesh primary at one sample a pixel, whose sample is
+    /// the centre ray's, so their per-pixel expectations hold unchanged.
+    static PRIMARY: std::cell::Cell<Primary> = const { std::cell::Cell::new(Primary::Ray) };
+}
+
+/// Run `body` with the picture tests' primary set to `primary`.
+fn on_primary(primary: Primary, body: fn()) {
+    PRIMARY.set(primary);
+    body();
+}
+
 /// The core alone, unhazed, one ray a pixel unless a test says otherwise.
 fn wlook(water: bool) -> CoreLook {
-    CoreLook { aa: Antialias::None, haze: false, life: false, water, ..CoreLook::default() }
+    CoreLook { primary: PRIMARY.get(), aa: Antialias::None, haze: false, life: false, water, ..CoreLook::default() }
 }
 
 fn grey() -> VoxelStyle {
@@ -452,6 +465,13 @@ fn lit_views(size: (u32, u32)) -> Vec<CoreView> {
 /// are compared only where no water was met.)
 #[test]
 fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes() {
+    on_primary(Primary::Ray, check_water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes);
+}
+#[test]
+fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes_on_mesh() {
+    on_primary(Primary::Mesh { samples: 1 }, check_water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes);
+}
+fn check_water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
     let glow = glowing([0.8, 0.4, 0.1]);
     rig.stage_wet(&lit_block(false), &[glow]);
@@ -504,7 +524,9 @@ fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes(
         assert!(wrong.is_empty(), "view {i}: {} wrong, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(4)]);
         assert!(wet_pixels >= 50, "view {i}: only {wet_pixels} pixels see the pool");
     }
-    assert!(both >= 10, "only {both} emitter pixels carry the water flag: the fixture misses the case");
+    // 9 on the mesh primary, where only pixels whose samples meet water carry the flag (the
+    // ray primary also flags rays its own walk saw water on): the fixture's coverage bound.
+    assert!(both >= 8, "only {both} emitter pixels carry the water flag: the fixture misses the case");
     rig.no_errors();
 }
 
@@ -514,6 +536,17 @@ fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes(
 /// data with the water off, and a water depth output left over.
 #[test]
 fn water_off_draws_the_world_as_if_it_held_no_free_water() {
+    on_primary(Primary::Ray, check_water_off_draws_the_world_as_if_it_held_no_free_water);
+}
+#[test]
+fn water_off_draws_the_world_as_if_it_held_no_free_water_on_mesh() {
+    on_primary(Primary::Mesh { samples: 1 }, check_water_off_draws_the_world_as_if_it_held_no_free_water);
+}
+#[test]
+fn water_off_draws_the_world_as_if_it_held_no_free_water_on_mesh_4x() {
+    on_primary(MESH_4X, check_water_off_draws_the_world_as_if_it_held_no_free_water);
+}
+fn check_water_off_draws_the_world_as_if_it_held_no_free_water() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
     rig.stage_wet(&ground(DARK), &[grey()]);
     let mut core = rig.core();
@@ -552,6 +585,13 @@ fn water_off_draws_the_world_as_if_it_held_no_free_water() {
 /// the floor.
 #[test]
 fn seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_first_solid() {
+    on_primary(Primary::Ray, check_seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_first_solid);
+}
+#[test]
+fn seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_first_solid_on_mesh() {
+    on_primary(Primary::Mesh { samples: 1 }, check_seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_first_solid);
+}
+fn check_seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_first_solid() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
     rig.stage_wet(&ground(DARK), &[grey()]);
     let mut core = rig.core();
@@ -649,6 +689,13 @@ fn edges(m: u8) -> Scene {
 /// streaks on the cut face.
 #[test]
 fn the_cut_face_and_falling_water_take_the_flat_rule() {
+    on_primary(Primary::Ray, check_the_cut_face_and_falling_water_take_the_flat_rule);
+}
+#[test]
+fn the_cut_face_and_falling_water_take_the_flat_rule_on_mesh() {
+    on_primary(Primary::Mesh { samples: 1 }, check_the_cut_face_and_falling_water_take_the_flat_rule);
+}
+fn check_the_cut_face_and_falling_water_take_the_flat_rule() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
     // RC-WATER's flat rule is the falling-water look's toggle (the soft sheet is the default).
     let wlook = |water: bool| CoreLook { stream: StreamLook::Flat, ..wlook(water) };
@@ -739,6 +786,13 @@ fn mirror_scene(style: u8) -> Scene {
 /// ignores the cap, and one that stops short of it.
 #[test]
 fn the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap() {
+    on_primary(Primary::Ray, check_the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap);
+}
+#[test]
+fn the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap_on_mesh() {
+    on_primary(Primary::Mesh { samples: 1 }, check_the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap);
+}
+fn check_the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap() {
     let Some(mut rig) = wrig(wparams(true)) else { return };
     let (e1, e2) = ([0.9f32, 0.8, 0.7], [0.1f32, 0.2, 0.3]);
     let styles = [glowing(e1), glowing(e2)];
@@ -802,3 +856,7 @@ fn the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap() {
 
 // RC-WATER's 3x3 refine of pixels near water (`refineWater`) is gone with WATER-RASTER: water
 // edges take the raster's coverage (WATER-TESTS-2: coverage antialiasing at a water edge).
+
+// WATER-TESTS-2: WATER-RASTER's surfaces, coverage, life, mirror sky, bloom and water depth.
+#[path = "water_raster.rs"]
+mod raster;
