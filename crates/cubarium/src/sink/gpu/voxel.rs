@@ -4021,6 +4021,9 @@ mod tests {
     /// DIG-PATH-TESTS: the terrain patch against a full pack (`tests/dig_path.rs`).
     mod dig_path;
 
+    /// DIG-512-TESTS: the local pack paths after a patched edit (`tests/dig_512.rs`).
+    mod dig_512;
+
     /// Compare a real 64-pixel plant/terrain crop with the same pixels of the full
     /// projection, crossing the ring seam and moving vertically. This checks both
     /// the widened plant IDs and that target size does not become world circumference.
