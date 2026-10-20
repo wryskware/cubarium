@@ -135,6 +135,15 @@ fn rcPlantVis(in: PlantV) -> @location(0) vec4<u32> {
 
 const PLANT_SAMPLES = 16;
 
+// RC-LOD: whether a plant face texel at view depth `z` spans fewer than `life.lod.x` pixels
+// (a pixel's footprint there: the ray step a pixel down plus the fan's), so its cell is
+// shaded as one box.
+fn plantOneBox(z: f32) -> bool {
+    if (life.lod.x <= 0.0) { return false; }
+    let foot = length(cam.originY.xyz) + length(cam.dirY.xyz) * z / max(abs(dot(cam.dir.xyz, cam.fwd.xyz)), 1e-6);
+    return 1.0 < life.lod.x * f32(S) * foot;
+}
+
 struct PlantShadeOut {
     @location(0) colour: vec4<f32>,
     @location(1) occluder: f32,
@@ -150,6 +159,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.occluder = wz;
     let aa = clamp(pc.k.y, 1, 4);
     var keys: array<vec2<u32>, PLANT_SAMPLES>;
+    // Each key's texel: its own, or under RC-LOD's one box the first sample's on that face.
+    var texel: array<u32, PLANT_SAMPLES>;
     var counts: array<f32, PLANT_SAMPLES>;
     var depths: array<f32, PLANT_SAMPLES>;
     var m = 0;
@@ -160,12 +171,15 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
             let z = bitcast<f32>(s.z);
             // The core's own surface in front hides the sample.
             if (z > wz + life.k.y) { continue; }
+            var key = s.xy;
+            if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < m; e++) {
-                if (all(keys[e] == s.xy)) { break; }
+                if (all(keys[e] == key)) { break; }
             }
             if (e == m) {
-                keys[m] = s.xy;
+                keys[m] = key;
+                texel[m] = s.y;
                 counts[m] = 0.0;
                 depths[m] = z;
                 m += 1;
@@ -185,9 +199,9 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         var v: vec4<u32>;
         plantVoxel(c, &v);
         let p = plantCellAt(c);
-        let k = i32(keys[e].y & 7u);
+        let k = i32(texel[e] & 7u);
         let n = lifeFaceN(k);
-        let f = rcFrameAt(p, n, i32((keys[e].y >> 3u) & 15u), i32((keys[e].y >> 7u) & 15u));
+        let f = rcFrameAt(p, n, i32((texel[e] >> 3u) & 15u), i32((texel[e] >> 7u) & 15u));
         var rgb = vec3(0.0);
         RC_EMIT = vec3(0.0);
         RC_DEPTH = depths[e];
@@ -204,7 +218,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.occluder = min(wz, zNear);
     if (cover * inv >= 0.5) {
         let p = plantCellAt(cells[i32(keys[best].x) - 1]);
-        textureStore(plantSurface, px, vec4(lifeCellKey(p), keys[best].y | (2u << 11u), bitcast<u32>(depths[best]),
+        textureStore(plantSurface, px, vec4(lifeCellKey(p), texel[best] | (2u << 11u), bitcast<u32>(depths[best]),
             pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
     }
     return out;

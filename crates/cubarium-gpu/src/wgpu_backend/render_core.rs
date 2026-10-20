@@ -328,6 +328,8 @@ pub struct RenderCore {
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
     mesh_stale: MeshStale,
+    /// RC-LOD: the mesh primary's far-zoom shading cap.
+    shade_cap: super::mesh_core::ShadeCap,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -897,6 +899,7 @@ impl RenderCore {
             mesh_pipes,
             mesh: None,
             mesh_stale: MeshStale::Fresh,
+            shade_cap: super::mesh_core::ShadeCap::default(),
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -1047,6 +1050,12 @@ impl RenderCore {
 
     pub fn sky_look(&self) -> SkyLook {
         self.sky_look
+    }
+
+    /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
+    /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
+    pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
+        self.shade_cap = cap;
     }
 
     /// Forget last frame's view: the next frame's motion is zero.
@@ -1282,6 +1291,7 @@ impl RenderCore {
                 2 => stamp(e, 12),
                 _ => {}
             };
+            mesh.set_shade_cap(self.shade_cap);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, &inner)?;
         } else {
             stamp(encoder, 11);
@@ -1356,6 +1366,7 @@ impl RenderCore {
                 depth: &t.depth.view,
                 surface: &t.surface.view,
             };
+            self.life.set_plant_lod(self.shade_cap.plants_under_px);
             self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 6 + i));
         } else {
             stamp(encoder, 6);

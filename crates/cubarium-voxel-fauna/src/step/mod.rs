@@ -311,8 +311,10 @@ pub(crate) fn read(
 /// **The animal tick's writes**: the act (motion, feeding through the plant layer's
 /// `take_*`, strikes), births, deaths and the burr pass.
 pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, start: TickStart) {
-    // Roster mode: the act is a legacy stage (the births and deaths switch for their passes).
-    bodies.to_roster(fauna);
+    // The balance measures read the roster only (to_frozen: no scatter owed for them); the
+    // act, the births and the deaths switch modes for their passes, and the act returns in
+    // roster mode for the kicks, the hits and grooming (ECS-S4).
+    bodies.to_frozen(fauna);
     let TickStart { tick, seed, dusk, sky } = start;
     let view = world.view();
     cubarium_voxel::voxel_phase!(FaunaAct, {
@@ -343,7 +345,8 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
                 }
             }
         }
-        act(fauna, &view, flora, seed, tick, &sky, &mut hits);
+        // ECS-S4: the act's motion pass runs in component mode; it returns in roster mode.
+        act(fauna, bodies, &view, flora, seed, tick, &sky, &mut hits);
         // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
         let kicks = crate::kick::advance(fauna, &view, seed);
         let ring = f64::from(view.config.width) * view.config.voxel_m;
