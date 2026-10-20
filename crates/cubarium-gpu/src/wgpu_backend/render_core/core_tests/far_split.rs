@@ -347,14 +347,10 @@ fn counting_off_records_nothing_and_on_counts_without_changing_the_picture() {
 /// switch too. The same far frame as above, counting set before any frame: its shade pass
 /// must count its main texels.
 ///
-/// DEFECT (FAR-512-TESTS, 2026-10-20): it counts the plant passes but not the mesh passes
-/// (every `MS_N_*` counter reads 0 while `plant_pixels` is 2108). `RenderCore::set_counting`
-/// forwards the switch only to a mesh core that already exists (`if let Some(m) =
-/// self.mesh.as_mut()`); the mesh core is made later, by the first `sync_meshes` or mesh frame
-/// (`MeshCore::with_cells` / `with_pipelines`, its `WorkCounter` off), and never learns it. The
-/// same loses the switch whenever the mesh core is made again. Minimal repro: this test.
+/// FAR-512-TESTS found the mesh passes did not count (the switch reached only a mesh core that
+/// already existed); fixed in WATER-FAR (`RenderCore` keeps the switch for a mesh core made
+/// later).
 #[test]
-#[ignore = "DEFECT: set_counting before the mesh core exists is lost for the mesh passes"]
 fn counting_set_before_the_first_mesh_frame_counts_it() {
     let Some(mut rig) = plant_rig(false) else { return };
     let (scene, cells) = grove(true);

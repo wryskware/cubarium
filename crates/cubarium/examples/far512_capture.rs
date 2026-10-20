@@ -26,6 +26,7 @@ use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::project::Projection;
 use cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines;
+use cubarium_gpu::wgpu_backend::mesh_core::water::WaterCounts;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Primary, RenderCore, SkyLook, SunPath, WorkCounts};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -133,6 +134,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
+        water_listed: all.first().map_or(0, |t| t.water_listed),
         ..CoreTimes::default()
     };
     Ok((last, t))
@@ -140,7 +142,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 
 fn times(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2} (plan {:.2}, jobs {:.2}), motion {:.2}] + water {:.2} + plants {:.2} [vis {:.2}, shade {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
+        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2} (plan {:.2}, jobs {:.2}), motion {:.2}] + water {:.2} [build+raster {:.2}, shade {:.2}, extra {:.2}] + plants {:.2} [vis {:.2}, shade {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
         t.frame(),
         t.primary,
         t.raster,
@@ -150,6 +152,9 @@ fn times(t: &CoreTimes) -> String {
         t.extra_jobs,
         t.primary - t.raster - t.shade - t.extra,
         t.water,
+        t.water_raster,
+        t.water - t.water_raster - t.water_extra,
+        t.water_extra,
         t.plants,
         t.plant_vis,
         t.plants - t.plant_vis,
@@ -162,7 +167,7 @@ fn times(t: &CoreTimes) -> String {
 fn counts(c: &WorkCounts) -> Vec<String> {
     let sun = if c.hardware_sun { "hardware" } else { "march" };
     let l = &c.life;
-    vec![
+    let mut out = vec![
         format!(
             "    shade: {} main texels ({} stamped), {} sun queries ({sun}), {} pixels listed",
             c.main, c.main_stamped, c.shade_suns, c.listed
@@ -183,13 +188,122 @@ fn counts(c: &WorkCounts) -> Vec<String> {
             "    laps: mesh {} (stamped {}), plants {}, animals {} ({} draws, {} part instances)",
             c.mesh_laps, c.glyph_laps, l.plant_laps, l.figure_laps, l.figure_draws, l.figure_instances
         ),
+    ];
+    out.extend(water_counts(&c.water, sun));
+    out
+}
+
+/// WATER-FAR: the water layer's counted work.
+fn water_counts(w: &WaterCounts, sun: &str) -> Vec<String> {
+    let ratio = |a: u32, b: u32| if b == 0 { 0.0 } else { f64::from(a) / f64::from(b) };
+    vec![
+        format!(
+            "    water draws: {} of {} chunks with quads ({} quads a lap) on {} laps; {} chunk draws issued; the mesh's floors: {} samples asked, room for {}",
+            w.chunks_drawn, w.chunks, w.quads_drawn, w.laps, w.chunk_draws, w.floor_want, w.floor_room
+        ),
+        format!(
+            "    water shade: {} pixels with water: {} written, {} no water past the face, listed {} (keys/planes {}, floor {}, life {}, terms {}, fifth mirror texel {})",
+            w.pixels,
+            w.shaded,
+            w.no_water,
+            w.listed_keys + w.listed_floor + w.listed_life + w.listed_terms + w.listed_hits,
+            w.listed_keys,
+            w.listed_floor,
+            w.listed_life,
+            w.listed_terms,
+            w.listed_hits
+        ),
+        format!(
+            "    water terms: {} asks shared, {} worked in slots, {} by a thread for itself; walks {} cell steps; {} sun queries (terms and mirror shades, {sun})",
+            w.asks, w.terms_slot, w.terms_own, w.walk_steps, w.suns
+        ),
+        format!(
+            "    water mirrors: {} samples with a share: {} took a texel's shade, {} the sky after two, {} traced ({} met the sky; {} by the TLAS, {} fell back to the march; {} march steps); {} mirror texels: {} shaded in slots, {} by a thread for itself",
+            w.mirrors, w.same_texel, w.sky_skips, w.traces, w.trace_sky, w.tlas, w.tlas_march, w.march_steps, w.hits, w.hit_slot, w.hit_own
+        ),
+        format!(
+            "    water shape: {} units over {} wet workgroups, {:.2} a thread there, the slowest thread's {:.2} on average ({:.0}% busy), the most {}",
+            w.units,
+            w.wg_wet,
+            ratio(w.units, w.wg_wet * 128),
+            ratio(w.wg_max_units, w.wg_wet * 128),
+            100.0 * ratio(w.units, w.wg_max_units),
+            w.units_max
+        ),
+        format!(
+            "    water extra: {} pixels, {} walks ({} steps), {} mirror rays ({} TLAS, {} fell back), {} mirror texels shaded, {} floor texels shaded, {} march steps, {} sun queries",
+            w.x_pixels, w.x_walks, w.x_walk_steps, w.x_traces, w.x_tlas, w.x_tlas_march, w.x_hit_shades, w.x_floors, w.x_march_steps, w.x_suns
+        ),
     ]
+}
+
+/// WATER-FAR's levers, each a switch: the arm's two settings `a` (the lever on) and `b` (off),
+/// of [cull water chunks, extra's floors from the mesh, shade's floors from the mesh, shade's
+/// own 3rd/4th terms, (study) shade's borrowed floors]; the capture draws both in one run.
+const WATER_ON: [bool; 5] = [true, true, true, true, false];
+const WATER_OFF: [bool; 5] = [false; 5];
+const WATER_ARMS: [(&str, [bool; 5], [bool; 5]); 5] = [
+    ("water chunks culled per lap vs every chunk", WATER_ON, [false, true, true, true, false]),
+    ("water extra's floors from the mesh vs shaded again", [true, true, false, false, false], [true, false, false, false, false]),
+    ("water shade's floors from the mesh too vs the extra's alone", [true, true, true, false, false], [true, true, false, false, false]),
+    ("water shade's own 3rd/4th terms vs listed", WATER_ON, [true, true, true, false, false]),
+    ("STUDY water shade's borrowed floors vs listed", [true, true, true, true, true], WATER_ON),
+];
+
+fn set_water(core: &mut RenderCore, s: [bool; 5]) {
+    core.set_cull_water_chunks(s[0]);
+    core.set_water_floors(s[1], s[2]);
+    core.set_water_own_terms(s[3]);
+    core.set_water_borrowed_floors(s[4]);
 }
 
 fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, camera: &CoreCamera, app: CoreLook) -> Result<()> {
     let size = run.size;
     let v = camera.view(size);
     run.note(format!("{name} (zoom {:.0}):", camera.zoom));
+    if std::env::var_os("FAR_COUNT_ONLY").is_some() {
+        // WATER-FAR: one counted frame of the whole look and its picture, no timing.
+        core.set_sky(SkyLook::for_camera(camera));
+        let (gpu, renderer) = sink.renderer_parts();
+        // A few frames first: a new view's slicer can rebuild the water and grow its pool.
+        for _ in 0..4 {
+            core.render(gpu, renderer, &v, app, size)?;
+        }
+        core.set_counting(gpu, true);
+        core.reset_history();
+        let (counted, _) = core.render(gpu, renderer, &v, app, size)?;
+        let c = core.work_counts(gpu)?;
+        core.set_counting(gpu, false);
+        for line in counts(&c) {
+            run.note(line);
+        }
+        for (arm, (lever, a, b)) in WATER_ARMS.iter().enumerate() {
+            let mut pics = Vec::new();
+            for st in [*a, *b] {
+                set_water(core, st);
+                core.render(gpu, renderer, &v, app, size)?;
+                core.reset_history();
+                pics.push(core.render(gpu, renderer, &v, app, size)?.0);
+            }
+            set_water(core, WATER_ON);
+            let (mean, p99, max) = compare(&pics[0], &pics[1]);
+            run.note(format!("  {lever}: {} px differ, mean {mean:.4}, p99 {p99}, max {max}", differing(&pics[0], &pics[1])));
+            if std::env::var_os("FAR_PANELS").is_some() {
+                run.png(&format!("{name}-water-off{arm}"), &format!("{name}  {lever}: OFF"), &pics[1])?;
+            }
+        }
+        // Every water lever off: the water as before WATER-FAR.
+        set_water(core, WATER_OFF);
+        core.render(gpu, renderer, &v, app, size)?;
+        core.reset_history();
+        let (before, _) = core.render(gpu, renderer, &v, app, size)?;
+        set_water(core, WATER_ON);
+        let (mean, p99, max) = compare(&counted, &before);
+        run.note(format!("  water levers all on vs all off: {} px differ, mean {mean:.4}, p99 {p99}, max {max}", differing(&counted, &before)));
+        run.png(&format!("{name}-water-before"), &format!("{name}  water levers OFF (as before)"), &before)?;
+        run.png(&format!("{name}-mesh"), &format!("{name}  MESH 4x, the app's look"), &counted)?;
+        return run.flush();
+    }
     core.set_sky(SkyLook { on: false, ..SkyLook::default() });
     let terrain = CoreLook { life: false, water: false, ..app };
     let (_, tt) = steady(core, sink, &v, terrain, size)?;
@@ -255,6 +369,53 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
             at.frame()
         ));
     }
+    for (arm, (lever, a, b)) in WATER_ARMS.iter().enumerate() {
+        // WATER-FAR: each water lever on and off, in one run.
+        set_water(core, *a);
+        let (on, at) = steady(core, sink, &v, app, size)?;
+        set_water(core, *b);
+        let (off, ot) = steady(core, sink, &v, app, size)?;
+        set_water(core, WATER_ON);
+        let (mean, p99, max) = compare(&on, &off);
+        run.note(format!(
+            "  {lever}: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; water {:.2} vs {:.2} ms [shade {:.2} vs {:.2}, extra {:.2} vs {:.2}] (frame {:.2} vs {:.2})",
+            differing(&on, &off),
+            at.water,
+            ot.water,
+            at.water - at.water_raster - at.water_extra,
+            ot.water - ot.water_raster - ot.water_extra,
+            at.water_extra,
+            ot.water_extra,
+            at.frame(),
+            ot.frame()
+        ));
+        if std::env::var_os("FAR_PANELS").is_some() {
+            run.png(&format!("{name}-water-off{arm}"), &format!("{name}  {lever}: OFF"), &off)?;
+        }
+    }
+    {
+        // Every water lever off: the water as before WATER-FAR (its picture and times).
+        set_water(core, WATER_OFF);
+        let (before, bt) = steady(core, sink, &v, app, size)?;
+        set_water(core, WATER_ON);
+        let (mean, p99, max) = compare(&mesh, &before);
+        run.note(format!(
+            "  water levers all on vs all off: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; water {:.2} vs {:.2} ms (frame {:.2} vs {:.2})",
+            differing(&mesh, &before),
+            mt.water,
+            bt.water,
+            mt.frame(),
+            bt.frame()
+        ));
+        run.png(&format!("{name}-water-before"), &format!("{name}  water levers OFF (as before): {:.1} ms", bt.frame()), &before)?;
+        if std::env::var("FAR_REF").map_or(true, |v| v != "0") {
+            // Its parity, as the app's look's below.
+            let reference = CoreLook { primary: Primary::Ray, sun: SunPath::March, ..app };
+            let (ray, _) = steady(core, sink, &v, reference, size)?;
+            let (mean, p99, max) = compare(&before, &ray);
+            run.note(format!("  parity, water levers off: Mesh{{4}} vs Ray mean {mean:.3}/255, p99 {p99}, max {max}"));
+        }
+    }
     if core.hardware_sun_drawn() {
         // The plants' sun marched, as before FAR-512 (the terrain's still in hardware).
         core.set_plant_hardware_sun(false);
@@ -286,6 +447,51 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
         run.png(&format!("{name}-ray"), &format!("{name}  RAY reference (adaptive 3x3)"), &ray)?;
     }
     run.flush()
+}
+
+/// The surface over the most water within 8 columns (every second column), as WATER-SPEED's
+/// capture finds its lake.
+fn deepest_water(sim: &Sim, w: u32, h: u32, d: u32) -> Option<[f32; 3]> {
+    let wv = sim.world().view();
+    let mut depth = vec![0.0f32; (w * d) as usize];
+    let mut surface = vec![0.0f32; (w * d) as usize];
+    for z in 0..d {
+        for x in 0..w {
+            let i = (z * w + x) as usize;
+            for y in 0..h {
+                let f = wv.free_at(i64::from(x), y, z) as f32;
+                if f > 0.0 {
+                    depth[i] += f;
+                    surface[i] = y as f32 + f;
+                }
+            }
+        }
+    }
+    let r = 8i64;
+    let at = |x: i64, z: i64| -> f32 {
+        if z < 0 || z >= i64::from(d) {
+            return 0.0;
+        }
+        depth[(z as u32 * w + x.rem_euclid(i64::from(w)) as u32) as usize]
+    };
+    let mut best: Option<(i64, i64, f32)> = None;
+    for z in (0..i64::from(d)).step_by(2) {
+        for x in (0..i64::from(w)).step_by(2) {
+            let mut s = 0.0;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dz * dz <= r * r {
+                        s += at(x + dx, z + dz);
+                    }
+                }
+            }
+            if s > 0.0 && best.is_none_or(|b| s > b.2) {
+                best = Some((x, z, s));
+            }
+        }
+    }
+    let (x, z, _) = best?;
+    Some([x as f32 + 0.5, surface[(z as u32 * w + x as u32) as usize], z as f32 + 0.5])
 }
 
 fn main() -> Result<()> {
@@ -390,6 +596,11 @@ fn main() -> Result<()> {
             }
             if let Some((_, focus)) = best {
                 view(&mut run, &sink, &mut core, "c-close-up", &cam(focus, 25.0, 20.0, 40.0), app)?;
+            }
+            // WATER-FAR: close up on the lake (WATER-SPEED's c-close-up: the deepest water's
+            // 8-column disc, yaw 25, pitch 20, 40 voxels across).
+            if let Some(lake) = deepest_water(&sim, p.width, p.height, p.depth) {
+                view(&mut run, &sink, &mut core, "l-lake", &cam(lake, 25.0, 20.0, 40.0), app)?;
             }
         }
         "w512" => {

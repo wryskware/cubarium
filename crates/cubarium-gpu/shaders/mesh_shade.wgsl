@@ -113,6 +113,27 @@ struct MsJobs {
 // Per listed pixel: its first job + 1, or 0 (no jobs, or no room: shaded in `extra`).
 @group(2) @binding(18) var<storage, read_write> msJobBase: array<u32>;
 
+// WATER-FAR: the floors under the water (`cam.opts2.w` bit 0, with the water on). Each listed
+// pixel with a texel under water (a face whose open cell holds water) takes an entry of its
+// samples' colours, each as `extra` took its texel (rgb's bits) and whether the water may take
+// it (w 1; 2 a texel the cap borrowed a colour for, which the water shades itself unless told
+// otherwise; 0 the sky); per
+// pixel its entry + 1, 0 for none (no texel under water, or no room). The water's floors are
+// then these colours (`rcore_water_pass.wgsl`), the same as it shaded them before.
+struct MsFloorHead {
+    count: atomic<u32>,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+}
+struct MsFloors {
+    head: MsFloorHead,
+    col: array<vec4<u32>>,
+}
+@group(2) @binding(19) var<storage, read_write> msFloors: MsFloors;
+@group(2) @binding(37) var<storage, read_write> msFloorAt: array<u32>;
+const MS_FLOORS_ON = 3u;      // `cam.opts2.w`: either water pass takes them
+
 // The pixels whose samples met more than one texel, for the `extra` pass (whose
 // indirect arguments are the head, as `rcore_post.wgsl`'s list).
 struct MsHead {
@@ -168,6 +189,7 @@ struct MsGroups {
     keys: array<vec2<u32>, MS_MAX>,
     first: array<i32, MS_MAX>,
     count: array<i32, MS_MAX>,
+    sampleOf: array<i32, MS_MAX>,   // WATER-FAR: each sample's texel (-1: the sky)
     known: i32,
     sky: i32,
     best: i32,
@@ -181,6 +203,7 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
     g.sky = 0;
     for (var s = 0; s < g.n; s++) {
         let v = textureLoad(visTex, p, s);
+        g.sampleOf[s] = -1;
         if ((v.w & 1u) == 0u) {
             g.sky++;
             continue;
@@ -194,10 +217,12 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
         }
         if (found >= 0) {
             g.count[found] += 1;
+            g.sampleOf[s] = found;
         } else {
             g.keys[g.known] = key;
             g.first[g.known] = s;
             g.count[g.known] = 1;
+            g.sampleOf[s] = g.known;
             g.known++;
         }
     }
@@ -396,6 +421,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     var col: array<vec3<f32>, MS_MAX>;
     var have: array<bool, MS_MAX>;
     var cls: array<u32, MS_MAX>;
+    var lent = 0u;             // WATER-FAR: the texels the cap borrowed a colour for
     // FAR-512's counters (`msTally`).
     var nReused = 0u;
     var nBorrowed = 0u;
@@ -482,6 +508,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 col[j] = col[near];
                 cls[j] = cls[near];
                 have[j] = true;
+                lent |= 1u << u32(j);
                 nBorrowed += 1u;
                 continue;
             }
@@ -506,6 +533,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let n = f32(max(g.n, 1));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
+    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(p, size, g, col, lent); }
     if (msCount.on != 0u) {
         var stampedOther = 0u;
         for (var i = 0; i < g.known; i++) {
@@ -522,6 +550,35 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_PROBES_LOST, nLost);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
     }
+}
+
+// WATER-FAR: the listed pixel's samples' colours for the water's floors (`msFloors`), where
+// any of its texels lies under water.
+fn msLendFloors(p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
+    let px = u32(p.y) * u32(size.x) + u32(p.x);
+    var wet = false;
+    for (var i = 0; i < g.known; i++) {
+        let h = msDecode(textureLoad(visTex, p, g.first[i]));
+        let o = h.c + h.n;
+        wet = wet || (rcShown(o) && at(o.x, o.y, o.z).g != 0u);
+    }
+    var e = 0u;
+    if (wet) {
+        let n = u32(g.n);
+        let b = atomicAdd(&msFloors.head.count, n);
+        if (b + n <= arrayLength(&msFloors.col)) {
+            for (var s = 0; s < g.n; s++) {
+                let i = g.sampleOf[s];
+                var w = vec4(0u);
+                if (i >= 0) {
+                    w = vec4(bitcast<vec3<u32>>(col[i]), select(1u, 2u, (lent & (1u << u32(i))) != 0u));
+                }
+                msFloors.col[b + u32(s)] = w;
+            }
+            e = b + 1u;
+        }
+    }
+    msFloorAt[px] = e;
 }
 
 // FAR-512: `extra`'s loop up to the cap, its shades listed as jobs instead of made.

@@ -14,6 +14,7 @@ fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     let rcp = rcRcp(r);
     let tCap = u.waterL.w / (abs(r.x) + abs(r.y) + abs(r.z));
     let span = rcSpan(p, r, 0.0, tCap);
+    RC_TLAS += 1u;
     var pr: Probe;
     pr.kind = KIND_SKY;
     pr.o = p;
@@ -93,6 +94,7 @@ fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
             pr.f = rcFrame(c, n, q);
             found = true;
         } else {
+            RC_TLAS_MARCH += 1u;
             return rcReflectHitMarch(p, r);
         }
     }

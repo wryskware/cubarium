@@ -355,6 +355,8 @@ pub struct WorkCounts {
     pub glyph_laps: u32,
     pub life: life::LifeDraws,
     pub hardware_sun: bool,
+    /// WATER-FAR: the water layer's shade and extra passes and its draws.
+    pub water: super::mesh_core::water::WaterCounts,
 }
 
 /// The timestamps [`RenderCore::record`] writes.
@@ -488,6 +490,15 @@ pub struct RenderCore {
     /// WATER-RASTER: the water layer, whether the last frame drew the water, and whether the
     /// water's depth output reads "none" everywhere (cleared with the water off).
     water_layer: super::mesh_core::water::WaterLayer,
+    /// WATER-FAR's water levers (`cam.opts2.w`): bit 0 the water's extra pass takes its floors
+    /// from the mesh, bit 1 its every-pixel shade too ([`RenderCore::set_water_floors`]), bit
+    /// 2 the shade works a pixel's third and fourth texels' terms itself
+    /// ([`RenderCore::set_water_own_terms`]), bit 3 (a study, off) the shade takes the cap's
+    /// borrowed floors ([`RenderCore::set_water_borrowed_floors`]).
+    water_far: u32,
+    /// FAR-512: whether the passes count their work ([`RenderCore::set_counting`]), kept here
+    /// so a mesh core made later counts too.
+    counting: bool,
     drew_water: bool,
     water_none: bool,
 }
@@ -1058,6 +1069,8 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
+            water_far: 7,
+            counting: false,
             drew_water: false,
             water_none: false,
         };
@@ -1236,6 +1249,10 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
+            if self.counting {
+                self.mesh.as_mut().unwrap().set_counting(gpu, true);
+            }
             self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
@@ -1279,6 +1296,10 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
+            if self.counting {
+                self.mesh.as_mut().unwrap().set_counting(gpu, true);
+            }
             self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
@@ -1447,14 +1468,46 @@ impl RenderCore {
         self.shade_cap = cap;
     }
 
+    /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
+    /// colours it took for its listed pixels' texels) in place of shading them again: in the
+    /// water's extra pass (`extra`: the same colours, the same picture) and in its every-pixel
+    /// shade (`shade`: a pixel whose floor no mesh pass shaded nearby is then no longer listed
+    /// for that alone). Both on by default.
+    pub fn set_water_floors(&mut self, extra: bool, shade: bool) {
+        self.water_far = (self.water_far & !3) | u32::from(extra) | (u32::from(shade) << 1);
+    }
+
+    /// WATER-FAR: the water's every-pixel shade works a pixel's third and fourth entry
+    /// texels' terms itself where they found no slot (on, the default), rather than listing
+    /// the pixel for the extra pass (off, as before). Such a pixel is then drawn as the shade
+    /// draws a pixel (one walk from its first entry), not as the extra pass does.
+    pub fn set_water_own_terms(&mut self, on: bool) {
+        self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
+    }
+
+    /// WATER-FAR study (off by default): the water's every-pixel shade takes, for a floor
+    /// texel the mesh's far-zoom cap borrowed a colour for, that borrowed colour (as the dry
+    /// terrain shows it), rather than listing the pixel for the extra pass to shade it in full.
+    pub fn set_water_borrowed_floors(&mut self, on: bool) {
+        self.water_far = (self.water_far & !8) | (u32::from(on) << 3);
+    }
+
+    /// WATER-FAR: draw the water's chunks only on the laps where they are in view (on, the
+    /// default), or every chunk on every lap in view (off, as before). The same picture.
+    pub fn set_cull_water_chunks(&mut self, on: bool) {
+        self.water_layer.set_cull_chunks(on);
+    }
+
     /// FAR-512: count the mesh primary's shade and extra passes' and the plant passes' work
     /// from the next frame (a debug switch: off, each pass pays one uniform branch).
     /// [`RenderCore::work_counts`] reads the last frame's.
     pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        self.counting = on;
         if let Some(m) = self.mesh.as_mut() {
             m.set_counting(gpu, on);
         }
         self.life.set_counting(gpu, on);
+        self.water_layer.set_counting(gpu, on);
     }
 
     /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
@@ -1495,6 +1548,7 @@ impl RenderCore {
             glyph_laps: laps.1,
             life: self.life.last_draws,
             hardware_sun: self.hardware_sun_drawn(),
+            water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
     }
 
@@ -1704,7 +1758,7 @@ impl RenderCore {
         for x in [haze_start, by_distance, 0.0, 0.0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), 0] {
+        for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");

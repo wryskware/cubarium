@@ -369,6 +369,10 @@ impl Gpu {
             // core's images directly rather than copies of them).
             max_sampled_textures_per_shader_stage: mesh_core::water::DIRECT_SAMPLED_TEXTURES
                 .min(adapter.limits().max_sampled_textures_per_shader_stage),
+            // WATER-FAR: the water shade's storage buffers (its copies of the core's images on
+            // a device short of sampled images, its counters, the mesh's floors) past the
+            // portable eight, where the adapter has them.
+            max_storage_buffers_per_shader_stage: 12.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
             } else {

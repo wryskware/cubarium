@@ -109,6 +109,8 @@ var<private> RC_EMIT: vec3<f32>;
 var<private> RC_SUN: f32;
 // FAR-512: the sun queries this invocation's `rcLit`s made (the passes' work counters).
 var<private> RC_SUNS: u32;
+// WATER-FAR: cell steps `rcFirst` took (the water passes' counters read it for their mirrors).
+var<private> RC_STEPS: u32;
 
 fn rcSetup() {
     setWorld();
@@ -211,6 +213,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
+        RC_STEPS += 1u;
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
