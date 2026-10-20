@@ -135,6 +135,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         plants: med(&|t| t.plants),
         figures: med(&|t| t.figures),
         refined: all.first().map_or(0, |t| t.refined),
+        ..CoreTimes::default()
     })
 }
 

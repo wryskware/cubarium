@@ -211,7 +211,7 @@ fn render_core_pipelines_fit_only_the_same_layout_switches_and_plant_drawing() {
     rig.no_errors();
 }
 
-/// DEFECT (WARM-TESTS, 2026-10-20): `CorePipelines::fits` (and so `RenderCore::with_pipelines`
+/// Fixed in MESH-PRIMARY (`Gpu::id`, checked by `fits`). Was a DEFECT (WARM-TESTS, 2026-10-20): `CorePipelines::fits` (and so `RenderCore::with_pipelines`
 /// and the warm store's `core_for`) accepts a renderer on **another device** whose world
 /// layout was made in the same order: wgpu compares a `BindGroupLayout` by its id, and ids
 /// are numbered per instance, so two devices' layouts made in the same order compare equal across
@@ -223,7 +223,6 @@ fn render_core_pipelines_fit_only_the_same_layout_switches_and_plant_drawing() {
 /// group ("Cannot get non-existent resource BindGroupLayoutId(10,1)", seen 2026-10-20)
 /// instead of returning its misfit error. Repro: the second device's renderer is refused.
 #[test]
-#[ignore = "DEFECT: fits accepts another device's renderer (layout ids are per instance; see the doc comment)"]
 fn render_core_pipelines_are_refused_for_another_devices_renderer() {
     let Some(rig) = rig() else { return };
     let base = params();

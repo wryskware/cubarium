@@ -1396,6 +1396,18 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
     let top = (a.site.y + rise).min(c.height.saturating_sub(1));
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
     let ring = f64::from(c.width) * v;
+    // FAUNA-GROW: only the others standing in the scan's square can stand on a face it
+    // scores, so each face's crowd is counted over those (the same count; the whole list
+    // per face cost a scan of the lineage per face).
+    let w = i64::from(c.width);
+    let others_near: Vec<Site> = others
+        .iter()
+        .copied()
+        .filter(|o| {
+            let ddx = (i64::from(o.x) - hx).rem_euclid(w.max(1));
+            (i64::from(o.z) - hz).abs() <= k && (ddx <= k || ddx >= w - k)
+        })
+        .collect();
     let mut scored: Vec<(f64, Site)> = Vec::new();
     for dz in -k..=k {
         let z = hz + dz;
@@ -1421,7 +1433,12 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
             if !wet && !(roam && body::ground_moisture(view, x, y, s.z) >= am.step_moisture_min) {
                 continue;
             }
-            let crowd = 1 + others.iter().filter(|&&o| o == s).count();
+            let crowd = 1 + others_near.iter().filter(|&&o| o == s).count();
+            #[cfg(feature = "profile")]
+            if cubarium_voxel::profile::oracle::on() {
+                let all = 1 + others.iter().filter(|&&o| o == s).count();
+                cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::GrazeCrowd, all == crowd);
+            }
             let per = film(s) / crowd as f64;
             if per < worth || per <= here {
                 continue;

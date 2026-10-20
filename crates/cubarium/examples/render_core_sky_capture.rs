@@ -163,6 +163,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, cam: &CoreCamera, look: Sk
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
     Ok(CoreTimes {
+        raster: 0.0,
+        shade: 0.0,
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
         refine_water: med(&|t| t.refine_water),

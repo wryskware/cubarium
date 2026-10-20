@@ -9,6 +9,12 @@
 // ray in the core's other outputs (centre colour, view depth,
 // surface; motion from the view depth in a pass of its own, as a compute stage may write
 // only four storage images), so the passes that attach to the core attach here unchanged.
+//
+// MESH-PRIMARY: as the render core's primary these write into the core's own targets, and set
+// the surface's wet flag (its w's high byte) as the ray primary's walk does, where the centre
+// ray passes a 4^3 brick holding water before the main texel (`msWaterNear`), so the core's
+// water pass walks that pixel's centre ray to the raster's depth. The alphas are the ray's:
+// the centre's 1 where it met terrain, the final colour's the share of samples that did.
 
 @group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
 
@@ -133,6 +139,38 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
     return g;
 }
 
+// Whether the centre ray from `o` along `d` passes a 4^3 brick holding water before `tEnd`:
+// the ray primary's `RC_SEEN` (its walk ORs every 4^3 brick it visits in a 16^3 brick holding
+// water), from a brick-only walk (`rcFirst` with nothing to stop at, MAX_STEPS bounded).
+fn msWaterNear(o: vec3<f32>, d: vec3<f32>, tEnd: f32) -> bool {
+    if (!WATER_ON) { return false; }
+    if (!SKIP) { return true; }
+    let span = rcSpan(o, d, 0.0, min(tEnd, cam.originY.w));
+    if (span.x >= span.y) { return false; }
+    let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
+    var cur: Cursor;
+    cur.c = vec3<i32>(floor(o + d * (span.x + 1e-4)));
+    cur.c.y = clamp(cur.c.y, 0, TOP - 1);
+    cur.c.z = clamp(cur.c.z, 0, D - 1);
+    cur.t = span.x;
+    cur.axis = i32(span.z);
+    RC_SEEN = 0u;
+    let h = rcFirst(o, d, rcRcp(d), st, cur, span.y, 0u);
+    return (RC_SEEN & BIT_WATER) != 0u;
+}
+
+// The view depth of a point on a face: along the camera's axis from the eye, or from the ray
+// plane (whose pixel origins need not lie square to the rays: today's oblique view).
+fn msDepth(p: vec3<f32>) -> f32 {
+    let plane = cross(cam.originX.xyz, cam.originY.xyz);
+    if (dot(plane, plane) > 1e-12) {
+        let d0 = normalize(cam.dir.xyz);
+        let t = dot(plane, p - cam.origin.xyz) / dot(plane, d0);
+        return t * dot(d0, cam.fwd.xyz);
+    }
+    return dot(p - cam.origin.xyz, cam.fwd.xyz);
+}
+
 fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
     let px = vec2<f32>(p) + 0.5;
     return normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
@@ -156,30 +194,27 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let h = msDecode(textureLoad(visTex, p, g.first[g.best]));
         let f = rcFrame(h.c, h.n, h.p);
         let v = at(h.c.x, h.c.y, h.c.z);
+        depth = msDepth(h.p);
+        RC_DEPTH = depth;
         let sh = rcSolidFace(h.c, h.n, v, f, d);
         rgb = sh.rgb;
         sum = rgb * f32(g.count[g.best]);
         key = vec2(g.keys[g.best].x, g.keys[g.best].y | (KIND_TERRAIN << 11u) | (u32(matOf(v)) << 13u) | (sh.bands << 15u));
-        // Along the camera's axis from the eye, or from the ray plane (whose pixel origins
-        // need not lie square to the rays: today's oblique view).
-        let plane = cross(cam.originX.xyz, cam.originY.xyz);
-        if (dot(plane, plane) > 1e-12) {
-            let d0 = normalize(cam.dir.xyz);
-            let t = dot(plane, h.p - cam.origin.xyz) / dot(plane, d0);
-            depth = t * dot(d0, cam.fwd.xyz);
-        } else {
-            depth = dot(h.p - cam.origin.xyz, cam.fwd.xyz);
-        }
     }
     if (g.sky > 0) {
         let sky = rcSkyDir(d);
         sum += sky * f32(g.sky);
         if (g.best < 0) { rgb = sky; }
     }
-    textureStore(outColour, p, vec4(rgb, 1.0));
-    textureStore(refineOut, p, vec4(sum / f32(max(g.n, 1)), 1.0));
+    let n = f32(max(g.n, 1));
+    textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
+    textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
     textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
-    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), 0u));
+    // The wet flag: the centre ray's walk to the main texel (a little past it, as the ray's walk
+    // visits the brick it stops in), or to the sky's reach.
+    let q = vec2<f32>(gid.xy) + 0.5;
+    let wet = msWaterNear(rcRayO(q), d, rcTOf(depth, d) + 0.05);
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), select(0u, 0xFF000000u, wet)));
     msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y & KEY_TEXEL);
     if (g.known > 1) {
         let i = atomicAdd(&msList.head.count, 1u);
@@ -221,6 +256,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!found) {
             let h = msDecode(textureLoad(visTex, p, g.first[i]));
             let f = rcFrame(h.c, h.n, h.p);
+            RC_DEPTH = msDepth(h.p);
             c = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
         }
         sum += c * f32(g.count[i]);
@@ -228,7 +264,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (g.sky > 0) {
         sum += rcSkyDir(d) * f32(g.sky);
     }
-    textureStore(refineOut, p, vec4(sum / f32(max(g.n, 1)), 1.0));
+    let n = f32(max(g.n, 1));
+    textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
 }
 
 // The motion output: where the centre texel was last frame, from the view depth along the

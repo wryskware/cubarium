@@ -95,6 +95,30 @@ impl Solid {
     pub fn chunk_dims(&self) -> [u32; 3] {
         self.dims.map(|v| v.div_ceil(CHUNK))
     }
+
+    /// The chunks (x, y, z in chunks) holding a cell that differs between this and `other`
+    /// (the same size).
+    pub fn changed_chunks(&self, other: &Solid) -> Vec<[u32; 3]> {
+        assert_eq!(self.dims, other.dims, "two worlds of one size");
+        let [w, h, _] = self.dims;
+        let c = self.chunk_dims();
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        for (row, (a, b)) in self.cells.chunks_exact(w as usize).zip(other.cells.chunks_exact(w as usize)).enumerate() {
+            if a == b {
+                continue;
+            }
+            let (y, z) = (row as u32 % h, row as u32 / h);
+            for x in (0..w).filter(|&x| a[x as usize] != b[x as usize]) {
+                hit[(((z / CHUNK) * c[1] + y / CHUNK) * c[0] + x / CHUNK) as usize] = true;
+            }
+        }
+        let mut out = Vec::new();
+        for (i, _) in hit.iter().enumerate().filter(|(_, h)| **h) {
+            let i = i as u32;
+            out.push([i % c[0], (i / c[0]) % c[1], i / (c[0] * c[1])]);
+        }
+        out
+    }
 }
 
 /// One chunk's faces: four corners a quad (world voxels, lap 0) and each corner's face k.
@@ -268,6 +292,18 @@ mod tests {
                 c[0] * n[0] as f32 + c[1] * n[1] as f32 + c[2] * n[2] as f32
             })
             .sum()
+    }
+
+    #[test]
+    fn changed_chunks_names_the_chunks_holding_changed_cells() {
+        let a = Solid::new([40, 20, 33]);
+        let mut b = a.clone();
+        assert!(a.changed_chunks(&b).is_empty());
+        b.set(17, 3, 32, true);
+        b.set(39, 19, 0, true);
+        let mut got = a.changed_chunks(&b);
+        got.sort();
+        assert_eq!(got, vec![[1, 0, 2], [2, 1, 0]]);
     }
 
     #[test]

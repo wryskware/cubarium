@@ -46,6 +46,10 @@ Run folders: `art/gen/runs/{mesh-bakeoff,rtx-trial,rtx-mesh,rc-water,rc-stream}-
 numbers below come from `mesh-bakeoff…/study/mesh.txt`, `…/scale/mesh.txt`,
 `rtx-mesh…/study-rerun/rtx-mesh.txt`, `rtx-mesh…/w512/rtx-mesh.txt` and `rc-water…/water.txt`.
 
+**Wrysk's call on RTX in the app (2026-10-20):** asked whether the app's own device may turn on wgpu's experimental ray
+queries (the same approved `rtx_token.rs` line; on only where supported, a setting to turn it off, automatic fallback to
+the march), he answered "yes enable in app". RTX-APP goes ahead after MESH-GLYPHS.
+
 ## 1. The recommendation
 
 **Visibility comes from our own mesh raster at 4× MSAA, everywhere and at every zoom. Shading reuses

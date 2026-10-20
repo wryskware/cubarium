@@ -1225,47 +1225,14 @@ pub(crate) fn nest_target_where<L: crate::own::Layer + ?Sized>(
     let sc = body::effective_config(&fauna.layer().config, &a);
     let rule = sc.reproduction;
     let c = view.config;
-    let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
     let (lo, hi) = (a.pose.y_m - flight.band_max_m, a.pose.y_m + flight.band_max_m);
-    let mut near: Vec<(f64, cubarium_voxel_flora::Face)> = fv
-        .cover
-        .wall_faces_in_columns(move |x| {
-            let (dx, _) = crate::pose::wrapped_delta(
-                a.pose.x,
-                a.pose.z,
-                (f64::from(x) + 0.5) * v,
-                a.pose.z,
-                ring,
-            );
-            // A conservative broad phase: keep a voxel of padding at the boundary,
-            // then use the original distance calculation and cutoff below.
-            dx.abs() <= reach + v
-        })
-        .filter_map(|f| {
-            let y = (f64::from(f.y) + 0.5) * v;
-            if y < lo || y > hi {
-                return None;
-            }
-            let (dx, dz) = crate::pose::wrapped_delta(
-                a.pose.x,
-                a.pose.z,
-                (f64::from(f.x) + 0.5) * v,
-                (f64::from(f.z) + 0.5) * v,
-                ring,
-            );
-            let d = (dx * dx + dz * dz).sqrt();
-            (d <= reach).then_some((d, f))
-        })
-        .collect();
-    let order = |p: &(f64, cubarium_voxel_flora::Face), q: &(f64, cubarium_voxel_flora::Face)| {
-        p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))
-    };
-    if near.len() > NEST_CANDIDATES {
-        near.select_nth_unstable_by(NEST_CANDIDATES, order);
-        near.truncate(NEST_CANDIDATES);
-    }
-    near.sort_unstable_by(order);
+    #[cfg(feature = "profile")]
+    let scan_at = std::time::Instant::now();
+    // FAUNA-GROW: the nearest few read cell by cell (`crate::near`), as the scan over every
+    // x column in reach found them.
+    let near = crate::near::nearest_wall_faces(&c, fv, a.pose.x, a.pose.z, lo, hi, reach, NEST_CANDIDATES);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::NestScan, scan_at, false);
     let air = fauna.open_air(view, &flight);
     let mut target = None;
     // The nearest few that would take the clutch; a scan past them would cost a tick.
@@ -1317,9 +1284,9 @@ pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize,
     let stand_first = crate::larva::draws_vaulttree(fauna.layer(), i, view.config.seed, t.vaulttree_share);
     for stand in [stand_first, !stand_first] {
         let goal = if stand {
-            larva_stand_goal(fauna.layer(), &a, view, flora, &phys, &flight, &t)
+            timed!(LarvaStand, larva_stand_goal(fauna.layer(), &a, view, flora, &phys, &flight, &t))
         } else {
-            larva_vine_goal(fauna, i, view, flora, &flight)
+            timed!(LarvaVine, larva_vine_goal(fauna, i, view, flora, &flight))
         };
         if goal.is_some() {
             return goal;
@@ -1332,7 +1299,7 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
     let me = fauna.animal(i);
     let lineage = me.founder?;
     let body = crate::larva::emerge_size(fauna.layer(), lineage).map_or(me.body, |(b, _)| b);
-    if let Some((face, _)) = vine_egg_site_where(fauna, i, view, flora, body, |c| c.leafiness > 0.0) {
+    if let Some((face, _)) = timed!(VineEgg, vine_egg_site_where(fauna, i, view, flora, body, |c| c.leafiness > 0.0)) {
         let fv = flora.view();
         let owner = fv.cover.face(face)?.owner;
         let root = fv.cover.vine(owner)?.root;
@@ -1340,7 +1307,7 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
     }
     let fv = flora.view();
     let leafy = |f: cubarium_voxel_flora::Face| fv.cover.face(f).is_some_and(|c| c.leafiness > 0.0);
-    nest_target_where(fauna, i, view, &fv, flight.nest_search_m.max(0.0), leafy, |_| true).map(LarvaGoal::Fly)
+    timed!(NestTarget, nest_target_where(fauna, i, view, &fv, flight.nest_search_m.max(0.0), leafy, |_| true)).map(LarvaGoal::Fly)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1359,22 +1326,49 @@ pub(super) fn larva_stand_goal(
     let ring = f64::from(view.config.width) * v;
     let reach = flight.nest_search_m.max(0.0);
     let h = phys.body_at(a.body).height_m;
-    // (distance, stand, crown low, crown high, crown radius)
-    let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
-    for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
-        let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
-        let d = dx.hypot(dz);
-        if d > reach || best.is_some_and(|b| d >= b.0) || !crate::larva::stand_hosts(&fv, s) {
-            continue;
+    // (distance, stand, crown low, crown high, crown radius): the nearest host, the first of
+    // the nearest in the stands' order.
+    #[allow(clippy::too_many_arguments)]
+    fn pick<'s>(
+        stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
+        fv: &cubarium_voxel_flora::FloraView<'_>,
+        (px, pz): (f64, f64),
+        v: f64,
+        ring: f64,
+        reach: f64,
+        band_max_m: f64,
+    ) -> Option<(f64, &'s cubarium_voxel_flora::Stand, f64, f64, f64)> {
+        let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
+        for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
+            let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
+            let (dx, dz) = crate::pose::wrapped_delta(px, pz, sx, sz, ring);
+            let d = dx.hypot(dz);
+            if d > reach || best.is_some_and(|b| d >= b.0) || !crate::larva::stand_hosts(fv, s) {
+                continue;
+            }
+            let Some((low, high)) = crate::larva::crown_band(fv, s) else { continue };
+            // A crown it can reach under its ceiling over the stand's own face.
+            if low - crate::surface_m(s.site.y, v) > band_max_m {
+                continue;
+            }
+            let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
+            best = Some((d, s, low, high, radius));
         }
-        let Some((low, high)) = crate::larva::crown_band(&fv, s) else { continue };
-        // A crown it can reach under its ceiling over the stand's own face.
-        if low - crate::surface_m(s.site.y, v) > flight.band_max_m {
-            continue;
-        }
-        let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
-        best = Some((d, s, low, high, radius));
+        best
+    }
+    let at = (a.pose.x, a.pose.z);
+    // FAUNA-GROW: only the stands in the x band the reach spans (`crate::near`), in their
+    // order; every stand outside it lies past the reach.
+    debug_assert!(crate::near::x_sorted(fv.stands), "the flora view's stands in site order");
+    let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, a.pose.x, reach);
+    let best = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, at, v, ring, reach, flight.band_max_m);
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let key = |b: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)>| {
+            b.map(|(d, s, l, h, r)| (d.to_bits(), s.id, l.to_bits(), h.to_bits(), r.to_bits()))
+        };
+        let scan = pick(fv.stands.iter(), &fv, at, v, ring, reach, flight.band_max_m);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::LarvaStand, key(scan) == key(best));
     }
     let (d, s, low, high, radius) = best?;
     let r = t.lay_reach_m.max(0.0);
