@@ -188,6 +188,8 @@ mod bw_inherit_tests;
 pub(crate) mod flush;
 #[cfg(test)]
 mod slide_tests;
+#[cfg(test)]
+mod fauna_par_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
