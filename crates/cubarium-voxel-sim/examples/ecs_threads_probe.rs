@@ -40,11 +40,16 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
         use cubarium_voxel::profile::{Phase, nanos};
         let ms = |p: Phase| nanos(p) as f64 / ticks as f64 / 1e6;
         eprintln!(
-            "  fauna: threads={} total={:.3} maintenance={:.3} sense={:.3} act={:.3} births={:.3} deaths={:.3} sync={:.4}",
+            "  fauna: threads={} total={:.3} maintenance={:.3} field={:.3} sense={:.3} (windows={:.3} remote={:.3} wread={:.3} wlay={:.3}) act={:.3} births={:.3} deaths={:.3} sync={:.4}",
             sim.config().threads,
             ms(Phase::FaunaStep),
             ms(Phase::FaunaMaintenance),
+            ms(Phase::FaunaField),
             ms(Phase::FaunaSense),
+            ms(Phase::FaunaWindows),
+            ms(Phase::FaunaRemote),
+            ms(Phase::FaunaWindowRead),
+            ms(Phase::FaunaWindowLay),
             ms(Phase::FaunaAct),
             ms(Phase::FaunaBirths),
             ms(Phase::FaunaDeaths),
@@ -56,6 +61,14 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
     let n = sim.fauna().view().animals.len();
     eprintln!("  {} threads: {ticks} ticks in {dt:.1} s, {n} bodies, healed {healed:.6}", sim.config().threads);
     (sim.fauna().save(), healed, agree, n)
+}
+
+/// A digest of a save, to compare runs of two builds (the same bytes give the same digest).
+fn digest(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }
 
 fn arena(threads: usize) -> Sim {
@@ -85,18 +98,14 @@ fn main() -> Result<(), String> {
     let a1 = run(arena(1), ticks);
     let an = run(arena(n), ticks);
     let same = a1.0 == an.0;
-    eprintln!("  saves {} ({} bytes); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, a1.0.len(), a1.2, an.2);
+    eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, a1.0.len(), digest(&a1.0), a1.2, an.2);
     ok &= same && a1.2 && an.2;
 
     eprintln!("frozen-water world:");
     let f1 = run(frozen(1, load)?, ticks);
     let fnn = run(frozen(n, load)?, ticks);
     let same = f1.0 == fnn.0;
-    if let Some(d) = get("dump=") {
-        std::fs::write(format!("{d}-arena.bin"), &a1.0).map_err(|e| e.to_string())?;
-        std::fs::write(format!("{d}-frozen.bin"), &f1.0).map_err(|e| e.to_string())?;
-    }
-    eprintln!("  saves {} ({} bytes); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), f1.2, fnn.2);
+    eprintln!("  saves {} ({} bytes, hash {:016x}); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), digest(&f1.0), f1.2, fnn.2);
     ok &= same && f1.2 && fnn.2;
 
     if ok {

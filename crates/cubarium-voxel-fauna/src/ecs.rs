@@ -141,6 +141,19 @@ impl Bodies<'_, '_> {
         *self.sync = RosterSync::ComponentsAhead;
     }
 
+    /// **Read the roster as the frozen view** (ECS-S6): for a stage that reads the bodies only
+    /// from the roster and writes none of them (the cue field, the occupancy windows, the
+    /// remote senses). Gathers the components if they are ahead, after which the two sides are
+    /// equal ([`RosterSync::Fresh`]); otherwise the roster is already current and the state is
+    /// left as it is. Unlike [`Self::to_roster`] it does not mark the roster ahead, so the
+    /// next component-mode stage needs no scatter for it.
+    pub(crate) fn to_frozen(&mut self, core: &mut FaunaCore) {
+        if *self.sync == RosterSync::ComponentsAhead {
+            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather(core) });
+            *self.sync = RosterSync::Fresh;
+        }
+    }
+
     /// The components into the roster rows, in id order: each listed body's entity over the
     /// row of its id. A row with no entity (none mid-tick: rows get entities at the barrier)
     /// is left as it is.

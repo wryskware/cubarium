@@ -798,10 +798,30 @@ impl Senses {
     }
 
     /// One field update (`view` + current flora as read, `dt = UPDATE_S`).
+    #[cfg(test)]
     pub(crate) fn update(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>) {
         self.field.update(view, fv);
         self.fungal.update(view, fv);
         self.film.update(view, fv);
+    }
+
+    /// [`Senses::update`] as three independent jobs, one per field (ECS-S6): the detritus,
+    /// fungal and film fields share nothing but what they read (the world and the plants), so
+    /// the step runs them side by side ([`crate::par::run`]) and each comes out as its own
+    /// serial update would leave it, whatever the thread count.
+    pub(crate) fn update_jobs<'a>(&'a mut self, view: &'a VoxelView<'a>, fv: &'a FloraView<'a>) -> [crate::par::Job<'a, ()>; 3] {
+        let Senses { field, fungal, film, .. } = self;
+        [
+            Box::new(move || {
+                field.update(view, fv);
+            }),
+            Box::new(move || {
+                fungal.update(view, fv);
+            }),
+            Box::new(move || {
+                film.update(view, fv);
+            }),
+        ]
     }
 
     /// Settle the field against a layout: at most [`SETTLE_MAX_UPDATES`] updates, stopping

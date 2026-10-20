@@ -108,6 +108,8 @@ pub struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
+    /// This device's number in the process ([`Gpu::id`]).
+    id: u64,
 }
 
 /// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
@@ -120,6 +122,9 @@ struct DeviceExtras {
 }
 
 static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The next [`Gpu::id`].
+static NEXT_GPU_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Keep rendering on the host's adapter when possible. `CUBARIUM_GPU` takes priority.
 pub fn prefer_device(name: &str) {
@@ -139,6 +144,13 @@ fn preferred_device() -> Option<String> {
 }
 
 impl Gpu {
+    /// This device's number, unique in the process: wgpu numbers its resource ids per
+    /// instance, so two devices' layouts made in the same order compare equal, and only this
+    /// tells them apart (WARM-TESTS, 2026-10-20).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn open() -> Result<Self> {
         #[cfg(test)]
         let directory = None;
@@ -323,6 +335,7 @@ impl Gpu {
             errors,
             lost,
             creations: Default::default(),
+            id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             instance,
             adapter,
             device,

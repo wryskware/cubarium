@@ -276,13 +276,19 @@ pub(crate) fn read(
     start: &TickStart,
     threads: usize,
 ) {
-    // Roster mode: the field and the controller stage are legacy stages.
-    bodies.to_roster(fauna);
+    // ECS-S6: the field reads the bodies from the roster as the frozen view and writes only
+    // resources, so it needs the roster current and leaves the sync as it was.
+    bodies.to_frozen(fauna);
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
     // it stands after the previous tick's feeding, before this tick's controllers.
-    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start) });
+    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start, threads) });
     cubarium_voxel::voxel_phase!(FaunaSense, {
+        // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
+        first_feedback(fauna, bodies);
+        // Roster mode: the controller stage's observations and rules are legacy stages; its
+        // windows and remote senses (ECS-S6) read the roster frozen and write no body.
+        bodies.to_roster(fauna);
         // The controller stage: sample due founders and hold their actions, before
         // anything moves or eats this tick, from the same pre-action state every
         // controller of the tick reads.

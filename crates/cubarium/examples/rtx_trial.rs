@@ -29,6 +29,7 @@ const FOV: f32 = 35.0;
 const RUNS: usize = 7;
 
 const FIXED: CoreLook = CoreLook {
+    primary: cubarium_gpu::wgpu_backend::render_core::Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: true,
     haze: true,

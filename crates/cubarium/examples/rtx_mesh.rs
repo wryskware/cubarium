@@ -31,6 +31,7 @@ const RUNS: usize = 7;
 /// Terrain alone on every arm, as MESH-BAKEOFF (the mesh path does not mesh the core's
 /// interim stamped plant and animal cells; the plants' shade on terrain is in all arms).
 const LOOK: CoreLook = CoreLook {
+    primary: cubarium_gpu::wgpu_backend::render_core::Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: false,
     haze: true,
