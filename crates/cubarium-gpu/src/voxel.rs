@@ -2247,6 +2247,10 @@ mod fog_occlude_tests;
 mod still_pipelines_tests;
 
 #[cfg(test)]
+#[path = "water_film_tests.rs"]
+mod water_film_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
