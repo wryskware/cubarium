@@ -508,7 +508,8 @@ impl Mix {
 /// Apply a frozen decision's writes the way the act's serial pass does: the body, then its
 /// side entries, then its claims in the order made.
 fn apply_frozen(core: &mut FaunaCore, o: Own<'_>) {
-    let (i, id, me, side, claims) = (o.i, o.id, o.me, o.side, o.claims);
+    let me: Animal = *o.me;
+    let (i, id, side, claims) = (o.i, o.id, o.side, o.claims);
     core.animals[i] = me;
     side.apply(core, id);
     for c in claims {
@@ -583,7 +584,7 @@ fn gate_own_on_the_frozen_layer_equals_the_live_gate() {
         let mut out = frozen.clone();
         {
             let mut o = Own::frozen(&frozen, 0);
-            o.me = me;
+            o.me = crate::own::Me::Copy(me);
             crate::gait::gate_own(&mut o, VH, may, &mut held_own);
             apply_frozen(&mut out, o);
         }
@@ -673,7 +674,7 @@ fn take_off_own_on_the_frozen_layer_equals_the_live_jump() {
         let mut out = frozen.clone();
         {
             let mut o = Own::frozen(&frozen, 0);
-            o.me = me;
+            o.me = crate::own::Me::Copy(me);
             super::jump::take_off_own(&mut o, SP, &view, go);
             apply_frozen(&mut out, o);
         }
