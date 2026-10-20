@@ -61,7 +61,7 @@ struct CoreCam {
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
                          // (0 today's by world z, 1 by view distance)
-    opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); -, -
+    opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;

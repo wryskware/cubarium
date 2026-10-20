@@ -144,7 +144,17 @@ fn refineWater(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w = rcWaterWalk(o, d, tFrom, tEnd);
         if (w.t >= 0.0) {
             met = true;
-            if (cam.opts2.y != 0u) {
+            if (rcStreamLook() != SL_FLAT && (w.mode == WM_FALLING || w.mode == WM_SMOOTH)) {
+                // RC-STREAM: a candidate's falling water takes its terms at each sample (no
+                // texel steps), the mirror's image still traced once a pixel.
+                var tr = rcWaterTerms(o, d, w, !mirrored);
+                if (!mirrored && tr.f > 0.0) {
+                    mirrored = true;
+                    image = tr.refl;
+                }
+                tr.refl = image;
+                c = rcWaterCompose(w, tr, c);
+            } else if (cam.opts2.y != 0u) {
                 c = rcWaterCompose(w, rcWaterTerms(o, d, w, true), c);
             } else {
                 let wk = rcWaterKey(o, d, w);

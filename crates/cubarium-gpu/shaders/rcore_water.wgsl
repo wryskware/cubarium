@@ -84,6 +84,8 @@ struct RcWalk {
     ec: vec3<i32>,       // that water's cell
     en: vec3<i32>,       // and the normal it came in through
     mode: u32,
+    n: vec3<f32>,        // RC-STREAM B: the smooth field's normal at the entry
+    fallA: f32,          // RC-STREAM C: the falling water's opacity along the ray
     trans: vec3<f32>,    // what is left of the light behind
     scatter: vec3<f32>,  // in-scatter, unlit and unhazed, weighted by transmission
     hazeW: f32,          // the haze share of that in-scatter
@@ -93,6 +95,85 @@ struct RcWalk {
 const WM_LIT = 0u;
 const WM_FLAT = 1u;      // the lake's cut face at the world's edge
 const WM_FALLING = 2u;   // falling water (flat, with streaks)
+const WM_SMOOTH = 3u;    // RC-STREAM B: falling water entered through its smooth field
+
+// RC-STREAM (2026-10-20): the falling-water look (`StreamLook`; `cam.opts2.z`): 0 RC-WATER's
+// flat rule (a box per cell up to its fill, its own opacity, bright top and skin line). The
+// study candidates draw falling water in free fall (under more water, or over dry air) over
+// its cell's whole height (a fall's thin fills, a quarter voxel each, stack into a column as
+// today's fixed view shows them; the free camera saw the gaps between), and leave the skin
+// line off water on the ground:
+const SL_FLAT = 0u;
+const SL_NO_EDGES = 1u;  // A: one opacity per run of falling cells along the ray
+const SL_SMOOTH = 2u;    // B: the smooth field (`rcStreamField`), opacity by path length
+const SL_SHEET = 3u;     // C: opacity and tint from the thickness through falling water
+
+fn rcStreamLook() -> u32 { return cam.opts2.z; }
+
+fn rcWetOpen(v: vec4<u32>) -> bool { return !solidV(v) && v.g != 0u; }
+
+// Whether open wet cell (x, y, z) holds falling water (`below` the cell under it).
+fn rcFallsV(v: vec4<u32>, below: vec4<u32>, y: i32) -> bool {
+    return rcWetOpen(v) && y > 0 && !solidV(below) && fillPxQ(i32(below.g)) < S;
+}
+
+fn rcFallsCell(x: i32, y: i32, z: i32) -> bool {
+    if (y < 1 || y >= TOP || z < 0 || z >= D) { return false; }
+    return rcFallsV(at(x, y, z), at(x, y - 1, z), y);
+}
+
+// B's field: trilinear over cell centres, its surface at ISO. A falling cell's value is 0.8
+// at a quarter fill to 0.875 at a full one (by the fill's square root): a lone column a
+// ribbon 1.1 to 1.2 voxels wide, and falling cells a step apart diagonally joined (the edge
+// between them over ISO); other free water ISO (a fall joins the pool it runs into, and no
+// surface forms round the pool or the stream alone); else 0.
+const STREAM_ISO = 0.35;
+fn rcStreamCellValue(v: vec4<u32>, below: vec4<u32>, y: i32) -> f32 {
+    if (!rcWetOpen(v) || y < 0 || y >= TOP) { return 0.0; }
+    if (rcFallsV(v, below, y)) { return 0.725 + 0.15 * sqrt(f32(fillPxQ(i32(v.g))) / f32(S)); }
+    return STREAM_ISO;
+}
+
+// Whether a face neighbour of cell c holds falling water (the field's surface reaches a
+// little past their faces).
+fn rcNearFalls(c: vec3<i32>) -> bool {
+    return rcFallsCell(c.x + 1, c.y, c.z) || rcFallsCell(c.x - 1, c.y, c.z)
+        || rcFallsCell(c.x, c.y, c.z + 1) || rcFallsCell(c.x, c.y, c.z - 1)
+        || rcFallsCell(c.x, c.y + 1, c.z) || rcFallsCell(c.x, c.y - 1, c.z);
+}
+
+// The values of cells (x, y, z) and (x, y + 1, z), from three loads.
+fn rcStreamPair(x: i32, y: i32, z: i32) -> vec2<f32> {
+    if (z < 0 || z >= D || y + 1 < 0 || y >= TOP) { return vec2(0.0); }
+    let a = at(x, clamp(y - 1, 0, TOP - 1), z);
+    let b = at(x, clamp(y, 0, TOP - 1), z);
+    let c = at(x, clamp(y + 1, 0, TOP - 1), z);
+    return vec2(rcStreamCellValue(b, a, y), rcStreamCellValue(c, b, y + 1));
+}
+
+// The field trilinear over cell centres at p: gradient (xyz) and value (w).
+fn rcStreamField(p: vec3<f32>) -> vec4<f32> {
+    let q = p - 0.5;
+    let k = vec3<i32>(floor(q));
+    let f = q - floor(q);
+    let p00 = rcStreamPair(k.x, k.y, k.z);
+    let p10 = rcStreamPair(k.x + 1, k.y, k.z);
+    let p01 = rcStreamPair(k.x, k.y, k.z + 1);
+    let p11 = rcStreamPair(k.x + 1, k.y, k.z + 1);
+    // Along x at each (y, z) corner pair.
+    let x0 = mix(vec2(p00.x, p01.x), vec2(p10.x, p11.x), f.x);   // y = k: z0, z1
+    let x1 = mix(vec2(p00.y, p01.y), vec2(p10.y, p11.y), f.x);   // y = k + 1
+    let yz = mix(x0, x1, f.y);                                    // z0, z1
+    let val = mix(yz.x, yz.y, f.z);
+    let dx0 = vec2(p10.x - p00.x, p11.x - p01.x);
+    let dx1 = vec2(p10.y - p00.y, p11.y - p01.y);
+    let dxz = mix(dx0, dx1, f.y);
+    let gx = mix(dxz.x, dxz.y, f.z);
+    let dy = x1 - x0;
+    let gy = mix(dy.x, dy.y, f.z);
+    let gz = yz.y - yz.x;
+    return vec4(gx, gy, gz, val);
+}
 
 // The water along the ray from `tFrom` to `tEnd` (what it met; the sky's reach for none)
 // over `behind`, the colour there.
@@ -135,6 +216,14 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     var en = vec3(0);        // and the normal it came in through
     var mode = WM_LIT;
     var surf = 0.0;          // the height of the entered water's surface
+    let look = rcStreamLook();
+    var smoothN = vec3(0.0, 1.0, 0.0);
+    var fallT = 1.0;         // the falling water's transmission (C's streak weight)
+    var thick = 0.0;         // C: the water thickness passed so far
+    var runEnd = -1.0;       // A: where the last falling cell's piece ended
+    var prevF = 0.0;         // B: the field at the last sample, and where
+    var prevT = -1.0;
+    let tauSkin = -log(max(1.0 - skinAlpha, 1e-3));
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
@@ -157,7 +246,118 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
         let tOut = min(min(tMax.x, min(tMax.y, tMax.z)), t1);
         let v = at(c.x, c.y, c.z);
         let h = rcFill(v);
-        if (h > 0.0) {
+        var fall = false;        // falling water, drawn by the candidate's rule
+        var free = false;        // and in free fall (A, C): its whole cell
+        if (look != SL_FLAT && h > 0.0) {
+            fall = fallingAt(c.x, c.y, c.z);
+            free = fall && (rcWetOpen(at(c.x, c.y + 1, c.z)) || freeQ(c.x, c.y - 1, c.z) == 0);
+        }
+        // B: the field above a pool cell's water that a fall runs into.
+        var fieldTo = cur.t;
+        if (look == SL_SMOOTH && h > 0.0 && !fall && h < 1.0
+            && rcFallsCell(c.x, c.y + 1, c.z)) {
+            fieldTo = tOut;
+            if (abs(d.y) > 1e-7) {
+                let ty = (f32(c.y) + h - o.y) / d.y;
+                if (d.y < 0.0) { fieldTo = min(tOut, ty); } else { fieldTo = cur.t; }
+            }
+        }
+        if (look == SL_SMOOTH && h == 0.0 && !solidV(v) && rcNearFalls(c)) { fieldTo = tOut; }
+        if (look == SL_SMOOTH && (fall || fieldTo > cur.t)) {
+            // B: march the smooth field over the cell's piece, at most 1/4 voxel a sample; the
+            // body in the falls' colours by C's thickness ramp, a voxel of path taking
+            // the flat rule's skin opacity.
+            let a = cur.t;
+            let b = select(fieldTo, tOut, fall);
+            let n = clamp(i32(ceil((b - a) * 4.0)), 1, 8);
+            let ds = (b - a) / f32(n);
+            let hz = rcHaze(f32(c.z) + 0.5);
+            let Ts = exp(-tauSkin * ds);
+            for (var j = 0; j < n; j++) {
+                let tm = a + (f32(j) + 0.5) * ds;
+                let fv = rcStreamField(o + d * tm);
+                if (fv.w > STREAM_ISO) {
+                    if (res.t < 0.0) {
+                        // The entry: between the last sample outside and this one.
+                        var te = tm - 0.5 * ds;
+                        if (prevT >= tm - 1.01 * ds && prevF <= STREAM_ISO) {
+                            te = mix(prevT, tm, clamp((STREAM_ISO - prevF) / max(fv.w - prevF, 1e-4), 0.0, 1.0));
+                        }
+                        res.t = te;
+                        ec = c;
+                        // The normal by central differences half a voxel out (smoother than
+                        // the trilinear's own gradient, which steps at the cell centres).
+                        let pe = o + d * te;
+                        var g = vec3(0.0);
+                        for (var k = 0; k < 3; k++) {
+                            let e = vec3(f32(k == 0), f32(k == 1), f32(k == 2)) * 0.5;
+                            g[k] = rcStreamField(pe + e).w - rcStreamField(pe - e).w;
+                        }
+                        smoothN = select(vec3(0.0, 1.0, 0.0), -normalize(g), dot(g, g) > 1e-8);
+                        let an = abs(smoothN);
+                        if (an.x >= an.y && an.x >= an.z) { en = vec3(i32(sign(smoothN.x)), 0, 0); }
+                        else if (an.y >= an.z) { en = vec3(0, i32(sign(smoothN.y)), 0); }
+                        else { en = vec3(0, 0, i32(sign(smoothN.z))); }
+                        mode = WM_SMOOTH;
+                    }
+                    RC_DEPTH = tm * dot(d, cam.fwd.xyz);
+                    let cb = mix(u.waterSurfaceC.rgb, u.waterDeepC.rgb, 1.0 - exp(-u.waterL.x * (thick + 0.5 * ds)));
+                    thick += ds;
+                    scatter += trans * (1.0 - Ts) * (1.0 - hz) * cb;
+                    hazeW += dot(trans * (1.0 - Ts), vec3(hz / 3.0));
+                    trans *= Ts;
+                }
+                prevF = fv.w;
+                prevT = tm;
+            }
+            if (max(trans.x, max(trans.y, trans.z)) < 1.0 / 1024.0) { break; }
+        }
+        if (fall && look != SL_SMOOTH) {
+            // A, C: the falling cell's piece under its water line, or its whole piece in a falls.
+            var a = cur.t;
+            var b = tOut;
+            if (!free) {
+                let top = f32(c.y) + h;
+                if (abs(d.y) > 1e-7) {
+                    let ty = (top - o.y) / d.y;
+                    if (d.y < 0.0) { a = max(a, ty); } else { b = min(b, ty); }
+                } else if (o.y > top) {
+                    b = a;
+                }
+            }
+            if (b > a) {
+                RC_DEPTH = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
+                let hz = rcHaze(f32(c.z) + 0.5);
+                if (res.t < 0.0) {
+                    res.t = a;
+                    ec = c;
+                    en = rcNormal(cur.axis, st);
+                    mode = WM_FALLING;
+                }
+                // The falls' colour and opacity are the flat rule's skin: the surface colour at
+                // the skin opacity (today's falls draw their top and skin rows).
+                var ca = 0.0;
+                var cc = u.waterSurfaceC.rgb;
+                if (look == SL_NO_EDGES) {
+                    if (abs(a - runEnd) > 1e-4) { ca = skinAlpha; }
+                } else {
+                    // C: the drawn fill as the spray's density (the square root: a quarter
+                    // fill half a full one's), tinted from the surface colour where thin to
+                    // the deep colour by the thickness passed (the lit water's depth ramp).
+                    let dens = sqrt(h);
+                    ca = 1.0 - exp(-tauSkin * (b - a) * dens);
+                    cc = mix(u.waterSurfaceC.rgb, u.waterDeepC.rgb, 1.0 - exp(-u.waterL.x * (thick + 0.5 * (b - a) * dens)));
+                    thick += (b - a) * dens;
+                }
+                runEnd = b;
+                scatter += trans * ca * (1.0 - hz) * cc;
+                hazeW += dot(trans, vec3(ca * hz / 3.0));
+                trans *= 1.0 - ca;
+                fallT *= 1.0 - ca;
+                if (max(trans.x, max(trans.y, trans.z)) < 1.0 / 1024.0) { break; }
+            }
+        }
+        if (h > 0.0 && !fall) {
             // The piece of the ray in this cell under its water line.
             let top = f32(c.y) + h;
             var a = cur.t;
@@ -191,8 +391,10 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                     surf = f32(ys) + f32(fillPxAt(c.x, ys, c.z)) / f32(S);
                 }
                 // The skin line: a side's top texel row under an open surface.
+                // The candidates leave it off shallow running water (water on the ground).
                 let skin = first && en.y == 0 && waterOpenUp(c.x, c.y, c.z)
-                    && o.y + d.y * a >= top - 1.0 / f32(S);
+                    && o.y + d.y * a >= top - 1.0 / f32(S)
+                    && (look == SL_FLAT || !solidAt(c.x, c.y - 1, c.z));
                 if (mode != WM_LIT) {
                     var ca: f32;
                     var cc: vec3<f32>;
@@ -238,6 +440,8 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     res.ec = ec;
     res.en = en;
     res.mode = mode;
+    res.n = smoothN;
+    res.fallA = 1.0 - fallT;
     res.trans = trans;
     res.scatter = scatter;
     res.hazeW = hazeW;
@@ -287,6 +491,7 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     }
     RC_DEPTH = w.t * dot(d, cam.fwd.xyz);
     tr.hz = rcHaze(f32(ec.z) + 0.5);
+    if (w.mode == WM_SMOOTH) { return rcStreamTerms(o, d, w, mirror, tr); }
     if (w.mode != WM_LIT) {
         tr.hz = rcHaze(f32(ec.z));
         if (w.mode == WM_FALLING) {
@@ -296,6 +501,8 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
             let col = i32(floor(across * f32(S)));
             let row = i32(floor(-pe.y * f32(S)));
             tr.streak = select(0.0, 1.0, fallStreak(col, row, u.clock.y));
+            // C: the streaks as thick as the sheet.
+            if (rcStreamLook() == SL_SHEET) { tr.streak *= min(w.fallA, 0.999); }
         }
         return tr;
     }
@@ -318,7 +525,15 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     if (film <= 0.0) { return tr; }
     let fl = flowAt(ec);
     var glint = 0.0;
-    let n = rippleNormal(p.xz, fl.xy, &glint);
+    var n = rippleNormal(p.xz, fl.xy, &glint);
+    if (rcStreamLook() == SL_SMOOTH && solidAt(ec.x, ec.y - 1, ec.z)) {
+        // B: shallow running water's surface tilted by its fill height blended over the
+        // neighbouring columns (the slope of a step down the stream).
+        let own = f32(ec.y) + f32(fill) / f32(S);
+        let g = vec2(rcColumnSurface(ec.x + 1, ec.y, ec.z, own) - rcColumnSurface(ec.x - 1, ec.y, ec.z, own),
+                     rcColumnSurface(ec.x, ec.y, ec.z + 1, own) - rcColumnSurface(ec.x, ec.y, ec.z - 1, own)) * 0.5;
+        n = normalize(n + vec3(-g.x, 0.0, -g.y));
+    }
     let cosi = clamp(-dot(d, n), 0.0, 1.0);
     if (REFLECTIONS) {
         tr.f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
@@ -339,13 +554,57 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     return tr;
 }
 
+// RC-STREAM B: the water surface in column (x, z) next to a surface at level y: the highest
+// wet open cell of y - 1 ..= y + 1 there, its top at its fill; `own` where none is.
+fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
+    if (z < 0 || z >= D) { return own; }
+    for (var k = 1; k >= -1; k--) {
+        let yy = y + k;
+        if (yy < 0 || yy >= TOP) { continue; }
+        let v = at(x, yy, z);
+        if (!solidV(v) && v.g != 0u) { return f32(yy) + f32(fillPxQ(i32(v.g))) / f32(S); }
+    }
+    return own;
+}
+
+// RC-STREAM B: the smooth entry's terms. The ladder's light at the entry with the sun on the
+// field's normal's side, the Fresnel mirror off that normal (the lit surface's rule), and the
+// fall's streaks across the normal's nearer side axis.
+fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms) -> RcTerms {
+    var tr = base;
+    let pe = o + d * w.t;
+    let ec = w.ec;
+    let n = w.n;
+    let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
+    var sun = 0.0;
+    if (sunOn > 0.0 && dot(n, u.sunK.xyz) > 0.0) { sun = rcSun(pe, ec); }
+    let glow = glowAt(pe + n * 0.5);
+    let here = ladderLight(rcSky(ec) * canopyAt(ec.x, ec.z, ec.y), sun, glow);
+    tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
+    if (REFLECTIONS) {
+        let cosi = clamp(-dot(d, n), 0.0, 1.0);
+        // On the ribbon's upper side only (today's falls mirror nothing; a pool's top does).
+        tr.f = clamp(n.y, 0.0, 1.0) * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
+        if (mirror && tr.f > 0.0) { tr.refl = rcReflect(pe + n * 0.02, normalize(reflect(d, n)), w.t * dot(d, cam.fwd.xyz)); }
+    }
+    // Across the view (the camera's level right), so the streak columns stay columns round
+    // the ribbon; along x from straight overhead.
+    let right = vec2(-cam.fwd.z, cam.fwd.x);
+    let across = select(pe.x, dot(pe.xz, normalize(right)), dot(right, right) > 1e-4);
+    let col = i32(floor(across * f32(S)));
+    let row = i32(floor(-pe.y * f32(S)));
+    tr.streak = select(0.0, 1.0, fallStreak(col, row, u.clock.y));
+    return tr;
+}
+
 // The water over `behind`: the walk's absorption and in-scatter under the entry's light,
 // then the mirror, and the rings, foam and glints over it (in the palette's surface
 // colour, off the light; foam and rings only lighten), as `litWaterFinish` does.
 fn rcWaterCompose(w: RcWalk, tr: RcTerms, behind: vec3<f32>) -> vec3<f32> {
     var colour = behind * w.trans + w.scatter * tr.ratio + w.hazeW * u.hazeC.rgb;
     let surfC = u.waterSurfaceC.rgb * u.dayL.x;
-    if (tr.streak > 0.0) { return hazed(surfC, tr.hz); }
+    if (tr.streak >= 1.0) { return hazed(surfC, tr.hz); }
+    if (tr.streak > 0.0) { colour = mix(colour, hazed(surfC, tr.hz), tr.streak); }
     colour = (1.0 - tr.f) * colour + tr.f * tr.refl;
     let froth = max(colour, hazed(surfC, tr.hz));
     if (tr.ring > 0.0) {
