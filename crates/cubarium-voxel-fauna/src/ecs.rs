@@ -24,8 +24,13 @@
 //!
 //! **Structural changes only at the barrier.** Spawn and despawn need the whole world, and
 //! inside the Sim's bio leg any sync point would stall the water overlap. So a body that
-//! leaves the roster mid-tick keeps its entity, marked [`Listed`]`(false)` by the next
-//! scatter, until the barrier despawns it; a row added mid-tick gets its entity there.
+//! leaves the roster mid-tick (a death, a kill, the terrain) is a **pending despawn**: it
+//! keeps its entity, marked [`Listed`]`(false)` by the next scatter, until the barrier
+//! despawns it. A row added mid-tick (a newborn, a hatchling, an emerged adult, a colony
+//! bud) is a **pending spawn**: it has no entity, so the component-mode stages after the
+//! births pass it by, until the barrier spawns it. Ids only rise, so the pending spawns are
+//! exactly the roster's tail past [`IdIndex`]'s last id ([`Bodies::pending_from`]), and the
+//! barrier appends them to the index.
 
 use bevy_ecs::prelude::{Component, Entity, Mut, Resource};
 use bevy_ecs::system::{Query, Res, ResMut, SystemParam, SystemState};
@@ -126,6 +131,14 @@ impl Bodies<'_, '_> {
         *self.sync
     }
 
+    /// **The first id of the pending spawns**: one past the last id with an entity. Every
+    /// roster row from this id on was added since the last barrier and has no entity until
+    /// the next ([`settle`]); every row below it has one (the drivers reconcile before a
+    /// tick). Ids only rise, so this splits the roster in two.
+    pub(crate) fn pending_from(&self) -> u64 {
+        self.index.0.last().map_or(0, |&(id, _)| id + 1)
+    }
+
     /// **Enter roster mode**: gather the components into the roster if they are ahead. The
     /// roster is ahead after it (a roster-mode stage writes rows).
     pub(crate) fn to_roster(&mut self, core: &mut FaunaCore) {
@@ -142,6 +155,19 @@ impl Bodies<'_, '_> {
             cubarium_voxel::voxel_phase!(FaunaSync, { self.scatter(core) });
         }
         *self.sync = RosterSync::ComponentsAhead;
+    }
+
+    /// **Read the roster as the frozen view** (ECS-S6): for a stage that reads the bodies only
+    /// from the roster and writes none of them (the cue field, the occupancy windows, the
+    /// remote senses). Gathers the components if they are ahead, after which the two sides are
+    /// equal ([`RosterSync::Fresh`]); otherwise the roster is already current and the state is
+    /// left as it is. Unlike [`Self::to_roster`] it does not mark the roster ahead, so the
+    /// next component-mode stage needs no scatter for it.
+    pub(crate) fn to_frozen(&mut self, core: &mut FaunaCore) {
+        if *self.sync == RosterSync::ComponentsAhead {
+            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather(core) });
+            *self.sync = RosterSync::Fresh;
+        }
     }
 
     /// The components into the roster rows, in id order: each listed body's entity over the
@@ -170,9 +196,11 @@ impl Bodies<'_, '_> {
     }
 
     /// The roster rows into the components, in id order: each entity whose id has a row takes
-    /// it and is listed; one whose id has none is unlisted. Returns the rows that have no
-    /// entity (none mid-tick; the barrier spawns them).
-    fn scatter(&mut self, core: &FaunaCore) -> usize {
+    /// it and is listed; one whose id has none is unlisted (a pending despawn). The rows past
+    /// the last entity's id are the pending spawns ([`Bodies::pending_from`]): they stay rows
+    /// until the barrier. A row without an entity below that id cannot happen (the drivers
+    /// reconcile before a tick, and ids only rise).
+    fn scatter(&mut self, core: &FaunaCore) {
         let rows = &core.animals;
         let mut r = 0;
         let mut orphans = 0;
@@ -194,9 +222,8 @@ impl Bodies<'_, '_> {
                 listed.0 = false;
             }
         }
-        orphans += rows.len() - r;
-        debug_assert_eq!(orphans, 0, "a roster row without an entity at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
-        orphans
+        debug_assert_eq!(orphans, 0, "a roster row without an entity below the pending spawns at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
+        debug_assert!(rows[r..].iter().all(|a| a.id >= self.pending_from()), "the pending spawns are the roster's tail");
     }
 
     /// **The component-mode pass** (determinism rules 1, 2 and 5): `each` runs once per listed
@@ -357,13 +384,14 @@ impl Bodies<'_, '_> {
     /// Same determinism as [`Bodies::each_body`]: frozen reads only, outputs sorted by
     /// `(body id, sequence)`.
     ///
-    /// **Its own sync, for these bodies only**: the roster is made current first (a gather if
-    /// the components are ahead); each of these bodies takes its roster row into its component
-    /// inside the pass, before `each` (when the roster was ahead); after the pass their
-    /// components are gathered back into their rows. It ends in roster mode
-    /// ([`RosterSync::RosterAhead`]): the roster is current, and the other bodies' components
-    /// are left to the next full scatter. So a pass over the due bodies costs a copy of each
-    /// of those in the pass and one after, not two of the whole roster.
+    /// **Its own sync, for these bodies only**: the roster is made current first
+    /// ([`Bodies::to_frozen`]: a gather if the components are ahead); when the roster was ahead,
+    /// each of these bodies takes its roster row into its component inside the pass, before
+    /// `each`; after the pass their components are gathered back into their rows. The roster
+    /// is current at the end, and the state says whether the other bodies' components are too
+    /// ([`RosterSync::Fresh`]) or left to the next full scatter ([`RosterSync::RosterAhead`]).
+    /// So a pass over the due bodies costs a copy of each of those in the pass and one after,
+    /// not two of the whole roster. A caller that then writes rows enters roster mode.
     pub(crate) fn each_lent<T, F>(&mut self, core: &mut FaunaCore, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
     where
         T: Send,
@@ -371,7 +399,7 @@ impl Bodies<'_, '_> {
     {
         // After a gather (or when fresh) every component equals its row already.
         let stale = *self.sync == RosterSync::RosterAhead;
-        self.to_roster(core);
+        self.to_frozen(core);
         let mut out: Vec<(u64, u32, T)> = Vec::new();
         {
             let fz: &FaunaCore = core;
@@ -703,6 +731,14 @@ impl Fauna {
     pub(crate) fn into_core(mut self) -> FaunaCore {
         settle(&mut self.ecs);
         self.ecs.remove_resource::<FaunaCore>().expect("the owner's world holds its core")
+    }
+
+    /// Run one stage function on the owner's core and bodies (tests): the entity set
+    /// reconciled with the roster first ([`reconcile`]); the stage syncs the bodies itself.
+    #[cfg(test)]
+    pub(crate) fn with_bodies<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        with_param(&mut self.ecs, |p| f(&mut p.core, &mut p.bodies))
     }
 
     /// Whether every body's component equals its roster row, every entity is listed, and the

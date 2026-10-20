@@ -281,9 +281,16 @@ pub(crate) struct Trapped {
 /// plan's landing point ([`crate::DropWay::landing`]: the landing's centre, or pressed to a
 /// side of its column; out over the edge, a disc wider than half a voxel jumps clear of the
 /// riser). The wound, the ledger, and the plan and the clock cleared.
+#[cfg(test)]
 pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
-    let a = fauna.animals[i];
-    let Some(&plan) = fauna.drop_plans.get(&a.id) else { return };
+    Own::run(fauna, i, |o| take_off_own(o, founder, view, held));
+}
+
+/// [`take_off`] for the acting body ([`crate::own`]): its own body, its own drop plan and
+/// trapped entries, and the ledger as a claim (ECS-S4: the act's parallel motion pass).
+pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'_>, held: Actions) {
+    let a = *o.me;
+    let Some(&plan) = crate::own::side_get!(o, drop_plans) else { return };
     if a.site != plan.from || !(held.forward > 0.0) || plan.land.y >= plan.from.y {
         return;
     }
@@ -302,7 +309,7 @@ pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: 
     let qx = a.pose.x.clamp(sx - 0.5 * v, sx + 0.5 * v);
     let qz = a.pose.z.clamp(sz - 0.5 * v, sz + 0.5 * v);
     let gap = ((a.pose.x - qx).powi(2) + (a.pose.z - qz).powi(2)).sqrt();
-    let phys = *fauna.config.founder(founder);
+    let phys = *o.config.founder(founder);
     if gap > phys.body_at(a.body).footprint_radius() + 1e-9 {
         return;
     }
@@ -316,18 +323,21 @@ pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: 
         f64::from(layers) * v
     };
     let w = phys.drop.wound(&phys, drop_m);
-    let b = &mut fauna.animals[i];
+    let b = &mut o.me;
     b.pose.x = lx.rem_euclid(ring);
     b.pose.z = lz;
     b.site = plan.land;
     b.pose.y_m = crate::surface_m(plan.land.y, v);
     b.wound += w;
-    let l = &mut fauna.ledger;
-    l.drops_by_founder[founder.index()] += 1;
-    l.drop_m_by_founder[founder.index()] += drop_m;
-    l.drop_wound_by_founder[founder.index()] += w;
-    fauna.drop_plans.remove(&a.id);
-    fauna.trapped.remove(&a.id);
+    let k = founder.index();
+    claim!(o, move |f: &mut FaunaCore| {
+        let l = &mut f.ledger;
+        l.drops_by_founder[k] += 1;
+        l.drop_m_by_founder[k] += drop_m;
+        l.drop_wound_by_founder[k] += w;
+    });
+    side!(o, drop_plans).delete();
+    side!(o, trapped).delete();
 }
 
 /// **WADE-OUT: a walker held in water it may not wade walks out through it** (SP-FREEZE2). A

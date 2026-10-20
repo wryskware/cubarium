@@ -101,7 +101,7 @@ pub use cubarium_voxel::{DT, TICK_HZ};
 
 /// The latticevine face cover (D15 Revision 2): see [`cover`].
 pub use cover::{
-    Cover, CoveredFace, Face, FaceDir, FaceDraw, SpurPhase, Vine, VineConfig, VineId, VineSeed,
+    Cover, CoveredFace, Face, FaceDir, FaceDraw, SpurPhase, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
     face_eligible, face_light, vine_seed_package,
 };
 

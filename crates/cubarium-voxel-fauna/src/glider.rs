@@ -1649,6 +1649,8 @@ pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraV
     if let Some(list) = ledges_current(fauna) {
         return list.to_vec();
     }
+    #[cfg(feature = "profile")]
+    let at = std::time::Instant::now();
     let mut faces: Vec<VineFace> = fv.cover.iter().map(|f| f.face).filter(|f| !f.dir.is_underside()).collect();
     faces.sort_unstable_by_key(|f| (f.x, f.z, f.dir, f.y));
     let mut out = Vec::new();
@@ -1683,6 +1685,8 @@ pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraV
         });
     }
     fauna.ledges = (Some(fauna.tick), out.clone());
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LedgesBuild, at, false);
     out
 }
 

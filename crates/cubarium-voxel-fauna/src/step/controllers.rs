@@ -41,10 +41,6 @@ pub(super) struct Sensed {
     dry_obs: Option<Vec<f64>>,
 }
 
-/// Jobs per worker thread (the births' parent split; the controller stage's own passes batch
-/// the same way, `crate::ecs::Bodies::each_mind`).
-pub(super) const JOBS_PER_WORKER: usize = 4;
-
 /// The controller stage after its windows ([`controllers`]): every due body's observation
 /// and its controller's answer, then the write side.
 ///
@@ -102,7 +98,7 @@ pub(super) fn observe_and_decide<'s>(
     let tap = fauna.tap.is_some();
     // ECS-S3: the roster current (a component-mode stage before this one may have left the
     // components ahead): the frozen copy both passes read.
-    bodies.to_roster(fauna);
+    bodies.to_frozen(fauna);
     let minds = bodies.minds_in(fauna, &ids);
     let sensed: Vec<Sensed> = {
         let fauna: &FaunaCore = fauna;
@@ -263,6 +259,9 @@ pub(super) fn observe_and_decide<'s>(
         assert_eq!(got.len(), due.len(), "every due body decided once");
         got.into_iter().map(|(_, w)| w).collect()
     };
+    // Roster mode for the applies: the side entries, the claims (which may write any row) and
+    // the serial lane.
+    bodies.to_roster(fauna);
     #[cfg(feature = "profile")]
     let apply_at = std::time::Instant::now();
     let mut bailed = Vec::new();
@@ -1402,6 +1401,18 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
     let top = (a.site.y + rise).min(c.height.saturating_sub(1));
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
     let ring = f64::from(c.width) * v;
+    // FAUNA-GROW: only the others standing in the scan's square can stand on a face it
+    // scores, so each face's crowd is counted over those (the same count; the whole list
+    // per face cost a scan of the lineage per face).
+    let w = i64::from(c.width);
+    let others_near: Vec<Site> = others
+        .iter()
+        .copied()
+        .filter(|o| {
+            let ddx = (i64::from(o.x) - hx).rem_euclid(w.max(1));
+            (i64::from(o.z) - hz).abs() <= k && (ddx <= k || ddx >= w - k)
+        })
+        .collect();
     let mut scored: Vec<(f64, Site)> = Vec::new();
     for dz in -k..=k {
         let z = hz + dz;
@@ -1427,7 +1438,12 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
             if !wet && !(roam && body::ground_moisture(view, x, y, s.z) >= am.step_moisture_min) {
                 continue;
             }
-            let crowd = 1 + others.iter().filter(|&&o| o == s).count();
+            let crowd = 1 + others_near.iter().filter(|&&o| o == s).count();
+            #[cfg(feature = "profile")]
+            if cubarium_voxel::profile::oracle::on() {
+                let all = 1 + others.iter().filter(|&&o| o == s).count();
+                cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::GrazeCrowd, all == crowd);
+            }
             let per = film(s) / crowd as f64;
             if per < worth || per <= here {
                 continue;
