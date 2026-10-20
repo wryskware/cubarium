@@ -448,6 +448,11 @@ Asked one at a time; recommendations are provisional.
   with the psychological and societal aspect later." So: the demo scenario is richer than one squeeze;
   Timberborn's progression is the model; engagement after the scenario must not collapse into a sandbox;
   default difficulty like Timberborn on hard; Frostpunk's psychological and societal layer later.
+- **Lore, the seasons (2026-10-19):** Wrysk: "the core is doing a maintenance cycle and circulates less
+  water? this actually could fit into progression so like eventually it will just break and you have to
+  rebuild it to bring back wetness". The dry season is the Core's maintenance cycle; a broken Core (stuck
+  dry) is a progression beat, and rebuilding it restores the wet. Dry-season skies should read clear, not
+  overcast ("being overcast all the time in the dry season will feel weird").
 
 ## 9. Risks, and what not to build
 
