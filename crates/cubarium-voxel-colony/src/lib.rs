@@ -174,6 +174,9 @@ pub struct ColonyPass {
     /// Colonists the last pass read (a body the tick removed before the pass still counts
     /// until the barrier despawns it).
     pub colonists: u32,
+    /// Colonist records the load dropped because their bodies no longer stand (a colonist
+    /// that died while no colony codec was installed: the parent's call, ASTRA-FIX-1).
+    pub dropped_on_load: u32,
 }
 
 // ------------------------------------------------------------------ the pass
@@ -206,8 +209,9 @@ pub fn sys_colony(mut colony: ColonyParam) {
 
 /// **Give `fauna` the colony layer**: its save codec, which reads any colony state a load left
 /// pending, and its resources (when missing). Idempotent. Refuses colony bytes it cannot read
-/// or whose state is invalid (another [`COLONY_SCHEMA`], damaged bytes, a colonist whose body
-/// is gone, a record that breaks its type's rules); a refusal
+/// or whose state is invalid (another [`COLONY_SCHEMA`], damaged bytes, a record that breaks
+/// its type's rules); a colonist whose body is gone is dropped, not refused
+/// ([`ColonyPass::dropped_on_load`]). A refusal
 /// installs nothing (no codec, no resources, no components) and leaves the bytes pending.
 pub fn install(fauna: &mut Fauna) -> anyhow::Result<()> {
     if !fauna.has_save_ext(SAVE_NAME) {
@@ -348,8 +352,8 @@ impl ColonySaveIn {
     /// `ids.next`; a store's items and the claims' targets each once, in order; a store's
     /// building one of the buildings; a claim's claimant one of the colonists and a claimed
     /// item one of the loose items. (Animal and plant targets name other layers' records and
-    /// are not checked here. Whether each colonist's body stands is the codec's check against
-    /// the world.)
+    /// are not checked here. A colonist whose body no longer stands is dropped by the codec,
+    /// not refused.)
     fn validate(&self) -> Result<(), String> {
         if !rising(self.bodies.iter().map(|r| r.id)) {
             return Err("its colonists are not each once in id order".into());
@@ -453,24 +457,32 @@ impl SaveExt for ColonyCodec {
         let save: ColonySaveIn = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
         // Every check before the first write, so a refusal leaves the world as it was.
         save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
-        let mut entities = Vec::with_capacity(save.bodies.len());
+        // A colonist whose body no longer stands died while no colony codec was installed (a
+        // tool that loaded and stepped the world without the colony layer saves its bytes back
+        // unchanged): a dead colonist. Its record and its claims are dropped, and counted
+        // (`ColonyPass::dropped_on_load`), not refused (the parent's call, ASTRA-FIX-1).
+        let mut placed = Vec::with_capacity(save.bodies.len());
+        let mut gone = Vec::new();
         for r in &save.bodies {
-            let e = world
-                .resource::<IdIndex>()
-                .get(r.id)
-                .ok_or_else(|| anyhow::anyhow!("the colony save names colonist {} but no such body stands", r.id))?;
-            entities.push(e);
+            match world.resource::<IdIndex>().get(r.id) {
+                Some(e) => placed.push((r, e)),
+                None => gone.push(r.id),
+            }
         }
-        for (r, e) in save.bodies.iter().zip(entities) {
+        if !gone.is_empty() {
+            eprintln!("colony: dropped {} colonist records whose bodies no longer stand ({gone:?}), and their claims", gone.len());
+        }
+        for (r, e) in placed {
             world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));
         }
+        world.get_resource_or_insert_with(ColonyPass::default).dropped_on_load += gone.len() as u32;
         world.insert_resource(save.ids);
         world.insert_resource(save.items);
         world.insert_resource(Stores(
             save.stores.into_iter().map(|s| Store { id: s.id, colony: s.colony, building: s.building, held: s.held.into_iter().collect() }).collect(),
         ));
         world.insert_resource(save.buildings);
-        world.insert_resource(Claims(save.claims.into_iter().collect()));
+        world.insert_resource(Claims(save.claims.into_iter().filter(|(_, by)| !gone.contains(by)).collect()));
         Ok(())
     }
 }

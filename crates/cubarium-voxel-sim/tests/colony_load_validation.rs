@@ -166,9 +166,25 @@ fn bad_colony_bytes_are_an_err_on_the_load_path_and_install_nothing() {
     let mut s = valid(&fx.ids);
     s.schema += 1;
     refused(&fx, &file(&fx.core, &[(SAVE_NAME, payload(&s))]), "schema", "another colony schema");
+}
+
+/// The parent's call (ASTRA-FIX-1, with ECS-C-TESTS-1's repro): a colonist whose body no longer
+/// stands died while no codec was installed; the load drops its record and its claims, counts
+/// it, and loads the rest.
+#[test]
+fn a_colonist_whose_body_is_gone_is_dropped_with_its_claims() {
+    let fx = fixture();
     let mut s = valid(&fx.ids);
     s.bodies.push(rec(9_999_999));
-    refused(&fx, &file(&fx.core, &[(SAVE_NAME, payload(&s))]), "9999999", "a colonist with no body");
+    s.claims.insert(0, (Target::Animal(fx.ids[0]), 9_999_999));
+    let fauna = saved::decode_fauna(&file(&fx.core, &[(SAVE_NAME, payload(&s))])).expect("a dead colonist does not stop the load");
+    assert_eq!(colonists(&fauna).iter().map(|c| c.0).collect::<Vec<_>>(), vec![fx.ids[1], fx.ids[3]], "the standing colonists load");
+    assert_eq!(fauna.ecs().resource::<cubarium_voxel_colony::ColonyPass>().dropped_on_load, 1, "the dropped record is counted");
+    let claims = &fauna.ecs().resource::<cubarium_voxel_colony::Claims>().0;
+    assert_eq!(claims.iter().map(|(t, by)| (*t, *by)).collect::<Vec<_>>(), vec![(Target::Item(1), fx.ids[1])], "its claim went with it");
+    // What it saves now loads again with nothing dropped.
+    let again = saved::decode_fauna(&fauna.save()).unwrap();
+    assert_eq!(again.ecs().resource::<cubarium_voxel_colony::ColonyPass>().dropped_on_load, 0);
 }
 
 #[test]

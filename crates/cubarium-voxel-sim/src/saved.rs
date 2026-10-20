@@ -52,8 +52,9 @@ pub fn restore(fauna: &mut Fauna, policy: &[Founder]) -> Result<(), String> {
 }
 
 /// **Read an animal layer for a [`crate::Sim`]** (ASTRA-FIX-1 D1): [`Fauna::load`], then the
-/// colony layer installed, which reads the colony state the save carries. A colony payload
-/// that does not read or breaks its rules is an `Err` here, never a panic in
+/// colony layer installed, which reads the colony state the save carries (dropping colonists
+/// whose bodies no longer stand). A colony payload that does not read or breaks its rules is
+/// an `Err` here, never a panic in
 /// [`crate::Sim::new`]; a refusal installs nothing. Other extensions' bytes stay opaque and
 /// pending. Every tool that loads a layer to step it reads it through this (or [`decode`] /
 /// [`load`], which do).
