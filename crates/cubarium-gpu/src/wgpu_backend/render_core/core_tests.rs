@@ -1331,3 +1331,6 @@ mod sky_tests;
 
 // RC-LIFE's animal and plant passes (LIFE-TESTS).
 mod life;
+
+// RC-WATER's water (WATER-TESTS).
+mod water;
