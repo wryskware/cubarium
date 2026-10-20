@@ -180,8 +180,18 @@ pub(super) struct CoreSky {
     pub(super) targets: Option<SkyTargets>,
 }
 
-impl CoreSky {
-    pub(super) fn new(
+/// The sky passes' pipelines, compiled with the core's ([`super::CorePipelines`], so the
+/// app's background build covers them too).
+#[derive(Clone)]
+pub(super) struct SkyPipelines {
+    atmos: wgpu::ComputePipeline,
+    atmos_layout: wgpu::BindGroupLayout,
+    bloom: wgpu::ComputePipeline,
+    bloom_layout: wgpu::BindGroupLayout,
+}
+
+impl SkyPipelines {
+    pub(super) fn build(
         gpu: &Gpu,
         core_module: &wgpu::ShaderModule,
         world_layout: &wgpu::BindGroupLayout,
@@ -211,6 +221,13 @@ impl CoreSky {
             source: wgpu::ShaderSource::Wgsl(BLOOM.into()),
         });
         let bloom = compute(gpu, "core bloom", &module, "main", &[Some(&bloom_layout)], &[]);
+        Self { atmos, atmos_layout, bloom, bloom_layout }
+    }
+}
+
+impl CoreSky {
+    pub(super) fn new(gpu: &Gpu, pipes: &SkyPipelines) -> Self {
+        let SkyPipelines { atmos, atmos_layout, bloom, bloom_layout } = pipes.clone();
         let sky_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core sky"),
             size: SKY_BYTES,
