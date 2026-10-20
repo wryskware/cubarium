@@ -140,7 +140,7 @@ fn field_step(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<Animal
     let stride = cubarium_voxel::ticks_at_least_one(larva_table(fauna).step_s);
     fauna.tick = (fauna.tick / stride + 1) * stride;
     let mut born = Vec::new();
-    crate::larva::step_field(fauna, &world.view(), flora, &mut born);
+    fauna.lane(|cx| crate::larva::step_field(cx, &world.view(), flora, &mut born));
     for a in &born {
         fauna.insert(*a);
     }

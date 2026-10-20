@@ -399,13 +399,15 @@ pub(crate) enum Wake {
 /// This replaces RHYTHMS-CADENCE's alarm wake (a running body's emission with no terrain ray):
 /// that is the footfall clause, now through the ray.
 #[cfg(test)]
-pub(crate) fn wakes(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
+pub(crate) fn wakes(fauna: &(impl crate::live::AsSee + ?Sized), view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
+    let fauna = &fauna.see();
     wakes_body(fauna, view, &fauna.animals[i], loud)
 }
 
 /// ECS-S2: [`wakes`] for the body `b` as it stands (the circadian stage's component-mode pass
 /// hands its own copy), against the other bodies in the frozen roster (`loud` indexes it).
-pub(crate) fn wakes_body(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'_>, b: &crate::Animal, loud: &[usize]) -> Option<Wake> {
+pub(crate) fn wakes_body(fauna: &(impl crate::live::AsSee + ?Sized), view: &cubarium_voxel::VoxelView<'_>, b: &crate::Animal, loud: &[usize]) -> Option<Wake> {
+    let fauna = &fauna.see();
     let f = b.founder?;
     let phys = fauna.config.founder(f);
     let since = b.doze.asleep_since;
@@ -463,7 +465,8 @@ pub(crate) fn wakes_body(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelV
 
 /// The indices of every awake body that is running (fleeing or bolting) or moving faster than
 /// its lineage's cruise: the footfalls a sleeper may hear ([`wakes`]).
-pub(crate) fn loud_bodies(fauna: &crate::FaunaCore) -> Vec<usize> {
+pub(crate) fn loud_bodies(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<usize> {
+    let fauna = &fauna.see();
     let now = fauna.tick;
     fauna
         .animals

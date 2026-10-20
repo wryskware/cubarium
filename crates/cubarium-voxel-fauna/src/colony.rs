@@ -431,7 +431,8 @@ fn territories(
 /// subject and `1 − f` elsewhere (`n` the hosts in reach, so the attention summed is `n`, as
 /// with none), and `h = eff · w · a · W / (LA + a · Th · Σ eff · w · L)`. With no subject or
 /// focus 0 every `w` is 1: exactly the model's rule, the heuristic's default.
-fn hunts(fauna: &FaunaCore, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize, Vec<(LarvaHost, f64)>)> {
+fn hunts(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize, Vec<(LarvaHost, f64)>)> {
+    let fauna = &fauna.see();
     let Some((ring, v)) = fauna.world_geometry else { return Vec::new() };
     let t = fauna.config.colony;
     let a_s = t.attack_m2_per_h.max(0.0) / 3600.0;
@@ -490,7 +491,8 @@ fn hunts(fauna: &FaunaCore, fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(us
 /// The colony hunting `host` (at most one: [`territories`]) and its per-larva hazard `h_c`
 /// per second (plan §3), at the current state: what the colony step takes `1 − exp(−Σ h_c · dt)` of every cohort on `host`
 /// by, split by `h_c / Σ h_c`.
-pub fn hazards(fauna: &FaunaCore, fv: &FloraView<'_>, host: LarvaHost) -> Vec<(u64, f64)> {
+pub fn hazards(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, host: LarvaHost) -> Vec<(u64, f64)> {
+    let fauna = &fauna.see();
     hunts(fauna, fv, &BTreeSet::new())
         .into_iter()
         .filter_map(|(i, h)| h.iter().find(|(k, _)| *k == host).map(|(_, x)| (fauna.animals[i].id, *x)))
@@ -569,7 +571,8 @@ struct Scene {
 }
 
 impl Scene {
-    fn of(fauna: &FaunaCore, fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>, lost: &BTreeSet<u64>) -> Scene {
+    fn of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>, lost: &BTreeSet<u64>) -> Scene {
+        let fauna = &fauna.see();
         let v = view.config.voxel_m;
         let ring = f64::from(view.config.width) * v;
         let vines = vine_leaf(fv);
@@ -628,7 +631,7 @@ impl Scene {
 /// [`Manifest::colony`]: crate::Manifest::colony
 #[allow(clippy::too_many_arguments)]
 fn observe(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     fv: &FloraView<'_>,
     a: &Animal,
     home: LarvaHost,
@@ -637,6 +640,7 @@ fn observe(
     bud: Option<(LarvaHost, Site)>,
     scene: &Scene,
 ) -> (Vec<f64>, f64) {
+    let fauna = &fauna.see();
     let t = fauna.config.colony;
     let level = crate::observe_v3::level;
     let proximity = crate::observe_v3::proximity;
@@ -752,7 +756,7 @@ fn observe(
 /// heuristic's proposal through the colony-scale hold), and the actions each gated by the held
 /// intent: `focus` only under forage, `defend` only under defend, the release only under bud.
 /// Whether it releases its pool now.
-fn sample(fauna: &mut FaunaCore, flora: &Flora, i: usize, scene: &Scene) -> bool {
+fn sample(fauna: &mut crate::live::Cx<'_>, flora: &Flora, i: usize, scene: &Scene) -> bool {
     use crate::intent::{self, PlaceKind, Subject};
     use crate::subjects::{Candidate, Candidates, DecisionPrep};
     let a = fauna.animals[i];
@@ -895,7 +899,8 @@ fn sample(fauna: &mut FaunaCore, flora: &Flora, i: usize, scene: &Scene) -> bool
 
 /// Whether the colony samples its controller this step: on its manifest's controller period
 /// (10 s, the larva field's clock: every step), rounded up to whole steps.
-fn sample_due(fauna: &FaunaCore, stride: u64) -> bool {
+fn sample_due(fauna: &(impl crate::live::AsSee + ?Sized), stride: u64) -> bool {
+    let fauna = &fauna.see();
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.manifest(Founder::Colony).controller_period_s.max(DT));
     let every = period.div_ceil(stride).max(1) * stride;
     fauna.tick % every == 0
@@ -920,7 +925,7 @@ fn sample_due(fauna: &FaunaCore, stride: u64) -> bool {
 ///    **releases** under `bud` founds a daughter into `newborns` (births on).
 ///
 /// A no-op off its clock and in any world without a colony body.
-pub fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
+pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
     if !fauna.animals.iter().any(is_colony) {
         return;
     }
@@ -1053,8 +1058,9 @@ pub fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, newb
             for (i, h) in takers {
                 add(kills.entry(i).or_default(), scaled(books_of(got), h / sum));
                 let share = count * h / sum;
+                let home = fauna.animals[i].anchor.map(|x| x.host) == Some(host);
                 let l = &mut fauna.ledger.colony;
-                if fauna.animals[i].anchor.map(|x| x.host) == Some(host) {
+                if home {
                     l.kills_home += share;
                 } else {
                     l.kills_reach += share;
@@ -1211,7 +1217,7 @@ pub fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, newb
 /// **A colony's corpse** (plan §2, from the shared deaths path): its workers, brood and pool
 /// to its host site's litter, whole; no carrion and no carcass record, so nothing
 /// scavenges it. The death booked as any body's.
-pub(crate) fn bury(fauna: &mut FaunaCore, flora: &mut Flora, a: &Animal, cause: Departure) {
+pub(crate) fn bury(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure) {
     let corpse = Taken { organic: a.stored_organic(), mineral: a.stored_mineral(), energy: a.stored_energy() };
     fauna.book_deposit(flora, a.site, DepositKind::Litter, corpse);
     fauna.ledger.deaths += 1;
@@ -1290,7 +1296,8 @@ pub fn body_min(config: &FaunaConfig) -> f64 {
 /// the bitten stand among the set-aside bodies and the bite's factor, `1 − deter · defend`
 /// while it defends, else 1. `None` for any meal but a stand's foliage, an unguarded stand,
 /// and a seedporter's bite (never deterred).
-pub(crate) fn guard_of(fauna: &FaunaCore, fv: &FloraView<'_>, meal: crate::body::Meal, biter: Founder) -> Option<(usize, f64)> {
+pub(crate) fn guard_of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, meal: crate::body::Meal, biter: Founder) -> Option<(usize, f64)> {
+    let fauna = &fauna.see();
     let crate::body::Meal::Stand { root, place, food: crate::Food::Foliage } = meal else { return None };
     if biter == Founder::Seedporter || fauna.anchored_aside.is_empty() {
         return None;
@@ -1345,7 +1352,8 @@ pub struct ColonyCensus {
 
 /// [`ColonyCensus`] now. Reads every colony body wherever it is (in the layer's bodies between
 /// ticks).
-pub fn census(fauna: &FaunaCore, fv: &FloraView<'_>) -> ColonyCensus {
+pub fn census(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>) -> ColonyCensus {
+    let fauna = &fauna.see();
     let mut c = ColonyCensus::default();
     let mut guarded: BTreeSet<LarvaHost> = BTreeSet::new();
     for a in fauna.animals.iter().chain(fauna.anchored_aside.iter()).filter(|a| is_colony(a)) {
@@ -1414,7 +1422,8 @@ pub struct ColonyReach {
 }
 
 /// [`ColonyReach`] now. Reads every colony body wherever it is, as [`census`] does.
-pub fn reach_census(fauna: &FaunaCore, fv: &FloraView<'_>) -> ColonyReach {
+pub fn reach_census(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>) -> ColonyReach {
+    let fauna = &fauna.see();
     let mut r = ColonyReach::default();
     let Some((ring, v)) = fauna.world_geometry else { return r };
     let t = fauna.config.colony;

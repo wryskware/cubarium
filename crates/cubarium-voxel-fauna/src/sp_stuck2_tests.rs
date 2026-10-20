@@ -267,7 +267,7 @@ fn a_climber_on_a_ledge_under_a_roof_walks_off_its_edge_and_climbs_down() {
     let adult = c.founder(GNAWER).core.body_max;
     let id = place(&mut fauna, &world, GNAWER, adult, Site { x: 18, y: L, z: 11 }, (18.5 * V, 11.5 * V), 0.0);
     let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "fixture: cornered on the ledge");
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "fixture: cornered on the ledge");
     let p = c.founder(GNAWER);
     let cruise = c.manifest(GNAWER).cruise_m_per_s;
     let climb_s = f64::from(L - FLOOR) * V / (p.climb_speed_fraction * cruise);
@@ -331,7 +331,7 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let id = place(&mut fauna, &world, SP, p.core.body_max, upper, at, -EAST);
     let view = world.view();
     let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "fixture: cornered on the upper shelf");
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "fixture: cornered on the upper shelf");
     let own = (r / V).ceil() as u32;
     let g = fauna.routes(&view, SP);
     let way = g.drop_way(&view, upper, at, r, head, step, reach, wade, own, 32).expect("a way down");
@@ -350,5 +350,5 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let a = landed.unwrap_or_else(|| panic!("on the floor within {:.2} s", 2.0 * one));
     assert_eq!(fauna.view().ledger.drops_by_founder[SP.index()], 2, "two drops booked");
     assert_eq!(a.mobility.mode, MobilityMode::Ground, "jumps, not a glide");
-    assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::On, "on its graph where it lands ({:?})", a.site);
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::On, "on its graph where it lands ({:?})", a.site);
 }

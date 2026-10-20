@@ -242,7 +242,7 @@ fn one_veilhound_cannot_open_a_hunkered_adult_and_enough_pack_members_can() {
         }
         for _ in 0..ticks {
             fauna.tick += 1;
-            crate::vigil::pry(&mut fauna, ring);
+            fauna.lane(|cx| crate::vigil::pry(cx, ring));
             if crate::vigil::opened(&fauna, g) {
                 return true;
             }
@@ -288,7 +288,7 @@ fn opened_ringed(h: Hunker, members: usize, kin: usize, body_fraction: f64, tick
     }
     for _ in 0..ticks {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
         if crate::vigil::opened(&fauna, g) {
             return true;
         }

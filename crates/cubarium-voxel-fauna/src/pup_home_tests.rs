@@ -154,7 +154,7 @@ fn step_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f64) 
     let ring = f64::from(WIDTH) * V;
     let a = body(fauna, id);
     let geometry = phys.body_at(a.body);
-    let ((x, z), _) = crate::pack::way_home(fauna, &view, C, &a, &geometry, &h, den);
+    let ((x, z), _) = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &geometry, &h, den));
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
     let n = ((dx.hypot(dz) / (0.1 * V)).ceil() as usize).max(1);
     for k in 0..=n {
@@ -304,8 +304,8 @@ fn an_adults_way_home_is_the_same_with_pups_in_its_pack() {
     let view = world.view();
     let a = body(&fauna, id);
     let b = body(&lone, lone_id);
-    let with = crate::pack::way_home(&mut fauna, &view, C, &a, &phys.body_at(a.body), &h, den);
-    let without = crate::pack::way_home(&mut lone, &view, C, &b, &phys.body_at(b.body), &h, den);
+    let with = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &phys.body_at(a.body), &h, den));
+    let without = lone.lane(|cx| crate::pack::way_home(cx, &view, C, &b, &phys.body_at(b.body), &h, den));
     assert_eq!(with, without, "pups in the pack leave an adult's way home as it was");
     let ring = f64::from(WIDTH) * V;
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, with.0.0, with.0.1, ring);

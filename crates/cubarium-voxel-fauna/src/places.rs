@@ -126,7 +126,8 @@ struct Sight {
 }
 
 impl Sight {
-    fn of(fauna: &FaunaCore, a: &Animal, view: &VoxelView<'_>, sky: &Sky) -> Option<Self> {
+    fn of(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>, sky: &Sky) -> Option<Self> {
+        let fauna = &fauna.see();
         let phys = fauna.config.founder(a.founder?);
         let table = phys.senses.sensing(a.still_ticks);
         let day = !sky.clock_on || sky.daylight >= fauna.config.life.day_line;

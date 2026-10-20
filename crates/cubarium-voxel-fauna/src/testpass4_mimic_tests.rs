@@ -244,7 +244,7 @@ fn foray(c: FaunaConfig, count: usize, d: f64) -> (World, Flora, Fauna, u64) {
 
 fn catch_step(world: &World, flora: &Flora, fauna: &mut Fauna, sp: u64) -> Option<Actions> {
     let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-    crate::hunt::catch_step(fauna, i, &world.view(), &flora.view())
+    fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view()))
 }
 
 #[test]

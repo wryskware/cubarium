@@ -29,7 +29,7 @@ use super::glider::{OffGraph, off_graph_exit_own};
 #[cfg(test)]
 use super::glider::off_graph_exit;
 use crate::own::{claim, side, Own};
-use crate::{Actions, FaunaCore, Founder, FounderPhysiology, Site};
+use crate::{Actions, Founder, FounderPhysiology, Site};
 use rustc_hash::FxHashSet;
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::FloraView;
@@ -174,8 +174,8 @@ pub(crate) struct DropPlan {
 /// trapped and has been for its lineage's `drop.after_s` and a jump is on offer; then the
 /// walk to the edge and over it (held by [`DropPlan`] for the motor).
 #[cfg(test)]
-pub(crate) fn reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    Own::run(fauna, i, |o| reflex_own(o, view, fv))
+pub(crate) fn reflex(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+    fauna.lane(|cx| Own::run(cx, i, |o| reflex_own(o, view, fv)))
 }
 
 /// [`reflex`] for the deciding body ([`crate::own`]).
@@ -282,8 +282,8 @@ pub(crate) struct Trapped {
 /// side of its column; out over the edge, a disc wider than half a voxel jumps clear of the
 /// riser). The wound, the ledger, and the plan and the clock cleared.
 #[cfg(test)]
-pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
-    Own::run(fauna, i, |o| take_off_own(o, founder, view, held));
+pub(crate) fn take_off(fauna: &mut crate::FaunaCore, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
+    fauna.lane(|cx| Own::run(cx, i, |o| take_off_own(o, founder, view, held)));
 }
 
 /// [`take_off`] for the acting body ([`crate::own`]): its own body, its own drop plan and
@@ -330,7 +330,7 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
     b.pose.y_m = crate::surface_m(plan.land.y, v);
     b.wound += w;
     let k = founder.index();
-    claim!(o, move |f: &mut FaunaCore| {
+    claim!(o, move |f: &mut crate::live::Cx<'_>| {
         let l = &mut f.ledger;
         l.drops_by_founder[k] += 1;
         l.drop_m_by_founder[k] += drop_m;
@@ -421,7 +421,7 @@ pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Opti
             Some(k) if now < way.until && k + 1 < way.faces.len() => return Some(aim(&a, way.faces[k + 1])),
             Some(k) if k + 1 == way.faces.len() => {
                 side!(fauna, wading).delete();
-                claim!(fauna, move |f: &mut FaunaCore| f.wade_outs[founder.index()] += 1);
+                claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.wade_outs[founder.index()] += 1);
                 return None;
             }
             // Off the way (a corner cut onto the next column) it looks again now; out of time,

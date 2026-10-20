@@ -86,7 +86,7 @@ fn a_frozen_decision_reads_its_own_writes_and_the_layer_sees_them_only_when_appl
         assert!(fz.last_call.is_empty());
         o.into_writes().expect("nothing bailed")
     };
-    apply_all(&mut fauna, vec![writes]);
+    fauna.lane(|cx| apply_all(cx, vec![writes]));
     assert_eq!(fauna.side.pressed.get(&id), Some(&7));
     assert_eq!(fauna.side.percepts.get(&id).map(|p| p.tick), Some(4242));
     assert_eq!(fauna.side.excursions.get(&id).map(|e| e.since), Some(9));
@@ -144,7 +144,7 @@ fn own_records_land_before_any_claim_and_claims_land_once_in_body_order() {
         out.push(o.into_writes().expect("body 2"));
         out
     };
-    apply_all(&mut fauna, writes);
+    fauna.lane(|cx| apply_all(cx, writes));
     assert_eq!(fauna.animals[1].reserve, reserve1 + 0.25, "body 0's claim on body 1 survives body 1's write-back, applied once");
     assert_eq!(fauna.animals[1].pose.heading_rad, 1.0, "body 1's own write lands");
     assert_eq!(fauna.side.pressed.get(&ids[1]), Some(&3));
@@ -209,15 +209,15 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     };
     assert!(d1.is_err(), "a decision that reached the live layer on a frozen base bails");
     assert!(log.lock().unwrap().is_empty(), "the live-only part did not run on the frozen base");
-    apply_all(&mut staged, vec![w0.expect("body 0 does not bail")]);
+    staged.lane(|cx| apply_all(cx, vec![w0.expect("body 0 does not bail")]));
     assert_eq!(staged.animals[1].reserve, r1, "nothing of the bailed decision landed");
     assert!(staged.side.pressed.get(&ids[1]).is_none());
-    Own::run(&mut staged, 1, body1.clone());
+    staged.lane(|cx| Own::run(cx, 1, body1.clone()));
     let staged_log = std::mem::take(&mut *log.lock().unwrap());
     // Directly live, in body order.
     let mut direct = direct;
-    Own::run(&mut direct, 0, body0);
-    Own::run(&mut direct, 1, body1);
+    direct.lane(|cx| Own::run(cx, 0, body0));
+    direct.lane(|cx| Own::run(cx, 1, body1));
     let direct_log = std::mem::take(&mut *log.lock().unwrap());
     // On a live base the writes made before the live part are applied first (own::Own::with_live),
     // the claim among them.
@@ -254,7 +254,7 @@ fn same_tick_calls_of_several_bodies_land_in_body_order() {
         got.sort_by_key(|g| g.0);
         got.into_iter().map(|g| g.1).collect()
     };
-    apply_all(&mut fauna, writes);
+    fauna.lane(|cx| apply_all(cx, writes));
     let callers: Vec<u64> = fauna.calls.iter().map(|c| c.caller).collect();
     assert_eq!(callers, ids, "one event per body, in body order");
     for id in &ids {

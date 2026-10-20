@@ -49,7 +49,7 @@ fn member(fauna: &mut Fauna, world: &World, founder: Founder, x: f64, z: f64, yo
 
 fn grow_and_disperse(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<u64> {
     let crossed = fauna.in_stage(|c, b| grow(c, b, 1));
-    disperse(fauna, &world.view(), flora, &crossed, DispersalAt::Adult);
+    fauna.lane(|cx| disperse(cx, &world.view(), flora, &crossed, DispersalAt::Adult));
     crossed
 }
 
@@ -272,7 +272,7 @@ fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
         .filter(|a| a.pack.is_some_and(|p| p.pup))
         .map(|a| a.id)
         .collect();
-    crate::pack::upkeep(f, &world.view());
+    f.lane(|cx| crate::pack::upkeep(cx, &world.view()));
     let transitioned: Vec<u64> = before
         .into_iter()
         .filter(|&id| {
@@ -281,13 +281,13 @@ fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
                 .is_some_and(|a| a.pack.is_some_and(|p| !p.pup))
         })
         .collect();
-    disperse(
-        f,
+    f.lane(|cx| disperse(
+        cx,
         &world.view(),
         plants,
         &transitioned,
         DispersalAt::Independent,
-    );
+    ));
 }
 
 #[test]
@@ -439,14 +439,14 @@ fn loftstrider_season_limits_conceptions_and_births_follow_gestation() {
         let opened = f.ledger.gestations_opened;
         let mut newborns = Vec::new();
         let year = world.view().year();
-        super::gestate(
-            &mut f,
+        f.lane(|cx| super::gestate(
+            cx,
             index,
             &sc,
             &rule,
             (world.config().seed, year),
             &mut newborns,
-        );
+        ));
         if f.ledger.gestations_opened > opened {
             let y = year.unwrap();
             let distance = (y.phase - rule.breeding_phase).rem_euclid(1.0);
@@ -501,13 +501,13 @@ fn a_pack_breeder_is_protected_even_if_it_is_a_transition_candidate() {
     ));
     let breeder = f.packs()[0].breeder.unwrap();
     let mut plants = flora();
-    disperse(
-        &mut f,
+    f.lane(|cx| disperse(
+        cx,
         &world.view(),
         &mut plants,
         &[breeder],
         DispersalAt::Independent,
-    );
+    ));
     assert!(alive(&f, breeder));
     assert_eq!(f.ledger.dispersed_by_founder[V.index()], 0);
     assert!(plants.view().ground.is_empty());

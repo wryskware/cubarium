@@ -150,7 +150,7 @@ fn decide(f: &mut Fauna, w: &World, me: u64) -> Option<crate::Actions> {
     let i = index(f, me);
     let (act, kick) = steer(f, i, &w.view())?;
     if let Some(t) = kick {
-        crate::own::Own::run(f, i, |o| kick_now(o, t));
+        f.lane(|cx| crate::own::Own::run(cx, i, |o| kick_now(o, t)));
     }
     Some(act)
 }
@@ -333,7 +333,7 @@ fn a_held_guard_ends_early_when_its_hound_is_no_longer_sensed() {
     // Record it as the write side does.
     let i = index(&f, adult);
     let teach = f.side.ls_teach[&adult];
-    crate::intent::record(&mut f, i, LS, crate::Steer::Defend, teach, &[true; 10], crate::Executed::default());
+    f.lane(|cx| crate::intent::record(cx, i, LS, crate::Steer::Defend, teach, &[true; 10], crate::Executed::default()));
     assert_eq!(crate::intent::LOFTSTRIDER.name(usize::from(animal(&f, adult).intent.held)), "guard");
     // The hound gone: under the hold, its guard stands; past it, the calm rules run.
     sees(&mut f, adult, &[]);
@@ -546,7 +546,7 @@ fn a_guard_kicks_a_hound_in_reach_only_after_the_windup_then_recovers_on_one_bud
     assert_eq!(f.ledger.kicks_landed_by_founder[LS.index()], 1);
     // One budget: the kick-back a bite would draw is refused through the recovery, as is the
     // layer's next aimed kick.
-    assert!(!crate::kick::kick_back(&mut f, adult, vh));
+    assert!(f.lane(|cx| !crate::kick::kick_back(cx, adult, vh)));
     let i = index(&f, adult);
     assert_eq!(crate::kick::request(&mut f, i, vh, Source::Aimed), Err(Refused::Busy));
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
@@ -597,7 +597,7 @@ fn bite_case(dodge: bool) -> (Phase, u64, f64) {
     }
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
     let i = index(&f, vh);
-    crate::step::start_strike(&mut f, i, adult);
+    f.lane(|cx| crate::step::start_strike(cx, i, adult));
     let done = fixture::step_until(&mut f, &w, &mut flora, 120, |f| {
         f.animals.iter().find(|a| a.id == vh).is_none_or(|a| a.strike.is_none_or(|s| s.phase == crate::StrikePhase::Recovery))
     });

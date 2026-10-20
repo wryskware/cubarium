@@ -10,19 +10,16 @@ use super::*;
 /// ECS-S2: the per-body stages run in **component mode**, each over `bodies` (split over
 /// `threads`) with its shared writes applied in id order after: the circadian state, the rain
 /// latch, upkeep, the riders' take, digestion, the N pool, healing, growth, the gut's and the
-/// gut seeds' voids and nursing. The stages that add or remove bodies or reach across a pack
-/// stay in **roster mode**: the terrain, the dens, dispersal, the drop-offs and host seeks and
-/// the pack upkeep. The voids and nursing run before dispersal and the drop-offs (they ran
-/// after), so the component-mode stages are one run: two syncs a tick, a scatter before the
-/// circadian state and a gather after nursing, as before ECS-S2 (heal's).
+/// gut seeds' voids and nursing. ECS-S8a: the stages that add or remove bodies or reach across
+/// a pack run in **lanes** (`crate::live`), on the components too: the anchored set-aside, the
+/// terrain and the dens in one before the passes, then dispersal, the drop-offs and host
+/// seeks and the pack upkeep in one after nursing. The passes read the other bodies from the
+/// roster gathered after the first lane (the frozen point the old scatter was).
 pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, threads: usize) -> TickStart {
-    bodies.to_roster(fauna);
     // The tick counter moves first, so `fauna.tick` is the tick this step produces — the
     // flora layer's own rule, and the tick the keyed streams are keyed by.
     fauna.tick += 1;
     let tick = fauna.tick;
-    // COLONY C1: the anchored bodies leave the shared phases until the colony phase.
-    set_anchored_aside(fauna);
     let view = world.view();
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
     let seed = view.config.seed;
@@ -49,12 +46,19 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         daylight,
     };
 
-    cubarium_voxel::voxel_phase!(FaunaTerrain, { terrain(fauna, &view) });
-    cubarium_voxel::voxel_phase!(FaunaMaintenance, {
+    let glowcap = flora.config().species(cubarium_voxel_flora::Species::Glowcap);
+    bodies.lane(fauna, |cx| {
+        // COLONY C1: the anchored bodies leave the shared phases until the colony phase.
+        set_anchored_aside(cx);
+        cubarium_voxel::voxel_phase!(FaunaTerrain, { terrain(cx, &view) });
         // WX4: who is asleep this tick is settled before anything is paid, so the
         // upkeep, the controller stage and the act all read the same answer.
-        crate::pack::renew_dens(fauna, &view, flora.config().species(cubarium_voxel_flora::Species::Glowcap));
-        // Component mode from here to growth.
+        cubarium_voxel::voxel_phase!(FaunaMaintenance, { crate::pack::renew_dens(cx, &view, glowcap) });
+    });
+    cubarium_voxel::voxel_phase!(FaunaMaintenance, {
+        // ECS-S8a: the frozen point the passes read the other bodies from (after the
+        // terrain and the dens, as the old scatter was).
+        bodies.to_frozen(fauna);
         circadian(fauna, bodies, &view, &flora.view(), clock_on, daylight, threads);
         rain_latch(fauna, bodies, sky.rain_m_per_s, threads);
         maintenance(fauna, bodies, threads);
@@ -73,46 +77,50 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         glider::void_gut_seeds(fauna, bodies, flora, threads);
         // SP-NURSE: mothers nurse their dependent young.
         crate::nurse::nurse(fauna, bodies, &view, threads);
-        // Roster mode from here: bodies leave, riders step off, packs change.
-        bodies.to_roster(fauna);
-        disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);
-        drop_off_grown(fauna, &view);
-        // R3: calls, pups' independence, succession and provisioning.
-        let pups: Vec<u64> = fauna
-            .animals
-            .iter()
-            .filter(|a| {
-                a.pack.is_some_and(|m| m.pup)
-                    && a.founder.is_some_and(|f| {
-                        let d = fauna.config.founder(f).dispersal;
-                        d.enabled && d.at == crate::DispersalAt::Independent
-                    })
-            })
-            .map(|a| a.id)
-            .collect();
-        crate::pack::upkeep(fauna, &view);
-        let independent: Vec<u64> = pups
-            .into_iter()
-            .filter(|id| {
-                fauna
-                    .animals
-                    .iter()
-                    .any(|a| a.id == *id && a.pack.is_some_and(|m| !m.pup))
-            })
-            .collect();
-        disperse(
-            fauna,
-            &view,
-            flora,
-            &independent,
-            crate::DispersalAt::Independent,
-        );
+        // A lane from here (ECS-S8a): bodies leave, riders step off, packs change.
+        bodies.lane(fauna, |fauna| {
+            disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);
+            drop_off_grown(fauna, &view);
+            // R3: calls, pups' independence, succession and provisioning.
+            let pups: Vec<u64> = fauna
+                .animals
+                .iter()
+                .filter(|a| {
+                    a.pack.is_some_and(|m| m.pup)
+                        && a.founder.is_some_and(|f| {
+                            let d = fauna.config.founder(f).dispersal;
+                            d.enabled && d.at == crate::DispersalAt::Independent
+                        })
+                })
+                .map(|a| a.id)
+                .collect();
+            crate::pack::upkeep(fauna, &view);
+            let independent: Vec<u64> = pups
+                .into_iter()
+                .filter(|id| {
+                    fauna
+                        .animals
+                        .iter()
+                        .any(|a| a.id == *id && a.pack.is_some_and(|m| !m.pup))
+                })
+                .collect();
+            disperse(
+                fauna,
+                &view,
+                flora,
+                &independent,
+                crate::DispersalAt::Independent,
+            );
+        });
     });
+    // ECS-S8a: the frozen point the read side reads (gathered here, so a split tick's caller
+    // reads the roster between the parts).
+    bodies.to_frozen(fauna);
     TickStart { tick, seed, dusk, sky }
 }
 
 /// Step 1: an animal standing on what is no longer a support face leaves the world.
-pub(super) fn terrain(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     if fauna
         .animals
         .iter()
