@@ -103,6 +103,38 @@ pub struct CoreLook {
     /// entry point rather than at the centre of the face texel it came in through (today's,
     /// where a pixel is a texel): a study switch, off by default.
     pub water_smooth: bool,
+    /// RC-STREAM study: how falling water is drawn (RC-WATER's flat rule by default).
+    pub stream: StreamLook,
+}
+
+/// RC-STREAM (2026-10-20): softer falling-water candidates for Wrysk to pick from, each
+/// keeping today's water colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamLook {
+    /// RC-WATER's carry-over of today's flat rule: each falling cell a box with its own
+    /// opacity, a bright top and skin line, terms by face texel.
+    #[default]
+    Flat,
+    /// A: no box edges. Per cell still, but a run of falling cells along the ray takes one
+    /// cell's opacity (shared faces suppressed); no skin line or bright top; terms per sample.
+    NoEdges,
+    /// B: the falling water as a smooth field (trilinear over the cells' fills, iso 0.5):
+    /// rounded ribbon, opacity by path length, light and Fresnel mirror from its normal.
+    Smooth,
+    /// C: a soft translucent sheet: opacity and tint from the thickness through falling
+    /// water (lighter where thin), streaks only, no face terms.
+    Sheet,
+}
+
+impl StreamLook {
+    fn code(self) -> u32 {
+        match self {
+            Self::Flat => 0,
+            Self::NoEdges => 1,
+            Self::Smooth => 2,
+            Self::Sheet => 3,
+        }
+    }
 }
 
 impl Default for CoreLook {
@@ -116,6 +148,7 @@ impl Default for CoreLook {
             skip: true,
             water: true,
             water_smooth: false,
+            stream: StreamLook::Flat,
         }
     }
 }
@@ -1067,7 +1100,7 @@ impl RenderCore {
         for x in [haze_start, by_distance, 0.0, 0.0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [look.water as u32, look.water_smooth as u32, 0, 0] {
+        for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
