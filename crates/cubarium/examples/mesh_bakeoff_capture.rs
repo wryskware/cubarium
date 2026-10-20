@@ -7,7 +7,8 @@
 //!
 //! `mesh_bakeoff_capture OUT CONFIG WORLD MODE [ORBIT_FRAMES]`
 //!
-//! WORLD is a `cubarium_voxel_sim::saved` world, or `found:SEED` to found one from CONFIG.
+//! WORLD is a `cubarium_voxel_sim::saved` world, `found:SEED` to found one from CONFIG, or
+//! `terrain:SEED` for CONFIG's terrain alone (no plants, animals or water pre-roll).
 //! MODE: `study` (the render core's angles a-e at the study's focus), `scale` (near, mid and
 //! far at the world's middle) or `orbit` (8 s at 60 fps round angle b: core | mesh 8x).
 //! Writes `OUT/panels/*.png`, `OUT/labels.tsv` (panel, label), `OUT/mesh.txt`, `OUT/DONE`.
@@ -285,7 +286,17 @@ fn main() -> Result<()> {
         labels: String::new(),
     };
     let t0 = Instant::now();
-    let (world, flora, fauna) = match a[2].strip_prefix("found:") {
+    let terrain = a[2].strip_prefix("terrain:").map(str::parse::<u64>).transpose()?;
+    let (world, flora, fauna) = match a[2].strip_prefix("found:").filter(|_| terrain.is_none()) {
+        _ if terrain.is_some() => {
+            // The terrain alone, no water pre-roll, plants or animals: what the bake-off draws.
+            let seed = terrain.unwrap();
+            let params = params_of(&cfg, &[])?;
+            let world = cubarium_voxel::World::new(cubarium_voxel::Config { seed, ..cfg.sim.world.clone() });
+            let (flora, fauna) = LayerConfig::new(&params, cfg.sim.world.voxel_m).layers();
+            run.note(format!("terrain seed {seed} generated in {:.1} s (no plants, animals or water pre-roll)", t0.elapsed().as_secs_f64()));
+            (world, flora, fauna)
+        }
         Some(seed) => {
             let params = params_of(&cfg, &[])?;
             let f = found_habitat(
