@@ -7,7 +7,9 @@
 //!
 //! `water_raster_capture OUT CONFIG SAVE [W H]` (`WRC_PROBE=1`: every view at 160x90 once,
 //! no reference, to check nothing hangs; `WRC_TIME=1`: the water's GPU time alone at the
-//! close-up and the stream)
+//! close-up and the stream; `WRC_HW=1`, with `--features rtx`: the device opened with ray
+//! queries as the app opens it and the mesh arms drawn with the hardware sun, whose water
+//! traces its mirror rays in hardware too, WATER-SPEED; the reference stays the march)
 //!
 //! Views (RC-WATER's): c close-up, d overview, f lakeside low, g stream, h lake back, and the
 //! falls low (RC-STREAM's). Per view: Mesh{4} and Ray (adaptive) against the reference, with
@@ -25,7 +27,7 @@ use cubarium::sink::GpuTargetKind;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::project::Projection;
-use cubarium_gpu::wgpu_backend::render_core::{Antialias, CoreCamera, CoreLook, CoreTimes, CoreView, MESH_4X, Mat4, Primary, RenderCore, SkyLook, StreamLook, sky};
+use cubarium_gpu::wgpu_backend::render_core::{Antialias, CoreCamera, CoreLook, CoreTimes, CoreView, MESH_4X, Mat4, Primary, RenderCore, SkyLook, StreamLook, SunPath, sky};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
 const FOV: f32 = 35.0;
@@ -279,6 +281,13 @@ fn main() -> Result<()> {
         bail!("water_raster_capture OUT CONFIG SAVE [W H]");
     }
     let probe = std::env::var_os("WRC_PROBE").is_some();
+    let hw = std::env::var_os("WRC_HW").is_some();
+    #[cfg(feature = "rtx")]
+    cubarium_gpu::wgpu_backend::allow_ray_queries(hw);
+    #[cfg(not(feature = "rtx"))]
+    if hw {
+        bail!("WRC_HW needs --features rtx");
+    }
     let out = PathBuf::from(&a[0]);
     let config = PathBuf::from(&a[1]);
     let size = match (a.get(3), a.get(4)) {
@@ -313,6 +322,17 @@ fn main() -> Result<()> {
         run.note(format!("render core built in {:.1} s", t.elapsed().as_secs_f64()));
         c
     };
+    #[cfg(feature = "rtx")]
+    if hw {
+        let (gpu, renderer) = sink.renderer_parts();
+        anyhow::ensure!(gpu.ray_queries(), "WRC_HW: this adapter gave no ray queries");
+        core.sync_meshes(gpu, renderer, sink.cells())?;
+        let t = Instant::now();
+        let pipes = cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines::build(gpu, core.mesh_pipelines())?;
+        core.set_hardware_sun(gpu, pipes)?;
+        run.note(format!("hardware sun and water pipelines compiled in {:.1} s", t.elapsed().as_secs_f64()));
+    }
+    let sun = if hw { SunPath::Hardware } else { SunPath::March };
 
     // RC-WATER's lake and stream foci and RC-STREAM's falls.
     let wet = Wet::of(&sim, p.width, p.height, p.depth);
@@ -363,7 +383,7 @@ fn main() -> Result<()> {
         ("h-lake-back", cam(lake, 200.0, 30.0, 60.0)),
         ("s-falls-low", cam(falls, 30.0, 8.0, 24.0)),
     ];
-    let base = CoreLook { stamped: false, life: false, ..CoreLook::default() };
+    let base = CoreLook { stamped: false, life: false, sun, ..CoreLook::default() };
     let sky_off = |c: &CoreCamera| SkyLook { on: false, focus_depth: sky::focus_depth(c), ..SkyLook::default() };
 
     if probe {
@@ -377,7 +397,7 @@ fn main() -> Result<()> {
                 ("ray-none", CoreLook { aa: Antialias::None, ..base }),
                 ("mesh-flat", CoreLook { primary: MESH_4X, stream: StreamLook::Flat, ..base }),
                 ("mesh-smooth", CoreLook { primary: MESH_4X, stream: StreamLook::Smooth, ..base }),
-                ("mesh-all", CoreLook { primary: MESH_4X, life: true, stamped: true, ..CoreLook::default() }),
+                ("mesh-all", CoreLook { primary: MESH_4X, life: true, stamped: true, sun, ..CoreLook::default() }),
             ] {
                 let t = Instant::now();
                 core.render(gpu, renderer, &view, look, size)?;
@@ -459,8 +479,8 @@ fn main() -> Result<()> {
         core.set_sky(SkyLook::for_camera(camera));
         let view = camera.view(size);
         for (arm, primary) in [("mesh", MESH_4X), ("ray", Primary::Ray)] {
-            let (rgba, t) = steady(&mut core, &sink, &view, CoreLook { primary, ..CoreLook::default() }, size)?;
-            let (_, dry) = steady(&mut core, &sink, &view, CoreLook { primary, water: false, ..CoreLook::default() }, size)?;
+            let (rgba, t) = steady(&mut core, &sink, &view, CoreLook { primary, sun, ..CoreLook::default() }, size)?;
+            let (_, dry) = steady(&mut core, &sink, &view, CoreLook { primary, water: false, sun, ..CoreLook::default() }, size)?;
             run.note(format!("{name} all {arm}: {} (water off: frame {:.2})", times(&t), dry.frame()));
             run.png(&format!("{name}-all-{arm}"), &format!("{name}  {} everything on: {:.1} ms (water {:.2})", arm.to_uppercase(), t.frame(), t.water), &rgba)?;
         }

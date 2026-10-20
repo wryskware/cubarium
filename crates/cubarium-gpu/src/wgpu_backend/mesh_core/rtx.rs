@@ -38,7 +38,7 @@ use super::super::voxel::VoxelRenderer;
 use super::mesher;
 use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
 
-const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
+pub(super) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// The longest ray the TLAS's laps must hold, voxels: the sun's SUN_MARCH cell crossings
 /// (world.wgsl), and the probe's reflection ray.
 pub const REACH: f32 = 128.0;
@@ -61,6 +61,9 @@ pub enum MeshSun {
 pub(super) struct ShadeOverride {
     pub(super) pipes: [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2],
     pub(super) group: wgpu::BindGroup,
+    /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
+    /// in hardware, one sample and multisampled.
+    pub(super) water: Option<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
 }
 
 /// What a build or rebuild cost.
@@ -112,6 +115,9 @@ pub struct RtxPipelines {
     layout: wgpu::BindGroupLayout,
     modules: [wgpu::ShaderModule; 2],
     shades: HashMap<MeshSun, [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
+    /// WATER-SPEED: the water shade's passes over the same structures
+    /// (`super::water::WaterPipelines::compile_rtx`).
+    water: Option<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
 }
 
 /// The trial's WGSL: the mesh shade source with the core's `rcSun` renamed `rcSunMarch`,
@@ -148,8 +154,16 @@ impl RtxPipelines {
                 source: wgpu::ShaderSource::Wgsl(s.into()),
             })
         });
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: rt_layout(gpu), modules, shades: HashMap::new() };
-        out.compile(gpu, &[MeshSun::Hardware])?;
+        let layout = rt_layout(gpu);
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None };
+        // The water's passes beside the sun's (a cold ray-query compile is long).
+        let (sun, water) = std::thread::scope(|s| {
+            let water = s.spawn(|| mesh.compile_water_rtx(gpu, &layout));
+            let sun = out.compile(gpu, &[MeshSun::Hardware]);
+            (sun, water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))))
+        });
+        sun?;
+        out.water = Some(water?);
         Ok(out)
     }
 
@@ -551,7 +565,7 @@ impl MeshRtx {
     /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.
     pub(super) fn shade_override(&self, sun: MeshSun) -> Option<ShadeOverride> {
         let p = self.pipes.shades.get(&sun)?;
-        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone() })
+        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone() })
     }
 
     /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it

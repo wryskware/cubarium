@@ -42,6 +42,9 @@ use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, VIS, entry, group, im
 /// The water layer's kernels, composed after the mesh shade's source.
 pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
 pub(crate) const RASTER: &str = include_str!("../../../shaders/mesh_water.wgsl");
+/// WATER-SPEED: the mirror's rays in hardware (`rcReflectHit` over RTX-APP's structures).
+#[cfg(feature = "rtx")]
+const WATER_RTX: &str = include_str!("../../../shaders/rcore_water_rtx.wgsl");
 
 /// WATER-SPEED: the shade's reads of the core's images on a device with the sampled images to
 /// spare (`direct`), in place of the storage-buffer copies between the shader's markers.
@@ -74,6 +77,23 @@ fn direct_source(ms_source: &str) -> Result<String> {
     let start = ms_source.find(a).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies marker"))?;
     let end = ms_source.find(b).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies end marker"))? + b.len();
     Ok(format!("{}{DIRECT}{}", &ms_source[..start], &ms_source[end..]))
+}
+
+/// The water shade's source for a device that traces rays (the hardware sun's structures in
+/// group 3): the core's `rcSun` and `rcReflectHit` renamed their march's names, the hardware's
+/// in their place (`mesh_rtx.wgsl`, `rcore_water_rtx.wgsl`); the copies swapped for direct
+/// reads where the device has the images.
+#[cfg(feature = "rtx")]
+pub(crate) fn rtx_source(multisampled: bool, direct: bool) -> Result<String> {
+    let core = super::super::render_core::source()?;
+    anyhow::ensure!(core.matches("fn rcSun(").count() == 1, "rcore.wgsl: expected one `fn rcSun(`");
+    anyhow::ensure!(core.matches("fn rcReflectHit(").count() == 1, "rcore_water.wgsl: expected one `fn rcReflectHit(`");
+    let core = core.replace("fn rcSun(", "fn rcSunMarch(").replace("fn rcReflectHit(", "fn rcReflectHitMarch(");
+    let mut s = format!("enable wgpu_ray_query;\n{core}\n{}\n{}\n{WATER_RTX}\n{WATER}", super::SHADE, super::rtx::RTX);
+    if direct {
+        s = direct_source(&s)?;
+    }
+    Ok(if multisampled { s } else { super::one_sample(&s) })
 }
 
 /// The pool's first size, quads per column of the world (`W x D`); it grows as the water needs.
@@ -231,6 +251,51 @@ impl MeshPipelines {
         ["waterPrep", "waterCount", "waterAlloc", "waterEmit"].map(|e| self.water_compute(gpu, "water build", e, true, &self.water.build_layout))
     }
 
+    /// WATER-SPEED: the water shade and extra passes (one sample, multisampled) whose mirror
+    /// rays and sun are traced over the hardware sun's structures (`rt`, group 3). Blocks for
+    /// as long as the driver takes (RtxPipelines::build, off the frame path).
+    #[cfg(feature = "rtx")]
+    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout) -> Result<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]> {
+        let direct = self.water.modules.is_some();
+        let modules = [rtx_source(false, direct)?, rtx_source(true, direct)?].map(|s| {
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("water rtx shade"),
+                source: wgpu::ShaderSource::Wgsl(s.into()),
+            })
+        });
+        let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let make = |ms: bool, extra: bool| -> Result<wgpu::ComputePipeline> {
+            let group2 = if extra { &self.water.extra_layouts[usize::from(ms)] } else { &self.water.shade_layouts[usize::from(ms)] };
+            let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("water rtx shade"),
+                bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(group2), Some(rt)],
+                immediate_size: 0,
+            });
+            gpu.validated("water rtx shade", || {
+                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(if extra { "water rtx extra" } else { "water rtx shade" }),
+                    layout: Some(&layout),
+                    module: &modules[usize::from(ms)],
+                    entry_point: Some(if extra { "waterExtra" } else { "waterShade" }),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                }))
+            })
+        };
+        let built = std::thread::scope(|s| {
+            let jobs = [false, true].map(|ms| (s.spawn(move || make(ms, false)), s.spawn(move || make(ms, true))));
+            let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
+                j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a water rtx compile panicked")))
+            };
+            jobs.map(|(a, b)| (join(a), join(b)))
+        });
+        let [(a, b), (c, d)] = built;
+        Ok([(a?, b?), (c?, d?)])
+    }
+
     pub(crate) fn make_water_shade(&self, gpu: &Gpu, ms: bool, extra: bool) -> wgpu::ComputePipeline {
         let (label, entry, layouts) = if extra {
             ("water extra", "waterExtra", &self.water.extra_layouts)
@@ -366,6 +431,9 @@ pub(crate) struct MeshInputs<'a> {
     pub vis: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub keys: &'a wgpu::Buffer,
+    /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
+    /// structures (one sample, multisampled: shade, extra) and their group 3.
+    pub rt: Option<(&'a [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2], &'a wgpu::BindGroup)>,
 }
 
 /// What one frame of the water layer draws.
@@ -749,6 +817,7 @@ impl WaterLayer {
         let [w, h, d] = self.world;
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
+        let rt = mesh.as_ref().and_then(|m| m.rt);
         pipes.water_ready(gpu, f.samples, ray);
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
@@ -923,7 +992,13 @@ impl WaterLayer {
                 label: Some("water shade"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap());
+            match rt {
+                Some((p, g)) => {
+                    pass.set_pipeline(&p[ms].0);
+                    pass.set_bind_group(3, g, &[]);
+                }
+                None => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
+            }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, &t.shade_group, &[]);
@@ -936,7 +1011,13 @@ impl WaterLayer {
                 label: Some("water extra"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap());
+            match rt {
+                Some((p, g)) => {
+                    pass.set_pipeline(&p[ms].1);
+                    pass.set_bind_group(3, g, &[]);
+                }
+                None => pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap()),
+            }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, &t.extra_group, &[]);
@@ -1062,6 +1143,20 @@ mod tests {
         let direct = super::direct_source(&shade).unwrap();
         assert!(!direct.contains("mwFinal[") && direct.contains("textureLoad(mwFinalT"), "the copies' reads are still there");
         for source in [super::super::one_sample(&direct), direct] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
+    }
+
+    /// The hardware mirror's shade validates in all four forms, and its march stays beside it.
+    #[cfg(feature = "rtx")]
+    #[test]
+    fn the_ray_traced_water_shade_validates() {
+        for (ms, direct) in [(false, false), (false, true), (true, false), (true, true)] {
+            let source = super::rtx_source(ms, direct).unwrap();
+            assert!(source.contains("fn rcReflectHitMarch(") && source.contains("fn rcReflectHit("));
             let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
