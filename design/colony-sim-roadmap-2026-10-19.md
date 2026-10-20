@@ -411,6 +411,11 @@ Asked one at a time; recommendations are provisional.
   entirely is gone unless a later tech (costed reintroduction, P5) brings it back. Plus a switch, built
   but off by default, that lets a lost species slowly return by itself (in the lore, eggs or seeds
   drifting over from neighbouring asteroids). Wrysk: "yup sounds about right".
+- **Q5, what drives progress (2026-10-19): study.** Colonists study a species or place, which fills its
+  field-guide entry and reveals a project that then costs labour and material (P3 as written). Wrysk:
+  "yes on A. C works if we end up having a mode where its like a bare ateroid and the colonists are
+  terraforming it". So ecological milestones (C) are kept for a possible bare-asteroid terraforming
+  mode; that bears on Q8 (terraforming's place) but doesn't settle it.
 
 ## 9. Risks, and what not to build
 
