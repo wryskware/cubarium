@@ -937,6 +937,56 @@ impl RenderCore {
         buffer.unmap();
         Ok(out)
     }
+
+    /// One pixel of the surface output, `(x, y)` from the top left of the last drawn
+    /// picture (`[cell, info, depth bits, 0]`), or `None` off it: the free camera's picking
+    /// under the cursor, one texel read back rather than the whole picture (RC-GODOT).
+    pub fn read_surface_at(&self, gpu: &Gpu, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
+        let t = self.targets.as_ref().context("nothing drawn yet")?;
+        if x >= t.size.0 || y >= t.size.1 {
+            return Ok(None);
+        }
+        let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core surface texel"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.encoder("core surface texel");
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.surface.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let submission = gpu.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })?;
+        let px = {
+            let bytes = slice
+                .get_mapped_range()
+                .map_err(|e| anyhow::anyhow!("surface texel readback: {e:?}"))?;
+            let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+            [word(0), word(1), word(2), word(3)]
+        };
+        buffer.unmap();
+        Ok(Some(px))
+    }
 }
 
 #[cfg(test)]
