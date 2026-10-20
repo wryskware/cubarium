@@ -200,6 +200,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     gpu: std::sync::Arc<Gpu>,
     renderer: VoxelRenderer,
     target: T,
+    /// The render core (`cubarium_gpu::wgpu_backend::render_core`), the free-camera path
+    /// beside the walk: built on the first [`Self::render_core`] call, and the content
+    /// version its bricks were built from.
+    core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
     /// Turns a tick's world into texels.
     packer: Packer,
     capture: Option<PathBuf>,
@@ -433,6 +437,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             gpu,
             renderer,
             target,
+            core: None,
             packer,
             capture: options.capture,
             water_hz: cfg.light.water_hz,
@@ -546,6 +551,41 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Resident compiled-pipeline reuse counters for this sink's device.
     pub fn pipeline_cache_stats(&self) -> cubarium_gpu::pipeline_cache::Stats {
         self.gpu.pipeline_cache_stats()
+    }
+
+    /// The render path switch's free-camera side: the newest finished frame's world drawn
+    /// by the render core through `view` at `size` (the sRGB picture and each pass's GPU
+    /// time), the walk's own frame untouched. The bricks are rebuilt in full when the world
+    /// changed since the last call (0.05 ms on the wide world), or over `dirty` boxes alone
+    /// when the caller knows them (the snapshot's dirty tiles).
+    pub fn render_core(
+        &mut self,
+        view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
+        look: cubarium_gpu::wgpu_backend::render_core::CoreLook,
+        size: (u32, u32),
+        dirty: Option<&[cubarium_gpu::wgpu_backend::render_core::TileBox]>,
+    ) -> Result<(Vec<u8>, Option<cubarium_gpu::wgpu_backend::render_core::CoreTimes>)> {
+        use cubarium_gpu::wgpu_backend::render_core::RenderCore;
+        let version = Some(self.renderer.content_version());
+        match &mut self.core {
+            None => self.core = Some((RenderCore::new(&self.gpu, &self.renderer)?, version)),
+            Some((core, built)) if *built != version => {
+                match dirty {
+                    Some(tiles) => core.update_tiles(&self.gpu, tiles)?,
+                    None => core.rebuild_bricks(&self.gpu)?,
+                };
+                *built = version;
+            }
+            Some(_) => {}
+        }
+        let (core, _) = self.core.as_mut().unwrap();
+        core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// The device and the renderer, for a pass over the same world inputs: the render core
+    /// (`cubarium_gpu::wgpu_backend::render_core`) draws them from a free camera.
+    pub fn renderer_parts(&self) -> (&Gpu, &VoxelRenderer) {
+        (&self.gpu, &self.renderer)
     }
 
     pub fn params(&self) -> VoxelParams {

@@ -1,0 +1,468 @@
+//! The render core's camera (Wrysk, 2026-10-19, roadmap §8 Q9: a Timberborn-style camera).
+//! Orbit to any yaw, tilt, zoom, pan, perspective or orthographic, and a max-visible-level
+//! slicer. World coordinates are voxels: x round the ring, y up, z away from today's camera.
+//!
+//! A camera becomes a [`CoreView`]: the per-pixel ray as a linear map of the pixel position
+//! (what the GPU walks) and the view-projection (what rastered passes and the motion
+//! vectors use). Pixel `q` is in pixels, y down, `q = (px + 0.5, py + 0.5)` at a pixel's
+//! centre.
+#![forbid(unsafe_code)]
+
+/// The lowest and highest tilt, degrees below the horizon. 90 looks straight down.
+pub const PITCH_MIN: f32 = 5.0;
+pub const PITCH_MAX: f32 = 90.0;
+/// The nearest and farthest zoom: the eye's distance (perspective) or the picture's height
+/// (orthographic), voxels.
+pub const ZOOM_MIN: f32 = 4.0;
+pub const ZOOM_MAX: f32 = 4096.0;
+/// The perspective's near plane, voxels (depth only: rays start at the eye).
+pub const NEAR: f32 = 0.25;
+/// How far past the focus a ray goes, voxels.
+pub const REACH_PAST_FOCUS: f32 = 1200.0;
+
+pub type Vec3 = [f32; 3];
+/// Column-major (`m[c][r]`), as WGSL's `mat4x4<f32>` takes it.
+pub type Mat4 = [[f32; 4]; 4];
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+#[cfg_attr(not(test), allow(dead_code))]
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: Vec3, k: f32) -> Vec3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn normalize(a: Vec3) -> Vec3 {
+    scale(a, 1.0 / dot(a, a).sqrt())
+}
+
+/// `m` times the point or direction `v` (w = 1 or 0).
+pub fn transform(m: &Mat4, v: Vec3, w: f32) -> [f32; 4] {
+    let mut out = [0.0; 4];
+    for (r, o) in out.iter_mut().enumerate() {
+        *o = m[0][r] * v[0] + m[1][r] * v[1] + m[2][r] * v[2] + m[3][r] * w;
+    }
+    out
+}
+
+/// `m` after a shift of every point by `dx` along x.
+pub fn shifted_x(m: &Mat4, dx: f32) -> Mat4 {
+    let mut out = *m;
+    for r in 0..4 {
+        out[3][r] += m[0][r] * dx;
+    }
+    out
+}
+
+/// Forward, right and up of a camera turned `yaw` degrees from today's view (+z) toward
+/// +x and looking `pitch` degrees down.
+pub fn basis(yaw_deg: f32, pitch_deg: f32) -> (Vec3, Vec3, Vec3) {
+    let (y, p) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+    let f = [y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+    let r = [y.cos(), 0.0, -y.sin()];
+    (f, r, cross(f, r))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// `fov_y_deg`: the vertical field of view.
+    Perspective { fov_y_deg: f32 },
+    Orthographic,
+}
+
+/// The orbit camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoreCamera {
+    /// The point orbited and zoomed toward, voxels (x need not be on the ring's first lap).
+    pub focus: Vec3,
+    /// Degrees from today's view direction (+z) toward +x; any value.
+    pub yaw_deg: f32,
+    /// Degrees below the horizon, held in [PITCH_MIN, PITCH_MAX].
+    pub pitch_deg: f32,
+    /// Perspective: the eye's distance from the focus. Orthographic: the picture's height.
+    /// Voxels, held in [ZOOM_MIN, ZOOM_MAX].
+    pub zoom: f32,
+    pub projection: Projection,
+    /// The max visible level: cells above this y are hidden, and the tops they cut are
+    /// drawn as open tops. `None` shows everything.
+    pub slice: Option<i32>,
+}
+
+impl CoreCamera {
+    pub fn perspective(focus: Vec3, yaw_deg: f32, pitch_deg: f32, fov_y_deg: f32, distance: f32) -> Self {
+        let mut c = Self {
+            focus,
+            yaw_deg,
+            pitch_deg,
+            zoom: distance,
+            projection: Projection::Perspective { fov_y_deg },
+            slice: None,
+        };
+        c.orbit(0.0, 0.0);
+        c.zoom_by(1.0);
+        c
+    }
+
+    /// A perspective camera far enough back that `across` voxels span the picture's width
+    /// at the focus.
+    pub fn framing(focus: Vec3, yaw_deg: f32, pitch_deg: f32, fov_y_deg: f32, across: f32, size: (u32, u32)) -> Self {
+        let aspect = size.0 as f32 / size.1 as f32;
+        let th = (fov_y_deg.to_radians() * 0.5).tan();
+        Self::perspective(focus, yaw_deg, pitch_deg, fov_y_deg, across * 0.5 / (th * aspect))
+    }
+
+    /// An orthographic camera whose picture is `height` voxels tall.
+    pub fn orthographic(focus: Vec3, yaw_deg: f32, pitch_deg: f32, height: f32) -> Self {
+        let mut c = Self {
+            focus,
+            yaw_deg,
+            pitch_deg,
+            zoom: height,
+            projection: Projection::Orthographic,
+            slice: None,
+        };
+        c.orbit(0.0, 0.0);
+        c.zoom_by(1.0);
+        c
+    }
+
+    /// Turn by `dyaw` (kept in [0, 360)) and tilt by `dpitch` (held in its range), degrees.
+    pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw_deg = (self.yaw_deg + dyaw).rem_euclid(360.0);
+        self.pitch_deg = (self.pitch_deg + dpitch).clamp(PITCH_MIN, PITCH_MAX);
+    }
+
+    /// Zoom by `factor` (under 1 moves in), held in its range.
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+    }
+
+    /// Move the focus over the ground: `right` and `forward` voxels as the camera faces.
+    pub fn pan(&mut self, right: f32, forward: f32) {
+        let y = self.yaw_deg.to_radians();
+        self.focus[0] += right * y.cos() + forward * y.sin();
+        self.focus[2] += -right * y.sin() + forward * y.cos();
+    }
+
+    /// A drag of `(dx, dy)` pixels on a `size` picture: the ground at the focus follows the
+    /// cursor.
+    pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
+        let per_px = self.picture_height() / size.1 as f32;
+        let tilt = self.pitch_deg.to_radians().sin().max(0.05);
+        self.pan(-dx * per_px, dy * per_px / tilt);
+    }
+
+    /// Hide everything above level `level` (a y), or show all (`None`).
+    pub fn set_slice(&mut self, level: Option<i32>) {
+        self.slice = level;
+    }
+
+    /// Keep the focus on the ring's first lap, `width` voxels round: the shift applied to x.
+    pub fn wrap(&mut self, width: u32) -> f32 {
+        let w = width as f32;
+        let shift = (self.focus[0] / w).floor() * w;
+        self.focus[0] -= shift;
+        shift
+    }
+
+    /// The picture's height at the focus, voxels.
+    pub fn picture_height(&self) -> f32 {
+        match self.projection {
+            Projection::Perspective { fov_y_deg } => 2.0 * self.zoom * (fov_y_deg.to_radians() * 0.5).tan(),
+            Projection::Orthographic => self.zoom,
+        }
+    }
+
+    pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
+        basis(self.yaw_deg, self.pitch_deg)
+    }
+
+    /// The perspective eye; for an orthographic camera, the centre of the plane its rays
+    /// start from (well clear of the world).
+    pub fn eye(&self) -> Vec3 {
+        let (f, _, _) = self.basis();
+        let back = match self.projection {
+            Projection::Perspective { .. } => self.zoom,
+            Projection::Orthographic => 600.0,
+        };
+        add(self.focus, scale(f, -back))
+    }
+
+    /// The view at `size` pixels.
+    pub fn view(&self, size: (u32, u32)) -> CoreView {
+        let (f, r, u) = self.basis();
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let aspect = w / h;
+        let eye = self.eye();
+        match self.projection {
+            Projection::Perspective { fov_y_deg } => {
+                let th = (fov_y_deg.to_radians() * 0.5).tan();
+                let reach = self.zoom + REACH_PAST_FOCUS;
+                let rays = RayMap {
+                    origin: eye,
+                    origin_x: [0.0; 3],
+                    origin_y: [0.0; 3],
+                    dir: add(add(f, scale(r, -th * aspect)), scale(u, th)),
+                    dir_x: scale(r, 2.0 * th * aspect / w),
+                    dir_y: scale(u, -2.0 * th / h),
+                    reach,
+                };
+                // clip = (r.(P-E) / (th aspect), u.(P-E) / th, A z + B, z), z = f.(P-E).
+                let (a, b) = (reach / (reach - NEAR), -reach * NEAR / (reach - NEAR));
+                let sx = 1.0 / (th * aspect);
+                let sy = 1.0 / th;
+                let rows = [scale(r, sx), scale(u, sy), scale(f, a), f];
+                let consts = [-sx * dot(r, eye), -sy * dot(u, eye), -a * dot(f, eye) + b, -dot(f, eye)];
+                CoreView {
+                    rays,
+                    forward: f,
+                    view_proj: from_rows(rows, consts),
+                    slice: self.slice,
+                }
+            }
+            Projection::Orthographic => {
+                let half_h = self.zoom * 0.5;
+                let half_w = half_h * aspect;
+                let origin = add(add(eye, scale(r, -half_w)), scale(u, half_h));
+                let rays = RayMap {
+                    origin,
+                    origin_x: scale(r, 2.0 * half_w / w),
+                    origin_y: scale(u, -2.0 * half_h / h),
+                    dir: f,
+                    dir_x: [0.0; 3],
+                    dir_y: [0.0; 3],
+                    reach: 600.0 + REACH_PAST_FOCUS,
+                };
+                CoreView::parallel(rays, self.slice, size)
+            }
+        }
+    }
+}
+
+fn from_rows(rows: [Vec3; 4], consts: [f32; 4]) -> Mat4 {
+    let mut m = [[0.0; 4]; 4];
+    for (ri, (row, k)) in rows.iter().zip(consts).enumerate() {
+        for c in 0..3 {
+            m[c][ri] = row[c];
+        }
+        m[3][ri] = k;
+    }
+    m
+}
+
+/// One pixel's ray as a linear map of its position `q`: origin `origin + q.x origin_x +
+/// q.y origin_y`, direction `dir + q.x dir_x + q.y dir_y` (unnormalised), voxels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayMap {
+    pub origin: Vec3,
+    pub origin_x: Vec3,
+    pub origin_y: Vec3,
+    pub dir: Vec3,
+    pub dir_x: Vec3,
+    pub dir_y: Vec3,
+    /// The longest ray, voxels.
+    pub reach: f32,
+}
+
+impl RayMap {
+    pub fn at(&self, q: [f32; 2]) -> (Vec3, Vec3) {
+        let o = add(add(self.origin, scale(self.origin_x, q[0])), scale(self.origin_y, q[1]));
+        let d = add(add(self.dir, scale(self.dir_x, q[0])), scale(self.dir_y, q[1]));
+        (o, normalize(d))
+    }
+}
+
+/// What the GPU draws from: the rays, the forward axis (for view depth), the
+/// view-projection (wgpu clip space, z 0..1), and the slicer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoreView {
+    pub rays: RayMap,
+    pub forward: Vec3,
+    pub view_proj: Mat4,
+    pub slice: Option<i32>,
+}
+
+impl CoreView {
+    /// A view whose rays are parallel (orthographic, or today's oblique projection): the
+    /// view-projection is the inverse of `[origin_x | origin_y | dir]`.
+    pub fn parallel(rays: RayMap, slice: Option<i32>, size: (u32, u32)) -> Self {
+        let d = normalize(rays.dir);
+        let rays = RayMap { dir: d, ..rays };
+        let (a, b, c) = (rays.origin_x, rays.origin_y, d);
+        // Rows of the inverse of the matrix whose columns are a, b, c.
+        let det = dot(a, cross(b, c));
+        let inv = [scale(cross(b, c), 1.0 / det), scale(cross(c, a), 1.0 / det), scale(cross(a, b), 1.0 / det)];
+        let o = rays.origin;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        // q.x, q.y and t of point P: inv (P - o). ndc.x = 2 q.x / w - 1, ndc.y = 1 - 2 q.y / h,
+        // z = t / reach.
+        let rows = [scale(inv[0], 2.0 / w), scale(inv[1], -2.0 / h), scale(inv[2], 1.0 / rays.reach), [0.0; 3]];
+        let consts = [
+            -2.0 / w * dot(inv[0], o) - 1.0,
+            2.0 / h * dot(inv[1], o) + 1.0,
+            -dot(inv[2], o) / rays.reach,
+            1.0,
+        ];
+        Self {
+            rays,
+            forward: d,
+            view_proj: from_rows(rows, consts),
+            slice,
+        }
+    }
+
+    /// Today's oblique projection (`crate::voxel::slab_hit`), pixel for pixel: picture
+    /// pixel q is raster pixel `(x0, y0) + q / zoom` of a renderer at `s` px a voxel and
+    /// `rise` px a voxel of depth, its rows from `base`.
+    pub fn oblique(s: u32, rise: u32, base: i32, x0: f32, y0: f32, zoom: f32, size: (u32, u32)) -> Self {
+        let (s, rise) = (s as f32, rise as f32);
+        let rays = RayMap {
+            origin: [x0 / s, (base as f32 - y0 + rise) / s, -1.0],
+            origin_x: [1.0 / (s * zoom), 0.0, 0.0],
+            origin_y: [0.0, -1.0 / (s * zoom), 0.0],
+            dir: [0.0, -rise / s, 1.0],
+            dir_x: [0.0; 3],
+            dir_y: [0.0; 3],
+            reach: 4000.0,
+        };
+        Self::parallel(rays, None, size)
+    }
+
+    /// Where world point `p` lands: pixel x, pixel y (y down) and clip depth, or `None`
+    /// behind the camera.
+    pub fn project(&self, p: Vec3, size: (u32, u32)) -> Option<[f32; 3]> {
+        let c = transform(&self.view_proj, p, 1.0);
+        if c[3] <= 0.0 {
+            return None;
+        }
+        let n = [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
+        Some([(n[0] * 0.5 + 0.5) * size.0 as f32, (0.5 - n[1] * 0.5) * size.1 as f32, n[2]])
+    }
+
+    /// The highest visible level plus one in a world `height` tall.
+    pub fn visible_top(&self, height: u32) -> i32 {
+        visible_top(self.slice, height)
+    }
+}
+
+/// The slicer: cells at y >= this are hidden. `slice` is the highest visible level.
+pub fn visible_top(slice: Option<i32>, height: u32) -> i32 {
+    match slice {
+        None => height as i32,
+        Some(level) => (level + 1).clamp(1, height as i32),
+    }
+}
+
+/// The distance along ray `(o, d)` (d unit) to its nearest approach to `p`.
+#[cfg(test)]
+fn along(o: Vec3, d: Vec3, p: Vec3) -> (f32, f32) {
+    let t = dot(sub(p, o), d);
+    let off = sub(add(o, scale(d, t)), p);
+    (t, dot(off, off).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    fn round_trip(view: &CoreView, p: Vec3) {
+        let q = view.project(p, SIZE).expect("in front");
+        let (o, d) = view.rays.at([q[0], q[1]]);
+        let (t, miss) = along(o, d, p);
+        assert!(t > 0.0, "point behind the ray's origin: t {t}");
+        assert!(miss < 1e-2 * (1.0 + t / 100.0), "ray through the projected pixel misses by {miss}");
+        // Clip depth rises with distance.
+        let far = view.project(add(p, scale(view.forward, 10.0)), SIZE).unwrap();
+        assert!(far[2] > q[2] && q[2] > 0.0 && far[2] < 1.0, "depth {} -> {}", q[2], far[2]);
+    }
+
+    #[test]
+    fn perspective_rays_pass_through_projected_points() {
+        let cam = CoreCamera::perspective([100.0, 40.0, 50.0], 35.0, 35.0, 35.0, 180.0);
+        let view = cam.view(SIZE);
+        for p in [[100.0, 40.0, 50.0], [80.0, 30.0, 70.0], [130.0, 55.0, 30.0]] {
+            round_trip(&view, p);
+        }
+        // The focus lands mid-picture.
+        let q = view.project(cam.focus, SIZE).unwrap();
+        assert!((q[0] - 960.0).abs() < 0.05 && (q[1] - 540.0).abs() < 0.05, "{q:?}");
+    }
+
+    #[test]
+    fn orthographic_and_oblique_rays_pass_through_projected_points() {
+        for yaw in [0.0, 90.0, 215.0] {
+            let view = CoreCamera::orthographic([300.0, 40.0, 50.0], yaw, 50.0, 90.0).view(SIZE);
+            round_trip(&view, [310.0, 30.0, 45.0]);
+        }
+        let ob = CoreView::oblique(4, 2, 700, 100.0, 50.0, 2.0, SIZE);
+        round_trip(&ob, [40.0, 60.0, 30.0]);
+    }
+
+    #[test]
+    fn oblique_view_lands_on_todays_rows() {
+        // Raster pixel (px, py) at slab z shows height (base - z rise - py) / s.
+        let (s, rise, base) = (4u32, 2u32, 700i32);
+        let view = CoreView::oblique(s, rise, base, 0.0, 0.0, 1.0, SIZE);
+        let (z, qx, qy) = (7.0f32, 10.5f32, 300.5f32);
+        let p = [qx / s as f32, (base as f32 - z * rise as f32 - qy) / s as f32, z];
+        let q = view.project(p, SIZE).unwrap();
+        assert!((q[0] - qx).abs() < 1e-3 && (q[1] - qy).abs() < 1e-3, "{q:?}");
+    }
+
+    #[test]
+    fn orbit_wraps_yaw_and_holds_pitch_and_zoom() {
+        let mut cam = CoreCamera::perspective([0.0; 3], 350.0, 30.0, 35.0, 100.0);
+        cam.orbit(20.0, 200.0);
+        assert!((cam.yaw_deg - 10.0).abs() < 1e-4 && cam.pitch_deg == PITCH_MAX);
+        cam.orbit(-30.0, -200.0);
+        assert!((cam.yaw_deg - 340.0).abs() < 1e-4 && cam.pitch_deg == PITCH_MIN);
+        cam.zoom_by(1e-6);
+        assert_eq!(cam.zoom, ZOOM_MIN);
+    }
+
+    #[test]
+    fn a_drag_moves_the_focus_with_the_cursor() {
+        // Looking straight down, a drag right by a picture's width moves the ground under
+        // the cursor that far: the focus goes the other way by the picture's width in voxels.
+        let mut cam = CoreCamera::orthographic([50.0, 10.0, 50.0], 90.0, 90.0, 54.0);
+        cam.pan_pixels(1920.0, 0.0, SIZE);
+        let moved = sub(cam.focus, [50.0, 10.0, 50.0]);
+        let (_, r, _) = cam.basis();
+        assert!((dot(moved, r) + 96.0).abs() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn wrapping_the_ring_moves_the_picture_by_whole_laps() {
+        let mut cam = CoreCamera::perspective([-30.0, 40.0, 50.0], 120.0, 40.0, 35.0, 150.0);
+        let old = cam.view(SIZE);
+        let before = old.project([-25.0, 35.0, 52.0], SIZE).unwrap();
+        let shift = cam.wrap(640);
+        assert_eq!(shift, -640.0);
+        assert!((0.0..640.0).contains(&cam.focus[0]));
+        let after = cam.view(SIZE).project([615.0, 35.0, 52.0], SIZE).unwrap();
+        assert!((before[0] - after[0]).abs() < 1e-2 && (before[1] - after[1]).abs() < 1e-2);
+        // The previous view-projection carried across the wrap lands the point where it was.
+        let carried = shifted_x(&old.view_proj, shift);
+        let c = transform(&carried, [615.0, 35.0, 52.0], 1.0);
+        let px = (c[0] / c[3] * 0.5 + 0.5) * SIZE.0 as f32;
+        assert!((px - before[0]).abs() < 1e-2, "{px} vs {}", before[0]);
+    }
+
+    #[test]
+    fn the_slicer_hides_whole_levels_and_keeps_one() {
+        assert_eq!(visible_top(None, 128), 128);
+        assert_eq!(visible_top(Some(40), 128), 41);
+        assert_eq!(visible_top(Some(-5), 128), 1);
+        assert_eq!(visible_top(Some(500), 128), 128);
+    }
+}
