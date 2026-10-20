@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "voxel_export"
 test = true
 
+[[example]]
+name = "rtx_trial"
+required-features = ["rtx-trial"]
+
 [features]
 # `examples/pack_profile.rs`'s per-phase pack times. Off, the phase marks compile to
 # nothing (`sink/gpu/pack_timer.rs`).
@@ -25,6 +29,9 @@ pack-profile = []
 # wgpu's internal resource and memory counters, for the GPU memory probe in
 # `sink/gpu/hosted.rs` (diagnostics only).
 gpu-counters = ["cubarium-gpu/counters"]
+# RTX-TRIAL (2026-10-20): hardware ray queries for the render core, on a headless device of
+# its own (`examples/rtx_trial.rs`); off by default.
+rtx-trial = ["cubarium-gpu/rtx-trial", "gpu-counters"]
 
 [dependencies]
 # Byte views of `Pod` data with no `unsafe` (the pack's terrain compare).

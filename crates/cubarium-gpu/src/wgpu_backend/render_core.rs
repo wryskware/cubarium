@@ -26,6 +26,8 @@
 
 pub mod camera;
 pub mod life;
+#[cfg(feature = "rtx-trial")]
+pub mod rtx;
 pub mod sky;
 
 use anyhow::{Context, Result, ensure};
@@ -192,6 +194,15 @@ struct Bricks {
     build2: wgpu::BindGroup,
 }
 
+/// A trial's own primary and refine pipelines and the bind group (3) they add, drawn in
+/// the core's passes in place of its own (RTX-TRIAL's hook).
+#[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+struct PassOverride {
+    primary: wgpu::ComputePipeline,
+    refine: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+}
+
 pub struct RenderCore {
     world_size: (u32, u32, u32),
     primary: wgpu::ComputePipeline,
@@ -204,6 +215,9 @@ pub struct RenderCore {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
+    #[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+    cam_layout: wgpu::BindGroupLayout,
+    pass_override: Option<PassOverride>,
     cam_buffer: wgpu::Buffer,
     post_buffer: wgpu::Buffer,
     region_buffer: wgpu::Buffer,
@@ -601,7 +615,8 @@ impl RenderCore {
 
         let dims1 = (ceil_div(p.width, 4), ceil_div(p.height, 4), ceil_div(p.depth, 4));
         let dims2 = (ceil_div(dims1.0, 4), ceil_div(dims1.1, 4), ceil_div(dims1.2, 4));
-        let brick_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        // COPY_SRC: the RTX trial reads the bricks back for its acceleration structures.
+        let brick_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
         let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let l2 = image(gpu, "core bricks 16", dims2, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let build1 = group(gpu, "core bricks 1", &build1_layout, &[
@@ -663,6 +678,8 @@ impl RenderCore {
             refine_layout,
             flag_layout,
             resolve_layout,
+            cam_layout,
+            pass_override: None,
             cam_buffer,
             post_buffer,
             region_buffer,
@@ -978,16 +995,23 @@ impl RenderCore {
                 f.stamp(encoder, i);
             }
         };
+        let (primary, refine, extra) = match &self.pass_override {
+            Some(o) => (&o.primary, &o.refine, Some(&o.group)),
+            None => (&self.primary, &self.refine, None),
+        };
         stamp(encoder, 0);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core primary"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.primary);
+            pass.set_pipeline(primary);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
             pass.set_bind_group(2, &t.primary_group, &[]);
+            if let Some(g) = extra {
+                pass.set_bind_group(3, g, &[]);
+            }
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 1);
@@ -1006,10 +1030,13 @@ impl RenderCore {
                 label: Some("core refine"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.refine);
+            pass.set_pipeline(refine);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
             pass.set_bind_group(2, &t.refine_group, &[]);
+            if let Some(g) = extra {
+                pass.set_bind_group(3, g, &[]);
+            }
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
         stamp(encoder, 3);

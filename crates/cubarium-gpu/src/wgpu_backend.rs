@@ -110,6 +110,15 @@ pub struct Gpu {
     creations: Creations,
 }
 
+/// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
+/// ([`Gpu::open_ray_query_trial`]).
+#[derive(Default)]
+struct DeviceExtras {
+    features: wgpu::Features,
+    experimental: wgpu::ExperimentalFeatures,
+    acceleration_structures: bool,
+}
+
 static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Keep rendering on the host's adapter when possible. `CUBARIUM_GPU` takes priority.
@@ -179,6 +188,7 @@ impl Gpu {
             backends,
             Some(&surface),
             directory,
+            DeviceExtras::default(),
         ))?;
         Ok((gpu, surface))
     }
@@ -186,7 +196,24 @@ impl Gpu {
     async fn open_async(directory: Option<std::path::PathBuf>) -> Result<Self> {
         let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         let backends = descriptor.backends;
-        Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory).await
+        Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory, DeviceExtras::default()).await
+    }
+
+    /// RTX-TRIAL's own headless Vulkan device (Wrysk, 2026-10-20): the only device that asks
+    /// for `EXPERIMENTAL_RAY_QUERY` and the acceleration-structure limits. Every other device
+    /// (the shared hosted one, the walk's, the Godot app's) is opened as before. Built only
+    /// with the `rtx-trial` feature, which is off by default.
+    #[cfg(feature = "rtx-trial")]
+    pub fn open_ray_query_trial() -> Result<Self> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.backends = wgpu::Backends::VULKAN;
+        let backends = descriptor.backends;
+        let extras = DeviceExtras {
+            features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            experimental: crate::rtx_token::experimental_features(),
+            acceleration_structures: true,
+        };
+        pollster::block_on(Self::open_instance(wgpu::Instance::new(descriptor), backends, None, None, extras))
     }
 
     async fn open_instance(
@@ -194,6 +221,7 @@ impl Gpu {
         backends: wgpu::Backends,
         surface: Option<&wgpu::Surface<'_>>,
         cache_directory: Option<std::path::PathBuf>,
+        extras: DeviceExtras,
     ) -> Result<Self> {
         let preferred = if let Some(name) = preferred_device() {
             let name = name.to_lowercase();
@@ -226,6 +254,12 @@ impl Gpu {
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
                 | wgpu::Features::PIPELINE_CACHE);
+        ensure!(
+            adapter.features().contains(extras.features),
+            "{name} lacks {:?}",
+            extras.features - adapter.features()
+        );
+        let required_features = required_features | extras.features;
         // Portable defaults cover our 4096x2048 figure atlas, <=4 MiB storage
         // records, <=4 KiB uniforms, six storage buffers and four attachments.
         // Figure composites add four images to the world's seventeen; plants
@@ -241,12 +275,18 @@ impl Gpu {
             },
             ..wgpu::Limits::default().using_resolution(adapter.limits())
         };
+        let required_limits = if extras.acceleration_structures {
+            required_limits.using_acceleration_structure_values(adapter.limits())
+        } else {
+            required_limits
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Cubarium"),
                 required_features,
                 required_limits,
                 memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: extras.experimental,
                 ..Default::default()
             })
             .await
