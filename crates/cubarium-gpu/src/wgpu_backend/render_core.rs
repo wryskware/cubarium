@@ -33,6 +33,7 @@ pub mod life;
 #[cfg(feature = "rtx-trial")]
 pub mod rtx;
 pub mod sky;
+pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
 
@@ -330,6 +331,8 @@ pub struct RenderCore {
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
+    /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
+    sky_cut: skycut::SkyCut,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -342,7 +345,10 @@ enum MeshStale {
     All,
 }
 
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
+/// `rcore.wgsl`'s `CoreCam` block, bytes: the one size every primary binds and writes (the
+/// mesh primary's own camera buffer too; `core_cam_matches_the_shader` checks it against the
+/// shader's struct).
+pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
@@ -510,6 +516,7 @@ pub struct CorePipelines {
     life: life::LifePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`].
     mesh: super::mesh_core::MeshPipelines,
+    sky_cut: skycut::SkyCutPipelines,
 }
 
 impl CorePipelines {
@@ -590,6 +597,7 @@ impl CorePipelines {
             entry(0, uniform(false), CS),
             entry(1, uint3d(), CS),
             entry(2, uint3d(), CS),
+            skycut::layout_entry(CS),
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
@@ -694,6 +702,7 @@ impl CorePipelines {
         let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
+        let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &source, &constants))?;
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
         let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
@@ -756,6 +765,7 @@ impl CorePipelines {
             sky,
             life,
             mesh,
+            sky_cut,
         })
     }
 }
@@ -801,6 +811,7 @@ impl RenderCore {
             region_layout,
             sky: sky_pipes,
             mesh: mesh_pipes,
+            sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
         let sky = sky::CoreSky::new(gpu, &sky_pipes);
@@ -846,10 +857,12 @@ impl RenderCore {
                 size: wgpu::BufferSize::new(48),
             }),
         )]);
+        let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, (&l1.view, &l2.view))?;
         let cam_group = group(gpu, "core camera", &cam_layout, &[
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
             (2, wgpu::BindingResource::TextureView(&l2.view)),
+            (skycut::BINDING, sky_cut.binding()),
         ]);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
@@ -857,7 +870,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view))?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
@@ -900,6 +913,7 @@ impl RenderCore {
             mesh: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
+            sky_cut,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -958,6 +972,8 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
+        // SKY-CUT: the slicer's fan follows the terrain.
+        self.sky_cut.invalidate();
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -1021,7 +1037,7 @@ impl RenderCore {
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
-            self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, self.mesh_pipes.clone())?);
+            self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
             self.mesh_stale = MeshStale::Fresh;
             return Ok(());
         }
@@ -1041,6 +1057,12 @@ impl RenderCore {
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
+    }
+
+    /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
+    /// world over these bricks, and its switch to the per-pixel reference.
+    pub fn sky_cut(&self) -> &skycut::SkyCut {
+        &self.sky_cut
     }
 
     /// What the sky passes draw from the next frame on ([`sky`]).
@@ -1248,6 +1270,7 @@ impl RenderCore {
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
@@ -1276,6 +1299,7 @@ impl RenderCore {
             Some(o) => (&o.primary, &o.refine, Some(&o.group)),
             None => (&self.primary, &self.refine, None),
         };
+        self.sky_cut.ensure(gpu, encoder, world, top as u32, look.skip);
         stamp(encoder, 0);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -1590,6 +1614,23 @@ mod tests {
         validate(super::POST);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
+    }
+
+    /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a
+    /// field added to `CoreCam` must grow it, or the bind fails at draw time.
+    #[test]
+    fn core_cam_matches_the_shader() {
+        let source = super::source().unwrap();
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).unwrap();
+        let (cam, _) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("CoreCam"))
+            .expect("rcore.wgsl declares CoreCam");
+        assert_eq!(u64::from(layouter[cam].size), super::CAM_BYTES);
     }
 }
 

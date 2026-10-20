@@ -67,6 +67,9 @@ struct CoreCam {
 @group(1) @binding(0) var<uniform> cam: CoreCam;
 @group(1) @binding(1) var brick1: texture_3d<u32>;   // 4^3 cells a texel
 @group(1) @binding(2) var brick2: texture_3d<u32>;   // 16^3
+// SKY-CUT: the slicer's sky fan per cell (`rcore_skycut.wgsl`, `render_core/skycut.rs`).
+// A storage buffer, not an image: the passes are at the device's 21 sampled images a stage.
+@group(1) @binding(9) var<storage, read> skyCut: array<f32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
@@ -401,7 +404,16 @@ fn rcSky(o: vec3<i32>) -> f32 {
     if (o.y >= TOP || o.z >= D) { return 1.0; }
     let plane = skyOpen(o.x, o.y, o.z);
     if (TOP >= H || plane >= 1.0) { return plane; }
-    return min(plane + rcSkyCut(o) * (1.0 - u.clock.w), 1.0);
+    return min(plane + rcSkyCutAt(o) * (1.0 - u.clock.w), 1.0);
+}
+
+// `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
+// where the image holds a negative value (the per-pixel reference) or not this cell.
+fn rcSkyCutAt(o: vec3<i32>) -> f32 {
+    if (o.y < 0 || o.z < 0) { return rcSkyCut(o); }
+    let v = skyCut[(u32(o.z) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
+    if (v < 0.0) { return rcSkyCut(o); }
+    return v;
 }
 
 // One ray of the sky plane's fan from `p`: `VoxelView::sky_visibility`'s quarter-voxel march

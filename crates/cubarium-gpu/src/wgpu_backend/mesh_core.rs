@@ -35,13 +35,15 @@ use super::render_core::{CoreLook, CoreView, EdgeRules, Mat4, TileBox};
 use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use mesher::{CHUNK, ChunkMesh, Solid};
+use super::render_core::skycut::SkyCut;
 
 /// Quads a draw can hold: the shared index pattern is u16.
 const MAX_QUADS: u32 = 16384;
 const LAP_STRIDE: u64 = 256;
 /// Ring laps drawn, either side of the first.
 const LAPS: i32 = 16;
-const CAM_BYTES: u64 = 7 * 16 + 64 + 48;
+/// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
+use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
@@ -245,6 +247,9 @@ pub struct MeshCore {
     volume: wgpu::Texture,
     cam_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
+    /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
+    /// keeps it current when this draws into the core's targets).
+    sky_cut: SkyCut,
     resolve: wgpu::RenderPipeline,
     resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
@@ -506,12 +511,17 @@ fn ccw(view: &CoreView) -> bool {
     det > 0.0
 }
 
-/// The render core's camera layout (`rcore.wgsl`'s group 1: the camera block and the two
-/// brick levels), for a mesh core drawn on its own.
+/// The render core's camera layout (`rcore.wgsl`'s group 1: the camera block, the two
+/// brick levels and SKY-CUT's per-cell sky fan), for a mesh core drawn on its own.
 fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     let d3 = texture(wgpu::TextureSampleType::Uint, false, wgpu::TextureViewDimension::D3);
     let cs = wgpu::ShaderStages::COMPUTE;
-    layout(gpu, "mesh shade camera", &[entry(0, uniform(false), cs), entry(1, d3, cs), entry(2, d3, cs)])
+    layout(gpu, "mesh shade camera", &[
+        entry(0, uniform(false), cs),
+        entry(1, d3, cs),
+        entry(2, d3, cs),
+        super::render_core::skycut::layout_entry(cs),
+    ])
 }
 
 /// The mesh primary's shader pipelines and layouts (MESH-PRIMARY): built once a device and
@@ -829,20 +839,27 @@ impl MeshPipelines {
 impl MeshCore {
     /// Meshes for `renderer`'s world, which must have finished a frame; `bricks` are the
     /// render core's ([`super::render_core::RenderCore::bricks`]), which the sun march skips
-    /// empty space over.
-    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView)) -> Result<Self> {
+    /// empty space over, and `sky_cut` the slicer's per-cell sky fan over them
+    /// ([`super::render_core::RenderCore::sky_cut`]).
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView), sky_cut: &SkyCut) -> Result<Self> {
         let p = renderer.params();
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
         // Its own camera layout, as the core's (`rcore.wgsl`'s group 1), when drawn alone.
         let cam_layout = core_cam_layout(gpu);
         let pipes = MeshPipelines::build(gpu, renderer.world_layout(), &cam_layout, super::render_core::CorePipelines::spec_of(&p), false)?;
-        Self::with_pipelines(gpu, renderer, bricks, pipes)
+        Self::with_pipelines(gpu, renderer, bricks, sky_cut, pipes)
     }
 
     /// [`Self::new`] with pipelines compiled ahead ([`MeshPipelines::build`]; the render
     /// core's, whose camera layout they share, MESH-PRIMARY): the volume is read back and
     /// meshed here.
-    pub fn with_pipelines(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView), pipes: MeshPipelines) -> Result<Self> {
+    pub fn with_pipelines(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &SkyCut,
+        pipes: MeshPipelines,
+    ) -> Result<Self> {
         let started = Instant::now();
         let p = renderer.params();
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
@@ -872,6 +889,7 @@ impl MeshCore {
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(bricks.0)),
             (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (super::render_core::skycut::BINDING, sky_cut.binding()),
         ]);
 
         let resolve_layout = layout(gpu, "mesh resolve", &[entry(
@@ -951,6 +969,7 @@ impl MeshCore {
             }),
             cam_buffer,
             cam_group,
+            sky_cut: sky_cut.clone(),
             resolve,
             resolve_layout,
             targets: None,
@@ -1600,10 +1619,9 @@ impl MeshCore {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY's haze block: today's haze by world z (the mesh study draws no sky passes),
-        // and RC-WATER's switches: no water (the study's is the core's).
-        for x in [0.0f32; 8] {
-            block.extend_from_slice(&x.to_le_bytes());
-        }
+        // RC-WATER's switches: no water (the study's is the core's), and whatever CoreCam
+        // holds after them: zero.
+        block.resize(CAM_BYTES as usize, 0);
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         self.prev_view_proj = Some(view.view_proj);
         let prep = self.prepare(gpu, view, samples, shadows)?;
@@ -1623,6 +1641,7 @@ impl MeshCore {
             motion_group: &t.motion_group,
             list: &t.list,
         };
+        self.sky_cut.ensure(gpu, encoder, world, top, look.skip);
         self.encode(encoder, &prep, samples, shadows, size, world, &self.cam_group, groups, &stamp);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

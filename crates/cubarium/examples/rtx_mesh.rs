@@ -376,7 +376,7 @@ fn main() -> Result<()> {
     let mut core = RenderCore::new(&gpu, vol.renderer_parts().1)?;
     // The core as the mesh path draws: no sky passes, today's haze by world z.
     core.set_sky(SkyLook { on: false, haze: HazeRule::WorldZ, ..SkyLook::default() });
-    let mut mesh = MeshCore::new(&gpu, vol.renderer_parts().1, core.bricks())?;
+    let mut mesh = MeshCore::new(&gpu, vol.renderer_parts().1, core.bricks(), core.sky_cut())?;
     let st = mesh.stats();
     run.note(format!(
         "meshes: built in {:.1} ms, {} chunks ({} with faces), {} quads = {} triangles; vertices {:.1} MB in a {:.1} MB pool",
