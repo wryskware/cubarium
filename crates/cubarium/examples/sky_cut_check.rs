@@ -3,7 +3,7 @@
 //! render core's rays and the mesh raster at 4x, as the core's primary and on its own), at the
 //! bake-off's b-slice view.
 //!
-//! `sky_cut_check OUT CONFIG WORLD FX FY FZ`
+//! `sky_cut_check OUT CONFIG WORLD FX FY FZ [W H]`
 //!
 //! WORLD is a `cubarium_voxel_sim::saved` world; (FX, FY, FZ) the focus voxel (the bake-off's
 //! study focus; the slicer sits four levels under it). Writes `OUT/sky-cut.txt` (pixels that
@@ -23,7 +23,12 @@ use cubarium_gpu::wgpu_backend::render_core::{
 };
 use cubarium_voxel_sim::{Sim, SimConfig};
 
-const SIZE: (u32, u32) = (1920, 1080);
+/// The picture's size: 1920x1080 unless `W H` follow the focus (a small run first).
+static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+fn size() -> (u32, u32) {
+    *SIZE.get_or_init(|| (1920, 1080))
+}
 const FOV: f32 = 35.0;
 const RUNS: usize = 5;
 
@@ -71,7 +76,7 @@ impl Out {
         self.log.push('\n');
     }
     fn png(&self, name: &str, rgba: &[u8]) -> Result<()> {
-        cubarium_gpu::target::write_png(&self.dir.join("panels").join(format!("{name}.png")), SIZE.0, SIZE.1, rgba)
+        cubarium_gpu::target::write_png(&self.dir.join("panels").join(format!("{name}.png")), size().0, size().1, rgba)
     }
 }
 
@@ -86,7 +91,7 @@ impl Draw for Core<'_> {
     fn draw(&mut self, sink: &VoxelGpuSink, view: &CoreView) -> Result<(Vec<u8>, f64)> {
         let (gpu, renderer) = sink.renderer_parts();
         self.0.reset_history();
-        let (rgba, t) = self.0.render(gpu, renderer, view, self.1, SIZE)?;
+        let (rgba, t) = self.0.render(gpu, renderer, view, self.1, size())?;
         Ok((rgba, t.map_or(f64::NAN, |t| t.frame())))
     }
 }
@@ -96,7 +101,7 @@ impl Draw for Mesh<'_> {
     fn draw(&mut self, sink: &VoxelGpuSink, view: &CoreView) -> Result<(Vec<u8>, f64)> {
         let (gpu, renderer) = sink.renderer_parts();
         self.0.reset_history();
-        let (rgba, t) = self.0.render(gpu, renderer, view, TERRAIN, 4, true, SIZE)?;
+        let (rgba, t) = self.0.render(gpu, renderer, view, TERRAIN, 4, true, size())?;
         Ok((rgba, t.map_or(f64::NAN, |t| t.total())))
     }
 }
@@ -145,6 +150,9 @@ fn main() -> Result<()> {
     let mut out = Out { dir: dir.clone(), log: String::new() };
     let config = PathBuf::from(&a[1]);
     let focus: [f32; 3] = [a[3].parse()?, a[4].parse()?, a[5].parse()?];
+    if a.len() >= 8 {
+        SIZE.set((a[6].parse()?, a[7].parse()?)).ok();
+    }
     let text = std::fs::read_to_string(&config).with_context(|| format!("{}", config.display()))?;
     let cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
     let s = cubarium_voxel_sim::saved::load(Path::new(&a[2]), &[]).map_err(anyhow::Error::msg)?;
@@ -178,10 +186,10 @@ fn main() -> Result<()> {
         (core, mesh)
     };
 
-    let mut cam = CoreCamera::framing(focus, 35.0, 35.0, FOV, 120.0, SIZE);
+    let mut cam = CoreCamera::framing(focus, 35.0, 35.0, FOV, 120.0, size());
     let level = focus[1] as i32 - 4;
     cam.set_slice(Some(level));
-    let view = cam.view(SIZE);
+    let view = cam.view(size());
     out.note(format!("b-slice: focus {focus:?}, slicer at level {level}"));
     let cut = core.sky_cut().clone();
     arm(&mut out, &vol, &cut, &mut Core(&mut core, TERRAIN), "core-terrain", &view)?;
@@ -197,7 +205,7 @@ fn main() -> Result<()> {
     let mut steps = Vec::new();
     for l in (level - 8..=level + 8).step_by(2) {
         cam.set_slice(Some(l));
-        core.render(gpu, renderer, &cam.view(SIZE), TERRAIN, SIZE)?;
+        core.render(gpu, renderer, &cam.view(size()), TERRAIN, size())?;
         steps.push((l, core.sky_cut().last_rebuild_ms(gpu).unwrap_or(f64::NAN)));
     }
     out.note(format!(
@@ -212,7 +220,7 @@ fn main() -> Result<()> {
         let x = focus[0] as u32 + 16 * i;
         let z = (focus[2] as u32).min(p.depth - 16);
         core.update_tiles(gpu, &[TileBox { x: x..x + 16, z: z..z + 16 }])?;
-        core.render(gpu, renderer, &cam.view(SIZE), TERRAIN, SIZE)?;
+        core.render(gpu, renderer, &cam.view(size()), TERRAIN, size())?;
         digs.push(core.sky_cut().last_rebuild_ms(gpu).unwrap_or(f64::NAN));
     }
     out.note(format!("rebuild after a dirty tile (whole image): median {:.2} ms GPU of {:?}", median(digs.clone()), digs));
