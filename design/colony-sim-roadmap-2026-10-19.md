@@ -439,6 +439,15 @@ Asked one at a time; recommendations are provisional.
   later; design/backlog.md §17). Wrysk: "the new large colony maps might want to have more than one
   spring and with different or smaller volumes that trickle into a larger river/ lake system." A
   leaning for the 512²+ generator.
+- **Q7, first experience (2026-10-19): a finite scenario ("get the colony through its first dry
+  season, then keep playing"), pausing on close, as the demo.** Wrysk: "yeah that sounds fine. its not
+  enough for a real game but its enough for a demo. i would try to make the scenario more complex. in
+  particular i like timberborn's progression but would be cool if we can find a way to keep engagement
+  after the scenario without just becoming a sandbox. and id tune the default difficulty more towards
+  playing timberborn on hard more. even something like frostpunk could be a good influence to draw from
+  with the psychological and societal aspect later." So: the demo scenario is richer than one squeeze;
+  Timberborn's progression is the model; engagement after the scenario must not collapse into a sandbox;
+  default difficulty like Timberborn on hard; Frostpunk's psychological and societal layer later.
 
 ## 9. Risks, and what not to build
 
