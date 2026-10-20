@@ -37,9 +37,10 @@ use std::collections::VecDeque;
 use crate::{Config, Material};
 
 /// The most edits the ring keeps (a cache size). A reader further behind than this rebuilds
-/// globally. 24 bytes an entry, so 192 KiB when full; a dig order of more cells than this is
-/// committed whole and every reader rebuilds once.
-pub const TERRAIN_LOG_CAP: usize = 8192;
+/// globally. 24 bytes an entry, so 768 KiB when full; a dig order of more cells than this is
+/// committed whole and every reader rebuilds once. 32³ (DIG-512): a 3 m pit (24³ = 13 824
+/// cells) is listed, where 8 192 sent every reader (the GPU pack among them) global.
+pub const TERRAIN_LOG_CAP: usize = 32_768;
 
 /// The old name of [`TERRAIN_LOG_CAP`] (PATH-S1), kept for its readers: the ring holds at
 /// most this many solidity flips, because every flip is an edit.

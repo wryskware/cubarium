@@ -40,20 +40,71 @@ pub fn weather_of(v: &WeatherView, top: impl Fn(u32, u32) -> u32) -> Weather {
 /// Every column's top as [`VoxelGpuSink`](super::voxel::VoxelGpuSink) keeps them (the
 /// highest solid voxel + 1, 0 for an all-air column, `x + z·width`), and the ground fog's
 /// floor: the low ground, a low percentile of the tops (the lake's bed and the basins).
+///
+/// DIG-512: read row by row from the top down (each row one contiguous run of the
+/// material, `(y · depth + z) · width + x`), stopping once every column has its top, and the
+/// percentile counted rather than sorted: the same table as a column-by-column
+/// [`cubarium_voxel::VoxelView::surface_y`] walk, which took ~70 ms of every terrain edit's
+/// pack on a 512² world for its strided reads.
 pub fn column_tops(view: &cubarium_voxel::VoxelView<'_>) -> (Vec<u16>, f32) {
-    let (w, d) = (view.config.width, view.config.depth);
-    let mut tops = Vec::with_capacity((w * d) as usize);
-    for z in 0..d {
-        for x in 0..w {
-            tops.push(view.surface_y(i64::from(x), z).map_or(0, |y| y as u16 + 1));
+    let c = view.config;
+    let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+    let mut tops = vec![0u16; w * d];
+    let mut left = w * d;
+    'rows: for y in (0..h).rev() {
+        for z in 0..d {
+            let row = (y * d + z) * w;
+            let Some(cells) = view.material.get(row..row + w) else { continue };
+            let out = &mut tops[z * w..(z + 1) * w];
+            for (t, m) in out.iter_mut().zip(cells) {
+                if *t == 0 && m.is_solid() {
+                    *t = y as u16 + 1;
+                    left -= 1;
+                }
+            }
+            if left == 0 {
+                break 'rows;
+            }
         }
     }
-    let mut sorted: Vec<u16> = tops.iter().copied().filter(|&t| t > 0).collect();
-    sorted.sort_unstable();
-    let floor = sorted
-        .get(sorted.len() * FOG_FLOOR_PERCENTILE / 100)
-        .map_or(0.0, |&t| f32::from(t));
+    let floor = fog_floor(&tops);
     (tops, floor)
+}
+
+/// [`column_tops`]' table brought to `view`'s terrain in the columns `cols` (`x + z·width`)
+/// alone — the columns a listed terrain edit changed — and the fog floor again.
+pub fn patch_column_tops(view: &cubarium_voxel::VoxelView<'_>, tops: &mut [u16], cols: &[u32]) -> f32 {
+    let w = view.config.width.max(1);
+    for &col in cols {
+        let (x, z) = (col % w, col / w);
+        if let Some(t) = tops.get_mut(col as usize) {
+            *t = view.surface_y(i64::from(x), z).map_or(0, |y| y as u16 + 1);
+        }
+    }
+    fog_floor(tops)
+}
+
+/// The fog's floor from a tops table: [`FOG_FLOOR_PERCENTILE`] of the non-zero tops,
+/// counted, as a sort of them would place it.
+fn fog_floor(tops: &[u16]) -> f32 {
+    let mut counts = vec![0usize; usize::from(u16::MAX) + 1];
+    let mut hi = 0;
+    for &t in tops {
+        counts[usize::from(t)] += 1;
+        hi = hi.max(usize::from(t));
+    }
+    let solid = tops.len() - counts[0];
+    let k = solid * FOG_FLOOR_PERCENTILE / 100;
+    let mut seen = 0;
+    if k < solid {
+        for (t, &n) in counts.iter().enumerate().take(hi + 1).skip(1) {
+            seen += n;
+            if seen > k {
+                return t as f32;
+            }
+        }
+    }
+    0.0
 }
 
 /// The fog's floor is this percentile of the columns' tops.
@@ -293,6 +344,45 @@ fn preview_strike(k: u32, tick: u64) -> cubarium_voxel::weather::Strike {
 mod tests {
     use super::*;
 
+    /// The row scan gives each column's highest solid + 1 (an overhang over air counts, an
+    /// all-air column is 0) and the floor a sort of the non-zero tops would: here tops
+    /// 1..=10 over ten columns plus two empty ones, so the 10th percentile is the 2nd
+    /// smallest (index 10 · 10 / 100 = 1), 2.
+    #[test]
+    fn column_tops_reads_the_highest_solid_of_each_column_and_the_low_percentile() {
+        use cubarium_voxel::{Config, Ledger, Material, VoxelView};
+        let c = Config { width: 4, height: 16, depth: 3, ..Config::default() };
+        let mut m = vec![Material::Air; (c.width * c.height * c.depth) as usize];
+        let at = |x: u32, y: u32, z: u32| ((y * c.depth + z) * c.width + x) as usize;
+        let mut want = vec![0u16; 12];
+        for k in 0..10u32 {
+            let (x, z) = (k % 4, k / 4);
+            // A floor at 0 and a ledge at `k` over air: the top is the ledge.
+            m[at(x, 0, z)] = Material::Rock;
+            m[at(x, k, z)] = Material::Soil;
+            want[(z * 4 + x) as usize] = k as u16 + 1;
+        }
+        let ledger = Ledger::default();
+        let view = VoxelView::of_terrain(&c, &m, &ledger);
+        let (tops, floor) = column_tops(&view);
+        assert_eq!(tops, want);
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                let walked = view.surface_y(i64::from(x), z).map_or(0, |y| y as u16 + 1);
+                assert_eq!(tops[(z * c.width + x) as usize], walked, "({x}, {z})");
+            }
+        }
+        assert_eq!(floor, 2.0);
+        // A dig through column (1, 0)'s ledge and a ledge built on the empty (3, 2): patching
+        // those two columns gives what a whole read of the new terrain does.
+        m[at(1, 1, 0)] = Material::Air;
+        m[at(3, 9, 2)] = Material::Rock;
+        let view = VoxelView::of_terrain(&c, &m, &ledger);
+        let mut patched = tops.clone();
+        let floor = patch_column_tops(&view, &mut patched, &[1, 2 * 4 + 3]);
+        assert_eq!((patched, floor), column_tops(&view));
+    }
+
     #[test]
     fn day_clock_crosses_the_horizon_at_sunrise_and_peaks_at_noon() {
         let (el, dl) = day_clock(0.5 - DAYLIGHT / 2.0);
@@ -339,3 +429,8 @@ mod tests {
         assert!((0..600).all(|k| WeatherPreview::Day.at(k as f64 * 0.1, 0, 20.0).mode == Clear));
     }
 }
+
+/// DIG-512-TESTS: the column tops whole and patched.
+#[cfg(test)]
+#[path = "weather_dig_tests.rs"]
+mod dig_tests;

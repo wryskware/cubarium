@@ -466,6 +466,10 @@ pub(crate) struct SkyWorker {
     /// `None` once the worker is dropping: the thread's `recv` then fails and it ends.
     jobs: Option<Sender<(u64, Config, Vec<Material>)>>,
     done: Receiver<(u64, Vec<u8>)>,
+    /// DIG-512: the terrain buffers of jobs the thread has finished with, handed back so the
+    /// next submit copies into memory already mapped (a 512² world's terrain is 33.5 MB;
+    /// a fresh buffer's page faults doubled the copy on the pack's thread).
+    recycled: Receiver<Vec<Material>>,
     /// A plane [`SkyWorker::wait`] saw finish, kept for the next poll.
     landed: Option<(u64, Vec<u8>)>,
     /// Set on drop: the plane being computed is given up.
@@ -502,6 +506,7 @@ impl SkyWorker {
     fn with_threads(threads: usize, queued: bool) -> SkyWorker {
         let (jobs, inbox) = mpsc::channel::<(u64, Config, Vec<Material>)>();
         let (outbox, done) = mpsc::channel();
+        let (give_back, recycled) = mpsc::channel::<Vec<Material>>();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let thread = std::thread::Builder::new()
@@ -569,6 +574,7 @@ impl SkyWorker {
                         started.elapsed().as_secs_f64() * 1e3 - waited,
                     ));
                     last = Some((dims, solid, plane.clone()));
+                    let _ = give_back.send(material);
                     if outbox.send((id, plane)).is_err() {
                         break;
                     }
@@ -578,6 +584,7 @@ impl SkyWorker {
         SkyWorker {
             jobs: Some(jobs),
             done,
+            recycled,
             landed: None,
             cancel,
             thread: Some(thread),
@@ -589,7 +596,15 @@ impl SkyWorker {
     pub(crate) fn submit(&self, id: u64, config: &Config, material: &[Material]) {
         // A worker that has gone away leaves the plane as it was; nothing else breaks.
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send((id, config.clone(), material.to_vec()));
+            let mut buf = Vec::new();
+            while let Ok(back) = self.recycled.try_recv() {
+                if back.capacity() > buf.capacity() {
+                    buf = back;
+                }
+            }
+            buf.clear();
+            buf.extend_from_slice(material);
+            let _ = jobs.send((id, config.clone(), buf));
         }
     }
 
@@ -1641,6 +1656,11 @@ impl GlowSet {
 #[cfg(test)]
 #[path = "light_local_sky_tests.rs"]
 mod local_sky_tests;
+
+/// DIG-512-TESTS: the sky worker's reused terrain buffers.
+#[cfg(test)]
+#[path = "light_dig_512_tests.rs"]
+mod dig_512_tests;
 
 #[cfg(test)]
 mod tests {
