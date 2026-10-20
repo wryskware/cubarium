@@ -2295,6 +2295,11 @@ mod still_pipelines_tests;
 #[path = "rcg_gpu_tests.rs"]
 mod rcg_gpu_tests;
 
+/// SKY-PLANES-TESTS: the changed-only slow-plane uploads, independently.
+#[cfg(test)]
+#[path = "voxel_sky_planes_tests.rs"]
+mod sky_planes_tests;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -4067,6 +4067,9 @@ mod tests {
     /// DIG-512-TESTS: the local pack paths after a patched edit (`tests/dig_512.rs`).
     mod dig_512;
 
+    /// SKY-PLANES-TESTS: the packer's roof and sky notes (`tests/sky_planes_notes.rs`).
+    mod sky_planes_notes;
+
     /// Compare a real 64-pixel plant/terrain crop with the same pixels of the full
     /// projection, crossing the ring seam and moving vertically. This checks both
     /// the widened plant IDs and that target size does not become world circumference.

@@ -1856,6 +1856,11 @@ mod dig_512_tests;
 #[path = "light_sky_planes_tests.rs"]
 mod sky_planes_tests;
 
+/// SKY-PLANES-TESTS: the GPU sky bake and its fallbacks, independently.
+#[cfg(test)]
+#[path = "light_sky_planes_indep_tests.rs"]
+mod sky_planes_indep_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1859,3 +1859,8 @@ impl VoxelRenderer {
         ))
     }
 }
+
+/// SKY-PLANES-TESTS: the roof's and the sky's box uploads on a device.
+#[cfg(test)]
+#[path = "voxel_sky_planes_upload_tests.rs"]
+mod sky_planes_upload_tests;
