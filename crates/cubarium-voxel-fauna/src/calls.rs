@@ -307,16 +307,15 @@ fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
 /// **Hear** every call in the buffer (module note), then empty it; drop old records.
 pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     let now = fauna.tick;
-    if !fauna.heard.is_empty() && now % 16 == 0 {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.heard.retain(|id, _| alive.contains(id));
+    // The records of the dead go at the barrier, with their entities (ECS-S7b).
+    if !fauna.side.heard.is_empty() && now % 16 == 0 {
         let keep = |f: Option<Founder>| f.map_or(0.0, |f| fauna.config.founder(f).calls.keep_s);
         let keeps: rustc_hash::FxHashMap<u64, f64> = fauna.animals.iter().map(|a| (a.id, keep(a.founder))).collect();
-        for (id, h) in fauna.heard.iter_mut() {
+        for (id, h) in fauna.side.heard.iter_mut() {
             let k = keeps.get(id).copied().unwrap_or(0.0);
             h.records.retain(|r| now.saturating_sub(r.tick) as f64 * DT <= k);
         }
-        fauna.heard.retain(|_, h| !h.records.is_empty());
+        fauna.side.heard.retain(|_, h| !h.records.is_empty());
     }
     if fauna.calls.is_empty() {
         return;
@@ -374,7 +373,7 @@ pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             ));
         }
         for (id, r) in got {
-            let rec = fauna.heard.entry(id).or_default();
+            let rec = fauna.side.heard.entry(id).or_default();
             let same = rec.records.iter().position(|o| {
                 let (dx, dz) = crate::pose::wrapped_delta(o.x, o.z, r.x, r.z, ring);
                 o.kind == r.kind && (dx * dx + dz * dz).sqrt() <= t.dedup_m
@@ -395,7 +394,7 @@ pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 
 /// Body `id`'s call records.
 pub fn heard(fauna: &FaunaCore, id: u64) -> &[CallRecord] {
-    fauna.heard.get(&id).map_or(&[], |h| h.records.as_slice())
+    fauna.side.heard.get(&id).map_or(&[], |h| h.records.as_slice())
 }
 
 /// The `Calls` block's channels per kind.
@@ -594,7 +593,7 @@ pub(crate) fn sense_alarms(fauna: &mut FaunaCore, id: u64, f: Founder) {
     let found = p.tracks().iter().find(|tr| bolting_kin(&fauna.config, f, tr, now)).copied();
     for k in (0..n).filter(|&k| t.sensed_kind(k)) {
         let kind = k as u8;
-        if let Some(h) = fauna.heard.get_mut(&id) {
+        if let Some(h) = fauna.side.heard.get_mut(&id) {
             h.records.retain(|r| r.kind != kind);
         }
         if let Some(tr) = found {
@@ -610,11 +609,11 @@ pub(crate) fn sense_alarms(fauna: &mut FaunaCore, id: u64, f: Founder) {
                 asleep: false,
                 heading: tr.heading,
             };
-            fauna.heard.entry(id).or_default().records.push(r);
+            fauna.side.heard.entry(id).or_default().records.push(r);
         }
     }
-    if fauna.heard.get(&id).is_some_and(|h| h.records.is_empty()) {
-        fauna.heard.remove(&id);
+    if fauna.side.heard.get(&id).is_some_and(|h| h.records.is_empty()) {
+        fauna.side.heard.remove(&id);
     }
 }
 

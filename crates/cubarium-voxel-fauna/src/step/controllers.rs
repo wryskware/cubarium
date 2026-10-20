@@ -86,10 +86,10 @@ pub(super) fn observe_and_decide<'s>(
     }
     let ids: Vec<u64> = due.iter().map(|&i| fauna.animals[i].id).collect();
     // CONTRACTS: a loaded brain's memory goes back to its controller before it samples.
-    if !fauna.brain_memory.is_empty() {
+    if !fauna.side.brain_memory.is_empty() {
         for &id in &ids {
             if fauna.controllers.has(id) {
-                if let Some(m) = fauna.brain_memory.remove(&id) {
+                if let Some(m) = fauna.side.brain_memory.remove(&id) {
                     fauna.controllers.restore(id, &m);
                 }
             }
@@ -771,7 +771,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // TWO-LAYER staged scenes (`Fauna::force_own`): a forced body holds its controller's
     // own answer over every heuristic-layer override above; the physical ways out below
     // (DROP, WADE-OUT) and the shallows still win.
-    let forced = driven && !fauna.forced_own.is_empty() && fauna.forced_own.contains(&id) && src != crate::Steer::Shallows;
+    let forced = driven && !fauna.table().forced_own.is_empty() && fauna.table().forced_own.contains_key(&id) && src != crate::Steer::Shallows;
     if forced {
         timed!(Forced, true);
         (actions, lure, lift) = own;

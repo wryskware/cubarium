@@ -28,7 +28,14 @@
 //! **Saves** (schema 95): one record per body, in id order — its `Animal` and its saved kinds
 //! ([`SavedSides`]) — instead of the roster plus id-keyed maps.
 //!
-//! **The recipe** (S7b moves the remaining maps by it): add one row to [`side_table!`]'s call
+//! **ECS-S7b** moved the remaining per-body maps by the recipe below (schema 96: home place
+//! memory, brain rest bout, call records, Veilhound tactical memory and grooming contact join
+//! the save record). Those kinds are written through the table (serial stages and claims), not
+//! `side!`; a frozen decision reads them through [`crate::own::Own::table`]. The route fields
+//! keyed by pack id (`pack_paths`, `den_paths`, `pup_den_paths`) are not per body and stay on
+//! the layer.
+//!
+//! **The recipe** (S7b moved the remaining maps by it): add one row to [`side_table!`]'s call
 //! below — `field: ValueType` under `saved` (carried by the save, a schema bump) or
 //! `session` (not saved) — delete the map's field on `FaunaCore` and its `new()` line, rewrite
 //! its uses `fauna.field` → `fauna.side.field` (the [`SideMap`] API is the map's), and delete its
@@ -91,6 +98,15 @@ impl<V> SideMap<V> {
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.map.values()
+    }
+
+    /// Every `(id, value)` to change, in no order (as the map's); marks every entry.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&u64, &mut V)> {
+        let ids: Vec<u64> = self.map.keys().copied().collect();
+        for id in ids {
+            self.mark(id);
+        }
+        self.map.iter_mut()
     }
 
     pub fn get_mut(&mut self, id: &u64) -> Option<&mut V> {
@@ -201,7 +217,7 @@ impl<'a, V: Default> Entry<'a, V> {
 
 /// The kinds a decision touched, or the sync's dirty kinds of one body: a bit per kind
 /// ([`Ix`]).
-pub(crate) type Kinds = u32;
+pub(crate) type Kinds = u64;
 
 macro_rules! side_table {
     (
@@ -270,8 +286,8 @@ macro_rules! side_table {
             /// **The dirty entries since the last call**, drained: `(id, kinds)` in id order.
             pub(crate) fn take_dirty(&mut self) -> Vec<(u64, Kinds)> {
                 let mut all: Vec<(u64, Kinds)> = Vec::new();
-                $(all.extend(self.$sm.dirty.drain(..).map(|id| (id, 1 << Ix::$sm as u32)));)*
-                $(all.extend(self.$m.dirty.drain(..).map(|id| (id, 1 << Ix::$m as u32)));)*
+                $(all.extend(self.$sm.dirty.drain(..).map(|id| (id, bit(Ix::$sm))));)*
+                $(all.extend(self.$m.dirty.drain(..).map(|id| (id, bit(Ix::$m))));)*
                 all.sort_unstable_by_key(|&(id, _)| id);
                 let mut out: Vec<(u64, Kinds)> = Vec::new();
                 for (id, k) in all {
@@ -285,8 +301,8 @@ macro_rules! side_table {
 
             /// Mark `kinds` of `id` dirty again (a sync that could not place them yet).
             pub(crate) fn remark(&mut self, id: u64, kinds: Kinds) {
-                $(if kinds & (1 << Ix::$sm as u32) != 0 { self.$sm.dirty.push(id); })*
-                $(if kinds & (1 << Ix::$m as u32) != 0 { self.$m.dirty.push(id); })*
+                $(if kinds & bit(Ix::$sm) != 0 { self.$sm.dirty.push(id); })*
+                $(if kinds & bit(Ix::$m) != 0 { self.$m.dirty.push(id); })*
             }
         }
 
@@ -294,24 +310,24 @@ macro_rules! side_table {
             /// `kinds` of this component set from the table's entries for `id` (the sync's scatter,
             /// and a bailed decision's restore).
             pub(crate) fn refresh(&mut self, t: &SideTable, id: u64, kinds: Kinds) {
-                $(if kinds & (1 << Ix::$sm as u32) != 0 { self.$sm = t.$sm.get(&id).cloned(); })*
-                $(if kinds & (1 << Ix::$m as u32) != 0 { self.$m = t.$m.get(&id).cloned(); })*
+                $(if kinds & bit(Ix::$sm) != 0 { self.$sm = t.$sm.get(&id).cloned(); })*
+                $(if kinds & bit(Ix::$m) != 0 { self.$m = t.$m.get(&id).cloned(); })*
             }
 
             /// `kinds` of this component copied into the table's entries for `id`, unmarked (the
             /// sync's copy back after the rules pass).
             pub(crate) fn back(&self, t: &mut SideTable, id: u64, kinds: Kinds) {
-                $(if kinds & (1 << Ix::$sm as u32) != 0 { t.$sm.put_quiet(id, self.$sm.clone()); })*
-                $(if kinds & (1 << Ix::$m as u32) != 0 { t.$m.put_quiet(id, self.$m.clone()); })*
+                $(if kinds & bit(Ix::$sm) != 0 { t.$sm.put_quiet(id, self.$sm.clone()); })*
+                $(if kinds & bit(Ix::$m) != 0 { t.$m.put_quiet(id, self.$m.clone()); })*
             }
 
             /// `kinds` of this staged record applied to the table's entries for `id`, marked (a live
             /// decision's writes, [`crate::own::Own::finish`]).
             pub(crate) fn apply(self, t: &mut SideTable, id: u64, kinds: Kinds) {
-                $(if kinds & (1 << Ix::$sm as u32) != 0 {
+                $(if kinds & bit(Ix::$sm) != 0 {
                     match self.$sm { Some(v) => { t.$sm.insert(id, v); } None => { t.$sm.remove(&id); } }
                 })*
-                $(if kinds & (1 << Ix::$m as u32) != 0 {
+                $(if kinds & bit(Ix::$m) != 0 {
                     match self.$m { Some(v) => { t.$m.insert(id, v); } None => { t.$m.remove(&id); } }
                 })*
             }
@@ -331,6 +347,11 @@ side_table! {
         percepts: crate::Percept,
         rest_asks: crate::RestAsk,
         tree_checks: crate::treecheck::TreeChecks,
+        place_memory: crate::places::Memory,
+        brain_bouts: u64,
+        heard: crate::calls::Heard,
+        hounds: crate::Hound,
+        groom_contacts: crate::groom::Contact,
     }
     session {
         pressed: u64,
@@ -350,6 +371,16 @@ side_table! {
         route_flee: u64,
         check_walks: crate::treecheck::CheckWalk,
         nest_trips: crate::NestTrip,
+        place_cache: crate::places::Cache,
+        pack_hint: &'static str,
+        brain_memory: crate::BrainMemory,
+        forced_own: (),
+        lying_up: (),
+        hound_teach: crate::HoundTeach,
+        kickers_seen: Vec<crate::Track>,
+        flushes: crate::flush::Flush,
+        host_quests: u64,
+        hunt_paths: crate::PackPath,
     }
 }
 

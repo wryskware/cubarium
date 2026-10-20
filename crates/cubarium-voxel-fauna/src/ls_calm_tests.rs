@@ -452,17 +452,17 @@ fn kick_booked(seed: u64, memory: &str) -> (u64, u64) {
     let mut flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
     let set = |f: &mut Fauna| match memory {
         "target" => {
-            f.hounds.insert(vh, crate::Hound { target: Some(adult), ..Default::default() });
+            f.side.hounds.insert(vh, crate::Hound { target: Some(adult), ..Default::default() });
         }
         "gave_up" => {
             let now = f.tick;
-            f.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: now, ..Default::default() });
+            f.side.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: now, ..Default::default() });
         }
         "none" => {
-            f.hounds.remove(&vh);
+            f.side.hounds.remove(&vh);
         }
         "strike" => {
-            f.hounds.remove(&vh);
+            f.side.hounds.remove(&vh);
             animal_mut(f, vh).strike = Some(crate::Strike { phase: crate::StrikePhase::Windup, ticks_left: u32::MAX / 2, prey: adult, from_x: 20.0 + ahead, from_z: MID_Z, lure: false });
         }
         _ => unreachable!(),
@@ -474,7 +474,7 @@ fn kick_booked(seed: u64, memory: &str) -> (u64, u64) {
         set(&mut f);
         f.step(&w, &mut flora);
     }
-    let hunting_after = f.hounds.get(&vh).is_some_and(|h| h.target.is_some()) || f.animals.iter().find(|a| a.id == vh).is_some_and(|a| a.strike.is_some());
+    let hunting_after = f.side.hounds.get(&vh).is_some_and(|h| h.target.is_some()) || f.animals.iter().find(|a| a.id == vh).is_some_and(|a| a.strike.is_some());
     assert_eq!(hunting_after, matches!(memory, "target" | "strike"), "the premise ({memory}): the hound's hunt state held through the landing");
     (f.ledger.kicks_landed_by_founder[LS.index()], f.ledger.kicks_at_hunters_by_founder[LS.index()])
 }

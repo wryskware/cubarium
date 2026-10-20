@@ -29,7 +29,7 @@
 use crate::predation::StrikePhase;
 use crate::{Animal, FaunaCore, Founder};
 
-/// One flyer's escape, kept in [`Fauna::flushes`] (session state).
+/// One flyer's escape, kept in `side.flushes` ([`crate::side::SideTable`]) (session state).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Flush {
     /// The threat it flushed from.
@@ -152,7 +152,7 @@ fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64
 
 /// **The flush's tick** for the acting flyer (`o`, [`crate::own`]; module note): `calm` when
 /// it cannot flush now (asleep, falling, grounded). `slot` is its entry of
-/// [`FaunaCore::flushes`], read and written here and written back by the caller (ECS-S4: the
+/// `side.flushes` ([`crate::side::SideTable`]), read and written here and written back by the caller (ECS-S4: the
 /// act's parallel motion pass reads the layer as the act began). `None` leaves the flyer to
 /// its controller.
 #[allow(clippy::too_many_arguments)]
@@ -209,5 +209,5 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
 /// Whether the body `id` has burst from a threat and is still in its flush (the strike's
 /// escape readout).
 pub(crate) fn fled(fauna: &FaunaCore, id: u64) -> bool {
-    fauna.flushes.get(&id).is_some_and(|f| f.heading.is_some())
+    fauna.side.flushes.get(&id).is_some_and(|f| f.heading.is_some())
 }
