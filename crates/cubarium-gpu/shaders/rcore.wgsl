@@ -14,7 +14,10 @@
 //
 // Outputs for the passes that attach next (sky, water, fog, glow/bloom, weather, plants,
 // animals), one texel a pixel, from the centre ray:
-//   colour  rgba16float  linear light, hazed; a = 1 (the refined copy is the final colour)
+//   colour  rgba16float  linear light, hazed; a: the share of the pixel's samples that met
+//                        something (0 sky), so the sky pass (`rcore_sky.wgsl`) can put the
+//                        whole sky in for the placeholder one (the refined copy is the final
+//                        colour)
 //   depth   r32float     view depth along `cam.fwd` from the eye (perspective) or the ray
 //                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
@@ -22,7 +25,9 @@
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
 //                        terrain, 2 stamped plant or animal cell) | material << 13 |
 //                        bands << 15 (1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop)
-//                        z: the depth's bits; w: 0
+//                        z: the depth's bits; w: the light an emitter texel sends the bloom
+//                        (RC-SKY: the walk's emission attachment, its colour less the haze in
+//                        front, sRGB-encoded, pack4x8unorm), else 0
 //   motion  rg32float    where the surface was last frame minus where it is now, pixels
 //                        (`cam.prevVP`); the history hook for a temporal pass
 // The normal is the face's: k names it.
@@ -42,6 +47,8 @@ struct CoreCam {
     fwd: vec4<f32>,      // the view axis (unit)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells; haze; skip off
+    haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
+                         // (0 today's by world z, 1 by view distance)
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -74,6 +81,10 @@ var<private> EDGE_MODE: u32;
 var<private> STAMPED: bool;
 var<private> HAZE_ON: bool;
 var<private> SKIP: bool;
+// The view depth of the sample being shaded (the haze by distance), and the light it sends the
+// bloom.
+var<private> RC_DEPTH: f32;
+var<private> RC_EMIT: vec3<f32>;
 
 fn rcSetup() {
     setWorld();
@@ -93,7 +104,25 @@ fn rcCell(c: vec3<i32>) -> vec4<u32> {
     if (!rcShown(c)) { return vec4(0u); }
     return at(c.x, c.y, c.z);
 }
-fn rcHaze(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON); }
+// Today's haze by world z, or (RC-SKY, a study choice) by view depth: today's colour and
+// amount per voxel, starting `cam.haze.x` along the view axis (the focus less half the strip).
+fn rcHaze(z: f32) -> f32 {
+    if (!HAZE_ON) { return 0.0; }
+    if (cam.haze.y > 0.5) { return hazeAt(RC_DEPTH - cam.haze.x); }
+    return hazeAt(z);
+}
+fn rcSrgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3(0.0), vec3(1.0));
+    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+fn rcLinear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
+}
+
+// What an emitter drawn `drawn` behind haze `h` sends the bloom (`emitterTrans`).
+fn rcEmitted(drawn: vec3<f32>, h: f32) -> vec3<f32> {
+    return min(max(drawn - clamp(h, 0.0, 1.0) * u.hazeC.rgb, vec3(0.0)), vec3(1.0));
+}
 
 // --- the walk: a DDA over cells, skipping empty 16^3 and 4^3 bricks -------------------------
 
@@ -528,8 +557,10 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
         if (any(e > vec3(0.0))) {
             if (on >= 1.0) {
                 *rgb = hazed(e, hz);
+                RC_EMIT = rcEmitted(*rgb, hz);
                 return true;
             }
+            RC_EMIT = rcEmitted(hazed(e, hz), hz);
             eAdd = e;
             keep = 1.0 - on;
         }
@@ -706,6 +737,8 @@ fn rcKey(pr: Probe) -> vec2<u32> {
 fn rcShade(pr: Probe) -> Shade {
     var s: Shade;
     s.bands = 0u;
+    RC_EMIT = vec3(0.0);
+    RC_DEPTH = pr.t * dot(pr.d, cam.fwd.xyz);
     if (pr.kind == KIND_SKY) {
         s.rgb = rcSkyDir(pr.d);
     } else if (pr.kind == KIND_TERRAIN) {
@@ -731,23 +764,30 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = max(i32(cam.dirX.w), 1);
     let pr = rcProbe(px + 0.5);
     let sh = rcShade(pr);
+    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     var rgb = sh.rgb;
+    var cover = select(1.0, 0.0, pr.kind == KIND_SKY);
     if (n > 1) {
         // The reference: n x n samples everywhere (n odd keeps the centre ray's outputs).
         var sum = vec3(0.0);
+        var hits = 0.0;
         for (var j = 0; j < n; j++) {
             for (var i = 0; i < n; i++) {
                 if (2 * i + 1 == n && 2 * j + 1 == n) {
                     sum += sh.rgb;
+                    hits += cover;
                     continue;
                 }
-                sum += rcShade(rcProbe(px + (vec2(f32(i), f32(j)) + 0.5) / f32(n))).rgb;
+                let sp = rcProbe(px + (vec2(f32(i), f32(j)) + 0.5) / f32(n));
+                sum += rcShade(sp).rgb;
+                hits += select(1.0, 0.0, sp.kind == KIND_SKY);
             }
         }
         rgb = sum / f32(n * n);
+        cover = hits / f32(n * n);
     }
     let p = gid.xy;
-    textureStore(outColour, p, vec4(rgb, 1.0));
+    textureStore(outColour, p, vec4(rgb, cover));
     var depth = SKY_DEPTH;
     var prev: vec4<f32>;
     if (pr.kind != KIND_SKY) {
@@ -759,7 +799,7 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
     var key = rcKey(pr);
     if (pr.kind == KIND_TERRAIN) { key.y |= (u32(matOf(pr.v)) << 13u) | (sh.bands << 15u); }
-    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), 0u));
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     var motion = vec2(0.0);
     if (abs(prev.w) > 1e-6) {
         let ndc = prev.xy / prev.w;
@@ -791,13 +831,14 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
     var known = 0;
     var nearest = SKY_DEPTH;
     var sum = vec3(0.0);
+    var hits = 0.0;
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
             let surface = textureLoad(centreSurface, q, 0);
             let key = surface.xy;
             let c = textureLoad(centreColour, q, 0).rgb;
-            if (i == 0 && j == 0) { sum = c; }
+            if (i == 0 && j == 0) { sum = c; hits = select(1.0, 0.0, (key.y & 7u) == 7u); }
             if ((key.y & 7u) != 7u) {
                 keys[known] = vec2(key.x, key.y & KEY_TEXEL);
                 cols[known] = c;
@@ -817,6 +858,7 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let pr = rcProbeFrom(q, tStart);
             let key = rcKey(pr);
+            hits += select(1.0, 0.0, pr.kind == KIND_SKY);
             var found = -1;
             if (pr.kind != KIND_SKY) {
                 for (var k = 0; k < known; k++) {
@@ -836,5 +878,5 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    textureStore(refineOut, p, vec4(sum / 9.0, 1.0));
+    textureStore(refineOut, p, vec4(sum / 9.0, hits / 9.0));
 }
