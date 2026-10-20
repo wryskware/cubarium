@@ -329,7 +329,7 @@ fn both_layers_sleep_without_sampling_and_gliders_sleep_only_perched() {
         for mode in [crate::MobilityMode::Ground, crate::MobilityMode::Perched] {
             fauna.animals[j].mobility.mode = mode;
             fauna.animals[j].state = State::Resting;
-            super::circadian(&mut fauna, &world.view(), &flora.view(), true, 0.0);
+            fauna.in_stage(|c, b| super::circadian(c, b, &world.view(), &flora.view(), true, 0.0, 1));
             assert_eq!(fauna.animals[j].state == State::Asleep, mode == crate::MobilityMode::Perched, "{layer:?} {mode:?}");
         }
     }

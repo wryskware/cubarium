@@ -210,7 +210,7 @@ fn alarm_scene(bolting: bool, keep: f64) -> bool {
     fauna.horizon = Horizon::of(&world.weather().sun());
     let daylight = world.life_daylight();
     // Fall asleep (both: neither is hungry and the hour is off its chance).
-    super::circadian(&mut fauna, &view, &flora.view(), true, daylight);
+    fauna.in_stage(|c, b| super::circadian(c, b, &view, &flora.view(), true, daylight, 1));
     assert_eq!(animal(&fauna, sleeper).state, State::Asleep, "the scene's sleeper sleeps");
     {
         let r = animal_mut(&mut fauna, runner);
@@ -223,7 +223,7 @@ fn alarm_scene(bolting: bool, keep: f64) -> bool {
         let now = fauna.tick;
         fauna.percepts.entry(runner).or_default().vigil.bolt_until = now + 100;
     }
-    super::circadian(&mut fauna, &view, &flora.view(), true, daylight);
+    fauna.in_stage(|c, b| super::circadian(c, b, &view, &flora.view(), true, daylight, 1));
     animal(&fauna, sleeper).state != State::Asleep
 }
 

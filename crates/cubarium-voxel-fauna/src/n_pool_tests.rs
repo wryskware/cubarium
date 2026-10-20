@@ -233,7 +233,7 @@ fn the_pool_is_held_to_its_cap_and_the_overflow_goes_to_the_gut() {
     let sc = super::body::effective_config(&fauna.config, &fauna.animals[i]);
     bite(&mut fauna, i, Taken { organic: 1e-4, mineral: 4e-5, energy: 1e-4 }, 0.5, 1.0);
     let before = fauna.animals[i];
-    n_pool_step(&mut fauna);
+    fauna.in_stage(|c, b| n_pool_step(c, b, 1));
     let a = fauna.animals[i];
     let cap = sc.n_pool_cap * sc.n_tissue * a.body;
     assert!(before.n_pool > cap && a.n_pool <= cap * (1.0 + 1e-12));

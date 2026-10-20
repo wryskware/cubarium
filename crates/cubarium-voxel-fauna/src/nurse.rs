@@ -165,32 +165,46 @@ pub fn nursing_of(founder: Founder) -> Nursing {
 
 /// The nursing table of body `i`'s lineage, when on.
 fn table_of(fauna: &FaunaCore, i: usize) -> Option<Nursing> {
-    let a = fauna.animals.get(i)?;
+    table_of_body(&fauna.config, fauna.animals.get(i)?)
+}
+
+/// [`table_of`] for the body `a` itself (ECS-S2).
+fn table_of_body(config: &crate::FaunaConfig, a: &crate::Animal) -> Option<Nursing> {
     // TEMPERAMENT: a loner's leash is longer.
-    let t = crate::temperament::Dials::of(&fauna.config, a).nursing(&fauna.config.founder(a.founder?).nursing);
+    let t = crate::temperament::Dials::of(config, a).nursing(&config.founder(a.founder?).nursing);
     t.on().then_some(t)
 }
 
 /// Whether body `i` is a **dependent young**: it knows its mother, its lineage nurses, and it
 /// is younger than the weaning age. Says nothing of whether its mother is alive or near.
 pub fn dependent(fauna: &FaunaCore, i: usize) -> bool {
-    let Some(a) = fauna.animals.get(i) else {
-        return false;
-    };
-    crate::mother_body(a).is_some() && table_of(fauna, i).is_some_and(|t| (a.age_ticks as f64) * DT < t.weaning_age_s)
+    fauna.animals.get(i).is_some_and(|a| dependent_body(&fauna.config, a))
+}
+
+/// [`dependent`] for the body `a` itself (ECS-S2).
+fn dependent_body(config: &crate::FaunaConfig, a: &crate::Animal) -> bool {
+    crate::mother_body(a).is_some() && table_of_body(config, a).is_some_and(|t| (a.age_ticks as f64) * DT < t.weaning_age_s)
 }
 
 /// The 3D distance between bodies `a` and `b`, metres, x wrapping on the ring.
 fn distance_3d(fauna: &FaunaCore, a: usize, b: usize, ring: f64) -> f64 {
-    let (p, q) = (fauna.animals[a].pose, fauna.animals[b].pose);
+    pose_distance_3d(fauna.animals[a].pose, fauna.animals[b].pose, ring)
+}
+
+/// [`distance_3d`] between poses `p` and `q`.
+fn pose_distance_3d(p: crate::Pose, q: crate::Pose, ring: f64) -> f64 {
     let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, ring);
     (dx * dx + dz * dz + (q.y_m - p.y_m).powi(2)).sqrt()
 }
 
 /// Body `i`'s reserve room: its cap less its reserve (negative when over).
 fn reserve_room(fauna: &FaunaCore, i: usize) -> f64 {
-    let a = &fauna.animals[i];
-    crate::body::effective_config(&fauna.config, a).reserve_of(a.body) - a.reserve
+    reserve_room_body(&fauna.config, &fauna.animals[i])
+}
+
+/// [`reserve_room`] for the body `a` itself.
+fn reserve_room_body(config: &crate::FaunaConfig, a: &crate::Animal) -> f64 {
+    crate::body::effective_config(config, a).reserve_of(a.body) - a.reserve
 }
 
 /// **Nursing** (module note), once a tick after maintenance: every living mother with a
@@ -198,70 +212,128 @@ fn reserve_room(fauna: &FaunaCore, i: usize) -> f64 {
 /// reserve room. A mother's table sets the numbers; a young that is not hers, past weaning,
 /// out of reach or without room gets nothing, and a mother who has died is not in the layer,
 /// so her young go unfed.
-pub(crate) fn nurse(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, view: &VoxelView<'_>, threads: usize) {
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).nursing.on()) {
         return;
     }
+    bodies.to_components(fauna);
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     // SP-FOLLOW: the memories of the departed go (a young's own is checked as it reads it).
+    // The roster's ids are the bodies' (only roster-mode stages add or remove a body).
     if fauna.tick % 64 == 0 && !fauna.mother_seen.is_empty() {
         let animals = &fauna.animals;
         fauna.mother_seen.retain(|id, _| animals.binary_search_by_key(id, |a| a.id).is_ok());
     }
-    // (mother id, young index) for every dependent young, mothers grouped in id order.
-    let mut young: Vec<(u64, usize)> = (0..fauna.animals.len())
-        .filter(|&k| dependent(fauna, k))
-        .filter_map(|k| crate::mother_body(&fauna.animals[k]).map(|m| (m, k)))
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2, component mode in three passes, so each writes only the body it is on:
+    // 1. every dependent young as it stands now: (mother id, young id, its pose, its room),
+    //    mothers grouped in id order, each mother's young in id order;
+    let mut young: Vec<(u64, u64, crate::Pose, f64)> = bodies
+        .each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (u64, crate::Pose, f64)>| {
+            if !dependent_body(config, a) {
+                return;
+            }
+            if let Some(m) = crate::mother_body(a) {
+                out.push((m, a.pose, reserve_room_body(config, a)));
+            }
+        })
+        .into_iter()
+        .map(|(id, (m, pose, room))| (m, id, pose, room))
         .collect();
     if young.is_empty() {
         return;
     }
-    young.sort_unstable();
-    let mut start = 0;
-    while start < young.len() {
-        let mother = young[start].0;
-        let end = start + young[start..].iter().take_while(|(m, _)| *m == mother).count();
-        let brood = &young[start..end];
-        start = end;
-        // The layer keeps its bodies in id order (as `carry_riders` relies on).
-        let Ok(g) = fauna.animals.binary_search_by_key(&mother, |a| a.id) else {
-            continue; // she has died
-        };
-        let Some(t) = table_of(fauna, g) else {
-            continue;
+    young.sort_unstable_by_key(|&(m, id, _, _)| (m, id));
+    // 2. each mother passes reserve to her young in reach with room, split by their rooms
+    //    (her young are hers alone, so no other mother's transfer reaches them);
+    let young = &young;
+    let given = bodies.each_body(threads, |g, out: &mut crate::ecs::Emit<'_, Nursed>| {
+        let id = g.id;
+        let start = young.partition_point(|&(m, _, _, _)| m < id);
+        let brood = &young[start..start + young[start..].iter().take_while(|&&(m, _, _, _)| m == id).count()];
+        if brood.is_empty() {
+            return;
+        }
+        let Some(t) = table_of_body(config, g) else {
+            return;
         };
         let eff = t.nurse_efficiency.clamp(0.0, 1.0);
         if !(eff > 0.0) {
-            continue;
+            return;
         }
         // Her young in reach with room, and their rooms.
-        let fed: Vec<(usize, f64)> = brood
+        let fed: Vec<(u64, f64)> = brood
             .iter()
-            .filter(|&&(_, k)| distance_3d(fauna, g, k, ring) <= t.nurse_radius_m)
-            .map(|&(_, k)| (k, reserve_room(fauna, k)))
+            .filter(|&&(_, _, pose, _)| pose_distance_3d(g.pose, pose, ring) <= t.nurse_radius_m)
+            .map(|&(_, k, _, room)| (k, room))
             .filter(|&(_, room)| room > 0.0)
             .collect();
         let rooms: f64 = fed.iter().map(|&(_, r)| r).sum();
         if fed.is_empty() || !(rooms > 0.0) {
-            continue;
+            return;
         }
-        let a = &fauna.animals[g];
-        let floor = t.nurse_reserve_floor.max(0.0) * crate::body::effective_config(&fauna.config, a).reserve_of(a.body);
-        let give = (t.nurse_rate_per_s * a.body * DT).min(a.reserve - floor).min(rooms / eff);
+        let floor = t.nurse_reserve_floor.max(0.0) * crate::body::effective_config(config, g).reserve_of(g.body);
+        let give = (t.nurse_rate_per_s * g.body * DT).min(g.reserve - floor).min(rooms / eff);
         if !(give > 0.0) {
-            continue;
+            return;
         }
-        let f = a.founder;
+        let founder = g.founder;
         for (k, room) in fed {
-            let (given, received) = crate::pack::pass_reserve(fauna, g, k, give * (room / rooms), eff);
-            if let Some(f) = f {
-                let l = &mut fauna.ledger;
-                l.nursed_given_by_founder[f.index()] += given;
-                l.nursed_received_by_founder[f.index()] += received;
-                l.provision_by_founder[f.index()] += given;
-            }
+            // [`crate::pack::pass_reserve`]'s giver side; the young's is pass 3.
+            let taken = crate::step::take_from_reserve(g, give * (room / rooms));
+            let lost_organic = taken.organic * (1.0 - eff);
+            let lost_mineral = taken.mineral * (1.0 - eff);
+            let lost_energy = taken.energy * (1.0 - eff);
+            g.gut.mineral += lost_mineral;
+            out.push(Nursed {
+                young: k,
+                organic: taken.organic - lost_organic,
+                mineral: taken.mineral - lost_mineral,
+                energy: taken.energy - lost_energy,
+                lost_organic,
+                lost_energy,
+                given: taken.organic,
+                founder,
+            });
+        }
+    });
+    // 3. each young takes in what its mother passed it.
+    let mut received: Vec<(u64, usize)> = given.iter().enumerate().map(|(n, (_, t))| (t.young, n)).collect();
+    received.sort_unstable();
+    let (given_ref, received_ref) = (&given, &received);
+    bodies.each_body(threads, |p, _: &mut crate::ecs::Emit<'_, ()>| {
+        let id = p.id;
+        let start = received_ref.partition_point(|&(k, _)| k < id);
+        for &(_, n) in received_ref[start..].iter().take_while(|&&(k, _)| k == id) {
+            let t = &given_ref[n].1;
+            p.reserve += t.organic;
+            p.mineral += t.mineral;
+            p.energy += t.energy;
+        }
+    });
+    // The serial apply, mother by mother in id order, as the roster loop booked them.
+    for (_, t) in given {
+        crate::step::book_provision_loss(fauna, t.lost_organic, t.lost_energy);
+        if let Some(f) = t.founder {
+            let l = &mut fauna.ledger;
+            l.nursed_given_by_founder[f.index()] += t.given;
+            l.nursed_received_by_founder[f.index()] += t.organic;
+            l.provision_by_founder[f.index()] += t.given;
         }
     }
+}
+
+/// One mother's transfer to one young ([`nurse`], pass 2): what reaches the young, what was
+/// lost on the way, what left her, and her lineage.
+struct Nursed {
+    young: u64,
+    organic: f64,
+    mineral: f64,
+    energy: f64,
+    lost_organic: f64,
+    lost_energy: f64,
+    given: f64,
+    founder: Option<Founder>,
 }
 
 /// **The follow** (module note) for body `i`: `Some` while it is a dependent young that senses
