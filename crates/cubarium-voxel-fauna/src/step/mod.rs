@@ -640,3 +640,8 @@ mod size_not_mass_tests;
 #[cfg(test)]
 #[path = "../sp_loop_tests.rs"]
 mod sp_loop_tests;
+
+// ECS-B-TESTS-2: the maintenance (ECS-S2) and act (ECS-S4) slices' rules.
+#[cfg(test)]
+#[path = "../ecs_stage_order_tests.rs"]
+mod ecs_stage_order_tests;
