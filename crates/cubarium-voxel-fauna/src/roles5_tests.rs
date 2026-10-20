@@ -81,7 +81,7 @@ fn a_shipped_frondgrazer_gives_at_most_one_birth_per_world_day() {
             f.animals[index].reserve = sc.reproduction.package_cost(&sc) * 10.0 + sc.reproduction.surplus_floor;
             super::advance_eligibility(&mut f, index, &sc, &rule);
             let mut newborns = Vec::new();
-            super::gestate(&mut f, index, &sc, &rule, (world.config().seed, None), &mut newborns);
+            f.lane(|cx| super::gestate(cx, index, &sc, &rule, (world.config().seed, None), &mut newborns));
             if !newborns.is_empty() {
                 assert_eq!(newborns.len(), 1, "{path}: one calf a birth");
                 births.push(tick);

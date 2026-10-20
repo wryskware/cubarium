@@ -179,7 +179,7 @@ fn at_a_carcass(mode: MobilityMode) -> (Fauna, u64, Option<Actions>) {
     a.mobility.mode = mode;
     a.mobility.falling = false;
     let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    let act = crate::hunt::meal_step(&mut fauna, i, &world.view(), &flora.view());
+    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()));
     (fauna, id, act)
 }
 

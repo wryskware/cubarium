@@ -134,7 +134,7 @@ use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::perception::{HEARING, SIGHT, TREMOR, class};
-use crate::{Actions, Animal, FaunaCore, FaunaConfig, Founder, MobilityMode, Percept, State, Track};
+use crate::{Actions, Animal, FaunaConfig, Founder, MobilityMode, Percept, State, Track};
 #[cfg(test)]
 use crate::Fauna;
 #[cfg(test)]
@@ -793,7 +793,8 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
 /// **A pressing threat sensed since `since`** (CALLS-REST: a light rester's wake): body `a`'s
 /// record holds a threat it senses pressing (seen moving or near, heard, felt; not one it
 /// watches), fresh and from a sensing at or after `since`.
-pub(crate) fn pressing_since(fauna: &FaunaCore, a: &Animal, since: u64, view: &VoxelView<'_>) -> bool {
+pub(crate) fn pressing_since(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, since: u64, view: &VoxelView<'_>) -> bool {
+    let fauna = &fauna.see();
     let Some(p) = fauna.side.percepts.get(&a.id) else { return false };
     if p.tick < since {
         return false;
@@ -1043,17 +1044,18 @@ fn kin_of(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64) ->
 
 /// Test entry points on the live layer ([`crate::own::Own::run`]).
 #[cfg(test)]
-pub(crate) fn respond(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, held: Actions) -> Option<Actions> {
-    crate::own::Own::run(fauna, i, |o| respond_own(o, i, view, fv, held))
+pub(crate) fn respond(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, held: Actions) -> Option<Actions> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| respond_own(o, i, view, fv, held)))
 }
 
 #[cfg(test)]
-pub(crate) fn arboreal(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
-    crate::own::Own::run(fauna, i, |o| arboreal_own(o, i, view, fv, ring, held))
+pub(crate) fn arboreal(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| arboreal_own(o, i, view, fv, ring, held)))
 }
 
 #[cfg(test)]
-pub(crate) fn calm_walk(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: f64) -> Option<Actions> {
+pub(crate) fn calm_walk(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: f64) -> Option<Actions> {
+    let fauna = &fauna.see();
     let i = fauna.animals.iter().position(|b| b.id == a.id).expect("a living body");
     calm_walk_own(&crate::own::Own::frozen(fauna, i), view, a, vg, th, ring)
 }
@@ -1077,7 +1079,8 @@ pub(crate) fn respond_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &Voxe
 }
 
 /// A terrain check uses the same footprint, clearance, steps and water depth as movement.
-pub(crate) fn walk_clear(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, (dx, dz): (f64, f64)) -> bool {
+pub(crate) fn walk_clear(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, (dx, dz): (f64, f64)) -> bool {
+    let fauna = &fauna.see();
     let Some(f) = a.founder else { return false };
     let phys = fauna.config.founder(f);
     let b = phys.body_at(a.body);
@@ -1085,7 +1088,8 @@ pub(crate) fn walk_clear(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, (d
         b.footprint_radius(), phys.wade_depth_m(&b), b.headroom_voxels(view.config.voxel_m), phys.step_limits(view.config.voxel_m)).is_some()
 }
 
-fn escape_blocked(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, t: &Threat, ring: f64) -> bool {
+fn escape_blocked(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, t: &Threat, ring: f64) -> bool {
+    let fauna = &fauna.see();
     let reach = fauna.config.founder(a.founder.unwrap()).hunker.escape_probe_m;
     if !(reach > 0.0) { return false; }
     let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, a.pose.x, a.pose.z, ring);
@@ -1094,9 +1098,12 @@ fn escape_blocked(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, t: &Threa
 }
 
 /// Adults provide physical cover only while clamped, grown, on the same level and unopened.
-fn shelter_adults<'a>(fauna: &'a FaunaCore, prey: &'a Animal, vm: f64) -> impl Iterator<Item = &'a Animal> {
+fn shelter_adults<'a>(fauna: crate::live::See<'a>, prey: &'a Animal, vm: f64) -> impl Iterator<Item = &'a Animal> {
+    // ECS-S8a: the bodies as the reader sees them (a lane's live), the core beside them.
+    let bodies = fauna.animals;
+    let fauna = fauna.core();
     let phys = prey.founder.map(|f| fauna.config.founder(f));
-    fauna.animals.iter().filter(move |o| {
+    bodies.iter().filter(move |o| {
         phys.is_some_and(|p| p.hunker.enabled && p.hunker.herd_enabled && prey.body < p.core.birth_body &&
             o.id != prey.id && o.founder == prey.founder && o.body >= p.core.birth_body && o.hunkered &&
             matches!(guard(&fauna.config, o, fauna.percept(o.id), fauna.tick), Guard::Shield(_)) &&
@@ -1104,7 +1111,8 @@ fn shelter_adults<'a>(fauna: &'a FaunaCore, prey: &'a Animal, vm: f64) -> impl I
     })
 }
 
-fn beside_shield(fauna: &FaunaCore, prey: &Animal, adult: &Animal, ring: f64) -> bool {
+fn beside_shield(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, adult: &Animal, ring: f64) -> bool {
+    let fauna = &fauna.see();
     let p = fauna.config.founder(prey.founder.unwrap());
     let r = p.body_at(prey.body).footprint_radius() + p.body_at(adult.body).footprint_radius() + p.hunker.shelter_margin_m;
     let (dx, dz) = crate::pose::wrapped_delta(prey.pose.x, prey.pose.z, adult.pose.x, adult.pose.z, ring);
@@ -1112,18 +1120,20 @@ fn beside_shield(fauna: &FaunaCore, prey: &Animal, adult: &Animal, ring: f64) ->
 }
 
 /// HERD readout: a juvenile physically against a closed adult's shield (not merely seeking).
-pub fn sheltered(fauna: &FaunaCore, prey: &Animal, ring: f64, voxel_m: f64) -> bool {
-    shelter_adults(fauna, prey, voxel_m).any(|o| beside_shield(fauna, prey, o, ring))
+pub fn sheltered(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, ring: f64, voxel_m: f64) -> bool {
+    let fauna = &fauna.see();
+    shelter_adults(*fauna, prey, voxel_m).any(|o| beside_shield(fauna, prey, o, ring))
 }
 
 /// The strike's path to a sheltered calf crosses a closed adult footprint. It must work
 /// around that shield to reach the calf: only `shelter_exposure` of those lunges reach it.
 /// A shield on the far side, across a ledge, or turned over gives no cover.
-pub(crate) fn shelter_exposure(fauna: &FaunaCore, prey: &Animal, striker: &Animal, ring: f64, vm: f64) -> f64 {
+pub(crate) fn shelter_exposure(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, striker: &Animal, ring: f64, vm: f64) -> f64 {
+    let fauna = &fauna.see();
     let (dx, dz) = crate::pose::wrapped_delta(striker.pose.x, striker.pose.z, prey.pose.x, prey.pose.z, ring);
     let length2 = dx * dx + dz * dz;
     if length2 <= f64::EPSILON { return 1.0; }
-    for o in shelter_adults(fauna, prey, vm).filter(|o| beside_shield(fauna, prey, o, ring)) {
+    for o in shelter_adults(*fauna, prey, vm).filter(|o| beside_shield(fauna, prey, o, ring)) {
         let (ox, oz) = crate::pose::wrapped_delta(striker.pose.x, striker.pose.z, o.pose.x, o.pose.z, ring);
         let along = (ox * dx + oz * dz) / length2;
         if !(0.0..=1.0).contains(&along) { continue; }
@@ -1138,11 +1148,12 @@ pub(crate) fn shelter_exposure(fauna: &FaunaCore, prey: &Animal, striker: &Anima
 
 /// Seek only an adult in the juvenile's fresh kin record, by a walking path, and tuck in
 /// against its far side from the nearest known hunter. No adult reachable: keep running.
-fn seek_shelter(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, p: &Percept, th: &[Threat], v: &mut Vigil, ring: f64) -> Option<Actions> {
+fn seek_shelter(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, p: &Percept, th: &[Threat], v: &mut Vigil, ring: f64) -> Option<Actions> {
+    let fauna = &fauna.see();
     let phys = fauna.config.founder(a.founder?);
     let hk = phys.hunker;
     let fresh = 2 * fauna.config.perception.stagger_ticks();
-    let adult = shelter_adults(fauna, a, view.config.voxel_m)
+    let adult = shelter_adults(*fauna, a, view.config.voxel_m)
         .filter(|o| p.tracks().iter().any(|t| t.id == o.id && t.class == class::KIN && fauna.tick.saturating_sub(t.tick) <= fresh))
         .filter_map(|o| {
             let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
@@ -1636,7 +1647,8 @@ pub fn guard(config: &FaunaConfig, prey: &Animal, record: Option<&Percept>, now:
 }
 
 /// Whether body `id` is hunkered and turned over (open) now.
-pub fn opened(fauna: &FaunaCore, id: u64) -> bool {
+pub fn opened(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
+    let fauna = &fauna.see();
     fauna.percept(id).is_some_and(|p| p.vigil.hunkered && fauna.tick < p.vigil.opened_until)
 }
 
@@ -1644,7 +1656,7 @@ pub fn opened(fauna: &FaunaCore, id: u64) -> bool {
 /// with a hunker is pried at by the awake, grown hunters of it in contact, and resists; at
 /// progress 1 it is turned over (open for `opened_s`). The readouts: hunkered ticks, worked
 /// ticks and the members working, opens.
-pub(crate) fn pry(fauna: &mut FaunaCore, ring: f64) {
+pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: f64) {
     let now = fauna.tick;
     let dt = cubarium_voxel::DT;
     let worked: Vec<(usize, Founder)> = fauna
@@ -1717,13 +1729,13 @@ pub(crate) fn pry(fauna: &mut FaunaCore, ring: f64) {
 /// prey's hearing floor at that distance, and still while the prey looks up (a scan it
 /// sees, with `stalk_freeze`); within it, or once the prey runs, it rushes (`asked`).
 /// `None` when the pack does not stalk.
-pub(crate) fn stalk(fauna: &mut FaunaCore, a: &Animal, t: &Track, d: f64, asked: f64) -> Option<f64> {
+pub(crate) fn stalk(fauna: &mut crate::live::Cx<'_>, a: &Animal, t: &Track, d: f64, asked: f64) -> Option<f64> {
     let pk = fauna.config.founder(a.founder?).pack?;
     if !(pk.stalk_margin > 0.0) {
         return None;
     }
     let now = fauna.tick;
-    let prey = fauna.view().animal(t.id).copied()?;
+    let prey = fauna.animal_by_id(t.id).copied()?;
     let pv = fauna.percept(prey.id).map(|p| p.vigil).unwrap_or_default();
     // VH-TACTICS (§2.1): a tactics hound reads the prey running from its own track; the old
     // tactic (the comparison arm) its flight state.

@@ -275,7 +275,8 @@ pub fn encode(fauna: &Fauna) -> Vec<u8> {
 /// resources), so it is not a save of a layer that has any. For comparing a layer's core
 /// bytes in tests and tools; a save goes through [`encode`] / [`Fauna::save`]. Named apart so a
 /// `&Fauna` cannot reach it by deref coercion where [`encode`] was meant.
-pub fn encode_core_only(fauna: &FaunaCore) -> Vec<u8> {
+pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
+    let fauna = &fauna.see();
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
@@ -289,7 +290,8 @@ pub fn encode_core_only(fauna: &FaunaCore) -> Vec<u8> {
 
 /// [`encode_core_only`], then the save extensions' bytes (`crate::ext`) as a trailer when there
 /// are any.
-pub(crate) fn encode_with_exts(fauna: &FaunaCore, exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let fauna = &fauna.see();
     let mut out = encode_core_only(fauna);
     if !exts.is_empty() {
         out.extend(postcard::to_stdvec(exts).expect("extension bytes always serialize"));
@@ -313,10 +315,10 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             let mut core = env.fauna;
-            core.animals.reserve(env.bodies.len());
+            core.animals.sync_rows().reserve(env.bodies.len());
             for (a, sides) in env.bodies {
                 core.side.put_saved(a.id, sides);
-                core.animals.push(a);
+                core.animals.sync_rows().push(a);
             }
             let mut fauna = Fauna::from_core(core);
             *fauna.config = config;
@@ -350,7 +352,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    crate::pack::tactics::seed_lying_up(&mut fauna);
+    fauna.lane(crate::pack::tactics::seed_lying_up);
     Ok(fauna)
 }
 
@@ -366,7 +368,8 @@ const DUST_PER_BODY: f64 = 1e-9;
 /// before [`validate`] reads it. Anything further below zero, or not finite, is left for
 /// [`validate`] to refuse.
 fn clear_dust(fauna: &mut FaunaCore) {
-    for a in &mut fauna.animals {
+    // A decoder's write (ECS-S8a: the roster is written only at the sync points and here).
+    for a in fauna.animals.sync_rows().iter_mut() {
         let dust = DUST_PER_BODY * if a.body.is_finite() { a.body.abs() } else { 0.0 };
         for stock in [
             &mut a.reserve,
@@ -387,7 +390,8 @@ fn clear_dust(fauna: &mut FaunaCore) {
 /// lineage, does not itself ride, and carries no more than `parasite_max_per_host`
 /// riders — the conditions the hatching rule establishes and the drain and the carry
 /// read.
-fn riders(fauna: &FaunaCore) -> Result<(), String> {
+fn riders(fauna: &(impl crate::live::AsSee + ?Sized)) -> Result<(), String> {
+    let fauna = &fauna.see();
     let animals = &fauna.view().animals;
     let most = fauna.config().parasite_max_per_host as usize;
     for a in animals.iter() {
@@ -447,7 +451,8 @@ fn riders(fauna: &FaunaCore) -> Result<(), String> {
 ///
 /// Postcard bytes are not the only way in: a hand-built or hand-edited snapshot is exactly
 /// what this is for, and a round trip of a live layer cannot fail it.
-fn validate(fauna: &FaunaCore) -> Result<(), String> {
+fn validate(fauna: &(impl crate::live::AsSee + ?Sized)) -> Result<(), String> {
+    let fauna = &fauna.see();
     let v = fauna.view();
     riders(fauna)?;
     let mut last: Option<u64> = None;
@@ -727,7 +732,7 @@ mod tests {
             births,
             ..FaunaLedger::default()
         };
-        fauna.animals = animals;
+        *fauna.animals = animals;
         fauna
     }
 

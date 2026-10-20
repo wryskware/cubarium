@@ -326,7 +326,7 @@ fn colony_step(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<Anima
     let s = stride(fauna);
     fauna.tick = (fauna.tick / s + 1) * s;
     let mut born = Vec::new();
-    colony::step(fauna, &world.view(), flora, &mut born);
+    fauna.lane(|cx| colony::step(cx, &world.view(), flora, &mut born));
     for a in &born {
         fauna.insert(*a);
         let _ = fauna.install_founder_controller(a.id, COL);
@@ -635,7 +635,7 @@ fn a_fed_colony_grows_only_after_its_brood_lag() {
     close(colony::brood(&a) + (a.body - b0), input, "brood plus body gained is the yield of the kill");
     assert!(colony::brood(&a) > a.body - b0, "most of the kill is still brood after one step");
     // The larvae gone: nothing more comes in.
-    let _ = crate::larva::colony_take(&mut fauna, host, 1.0);
+    let _ = fauna.lane(|cx| crate::larva::colony_take(cx, host, 1.0));
     let dt = dt_colony(&fauna);
     let mut half_at = None;
     let mut elapsed = dt;
@@ -1030,7 +1030,7 @@ fn colony_take_takes_every_cohort_pro_rata_and_books_it() {
     let field0 = fauna.view().larvae.organic();
     let l0 = fauna.view().ledger.larva;
     let fraction = 0.3; // fixture
-    let got = crate::larva::colony_take(&mut fauna, host, fraction).expect("a take");
+    let got = fauna.lane(|cx| crate::larva::colony_take(cx, host, fraction)).expect("a take");
     let after = fauna.view().larvae.host(host).expect("larvae").cohorts.clone();
     for (b, a) in before.iter().zip(&after) {
         close(a.count, (1.0 - fraction) * b.count, "count");
@@ -2027,10 +2027,10 @@ fn host_slots_are_nearest_first_and_keep_their_host_as_larvae_change() {
         // Shift the larvae between hosts so their counts cross.
         let (a, b) = (LarvaHost::Stand(trees[0].1), LarvaHost::Stand(trees[1].1));
         if k % 2 == 0 {
-            let _ = crate::larva::colony_take(&mut fauna, a, 0.9);
+            let _ = fauna.lane(|cx| crate::larva::colony_take(cx, a, 0.9));
             larvae(&mut fauna, b, trees[1].0, 300.0, body);
         } else {
-            let _ = crate::larva::colony_take(&mut fauna, b, 0.9);
+            let _ = fauna.lane(|cx| crate::larva::colony_take(cx, b, 0.9));
             larvae(&mut fauna, a, trees[0].0, 300.0, body);
         }
     }

@@ -133,15 +133,15 @@ fn fuel_conserves_all_three_currencies_through_feeding_flight_and_carcass() {
         let v = fauna.view();
         (v.organic(), v.mineral(), v.energy())
     };
-    kill(
-        &mut fauna,
+    fauna.lane(|cx| kill(
+        cx,
         &mut flora,
         0,
         Departure::Killed {
             by: Founder::Lanternjaw,
         },
         Some(&world.view()),
-    );
+    ));
     assert!(fauna.animals.is_empty());
     let v = flora.view();
     let g = v.ground_at(a.site).expect("the fuel-bearing carcass");
@@ -212,7 +212,7 @@ fn fuel_never_borrows_mineral_and_tissue_stays_within_the_food_mineral_budget() 
     );
     let gut_mineral = fauna.animals[0].gut.mineral;
     let cost = fauna.animals[0].fuel / 2.0;
-    respire(&mut fauna, 0, cost, Respiration::Motor);
+    fauna.lane(|cx| respire(cx, 0, cost, Respiration::Motor));
     assert_eq!(fauna.animals[0].mineral, before.mineral);
     assert_eq!(
         fauna.animals[0].gut.mineral, gut_mineral,
@@ -423,7 +423,7 @@ fn every_running_cost_spends_fuel_without_charging_the_brood() {
         fauna.animals[0].reproduction.brood = fauna.animals[0].reserve / 2.0;
         let before = fauna.animals[0];
         let cost = before.fuel / 2.0;
-        let (paid, from_body) = respire(&mut fauna, 0, cost, kind);
+        let (paid, from_body) = fauna.lane(|cx| respire(cx, 0, cost, kind));
         let a = fauna.animals[0];
         close(paid, cost);
         assert_eq!(from_body, 0.0);
@@ -570,7 +570,7 @@ fn mixed_fuel_and_reserve_spending_charges_only_the_reserve_share_to_brood() {
         .brood_share;
     let heat = fauna.ledger.heat_out;
 
-    let (paid, from_body) = respire(&mut fauna, 0, cost, Respiration::Motor);
+    let (paid, from_body) = fauna.lane(|cx| respire(cx, 0, cost, Respiration::Motor));
 
     let a = fauna.animals[0];
     close(paid, cost);

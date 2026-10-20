@@ -71,7 +71,7 @@ fn bite(fauna: &mut Fauna, i: usize, t: Taken, y: f64, d: f64) -> f64 {
     fauna.ledger.introduced_mineral_in += t.mineral;
     fauna.ledger.introduced_energy_in += t.energy;
     let sc = super::body::effective_config(&fauna.config, &fauna.animals[i]);
-    assimilate_food(fauna, i, &sc, t, y, d)
+    fauna.lane(|cx| assimilate_food(cx, i, &sc, t, y, d))
 }
 
 /// The pool emptied into the gut, as its decay empties it: mineral only moves.

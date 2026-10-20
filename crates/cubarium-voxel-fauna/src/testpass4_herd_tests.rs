@@ -411,7 +411,7 @@ fn pry_once(herd: bool, hungry: usize, sated: usize, emergency: usize, pups: usi
         }
     }
     f.tick += 1;
-    crate::vigil::pry(&mut f, ring(&w));
+    f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     vigil(&f, g).pry
 }
 

@@ -177,7 +177,7 @@ fn a_body_on_a_shelf_it_cannot_walk_off_drops_and_lands_where_it_can_walk_on() {
     fauna.set_births_enabled(false);
     let id = place(&mut fauna, &world, shelf(), pressed(), NORTH);
     let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "on the shelf it is cornered");
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "on the shelf it is cornered");
     let bound = drop_bound_s(&c);
     let mut landed = None;
     for _ in 0..ticks(bound) {
@@ -191,7 +191,7 @@ fn a_body_on_a_shelf_it_cannot_walk_off_drops_and_lands_where_it_can_walk_on() {
     let a = landed.unwrap_or_else(|| panic!("it jumps down within {bound:.2} s"));
     assert_eq!(fauna.view().ledger.drops_by_founder[SP.index()], 1, "one drop booked");
     assert_eq!(a.mobility.mode, MobilityMode::Ground, "a jump, not a glide");
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::On, "where it lands it walks on its graph ({:?})", a.site);
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::On, "where it lands it walks on its graph ({:?})", a.site);
 }
 
 /// **The planner gives no `Way` up a step the motor refuses from the body's pose.** The
@@ -321,7 +321,7 @@ fn a_body_on_open_ground_is_on_its_graph_and_never_drops() {
         assert!(!g.island(plain.expect("a node"), RouteGraph::island_side(own)), "fixture: open ground");
         assert_eq!(g.way_on(&view, site, at, r, headroom, step, wade, own, 32), None, "no way back on: it is on");
         let a = fauna.animals[index(&fauna, id)];
-        assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::On);
+        assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::On);
     }
     for _ in 0..ticks(3.0 * drop_bound_s(&c)) {
         fauna.step(&world, &mut flora);

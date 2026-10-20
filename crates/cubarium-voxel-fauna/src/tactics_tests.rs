@@ -158,7 +158,7 @@ fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8)]) {
 /// One sample of hound `me`'s tactic, over a still held action.
 fn decide(f: &mut Fauna, w: &World, flora: &Flora, me: u64) -> Actions {
     let i = index(f, me);
-    tactic(f, i, &w.view(), &flora.view(), false, 1.0, Actions::REST, None).expect("a pack body samples")
+    f.lane(|cx| tactic(cx, i, &w.view(), &flora.view(), false, 1.0, Actions::REST, None)).expect("a pack body samples")
 }
 
 /// A hand-built track for the pure rules: lineage `l`, length `size`, at `(x, z)` facing
@@ -878,7 +878,7 @@ fn options_of(f: &mut Fauna, w: &World, h: u64, target: u64) -> Options {
     let geometry = phys.body_at(animal(f, h).body);
     let mem = f.side.hounds.get(&h).copied().unwrap_or_default();
     let p = assess_of(f, i, target).expect("a target it senses");
-    options(f, i, &w.view(), &pk.tactics, &pk, &hunter, &geometry, &mem, &p)
+    f.lane(|cx| options(cx, i, &w.view(), &pk.tactics, &pk, &hunter, &geometry, &mem, &p))
 }
 
 fn inside(p: (f64, f64), (x0, x1): (i64, i64), (z0, z1): (u32, u32)) -> bool {
@@ -1260,7 +1260,7 @@ fn whelping(n: usize, hunger: f64) -> (World, Flora, Fauna, Vec<u64>, (f64, f64)
 fn decide_walking(f: &mut Fauna, w: &World, flora: &Flora, me: u64) -> (Actions, &'static str) {
     let held = Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
     let i = index(f, me);
-    let act = tactic(f, i, &w.view(), &flora.view(), false, 1.0, held, None).expect("a pack body samples");
+    let act = f.lane(|cx| tactic(cx, i, &w.view(), &flora.view(), false, 1.0, held, None)).expect("a pack body samples");
     (act, f.side.hound_teach.get(&me).map_or("", |t| t.held))
 }
 
@@ -1449,7 +1449,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         let a = f.animals[i];
         let phys = *f.config.founder(CH);
         let (pk, hunter) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
-        let rule = reachable(&mut f, &view, CH, &pk, &phys.body_at(a.body), &hunter, &a, &t);
+        let rule = f.lane(|cx| reachable(cx, &view, CH, &pk, &phys.body_at(a.body), &hunter, &a, &t));
         assert_eq!(rule, !walled, "the fixture: the calf is reachable only in the open");
         let r = reach(&f, i, &view, &t, fresh);
         assert_eq!(r[1], f64::from(rule), "walled {walled}: Reach.prey is the choice's reach");
@@ -1475,7 +1475,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
             place(&mut f, h, 17.0, MID_Z + 2.0, EAST);
             animal_mut(&mut f, h).eating = false;
             assert_eq!(reach(&f, i, &view, &later, fresh)[0], 0.0, "inside the pen: no way home");
-            assert!(!crate::pack::must_walk_home(&mut f, i, &view), "and the walk home refuses");
+            assert!(f.lane(|cx| !crate::pack::must_walk_home(cx, i, &view)), "and the walk home refuses");
         }
     }
 }
@@ -1619,7 +1619,7 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
     let (act, _) = leaves(&mut f, &w, &flora, h);
     assert_eq!(act.feed, 1.0, "before any kick it eats: {act:?}");
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     assert_eq!(f.side.hounds[&h].kick_seen(ls), Some(f.tick), "the kick felt is remembered with its kicker");
     sees(&mut f, h, &[(ls, class::PREY)]);
     let (act, label) = leaves(&mut f, &w, &flora, h);
@@ -1631,7 +1631,7 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
 
     // The kicker ahead of it: it turns away, standing (no step toward the hoof), not eating.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 + inside, MID_Z + 0.1), WEST);
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     sees(&mut f, h, &[(ls, class::PREY)]);
     let act = decide(&mut f, &w, &flora, h);
     assert!(act.feed == 0.0 && act.forward == 0.0 && act.turn.abs() > 0.0, "turning from it: {act:?}");
@@ -1639,7 +1639,7 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     // The switch off: it eats on (and the felt kick is not remembered).
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
     f.config.founders[CH.index()].pack.as_mut().unwrap().tactics.keep_clear = false;
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     assert_eq!(f.side.hounds[&h].kick_seen(ls), None, "off: no felt kick");
     let now = f.tick;
     f.side.hounds.entry(h).or_default().saw_kick(ls, now);
@@ -1650,13 +1650,13 @@ fn a_hound_eating_beside_a_kicker_that_kicked_it_walks_away_from_it() {
     let probe = kicker_scene((8.0 - 1.0, MID_Z), EAST);
     let past = keep_of(&probe.2, probe.4) + 0.25;
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - past, MID_Z), EAST);
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     sees(&mut f, h, &[(ls, class::PREY)]);
     assert_eq!(decide(&mut f, &w, &flora, h).feed, 1.0, "past the distance it eats on");
 
     // The kick older than the memory: it eats on.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     f.tick += cubarium_voxel::ticks_at_least_one(tac(&f).kick_memory_s) + 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
     assert_eq!(decide(&mut f, &w, &flora, h).feed, 1.0, "a kick past the memory: it eats on");
@@ -1702,7 +1702,7 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
 
     // Kicked by the kicker behind it, sensing it: away.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     sees(&mut f, h, &[(ls, class::PREY)]);
     let (act, _) = off(&mut f, &w, &flora, h);
     assert!(act.feed == 0.0 && act.forward > 0.0, "sensed: away: {act:?}");
@@ -2151,7 +2151,7 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);
     decide(&mut f, &w, &flora, h);
     assert!(f.side.hounds[&h].committed && f.side.hounds[&h].target == Some(calf), "committed to the calf");
-    felt_kick(&mut f, h, ls);
+    f.lane(|cx| felt_kick(cx, h, ls));
     animal_mut(&mut f, h).wound = t.give_up_wound;
     f.tick += 1;
     sees(&mut f, h, &[(calf, class::PREY), (ls, class::PREY)]);

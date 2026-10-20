@@ -74,6 +74,7 @@ use crate::{Animal, Departure, FaunaCore, Food, IntervalFeedback, SpeciesConfig,
 #[cfg(test)]
 use crate::Fauna;
 use crate::ecs::Bodies;
+use crate::live::Cx;
 
 #[cfg(test)]
 #[path = "../groom_tests.rs"]
@@ -240,10 +241,9 @@ pub(crate) fn step_with_senses(
     tick_inner(fauna, bodies, world, flora, Some(senses), threads);
 }
 
-/// ECS-S1b: every stage runs in **roster mode** (on `&mut FaunaCore`) except the ported ones,
-/// which run in **component mode** over `bodies` (`crate::ecs`); the switches between them
-/// are explicit at each call (`Bodies::to_roster`, `Bodies::to_components`). Ported so far:
-/// `heal` (maintenance), the template the other stages copy.
+/// ECS-S8a: every stage writes the bodies as components over `bodies` (`crate::ecs`): in
+/// parallel passes, and in lanes for the serial applies (`crate::live`). The roster is gathered
+/// at the frozen points the stages name (`Bodies::to_frozen`); no stage writes it.
 fn tick_inner(
     fauna: &mut FaunaCore,
     bodies: &mut Bodies<'_, '_>,
@@ -293,10 +293,11 @@ pub(crate) fn read(
     cubarium_voxel::voxel_phase!(FaunaSense, {
         // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
         first_feedback(fauna, bodies);
-        // Roster mode for the controller stage: its windows and remote senses (ECS-S6) read the
-        // roster frozen and write no body; its observe and write sides switch to component mode
-        // for their passes and end back in roster mode (ECS-S3).
-        bodies.to_roster(fauna);
+        // The controller stage: its windows and remote senses (ECS-S6) read the roster frozen
+        // and write no body; its observe and write sides are passes, its applies a lane
+        // (ECS-S3, S8a). ECS-S8a: the roster current for the dry-run teachers' copy (after a
+        // first sampling's clear) and the stage's frozen reads.
+        bodies.to_frozen(fauna);
         // The controller stage: sample due founders and hold their actions, before
         // anything moves or eats this tick, from the same pre-action state every
         // controller of the tick reads.
@@ -307,6 +308,9 @@ pub(crate) fn read(
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
         controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
+        // ECS-S8a: the frozen point the act reads (after the stage's applies), gathered here
+        // so a split tick's caller reads the roster between the parts.
+        bodies.to_frozen(fauna);
         fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
@@ -316,10 +320,14 @@ pub(crate) fn read(
 
 /// **The animal tick's writes**: the act (motion, feeding through the plant layer's
 /// `take_*`, strikes), births, deaths and the burr pass.
+///
+/// ECS-S8a: the serial applies run in lanes on the components (`crate::live`): the act's
+/// serial pass and the riders' carry (inside [`act`]); the kicks, the pack's work on hunkered
+/// prey, the hits and grooming; the births' applies (inside [`reproduce`]) and the anchored
+/// bodies' return; the deaths' departures (inside [`deaths`]) and the burrs.
 pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, start: TickStart) {
-    // The balance measures read the roster only (to_frozen: no scatter owed for them); the
-    // act, the births and the deaths switch modes for their passes, and the act returns in
-    // roster mode for the kicks, the hits and grooming (ECS-S4).
+    // The balance measures and the act's motion read the roster as the act begins (the
+    // frozen point after the controller stage).
     bodies.to_frozen(fauna);
     let TickStart { tick, seed, dusk, sky } = start;
     let view = world.view();
@@ -351,77 +359,89 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
                 }
             }
         }
-        // ECS-S4: the act's motion pass runs in component mode; it returns in roster mode.
+        // ECS-S4: the act's motion pass runs in component mode, its serial pass in a lane.
         act(fauna, bodies, &view, flora, seed, tick, &sky, &mut hits);
-        // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
-        let kicks = crate::kick::advance(fauna, &view, seed);
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
-        // HUNKER: the pack's work on its hunkered prey, before this tick's strikes land.
-        crate::vigil::pry(fauna, ring);
-        for hit in hits {
-            if hit.counter {
-                apply_counter(fauna, flora, &hit, Some(&view));
-                continue;
-            }
-            let stood = fauna
-                .animals
-                .binary_search_by_key(&hit.prey, |a| a.id)
-                .ok()
-                .map(|j| (fauna.animals[j].pose.x, fauna.animals[j].pose.z));
-            // FINDINGS-FIX-2: a kill by a strike that began on a prey drawn to a lure is a
-            // lure kill, though the lunge's loom closed the visit (booked once: the kill
-            // books it itself while the prey is still drawn).
-            let lure_kill = hit.lure && !crate::light::drawn_to_lure(fauna, hit.prey);
-            let prey_founder = fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).ok().and_then(|j| fauna.animals[j].founder);
-            let tapped = hit.by == crate::Founder::Seedporter && prey_founder == Some(crate::Founder::Bellwing) && sp_miss_enabled();
-            apply_hit(fauna, flora, hit.prey, hit.damage, hit.by, Some(&view));
-            // CONTRACTS: a bite that landed may draw the bitten body's kick-back (its kick
-            // table's switch; no lineage has one by default).
-            crate::kick::kick_back(fauna, hit.prey, hit.striker);
-            if tapped { eprintln!("SPMISS hit tick={} hunter={} prey={} damage={} killed={}", tick, hit.striker, hit.prey, hit.damage, fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err()); }
+        // ECS-S8a: the kicks, the pack's work on hunkered prey, the hits and grooming, one lane.
+        bodies.lane(fauna, |fauna| {
+            // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
+            let kicks = crate::kick::advance(fauna, &view, seed);
+            let ring = f64::from(view.config.width) * view.config.voxel_m;
+            // HUNKER: the pack's work on its hunkered prey, before this tick's strikes land.
+            crate::vigil::pry(fauna, ring);
+            for hit in hits {
+                if hit.counter {
+                    apply_counter(fauna, flora, &hit, Some(&view));
+                    continue;
+                }
+                let stood = fauna
+                    .animals
+                    .binary_search_by_key(&hit.prey, |a| a.id)
+                    .ok()
+                    .map(|j| (fauna.animals[j].pose.x, fauna.animals[j].pose.z));
+                // FINDINGS-FIX-2: a kill by a strike that began on a prey drawn to a lure is a
+                // lure kill, though the lunge's loom closed the visit (booked once: the kill
+                // books it itself while the prey is still drawn).
+                let lure_kill = hit.lure && !crate::light::drawn_to_lure(fauna, hit.prey);
+                let prey_founder = fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).ok().and_then(|j| fauna.animals[j].founder);
+                let tapped = hit.by == crate::Founder::Seedporter && prey_founder == Some(crate::Founder::Bellwing) && sp_miss_enabled();
+                apply_hit(fauna, flora, hit.prey, hit.damage, hit.by, Some(&view));
+                // CONTRACTS: a bite that landed may draw the bitten body's kick-back (its kick
+                // table's switch; no lineage has one by default).
+                crate::kick::kick_back(fauna, hit.prey, hit.striker);
+                if tapped { eprintln!("SPMISS hit tick={} hunter={} prey={} damage={} killed={}", tick, hit.striker, hit.prey, hit.damage, fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err()); }
 
-            if let (true, Some(f)) = (lure_kill, prey_founder) {
-                if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
-                    fauna.ledger.lure_kills[f.index()] += 1;
+                if let (true, Some(f)) = (lure_kill, prey_founder) {
+                    if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
+                        fauna.ledger.lure_kills[f.index()] += 1;
+                    }
+                }
+                // HUNTER-MEAL: a kill marks its place productive in the striker's memory.
+                if let Some((x, z)) = stood {
+                    if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
+                        crate::hunt::remember_kill(fauna, hit.striker, x, z, ring);
+                    }
                 }
             }
-            // HUNTER-MEAL: a kill marks its place productive in the striker's memory.
-            if let Some((x, z)) = stood {
-                if fauna.animals.binary_search_by_key(&hit.prey, |a| a.id).is_err() {
-                    crate::hunt::remember_kill(fauna, hit.striker, x, z, ring);
+            for k in kicks {
+                fauna.ledger.kicks_landed_by_founder[k.by.index()] += 1;
+                // LS-CALM readout: was the kicked body hunting (its own bookkeeping, never read
+                // by a rule)?
+                let striking = fauna.animals.binary_search_by_key(&k.target, |a| a.id).ok().is_some_and(|j| fauna.animals[j].strike.is_some());
+                if striking || fauna.side.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
+                    fauna.ledger.kicks_at_hunters_by_founder[k.by.index()] += 1;
                 }
+                wound(fauna, flora, k.target, k.damage, k.by, Some(&view));
+                // VH-FEED-KICK: a hound feels the kick that landed on it, and whose it was.
+                crate::pack::tactics::felt_kick(fauna, k.target, k.kicker);
             }
-        }
-        for k in kicks {
-            fauna.ledger.kicks_landed_by_founder[k.by.index()] += 1;
-            // LS-CALM readout: was the kicked body hunting (its own bookkeeping, never read
-            // by a rule)?
-            let striking = fauna.animals.binary_search_by_key(&k.target, |a| a.id).ok().is_some_and(|j| fauna.animals[j].strike.is_some());
-            if striking || fauna.side.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
-                fauna.ledger.kicks_at_hunters_by_founder[k.by.index()] += 1;
-            }
-            wound(fauna, flora, k.target, k.damage, k.by, Some(&view));
-            // VH-FEED-KICK: a hound feels the kick that landed on it, and whose it was.
-            crate::pack::tactics::felt_kick(fauna, k.target, k.kicker);
-        }
+            crate::groom::step(fauna, &view, flora);
+        });
     });
-    crate::groom::step(fauna, &view, flora);
     // ECS-S5: the births' and the deaths' per-body decisions run in component mode, their
     // applies on the roster. A newborn is a pending spawn (a row without an entity) until
     // the barrier, so the deaths and the burrs below pass it by this tick.
     cubarium_voxel::voxel_phase!(FaunaBirths, { reproduce(fauna, bodies, &view, flora, dusk) });
     // COLONY C1: `reproduce` put the anchored bodies back; this makes sure of it.
-    restore_anchored(fauna);
+    if !fauna.anchored_aside.is_empty() {
+        bodies.lane(fauna, restore_anchored);
+    }
     cubarium_voxel::voxel_phase!(FaunaDeaths, { deaths(fauna, bodies, &view, flora, &sky) });
     // Burrs ride the bodies as they now stand: a seed latches on a step onto a donor's
-    // face, falls off as its carrier walks, and drops where a body died.
+    // face, falls off as its carrier walks, and drops where a body died. (A lane that only
+    // reads: the bodies as the deaths left them.)
     let pending_from = bodies.pending_from();
-    cubarium_voxel::voxel_phase!(FaunaBurrs, { burrs(fauna, world, flora, pending_from) });
+    let count = cubarium_voxel::voxel_phase!(FaunaBurrs, {
+        bodies.lane(fauna, |fauna| {
+            burrs(fauna, world, flora, pending_from);
+            fauna.animals.len()
+        })
+    });
     #[cfg(feature = "profile")]
-    cubarium_voxel::profile::add(
-        cubarium_voxel::profile::Count::Animals,
-        fauna.animals.len() as u64,
-    );
+    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::Animals, count as u64);
+    let _ = count;
+    // ECS-S8a: the tick's last frozen point (the barrier's gather, made here so a split
+    // tick's caller reads the roster before the barrier).
+    bodies.to_frozen(fauna);
 }
 
 // COLONY-T's laws (b071fc5f). Its `worker_organic` fixture helper has no caller yet.

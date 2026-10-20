@@ -360,7 +360,7 @@ fn the_patrol_never_picks_a_patch_it_cannot_walk_to() {
         let (mut on_ledge, mut on_floor) = (0, 0);
         for t in 0..64 {
             fauna.tick = t * 1000;
-            let (x, _) = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+            let (x, _) = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
             let x = x.rem_euclid(48.0 * VOXEL_M);
             if (x0..x1).contains(&x) {
                 on_ledge += 1;
@@ -397,12 +397,12 @@ fn a_remembered_kill_makes_its_patch_preferred() {
         let (dx, dz) = crate::pose::wrapped_delta(x, z, tx, tz, ring);
         (dx * dx + dz * dz).sqrt() <= 1.0
     };
-    let first = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+    let first = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(first, q), "with nothing remembered it takes the nearer patch: {first:?}");
     let until = fauna.tick + 1_000_000;
     let tick = fauna.tick;
     fauna.animals[i].hunt.remember_productive(&hunt, p.0, p.1, tick, until, ring);
-    let second = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+    let second = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(second, p), "with a kill remembered there it takes P: {second:?}");
 }
 

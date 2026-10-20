@@ -227,7 +227,7 @@ fn a_strike_owns_the_tick_and_taps_no_sprint() {
         },
     );
     let i = index(&fauna, id);
-    super::start_strike(&mut fauna, i, prey);
+    fauna.lane(|cx| super::start_strike(cx, i, prey));
     fauna.start_tap();
     control(&mut fauna, &world, &flora, id);
     let before = animal(&fauna, id).pose;
@@ -383,13 +383,13 @@ fn holding_the_brain_hunker_preserves_pry_work_and_the_opened_interval() {
     );
     control(&mut fauna, &world, &flora, id);
     let ring = f64::from(world.view().config.width) * world.view().config.voxel_m;
-    crate::vigil::pry(&mut fauna, ring);
+    fauna.lane(|cx| crate::vigil::pry(cx, ring));
     let pry = fauna.percept(id).expect("vigil").vigil.pry;
     assert!(pry > 0.0 && pry < 1.0, "the hunter did some work");
     control(&mut fauna, &world, &flora, id);
     assert_eq!(fauna.percept(id).expect("vigil").vigil.pry, pry);
     for _ in 0..3 {
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
     }
     let until = fauna.percept(id).expect("vigil").vigil.opened_until;
     assert!(until > fauna.tick, "the completed pry opens the body");

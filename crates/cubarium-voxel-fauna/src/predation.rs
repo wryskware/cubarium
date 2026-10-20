@@ -317,7 +317,8 @@ pub fn apply_hit(
     damage: f64,
     by: Founder,
 ) {
-    crate::step::apply_hit(fauna, flora, prey, damage, by, None);
+    // ECS-S8a: an out-of-tick lane on the core (a tool, a test).
+    fauna.lane(|cx| crate::step::apply_hit(cx, flora, prey, damage, by, None));
 }
 
 /// The tremor one body makes at a point `d` metres away: `mass × speed / d²`, its mass

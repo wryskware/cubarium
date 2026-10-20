@@ -10,9 +10,9 @@
 //!   place. [`crate::own::Own::over`] holds the deciding body's own `Sides` (no copy-on-write
 //!   slots), as it holds its own `Body`.
 //! - **[`SideTable`], the side roster** (`FaunaCore::side`): the id-keyed frozen copy that the
-//!   roster-mode stages, the other bodies' reads (a pursuer reads its prey's vigil) and a
-//!   frozen decision's base read, as the roster (`animals`) is for the bodies. Every write to
-//!   it marks the entry dirty ([`SideMap`]).
+//!   serial lanes (`crate::live`, ECS-S8a: they still write side state here), the other bodies'
+//!   reads (a pursuer reads its prey's vigil) and a frozen decision's base read, as the roster
+//!   (`animals`) is for the bodies. Every write to it marks the entry dirty ([`SideMap`]).
 //!
 //! **The sync** (`crate::ecs`): before the rules pass and at the barrier the dirty entries are
 //! copied into their bodies' components (per kind, in id order); after the pass each decision's

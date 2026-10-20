@@ -135,7 +135,7 @@ fn a_body_pressed_into_the_corner_of_a_one_column_perch_jumps_down_and_walks_on(
     let a = fauna.animals[index(&fauna, id)];
     let view = world.view();
     assert_eq!(
-        crate::step::off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)),
+        fauna.lane(|cx| crate::step::off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))),
         crate::step::OffGraph::Cornered,
         "on the perch it is cornered"
     );
@@ -158,7 +158,7 @@ fn a_body_pressed_into_the_corner_of_a_one_column_perch_jumps_down_and_walks_on(
     assert_eq!(fauna.view().ledger.drops_by_founder[SP.index()], 1, "one drop booked");
     assert_eq!(a.mobility.mode, MobilityMode::Ground, "a jump, not a glide");
     assert_eq!(
-        crate::step::off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)),
+        fauna.lane(|cx| crate::step::off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))),
         crate::step::OffGraph::On,
         "where it lands it walks on its graph ({:?})",
         a.site

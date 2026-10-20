@@ -64,7 +64,7 @@ fn scene(groomer: Founder, host_kind: Founder, on: bool) -> (World, Flora, Fauna
 fn advance(world: &World, flora: &mut Flora, fauna: &mut Fauna, ticks: u64) {
     for _ in 0..ticks {
         fauna.tick += 1;
-        crate::groom::step(fauna, &world.view(), flora);
+        fauna.lane(|cx| crate::groom::step(cx, &world.view(), flora));
     }
 }
 
