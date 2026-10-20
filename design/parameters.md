@@ -369,7 +369,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.plunge_fall_m` | (absent) | m | (0, inf) | 0.5–3 | - | placeholder | the least fall that gets a plunge pool at its foot |
 | `world.landform.terrarium.plunge_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | a plunge pool's radius around the ring |
 | `world.landform.terrarium.plunge_depth_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | a plunge pool's depth |
-| `world.landform.terrarium.overflow_sill_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | how far over the creek's bed the overflow's sill stands |
+| `world.landform.terrarium.overflow_margin_m` | (absent) | m | [0, inf) | 0–0.125 | - | placeholder | extra height above the capacity-law design-flood surface before the overflow spills (rounded upward to a voxel boundary) |
 | `world.landform.terrarium.overflow_inlet_share.*` | (absent) | share of the course | [0, 1] | 0–1 | - | placeholder | where along the creek the overflow may leave it, when no plunge pool is its inlet |
 | `world.landform.terrarium.overflow_width_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | the overflow's trough, bank to bank |
 | `world.landform.terrarium.overflow_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the overflow runs |

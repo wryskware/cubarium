@@ -374,7 +374,7 @@ pub(crate) fn rows() -> Vec<Row> {
         .f("plunge_fall_m", "m", p, (0.5, 3.0), "the least fall that gets a plunge pool at its foot")
         .f("plunge_m", "m", p, (0.25, 1.0), "a plunge pool's radius around the ring")
         .f("plunge_depth_m", "m", n, (0.125, 0.5), "a plunge pool's depth")
-        .f("overflow_sill_m", "m", n, (0.125, 0.5), "how far over the creek's bed the overflow's sill stands")
+        .f("overflow_margin_m", "m", n, (0.0, 0.125), "extra height above the capacity-law design-flood surface before the overflow spills (rounded upward to a voxel boundary)")
         .f("overflow_inlet_share.*", "share of the course", Range::closed(0.0, 1.0), (0.0, 1.0), "where along the creek the overflow may leave it, when no plunge pool is its inlet")
         .f("overflow_width_m", "m", p, (0.25, 1.0), "the overflow's trough, bank to bank")
         .f("overflow_depth_m", "m", p, (0.125, 0.5), "how deep under the ground the overflow runs")
