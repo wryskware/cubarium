@@ -1163,6 +1163,16 @@ impl VoxelGpuSink<GpuTarget> {
         })
     }
 
+    /// A headless sink on a device the caller opened: RTX-TRIAL's own
+    /// (`Gpu::open_ray_query_trial`), the only device that asks for ray queries.
+    pub fn headless_on(cfg: &VoxelConfig, proj: Projection, options: VoxelGpuSinkOptions, gpu: Arc<Gpu>) -> Result<VoxelGpuSink> {
+        let kind = super::GpuTargetKind::Headless;
+        let options = VoxelGpuSinkOptions { target: kind, ..options };
+        Self::build(cfg, proj, options, Some(gpu), |gpu, renderer| {
+            GpuTarget::open(kind, gpu, renderer, "cubarium — voxel strip (GPU)", true, None)
+        })
+    }
+
     /// A measurement/capture target at an exact output size, pixels. Set before the
     /// first frame; its normal presentation pass is included in the render wall time.
     pub fn set_headless_size(&mut self, size: (u32, u32)) -> Result<()> {

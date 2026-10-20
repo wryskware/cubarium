@@ -31,6 +31,9 @@ scanout = ["dep:drm", "dep:rustix"]
 # wgpu's internal resource and memory counters (diagnostics only).
 counters = ["wgpu/counters"]
 gpu-counters = ["counters"]
+# RTX-TRIAL (2026-10-20): hardware ray queries on a headless device of its own; the one
+# approved `unsafe` (`src/rtx_token.rs`) is compiled only with this feature.
+rtx-trial = []
 
 [[example]]
 name = "synthetic"
