@@ -92,6 +92,10 @@ fn main() -> Result<(), String> {
     let f1 = run(frozen(1, load)?, ticks);
     let fnn = run(frozen(n, load)?, ticks);
     let same = f1.0 == fnn.0;
+    if let Some(d) = get("dump=") {
+        std::fs::write(format!("{d}-arena.bin"), &a1.0).map_err(|e| e.to_string())?;
+        std::fs::write(format!("{d}-frozen.bin"), &f1.0).map_err(|e| e.to_string())?;
+    }
     eprintln!("  saves {} ({} bytes); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), f1.2, fnn.2);
     ok &= same && f1.2 && fnn.2;
 

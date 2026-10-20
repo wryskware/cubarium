@@ -181,7 +181,7 @@ fn a_nursing_mother_nurses_her_placed_young() {
     place(&mut f, young, 10.0, MID_Z, EAST);
     assert!(crate::nurse::dependent(&f, index(&f, young)));
     let (m0, y0) = (animal(&f, mother).reserve, animal(&f, young).reserve);
-    crate::nurse::nurse(&mut f, &w.view());
+    f.in_stage(|c, b| crate::nurse::nurse(c, b, &w.view(), 1));
     let (m1, y1) = (animal(&f, mother).reserve, animal(&f, young).reserve);
     assert!(m1 < m0 && y1 > y0, "she passes reserve ({m0} -> {m1}) and it receives ({y0} -> {y1})");
 }
