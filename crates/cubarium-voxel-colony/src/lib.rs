@@ -163,8 +163,22 @@ pub enum Target {
 }
 
 /// The claims: each target's claiming colonist (its animal id).
+///
+/// A claim is a **live reservation** (ASTRA-FIX-2 D1): it lasts while its claimant and its
+/// animal target stand. When a body leaves the animal layer (a death, a removal, a lift), every
+/// claim it holds and every claim on it ([`Target::Animal`]) is released, before a save or a
+/// clone can see the layer ([`SaveExt::departed`]); a lifted colonist comes back without them.
+/// (Records that only remember a body — a mother, a lineage — are not claims, and stay.)
 #[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Claims(pub BTreeMap<Target, u64>);
+
+impl Claims {
+    /// Every claim held by, or on, one of `ids` (rising) released.
+    fn release(&mut self, ids: &[u64]) {
+        let has = |id: u64| ids.binary_search(&id).is_ok();
+        self.0.retain(|t, by| !has(*by) && !matches!(*t, Target::Animal(a) if has(a)));
+    }
+}
 
 /// What the last colony pass saw. Session state, not saved.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -435,7 +449,11 @@ impl SaveExt for ColonyCodec {
         let items = world.get_resource::<Items>().cloned().unwrap_or_default();
         let stores = world.get_resource::<Stores>().cloned().unwrap_or_default();
         let buildings = world.get_resource::<Buildings>().cloned().unwrap_or_default();
-        let claims = world.get_resource::<Claims>().cloned().unwrap_or_default();
+        let mut claims = world.get_resource::<Claims>().cloned().unwrap_or_default();
+        // ASTRA-FIX-2 D1: only claims whose claimant is a saved colonist (the departure hook
+        // released the others already; a body out of the roster but not yet despawned is not
+        // saved, nor are its claims).
+        claims.0.retain(|_, by| bodies.binary_search_by_key(by, |r| r.id).is_ok());
         let empty = bodies.is_empty()
             && ids == ColonyIds::default()
             && items.0.is_empty()
@@ -482,7 +500,43 @@ impl SaveExt for ColonyCodec {
             save.stores.into_iter().map(|s| Store { id: s.id, colony: s.colony, building: s.building, held: s.held.into_iter().collect() }).collect(),
         ));
         world.insert_resource(save.buildings);
-        world.insert_resource(Claims(save.claims.into_iter().filter(|(_, by)| !gone.contains(by)).collect()));
+        // A claim on an animal that no longer stands (one that died while no codec was
+        // installed) is released too (ASTRA-FIX-2 D1: a claim is a live reservation).
+        let stands = |id: u64| world.resource::<IdIndex>().get(id).is_some();
+        let claims: BTreeMap<Target, u64> =
+            save.claims.into_iter().filter(|&(t, by)| !gone.contains(&by) && !matches!(t, Target::Animal(a) if !stands(a))).collect();
+        world.insert_resource(Claims(claims));
+        Ok(())
+    }
+
+    /// ASTRA-FIX-2 D1: the claims of, and on, bodies that left.
+    fn departed(&self, world: &mut EcsWorld, ids: &[u64]) {
+        if let Some(mut claims) = world.get_resource_mut::<Claims>() {
+            claims.release(ids);
+        }
+    }
+
+    /// ASTRA-FIX-2 D2: a lifted colonist's components (its claims are released when it
+    /// departs: it is off the world).
+    fn lift(&self, world: &EcsWorld, ids: &[u64]) -> Option<Vec<u8>> {
+        let index = world.resource::<IdIndex>();
+        let records: Vec<BodyRecord> = ids
+            .iter()
+            .filter_map(|&id| {
+                let e = world.entity(index.get(id)?);
+                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: *e.get::<Carry>()?, needs: *e.get::<Needs>()? })
+            })
+            .collect();
+        (!records.is_empty()).then(|| postcard::to_stdvec(&records).expect("colonist records always serialize"))
+    }
+
+    /// ASTRA-FIX-2 D2: the lifted colonists' components back on their entities.
+    fn reenter(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
+        let records: Vec<BodyRecord> = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
+        for r in records {
+            let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));
+        }
         Ok(())
     }
 }

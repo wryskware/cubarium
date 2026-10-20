@@ -455,6 +455,22 @@ macro_rules! side_table {
             pub(crate) fn seen(&self) -> SideSeen<'_> {
                 SideSeen { table: self.table, live: Some(self) }
             }
+
+            /// **Every kind of body `id` taken out of the lane** (ASTRA-FIX-2 D2: a lift's
+            /// retained state): its entries as one [`Sides`], each removed here.
+            pub(crate) fn take_all(&mut self, id: u64) -> Sides {
+                Sides {
+                    $($sm: self.$sm.remove(&id),)*
+                    $($m: self.$m.remove(&id),)*
+                }
+            }
+
+            /// **`s` back as body `id`'s entries** (ASTRA-FIX-2 D2: a set-down's): every kind
+            /// set to `s`'s slot (`None` removes).
+            pub(crate) fn put_all(&mut self, id: u64, s: Sides) {
+                $(match s.$sm { Some(v) => { self.$sm.insert(id, v); } None => { self.$sm.remove(&id); } })*
+                $(match s.$m { Some(v) => { self.$m.insert(id, v); } None => { self.$m.remove(&id); } })*
+            }
         }
 
         impl Overlay {

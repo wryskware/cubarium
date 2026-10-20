@@ -215,6 +215,9 @@ mod side_s7b_tests;
 #[cfg(test)]
 // ECS-C-TESTS-3: independent tests for ECS-S8a (the serial applies in lanes) and ASTRA-FIX-1 R1.
 mod lane_s8a_tests;
+#[cfg(test)]
+// ASTRA-FIX-2: a lift keeps the side state (D2); raw insertion keeps the id allocator (D3).
+mod lifecycle_fix_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
@@ -4580,13 +4583,34 @@ impl Fauna {
     /// **A body placed between ticks** (ECS-S8b): `a` into the layer as it is (an entity of its
     /// own, its roster row in id order), or over the body with its id if there is one. A test's
     /// or a tool's raw placement; [`Fauna::place_body`] places one by spec.
+    ///
+    /// **The id allocator holds** (ASTRA-FIX-2 D3): an added body is booked as an introduction
+    /// (its stores `introduced_*_in`, its lineage's census `introduced`). One at or above the
+    /// next id ([`FaunaLedger::births`]) is a new animal: the allocator moves past it, and the
+    /// ids it skips count as introduced too (never placed), so `births − introduced == born`
+    /// still holds and the next birth takes a fresh id. One below it takes an id this layer
+    /// gave out before (a body put back), which the allocator is already past. Panics at the
+    /// last id (`u64::MAX`), which the allocator cannot move past. Over a standing body: a
+    /// write ([`Fauna::body_mut`]), booked nothing.
     pub fn insert_body(&mut self, a: Animal) {
         if self.roster().binary_search_by_key(&a.id, |r| r.id).is_ok() {
             *self.body_mut(a.id) = a;
-        } else {
-            // Any id, as a set-down's ([`ecs::Bodies::reenter`]).
-            self.with_parts(|core, bodies| bodies.reenter(core, vec![a]));
+            return;
         }
+        let next = self.ledger.births;
+        if a.id >= next {
+            let after = a.id.checked_add(1).unwrap_or_else(|| panic!("animal id {} leaves the id allocator no next id", a.id));
+            self.ledger_mut().births = after;
+            self.ledger_mut().introduced += after - next;
+        }
+        if let (Some(r), Some(f)) = (self.census_readout_mut(), a.founder) {
+            r.introduced[f.index()] += 1;
+        }
+        self.ledger_mut().introduced_organic_in += a.stored_organic();
+        self.ledger_mut().introduced_mineral_in += a.stored_mineral();
+        self.ledger_mut().introduced_energy_in += a.stored_energy();
+        // At its own id, as a set-down's ([`ecs::Bodies::reenter`]); the allocator is past it.
+        self.with_parts(|core, bodies| bodies.reenter(core, vec![a]));
     }
 
     /// [`live::Cx::walk_shunned`] between ticks (tests), in a lane.
