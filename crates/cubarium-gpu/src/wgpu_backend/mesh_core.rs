@@ -466,26 +466,41 @@ fn blas_input(gpu: &Gpu) -> wgpu::BufferUsages {
     let _ = gpu;
     wgpu::BufferUsages::empty()
 }
-// DIG-PATH-TESTS' hook: the blocking waits through [`wait`] on this thread (a test counts the
-// frame path's remesh waiting on none).
-#[cfg(test)]
-thread_local! {
-    static WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+/// The mesh pool's size in vertices for `total` meshed vertices: a quarter spare and room for
+/// four chunks' worst growth. R3: its positions (12 bytes a vertex) must fit one buffer of
+/// `limit` bytes (the device's `max_buffer_size`) and its count a `u32`; a world that needs
+/// more fails cleanly here (also when the arithmetic itself would overflow), not in the
+/// allocation.
+fn pool_plan(total: u64, limit: u64) -> Result<u32> {
+    let capacity = total.checked_add(total / 4).and_then(|c| c.checked_add(4 * u64::from(MAX_QUADS)));
+    let bytes = capacity.and_then(|c| c.checked_mul(12));
+    match (capacity, bytes) {
+        (Some(c), Some(b)) if b <= limit => {
+            u32::try_from(c).map_err(|_| anyhow::anyhow!("the mesh pool needs {c} vertices ({total} meshed and a quarter spare), over a u32's count"))
+        }
+        _ => anyhow::bail!(
+            "the mesh pool needs {} bytes of positions ({total} vertices and a quarter spare), over the device's {limit}-byte buffer limit",
+            bytes.map_or_else(|| "more than u64::MAX".to_string(), |b| b.to_string())
+        ),
+    }
 }
 
-/// The blocking waits [`wait`] made on this thread (tests).
-#[cfg(test)]
-fn waits_here() -> u64 {
-    WAITS.with(std::cell::Cell::get)
+/// The first freed slot `(base, quads)` in `free` of at least `cap` quads, taken: its base, and
+/// the rest of it kept free (an exact fit leaves nothing behind).
+fn take_free(free: &mut Vec<(u32, u32)>, cap: u32) -> Option<u32> {
+    let k = free.iter().position(|&(_, c)| c >= cap)?;
+    let (base, c) = free[k];
+    if c > cap {
+        free[k] = (base + cap * 4, c - cap);
+    } else {
+        free.swap_remove(k);
+    }
+    Some(base)
 }
 
+/// A blocking wait on `submission`, counted by [`Gpu::waits`].
 fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
-    #[cfg(test)]
-    WAITS.with(|w| w.set(w.get() + 1));
-    gpu.device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(std::time::Duration::from_secs(60)),
-    })?;
+    gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
     Ok(())
 }
 fn ms(since: Instant) -> f64 {
@@ -1253,16 +1268,7 @@ impl MeshCore {
         let meshes = self.mesh(&all);
         self.mesh_ms = ms(t);
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
-        let capacity = total + total / 4 + 4 * u64::from(MAX_QUADS);
-        // R3: the positions (12 bytes a vertex) must fit one buffer of this device; fail
-        // cleanly here rather than in the allocation.
-        let limit = gpu.device.limits().max_buffer_size;
-        ensure!(
-            capacity <= u64::from(u32::MAX) && capacity * 12 <= limit,
-            "the mesh pool needs {} bytes of positions ({total} vertices and a quarter spare), over the device's {limit}-byte buffer limit",
-            capacity * 12
-        );
-        let capacity = capacity as u32;
+        let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
         self.free.clear();
         self.positions = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh positions"),
@@ -1315,18 +1321,6 @@ impl MeshCore {
         self.remesh_with(gpu, chunks, true)
     }
 
-    /// The first freed slot of at least `cap` quads, taken (its rest kept free).
-    fn take_free(&mut self, cap: u32) -> Option<u32> {
-        let k = self.free.iter().position(|&(_, c)| c >= cap)?;
-        let (base, c) = self.free[k];
-        if c > cap {
-            self.free[k] = (base + cap * 4, c - cap);
-        } else {
-            self.free.swap_remove(k);
-        }
-        Some(base)
-    }
-
     /// [`Self::remesh`]; `wait`: submit and wait for the writes (the timed path). The frame
     /// path (D5) only queues them: the frame's own submission carries them ahead of the
     /// raster and the acceleration structure builds that read them.
@@ -1360,7 +1354,7 @@ impl MeshCore {
             }
             let cap = total + total / 4 + 16;
             let old = (slot.base, slot.cap);
-            let base = match self.take_free(cap) {
+            let base = match take_free(&mut self.free, cap) {
                 Some(base) => base,
                 None if self.used + cap * 4 <= self.capacity => {
                     self.used += cap * 4;
@@ -2220,10 +2214,7 @@ impl MeshCore {
         let listed = {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
+            gpu.wait(None, std::time::Duration::from_secs(10))?;
             let n = {
                 let bytes = slice
                     .get_mapped_range()

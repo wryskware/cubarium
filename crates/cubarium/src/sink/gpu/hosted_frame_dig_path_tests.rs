@@ -19,8 +19,9 @@ use super::*;
 /// pack patches it; the core is told boxes (`terrain` (1, n));
 /// the fan's last rebuild is partial and casts fewer than the 3840 cells. Then water poured on the
 /// floor: the core is told nothing moved in the terrain (`terrain` (0, 0)) and the fan's last
-/// rebuild is still the dig's (a whole recast would cast all 3840). Rejects a dig packed whole or
-/// told to the core as unknown, a water edit that recasts the fan, and a frame that is not a fresh
+/// rebuild is still the dig's (a whole recast would cast all 3840). Submitting either edit's frame
+/// makes no blocking GPU wait (`Gpu::waits`, which every mesh-core wait goes through). Rejects a dig packed whole or
+/// told to the core as unknown, a water edit that recasts the fan, a frame path that waits, and a frame that is not a fresh
 /// renderer's.
 #[test]
 fn a_dig_recasts_part_of_the_sky_fan_and_water_recasts_none() {
@@ -57,7 +58,10 @@ fn a_dig_recasts_part_of_the_sky_fan_and_water_recasts_none() {
         let t = sink.last_terrain_pack();
         assert_eq!((t.moved, t.patched), (terrain, terrain), "{what}: the edit's pack {t:?}");
         stage(&mut sink, &world);
+        let waits = sink.gpu.waits();
         let sub = sink.free_submit(&mut flight, &view, look, SIZE, true, ()).unwrap();
+        let waited = sink.gpu.waits() - waits;
+        assert_eq!(waited, 0, "{what}: submitting the edit's frame (patch, sky recast, remesh) blocked on the GPU {waited} times");
         assert!(sub.submitted && sub.uploaded, "{what}: the edit's frame was not submitted with its upload");
         sink.free_poll(&mut flight, true, |_, rows, _, _| frames.push(grab(rows))).unwrap();
         let (_, (cells, partial)) = sink.free_core_state().expect("a free frame was drawn");

@@ -682,10 +682,7 @@ impl WaterLayer {
     pub(crate) fn listed(&self, gpu: &Gpu) -> Result<u32> {
         let slice = self.head_read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(None, std::time::Duration::from_secs(10))?;
         let n = {
             let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water extra count: {e:?}"))?;
             u32::from_le_bytes(bytes[12..16].try_into().unwrap())
@@ -707,10 +704,7 @@ impl WaterLayer {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let n = {
             let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water quads: {e:?}"))?;
             u32::from_le_bytes(bytes[0..4].try_into().unwrap()) / 6

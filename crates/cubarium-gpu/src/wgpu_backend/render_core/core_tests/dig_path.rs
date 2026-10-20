@@ -142,16 +142,14 @@ fn a_change_two_cells_out_in_the_same_row_reaches_the_cell() {
     assert!(covered(&regions, 10, 2, 6), "the cell two out from a same-row change is not recast: {regions:?}");
 }
 
-/// **DEFECT (DIG-PATH R2, cost, not picture)**: two changes far apart round the ring are recast
-/// as one box per band spanning both, so every cell between them is recast though no cone reaches
-/// it — against "recast only the cells whose cone reaches a changed box". `partial_regions` takes
-/// the union (a bounding box) of every box's cone per band. Worked by hand on a 512 x 64 x 128
-/// world cut at 40: two 2 x 1 x 2 changes at x 10 and x 200 on row 2, each alone recasting rows
-/// 0..3 over x ± `reach(2)` = 6 and z ± 6, (2 + 12) · 3 · (2 + 12) = 588 cells; together they must
-/// recast at most 2 · 588, but the union spans x 4..208: 204 · 3 · 14 = 8568. A colony digging in
-/// two places in one pack pays the whole stretch between them (near the whole cut on a ring).
+/// **Two changes far apart round the ring recast only their own cones** (DIG-PATH R2's cost; a
+/// DEFECT until DIG-PATH-FIX-2): not one box per band spanning both, which recasts every cell
+/// between them though no cone reaches it — against "recast only the cells whose cone reaches a
+/// changed box". Worked by hand on a 512 x 64 x 128 world cut at 40: two 2 x 1 x 2 changes at x
+/// 10 and x 200 on row 2, each alone recasting rows 0..3 over x ± `reach(2)` = 6 and z ± 6,
+/// (2 + 12) · 3 · (2 + 12) = 588 cells; together they must recast at most 2 · 588, where one
+/// union box spans x 4..208: 204 · 3 · 14 = 8568.
 #[test]
-#[ignore = "DEFECT: partial_regions unions far-apart changes into one box per band (recasts the cells between them)"]
 fn two_far_changes_recast_only_their_own_cones() {
     let world = (512, 64, 128);
     let cast = |r: &[([u32; 3], [u32; 3])]| r.iter().map(|(_, c)| u64::from(c[0]) * u64::from(c[1]) * u64::from(c[2])).sum::<u64>();

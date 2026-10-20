@@ -7,8 +7,8 @@
 //!
 //! Oracles: `MeshCore::fresh_meshes` (every chunk meshed afresh from the core's CPU-side cells)
 //! against the pool read back; the pool's own length (`used`) and size (`capacity`); a fresh
-//! render core drawing the same world. Waits are counted by the test hook in `mesh_core::wait`
-//! (`waits_here`, this thread's blocking waits through it). GPU tests skip without an adapter.
+//! render core drawing the same world. Waits are counted by `Gpu::waits` (every blocking wait
+//! in `mesh_core` goes through `Gpu::wait`). GPU tests skip without an adapter.
 #![forbid(unsafe_code)]
 
 use super::*;
@@ -225,10 +225,10 @@ fn the_frame_paths_remesh_waits_on_nothing_and_draws_a_fresh_cores_picture() {
     let mut encoder = rig.gpu.encoder("dig");
     core.record_tiles(&rig.gpu, &mut encoder, Some(&tiles));
     rig.gpu.queue.submit([encoder.finish()]);
-    let waits = waits_here();
+    let waits = rig.gpu.waits();
     let remesh = core.sync_meshes_queued(&rig.gpu, &rig.r, &b).expect("queued remesh").expect("the mesh primary remeshes");
     assert!(remesh.chunks > 0, "the dig remeshed no chunk");
-    assert_eq!(waits_here(), waits, "the frame path's remesh waited on the GPU {} times", waits_here() - waits);
+    assert_eq!(rig.gpu.waits(), waits, "the frame path's remesh waited on the GPU {} times", rig.gpu.waits() - waits);
     let (after, _) = core.render(&rig.gpu, &rig.r, &view, look, PIC).expect("frame");
 
     let mut fresh = RenderCore::new(&rig.gpu, &rig.r).expect("fresh core");
@@ -245,8 +245,42 @@ fn the_frame_paths_remesh_waits_on_nothing_and_draws_a_fresh_cores_picture() {
     let mut encoder = rig.gpu.encoder("undo");
     core.record_tiles(&rig.gpu, &mut encoder, Some(&tiles));
     rig.gpu.queue.submit([encoder.finish()]);
-    let waits = waits_here();
+    let waits = rig.gpu.waits();
     core.sync_meshes(&rig.gpu, &rig.r, &a).expect("waited remesh");
-    assert!(waits_here() > waits, "the tools' remesh made no wait through the hook: it cannot see this path's waits");
+    assert!(rig.gpu.waits() > waits, "the tools' remesh made no wait through the hook: it cannot see this path's waits");
     assert!(rig.gpu.take_errors().is_empty(), "GPU validation errors");
+}
+
+// --- the pool's plan and its freed slots (pure) ---------------------------------------------------
+
+/// **The pool's preflight (R3) takes a plan that fits the buffer limit exactly and refuses one
+/// byte less, a count past a `u32`, and arithmetic that would overflow, without panicking.** The
+/// plan's own size (12 bytes a vertex) is the limit it must fit; a plan holds at least the meshed
+/// vertices and a quarter spare.
+#[test]
+fn the_pool_plan_fits_the_buffer_limit_at_and_refuses_it_over() {
+    for total in [0u64, 1, 4000, 1 << 20] {
+        let c = u64::from(pool_plan(total, u64::MAX).expect("no limit to speak of"));
+        assert!(c >= total + total / 4, "{total} vertices planned in {c}: no quarter spare");
+        assert_eq!(pool_plan(total, c * 12).ok(), Some(c as u32), "{total}: a plan of exactly the limit's bytes is refused");
+        assert!(pool_plan(total, c * 12 - 1).is_err(), "{total}: a plan one byte over the limit is taken");
+    }
+    assert!(pool_plan(u64::from(u32::MAX), u64::MAX).is_err(), "a pool past a u32's count of vertices is taken");
+    for total in [u64::MAX, u64::MAX / 12, u64::MAX / 5 * 4] {
+        assert!(pool_plan(total, u64::MAX).is_err(), "{total} vertices: an overflowing plan is taken");
+    }
+}
+
+/// **A freed slot of exactly the size asked is taken whole and leaves nothing free behind**; a
+/// larger one keeps its rest (based after the taken quads, 4 vertices a quad); none large enough
+/// takes nothing and leaves the list as it was.
+#[test]
+fn an_exact_fit_freed_slot_is_taken_whole() {
+    let mut free = vec![(0u32, 10u32), (100, 20)];
+    assert_eq!(take_free(&mut free, 10), Some(0), "the exact fit is not taken");
+    assert_eq!(free, vec![(100, 20)], "an exact fit left a remnant behind");
+    assert_eq!(take_free(&mut free, 5), Some(100));
+    assert_eq!(free, vec![(120, 15)], "the larger slot's rest");
+    assert_eq!(take_free(&mut free, 16), None, "a slot too small was taken");
+    assert_eq!(free, vec![(120, 15)], "a failed take changed the list");
 }
