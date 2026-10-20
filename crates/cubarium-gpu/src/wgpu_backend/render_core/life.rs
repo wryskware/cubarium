@@ -225,6 +225,8 @@ struct Layer {
 
 struct Targets {
     size: (u32, u32),
+    /// The core targets' generation the groups bind ([`CoreTargets::generation`]).
+    generation: u64,
     a: Layer,
     b: Layer,
     plant_ids: Image,
@@ -241,6 +243,9 @@ pub(super) struct CoreTargets<'a> {
     pub colour: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub surface: &'a wgpu::TextureView,
+    /// Which allocation of the core's targets these are: the groups are rebuilt whenever it
+    /// differs from the one they bind, however many frames the life passes sat out (ASTRA D2).
+    pub generation: u64,
 }
 
 pub(super) struct Life {
@@ -621,8 +626,8 @@ impl Life {
         self.plant.is_some()
     }
 
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), core: &CoreTargets<'_>, rebuilt: bool) {
-        if !rebuilt && self.targets.as_ref().is_some_and(|t| t.size == size) {
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), core: &CoreTargets<'_>) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.generation == core.generation) {
             return;
         }
         use wgpu::TextureFormat as F;
@@ -661,6 +666,7 @@ impl Life {
         });
         self.targets = Some(Targets {
             size,
+            generation: core.generation,
             a,
             b,
             plant_ids,
@@ -690,10 +696,9 @@ impl Life {
         view: &CoreView,
         size: (u32, u32),
         core: CoreTargets<'_>,
-        rebuilt: bool,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
-        self.ensure_targets(gpu, size, &core, rebuilt);
+        self.ensure_targets(gpu, size, &core);
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
         let lod: Vec<u8> = [self.plant_lod, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();

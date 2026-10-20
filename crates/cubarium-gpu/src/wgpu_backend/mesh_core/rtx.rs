@@ -528,10 +528,7 @@ impl MeshRtx {
         }
         let submission = gpu.queue.submit([encoder.finish()]);
         if wait {
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(std::time::Duration::from_secs(60)),
-            })?;
+            gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
             self.build_timing.retire();
             gpu.check_alive()?;
         }
@@ -643,10 +640,7 @@ impl MeshRtx {
             self.probe_timing.finish(&mut encoder, f);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.probe_timing.retire();
         gpu.check_alive()?;
         let ms = self.probe_timing.stamps().map_or(f64::NAN, |t| {
