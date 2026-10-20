@@ -30,6 +30,11 @@
 //! paint, clear: `cubarium_voxel_sim::edit::Scenario`) after founding or `load=`, before the
 //! first tick, and reports each applied and refused entry on stderr.
 //!
+//! `harvest=FILE.toml` [`harvest_out=FILE`] runs the scripted harvester
+//! (`examples/support/harvest.rs`, HARVEST-PROBE): each simulated minute, before its row, it
+//! fells stands, strips fruit, hauls dead wood, hunts bodies or pumps the aquifer at the
+//! spec's rates, books every amount as an export, and writes one `harvest.csv` row.
+//!
 //! `save=<dir>` [`save_min=<m>`] writes the whole run once, at sim minute `m` (default:
 //! the run's last whole minute), as the three layers' own always-fresh envelopes —
 //! `world.bin`, `flora.bin`, `fauna.bin` — plus `minute`: the same directory
@@ -138,6 +143,8 @@
 
 #[path = "support/census_drift.rs"]
 mod census_drift;
+#[path = "support/harvest.rs"]
+mod harvest;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -301,6 +308,7 @@ fn main() {
                 },
             ),
         edit: args.iter().find_map(|a| a.strip_prefix("edit=")).map(str::to_string),
+        harvest_args: args.iter().filter(|a| a.starts_with("harvest=") || a.starts_with("harvest_out=")).cloned().collect(),
         segment_kind: if staged::resumed(&args) {
             SegmentKind::Resume
         } else if args.iter().any(|a| a.starts_with("load=")) {
@@ -638,6 +646,9 @@ struct Timing {
     /// `edit=FILE.toml`: a scenario file's edits (`cubarium_voxel_sim::edit::Scenario`),
     /// applied after founding or `load=`, before the first tick. Not carried into `resume=`.
     edit: Option<String>,
+    /// `harvest=FILE.toml` [`harvest_out=FILE`]: the scripted harvester (`support/harvest.rs`,
+    /// HARVEST-PROBE). Carried into `resume=`.
+    harvest_args: Vec<String>,
 }
 
 /// How a process's run began, for the vitals readouts (doc comment, `vitals=`).
@@ -923,6 +934,12 @@ fn run(
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
     // loaded or resumed one, before any tick.
     print_row(minute0, sim, 0.0, timing.patch_min);
+    let mut harvester = harvest::Harvester::from_args(&timing.harvest_args, minute0, timing.segment_kind == SegmentKind::Resume);
+    if let Some(h) = harvester.as_mut()
+        && timing.segment_kind != SegmentKind::Resume
+    {
+        h.start(sim, minute0);
+    }
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -995,6 +1012,10 @@ fn run(
                 let start = std::time::Instant::now();
                 v.minute(sim, minute as f64).expect("write vitals minute");
                 vitals_time += start.elapsed();
+            }
+            // HARVEST-PROBE: this minute's takes, before its row reads the world.
+            if let Some(h) = harvester.as_mut() {
+                h.minute(sim, minute);
             }
             print_row(minute, sim, ms, timing.patch_min);
             if minute % 60 == 0 {
