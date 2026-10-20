@@ -23,7 +23,12 @@ struct List {
 @group(0) @binding(0) var colourIn: texture_2d<f32>;
 @group(0) @binding(1) var colourOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<storage, read_write> list: List;
-@group(0) @binding(3) var<uniform> post: vec4<f32>;   // threshold; adaptive (1) or not (0)
+@group(0) @binding(3) var<uniform> post: vec4<f32>;   // threshold; adaptive (1) or not (0);
+                                                      // z: the final colour is the mesh's (1)
+// The view depth where the centre ray met water (RC-WATER; 1e30 for none): on the mesh
+// primary (MESH-PRIMARY) the final colour is copied only there, the mesh's antialiased colour
+// kept everywhere else.
+@group(0) @binding(4) var waterIn: texture_2d<f32>;
 
 fn toSrgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3(0.0), vec3(1.0));
@@ -36,7 +41,9 @@ fn flag(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = vec2<i32>(gid.xy);
     if (p.x >= size.x || p.y >= size.y) { return; }
     let c = textureLoad(colourIn, p, 0);
-    textureStore(colourOut, p, c);
+    if (post.z < 0.5 || textureLoad(waterIn, p, 0).r < 1e29) {
+        textureStore(colourOut, p, c);
+    }
     if (post.y < 0.5) { return; }
     let mine = toSrgb(c.rgb);
     var m = 0.0;
