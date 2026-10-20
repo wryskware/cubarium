@@ -34,10 +34,20 @@ pub(crate) fn burr_carrier(fauna: &FaunaCore, a: &Animal) -> cubarium_voxel_flor
     }
 }
 
-/// The burr pass: every body handed to [`Flora::carry_burrs`] once a tick.
-pub(super) fn burrs(fauna: &FaunaCore, world: &World, flora: &mut Flora) {
-    let carriers: Vec<cubarium_voxel_flora::Carrier> =
-        fauna.animals.iter().filter(|a| !crate::anchored(a)).map(|a| burr_carrier(fauna, a)).collect();
+/// The burr pass: every body handed to [`Flora::carry_burrs`] once a tick, in id order.
+///
+/// ECS-S5: the bodies are the ones with an entity — a newborn of this tick is a pending
+/// spawn (`pending_from`, [`crate::ecs::Bodies::pending_from`]) and carries nothing until
+/// the barrier has made it a body. Read from the roster, which is the bodies as the deaths
+/// left them.
+pub(super) fn burrs(fauna: &FaunaCore, world: &World, flora: &mut Flora, pending_from: u64) {
+    let carriers: Vec<cubarium_voxel_flora::Carrier> = fauna
+        .animals
+        .iter()
+        .take_while(|a| a.id < pending_from)
+        .filter(|a| !crate::anchored(a))
+        .map(|a| burr_carrier(fauna, a))
+        .collect();
     flora.carry_burrs(world, &carriers);
 }
 
@@ -64,47 +74,70 @@ pub(super) fn water_over_feet(view: &VoxelView<'_>, a: &Animal) -> f64 {
 /// [`body::ground_moisture`] sets, times the day factor while the sun is up (clock on,
 /// daylight at or above the day line) and the rain factor while rain falls. The
 /// readouts count its ticks in water and ashore, by day and by night.
+///
+/// The roster-mode loop over [`dry_tick`], for tests; the tick runs the clock in the deaths'
+/// component pass ([`deaths`]).
+#[cfg(test)]
 pub(super) fn desiccation(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) {
+    let (day, raining) = drying_weather(fauna, view, sky);
+    for i in 0..fauna.animals.len() {
+        let mut a = fauna.animals[i];
+        let tick = dry_tick(&fauna.config, view, day, raining, &mut a);
+        fauna.animals[i] = a;
+        if let Some((night, ashore)) = tick {
+            fauna.ledger.amphibious_ticks[night][ashore] += 1;
+        }
+    }
+}
+
+/// The drying clock's weather for this tick: whether it is day and whether rain falls; a
+/// rain marks [`FaunaCore::last_rain_tick`].
+pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (bool, bool) {
     let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
     let raining = view.is_raining();
     if raining {
         fauna.last_rain_tick = Some(fauna.tick);
     }
-    for i in 0..fauna.animals.len() {
-        let a = fauna.animals[i];
-        let Some(f) = a.founder else { continue };
-        let phys = fauna.config.founder(f);
-        let Some(amph) = phys.amphibious else { continue };
-        let m = &mut fauna.animals[i].mobility;
-        m.retract_ticks = m.retract_ticks.saturating_sub(1);
-        if !amph.on_land {
-            m.ashore = false;
-            m.thirsty = false;
-            continue;
-        }
-        let (x, y, z) = (i64::from(a.site.x), a.site.y, a.site.z);
-        let in_water = a.attached.is_some() || body::water_within(view, x, y, z, phys.water_margin_m);
-        if in_water {
-            m.dryness = (m.dryness - amph.rehydrate_per_s * DT).max(0.0);
-        } else {
-            let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
-            if day {
-                rate *= amph.day_drying_factor;
-            }
-            if raining {
-                rate *= amph.rain_drying_factor;
-            }
-            if rate.is_finite() {
-                m.dryness += rate * DT;
-            } else {
-                m.dryness = amph.lethal_fraction;
-            }
-        }
-        m.ashore = !in_water;
-        let back_at = if day && !raining { amph.day_return_fraction } else { amph.return_fraction };
-        m.thirsty = m.dryness > back_at;
-        fauna.ledger.amphibious_ticks[usize::from(!day)][usize::from(!in_water)] += 1;
+    (day, raining)
+}
+
+/// [`desiccation`] on one body, its own record only: `Some((by night, ashore))` for the
+/// readout when the body is amphibious and on land (the
+/// [`crate::FaunaLedger::amphibious_ticks`] cell it counts in), else `None`.
+pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: bool, raining: bool, me: &mut Animal) -> Option<(usize, usize)> {
+    let a = *me;
+    let f = a.founder?;
+    let phys = config.founder(f);
+    let amph = phys.amphibious?;
+    let m = &mut me.mobility;
+    m.retract_ticks = m.retract_ticks.saturating_sub(1);
+    if !amph.on_land {
+        m.ashore = false;
+        m.thirsty = false;
+        return None;
     }
+    let (x, y, z) = (i64::from(a.site.x), a.site.y, a.site.z);
+    let in_water = a.attached.is_some() || body::water_within(view, x, y, z, phys.water_margin_m);
+    if in_water {
+        m.dryness = (m.dryness - amph.rehydrate_per_s * DT).max(0.0);
+    } else {
+        let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
+        if day {
+            rate *= amph.day_drying_factor;
+        }
+        if raining {
+            rate *= amph.rain_drying_factor;
+        }
+        if rate.is_finite() {
+            m.dryness += rate * DT;
+        } else {
+            m.dryness = amph.lethal_fraction;
+        }
+    }
+    m.ashore = !in_water;
+    let back_at = if day && !raining { amph.day_return_fraction } else { amph.return_fraction };
+    m.thirsty = m.dryness > back_at;
+    Some((usize::from(!day), usize::from(!in_water)))
 }
 
 /// **Set the anchored bodies aside** (COLONY C1, colony plan §2): every colony body leaves
@@ -165,71 +198,119 @@ pub(super) fn desiccated(config: &crate::FaunaConfig, a: &Animal) -> bool {
         .is_some_and(|am| am.on_land && a.mobility.dryness >= am.lethal_fraction)
 }
 
-/// Step 7: starvation, drowning and old age, and the carrion they leave.
-pub(super) fn deaths(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
-    // A founder drowns **by its own height and over time** (package mobility, decision
-    // 3): each tick the water over its feet is deeper than its drown depth advances its
-    // count, any other tick resets it, and it drowns when the count reaches the lineage's
-    // `drown_ticks`. A body with no lineage keeps the instant rule on `drown_depth_m`.
-    let mut drowning: Vec<bool> = Vec::with_capacity(fauna.animals.len());
-    for i in 0..fauna.animals.len() {
-        let a = fauna.animals[i];
-        let sc = body::effective_config(&fauna.config, &a);
-        // A rider is on its host's back, above the water its host wades: its fate there
-        // is its host's (parasite §2). COLONY C1: a colony nest is in its host's crown or on
-        // its vine, never under water.
-        if a.attached.is_some() || crate::anchored(&a) {
-            fauna.animals[i].mobility.submerged_ticks = 0;
-            drowning.push(false);
-            continue;
+/// One body's part of the deaths' component pass, for the serial apply.
+pub(super) enum Fate {
+    /// A drying-clock tick ashore or in water, by day or night: the
+    /// [`crate::FaunaLedger::amphibious_ticks`] cell it counts in.
+    Dried(usize, usize),
+    /// The body dies, of this.
+    Dies(Departure),
+}
+
+/// Step 7: the drying clock, then starvation, drowning and old age, and the carrion they
+/// leave.
+///
+/// **ECS-S5, component mode.** Every body's drying clock ([`dry_tick`]), drown count and
+/// death check ([`death_check`]) read and write its own body only, so they are one parallel
+/// pass over the body components; the readout ticks and the deaths come back sorted by id.
+/// The departures — the failed gestations, the roster rows and side tables, the corpses to
+/// the plant layer, the riders freed — are a serial apply in id order on the roster, in the
+/// order the old loop made them ([`depart`]). The dead keep their entities, out of the
+/// roster, until the barrier despawns them ([`crate::ecs::settle`]).
+///
+/// A newborn of this tick is a pending spawn with no entity yet, so this pass does not see
+/// it: its drying clock, drown count and death check start on its first full tick.
+pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &VoxelView<'_>, flora: &mut Flora, sky: &Sky) {
+    let (day, raining) = drying_weather(fauna, view, sky);
+    let threads = fauna.pool_threads.max(1);
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    let fates = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Fate>| {
+        if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
+            out.push(Fate::Dried(night, ashore));
         }
-        let Some(founder) = a.founder else {
-            drowning.push(
-                view.water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) > sc.drown_depth_m,
-            );
-            continue;
-        };
-        let phys = fauna.config.founder(founder);
+        if let Some(cause) = death_check(config, view, a) {
+            out.push(Fate::Dies(cause));
+        }
+    });
+    bodies.to_roster(fauna);
+    let mut dying: Vec<(usize, Departure)> = Vec::new();
+    let mut i = 0;
+    for (id, fate) in fates {
+        match fate {
+            Fate::Dried(night, ashore) => fauna.ledger.amphibious_ticks[night][ashore] += 1,
+            Fate::Dies(cause) => {
+                while fauna.animals[i].id < id {
+                    i += 1;
+                }
+                debug_assert_eq!(fauna.animals[i].id, id);
+                dying.push((i, cause));
+            }
+        }
+    }
+    depart(fauna, view, flora, dying);
+}
+
+/// One body's drown count and death check (its own record only): the cause it dies of
+/// this tick, or `None`.
+///
+/// A founder drowns **by its own height and over time** (package mobility, decision 3):
+/// each tick the water over its feet is deeper than its drown depth advances its count, any
+/// other tick resets it, and it drowns when the count reaches the lineage's `drown_ticks`.
+/// A body with no lineage keeps the instant rule on `drown_depth_m`.
+///
+/// The cause is read off the same clauses the rule is made of, in the order the rule reads
+/// them: this is a label on an existing decision, not a second decision. A body that
+/// satisfies both starvation and drowning is `Starved`, which the `else if` fixes explicitly.
+pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me: &mut Animal) -> Option<Departure> {
+    let a = *me;
+    let sc = body::effective_config(config, &a);
+    // A rider is on its host's back, above the water its host wades: its fate there
+    // is its host's (parasite §2). COLONY C1: a colony nest is in its host's crown or on
+    // its vine, never under water.
+    let drowning = if a.attached.is_some() || crate::anchored(&a) {
+        me.mobility.submerged_ticks = 0;
+        false
+    } else if let Some(founder) = a.founder {
+        let phys = config.founder(founder);
         let geometry = phys.body_at(a.body);
         // An aquatic body (roster R2b) never drowns.
         let under = !phys.aquatic && water_over_feet(view, &a) > phys.drown_depth_m(&geometry);
-        let m = &mut fauna.animals[i].mobility;
+        let m = &mut me.mobility;
         m.submerged_ticks = if under { m.submerged_ticks + 1 } else { 0 };
-        drowning.push(m.submerged_ticks >= phys.drown_ticks());
+        m.submerged_ticks >= phys.drown_ticks()
+    } else {
+        view.water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) > sc.drown_depth_m
+    };
+    let a = &*me;
+    // PUP: a pup of a lineage whose pups live on their reserve starves when it is
+    // spent and its stomach is empty.
+    let pup_spent = a.pack.is_some_and(|m| m.pup)
+        && a.founder.and_then(|f| config.founder(f).pack).is_some_and(|t| t.pup_starves_on_empty)
+        && !(a.reserve > 0.0)
+        && !(a.fuel > 0.0)
+        && !(a.stomach.organic() > 0.0);
+    if a.body < sc.body_min || pup_spent {
+        Some(Departure::Starved)
+    } else if drowning {
+        Some(Departure::Drowned)
+    } else if desiccated(config, a) {
+        Some(Departure::Desiccation)
+    } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
+        Some(Departure::Aged)
+    } else if a.wound >= 1.0 {
+        // DROP: a hit that wounds to 1 kills at once (`apply_hit`); a wound of 1 here
+        // is a jump down's.
+        Some(Departure::Fell)
+    } else {
+        None
     }
-    // The cause is read off the same two clauses the rule is made of, in the order the
-    // rule reads them: this is a label on an existing decision, not a second decision.
-    // A body that satisfies both is `Starved`, which the `else if` fixes explicitly.
-    let dying: Vec<(usize, Departure)> = fauna
-        .animals
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| {
-            let sc = body::effective_config(&fauna.config, a);
-            // PUP: a pup of a lineage whose pups live on their reserve starves when it is
-            // spent and its stomach is empty.
-            let pup_spent = a.pack.is_some_and(|m| m.pup)
-                && a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|t| t.pup_starves_on_empty)
-                && !(a.reserve > 0.0)
-                && !(a.fuel > 0.0)
-                && !(a.stomach.organic() > 0.0);
-            if a.body < sc.body_min || pup_spent {
-                Some((i, Departure::Starved))
-            } else if drowning[i] {
-                Some((i, Departure::Drowned))
-            } else if desiccated(&fauna.config, a) {
-                Some((i, Departure::Desiccation))
-            } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
-                Some((i, Departure::Aged))
-            } else if a.wound >= 1.0 {
-                // DROP: a hit that wounds to 1 kills at once (`apply_hit`); a wound of 1 here
-                // is a jump down's.
-                Some((i, Departure::Fell))
-            } else {
-                None
-            }
-        })
-        .collect();
+}
+
+/// **The departures** of `dying` (roster index and cause, in id order), serially, on the
+/// roster: the escrows lost, the rows and their side tables gone, the corpses to the plant
+/// layer in id order, then each host's riders freed where it fell.
+pub(super) fn depart(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, dying: Vec<(usize, Departure)>) {
     if dying.is_empty() {
         return;
     }

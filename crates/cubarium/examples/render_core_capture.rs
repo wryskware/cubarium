@@ -127,6 +127,7 @@ impl Angle {
 }
 
 const FIXED: CoreLook = CoreLook {
+    primary: cubarium_gpu::wgpu_backend::render_core::Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: true,
     // The free-cam study's interim: the stamped animals in the cells, no plant or animal pass.
@@ -171,6 +172,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
     Ok(CoreTimes {
+        raster: 0.0,
+        shade: 0.0,
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
         refine_water: med(&|t| t.refine_water),

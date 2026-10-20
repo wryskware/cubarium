@@ -42,7 +42,9 @@
 //!    breed on the tick it appears.
 //! 7. **Death.** Starvation (`body < body_min`) or drowning (standing water over its feet
 //!    deeper than its drown depth for its lineage's `drown_after_s`) hands the whole animal back as **carrion** and
-//!    books a death.
+//!    books a death. A newborn is a body from the end of its birth tick (ECS-S5: its entity is
+//!    spawned at the barrier), so its drying clock, drown count, death check and burrs start
+//!    on the next tick.
 //!
 //! Withdrawals and deposits are the plant layer's between-tick transfers
 //! (`cubarium_voxel_flora::step`'s module doc): a bite lowers the foliage the *next* plant
@@ -276,13 +278,19 @@ pub(crate) fn read(
     start: &TickStart,
     threads: usize,
 ) {
-    // Roster mode: the field and the controller stage are legacy stages.
-    bodies.to_roster(fauna);
+    // ECS-S6: the field reads the bodies from the roster as the frozen view and writes only
+    // resources, so it needs the roster current and leaves the sync as it was.
+    bodies.to_frozen(fauna);
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
     // it stands after the previous tick's feeding, before this tick's controllers.
-    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start) });
+    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start, threads) });
     cubarium_voxel::voxel_phase!(FaunaSense, {
+        // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
+        first_feedback(fauna, bodies);
+        // Roster mode: the controller stage's observations and rules are legacy stages; its
+        // windows and remote senses (ECS-S6) read the roster frozen and write no body.
+        bodies.to_roster(fauna);
         // The controller stage: sample due founders and hold their actions, before
         // anything moves or eats this tick, from the same pre-action state every
         // controller of the tick reads.
@@ -303,7 +311,7 @@ pub(crate) fn read(
 /// **The animal tick's writes**: the act (motion, feeding through the plant layer's
 /// `take_*`, strikes), births, deaths and the burr pass.
 pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, start: TickStart) {
-    // Roster mode: the act, births, deaths and burrs are legacy stages.
+    // Roster mode: the act is a legacy stage (the births and deaths switch for their passes).
     bodies.to_roster(fauna);
     let TickStart { tick, seed, dusk, sky } = start;
     let view = world.view();
@@ -390,16 +398,17 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         }
     });
     crate::groom::step(fauna, &view, flora);
-    cubarium_voxel::voxel_phase!(FaunaBirths, { reproduce(fauna, &view, flora, dusk) });
+    // ECS-S5: the births' and the deaths' per-body decisions run in component mode, their
+    // applies on the roster. A newborn is a pending spawn (a row without an entity) until
+    // the barrier, so the deaths and the burrs below pass it by this tick.
+    cubarium_voxel::voxel_phase!(FaunaBirths, { reproduce(fauna, bodies, &view, flora, dusk) });
     // COLONY C1: `reproduce` put the anchored bodies back; this makes sure of it.
     restore_anchored(fauna);
-    cubarium_voxel::voxel_phase!(FaunaDeaths, {
-        desiccation(fauna, &view, &sky);
-        deaths(fauna, &view, flora)
-    });
+    cubarium_voxel::voxel_phase!(FaunaDeaths, { deaths(fauna, bodies, &view, flora, &sky) });
     // Burrs ride the bodies as they now stand: a seed latches on a step onto a donor's
     // face, falls off as its carrier walks, and drops where a body died.
-    cubarium_voxel::voxel_phase!(FaunaBurrs, { burrs(fauna, world, flora) });
+    let pending_from = bodies.pending_from();
+    cubarium_voxel::voxel_phase!(FaunaBurrs, { burrs(fauna, world, flora, pending_from) });
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add(
         cubarium_voxel::profile::Count::Animals,

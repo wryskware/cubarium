@@ -479,6 +479,10 @@ Asked one at a time; recommendations are provisional.
   orbit, tilt, zoom, pan, perspective and a max-visible-level slicer, smooth antialiased edges, and today's
   edge rules. The pixel look is dropped unless a CRT or screen-door pass is tried later. VR stays its own
   later track. Terrain rules for the free camera (SC2) are still his call.
+  Falling water (2026-10-20): today's rule reads as glassy boxes from any side; asked for "a softer look", then
+  from three candidates (no box edges / smoothed ribbon / soft sheet): "i guess C is okay. i dont love it though. might
+  wanna keep the RC-WATER still and put it under a toggle or revisit later." So the soft sheet is the default, the
+  original rule stays one toggle away, and the look is open to revisit (the smoothed ribbon gets cheap on meshed water).
 - **Animals move into the ECS (2026-10-19), revising the engine lessons' "plants and animals stay in their
   stores" for animals.** The animals' ~30 override rules ran one after another only because each took
   write access to the whole animal store. Wrysk: "once again why i kept suggesting ecs, cuz it woulda

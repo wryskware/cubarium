@@ -554,10 +554,10 @@ impl MeshRtx {
         let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(&(*s, true))).collect();
         let (modules, constants, rt) = (&self.modules, &self.constants, &self.layout);
         let compile = |sun: MeshSun, ms: bool, extra: bool| {
-            let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
+            let outs = if extra { &mesh.pipes.extra_layouts[usize::from(ms)] } else { &mesh.pipes.out_layouts[usize::from(ms)] };
             let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh rtx shade"),
-                bind_group_layouts: &[Some(world_layout), Some(&mesh.cam_layout), Some(outs), Some(rt)],
+                bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(outs), Some(rt)],
                 immediate_size: 0,
             });
             let mut c: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -635,7 +635,7 @@ impl MeshRtx {
         if !self.probes.contains_key(&hardware) {
             let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh rtx probe"),
-                bind_group_layouts: &[Some(world_layout), Some(&mesh.cam_layout), Some(&self.probe_layout), Some(&self.layout)],
+                bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(&self.probe_layout), Some(&self.layout)],
                 immediate_size: 0,
             });
             let mut c: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();

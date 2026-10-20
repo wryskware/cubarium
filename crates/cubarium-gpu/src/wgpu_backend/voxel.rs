@@ -64,6 +64,8 @@ pub struct VoxelRenderer {
     plants: Option<Plants>,
     plant_recorded: Vec<bool>,
     world_layout: wgpu::BindGroupLayout,
+    /// The device it was made on ([`Gpu::id`]).
+    device_id: u64,
     pipelines: Pipelines,
     sky_lift: f32,
     walk: Vec<Option<wgpu::RenderPipeline>>,
@@ -951,6 +953,7 @@ impl VoxelRenderer {
             + 4096;
         let uploads = UploadRing::new(gpu, upload_capacity, STAGING_RING);
         let mut renderer = Self {
+            device_id: gpu.id(),
             uploads,
             uniforms,
             uniform_stride,
@@ -1139,6 +1142,11 @@ impl VoxelRenderer {
     /// core's pipelines are compiled against ahead of its first frame.
     pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
         &self.world_layout
+    }
+    /// The device this renderer was made on ([`Gpu::id`]): its resources, layouts among
+    /// them, belong to that device alone.
+    pub fn device_id(&self) -> u64 {
+        self.device_id
     }
     /// The voxel cells (`rgba8uint`, one texel a voxel, x round the ring), which the render
     /// core's brick hierarchy is built from.
