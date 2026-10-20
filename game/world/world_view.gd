@@ -280,6 +280,13 @@ func set_scope_enabled(enabled: bool) -> void:
 		_scope_material.set_shader_parameter("enabled", enabled)
 
 
+## RTX-APP: whether the free camera may trace its sun in hardware (the app's setting; the GPU
+## must have ray queries too, else the march draws the same picture). Process-wide: the first
+## renderer to start opens the device with ray queries only if they are allowed then.
+func set_ray_queries(on: bool) -> void:
+	WorldRenderer.set_ray_queries(on)
+
+
 func set_highlight(id: int) -> void:
 	highlighted = id
 	if renderer != null:

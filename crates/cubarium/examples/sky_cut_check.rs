@@ -19,7 +19,7 @@ use cubarium::voxel::project::Projection;
 use cubarium_gpu::wgpu_backend::mesh_core::MeshCore;
 use cubarium_gpu::wgpu_backend::render_core::skycut::SkyCut;
 use cubarium_gpu::wgpu_backend::render_core::{
-    Antialias, CoreCamera, CoreLook, CoreView, DEFAULT_THRESHOLD, EdgeRules, MESH_4X, Primary, RenderCore, StreamLook, TileBox,
+    Antialias, CoreCamera, CoreLook, CoreView, DEFAULT_THRESHOLD, EdgeRules, MESH_4X, Primary, RenderCore, StreamLook, SunPath, TileBox,
 };
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -39,6 +39,7 @@ const TERRAIN: CoreLook = CoreLook {
     water: false,
     water_smooth: false,
     stream: StreamLook::Flat,
+    sun: SunPath::March,
 };
 
 fn median(mut v: Vec<f64>) -> f64 {

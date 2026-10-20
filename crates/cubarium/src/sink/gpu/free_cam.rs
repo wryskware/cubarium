@@ -418,6 +418,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     ) -> Result<FreeSubmit> {
         let at = Instant::now();
         let mut out = FreeSubmit::default();
+        let look = super::super::sun_allowed(look);
         if flight.ring.as_ref().is_some_and(|(_, s)| *s != size) {
             // A new size: the frames of the old one are dropped (their timings retired).
             let (mut ring, _) = flight.ring.take().unwrap();
@@ -503,12 +504,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else {
             out.tiles = Some(0);
         }
-        // MESH-GLYPHS: the mesh primary's meshes from the pack's own cells (what the volume was
-        // uploaded from), after the patch marked them stale, so the async frame reads nothing
-        // back (the core's own bring-up would read the volume back and wait).
-        if matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
-            core.sync_meshes(&self.gpu, &self.renderer, &self.packer.delta.master)?;
-        }
+        // MESH-GLYPHS' meshes from the pack's own cells, after the patch marked them stale, so
+        // the async frame reads nothing back (the core's own bring-up would read the volume
+        // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
+        // render_core.
+        super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
         let texture = core.resolved().context("the render core resolved nothing")?;
         let tag = flight.next;

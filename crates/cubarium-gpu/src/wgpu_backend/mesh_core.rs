@@ -28,7 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod mesher;
-#[cfg(feature = "rtx-trial")]
+#[cfg(feature = "rtx")]
 pub mod rtx;
 
 use std::collections::HashMap;
@@ -69,6 +69,20 @@ struct Slot {
     /// The terrain's quads, from `base`; then the stamped cells' (MESH-GLYPHS).
     quads: u32,
     glyphs: u32,
+    /// A hash of the terrain's quads (RTX-APP: a chunk's terrain BLAS is rebuilt only when
+    /// they change, not when only its stamped cells did).
+    terrain: u64,
+}
+
+/// A hash of a chunk mesh's terrain quads ([`Slot::terrain`]).
+fn terrain_hash(m: &ChunkMesh) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ m.terrain_quads() as u64;
+    for p in &m.positions[..m.terrain_quads() * 4] {
+        for v in p {
+            h = (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }
 
 /// GPU time of each pass, ms, and what was drawn.
@@ -312,10 +326,13 @@ pub struct MeshCore {
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
     pub build_ms: f64,
     pub mesh_ms: f64,
-    /// RTX-MESH: the chunks remeshed since its last BLAS sync, and its shade passes.
-    #[cfg(feature = "rtx-trial")]
+    /// RTX-MESH: the chunks remeshed since its last BLAS sync (RTX-APP: kept only while a
+    /// [`rtx::MeshRtx`] tracks this core, `rt_track`), and its shade passes.
+    #[cfg(feature = "rtx")]
     rt_dirty: Vec<usize>,
-    #[cfg(feature = "rtx-trial")]
+    #[cfg(feature = "rtx")]
+    rt_track: bool,
+    #[cfg(feature = "rtx")]
     rt_shade: Option<rtx::ShadeOverride>,
 }
 
@@ -395,7 +412,7 @@ fn vertex_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
 /// RTX-MESH: what the pool's positions and the quad index add on a device that traces rays
 /// (the trial's own), so a chunk's BLAS builds from its slot.
 fn blas_input(gpu: &Gpu) -> wgpu::BufferUsages {
-    #[cfg(feature = "rtx-trial")]
+    #[cfg(feature = "rtx")]
     if gpu.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
         return wgpu::BufferUsages::BLAS_INPUT;
     }
@@ -620,6 +637,12 @@ fn terrain_raster_source() -> &'static str {
 }
 
 impl MeshPipelines {
+    /// Whether `other` draws as these do: the same world layout and effect switches (RTX-APP:
+    /// what the hardware sun's pipelines are compiled for).
+    pub fn same(&self, other: &Self) -> bool {
+        self.world_layout == other.world_layout && self.constants == other.constants
+    }
+
     /// The sample count compiled ahead: the architecture's 4x MSAA (§1.1).
     pub const WARM_SAMPLES: u32 = 4;
 
@@ -1107,9 +1130,11 @@ impl MeshCore {
             prev_view_proj: None,
             build_ms: 0.0,
             mesh_ms: 0.0,
-            #[cfg(feature = "rtx-trial")]
+            #[cfg(feature = "rtx")]
             rt_dirty: Vec::new(),
-            #[cfg(feature = "rtx-trial")]
+            #[cfg(feature = "rtx")]
+            rt_track: false,
+            #[cfg(feature = "rtx")]
             rt_shade: None,
         };
         core.repack(gpu)?;
@@ -1161,8 +1186,8 @@ impl MeshCore {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | blas_input(gpu),
             mapped_at_creation: false,
         });
-        #[cfg(feature = "rtx-trial")]
-        {
+        #[cfg(feature = "rtx")]
+        if self.rt_track {
             self.rt_dirty = (0..self.slots.len()).collect();
         }
         self.faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
@@ -1175,6 +1200,7 @@ impl MeshCore {
                 cap: quads + glyphs,
                 quads,
                 glyphs,
+                terrain: terrain_hash(&m),
             };
             self.write(gpu, self.used, &m);
             self.used += (quads + glyphs) * 4;
@@ -1214,12 +1240,15 @@ impl MeshCore {
             let (quads, glyphs) = Self::counts(i, &m)?;
             let total = quads + glyphs;
             out.quads += u64::from(total);
-            #[cfg(feature = "rtx-trial")]
-            self.rt_dirty.push(i);
+            #[cfg(feature = "rtx")]
+            if self.rt_track {
+                self.rt_dirty.push(i);
+            }
             let slot = &mut self.slots[i];
             if total <= slot.cap {
                 slot.quads = quads;
                 slot.glyphs = glyphs;
+                slot.terrain = terrain_hash(&m);
                 let base = slot.base;
                 self.write(gpu, base, &m);
                 self.cells[i] = (m.glyph_cells, m.stop_cells);
@@ -1237,6 +1266,7 @@ impl MeshCore {
                 cap,
                 quads,
                 glyphs,
+                terrain: terrain_hash(&m),
             };
             self.used += cap * 4;
             out.moved += 1;
@@ -1704,9 +1734,9 @@ impl MeshCore {
         let shade = &self.pipes.shades[&(samples > 1, shadows, false)];
         let extra = &self.pipes.shades[&(samples > 1, shadows, true)];
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
-        #[cfg(feature = "rtx-trial")]
+        #[cfg(feature = "rtx")]
         let rt = self.rt_shade.as_ref().filter(|_| shadows);
-        #[cfg(feature = "rtx-trial")]
+        #[cfg(feature = "rtx")]
         let (shade, extra) = rt.map_or((shade, extra), |o| {
             let (s, e) = &o.pipes[usize::from(samples > 1)];
             (s, e)
@@ -1793,7 +1823,7 @@ impl MeshCore {
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.out_group, &[]);
-            #[cfg(feature = "rtx-trial")]
+            #[cfg(feature = "rtx")]
             if let Some(o) = rt {
                 pass.set_bind_group(3, &o.group, &[]);
             }
@@ -1810,7 +1840,7 @@ impl MeshCore {
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);
-            #[cfg(feature = "rtx-trial")]
+            #[cfg(feature = "rtx")]
             if let Some(o) = rt {
                 pass.set_bind_group(3, &o.group, &[]);
             }

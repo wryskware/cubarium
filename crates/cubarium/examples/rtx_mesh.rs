@@ -1,7 +1,7 @@
 //! RTX-MESH bake-off (2026-10-20): the mesh path's sun ray by the core's brick march and by
 //! the RTX cores against triangle BLASes built from the chunk meshes
 //! (`cubarium_gpu::wgpu_backend::mesh_core::rtx`), beside the render core's rays, on the RTX
-//! trial's own headless device (never a window). Built only with `--features rtx-trial`.
+//! trial's own headless device (never a window). Built only with `--features rtx,gpu-counters`.
 //!
 //! `rtx_mesh OUT CONFIG WORLD study|scale [WxH]`
 //!
@@ -43,6 +43,8 @@ const LOOK: CoreLook = CoreLook {
     water_smooth: false,
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
+    // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
+    sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
@@ -187,7 +189,7 @@ impl World<'_> {
                 Ok((rgba, t, f64::NAN))
             }
             Arm::Mesh(samples, sun) => {
-                self.rtx.set_sun(self.gpu, self.mesh, renderer, sun)?;
+                self.rtx.set_sun(self.gpu, self.mesh, sun)?;
                 self.mesh.reset_history();
                 let (rgba, t) = self.mesh.render(self.gpu, renderer, view, LOOK, samples, true, size)?;
                 Ok((rgba, t.map_or(f64::NAN, |t| t.total()), t.map_or(f64::NAN, |t| t.shade + t.extra)))
@@ -383,10 +385,10 @@ fn main() -> Result<()> {
         mesh.build_ms, st.chunks, st.nonempty, st.quads, 2 * st.quads, st.vertex_bytes as f64 / 1e6, st.pool_bytes as f64 / 1e6
     ));
     let (as0, mib0) = (RtxTrial::memory(&gpu), gpu_mib());
-    let (mut rtx, built) = MeshRtx::new(&gpu, &mut mesh, vol.renderer_parts().1)?;
+    let (mut rtx, built) = MeshRtx::new(&gpu, &mut mesh)?;
     let (as1, mib1) = (RtxTrial::memory(&gpu), gpu_mib());
     run.note(format!(
-        "first build: terrain {} BLASes ({} triangles); sun-stopping cells {} ({} BLASes, {} triangles; classify + read back + mesh {:.1} ms); TLAS {} instances ({} laps either side of the first); BLAS+TLAS GPU {:.3} ms, wall {:.2} ms",
+        "first build: terrain {} BLASes ({} triangles); sun-stopping cells {} ({} BLASes, {} triangles; faces meshed from the CPU-side classes {:.1} ms); TLAS {} instances ({} laps either side of the first); BLAS+TLAS GPU {:.3} ms, wall {:.2} ms",
         built.blas, built.triangles, built.stop_cells, built.stop_blas, built.stop_triangles, built.stop_ms, built.instances, rtx.side_laps(), built.gpu_ms, built.wall_ms
     ));
     run.note(format!(
@@ -395,13 +397,13 @@ fn main() -> Result<()> {
     ));
     let mut full = Vec::new();
     for _ in 0..3 {
-        full.push(rtx.rebuild_all(&gpu, &mut mesh, vol.renderer_parts().1)?);
+        full.push(rtx.rebuild_all(&gpu, &mut mesh)?);
     }
     run.note(format!(
         "full rebuild (median of 3): GPU {:.3} ms, wall {:.2} ms",
         median(full.iter().map(|b| b.gpu_ms).collect()), median(full.iter().map(|b| b.wall_ms).collect())
     ));
-    let cold = rtx.prepare(&gpu, &mesh, vol.renderer_parts().1, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch, MeshSun::HardwareTerrain])?;
+    let cold = rtx.prepare(&gpu, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch, MeshSun::HardwareTerrain])?;
     run.note(format!("the three hardware arms' shade pipelines (4 each) compiled in {cold:.1} s (in parallel; cached by the driver after)"));
     {
         // The core's dirty list: 8 boxes of 16x16 columns, all three ways.
@@ -413,13 +415,13 @@ fn main() -> Result<()> {
             let t = Instant::now();
             mesh.update_tiles(&gpu, renderer, &boxes)?;
             m.push(t.elapsed().as_secs_f64() * 1e3);
-            let s = rtx.sync_stops(&gpu, &mut mesh, renderer)?;
+            let s = rtx.sync(&gpu, &mut mesh)?;
             b.push(s.gpu_ms);
             bw.push(s.wall_ms);
             sm.push(s.stop_ms);
         }
         run.note(format!(
-            "8 dirty 16x16 tiles: meshes {:.2} ms all told (read back, remesh, upload); their BLASes (both geometries) + the TLAS GPU {:.3} ms, wall {:.2} ms (of it the stopping cells classified over the whole world, read back and those chunks meshed {:.2} ms)",
+            "8 dirty 16x16 tiles: meshes {:.2} ms all told (read back, remesh, upload); their BLASes (both geometries) + the TLAS GPU {:.3} ms, wall {:.2} ms (of it those chunks' stop faces meshed from the CPU-side classes {:.2} ms)",
             median(m), median(b), median(bw), median(sm)
         ));
     }

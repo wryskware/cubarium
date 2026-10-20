@@ -8,13 +8,15 @@
 // within SUN_MARCH cell crossings, below the slicer's cut; else the product of what the plant
 // cells on the way let through. Terrain is opaque triangles (mask 1), the ring's laps TLAS
 // instances. The rest, by `MR_SUN`:
-// - 1: the second geometry (mask 2): the faces round the cells that stop the sun (`mrStops`:
-//   logs, interim animals, trunks, crown cells the crown's hash does not let through; the
-//   host meshes them from `mrStopBits`), non-opaque, so the query hands each face it meets
-//   back here. The cell behind an entry face either stops the ray (a whole cell: the hit is
-//   confirmed and the query ends) or, part way through arriving or leaving (CELL-SHRINK's
-//   `plantSize`), lets its share through, and a DDA walks on through the stopping cells
-//   behind it (no faces between them) multiplying theirs. The product is order-free.
+// - 1: the second geometry (mask 2): the faces round each run of stop cells (`mrStopClass`:
+//   logs, interim animals, trunks and crowns, as the CPU-side classes name them; RTX-APP
+//   meshes them a chunk at a time, `mesher::stop_faces`), non-opaque, so the query hands each
+//   face it meets back here. At a run's entry face the shader walks the run (a DDA over the
+//   stop cells behind it, no faces between them: `mrRun`), multiplying what each cell the
+//   march would weigh lets through (`mrStops`, `mrLets`: a crown cell its hash lets through, a
+//   soft-marked animal and a cord let it pass; CELL-SHRINK's part-size cells their share); a
+//   whole cell stops it, the hit is confirmed and the query ends. Exit faces are passed over.
+//   Each crossing of a stop cell is counted once, and the product is order-free.
 // - 2: terrain alone (timing only: plants, logs and interim animals cast no shade).
 // - 3: the march over the bricks that hold sun-stopping parts (`BIT_SUN`) after the
 //   terrain query, terrain-only bricks skipped.
@@ -120,9 +122,16 @@ fn mrLets(v: vec4<u32>, c: vec3<i32>) -> f32 {
     if (part == LOG || part == ANIMAL_INTERIM) { return 0.0; }
     return 1.0 - plantSize(c.x, c.y, c.z);
 }
+// A stop cell of the second geometry: an open cell whose part is one `mrStops` looks at
+// (`mesher::class_of`'s STOP class), whatever its hash or marks say.
+fn mrStopClass(v: vec4<u32>) -> bool {
+    if (solidV(v)) { return false; }
+    let part = partOf(v);
+    return part == LOG || part == TRUNK || part == ANIMAL_INTERIM || part == CROWN || part == CROWN_HEART;
+}
 
-// From cell `c0` (entered at `t0` on the ray from `o`), the share the run of stopping cells
-// there lets through, to the first cell that does not stop it.
+// From stop cell `c0` (entered at `t0` on the ray from `o`), the share the run of stop
+// cells there lets through, to the first cell that is not one.
 fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
     let st = vec3<i32>(sign(L));
     let rcp = rcRcp(L);
@@ -131,12 +140,14 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
     var t = t0;
     var tMax = rcBounds(o, L, rcp, st, c);
     var through = 1.0;
-    for (var i = 0; i < 64; i++) {
+    for (var i = 0; i < SUN_MARCH; i++) {
         if (c.y >= TOP || c.y < 0 || c.z < 0 || c.z >= D || t > tCap) { break; }
         let v = at(c.x, c.y, c.z);
-        if (!mrStops(v, c)) { break; }
-        through *= mrLets(v, c);
-        if (through <= 0.0) { return 0.0; }
+        if (!mrStopClass(v)) { break; }
+        if (mrStops(v, c)) {
+            through *= mrLets(v, c);
+            if (through <= 0.0) { return 0.0; }
+        }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             t = tMax.x; c.x += st.x; tMax.x += tDelta.x;
         } else if (tMax.y < tMax.z) {
@@ -166,9 +177,10 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         if (MR_SUN == 2u) { return 1.0; }
         return mrPlantSun(p, cell, L, tCap);
     }
-    // The open cell the ray leaves from may itself stop it (a trunk's foot on its ground).
+    // The open cell the ray leaves from may lie in a run of stop cells (a trunk's foot on its
+    // ground): that run is walked from here, as no entry face of it lies ahead.
     var through = 1.0;
-    if (cell.y >= 0 && cell.y < TOP && rcInZ(cell.z) && mrStops(at(cell.x, cell.y, cell.z), cell)) {
+    if (cell.y >= 0 && cell.y < TOP && rcInZ(cell.z) && mrStopClass(at(cell.x, cell.y, cell.z))) {
         through = mrRun(p, L, cell, 0.0, tCap);
         if (through <= 0.0) { return 0.0; }
     }
@@ -181,14 +193,10 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         if (ci.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { continue; }
         let t = mrCandidateT(ci.t);
         let c = vec3<i32>(floor(o + L * (t + 1e-3)));
-        let v = at(c.x, c.y, c.z);
-        // An exit face (the cell behind it does not stop the ray): nothing.
-        if (!mrStops(v, c)) { continue; }
-        if (mrLets(v, c) > 0.0) {
-            through *= mrRun(o, L, c, t, tCap);
-        } else {
-            through = 0.0;
-        }
+        // An exit face (the cell behind it is not a stop cell): nothing. An entry face: the
+        // run behind it.
+        if (c.y < 0 || c.y >= TOP || !rcInZ(c.z) || !mrStopClass(at(c.x, c.y, c.z))) { continue; }
+        through *= mrRun(o, L, c, t, tCap);
         if (through <= 0.0) {
             rayQueryConfirmIntersection(&rq);
             rayQueryTerminate(&rq);
@@ -196,29 +204,6 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     }
     if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE) { return 0.0; }
     return through;
-}
-
-// Which cells stop the sun (`mrStops`), a bit a cell, 32 along x a word: words (z H + y) wx
-// + x / 32. For the host's mesh of their faces.
-@group(2) @binding(14) var<storage, read_write> mrStopOut: array<u32>;
-
-@compute @workgroup_size(64)
-fn mrStopBits(@builtin(global_invocation_id) gid: vec3<u32>) {
-    setWorld();
-    let words = u32(W + 31) / 32u;
-    if (gid.x >= words * u32(H)) { return; }
-    let z = i32(gid.y);
-    let y = i32(gid.x / words);
-    let wx = gid.x % words;
-    var bits = 0u;
-    for (var i = 0u; i < 32u; i++) {
-        let x = i32(wx * 32u + i);
-        if (x >= W) { break; }
-        let c = vec3(x, y, z);
-        let v = at(x, y, z);
-        if (!solidV(v) && mrStops(v, c)) { bits |= 1u << i; }
-    }
-    mrStopOut[(u32(z) * u32(H) + u32(y)) * words + wx] = bits;
 }
 
 // --- the probe (timing only) ----------------------------------------------------------------

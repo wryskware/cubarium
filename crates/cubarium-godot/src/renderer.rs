@@ -63,6 +63,16 @@ impl WorldRenderer {
         }
     }
 
+    /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): let the free camera trace its sun in
+    /// hardware where the GPU has ray queries (`true`, the app's default setting) or keep it
+    /// marched (`false`); the picture is the same. Process-wide: the device the first renderer
+    /// opens asks for ray queries only if they are allowed then (`CUBARIUM_RTX=0` refuses them
+    /// whatever this says); turning it off later marches from the next frame.
+    #[func]
+    fn set_ray_queries(on: bool) {
+        cubarium_gpu::wgpu_backend::allow_ray_queries(on);
+    }
+
     /// Draw `session`'s running world (and every world it runs from now on).
     #[func]
     fn attach(&mut self, session: Gd<CubariumSession>) {

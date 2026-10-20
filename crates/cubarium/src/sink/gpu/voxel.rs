@@ -566,6 +566,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         dirty: Option<&[cubarium_gpu::wgpu_backend::render_core::TileBox]>,
     ) -> Result<(Vec<u8>, Option<cubarium_gpu::wgpu_backend::render_core::CoreTimes>)> {
         use cubarium_gpu::wgpu_backend::render_core::RenderCore;
+        let look = sun_allowed(look);
         let version = Some(self.renderer.content_version());
         match &mut self.core {
             None => {
@@ -587,11 +588,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let (core, _) = self.core.as_mut().unwrap();
-        // MESH-GLYPHS: the mesh primary's meshes from the pack's own cells (what the volume was
-        // uploaded from), so no frame or edit reads the volume back.
-        if matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
-            core.sync_meshes(&self.gpu, &self.renderer, &self.packer.delta.master)?;
-        }
+        mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
     }
 
@@ -1189,7 +1186,7 @@ impl VoxelGpuSink<GpuTarget> {
     }
 
     /// A headless sink on a device the caller opened: RTX-TRIAL's own
-    /// (`Gpu::open_ray_query_trial`), the only device that asks for ray queries.
+    /// (`Gpu::open_ray_query_trial`; the app's own device asks for ray queries where allowed, RTX-APP).
     pub fn headless_on(cfg: &VoxelConfig, proj: Projection, options: VoxelGpuSinkOptions, gpu: Arc<Gpu>) -> Result<VoxelGpuSink> {
         let kind = super::GpuTargetKind::Headless;
         let options = VoxelGpuSinkOptions { target: kind, ..options };
@@ -3611,6 +3608,44 @@ pub fn check(proj: Projection) -> Result<()> {
     }
     if u32::from(proj.raster_w) != proj.width * proj.s {
         bail!("the projection's raster is not the strip's own width");
+    }
+    Ok(())
+}
+
+/// RTX-APP: the app's setting (`wgpu_backend::allow_ray_queries`) holds from the next frame
+/// on: off, the sun is marched even on a device opened with ray queries.
+pub(crate) fn sun_allowed(look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> cubarium_gpu::wgpu_backend::render_core::CoreLook {
+    use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
+    if look.sun == SunPath::Hardware && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
+        CoreLook { sun: SunPath::March, ..look }
+    } else {
+        look
+    }
+}
+
+/// What a mesh frame of `core` needs before it is recorded (the sink's
+/// [`VoxelGpuSink::render_core`] and the free camera's asynchronous path): MESH-GLYPHS' meshes
+/// from the pack's own `cells` (what the volume was uploaded from), so no frame or edit reads
+/// the volume back; and RTX-APP's hardware sun once its pipelines are compiled (`warm`, off
+/// the frame path), the march until then and on a device without ray queries.
+pub(crate) fn mesh_frame_inputs(
+    core: &mut cubarium_gpu::wgpu_backend::render_core::RenderCore,
+    gpu: &Arc<Gpu>,
+    renderer: &VoxelRenderer,
+    cells: &[VoxelTexel],
+    look: cubarium_gpu::wgpu_backend::render_core::CoreLook,
+) -> Result<()> {
+    if !matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
+        return Ok(());
+    }
+    core.sync_meshes(gpu, renderer, cells)?;
+    #[cfg(feature = "rtx")]
+    if look.sun == cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware
+        && !core.hardware_sun_ready()
+        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
+    {
+        core.set_hardware_sun(gpu, p)?;
+        eprintln!("cubarium free camera: the sun is traced in hardware from now on");
     }
     Ok(())
 }

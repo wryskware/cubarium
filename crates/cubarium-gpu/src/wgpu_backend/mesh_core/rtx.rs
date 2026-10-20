@@ -1,24 +1,28 @@
-//! RTX-MESH (2026-10-20): the mesh path's sun ray traced by the RTX cores against triangle
-//! BLASes built from [`MeshCore`]'s chunk meshes, beside its brick march, for the bake-off.
-//! Headless, on the RTX trial's own device ([`crate::Gpu::open_ray_query_trial`]); built only
-//! with the `rtx-trial` feature.
+//! The mesh path's sun ray traced by the RTX cores against triangle BLASes built from
+//! [`MeshCore`]'s chunk meshes, instead of its brick march: RTX-MESH's bake-off (2026-10-20),
+//! made the app's sun by RTX-APP (Wrysk, 2026-10-20: "yes enable in app"). On any device
+//! opened with ray queries ([`Gpu::ray_queries`]: the app's where the adapter has them and the
+//! app allows them, or RTX-TRIAL's own); built only with the `rtx` feature.
 //!
-//! - **Acceleration structures**: one BLAS a 16^3 chunk over the chunk's slot in the mesh
-//!   pool (its Float32x3 positions and the shared u16 quad index, `BLAS_INPUT` on both when
-//!   the device can trace), opaque triangles; a TLAS over the chunks times the ring's laps
+//! - **Acceleration structures**: one BLAS a 16^3 chunk over the chunk's terrain quads in the
+//!   mesh pool (its Float32x3 positions and the shared u16 quad index, `BLAS_INPUT` on both
+//!   on a device that traces), opaque triangles; a TLAS over the chunks times the ring's laps
 //!   (the first lap and enough either side for a SUN_MARCH ray, each an instance shifted by
-//!   whole laps). A remesh marks its chunks; [`MeshRtx::sync`] rebuilds those BLASes (a new
-//!   one where a chunk outgrew or moved its slot) and the TLAS.
-//! - **What else stops the sun** (logs, interim animals, trunks, the crown cells their hash
-//!   does not let through): a second geometry, one BLAS a chunk of greedy faces round those
-//!   cells (classified on the GPU by the shader's own rule, `mrStopBits`, read back and
-//!   meshed by the terrain's mesher), non-opaque, so the shader sees each face it meets and
-//!   weighs the cell behind it as the march does (CELL-SHRINK's part-size cells included).
+//!   whole laps). A remesh marks its chunks; [`MeshRtx::sync`] rebuilds the BLASes whose
+//!   terrain changed (not those where only stamped cells did) and the TLAS.
+//! - **What else stops the sun** (logs, interim animals, trunks, crowns: MESH-GLYPHS's stop
+//!   cells, [`MeshCore::chunk_cells`]): a second geometry, one BLAS a chunk of the greedy
+//!   faces round its runs of stop cells ([`mesher::stop_faces`], from the CPU-side classes:
+//!   no GPU classify, no read-back), non-opaque, so the shader sees each run's entry face and
+//!   walks the run, weighing each cell the march would (a crown cell its hash lets through, a
+//!   soft-marked animal and a cord let it pass; CELL-SHRINK's part-size cells their share).
 //! - **Shading** (`shaders/mesh_rtx.wgsl`): the mesh path's shade passes with the core's
 //!   `rcSun` swapped for one query over both geometries ([`MeshSun::Hardware`]); for the
 //!   bake-off also the terrain query then the march over the bricks holding sun-stopping
 //!   parts ([`MeshSun::HardwarePlantMarch`]), and the terrain query alone
-//!   ([`MeshSun::HardwareTerrain`], timing only).
+//!   ([`MeshSun::HardwareTerrain`], timing only). Compiled ahead of need ([`RtxPipelines`]:
+//!   the driver takes about a minute cold), so the free camera draws with the march until
+//!   they are ready.
 //! - **Probe** ([`MeshRtx::probe`]): AO and reflection rays from the mesh path's surface, by
 //!   the march or the hardware, timed and never drawn.
 #![forbid(unsafe_code)]
@@ -31,8 +35,8 @@ use anyhow::{Context, Result, ensure};
 use super::super::Gpu;
 use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
-use super::mesher::{self, Solid};
-use super::{MeshCore, entry, group, layout, uniform};
+use super::mesher;
+use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
 
 const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// The longest ray the TLAS's laps must hold, voxels: the sun's SUN_MARCH cell crossings
@@ -62,63 +66,52 @@ pub(super) struct ShadeOverride {
 /// What a build or rebuild cost.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RtxBuild {
-    /// BLASes built, of them made anew, and their triangles.
+    /// Terrain BLASes built (each made anew), and their triangles.
     pub blas: usize,
     pub created: usize,
     pub triangles: u64,
     /// TLAS instances (chunks with faces x laps, both geometries).
     pub instances: usize,
-    /// The sun-stopping cells' geometry, when rebuilt: chunks remeshed, BLASes rebuilt,
-    /// their triangles (all chunks), cells, and the CPU time of reading back and meshing, ms.
+    /// The sun-stopping cells' geometry: chunks looked at (the remeshed ones), BLASes
+    /// rebuilt (their faces changed), all chunks' triangles and stop cells, and the CPU time
+    /// of meshing the looked-at chunks' faces and uploading the changed ones, ms.
     pub stop_chunks: usize,
     pub stop_blas: usize,
     pub stop_triangles: u64,
     pub stop_cells: u64,
     pub stop_ms: f64,
-    /// GPU time of the BLAS and TLAS builds, ms; wall time of the whole rebuild, ms.
+    /// GPU time of the BLAS and TLAS builds, ms (NaN until known: a build not waited on
+    /// reports the one before's); wall time of the whole rebuild on the CPU, ms.
     pub gpu_ms: f64,
     pub wall_ms: f64,
+    /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
+    pub built: bool,
 }
 
 struct Chunk {
     blas: wgpu::Blas,
-    base: u32,
-    cap: u32,
+    /// The terrain it was built from ([`super::Slot::terrain`], and its quads).
+    hash: u64,
+    quads: u32,
 }
 
-/// The sun-stopping cells' geometry.
+/// One chunk's stop faces: their BLAS, the vertex buffer it was built from, and the faces.
 struct Stops {
-    pipeline: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
-    bits: wgpu::Buffer,
-    readback: wgpu::Buffer,
-    words: u32,
-    solid: Solid,
-    meshes: Vec<Vec<[f32; 3]>>,
-    blas: Vec<Option<wgpu::Blas>>,
-    vertices: Option<wgpu::Buffer>,
-    firsts: Vec<u32>,
-    index: wgpu::Buffer,
-    index_quads: u32,
+    blas: wgpu::Blas,
+    vertices: wgpu::Buffer,
+    positions: Vec<[f32; 3]>,
 }
 
-pub struct MeshRtx {
-    width: u32,
-    side_laps: u32,
-    chunks: Vec<Option<Chunk>>,
-    stops: Stops,
-    tlas: wgpu::Tlas,
-    opts: wgpu::Buffer,
+/// RTX-APP: the hardware sun's shade passes for one device and set of mesh pipelines
+/// ([`MeshPipelines`]: the render core's), compiled ahead of need off the frame path (a cold
+/// driver takes about a minute: `sink/gpu/warm.rs`). Cheap to clone (wgpu handles).
+#[derive(Clone)]
+pub struct RtxPipelines {
+    device: u64,
+    mesh: MeshPipelines,
     layout: wgpu::BindGroupLayout,
-    group: wgpu::BindGroup,
     modules: [wgpu::ShaderModule; 2],
-    constants: Vec<(String, f64)>,
-    shades: HashMap<(MeshSun, bool), ShadeOverride>,
-    probe_layout: wgpu::BindGroupLayout,
-    probes: HashMap<bool, wgpu::ComputePipeline>,
-    probe_target: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
-    build_timing: Timing,
-    probe_timing: Timing,
+    shades: HashMap<MeshSun, [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
 }
 
 /// The trial's WGSL: the mesh shade source with the core's `rcSun` renamed `rcSunMarch`,
@@ -133,6 +126,95 @@ pub fn source(multisampled: bool) -> Result<String> {
         ms.replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
             .replace("i32(textureNumSamples(visTex))", "1")
     })
+}
+
+fn rt_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    let cs = wgpu::ShaderStages::COMPUTE;
+    layout(gpu, "mesh rtx", &[
+        entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, cs),
+        entry(1, uniform(false), cs),
+    ])
+}
+
+impl RtxPipelines {
+    /// Compile the hardware sun's shade passes ([`MeshSun::Hardware`]: shade and extra, one
+    /// sample and multisampled, side by side) for meshes drawn with `mesh`'s pipelines. Blocks
+    /// for as long as the driver takes: call it off the frame path.
+    pub fn build(gpu: &Gpu, mesh: &MeshPipelines) -> Result<Self> {
+        ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
+        let modules = [source(false)?, source(true)?].map(|s| {
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mesh rtx shade"),
+                source: wgpu::ShaderSource::Wgsl(s.into()),
+            })
+        });
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: rt_layout(gpu), modules, shades: HashMap::new() };
+        out.compile(gpu, &[MeshSun::Hardware])?;
+        Ok(out)
+    }
+
+    /// Whether these draw meshes of `mesh`'s pipelines on `gpu`: the same device, world layout
+    /// and effect switches.
+    pub fn fits(&self, gpu: &Gpu, mesh: &MeshPipelines) -> bool {
+        self.device == gpu.id() && self.mesh.same(mesh)
+    }
+
+    /// Compile the shade passes of each of `suns` not compiled yet, all at once: the wall
+    /// time, s.
+    fn compile(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
+        let started = Instant::now();
+        let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(s)).collect();
+        let (modules, mesh, rt) = (&self.modules, &self.mesh, &self.layout);
+        let make = |sun: MeshSun, ms: bool, extra: bool| -> Result<wgpu::ComputePipeline> {
+            let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
+            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mesh rtx shade"),
+                bind_group_layouts: &[Some(&mesh.world_layout), Some(&mesh.cam_layout), Some(outs), Some(rt)],
+                // RC-LOD's cap (LOD-EDGES' class switch in its w) on the extra pass.
+                immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
+            });
+            let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            c.push(("MR_SUN", match sun {
+                MeshSun::HardwareTerrain => 2.0,
+                MeshSun::HardwarePlantMarch => 3.0,
+                _ => 1.0,
+            }));
+            gpu.validated("mesh rtx shade", || {
+                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
+                    layout: Some(&pl),
+                    module: &modules[usize::from(ms)],
+                    entry_point: Some(if extra { "extra" } else { "shade" }),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &c,
+                        ..Default::default()
+                    },
+                    cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                }))
+            })
+        };
+        let built: Vec<(MeshSun, [(Result<wgpu::ComputePipeline>, Result<wgpu::ComputePipeline>); 2])> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = todo
+                .iter()
+                .map(|&s| {
+                    let p = [false, true].map(|ms| (scope.spawn(move || make(s, ms, false)), scope.spawn(move || make(s, ms, true))));
+                    (s, p)
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|(s, p)| {
+                    let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
+                        j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a hardware sun compile panicked")))
+                    };
+                    (s, p.map(|(a, b)| (join(a), join(b))))
+                })
+                .collect()
+        });
+        for (s, [(a, b), (c, d)]) in built {
+            self.shades.insert(s, [(a?, b?), (c?, d?)]);
+        }
+        Ok(started.elapsed().as_secs_f64())
+    }
 }
 
 fn stop_sizes(quads: u32) -> wgpu::BlasTriangleGeometrySizeDescriptor {
@@ -157,30 +239,65 @@ fn quad_index(gpu: &Gpu, quads: u32) -> wgpu::Buffer {
     buffer
 }
 
-fn blas_sizes(cap: u32) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+fn blas_sizes(quads: u32) -> wgpu::BlasTriangleGeometrySizeDescriptor {
     wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
-        vertex_count: cap * 4,
+        vertex_count: quads * 4,
         index_format: Some(wgpu::IndexFormat::Uint16),
-        index_count: Some(cap * 6),
+        index_count: Some(quads * 6),
         flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
     }
 }
 
+fn new_blas(gpu: &Gpu, size: wgpu::BlasTriangleGeometrySizeDescriptor) -> wgpu::Blas {
+    gpu.device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: None,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] },
+    )
+}
+
+pub struct MeshRtx {
+    width: u32,
+    side_laps: u32,
+    chunks: Vec<Option<Chunk>>,
+    stops: Vec<Option<Stops>>,
+    stop_index: wgpu::Buffer,
+    stop_index_quads: u32,
+    tlas: wgpu::Tlas,
+    opts: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    pipes: RtxPipelines,
+    probe_layout: wgpu::BindGroupLayout,
+    probes: HashMap<bool, wgpu::ComputePipeline>,
+    probe_target: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
+    build_timing: Timing,
+    probe_timing: Timing,
+}
+
 impl MeshRtx {
-    /// The trial over `mesh` (drawn from `renderer`'s world): its pipelines' module, and the
-    /// acceleration structures built from every chunk's mesh.
-    pub fn new(gpu: &Gpu, mesh: &mut MeshCore, renderer: &VoxelRenderer) -> Result<(Self, RtxBuild)> {
-        ensure!(
-            gpu.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
-            "RTX-MESH needs the trial's own device (Gpu::open_ray_query_trial)"
-        );
+    /// The trial over `mesh`: its pipelines compiled here ([`RtxPipelines::build`]), and the
+    /// acceleration structures built from every chunk's mesh (waited on, timed).
+    pub fn new(gpu: &Gpu, mesh: &mut MeshCore) -> Result<(Self, RtxBuild)> {
+        let pipes = RtxPipelines::build(gpu, &mesh.pipes)?;
+        Self::with_pipelines(gpu, mesh, pipes, true)
+    }
+
+    /// The acceleration structures over every chunk of `mesh`, drawn with `pipes` (compiled
+    /// ahead, [`RtxPipelines::build`]); `wait` for the build to finish (a measurement) or not
+    /// (the frame path: queue order puts it before the frame that reads it). From now on
+    /// `mesh` notes the chunks it remeshes for [`Self::sync`].
+    pub fn with_pipelines(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool) -> Result<(Self, RtxBuild)> {
+        ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries (Gpu::ray_queries)");
+        ensure!(pipes.fits(gpu, &mesh.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
         ensure!(
             mesh.positions.usage().contains(wgpu::BufferUsages::BLAS_INPUT),
             "the mesh pool was made without BLAS_INPUT"
         );
-        let p = renderer.params();
-        let width = p.width;
+        let width = mesh.world[0];
         let side_laps = (REACH / width as f32).ceil() as u32;
         let n = mesh.slots.len();
         let instances = 2 * n * (1 + 2 * side_laps as usize);
@@ -197,105 +314,38 @@ impl MeshRtx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cs = wgpu::ShaderStages::COMPUTE;
-        let rt_layout = layout(gpu, "mesh rtx", &[
-            entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, cs),
-            entry(1, uniform(false), cs),
-        ]);
-        let probe_layout = layout_probe(gpu);
-        let sources = [source(false)?, source(true)?];
-        let module = naga::front::wgsl::parse_str(&sources[1])
-            .map_err(|e| anyhow::anyhow!("mesh_rtx.wgsl: {}", e.emit_to_string(&sources[1])))?;
-        let mut spec = super::super::shader::Specialization([false; 12]);
-        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
-            spec.0[i] = v != 0;
-        }
-        spec.0[11] = true;
-        let constants = super::super::shader::constants(&module, spec);
-        let modules = sources.map(|s| {
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("mesh rtx shade"),
-                source: wgpu::ShaderSource::Wgsl(s.into()),
-            })
-        });
-        let (world_layout, _) = renderer.world_inputs().context("the renderer has not finished a frame yet")?;
-        let stop_layout = layout(gpu, "mesh rtx stops", &[entry(14, wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        }, cs)]);
-        let words = p.width.div_ceil(32);
-        let bytes = u64::from(words) * u64::from(p.height) * u64::from(p.depth) * 4;
-        let bits = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh rtx stop bits"),
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh rtx stop bits readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let stop_pipeline = {
-            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("mesh rtx stops"),
-                bind_group_layouts: &[Some(world_layout), None, Some(&stop_layout)],
-                immediate_size: 0,
-            });
-            let c: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("mesh rtx stops"),
-                layout: Some(&pl),
-                module: &modules[0],
-                entry_point: Some("mrStopBits"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &c,
-                    ..Default::default()
-                },
-                cache: None,
-            })
-        };
-        let stops = Stops {
-            pipeline: stop_pipeline,
-            group: group(gpu, "mesh rtx stops", &stop_layout, &[(14, bits.as_entire_binding())]),
-            bits,
-            readback,
-            words,
-            solid: Solid::new([p.width, p.height, p.depth]),
-            meshes: vec![Vec::new(); n],
-            blas: (0..n).map(|_| None).collect(),
-            vertices: None,
-            firsts: vec![0; n],
-            index: quad_index(gpu, 1024),
-            index_quads: 1024,
-        };
         let mut rtx = Self {
             width,
             side_laps,
             chunks: (0..n).map(|_| None).collect(),
-            stops,
+            stops: (0..n).map(|_| None).collect(),
+            stop_index: quad_index(gpu, 1024),
+            stop_index_quads: 1024,
             tlas,
             opts,
             // Placeholder until the TLAS is built (a group may not hold an unbuilt TLAS).
             group: group(gpu, "mesh rtx placeholder", &layout(gpu, "empty", &[]), &[]),
-            layout: rt_layout,
-            modules,
-            constants,
-            shades: HashMap::new(),
-            probe_layout,
+            probe_layout: layout_probe(gpu),
+            pipes,
             probes: HashMap::new(),
             probe_target: None,
             build_timing: Timing::default(),
             probe_timing: Timing::default(),
         };
+        mesh.rt_track = true;
         mesh.rt_dirty = (0..n).collect();
-        let built = rtx.sync_stops(gpu, mesh, renderer)?;
-        rtx.group = group(gpu, "mesh rtx", &rtx.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
+        let built = rtx.build(gpu, mesh, wait, true)?;
+        rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
         gpu.check_alive()?;
         Ok((rtx, built))
+    }
+
+    /// Stop tracking `mesh`: its shade passes back to the march, its remeshes no longer noted.
+    pub fn detach(mesh: &mut MeshCore) {
+        mesh.rt_track = false;
+        mesh.rt_dirty.clear();
+        mesh.rt_shade = None;
     }
 
     fn write_opts(&self, gpu: &Gpu, ao_rays: u32, ao_len: f32, refl_rays: u32, refl_len: f32) {
@@ -309,168 +359,108 @@ impl MeshRtx {
         gpu.queue.write_buffer(&self.opts, 0, &bytes);
     }
 
-    /// Rebuild every chunk's BLASes (made anew), both geometries, and the TLAS.
-    pub fn rebuild_all(&mut self, gpu: &Gpu, mesh: &mut MeshCore, renderer: &VoxelRenderer) -> Result<RtxBuild> {
+    /// Rebuild every chunk's BLASes (made anew), both geometries, and the TLAS (waited on).
+    pub fn rebuild_all(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
         self.chunks.iter_mut().for_each(|c| *c = None);
-        self.stops.meshes.iter_mut().for_each(Vec::clear);
-        self.stops.blas.iter_mut().for_each(|b| *b = None);
+        self.stops.iter_mut().for_each(|s| *s = None);
         mesh.rt_dirty = (0..mesh.slots.len()).collect();
-        self.sync_stops(gpu, mesh, renderer)
+        self.build(gpu, mesh, true, true)
     }
 
-    /// Rebuild the terrain BLASes of the chunks `mesh` remeshed since the last sync (a new
-    /// BLAS where a chunk outgrew its old one or moved), and the TLAS: a dig's cost.
+    /// Bring the acceleration structures up to the chunks `mesh` remeshed since the last
+    /// sync: those whose terrain changed get a new terrain BLAS, those whose stop faces
+    /// changed a new stop BLAS, and the TLAS is rebuilt when either did (a dig's cost, or a
+    /// sim tick's). Waited on and timed.
     pub fn sync(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
-        self.build(gpu, mesh, None)
+        self.build(gpu, mesh, true, false)
     }
 
-    /// As [`MeshRtx::sync`], and the sun-stopping cells classified afresh from `renderer`'s
-    /// volume, those chunks' faces remeshed and their BLASes rebuilt where they changed: an
-    /// update of the core's dirty tiles.
-    pub fn sync_stops(&mut self, gpu: &Gpu, mesh: &mut MeshCore, renderer: &VoxelRenderer) -> Result<RtxBuild> {
-        self.build(gpu, mesh, Some(renderer))
+    /// [`Self::sync`] on the frame path: nothing waited on (the frame's submission follows
+    /// the build's), the GPU time the last timed build's.
+    pub fn sync_frame(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
+        self.build(gpu, mesh, false, false)
     }
 
-    /// Classify, read back and mesh the stopping cells of `chunks`: the chunks whose faces
-    /// changed.
-    fn mesh_stops(&mut self, gpu: &Gpu, mesh: &MeshCore, renderer: &VoxelRenderer, chunks: &[usize]) -> Result<Vec<usize>> {
-        let (_, world) = renderer.world_inputs().context("the renderer has not finished a frame yet")?;
-        let st = &mut self.stops;
-        let [w, h, d] = mesh.world;
-        let mut encoder = gpu.encoder("mesh rtx stops");
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("mesh rtx stops"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&st.pipeline);
-            pass.set_bind_group(0, world, &[0]);
-            pass.set_bind_group(2, &st.group, &[]);
-            pass.dispatch_workgroups((st.words * h).div_ceil(64), d, 1);
-        }
-        encoder.copy_buffer_to_buffer(&st.bits, 0, &st.readback, 0, st.bits.size());
-        let submission = gpu.queue.submit([encoder.finish()]);
-        let slice = st.readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        super::wait(gpu, submission)?;
-        {
-            let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("stop bits readback: {e:?}"))?;
-            let words: &[u32] = bytemuck::cast_slice(&bytes);
-            let mut solid = Solid::new([w, h, d]);
-            for (i, &bits) in words.iter().enumerate() {
-                if bits == 0 {
-                    continue;
-                }
-                let i = i as u32;
-                let (wx, row) = (i % st.words, i / st.words);
-                let (y, z) = (row % h, row / h);
-                for b in 0..32 {
-                    if bits & (1 << b) != 0 {
-                        solid.set(wx * 32 + b, y, z, true);
-                    }
-                }
-            }
-            st.solid = solid;
-        }
-        st.readback.unmap();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
-        let per = chunks.len().div_ceil(threads).max(1);
-        let solid = &st.solid;
-        let meshed: Vec<Vec<[f32; 3]>> = std::thread::scope(|s| {
-            let jobs: Vec<_> = chunks
-                .chunks(per)
-                .map(|part| s.spawn(move || part.iter().map(|&i| mesher::mesh_chunk(solid, mesh.chunk_at(i)).positions).collect::<Vec<_>>()))
-                .collect();
-            jobs.into_iter().flat_map(|j| j.join().expect("stop mesher thread")).collect()
-        });
-        let mut changed = Vec::new();
-        for (&i, m) in chunks.iter().zip(meshed) {
-            if st.meshes[i] != m || (st.blas[i].is_none() && !m.is_empty()) {
-                st.meshes[i] = m;
-                changed.push(i);
-            }
-        }
-        Ok(changed)
-    }
-
-    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, renderer: Option<&VoxelRenderer>) -> Result<RtxBuild> {
+    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
         let started = Instant::now();
         let mut dirty = std::mem::take(&mut mesh.rt_dirty);
         dirty.sort_unstable();
         dirty.dedup();
-        let mut out = RtxBuild::default();
-        // The sun-stopping cells' faces: the dirty chunks remeshed, one vertex buffer for all.
-        let mut stop_built = Vec::new();
-        if let Some(renderer) = renderer {
-            let t = Instant::now();
-            let changed = self.mesh_stops(gpu, mesh, renderer, &dirty)?;
-            let st = &mut self.stops;
-            out.stop_chunks = dirty.len();
-            if !changed.is_empty() {
-                let total: usize = st.meshes.iter().map(Vec::len).sum();
-                let mut all = Vec::with_capacity(total);
-                for (i, m) in st.meshes.iter().enumerate() {
-                    st.firsts[i] = all.len() as u32;
-                    all.extend_from_slice(m);
-                }
-                let vertices = gpu.buffer(&wgpu::BufferDescriptor {
-                    label: Some("mesh rtx stop faces"),
-                    size: (all.len() as u64 * 12).max(16),
-                    usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                gpu.queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&all));
-                st.vertices = Some(vertices);
-                let most = changed.iter().map(|&i| st.meshes[i].len() as u32 / 4).max().unwrap_or(0);
-                if most > st.index_quads {
-                    st.index_quads = most.next_power_of_two();
-                    st.index = quad_index(gpu, st.index_quads);
-                }
-                for &i in &changed {
-                    let quads = st.meshes[i].len() as u32 / 4;
-                    if quads == 0 {
-                        st.blas[i] = None;
-                        continue;
-                    }
-                    st.blas[i] = Some(gpu.device.create_blas(
-                        &wgpu::CreateBlasDescriptor {
-                            label: None,
-                            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                        },
-                        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![stop_sizes(quads)] },
-                    ));
-                    stop_built.push((i, quads));
-                }
-            }
-            out.stop_blas = stop_built.len();
-            out.stop_triangles = self.stops.meshes.iter().map(|m| m.len() as u64 / 2).sum();
-            out.stop_cells = self.stops.solid.count() as u64;
-            out.stop_ms = t.elapsed().as_secs_f64() * 1e3;
+        let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, ..Default::default() };
+        if dirty.is_empty() && !all {
+            return Ok(out);
         }
+        let mut changed = all;
+        // The stop faces of the remeshed chunks, from the CPU-side classes, over the threads.
+        let t = Instant::now();
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+        let faces: Vec<Vec<[f32; 3]>> = {
+            let m: &MeshCore = mesh;
+            let one = |i: usize| mesher::stop_faces(&m.solid, m.chunk_at(i), &m.cells[i].1);
+            let with_stops = dirty.iter().filter(|&&i| !m.cells[i].1.is_empty()).count();
+            if with_stops < 8 || threads == 1 {
+                dirty.iter().map(|&i| one(i)).collect()
+            } else {
+                let per = dirty.len().div_ceil(threads).max(1);
+                std::thread::scope(|s| {
+                    let jobs: Vec<_> = dirty.chunks(per).map(|part| s.spawn(move || part.iter().map(|&i| one(i)).collect::<Vec<_>>())).collect();
+                    jobs.into_iter().flat_map(|j| j.join().expect("stop face thread")).collect()
+                })
+            }
+        };
+        let mut stop_built = Vec::new();
+        for (&i, f) in dirty.iter().zip(faces) {
+            let same = self.stops[i].as_ref().map_or(f.is_empty(), |s| s.positions == f);
+            if same {
+                continue;
+            }
+            changed = true;
+            if f.is_empty() {
+                self.stops[i] = None;
+                continue;
+            }
+            let quads = f.len() as u32 / 4;
+            if quads > self.stop_index_quads {
+                self.stop_index_quads = quads.next_power_of_two();
+                self.stop_index = quad_index(gpu, self.stop_index_quads);
+            }
+            let vertices = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh rtx stop faces"),
+                size: f.len() as u64 * 12,
+                usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            gpu.queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&f));
+            self.stops[i] = Some(Stops { blas: new_blas(gpu, stop_sizes(quads)), vertices, positions: f });
+            stop_built.push((i, quads));
+        }
+        out.stop_blas = stop_built.len();
+        out.stop_triangles = self.stops.iter().flatten().map(|s| s.positions.len() as u64 / 2).sum();
+        out.stop_cells = mesh.cells.iter().map(|c| c.1.len() as u64).sum();
+        out.stop_ms = t.elapsed().as_secs_f64() * 1e3;
+        // The terrain: a new BLAS where a remeshed chunk's terrain quads changed.
         let mut built = Vec::new();
         for &i in &dirty {
             let s = mesh.slots[i];
             if s.quads == 0 {
-                self.chunks[i] = None;
+                changed |= self.chunks[i].take().is_some();
                 continue;
             }
-            if self.chunks[i].as_ref().is_none_or(|c| c.base != s.base || c.cap < s.quads) {
-                let blas = gpu.device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
-                        label: None,
-                        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                    },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![blas_sizes(s.cap.max(s.quads))] },
-                );
-                self.chunks[i] = Some(Chunk { blas, base: s.base, cap: s.cap.max(s.quads) });
-                out.created += 1;
+            if self.chunks[i].as_ref().is_some_and(|c| c.hash == s.terrain && c.quads == s.quads) {
+                continue;
             }
+            self.chunks[i] = Some(Chunk { blas: new_blas(gpu, blas_sizes(s.quads)), hash: s.terrain, quads: s.quads });
+            out.created += 1;
             built.push((i, s.quads));
             out.triangles += u64::from(s.quads) * 2;
+            changed = true;
         }
         out.blas = built.len();
+        if !changed {
+            out.wall_ms = started.elapsed().as_secs_f64() * 1e3;
+            return Ok(out);
+        }
+        out.built = true;
         // The TLAS: every chunk with faces, on each lap; terrain mask 1, stopping cells 2.
         let laps = self.side_laps as i32;
         let n = self.chunks.len();
@@ -480,7 +470,7 @@ impl MeshRtx {
             let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
             for i in 0..n {
                 let terrain = self.chunks[i].as_ref().map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
-                let stops = self.stops.blas[i].as_ref().map(|b| wgpu::TlasInstance::new(b, t, i as u32, 0x02));
+                let stops = self.stops[i].as_ref().map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
                 instances += usize::from(terrain.is_some()) + usize::from(stops.is_some());
                 *self.tlas.get_mut_single(lap_i * 2 * n + i).context("TLAS slot")? = terrain;
                 *self.tlas.get_mut_single(lap_i * 2 * n + n + i).context("TLAS slot")? = stops;
@@ -506,23 +496,27 @@ impl MeshRtx {
             })
             .collect();
         let stop_sizes: Vec<_> = stop_built.iter().map(|&(_, q)| stop_sizes(q)).collect();
-        let st = &self.stops;
-        if let Some(vertices) = &st.vertices {
-            entries.extend(stop_built.iter().zip(&stop_sizes).map(|(&(i, _), size)| wgpu::BlasBuildEntry {
-                blas: st.blas[i].as_ref().unwrap(),
+        entries.extend(stop_built.iter().zip(&stop_sizes).map(|(&(i, _), size)| {
+            let s = self.stops[i].as_ref().unwrap();
+            wgpu::BlasBuildEntry {
+                blas: &s.blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                     size,
-                    vertex_buffer: vertices,
-                    first_vertex: st.firsts[i],
+                    vertex_buffer: &s.vertices,
+                    first_vertex: 0,
                     vertex_stride: 12,
-                    index_buffer: Some(&st.index),
+                    index_buffer: Some(&self.stop_index),
                     first_index: Some(0),
                     transform_buffer: None,
                     transform_buffer_offset: None,
                 }]),
-            }));
-        }
+            }
+        }));
         let mut encoder = gpu.encoder("mesh rtx build");
+        // The last build's stamps are read now (one behind on the frame path).
+        if !wait {
+            self.build_timing.retire();
+        }
         let timing = self.build_timing.begin(gpu, 2);
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
@@ -533,12 +527,14 @@ impl MeshRtx {
             self.build_timing.finish(&mut encoder, t);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
-        self.build_timing.retire();
-        gpu.check_alive()?;
+        if wait {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(60)),
+            })?;
+            self.build_timing.retire();
+            gpu.check_alive()?;
+        }
         out.gpu_ms = self.build_timing.stamps().map_or(f64::NAN, |t| {
             t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
         });
@@ -548,63 +544,33 @@ impl MeshRtx {
 
     /// Compile the shade passes for each of `suns` not yet compiled, all at once (a cold
     /// ray-query pipeline takes the driver a minute or more): the wall time, s.
-    pub fn prepare(&mut self, gpu: &Gpu, mesh: &MeshCore, renderer: &VoxelRenderer, suns: &[MeshSun]) -> Result<f64> {
-        let started = Instant::now();
-        let (world_layout, _) = renderer.world_inputs().context("the renderer has not finished a frame yet")?;
-        let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(&(*s, true))).collect();
-        let (modules, constants, rt) = (&self.modules, &self.constants, &self.layout);
-        let compile = |sun: MeshSun, ms: bool, extra: bool| {
-            let outs = if extra { &mesh.pipes.extra_layouts[usize::from(ms)] } else { &mesh.pipes.out_layouts[usize::from(ms)] };
-            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("mesh rtx shade"),
-                bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(outs), Some(rt)],
-                immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
-            });
-            let mut c: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            c.push(("MR_SUN", match sun {
-                MeshSun::HardwareTerrain => 2.0,
-                MeshSun::HardwarePlantMarch => 3.0,
-                _ => 1.0,
-            }));
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("mesh rtx shade"),
-                layout: Some(&pl),
-                module: &modules[usize::from(ms)],
-                entry_point: Some(if extra { "extra" } else { "shade" }),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &c,
-                    ..Default::default()
-                },
-                cache: None,
-            })
-        };
-        let built: Vec<_> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = todo
-                .iter()
-                .map(|&s| {
-                    let p = [false, true].map(|ms| (scope.spawn(move || compile(s, ms, false)), scope.spawn(move || compile(s, ms, true))));
-                    (s, p)
-                })
-                .collect();
-            jobs.into_iter()
-                .map(|(s, p)| (s, p.map(|(a, b)| (a.join().unwrap(), b.join().unwrap()))))
-                .collect()
-        });
-        for (s, pipes) in built {
-            self.shades.insert((s, true), ShadeOverride { pipes, group: self.group.clone() });
-        }
-        Ok(started.elapsed().as_secs_f64())
+    pub fn prepare(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
+        self.pipes.compile(gpu, suns)
     }
 
-    /// Draw the mesh path's frames with `sun`'s shade passes (with shadows on).
-    pub fn set_sun(&mut self, gpu: &Gpu, mesh: &mut MeshCore, renderer: &VoxelRenderer, sun: MeshSun) -> Result<()> {
+    /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.
+    pub(super) fn shade_override(&self, sun: MeshSun) -> Option<ShadeOverride> {
+        let p = self.pipes.shades.get(&sun)?;
+        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone() })
+    }
+
+    /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it
+    /// already draws with some (the frame path's, each frame).
+    pub fn shade(&self, mesh: &mut MeshCore, sun: MeshSun) {
+        if mesh.rt_shade.is_none() {
+            mesh.rt_shade = self.shade_override(sun);
+        }
+    }
+
+    /// Draw `mesh`'s frames with `sun`'s shade passes (with shadows on), compiling them first
+    /// if need be.
+    pub fn set_sun(&mut self, gpu: &Gpu, mesh: &mut MeshCore, sun: MeshSun) -> Result<()> {
         if sun == MeshSun::March {
             mesh.rt_shade = None;
             return Ok(());
         }
-        self.prepare(gpu, mesh, renderer, &[sun])?;
-        let o = &self.shades[&(sun, true)];
-        mesh.rt_shade = Some(ShadeOverride { pipes: o.pipes.clone(), group: self.group.clone() });
+        self.prepare(gpu, &[sun])?;
+        mesh.rt_shade = self.shade_override(sun);
         Ok(())
     }
 
@@ -635,15 +601,15 @@ impl MeshRtx {
         if !self.probes.contains_key(&hardware) {
             let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh rtx probe"),
-                bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(&self.probe_layout), Some(&self.layout)],
+                bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(&self.probe_layout), Some(&self.pipes.layout)],
                 immediate_size: 0,
             });
-            let mut c: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let mut c: Vec<(&str, f64)> = self.pipes.mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_PROBE", f64::from(u8::from(hardware))));
             let p = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("mesh rtx probe"),
                 layout: Some(&pl),
-                module: &self.modules[0],
+                module: &self.pipes.modules[0],
                 entry_point: Some("mrProbe"),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &c,

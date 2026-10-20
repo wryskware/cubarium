@@ -27,7 +27,7 @@ pub mod plants;
 pub mod present;
 #[forbid(unsafe_code)]
 pub mod render;
-#[cfg(feature = "rtx-trial")]
+#[cfg(feature = "rtx")]
 mod rtx_token;
 #[forbid(unsafe_code)]
 pub mod scene;

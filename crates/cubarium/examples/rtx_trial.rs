@@ -1,7 +1,7 @@
 //! RTX-TRIAL bake-off (2026-10-20): the render core's rays by its brick march and by the
 //! RTX 5080's ray queries (`cubarium_gpu::wgpu_backend::render_core::rtx`), per ray type,
 //! on the trial's own headless device (never a window). Built only with `--features
-//! rtx-trial`.
+//! rtx,gpu-counters`.
 //!
 //! `rtx_trial OUT CONFIG (SAVE | found:SEED) [views=NAME,...]`
 //!
@@ -42,6 +42,8 @@ const FIXED: CoreLook = CoreLook {
     water_smooth: false,
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
+    // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
+    sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
