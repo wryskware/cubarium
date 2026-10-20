@@ -201,6 +201,9 @@ mod slide_tests;
 mod fauna_par_tests;
 #[cfg(test)]
 mod ecs_rules_tests;
+#[cfg(test)]
+// ECS-C-TESTS-1: independent tests for ECS-S7a (side maps as components).
+mod side_s7a_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
