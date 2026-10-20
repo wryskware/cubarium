@@ -227,6 +227,8 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 92: GC-PERCH — `PerchAnchor::Field` (a perch on a ground-cover field cell's layer, keyed by
 //     cell site and species): a saved perch may hold a variant older builds cannot read.
 // 94: COLONY after BW-INHERIT and GC-PERCH — both layouts, including colony state.
+// (no bump) ECS-S9: an optional trailer after the envelope, the save extensions' bytes by name
+//     (`crate::ext`); written only when an extension holds state, so other saves are unchanged.
 pub const SCHEMA: u32 = 94;
 
 #[derive(Serialize)]
@@ -262,12 +264,21 @@ pub fn encode(fauna: &FaunaCore) -> Vec<u8> {
     .expect("a Fauna always serializes")
 }
 
+/// [`encode`], then the save extensions' bytes (`crate::ext`) as a trailer when there are any.
+pub fn encode_with_exts(fauna: &FaunaCore, exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = encode(fauna);
+    if !exts.is_empty() {
+        out.extend(postcard::to_stdvec(exts).expect("extension bytes always serialize"));
+    }
+    out
+}
+
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     let (tag, _): (u32, &[u8]) =
         postcard::take_from_bytes(bytes).context("not a voxel fauna snapshot")?;
     let mut fauna = match tag {
         SCHEMA => {
-            let env: EnvelopeIn = postcard::from_bytes(bytes).with_context(|| {
+            let (env, rest): (EnvelopeIn, &[u8]) = postcard::take_from_bytes(bytes).with_context(|| {
                 format!(
                     "the voxel fauna state does not read as schema {SCHEMA} (a damaged file, or a \
                      build that changed the state layout without bumping the schema)"
@@ -280,6 +291,14 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
             let mut fauna = env.fauna;
             *fauna.config = config;
             fauna.brain_memory = env.brains.into_iter().collect();
+            if !rest.is_empty() {
+                let (exts, tail): (Vec<(String, Vec<u8>)>, &[u8]) =
+                    postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;
+                if !tail.is_empty() {
+                    bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
+                }
+                fauna.set_pending_exts(exts);
+            }
             fauna
         }
         found => bail!(
