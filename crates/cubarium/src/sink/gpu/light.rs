@@ -35,6 +35,7 @@ use std::hash::{Hash, Hasher};
 use rayon::prelude::*;
 
 use cubarium_gpu::voxel::{CANOPY_STEPS, GLOW_CELL};
+use cubarium_voxel::edit_log::SkyCone;
 use cubarium_voxel::{Config, Ledger, Material, VoxelView};
 use cubarium_voxel_flora::FloraView;
 
@@ -118,6 +119,202 @@ pub(crate) fn sky_plane_until(
     // spawning its own: a live world's edit and a preview's plane never take twice the
     // machine between them.
     sky_pool(threads).install(|| bands.into_par_iter().all(|(z, y0, rows)| band(z, y0, rows)))
+}
+
+/// The highest solid row of a terrain given as [`solid_bits`] (world order, so the row is the
+/// index over a slab of `width · depth`), `None` with no solid at all.
+fn top_row(config: &Config, solid: &[u64]) -> Option<u32> {
+    let (i, word) = solid.iter().enumerate().rev().find(|(_, w)| **w != 0)?;
+    let cell = i * 64 + 63 - word.leading_zeros() as usize;
+    Some(config.coords(cell).1)
+}
+
+/// **A sky plane re-baked only where an edit can change it** (SKY-BAKE-LOCAL): the plane of
+/// terrain `old` ([`solid_bits`]) brought to the terrain `material`, every other cell kept.
+///
+/// A plane cell is a pure function of the terrain's solidity through its fan
+/// ([`sky_plane_until`]), so it can change only when it flipped itself, or when a ray of its
+/// fan samples a cell that flipped. The cells to look at are those of the flips' sky cone
+/// ([`SkyCone`]: the faces whose sky a batch can change; plane cell `(x, y, z)` holds face
+/// `(x, y − 1, z)`, and the floor row face 0 as well) plus the flipped cells themselves; of
+/// those, a face whose rays sample no flipped cell ([`VoxelView::sky_rays_touch_in`]) keeps
+/// its byte, and the rest cast their fan again. The open-sky shortcut above the highest solid
+/// is exact (every ray of a face at or above it escapes, so its fan reads exactly 1), so a fill
+/// that raises the top or a dig that lowers it changes no byte outside the cone: the shortcut is
+/// taken against the new terrain's top, and what the old one gave is the same number.
+///
+/// `None` when a local bake would not pay ([`SKY_LOCAL_SHARE`]): the caller bakes whole.
+pub(crate) struct LocalSky {
+    cone: cubarium_voxel::edit_log::SkyCone,
+    /// The boxes of [`SkyCone::of`] over the flips (`x0, x1, z0, z1, top row`), `x` unwrapped
+    /// within a box: what the candidate faces are enumerated from.
+    boxes: Vec<(i64, i64, i64, i64, u32)>,
+    /// The flipped cells (`Config::index`, ascending) and their rows (ascending, unique).
+    cells: Vec<u32>,
+    rows: Vec<u32>,
+    /// The flipped cells in plane order (`(z · height + y) · width + x`), ascending.
+    texels: Vec<u32>,
+}
+
+
+/// **A local re-bake gives way to the whole bake when the flips' cone covers as many face slots
+/// as the plane has cells** (a cost threshold, not a world number). Below that the local bake
+/// visits fewer cells than the whole bake does, a face its rays leave untouched costs a walk of
+/// its rays over the flipped rows only (well under its fan's march), and only the touched faces
+/// march at all; at or above it the boxes (an overlap counted twice) cover the plane over, and
+/// the touch tests are cost the whole bake does not pay. Also: more flips than an eighth of the
+/// plane's cells (another terrain of the same shape, not an edit) go straight to the whole bake.
+const SKY_LOCAL_SHARE: usize = 1;
+
+impl LocalSky {
+    /// The plan from terrain `old` to `new` (both [`solid_bits`] of `config`'s shape).
+    pub(crate) fn plan(config: &Config, old: &[u64], new: &[u64]) -> Option<LocalSky> {
+        use cubarium_voxel::edit_log::{Edit, chunk_of};
+        let n = config.cells();
+        if old.len() != new.len() || new.len() != n.div_ceil(64) {
+            return None;
+        }
+        let flips: usize = old.iter().zip(new).map(|(a, b)| (a ^ b).count_ones() as usize).sum();
+        if flips * 8 > n {
+            return None;
+        }
+        let mut cells = Vec::with_capacity(flips);
+        for (i, (a, b)) in old.iter().zip(new).enumerate() {
+            let mut d = a ^ b;
+            while d != 0 {
+                cells.push((i * 64 + d.trailing_zeros() as usize) as u32);
+                d &= d - 1;
+            }
+        }
+        // Chunk order, cell order within a chunk: the order a batch's edits come in, which
+        // `SkyCone::of` boxes by run.
+        let mut edits: Vec<Edit> = cells
+            .iter()
+            .map(|&cell| Edit { cell, was: Material::Air, now: Material::Air, version: 0 })
+            .collect();
+        edits.sort_unstable_by_key(|e| (chunk_of(config, e.cell as usize), e.cell));
+        let cone = SkyCone::of(config, &edits);
+        if cone.volume() > n * SKY_LOCAL_SHARE {
+            return None;
+        }
+        let mut boxes: Vec<(i64, i64, i64, i64, u32)> = Vec::new();
+        let mut last = None;
+        for e in &edits {
+            let chunk = chunk_of(config, e.cell as usize);
+            let (x, y, z) = config.coords(e.cell as usize);
+            let (x, z) = (i64::from(x), i64::from(z));
+            match boxes.last_mut() {
+                Some(b) if last == Some(chunk) => *b = (b.0.min(x), b.1.max(x), b.2.min(z), b.3.max(z), b.4.max(y)),
+                _ => boxes.push((x, x, z, z, y)),
+            }
+            last = Some(chunk);
+        }
+        let slab = config.width * config.depth;
+        let mut rows: Vec<u32> = cells.iter().map(|&i| i / slab).collect();
+        rows.dedup();
+        let (w, h) = (config.width, config.height);
+        let mut texels: Vec<u32> = cells
+            .iter()
+            .map(|&i| {
+                let (x, y, z) = config.coords(i as usize);
+                (z * h + y) * w + x
+            })
+            .collect();
+        texels.sort_unstable();
+        Some(LocalSky { cone, boxes, cells, rows, texels })
+    }
+
+    /// The faces the flips can reach on face row `fy` of slab `z`: marks `mask[x]` for each.
+    fn reach(&self, config: &Config, fy: u32, z: u32, mask: &mut [bool]) -> bool {
+        let (w, d) = (i64::from(config.width), i64::from(config.depth));
+        let mut any = false;
+        for b in &self.boxes {
+            if fy >= b.4 {
+                continue;
+            }
+            let r = cubarium_voxel::edit_log::sky_reach(b.4 - fy);
+            let (z0, z1) = ((b.2 - r).max(0), (b.3 + r).min(d - 1));
+            if !(z0..=z1).contains(&i64::from(z)) {
+                continue;
+            }
+            let xs = (b.1 - b.0 + 1 + 2 * r).min(w);
+            let x0 = if xs == w { 0 } else { b.0 - r };
+            for x in x0..x0 + xs {
+                mask[x.rem_euclid(w) as usize] = true;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Re-bake into `out`, which holds the plane of the old terrain on entry and the plane of
+    /// `material` on return: how many cells cast their fan again (`None`: cancelled, `out`
+    /// partly brought over). The cells are cut into the whole bake's bands, a row with nothing
+    /// to look at skipped; the plane is the same whatever the thread count.
+    pub(crate) fn bake(&self, config: &Config, material: &[Material], threads: usize, out: &mut [u8], cancel: &AtomicBool) -> Option<usize> {
+        let (w, h, d) = (config.width as usize, config.height as usize, config.depth as usize);
+        assert_eq!(material.len(), w * h * d, "one material per voxel");
+        assert_eq!(out.len(), w * h * d, "one sky byte per voxel");
+        let ledger = Ledger::default();
+        let view = VoxelView::of_terrain(config, material, &ledger);
+        let top = top_row(config, &solid_bits(material));
+        let rows_per_band = SKY_BAND_ROWS.min(h.max(1));
+        let cast = std::sync::atomic::AtomicUsize::new(0);
+        let band = |z: u32, y0: usize, rows: &mut [u8]| -> bool {
+            let mut mask = vec![false; w];
+            let mut fans = 0;
+            for (r, row) in rows.chunks_mut(w).enumerate() {
+                let y = (y0 + r) as u32;
+                let foot = y.saturating_sub(1);
+                mask.fill(false);
+                let reached = self.reach(config, foot, z, &mut mask);
+                // The flipped cells of this row cast whatever the cone says.
+                let at = (z as usize * h + y as usize) * w;
+                let lo = self.texels.partition_point(|&t| (t as usize) < at);
+                let hi = self.texels.partition_point(|&t| (t as usize) < at + w);
+                let flipped = &self.texels[lo..hi];
+                if !reached && flipped.is_empty() {
+                    continue;
+                }
+                for &t in flipped {
+                    mask[t as usize - at] = true;
+                }
+                for (x, cell) in row.iter_mut().enumerate() {
+                    if !mask[x] {
+                        continue;
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let xi = x as i64;
+                    if view.material_at(xi, y, z).is_solid() {
+                        *cell = 0;
+                        continue;
+                    }
+                    let own = flipped.binary_search(&((at + x) as u32)).is_ok();
+                    if !own && !(self.cone.contains(xi, foot, z) && view.sky_rays_touch_in(xi, foot, z, &self.cells, &self.rows, Some(&self.cone))) {
+                        continue;
+                    }
+                    *cell = if top.is_none_or(|t| foot >= t) {
+                        255
+                    } else {
+                        fans += 1;
+                        quantise(view.sky_visibility(xi, foot, z))
+                    };
+                }
+            }
+            cast.fetch_add(fans, Ordering::Relaxed);
+            true
+        };
+        let mut bands: Vec<(u32, usize, &mut [u8])> = Vec::new();
+        for (z, slab) in out.chunks_mut(w * h).enumerate() {
+            for (b, rows) in slab.chunks_mut(w * rows_per_band).enumerate() {
+                bands.push((z as u32, b * rows_per_band, rows));
+            }
+        }
+        let whole = sky_pool(threads.max(1)).install(|| bands.into_par_iter().all(|(z, y0, rows)| band(z, y0, rows)));
+        whole.then(|| cast.load(Ordering::Relaxed))
+    }
 }
 
 fn sky_pool(threads: usize) -> Arc<rayon::ThreadPool> {
@@ -310,6 +507,12 @@ impl SkyWorker {
         let thread = std::thread::Builder::new()
             .name("cubarium-sky".into())
             .spawn(move || {
+                // The last plane this worker handed out and the terrain it is of: what the next
+                // terrain's plane is re-baked from where only an edit stands between them
+                // ([`LocalSky`]). Jobs are taken one at a time and every plane handed out is
+                // whole for its own terrain, so edits that came while a plane was baking are
+                // the next job's difference from it: a plane never mixes two terrains.
+                let mut last: Option<((u32, u32, u32), Vec<u64>, Vec<u8>)> = None;
                 while let Ok(mut job) = inbox.recv() {
                     while let Ok(newer) = inbox.try_recv() {
                         job = newer;
@@ -317,35 +520,55 @@ impl SkyWorker {
                     let (id, config, material) = job;
                     let started = std::time::Instant::now();
                     let (dims, solid) = (dims_of(&config), solid_bits(&material));
-                    let mut how = "cached";
+                    let mut how = String::from("cached");
                     let mut waited = 0.0;
-                    let turn = if queued && known_plane(dims, &solid).is_none() {
-                        let Some(turn) = PLANE_TURNS.take(&stop) else { break };
-                        waited = started.elapsed().as_secs_f64() * 1e3;
-                        Some(turn)
+                    let local = match &last {
+                        Some((d, old, _)) if *d == dims && *old == solid => None,
+                        Some((d, old, _)) if *d == dims => LocalSky::plan(&config, old, &solid),
+                        _ => None,
+                    };
+                    let unchanged = last.as_ref().is_some_and(|(d, old, _)| *d == dims && *old == solid);
+                    let plane = if unchanged {
+                        how = "unchanged".into();
+                        last.as_ref().map(|l| l.2.clone()).unwrap_or_default()
+                    } else if let Some(local) = local {
+                        let mut plane = last.take().map(|l| l.2).unwrap_or_default();
+                        let Some(cast) = local.bake(&config, &material, threads, &mut plane, &stop) else { break };
+                        how = format!("re-baked locally ({} flips, {cast} fans cast)", local.cells.len());
+                        plane
                     } else {
-                        None
-                    };
-                    // Looked up again after a turn: another preview of the same terrain (a
-                    // card, then that card opened large) may have baked it meanwhile.
-                    let plane = match known_plane(dims, &solid) {
-                        Some(known) => known.as_ref().clone(),
-                        None => {
-                            how = "baked";
-                            let mut plane = vec![0u8; material.len()];
-                            if !sky_plane_until(&config, &material, threads, &mut plane, &stop) {
-                                break;
+                        let turn = if queued && known_plane(dims, &solid).is_none() {
+                            let Some(turn) = PLANE_TURNS.take(&stop) else { break };
+                            waited = started.elapsed().as_secs_f64() * 1e3;
+                            Some(turn)
+                        } else {
+                            None
+                        };
+                        // Looked up again after a turn: another preview of the same terrain (a
+                        // card, then that card opened large) may have baked it meanwhile.
+                        let plane = match known_plane(dims, &solid) {
+                            Some(known) => known.as_ref().clone(),
+                            None => {
+                                how = "baked".into();
+                                let mut plane = vec![0u8; material.len()];
+                                if !sky_plane_until(&config, &material, threads, &mut plane, &stop) {
+                                    break;
+                                }
+                                // Whole bakes alone are kept for a terrain that comes back (a
+                                // preview's): a live world's every edit would push them out.
+                                keep_plane(dims, solid.clone(), Arc::new(plane.clone()));
+                                plane
                             }
-                            keep_plane(dims, solid, Arc::new(plane.clone()));
-                            plane
-                        }
+                        };
+                        drop(turn);
+                        plane
                     };
-                    drop(turn);
                     super::pack_timer::render_timing(format_args!(
                         "sky plane {}x{}x{} on {threads} threads: {how}, {:.0} ms after {waited:.0} ms waiting its turn",
                         config.width, config.height, config.depth,
                         started.elapsed().as_secs_f64() * 1e3 - waited,
                     ));
+                    last = Some((dims, solid, plane.clone()));
                     if outbox.send((id, plane)).is_err() {
                         break;
                     }
@@ -1414,6 +1637,11 @@ impl GlowSet {
     }
 }
 
+/// SKY-BAKE-TESTS: the local sky re-bake against the whole bake, and the worker around it.
+#[cfg(test)]
+#[path = "light_local_sky_tests.rs"]
+mod local_sky_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1557,6 +1785,173 @@ mod tests {
         let whole = sky_plane_until(&c, view.material, 4, &mut out, &AtomicBool::new(true));
         assert!(!whole, "a cancelled plane says it is not whole");
         assert!(out.iter().all(|&b| b == 7), "no cell was computed after the cancel");
+    }
+
+    /// A small rough terrain for the local re-bake: ground of varying height (one tall spire
+    /// sets the top), a roof over part of it and a cave under the roof, so every kind of open
+    /// cell (open sky, under a roof, against a wall, above the top) is in it.
+    fn rough(c: &Config) -> World {
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                let g = 1 + ((x * 7 + i64::from(z) * 3) % 5) as u32;
+                for y in 0..g {
+                    set(&mut world, x, y, z, if y == 0 { Material::Bedrock } else { Material::Soil });
+                }
+            }
+        }
+        for x in 18..30i64 {
+            for z in 2..c.depth - 2 {
+                set(&mut world, x, 9, z, Material::Rock);
+            }
+        }
+        set(&mut world, 40, c.height - 6, 4, Material::Rock);
+        world
+    }
+
+    /// The whole plane of `world`'s terrain.
+    fn whole_plane(world: &World) -> Vec<u8> {
+        let view = world.view();
+        let mut out = vec![0u8; view.material.len()];
+        sky_plane(view.config, view.material, 2, &mut out);
+        out
+    }
+
+    /// `old`'s plane brought to `new` locally (the plan must take it).
+    fn local_plane(old: &World, plane: &[u8], new: &World, threads: usize) -> Vec<u8> {
+        let (a, b) = (old.view(), new.view());
+        let plan = LocalSky::plan(b.config, &solid_bits(a.material), &solid_bits(b.material)).expect("a local plan");
+        let mut out = plane.to_vec();
+        plan.bake(b.config, b.material, threads, &mut out, &AtomicBool::new(false)).expect("not cancelled");
+        out
+    }
+
+    /// Set every cell of the box (`x` wrapped) to `m`.
+    fn fill(world: &mut World, x: std::ops::Range<i64>, y: std::ops::Range<u32>, z: std::ops::Range<u32>, m: Material) {
+        for yy in y {
+            for zz in z.clone() {
+                for xx in x.clone() {
+                    let w = i64::from(world.view().config.width);
+                    set(world, xx.rem_euclid(w), yy, zz, m);
+                }
+            }
+        }
+    }
+
+    /// **A local re-bake is the whole bake, byte for byte**, after each of a run of edit
+    /// batches applied one after another, each re-baked from the plane before it: digs and
+    /// fills at random (deterministic) places, a box across the `x` seam, a fill above the
+    /// top (the top rises), the top's one cell dug away (it falls), two far-apart digs in one
+    /// batch, a dig under the roof and a cell on the floor row; at one and at four threads.
+    #[test]
+    fn a_local_sky_re_bake_equals_the_whole_bake_after_each_edit_batch() {
+        let c = Config { width: 48, height: 20, depth: 10, ..Config::default() };
+        let mut world = rough(&c);
+        let mut plane = whole_plane(&world);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        type Batch = Box<dyn Fn(&mut World)>;
+        let mut batches: Vec<(String, Batch)> = vec![
+            ("across the x seam".into(), Box::new(|w| fill(w, 46..50, 2..6, 3..6, Material::Air))),
+            ("a fill across the seam".into(), Box::new(|w| fill(w, 45..49, 6..8, 1..4, Material::Rock))),
+            ("a fill above the top: the top rises".into(), Box::new(|w| fill(w, 10..12, 17..19, 5..6, Material::Rock))),
+            ("the top dug away: it falls".into(), Box::new(|w| fill(w, 10..12, 17..19, 5..6, Material::Air))),
+            ("the spire dug away: it falls again".into(), Box::new(|w| fill(w, 40..41, 14..15, 4..5, Material::Air))),
+            ("two far-apart digs".into(), Box::new(|w| {
+                fill(w, 3..5, 1..5, 2..4, Material::Air);
+                fill(w, 33..35, 1..5, 6..8, Material::Air);
+            })),
+            ("a dig under the roof".into(), Box::new(|w| fill(w, 22..25, 1..4, 4..6, Material::Air))),
+            ("the roof holed".into(), Box::new(|w| fill(w, 24..26, 9..10, 3..5, Material::Air))),
+            ("a floor-row cell".into(), Box::new(|w| fill(w, 7..8, 0..1, 0..1, Material::Air))),
+        ];
+        for k in 0..24 {
+            let (x, y, z) = (next(48) as i64, 1 + next(12) as u32, next(10) as u32);
+            let (sx, sy, sz) = (1 + next(4) as i64, 1 + next(4) as u32, 1 + next(3) as u32);
+            let m = if next(3) == 0 { Material::Rock } else { Material::Air };
+            batches.push((format!("random {k}: {m:?} at ({x}, {y}, {z}) size {sx}x{sy}x{sz}"), Box::new(move |w| {
+                fill(w, x..x + sx, y..(y + sy).min(20), z..(z + sz).min(10), m)
+            })));
+        }
+        for (k, (name, batch)) in batches.iter().enumerate() {
+            let before = world.clone();
+            batch(&mut world);
+            let want = whole_plane(&world);
+            let threads = if k % 2 == 0 { 1 } else { 4 };
+            let got = local_plane(&before, &plane, &world, threads);
+            let off = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+            assert!(off == 0, "{name}: {off} cells differ from the whole bake");
+            plane = got;
+        }
+    }
+
+    /// A plan's region is the edit's own neighbourhood: one cell dug on open ground re-casts
+    /// a small part of the plane, and a terrain with nothing in common is left to the whole
+    /// bake.
+    #[test]
+    fn a_local_plan_stays_near_its_edit_and_another_terrain_bakes_whole() {
+        let c = Config { width: 96, height: 20, depth: 10, ..Config::default() };
+        let world = rough(&c);
+        let mut dug = world.clone();
+        // Ground five deep at x = 62 (`rough`): its top two cells.
+        set(&mut dug, 62, 4, 5, Material::Air);
+        set(&mut dug, 62, 3, 5, Material::Air);
+        let (a, b) = (solid_bits(world.view().material), solid_bits(dug.view().material));
+        let plan = LocalSky::plan(&c, &a, &b).expect("one dig is local");
+        let mut out = whole_plane(&world);
+        let cast = plan.bake(&c, dug.view().material, 1, &mut out, &AtomicBool::new(false)).expect("not cancelled");
+        assert!(cast > 0 && cast * 4 < c.cells(), "{cast} fans of {} cells", c.cells());
+        let other: Vec<u64> = a.iter().map(|w| !w).collect();
+        assert!(LocalSky::plan(&c, &a, &other).is_none(), "another terrain is baked whole");
+    }
+
+    /// **Through the worker**: a terrain, then edits submitted one after another without
+    /// waiting (some land while the plane before is baking, some are taken over by a newer one
+    /// queued), each plane polled is the whole bake of the terrain its id was submitted with.
+    #[test]
+    fn the_sky_worker_hands_out_each_edits_whole_plane_however_edits_overlap_a_bake() {
+        let c = Config { width: 48, height: 20, depth: 10, ..Config::default() };
+        let mut world = rough(&c);
+        let mut terrains = vec![world.clone()];
+        for k in 0..6i64 {
+            fill(&mut world, 4 + 7 * k..6 + 7 * k, 1..5, 2..5, Material::Air);
+            if k == 3 {
+                fill(&mut world, 30..33, 15..17, 3..5, Material::Rock);
+            }
+            terrains.push(world.clone());
+        }
+        let mut worker = SkyWorker::with_threads(2, false);
+        for (id, t) in terrains.iter().enumerate() {
+            worker.submit(id as u64, &c, t.view().material);
+            if id == 0 {
+                // The first plane landed, so the edits after it are local.
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !worker.wait(Duration::from_millis(20)) {
+                    assert!(Instant::now() < deadline, "the first plane never landed");
+                }
+                let (got, plane) = worker.poll().expect("the first plane");
+                assert_eq!(got, 0);
+                assert!(plane == whole_plane(t));
+            }
+        }
+        let last = terrains.len() as u64 - 1;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline, "the last plane never landed");
+            worker.wait(Duration::from_millis(20));
+            if let Some((id, plane)) = worker.poll() {
+                let off = plane.iter().zip(&whole_plane(&terrains[id as usize])).filter(|(a, b)| a != b).count();
+                assert_eq!(off, 0, "plane {id}: {off} cells differ from its terrain's whole bake");
+                if id == last {
+                    break;
+                }
+            }
+        }
     }
 
     /// A still world's stager waits for the plane instead of packing again to poll: the
