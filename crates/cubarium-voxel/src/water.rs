@@ -942,6 +942,17 @@ impl std::fmt::Debug for SeepSites {
 /// rows full by rule, and the row stays full; only what the aquifer cannot pay comes out of
 /// the soil, and then the zone falls to that row first. Returns what moved.
 pub(crate) fn take_root_water(w: &mut World, i: usize, volume: f64) -> f64 {
+    let mut drawn = 0.0;
+    let got = take_root_water_held(w, i, volume, &mut drawn);
+    w.aquifer_m3 -= drawn;
+    got
+}
+
+/// [`take_root_water`] with the aquifer's part held back: what this cell draws from the
+/// aquifer is added to `drawn` (what the caller has drawn so far and will debit once,
+/// [`withdraw_pores`]) instead of coming off [`World::aquifer_m3`], and the aquifer reads
+/// as `aquifer_m3 - drawn` for the cap.
+fn take_root_water_held(w: &mut World, i: usize, volume: f64, drawn: &mut f64) -> f64 {
     if !(volume > 0.0) {
         return 0.0;
     }
@@ -956,8 +967,8 @@ pub(crate) fn take_root_water(w: &mut World, i: usize, volume: f64) -> f64 {
     let mut want = volume;
     if w.soil.row_slot(&mats, r, y) == crate::soil::RowSlot::Saturated {
         let cap = volume.min(unit);
-        from_aquifer = cap.min(w.aquifer_m3);
-        w.aquifer_m3 -= from_aquifer;
+        from_aquifer = cap.min((w.aquifer_m3 - *drawn).max(0.0));
+        *drawn += from_aquifer;
         want = cap - from_aquifer;
         if want <= 0.0 {
             return from_aquifer;
@@ -2658,25 +2669,40 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
 }
 
 /// **Many [`Command::WithdrawPore`]s in one call** ([`World::withdraw_pores`]): each
-/// `(cell, volume)` in order, exactly as `apply` takes one — refused whole when the
-/// volume is malformed or the cell is outside the world, capped by the pore water in the
-/// cell, booked as `transpiration_out` and handed to the closed budget's atmosphere —
-/// with what each cell gave pushed onto `gave` (positive, one per entry). The same
-/// arithmetic in the same order as the per-cell calls, without a command per cell.
+/// `(cell, volume)` in order, as `apply` takes one — refused whole when the volume is
+/// malformed or the cell is outside the world, capped by the pore water in the cell —
+/// with what each cell gave pushed onto `gave` (positive, one per entry).
+///
+/// **The big stores are touched once per batch** (SEEP-LEDGER, 2026-10-19). What the
+/// batch drew from the aquifer, and what it gave in all, are summed first (from zero, in
+/// entry order) and then debited from the aquifer, booked as `transpiration_out` and
+/// handed to the closed budget's atmosphere in one addition each. Adding each cell's
+/// receipt to those running totals rounded every one against the total's own ulp: the
+/// seep-drinking latticevine's faces make ~10⁴ draws a drink, many of them under half an
+/// ulp of a store of tens to hundreds of cubic metres, and every such draw was dropped from
+/// whichever total it was too small for (`atmosphere_in` most, being the largest), a
+/// one-signed drift in the closed cycle's residual. A plant layer that books the receipts
+/// itself sums them the same way to stay bit-identical with `transpiration_out`.
 pub(crate) fn withdraw_pores(w: &mut World, cells: &[(usize, f64)], gave: &mut Vec<f64>) {
     gave.clear();
     gave.reserve(cells.len());
     let n = w.config.cells();
+    let mut drawn = 0.0;
+    let mut total = 0.0;
     for &(i, volume_m3) in cells {
         if !volume_m3.is_finite() || volume_m3 < 0.0 || i >= n {
             gave.push(0.0);
             continue;
         }
-        let got = take_root_water(w, i, volume_m3);
-        w.ledger.transpiration_out += got;
-        release(w, got);
+        let got = take_root_water_held(w, i, volume_m3, &mut drawn);
+        total += got;
         gave.push(got);
     }
+    if drawn > 0.0 {
+        w.aquifer_m3 = (w.aquifer_m3 - drawn).max(0.0);
+    }
+    w.ledger.transpiration_out += total;
+    release(w, total);
 }
 
 /// Spread one pulse over the sky-exposed cells, sharing it evenly and handing what a

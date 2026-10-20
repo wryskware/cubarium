@@ -884,3 +884,107 @@ fn the_seep_drinker_is_on_by_default() {
     assert!(FloraConfig::default().latticevine.seep_drinker);
     assert!(VineConfig::default().seep_drinker);
 }
+
+// ------------------------------------------------------------------ 9. the cycle closes over many drinks
+
+/// One unit in the last place of `x` (positive, finite `x`).
+fn ulp(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() + 1) - x
+}
+
+/// **SEEP-LEDGER**: the closed cycle stays closed to rounding over many drinks of many
+/// sub-ulp wall draws, above and below the water table.
+///
+/// The world: the wall of [`build_with`], `DEPTH` voxels deep, under the closed budget;
+/// the table at 1.2 m saturates its rows `1..=4`; the aquifer is then charged to 700 m³,
+/// so one unit in its last place (`u`, 1.1e-13 m³) is far bigger than any one cell's draw.
+/// A leafy vine covers the west faces of rows 3..=8 across the whole depth: rows 3 and 4
+/// draw on the aquifer (64 voxels), rows 5..=8 on the rock's own buckets. With the root box
+/// saturated too (μ_root = μ_wall = 1) each face sends half its demand,
+/// `transpiration · DT / 2`, to its wall cell: set to `0.3 u`, under the half-ulp an
+/// addition to the aquifer can register, while a drink's aquifer draws together come to
+/// about `19 u`.
+///
+/// The law: `stored + atmosphere − (initial + user_in + …)` is the world's total residual,
+/// and nothing here moves it but rounding. Booked once per drink, each store's rounding is
+/// at most half an ulp of that store per drink (the aquifer's `u / 2` dominating), so over
+/// `STEPS` drinks the residual moves by under `STEPS · u` (a 2× margin). Booked per cell,
+/// every draw under `u / 2` vanishes from the aquifer while it is still added to
+/// `transpiration_out`: the residual climbs by about `19 u` a drink.
+#[test]
+fn many_sub_ulp_wall_draws_keep_the_closed_cycle_closed() {
+    const DEPTH: u32 = 16;
+    const STEPS: usize = 200;
+    let mut cells: BTreeMap<(i64, u32, u32), (Material, f64)> = BTreeMap::new();
+    for z in 0..DEPTH {
+        for x in 0..13i64 {
+            for y in 1..=2 {
+                let m = if x == 5 { Material::Bedrock } else { Material::Soil };
+                cells.insert((x, y, z), (m, pore_for(Material::Soil, 1.0)));
+            }
+        }
+        for y in 1..=TOP {
+            cells.insert((6, y, z), (Material::Rock, pore_for(Material::Rock, 1.0)));
+        }
+    }
+    let mut world = World::empty(VoxelConfig {
+        width: 13,
+        height: TOP + 4,
+        depth: DEPTH,
+        voxel_m: 0.25,
+        seed: 7,
+        rain_m_per_s: 0.0,
+        closed_water_budget: true,
+        initial_aquifer_head_m: 1.2,
+        ..VoxelConfig::default()
+    });
+    let vol = world.config().voxel_volume();
+    for (&(x, y, z), &(m, pore)) in &cells {
+        let want = pore * Materials::DEFAULT.pore_capacity(m) * vol;
+        if want > 0.0 {
+            world.apply(WorldCommand::AddWater { x, y, z, volume_m3: want });
+        }
+        world.apply(WorldCommand::SetMaterial { x, y, z, material: m });
+    }
+    cubarium_voxel::water::water_table(&mut world, 1);
+    let charge = 700.0 - world.view().aquifer_m3;
+    world.apply(WorldCommand::ChargeAquifer { volume_m3: charge });
+    let u = ulp(world.view().aquifer_m3);
+    for z in 0..DEPTH {
+        for y in 1..=4 {
+            assert_eq!(world.view().pore_at(6, y, z), 1.0, "fixture: wall ({y},{z}) under the table");
+        }
+        assert!(world.view().pore_at(6, 5, z) < 1.0, "fixture: wall row 5 above the table");
+        assert_eq!(world.view().pore_at(4, 2, z), 1.0, "fixture: the root box is saturated");
+    }
+
+    // Half of each face's demand goes to its wall: 0.3 u.
+    let transpiration = 2.0 * 0.3 * u / DT;
+    let mut flora = Flora::new(frozen(true, transpiration));
+    let mut order = Vec::new();
+    for y in [3, 4, 5, 6, 7, 8] {
+        for z in 0..DEPTH {
+            order.push(Face::new(6, y, z, FaceDir::NegX));
+        }
+    }
+    let id = vine(&mut flora, &world, west_foot(), &order, 1.0);
+
+    let r0 = world.view().total_residual();
+    let aq0 = world.view().aquifer_m3;
+    for _ in 0..STEPS {
+        flora.step(&mut world);
+    }
+    let (_, seep) = session(&flora);
+    assert!(!the_vine(&flora, id).dormant, "a wet cliff keeps the vine awake");
+    assert!(
+        seep > 0.25 * u * (STEPS * 4 * DEPTH as usize) as f64,
+        "the faces drank from the wall (seep {seep:e}, u {u:e})"
+    );
+    assert!(aq0 - world.view().aquifer_m3 > 0.0, "the aquifer paid the saturated rows");
+    let drift = world.view().total_residual() - r0;
+    assert!(
+        drift.abs() < STEPS as f64 * u,
+        "the closed cycle drifted {drift:e} over {STEPS} drinks (bound {:e}, u {u:e})",
+        STEPS as f64 * u
+    );
+}
