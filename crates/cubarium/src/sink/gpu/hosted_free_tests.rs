@@ -223,7 +223,6 @@ fn slicer_laws() {
 /// Expected either "first step cuts the highest solid level" (Some(top - 1)) or "one level"
 /// (Some(level - 1)); never None.
 #[test]
-#[ignore = "DEFECT: a step down from a cut above the top shows everything"]
 fn defect_a_step_down_from_a_cut_above_the_top_never_shows_everything() {
     let top = 30;
     let n = step_slice(Some(top + 5), -1, top);
