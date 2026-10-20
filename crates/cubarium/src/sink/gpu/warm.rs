@@ -395,6 +395,10 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
 }
 
 #[cfg(test)]
+#[path = "warm_tests.rs"]
+pub(crate) mod warm_tests;
+
+#[cfg(test)]
 mod completion_tests {
     use super::*;
     #[test]

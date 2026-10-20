@@ -1331,3 +1331,6 @@ mod sky_tests;
 
 // RC-LIFE's animal and plant passes (LIFE-TESTS).
 mod life;
+
+// The core's pipelines compiled ahead of need (WARM-TESTS).
+mod warm;
