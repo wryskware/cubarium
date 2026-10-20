@@ -48,7 +48,7 @@ fn member(fauna: &mut Fauna, world: &World, founder: Founder, x: f64, z: f64, yo
 }
 
 fn grow_and_disperse(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<u64> {
-    let crossed = grow(fauna);
+    let crossed = fauna.in_stage(|c, b| grow(c, b, 1));
     disperse(fauna, &world.view(), flora, &crossed, DispersalAt::Adult);
     crossed
 }
@@ -253,7 +253,7 @@ fn disabling_dispersal_matches_growth_without_a_dispersal_call() {
     let mut baseline = Fauna::load(&f.save()).expect("fixture loads");
     let mut plants = flora();
     for _ in 0..3 {
-        grow(&mut baseline);
+        baseline.in_stage(|c, b| grow(c, b, 1));
         grow_and_disperse(&mut f, &world, &mut plants);
         assert_eq!(
             f.save(),

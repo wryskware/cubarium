@@ -186,13 +186,13 @@ fn grooming_overflow_uses_the_existing_carcass_pool() {
 fn grooming_stops_the_hosts_rider_drain() {
     let (world, mut flora, mut fauna, _, h, _) = scene(SP, SP, true);
     let before = animal(&fauna, h).stored_organic();
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert!(animal(&fauna, h).stored_organic() < before);
     let n = duration(&fauna);
     advance(&world, &mut flora, &mut fauna, n);
     let before = animal(&fauna, h).stored_organic();
     let drained = fauna.ledger.parasite_taken_organic;
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert_eq!(animal(&fauna, h).stored_organic(), before);
     assert_eq!(fauna.ledger.parasite_taken_organic, drained);
     assert_closes(&fauna, "no rider drain after grooming");

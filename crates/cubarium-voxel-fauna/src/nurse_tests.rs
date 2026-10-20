@@ -116,7 +116,7 @@ fn pair(edit: impl FnOnce(&mut Nursing), gap_m: f64, age_s: f64) -> (World, Faun
 }
 
 fn nurse(f: &mut Fauna, w: &World) {
-    crate::nurse::nurse(f, &w.view());
+    f.in_stage(|c, b| crate::nurse::nurse(c, b, &w.view(), 1));
 }
 
 #[test]

@@ -2295,6 +2295,7 @@ pub(crate) fn browse_factors(
 /// Returns the organic matter placed into the reserve (from the bite and from fuel). The
 /// caller adds the fuel change when recording total assimilation and prior-interval intake
 /// feedback, so fuel moved into the reserve is not counted twice.
+#[cfg(test)]
 pub(super) fn assimilate_food(
     fauna: &mut FaunaCore,
     i: usize,
@@ -2303,7 +2304,31 @@ pub(super) fn assimilate_food(
     yield_fraction: f64,
     digestibility: f64,
 ) -> f64 {
-    let a = &mut fauna.animals[i];
+    let (placed, booked) = assimilate_body(&mut fauna.animals[i], sc, t, yield_fraction, digestibility);
+    let founder = fauna.animals[i].founder;
+    book_assimilated(fauna, founder, &booked);
+    placed
+}
+
+/// What [`assimilate_body`] leaves the ledger to book ([`book_assimilated`]): the N into the
+/// pool and the N it built, the respired overflow and the heat.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Assimilated {
+    n_in: f64,
+    built: f64,
+    respired: f64,
+    heat: f64,
+}
+
+/// ECS-S2: [`assimilate_food`]'s **body side**, on the body alone (digestion runs it in a
+/// component-mode pass): returns what it returns, and what the ledger books.
+pub(super) fn assimilate_body(
+    a: &mut Animal,
+    sc: &SpeciesConfig,
+    t: Taken,
+    yield_fraction: f64,
+    digestibility: f64,
+) -> (f64, Assimilated) {
     let tissue_n = a.mineral;
     // Protein N: the digestible share joins the pool, the rest leaves with the dung.
     let n_in = (digestibility.clamp(0.0, 1.0) * t.mineral).max(0.0);
@@ -2351,10 +2376,15 @@ pub(super) fn assimilate_food(
     let from_fuel = pair_pool_with_fuel(a, sc);
     let built = a.mineral - tissue_n;
 
-    book_pool(fauna, i, n_in, built);
-    book_respired(fauna, respired, Respiration::Digestion);
-    fauna.ledger.heat_out += heat;
-    placed + from_fuel
+    (placed + from_fuel, Assimilated { n_in, built, respired, heat })
+}
+
+/// [`assimilate_body`]'s ledger side, for a body of lineage `founder`: the N-POOL readouts,
+/// the respiration and the heat, in that order.
+pub(super) fn book_assimilated(fauna: &mut FaunaCore, founder: Option<crate::Founder>, s: &Assimilated) {
+    book_assimilated_n(fauna, founder, s.n_in, s.built);
+    book_respired(fauna, s.respired, Respiration::Digestion);
+    fauna.ledger.heat_out += s.heat;
 }
 
 /// [`assimilate_food`] for a bite whose protein is wholly digestible: the per-bite cases'
@@ -2372,8 +2402,8 @@ pub(super) fn take_pool_n(a: &mut Animal, sc: &SpeciesConfig, placed: f64) {
 }
 
 /// The N-POOL diagnostics: N into the pool and N it built, by lineage.
-pub(super) fn book_pool(fauna: &mut FaunaCore, i: usize, absorbed: f64, built: f64) {
-    if let Some(f) = fauna.animals[i].founder {
+pub(super) fn book_assimilated_n(fauna: &mut FaunaCore, founder: Option<crate::Founder>, absorbed: f64, built: f64) {
+    if let Some(f) = founder {
         fauna.ledger.n_absorbed_by_founder[f.index()] += absorbed;
         fauna.ledger.n_built_by_founder[f.index()] += built;
     }

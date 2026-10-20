@@ -226,6 +226,18 @@ impl Bodies<'_, '_> {
         debug_assert!(rows[r..].iter().all(|a| a.id >= self.pending_from()), "the pending spawns are the roster's tail");
     }
 
+    /// ECS-S2: body `id`'s component set to `a`, in component mode: a serial lane's write on
+    /// one body, in id order (determinism rule 3). An unlisted or unknown id is left alone.
+    pub(crate) fn set_body(&mut self, id: u64, a: &Animal) {
+        debug_assert_eq!(*self.sync, RosterSync::ComponentsAhead, "a serial component write outside component mode");
+        if let Some(e) = self.index.get(id)
+            && let Ok((_, mut body, listed)) = self.query.get_mut(e)
+            && listed.0
+        {
+            body.0 = *a;
+        }
+    }
+
     /// **The component-mode pass** (determinism rules 1, 2 and 5): `each` runs once per listed
     /// body, on that body alone, reading only what it captured (frozen data: `&FaunaCore`, the
     /// roster in it, the config). On the compute pool with `threads > 1` (`par_iter_mut`, which
@@ -710,6 +722,18 @@ impl Fauna {
     /// The structural sync between ticks ([`reconcile`]): what a driver runs before a tick.
     pub fn reconcile(&mut self) -> bool {
         reconcile(&mut self.ecs)
+    }
+
+    /// ECS-S2, for tests: `f` on the core and the bodies as one stage would have them (the
+    /// structure reconciled first), then back in roster mode, so the test reads the roster.
+    #[cfg(test)]
+    pub(crate) fn in_stage<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        with_param(&mut self.ecs, |p| {
+            let r = f(&mut p.core, &mut p.bodies);
+            p.bodies.to_roster(&mut p.core);
+            r
+        })
     }
 
     /// The barrier ([`settle`]): what a driver runs after a tick.
