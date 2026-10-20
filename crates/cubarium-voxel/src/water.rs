@@ -204,6 +204,11 @@ use cubarium_rules::water::{FLOW_PER_SUBSTEP, ROOM_EPS};
 /// 135 k and 125 k at ten and a hundred times it). The next decade is also where the
 /// shipped `small` landform's spring-route fixture fails, because what it counts at the
 /// spring is invisible spray; see the package C commit.
+///
+/// Since WATER-FILM a cell standing on a floor keeps far more than this — the floor's
+/// retention depth, millimetres (`Config::film_retention_rock_m` / `_soil_m`,
+/// `cubarium_rules::water::Params::retain`) — so this threshold now decides only for water
+/// over void: hanging and falling cells, and a cell over water that is not full.
 const MIN_SPREAD_DEPTH_M: f64 = 1.25e-7;
 
 // ---------------------------------------------------------------- store primitives
@@ -1521,6 +1526,8 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
         deadband: w.config.free_flow_deadband,
+        retain_rock: w.config.film_retention_rock_m / w.config.voxel_m,
+        retain_soil: w.config.film_retention_soil_m / w.config.voxel_m,
     };
     #[cfg(feature = "profile")]
     census_substep(w);
@@ -1530,9 +1537,17 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
     let sp = sleep_params(&w.config);
     let delta = if sleeping {
         let mut pass = w.water_sleep.state.pass();
-        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, wet, &p, Some(&mut pass))
+        backend.exchange_sleeping(
+            grid,
+            &mut w.free,
+            &w.void_runs.mask,
+            &w.void_runs.soil,
+            wet,
+            &p,
+            Some(&mut pass),
+        )
     } else {
-        backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p)
+        backend.exchange(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, wet, &p)
     };
     w.wet.adjust(delta);
     if sleeping {
@@ -1636,6 +1651,9 @@ fn exchange_dense(w: &mut World) {
     let deadband = w.config.free_flow_deadband;
     // The spreading depth in this world's cell units (package C).
     let min_spread = MIN_SPREAD_DEPTH_M / w.config.voxel_m;
+    // The floors' retention depths in cell units (WATER-FILM).
+    let retain_rock = w.config.film_retention_rock_m / w.config.voxel_m;
+    let retain_soil = w.config.film_retention_soil_m / w.config.voxel_m;
     // The void-run geometry the scan needs is terrain-only, so it is built once per
     // terrain version and not per substep.
     w.ensure_void_runs();
@@ -1815,7 +1833,21 @@ fn exchange_dense(w: &mut World) {
             //
             // A giver shallower than the spreading depth offers across none of them
             // (package C): it keeps its water, and still offers downward below.
-            let horizontal = if have < min_spread { 0 } else { 4 };
+            //
+            // And neither does a giver at or under its floor's **retention depth**
+            // (WATER-FILM, `cubarium_rules::water::Params::retain`): a cell standing on solid
+            // keeps that much against horizontal flow and gives only the excess.
+            let keep = if y == 0 || w.material[i - plane].is_solid() {
+                if y > 0 && w.material[i - plane] == Material::Soil {
+                    retain_soil
+                } else {
+                    retain_rock
+                }
+            } else {
+                0.0
+            };
+            let horizontal = if have < min_spread || have <= keep { 0 } else { 4 };
+            let have = if horizontal > 0 { have - keep } else { have };
             for face in 0..horizontal {
                 let nb = sc.nbr[col][face];
                 if nb == u32::MAX {
@@ -3088,6 +3120,7 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
         layout,
         free: &w.free,
         void: &w.void_runs.mask,
+        soil: &w.void_runs.soil,
         wet: &wet,
         full: &full,
         head: &head,
@@ -3097,6 +3130,8 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
         deadband: w.config.free_flow_deadband,
+        retain_rock: w.config.film_retention_rock_m / w.config.voxel_m,
+        retain_soil: w.config.film_retention_soil_m / w.config.voxel_m,
     };
     let mut out = Vec::new();
     for col in 0..plane {
@@ -4096,8 +4131,13 @@ mod exchange_geometry_tests {
     #[test]
     fn a_hollow_stack_does_not_push_its_bottom_film_up_a_dry_neighbour() {
         // Column 0 holds the stack, column 1 is dry, column 2 is rock to the top so the
-        // stack has exactly one horizontal neighbour.
-        let mut w = World::empty(cfg(3, 8));
+        // stack has exactly one horizontal neighbour. No film retention (WATER-FILM): its
+        // 2 mm would hold this 1 m fixture's millimetre bottom film by itself.
+        let mut w = World::empty(Config {
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
+            ..cfg(3, 8)
+        });
         for y in 1..8 {
             w.apply(Command::SetMaterial {
                 x: 2,
@@ -4172,6 +4212,7 @@ mod exchange_geometry_tests {
             layout: cubarium_rules::water::Stride(height.div_ceil(MASK_ROWS)),
             free: &w.free,
             void: &w.void_runs.mask,
+            soil: &[],
             wet: &wet,
             full: &full,
             head: &[],
@@ -4188,6 +4229,7 @@ mod exchange_geometry_tests {
                 layout: cubarium_rules::water::One,
                 free: field.free,
                 void: field.void,
+                soil: field.soil,
                 wet: field.wet,
                 full: field.full,
                 head: field.head,
@@ -4373,8 +4415,11 @@ mod spread_tests {
             voxel_m: 1.0,
             seed: 7,
             // Package C alone: the deadband (SLEEPING-WATER-R2, a millionth of a cell) would
-            // hold back films just above this 1 m fixture's spreading depth by itself.
+            // hold back films just above this 1 m fixture's spreading depth by itself, and
+            // so would the floors' film retention (WATER-FILM, millimetres).
             free_flow_deadband: 0.0,
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
             ..Config::default()
         }
     }

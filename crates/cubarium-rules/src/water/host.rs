@@ -28,7 +28,8 @@ use super::{
 
 /// One substep's exchange over a world's water. `free` is the fills in the world's index
 /// order; `void` and `wet` its per-column row masks (non-solid rows; rows with `free >
-/// 0`), with `grid.mask_words()` contiguous words per column. `wet` is updated in place to the rows that
+/// 0`) and `soil` its soil rows (which retention depth a floor holds, [`Params::retain`];
+/// empty: every floor rock), with `grid.mask_words()` contiguous words per column. `wet` is updated in place to the rows that
 /// hold water after it; the return is the change in the number of wet cells.
 pub trait ExchangeBackend {
     /// Every column awake.
@@ -37,10 +38,11 @@ pub trait ExchangeBackend {
         grid: Grid,
         free: &mut [f64],
         void: &[u128],
+        soil: &[u128],
         wet: &mut [u128],
         p: &Params,
     ) -> isize {
-        self.exchange_sleeping(grid, free, void, wet, p, None)
+        self.exchange_sleeping(grid, free, void, soil, wet, p, None)
     }
 
     /// With sleeping columns ([`super::sleep`]): a column `sleep.asleep` marks makes no
@@ -55,6 +57,7 @@ pub trait ExchangeBackend {
         grid: Grid,
         free: &mut [f64],
         void: &[u128],
+        soil: &[u128],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
@@ -169,13 +172,14 @@ impl ExchangeBackend for Serial {
         grid: Grid,
         free: &mut [f64],
         void: &[u128],
+        soil: &[u128],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
     ) -> isize {
         by_layout!(
             grid,
-            serial_exchange(&mut self.sc, grid, free, void, wet, p, sleep)
+            serial_exchange(&mut self.sc, grid, free, void, soil, wet, p, sleep)
         )
     }
 }
@@ -186,6 +190,7 @@ fn serial_exchange<L: Layout>(
     grid: Grid,
     free: &mut [f64],
     void: &[u128],
+    soil: &[u128],
     wet: &mut [u128],
     p: &Params,
     sleep: Option<&mut SleepPass<'_>>,
@@ -193,6 +198,7 @@ fn serial_exchange<L: Layout>(
     sc.ensure(grid);
     let plane = grid.plane();
     let words = layout.words();
+    assert!(soil.is_empty() || soil.len() == plane * words);
     let fresh = std::mem::take(&mut sc.fresh);
     let (asleep, heads_mask, mut out) = match sleep {
         Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
@@ -272,6 +278,7 @@ fn serial_exchange<L: Layout>(
         layout,
         free,
         void,
+        soil,
         wet: &*wet,
         full,
         head,
@@ -1287,11 +1294,12 @@ mod par {
             grid: Grid,
             free: &mut [f64],
             void: &[u128],
+            soil: &[u128],
             wet: &mut [u128],
             p: &Params,
             sleep: Option<&mut SleepPass<'_>>,
         ) -> isize {
-            by_layout!(grid, parallel_exchange(self, grid, free, void, wet, p, sleep))
+            by_layout!(grid, parallel_exchange(self, grid, free, void, soil, wet, p, sleep))
         }
     }
 
@@ -1301,6 +1309,7 @@ mod par {
         grid: Grid,
         free: &mut [f64],
         void: &[u128],
+        soil: &[u128],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
@@ -1318,6 +1327,7 @@ mod par {
         assert!(
             free.len() == grid.cells() && void.len() == plane * words && wet.len() == plane * words
         );
+        assert!(soil.is_empty() || soil.len() == plane * words);
         assert!(
             u32::try_from(grid.cells()).is_ok(),
             "kept proposals index cells as u32"
@@ -1398,6 +1408,7 @@ mod par {
                 layout,
                 free,
                 void,
+                soil,
                 wet: &*wet,
                 full,
                 head,

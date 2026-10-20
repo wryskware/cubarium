@@ -111,6 +111,20 @@ pub struct Config {
     /// stays level to within this per column. Zero is the old rule. Applied the same with
     /// sleeping on or off.
     pub free_flow_deadband: f64,
+    /// **Film retention over rock** (WATER-FILM, Wrysk 2026-10-19: "surface tension would
+    /// never allow this"), metres: free water a cell standing on rock or bedrock keeps
+    /// against horizontal flow. A film at or under it stays put (it still falls, evaporates,
+    /// infiltrates and is drunk); over it only the excess spreads, so a level film is an
+    /// exact fixed point (`cubarium_rules::water::Params::retain`). 2 mm: the middle of
+    /// depression storage on impervious surfaces, 1.3–2.5 mm (ASCE 1992 via the SWMM
+    /// Reference Manual vol. I, EPA/600/R-15/162A), and the deepest stationary puddle on a
+    /// level, partly wetting surface, 2·l_c·sin(θ/2) with l_c ≈ 2.7 mm: 2.1 mm at θ = 45°
+    /// (de Gennes, Brochard-Wyart & Quéré 2004, ch. 2). Zero is the rule before it.
+    pub film_retention_rock_m: f64,
+    /// **Film retention over soil**, metres: the same over soil. 4 mm: the middle of
+    /// depression storage on pervious ground, lawns and grass 2.5–5.1 mm, pasture 5.1 mm
+    /// (the same ASCE table): rough ground's microrelief holds more than a smooth slab.
+    pub film_retention_soil_m: f64,
     /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
     /// skipped by the fall and the exchange until something changes it.
     pub water_sleep: WaterSleep,
@@ -206,6 +220,8 @@ impl Default for Config {
             lake_drain_m2_per_s: 0.0,
             free_transfer_cap: 0.0,
             free_flow_deadband: 1e-6,
+            film_retention_rock_m: 0.002,
+            film_retention_soil_m: 0.004,
             water_sleep: WaterSleep::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,

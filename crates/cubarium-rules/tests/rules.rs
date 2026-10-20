@@ -52,7 +52,7 @@ impl Pond {
     /// One exchange; the driver keeps the wet masks and reports the change in the count.
     fn step(&mut self, b: &mut dyn ExchangeBackend, p: &Params) {
         let before: u32 = self.wet.iter().map(|m| m.count_ones()).sum();
-        let delta = b.exchange(self.grid, &mut self.free, &self.void, &mut self.wet, p);
+        let delta = b.exchange(self.grid, &mut self.free, &self.void, &[], &mut self.wet, p);
         let after: u32 = self.wet.iter().map(|m| m.count_ones()).sum();
         assert_eq!(
             after as isize - before as isize,
@@ -110,6 +110,8 @@ const P: Params = Params {
     min_spread: 1e-6,
     transfer_cap: 0.0,
     deadband: 0.0,
+    retain_rock: 0.0,
+    retain_soil: 0.0,
 };
 
 #[test]

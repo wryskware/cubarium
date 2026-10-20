@@ -1161,6 +1161,9 @@ pub(crate) struct VoidRuns {
     /// This is the same geometry as `runs`, in a form the water exchange can query
     /// without filling a dense per-cell displacement table every substep.
     pub(crate) mask: Vec<u128>,
+    /// One bit per soil row, laid out as [`Self::mask`]: which retention depth a floor
+    /// holds in the water exchange (WATER-FILM, `cubarium_rules::water::Params::retain`).
+    pub(crate) soil: Vec<u128>,
     /// Per column: the lowest row of the run that is open to the sky — the run whose top
     /// is the world's top row — or `height` when the top cell itself is solid and the
     /// sky meets nothing it can wet. Rain and evaporation read it instead of walking every
@@ -1179,6 +1182,7 @@ impl Default for VoidRuns {
             offset: Vec::new(),
             runs: Vec::new(),
             mask: Vec::new(),
+            soil: Vec::new(),
             sky_floor: Vec::new(),
             version: 0,
             dirty: true,
@@ -1779,23 +1783,30 @@ impl World {
             offset,
             runs,
             mask,
+            soil,
             sky_floor,
             ..
         } = &mut self.void_runs;
         runs.clear();
         offset.clear();
         mask.clear();
+        soil.clear();
         sky_floor.clear();
         offset.reserve(plane + 1);
         sky_floor.reserve(plane);
         let words = height.div_ceil(MASK_ROWS);
         mask.resize(plane * words, 0);
+        soil.resize(plane * words, 0);
         for col in 0..plane {
             offset.push(runs.len() as u32);
             let mut floor = height as u32;
             let mut y = 0usize;
             while y < height {
-                if self.material[y * plane + col].is_solid() {
+                let m = self.material[y * plane + col];
+                if m.is_solid() {
+                    if m == Material::Soil {
+                        soil[col * words + y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                    }
                     y += 1;
                     continue;
                 }

@@ -19,6 +19,11 @@ fn cfg(width: u32, height: u32) -> Config {
             enabled: false,
             ..cubarium_voxel::WaterSleep::default()
         },
+        // And no film retention (WATER-FILM): on these 1 m cells its millimetres are 0.002
+        // of a cell, which the fixtures would read as water left on a sill or shelf (a
+        // dry shelf to 1e-6, a level passage to 1e-3). The retention has tests of its own.
+        film_retention_rock_m: 0.0,
+        film_retention_soil_m: 0.0,
         ..Config::default()
     }
 }
