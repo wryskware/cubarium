@@ -23,6 +23,7 @@ use super::*;
 /// decided again after, serially, in body order. The world does not depend on `threads`.
 pub(crate) fn controllers(
     fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     view: &VoxelView<'_>,
     flora: &Flora,
     mut senses: Option<&mut crate::Senses>,
@@ -162,6 +163,7 @@ pub(crate) fn controllers(
 
     observe_and_decide(
         fauna,
+        bodies,
         view,
         flora,
         &fv,

@@ -1061,7 +1061,7 @@ pub(crate) fn calm_walk(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, vg:
 /// **The ground response** of the body at `i` (module note), for a live lineage with a mode;
 /// `None` leaves its heuristic's actions. `held` is what its heuristic asked this sample.
 pub(crate) fn respond_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, held: Actions) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if !phys.senses.live {
@@ -1169,7 +1169,7 @@ fn seek_shelter(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, p: &Percept
 }
 
 fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     // TEMPERAMENT: its own flight, calm and hunker distances, its dials on the lineage's.
@@ -1412,7 +1412,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
 }
 
 fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&phys.vigilance);
@@ -1516,7 +1516,7 @@ pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: 
 /// **The freeze** (module note, FROZEN-PREY): on its hunters' footfall
 /// ([`threat_tremor`]) only.
 fn freeze_own(fauna: &mut crate::own::Own<'_>, _i: usize, ring: f64) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&fauna.config.founder(founder).vigilance);
     let now = fauna.tick;
@@ -1581,7 +1581,7 @@ pub enum Guard {
 /// the pose. Holding never clears pry progress or an existing opening.
 pub(crate) fn hunker_action_own(fauna: &mut crate::own::Own<'_>, effort: f64) -> bool {
     use crate::own::side;
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return false };
     let requested = fauna.config.founder(founder).hunker.enabled && effort > 0.0;
     let tick = fauna.tick;

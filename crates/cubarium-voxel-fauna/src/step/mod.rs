@@ -276,7 +276,8 @@ pub(crate) fn read(
     start: &TickStart,
     threads: usize,
 ) {
-    // Roster mode: the field and the controller stage are legacy stages.
+    // Roster mode: the field and the windows are legacy stages; the controller stage's
+    // observe and write sides switch to component mode and end back in roster mode (ECS-S3).
     bodies.to_roster(fauna);
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
@@ -292,7 +293,7 @@ pub(crate) fn read(
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
-        controllers(fauna, &view, flora, senses, &start.sky, threads, None);
+        controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
         fauna.nest.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);

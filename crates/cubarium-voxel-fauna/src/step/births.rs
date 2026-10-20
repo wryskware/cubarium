@@ -745,7 +745,7 @@ pub(super) fn nest_seek_target(fauna: &mut FaunaCore, i: usize, view: &VoxelView
 /// `teachers.press_replan_s` ([`Fauna::walk_shunned`]), or a face it can no longer reach, is
 /// given up ([`give_up_nest_trip`]) and its heuristic steers: it forages through its retry.
 pub(super) fn nest_seek_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let trip = *crate::own::side!(fauna, nest_trips).get()?;
     if a.state == State::Asleep || a.attached.is_some() || a.mobility.mode != crate::MobilityMode::Ground {
         return None;
@@ -1130,7 +1130,7 @@ pub(crate) fn nest_reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>,
 pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
     use crate::own::claim;
     let i = fauna.i;
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if phys.egg_site != crate::EggSite::Vine || a.attached.is_some() || a.state == State::Asleep {

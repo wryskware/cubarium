@@ -50,12 +50,25 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
             ms(Phase::FaunaDeaths),
             ms(Phase::FaunaSync),
         );
+        // ECS-S3: the controller stage's parts (inside `sense`).
+        eprintln!(
+            "  sense: windows={:.3} observe={:.3} reflex={:.3}",
+            ms(Phase::FaunaWindows),
+            ms(Phase::FaunaObserve),
+            ms(Phase::FaunaReflex),
+        );
     }
     let healed = sim.fauna().view().ledger.healed_by_founder.iter().sum::<f64>() - healed0;
     let agree = sim.fauna_mut().bodies_agree();
     let n = sim.fauna().view().animals.len();
     eprintln!("  {} threads: {ticks} ticks in {dt:.1} s, {n} bodies, healed {healed:.6}", sim.config().threads);
     (sim.fauna().save(), healed, agree, n)
+}
+
+/// FNV-1a of the save, so two builds' runs can be compared by eye (ECS-S3: a port that
+/// changes no ordering leaves main's bytes).
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 fn arena(threads: usize) -> Sim {
@@ -85,14 +98,28 @@ fn main() -> Result<(), String> {
     let a1 = run(arena(1), ticks);
     let an = run(arena(n), ticks);
     let same = a1.0 == an.0;
-    eprintln!("  saves {} ({} bytes); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, a1.0.len(), a1.2, an.2);
+    eprintln!(
+        "  saves {} ({} bytes, fnv {:016x}); bodies agree {} / {}",
+        if same { "EQUAL" } else { "DIFFER" },
+        a1.0.len(),
+        fnv(&a1.0),
+        a1.2,
+        an.2
+    );
     ok &= same && a1.2 && an.2;
 
     eprintln!("frozen-water world:");
     let f1 = run(frozen(1, load)?, ticks);
     let fnn = run(frozen(n, load)?, ticks);
     let same = f1.0 == fnn.0;
-    eprintln!("  saves {} ({} bytes); bodies agree {} / {}", if same { "EQUAL" } else { "DIFFER" }, f1.0.len(), f1.2, fnn.2);
+    eprintln!(
+        "  saves {} ({} bytes, fnv {:016x}); bodies agree {} / {}",
+        if same { "EQUAL" } else { "DIFFER" },
+        f1.0.len(),
+        fnv(&f1.0),
+        f1.2,
+        fnn.2
+    );
     ok &= same && f1.2 && fnn.2;
 
     if ok {

@@ -1952,7 +1952,7 @@ fn travel_forward(a: &Animal) -> (f64, f64) {
 /// check could find) checks a tree first when one is on offer. With no craving, the nearest,
 /// as before.
 pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let glider = phys.glider?;
@@ -2062,7 +2062,7 @@ fn vine_fruit_key(view: &VoxelView<'_>, face: VineFace) -> u64 {
 }
 
 fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, id: u64) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     // Both sight and remembered-face approaches must honour the walk's shun list.
     if fauna.walk_shunned(a.id, a.founder?).contains(&id) { return None; }
     let face = fv.cover.iter().find(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id)?.face;
@@ -2073,7 +2073,7 @@ fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelVi
 /// its reach of the face's front, into the face, where its footprint touches the plane, with
 /// feeding on. `None` farther off, shunned, or with no covered face in its body rows there.
 fn wall_approach(fauna: &mut crate::own::Own<'_>, _i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, face: VineFace, id: u64, kind: crate::Steer) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if fauna.walk_shunned(a.id, founder).contains(&id) { return None; }
@@ -2326,7 +2326,7 @@ fn fruit_in_sight(fv: &FloraView<'_>, stand: &cubarium_voxel_flora::Stand, d3: f
 fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     use crate::larva::LarvaHost;
     use crate::treecheck::Host;
-    let a = fauna.me;
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     // TEMPERAMENT: a loner (curious) checks trees farther off.
     let glider = crate::temperament::Dials::of(&fauna.config, &a).glider(&phys.glider?);
@@ -2478,7 +2478,7 @@ fn crave_check(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, 
 }
 
 fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;

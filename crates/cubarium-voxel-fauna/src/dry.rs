@@ -271,7 +271,10 @@ pub(crate) fn after(
         ids.push(id);
     }
     copy.tap = Some(crate::ActionTap::default());
-    crate::step::controllers(&mut copy, view, flora, None, sky, threads, Some(&ids));
+    // ECS-S3: the stage runs in component mode, so the copy runs it in an owner of its own.
+    let mut owner = crate::Fauna::from_core(copy);
+    owner.with_parts(|core, bodies| crate::step::controllers(core, bodies, view, flora, None, sky, threads, Some(&ids)));
+    let mut copy = owner.into_core();
     let tap = copy.tap.take().unwrap_or_default();
     for id in ids {
         let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };

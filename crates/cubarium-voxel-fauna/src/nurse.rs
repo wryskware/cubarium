@@ -343,7 +343,7 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
             return None;
         }
     };
-    let a = fauna.me;
+    let a = *fauna.me;
     let mother = crate::mother_body(&a)?;
     if fauna.animals.binary_search_by_key(&mother, |b| b.id).is_err() {
         side!(fauna, mother_seen).delete();

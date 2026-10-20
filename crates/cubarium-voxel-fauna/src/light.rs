@@ -934,7 +934,7 @@ const MAX_LIGHT_RAYS: usize = 4;
 pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, daylight: f64) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaLight);
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return };
     let table = fauna.config.founder(founder).senses;
     if !(table.light_m > 0.0) && !(table.loom_m > 0.0) {
@@ -1157,7 +1157,7 @@ enum Inspection {
 /// `visit_m` of it: begun now (counted), going on, or failed after `visit_s` (marked and
 /// counted).
 fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return Inspection::Going };
     let cfg = fauna.config.light;
     let tick = fauna.tick;
@@ -1247,7 +1247,7 @@ pub(crate) fn steer_flyer_own(
     asked: Actions,
     asked_lift: f64,
 ) -> Option<(Actions, f64)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;
@@ -1466,7 +1466,7 @@ pub(crate) fn steer_glow_own(
     asked: Actions,
     fungal: Option<f64>,
 ) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;

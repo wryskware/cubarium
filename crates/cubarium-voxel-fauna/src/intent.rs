@@ -787,7 +787,7 @@ pub(crate) fn record_own(
     valid: &[bool],
     executed: Executed,
 ) {
-    let a = fauna.me;
+    let a = *fauna.me;
     let n = crate::calls::kinds_of(founder).len();
     let called = (0..n)
         .find(|&k| fauna.called & (1 << k) != 0 || fauna.last_call.get(&(a.id, k as u8)) == Some(&fauna.tick))

@@ -158,7 +158,7 @@ pub(crate) fn leave(fauna: &mut FaunaCore, i: usize, actions: Actions, ring: f64
 pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: f64) -> Option<Actions> {
     use crate::own::side;
     let tc = fauna.config.teachers;
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let id = a.id;
     let now = fauna.tick;

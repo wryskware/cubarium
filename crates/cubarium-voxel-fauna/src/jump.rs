@@ -180,7 +180,7 @@ pub(crate) fn reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: 
 
 /// [`reflex`] for the deciding body ([`crate::own`]).
 pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let rule = phys.drop;
@@ -386,7 +386,7 @@ pub(crate) const WADE_TIME_MARGIN_S: f64 = 10.0;
 /// been for its lineage's `drop.after_s`, and has (or now finds) a way out; then the walk to
 /// the way's next face.
 pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let grounded = a.mobility.mode == crate::MobilityMode::Ground
