@@ -33,6 +33,7 @@ use anyhow::{Context, Result, ensure};
 use super::Gpu;
 use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
+use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
 pub use sky::{HazeRule, SkyLook, SkyMap};
 
@@ -341,7 +342,9 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
                 constants,
                 ..Default::default()
             },
-            cache: None,
+            // The app's own driver cache too, so a second process finds the core compiled
+            // even when the driver's cache was cleared.
+            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
         })
 }
 
@@ -349,27 +352,76 @@ fn ceil_div(a: u32, b: u32) -> u32 {
     a.div_ceil(b)
 }
 
-impl RenderCore {
-    /// The core for `renderer`'s world, which must have finished a frame (the world
-    /// inputs' layout and its effect switches). Builds the bricks.
-    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
-        let p = renderer.params();
-        ensure!(p.lit, "the render core draws the lit tier");
-        let (world_layout, _) = renderer
-            .world_inputs()
-            .context("the renderer has not finished a frame yet")?;
-        let world_size = (p.width, p.height, p.depth);
-        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "the surface output packs cells in 12/9/11 bits");
+/// The render core's shader pipelines and their bind group layouts: everything
+/// [`RenderCore::new`] compiles, built on their own so an app can compile them ahead of the
+/// first free frame, on a thread of its own (RCG-WARM; on a cold driver cache the core's
+/// shader takes the driver up to a minute). Cheap to clone (wgpu handles). They fit any
+/// renderer on the same device with the same world layout and effect switches
+/// ([`Self::fits`]).
+#[derive(Clone)]
+pub struct CorePipelines {
+    world_layout: wgpu::BindGroupLayout,
+    spec: [bool; 12],
+    primary: wgpu::ComputePipeline,
+    refine: wgpu::ComputePipeline,
+    flag: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+    level1: wgpu::ComputePipeline,
+    level2: wgpu::ComputePipeline,
+    cam_layout: wgpu::BindGroupLayout,
+    primary_layout: wgpu::BindGroupLayout,
+    refine_layout: wgpu::BindGroupLayout,
+    flag_layout: wgpu::BindGroupLayout,
+    resolve_layout: wgpu::BindGroupLayout,
+    build1_layout: wgpu::BindGroupLayout,
+    build2_layout: wgpu::BindGroupLayout,
+    region_layout: wgpu::BindGroupLayout,
+}
 
+impl CorePipelines {
+    /// The core shader's specialisation for `p`: the walk's effect switches for the lit tier.
+    pub fn spec_of(p: &VoxelParams) -> [bool; 12] {
+        let mut spec = [false; 12];
+        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
+            spec[i] = v != 0;
+        }
+        spec[11] = true;
+        spec
+    }
+
+    /// The world layout these were compiled against.
+    pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.world_layout
+    }
+    /// The effect switches these were compiled for ([`Self::spec_of`]).
+    pub fn spec(&self) -> [bool; 12] {
+        self.spec
+    }
+
+    /// Whether these pipelines draw `renderer`'s world: the same world layout (layouts are
+    /// shared by their entries on a device) and the same effect switches.
+    pub fn fits(&self, renderer: &VoxelRenderer) -> bool {
+        self.world_layout == *renderer.world_layout() && self.spec == Self::spec_of(&renderer.params())
+    }
+
+    /// Compile the core's pipelines for worlds of `world_layout` drawn with `p`'s effect
+    /// switches (the lit tier only). Blocks for as long as the driver takes; safe on any
+    /// thread (the device is shared).
+    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
+        ensure!(p.lit, "the render core draws the lit tier");
+        let spec_bits = Self::spec_of(p);
+        let made = gpu.validated("the render core's pipelines", || {
+            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits))
+        })?;
+        gpu.check_alive()?;
+        Ok(made)
+    }
+
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12]) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
-        let mut spec = Specialization([false; 12]);
-        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
-            spec.0[i] = v != 0;
-        }
-        spec.0[11] = true;
-        let constants = super::shader::constants(&module, spec);
+        let constants = super::shader::constants(&module, Specialization(spec_bits));
         let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render core"),
@@ -419,10 +471,32 @@ impl RenderCore {
         ]);
         let region_layout = layout(gpu, "core brick region", &[entry(0, uniform(true), CS)]);
 
-        let primary = compute(gpu, "core primary", &core_module, "primary",
-            &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants);
-        let refine = compute(gpu, "core refine", &core_module, "refine",
-            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
+        // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
+        // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
+        let (primary, refine) = std::thread::scope(|s| {
+            let refine = std::thread::Builder::new()
+                .name("cubarium-core-refine".into())
+                .spawn_scoped(s, || {
+                    gpu.validated("core refine", || {
+                        Ok(compute(gpu, "core refine", &core_module, "refine",
+                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                    })
+                });
+            let primary = gpu.validated("core primary", || {
+                Ok(compute(gpu, "core primary", &core_module, "primary",
+                    &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants))
+            });
+            let refine = match refine {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine compile panicked")).and_then(|r| r),
+                // No thread to spare: compile it here.
+                Err(_) => gpu.validated("core refine", || {
+                    Ok(compute(gpu, "core refine", &core_module, "refine",
+                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                }),
+            };
+            (primary, refine)
+        });
+        let (primary, refine) = (primary?, refine?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::CoreSky::new(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
@@ -461,8 +535,65 @@ impl RenderCore {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
         });
+        Ok(Self {
+            world_layout: world_layout.clone(),
+            spec: spec_bits,
+            primary,
+            refine,
+            flag,
+            resolve,
+            level1,
+            level2,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+        })
+    }
+}
+
+impl RenderCore {
+    /// The core for `renderer`'s world, which must have finished a frame (the world
+    /// inputs' layout and its effect switches). Builds the bricks.
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
+        let pipes = CorePipelines::build(gpu, renderer.world_layout(), &renderer.params())?;
+        Self::with_pipelines(gpu, renderer, &pipes)
+    }
+
+    /// [`Self::new`] with pipelines already compiled ([`CorePipelines::build`], ahead of
+    /// need and off the frame path): only the bricks and buffers are made here.
+    pub fn with_pipelines(gpu: &Gpu, renderer: &VoxelRenderer, pipes: &CorePipelines) -> Result<Self> {
+        let p = renderer.params();
+        ensure!(pipes.fits(renderer), "these render core pipelines were built for another world layout or effect set");
+        renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        let world_size = (p.width, p.height, p.depth);
+        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "the surface output packs cells in 12/9/11 bits");
+        let CorePipelines {
+            primary,
+            refine,
+            flag,
+            resolve,
+            level1,
+            level2,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+            ..
+        } = pipes.clone();
+        use wgpu::TextureFormat as F;
 
         let dims1 = (ceil_div(p.width, 4), ceil_div(p.height, 4), ceil_div(p.depth, 4));
         let dims2 = (ceil_div(dims1.0, 4), ceil_div(dims1.1, 4), ceil_div(dims1.2, 4));

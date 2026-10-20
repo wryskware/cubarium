@@ -13,6 +13,12 @@
 //! compiling a second copy beside the warm-up. Nothing here runs on, or locks anything the
 //! presenter or the app's main thread takes.
 //!
+//! The render core's pipelines (the free camera, RCG-WARM) compile beside All from the first
+//! renderer's world layout on, into a store of their own ([`core_for`]); no world waits on
+//! them, and a hosted renderer whose world no warm-up covered compiles its own in the
+//! background ([`claim_core`], [`build_core`]). Until they are ready the free camera keeps
+//! today's view.
+//!
 //! **The backend seam** is [`compile`]: build renderers of the given [`Pipelines`] in turn for
 //! a small world with the app's config, on one device, and destroy them. Everything else here
 //! is backend-neutral.
@@ -25,7 +31,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
-use cubarium_gpu::voxel::{Pipelines, VoxelRenderer};
+use cubarium_gpu::voxel::{Pipelines, VoxelParams, VoxelRenderer};
+use cubarium_gpu::wgpu_backend::render_core::CorePipelines;
 
 use super::{load_textures, params_of};
 use crate::voxel::project::Projection;
@@ -106,6 +113,9 @@ pub fn stop() {
         let _ = t.join();
     }
     GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    core.ready.clear();
+    core.failed.clear();
 }
 
 /// The key a config's warm-up goes by.
@@ -238,15 +248,149 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
     let params = params_of(&cfg, proj, true);
     let gpu = shared_gpu()?;
     let textures = load_textures(&cfg, None, &params);
-    for &kind in kinds {
-        if STOPPING.load(Ordering::SeqCst) {
-            break;
+    // The render core's (the free camera's) beside the rest, from the first renderer's world
+    // layout on: on a cold driver cache they are the slowest of all (~45 s against All's
+    // ~40 s on the desktop, 2026-10-20), and no world waits on them.
+    std::thread::scope(|scope| {
+        let mut core_started = false;
+        for &kind in kinds {
+            if STOPPING.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut layout = None;
+            let made = VoxelRenderer::with_pipelines(&gpu, params, &textures, kind).map(|mut r| {
+                layout = Some(r.world_layout().clone());
+                r.destroy(&gpu)
+            });
+            done(kind, made);
+            if let Some(layout) = layout.filter(|_| !core_started)
+                && !STOPPING.load(Ordering::SeqCst)
+            {
+                core_started = true;
+                if claim_core(&layout, &params) {
+                    let (gpu, params, theirs) = (&gpu, &params, layout.clone());
+                    // Inherits the warm-up's lowered priority (`done` lowered it).
+                    let spawned = std::thread::Builder::new()
+                        .name("cubarium-core-warm".into())
+                        .spawn_scoped(scope, move || build_core(gpu, &theirs, params));
+                    if let Err(e) = spawned {
+                        eprintln!("cubarium: no render core warm-up thread: {e}");
+                        build_core(gpu, &layout, params);
+                    }
+                }
+            }
         }
-        let made = VoxelRenderer::with_pipelines(&gpu, params, &textures, kind).map(|mut r| r.destroy(&gpu));
-        done(kind, made);
-    }
+    });
     cubarium_gpu::pipeline_cache::save(&gpu)?;
     Ok(())
+}
+
+// --- the render core's pipelines (RCG-WARM) ------------------------------------------------
+
+/// Where a renderer's render core pipelines stand ([`core_for`]).
+pub(crate) enum CoreWarm {
+    /// Compiled: the first free frame only makes the bricks.
+    Ready(CorePipelines),
+    /// Being compiled on some thread (the warm-up's, or a hosted renderer's own).
+    Building,
+    /// Nobody has asked for them yet.
+    Missing,
+    /// A background build failed, or the renderer can't have a core (not the lit tier): the
+    /// first free frame compiles for itself and reports what went wrong.
+    Failed,
+}
+
+/// What one build is for: the world layout (shared by entries on a device) and the effects.
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12]);
+
+struct CoreStore {
+    ready: Vec<CorePipelines>,
+    building: Vec<CoreKey>,
+    failed: Vec<CoreKey>,
+}
+
+/// The render core's pipelines compiled in this process, by world layout and effect set:
+/// the free camera's first frame takes them from here instead of compiling on the frame
+/// path (a cold driver cache took the driver over a minute, 2026-10-20).
+static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+
+fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
+    (layout.clone(), CorePipelines::spec_of(params))
+}
+
+/// Where `renderer`'s render core pipelines stand. Never blocks on a build.
+pub(crate) fn core_for(renderer: &VoxelRenderer) -> CoreWarm {
+    let params = renderer.params();
+    if !params.lit {
+        return CoreWarm::Failed;
+    }
+    let key = core_key(renderer.world_layout(), &params);
+    let store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = store.ready.iter().find(|p| p.fits(renderer)) {
+        return CoreWarm::Ready(p.clone());
+    }
+    if store.building.contains(&key) {
+        CoreWarm::Building
+    } else if store.failed.contains(&key) {
+        CoreWarm::Failed
+    } else {
+        CoreWarm::Missing
+    }
+}
+
+/// Take the build of the core pipelines for `layout` and `params` on: true when nobody has
+/// built or is building them (the caller then must call [`build_core`]).
+pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> bool {
+    if !params.lit {
+        return false;
+    }
+    let key = core_key(layout, params);
+    let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let known = store.building.contains(&key) || store.failed.contains(&key)
+        || store.ready.iter().any(|p| core_key_of(p) == key);
+    if known {
+        return false;
+    }
+    store.building.push(key);
+    true
+}
+
+fn core_key_of(p: &CorePipelines) -> CoreKey {
+    (p.world_layout().clone(), p.spec())
+}
+
+/// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
+/// Blocks for as long as the driver takes: call it off the frame path.
+pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    /// A build that unwinds is published as failed, so no free camera waits on it.
+    struct Unwound(Option<CoreKey>);
+    impl Drop for Unwound {
+        fn drop(&mut self) {
+            if let Some(key) = self.0.take() {
+                let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+                store.building.retain(|k| *k != key);
+                store.failed.push(key);
+            }
+        }
+    }
+    let key = core_key(layout, params);
+    let mut unwound = Unwound(Some(key.clone()));
+    let at = Instant::now();
+    let made = CorePipelines::build(gpu, layout, params);
+    let ms = at.elapsed().as_secs_f64() * 1e3;
+    unwound.0 = None;
+    let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    store.building.retain(|k| *k != key);
+    match made {
+        Ok(p) => {
+            eprintln!("cubarium free camera: the render core's pipelines compiled in {ms:.0} ms");
+            store.ready.push(p);
+        }
+        Err(e) => {
+            eprintln!("cubarium free camera: compiling the render core's pipelines failed ({ms:.0} ms): {e:#}");
+            store.failed.push(key);
+        }
+    }
 }
 
 #[cfg(test)]

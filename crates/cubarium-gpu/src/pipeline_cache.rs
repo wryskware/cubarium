@@ -226,7 +226,7 @@ impl Resident {
 
 /// NVIDIA's first cache miss must load its shader compiler on one thread.
 /// Keep main's guard: release parallel creation once that compiler is mapped.
-fn compile_turn<R>(create: impl FnOnce() -> R) -> R {
+pub(crate) fn compile_turn<R>(create: impl FnOnce() -> R) -> R {
     use std::sync::atomic::AtomicBool;
     static TURN: Mutex<()> = Mutex::new(());
     static FREE: AtomicBool = AtomicBool::new(false);
