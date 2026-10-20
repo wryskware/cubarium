@@ -4442,6 +4442,10 @@ pub struct CensusReadout {
 /// The animal layer. Owns its animals; borrows the world and the plant layer per call.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fauna {
+    // ECS-S1a: the fields in blocks by the ECS plan slice that moves them
+    // (design/fauna-ecs-plan-2026-10-19.md §5). The saved fields (no `serde(skip)`) keep
+    // their order, which is the snapshot's positional layout, so a slice can own several blocks.
+    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// Saved beside the state as a named-field document (`cubarium_voxel::savedoc`), not in
     /// its positional bytes: a new knob is not a new state layout.
     /// Boxed (STACK-FIX): the config is tens of kilobytes, and a `Fauna` held by value in a
@@ -4465,9 +4469,13 @@ pub struct Fauna {
     /// Empty between ticks and in every world without colonies. Not saved.
     #[serde(skip)]
     anchored_aside: Vec<Animal>,
+
+    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
     /// Continuous grooming contacts keyed by groomer id; an interruption resets progress.
     #[serde(default)]
     groom_contacts: std::collections::BTreeMap<u64, groom::Contact>,
+
+    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
     /// parent id order within a tick and tick order between ticks, so every pass over
     /// them is the same order however the world runs.
@@ -4590,32 +4598,6 @@ pub struct Fauna {
     /// difference panics ([`Fauna::set_route_field_check`]). Session state: not saved.
     #[serde(skip)]
     route_field_check: bool,
-    /// Per pack id: the route field to its target's face (the graph it was walked on,
-    /// that face, the distances from it), recomputed when the target changes face or what
-    /// its search read changed (PATH-S5, [`Fauna::route_field`]). Not saved.
-    #[serde(skip)]
-    pack_paths: FxHashMap<u64, PackPath>,
-    /// Per pack id (PIT): the route field to its den's node, as `pack_paths` (a member walks
-    /// home on it, not straight at the den). Not saved.
-    #[serde(skip)]
-    den_paths: FxHashMap<u64, PackPath>,
-    /// Per pack id (PUP-HOME): its pups' way home, the den route field over only the faces
-    /// they wade ([`Fauna::pup_den_path`]). Not saved.
-    #[serde(skip)]
-    pup_den_paths: FxHashMap<u64, PupPath>,
-    /// Per hunter id (HUNTER-MEAL): the route field to the face it walks to, as
-    /// `pack_paths`. Not saved.
-    #[serde(skip)]
-    hunt_paths: FxHashMap<u64, PackPath>,
-    /// **Each body's percept record** (SENSES-CORE, [`Percept`]), by id: what its heuristics
-    /// read of the other bodies, the scent and the tremor. Saved with the world (it holds the
-    /// last-known positions a pursuit walks to); a dead body's is dropped.
-    #[serde(default)]
-    pub(crate) percepts: FxHashMap<u64, Percept>,
-    /// Last-used home places, per body. Saved; sensed places are derived.
-    pub(crate) place_memory: FxHashMap<u64, places::Memory>,
-    #[serde(skip)]
-    pub(crate) place_cache: FxHashMap<u64, places::Cache>,
     /// Independent derived caches for observational place queries.
     #[serde(skip)]
     pub(crate) place_queries: places::QueryCaches,
@@ -4631,43 +4613,11 @@ pub struct Fauna {
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
     carcass_sites: (Option<u64>, Vec<cubarium_voxel_flora::Site>),
-    /// The packs standing in the world (roster R3), by id.
-    #[serde(default)]
-    packs: Vec<PackRecord>,
-    /// The next pack's id: ids are never reused.
-    #[serde(default)]
-    next_pack: u64,
     /// The terrain sky visibility of the faces dark-active bodies stand on
     /// ([`Activity::DarkActive`]), keyed by face, and the `terrain_version` it was read
     /// against: pure terrain geometry, so derived and not saved.
     #[serde(skip)]
     face_sky: (Option<u64>, FxHashMap<(i64, u32, u32), f64>),
-    /// EDGE's readout: per founder id, which layer of the write side last set its held
-    /// actions ([`Steer`]). Session state for probes and studies: not saved.
-    #[serde(skip)]
-    steer: FxHashMap<u64, Steer>,
-    /// CONTRACTS: the pack tactic's own reading of what its last answer was for (an intent
-    /// name of the Veilhound's menu), the label its intent record takes. Session state.
-    #[serde(skip)]
-    pub(crate) pack_hint: FxHashMap<u64, &'static str>,
-    /// CONTRACTS: brains' memories read from a save, each handed back to its body's
-    /// controller ([`Controller::restore`]) before the body's next sample.
-    #[serde(skip)]
-    pub(crate) brain_memory: FxHashMap<u64, BrainMemory>,
-    /// CONTRACTS: a brain's rest request at its last sample ([`RestAsk`]), which the
-    /// circadian stage grants when the body may rest. BRAIN-REST: saved, so a body asleep on
-    /// its own ask stays asleep across a save.
-    #[serde(default)]
-    pub(crate) rest_asks: FxHashMap<u64, RestAsk>,
-    /// BRAIN-REST: the tick each body's granted brain rest bout ends
-    /// ([`sleep::RestTable::brain_bout_s`]), set when the circadian stage first grants it.
-    /// Saved with the ask.
-    #[serde(default)]
-    pub(crate) brain_bouts: FxHashMap<u64, u64>,
-    /// TWO-LAYER: bodies held to their controller's **own** answer for a staged cloning
-    /// scene ([`Fauna::force_own`]). Session state, empty in every ordinary world.
-    #[serde(skip)]
-    pub(crate) forced_own: rustc_hash::FxHashSet<u64>,
     /// BRAIN-NEXT: the dry-run teachers beside brain-driven bodies ([`Fauna::dry_teach`]).
     /// Session state, off in every ordinary world; not saved and not copied.
     #[serde(skip)]
@@ -4678,37 +4628,65 @@ pub struct Fauna {
     /// CONTRACTS: each caller's last call of each kind, for its cooldown. Session state.
     #[serde(skip)]
     pub(crate) last_call: FxHashMap<(u64, u8), u64>,
-    /// CONTRACTS: each hearer's call records ([`calls::Heard`]). Saved: simpler than not.
-    #[serde(default)]
-    pub(crate) heard: FxHashMap<u64, calls::Heard>,
-    /// VH-TACTICS: each Veilhound's tactical memory ([`Hound`]): its target and commitment,
-    /// its test, its progress, the bodies it shuns, the kicks it saw, a carcass it knows, the
-    /// last regroup howl it heard. Saved: a load continues a hunt.
-    #[serde(default)]
-    pub(crate) hounds: FxHashMap<u64, Hound>,
-    /// HOUND-WOUND: the Veilhounds lying up with a wound ([`pack::tactics::lies_up`]). Session state
-    /// (not saved): a load takes a hound wounded past `hunt_again_wound` as lying up
-    /// ([`pack::tactics::seed_lying_up`]).
-    #[serde(skip)]
-    pub(crate) lying_up: rustc_hash::FxHashSet<u64>,
-    /// NUTS: each glider's tree-check memory ([`treecheck::TreeChecks`]): the hosts it looked
-    /// into and whether they held food. Saved: trap-lining survives a load.
-    #[serde(default)]
-    pub(crate) tree_checks: FxHashMap<u64, treecheck::TreeChecks>,
     /// NUTS: the tree checks' readout ([`treecheck::CheckTally`]). Session state.
     #[serde(skip)]
     pub(crate) check_tally: treecheck::CheckTally,
+    /// NUTS: the tick the dead's tree-check memories were last pruned. Session state.
+    #[serde(skip)]
+    pub(crate) check_pruned: Option<u64>,
+    /// YOUNG-ROAM's readout per lineage ([`roam::RoamTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) roam_tally: [roam::RoamTally; Founder::COUNT],
+    /// CALF-PLACE's harm readout ([`roam::HarmTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) harm_tally: roam::HarmTally,
+    /// FAUNA-PAR: the compute pool's thread count the tick's read side was given, for the
+    /// births' site queries in its writes ([`step::finish`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) pool_threads: usize,
+    /// FORAGE-LEAVE's readout per lineage ([`ForageTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) forage_tally: [ForageTally; Founder::COUNT],
+    /// LEADS-PAY's readout: leads given up per lineage (`step::rove`). Session state: not
+    /// saved.
+    #[serde(skip)]
+    pub(crate) lead_give_ups: [u64; Founder::COUNT],
+    /// HERD-PULL's readout per lineage ([`HerdTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) herd_tally: [HerdTally; Founder::COUNT],
+    /// ROOSTS (backlog §12): the latticevine ledges a glider may roost on ([`Ledge`]) and
+    /// the tick they were read, re-read at the teachers' `route_refresh_s`. Derived from the
+    /// terrain and the cover: not saved.
+    #[serde(skip)]
+    pub(crate) ledges: (Option<u64>, Vec<Ledge>),
+    /// WADE-OUT's readout per lineage: the ways out walked to their end. Session state.
+    #[serde(skip)]
+    pub(crate) wade_outs: [u64; Founder::COUNT],
+    /// NEST-INDEX: the nest-site brake's crowd grid and the window it may be read in
+    /// ([`nest_index::NestWindow`]). Not saved.
+    #[serde(skip)]
+    pub(crate) nest: nest_index::NestWindow,
+    /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
+    /// LJ-HOSTSWITCH's readout ([`HostSwitchTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) host_switch: HostSwitchTally,
+
+    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
+    /// **Each body's percept record** (SENSES-CORE, [`Percept`]), by id: what its heuristics
+    /// read of the other bodies, the scent and the tremor. Saved with the world (it holds the
+    /// last-known positions a pursuit walks to); a dead body's is dropped.
+    #[serde(default)]
+    pub(crate) percepts: FxHashMap<u64, Percept>,
+    /// EDGE's readout: per founder id, which layer of the write side last set its held
+    /// actions ([`Steer`]). Session state for probes and studies: not saved.
+    #[serde(skip)]
+    steer: FxHashMap<u64, Steer>,
     /// SP-PROTEIN: each glider's check walk under way ([`treecheck::CheckWalk`]): when it last
     /// walked toward its aim and how long it has. Session state: not saved.
     #[serde(skip)]
     pub(crate) check_walks: FxHashMap<u64, treecheck::CheckWalk>,
-    /// NUTS: the tick the dead's tree-check memories were last pruned. Session state.
-    #[serde(skip)]
-    pub(crate) check_pruned: Option<u64>,
-    /// VH-TACTICS: each hound's teacher labels at its last sample ([`HoundTeach`]), read by
-    /// its intent record. Session state.
-    #[serde(skip)]
-    pub(crate) hound_teach: FxHashMap<u64, HoundTeach>,
     /// LS-DEFEND: each loftstrider's teacher labels at its last sample under its defence layer
     /// ([`defend::steer`]), read by its intent record. Session state.
     #[serde(skip)]
@@ -4723,12 +4701,6 @@ pub struct Fauna {
     /// saved: a load sends it back under its leash.
     #[serde(skip)]
     pub(crate) excursions: FxHashMap<u64, roam::Excursion>,
-    /// YOUNG-ROAM's readout per lineage ([`roam::RoamTally`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) roam_tally: [roam::RoamTally; Founder::COUNT],
-    /// CALF-PLACE's harm readout ([`roam::HarmTally`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) harm_tally: roam::HarmTally,
     /// EDGE: per body, the target a reflex walk is taking it to ([`Fauna::walk_key`]: a
     /// stand's id, or a face), the tick it set out (`teachers.press_replan_s` runs from there)
     /// and the last tick it walked there. Session state: not saved.
@@ -4746,10 +4718,6 @@ pub struct Fauna {
     /// Session state: not saved.
     #[serde(skip)]
     pub(crate) pressed: FxHashMap<u64, u64>,
-    /// FAUNA-PAR: the compute pool's thread count the tick's read side was given, for the
-    /// births' site queries in its writes ([`step::finish`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) pool_threads: usize,
     /// EDGE: per body, the targets it gave up for pressing and the tick it may try each
     /// again, at most [`WALK_SHUN_SLOTS`]. Session state: not saved.
     #[serde(skip)]
@@ -4759,12 +4727,6 @@ pub struct Fauna {
     /// not saved: after a load a young goes by what it senses until it senses her again.
     #[serde(skip)]
     pub(crate) mother_seen: FxHashMap<u64, Track>,
-    /// VH-FEED-KICK: per Veilhound, the kickers it keeps clear of as it last sensed them
-    /// ([`pack::tactics::keep_clear`]): walking away puts a kicker behind it, out of sight, and
-    /// it keeps clear of where it last sensed it for its subject's expiry. Session state, not
-    /// saved: after a load it goes by what it senses.
-    #[serde(skip)]
-    pub(crate) kickers_seen: FxHashMap<u64, Vec<Track>>,
     /// EDGE: per body, the flight (its `Vigil::flee_tick`) in which it was cornered: the rest
     /// of that flight goes by its route graph. Session state: not saved.
     #[serde(skip)]
@@ -4777,21 +4739,6 @@ pub struct Fauna {
     /// the search leg it is on (`step::rove`). Session state: not saved.
     #[serde(skip)]
     pub(crate) rove: FxHashMap<u64, step::rove::Rove>,
-    /// FORAGE-LEAVE's readout per lineage ([`ForageTally`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) forage_tally: [ForageTally; Founder::COUNT],
-    /// LEADS-PAY's readout: leads given up per lineage (`step::rove`). Session state: not
-    /// saved.
-    #[serde(skip)]
-    pub(crate) lead_give_ups: [u64; Founder::COUNT],
-    /// HERD-PULL's readout per lineage ([`HerdTally`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) herd_tally: [HerdTally; Founder::COUNT],
-    /// ROOSTS (backlog §12): the latticevine ledges a glider may roost on ([`Ledge`]) and
-    /// the tick they were read, re-read at the teachers' `route_refresh_s`. Derived from the
-    /// terrain and the cover: not saved.
-    #[serde(skip)]
-    pub(crate) ledges: (Option<u64>, Vec<Ledge>),
     /// DROP: per grounded body, its trapped clock (`step::jump::Trapped`). Session state:
     /// not saved.
     #[serde(skip)]
@@ -4804,32 +4751,105 @@ pub struct Fauna {
     /// Session state: not saved.
     #[serde(skip)]
     pub(crate) wading: FxHashMap<u64, step::jump::Wade>,
-    /// FLUSH: per flyer in an escape, its flush ([`flush::Flush`]). Session state: not saved
-    /// (a loaded world's flyers are calm).
-    #[serde(skip)]
-    pub(crate) flushes: FxHashMap<u64, flush::Flush>,
-    /// WADE-OUT's readout per lineage: the ways out walked to their end. Session state.
-    #[serde(skip)]
-    pub(crate) wade_outs: [u64; Founder::COUNT],
     /// SHREDDER-NEST: per body, the walk off a crowded nest it is on ([`NestTrip`]). Session
     /// state: not saved.
     #[serde(skip)]
     pub(crate) nest_trips: FxHashMap<u64, NestTrip>,
-    /// NEST-INDEX: the nest-site brake's crowd grid and the window it may be read in
-    /// ([`nest_index::NestWindow`]). Not saved.
+
+    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
+    /// Per pack id: the route field to its target's face (the graph it was walked on,
+    /// that face, the distances from it), recomputed when the target changes face or what
+    /// its search read changed (PATH-S5, [`Fauna::route_field`]). Not saved.
     #[serde(skip)]
-    pub(crate) nest: nest_index::NestWindow,
-    /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
+    pack_paths: FxHashMap<u64, PackPath>,
+    /// Per pack id (PIT): the route field to its den's node, as `pack_paths` (a member walks
+    /// home on it, not straight at the den). Not saved.
     #[serde(skip)]
-    pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
+    den_paths: FxHashMap<u64, PackPath>,
+    /// Per pack id (PUP-HOME): its pups' way home, the den route field over only the faces
+    /// they wade ([`Fauna::pup_den_path`]). Not saved.
+    #[serde(skip)]
+    pup_den_paths: FxHashMap<u64, PupPath>,
+    /// Per hunter id (HUNTER-MEAL): the route field to the face it walks to, as
+    /// `pack_paths`. Not saved.
+    #[serde(skip)]
+    hunt_paths: FxHashMap<u64, PackPath>,
+    /// Last-used home places, per body. Saved; sensed places are derived.
+    pub(crate) place_memory: FxHashMap<u64, places::Memory>,
+    #[serde(skip)]
+    pub(crate) place_cache: FxHashMap<u64, places::Cache>,
+    /// CONTRACTS: the pack tactic's own reading of what its last answer was for (an intent
+    /// name of the Veilhound's menu), the label its intent record takes. Session state.
+    #[serde(skip)]
+    pub(crate) pack_hint: FxHashMap<u64, &'static str>,
+    /// CONTRACTS: brains' memories read from a save, each handed back to its body's
+    /// controller ([`Controller::restore`]) before the body's next sample.
+    #[serde(skip)]
+    pub(crate) brain_memory: FxHashMap<u64, BrainMemory>,
+    /// TWO-LAYER: bodies held to their controller's **own** answer for a staged cloning
+    /// scene ([`Fauna::force_own`]). Session state, empty in every ordinary world.
+    #[serde(skip)]
+    pub(crate) forced_own: rustc_hash::FxHashSet<u64>,
+    /// HOUND-WOUND: the Veilhounds lying up with a wound ([`pack::tactics::lies_up`]). Session state
+    /// (not saved): a load takes a hound wounded past `hunt_again_wound` as lying up
+    /// ([`pack::tactics::seed_lying_up`]).
+    #[serde(skip)]
+    pub(crate) lying_up: rustc_hash::FxHashSet<u64>,
+    /// VH-TACTICS: each hound's teacher labels at its last sample ([`HoundTeach`]), read by
+    /// its intent record. Session state.
+    #[serde(skip)]
+    pub(crate) hound_teach: FxHashMap<u64, HoundTeach>,
+    /// VH-FEED-KICK: per Veilhound, the kickers it keeps clear of as it last sensed them
+    /// ([`pack::tactics::keep_clear`]): walking away puts a kicker behind it, out of sight, and
+    /// it keeps clear of where it last sensed it for its subject's expiry. Session state, not
+    /// saved: after a load it goes by what it senses.
+    #[serde(skip)]
+    pub(crate) kickers_seen: FxHashMap<u64, Vec<Track>>,
+    /// FLUSH: per flyer in an escape, its flush ([`flush::Flush`]). Session state: not saved
+    /// (a loaded world's flyers are calm).
+    #[serde(skip)]
+    pub(crate) flushes: FxHashMap<u64, flush::Flush>,
     /// LJ-HOSTSWITCH: per outgrown rider looking for a bigger host, by id, the tick it gives
     /// up ([`FaunaConfig::parasite_switch_give_up_s`]). Session state, not saved: a loaded
     /// world's seekers are free juveniles. A `BTreeMap`, so passes over it go in id order.
     #[serde(skip)]
     pub(crate) host_quests: std::collections::BTreeMap<u64, u64>,
-    /// LJ-HOSTSWITCH's readout ([`HostSwitchTally`]). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) host_switch: HostSwitchTally,
+
+    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
+    /// The packs standing in the world (roster R3), by id.
+    #[serde(default)]
+    packs: Vec<PackRecord>,
+    /// The next pack's id: ids are never reused.
+    #[serde(default)]
+    next_pack: u64,
+
+    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
+    /// CONTRACTS: a brain's rest request at its last sample ([`RestAsk`]), which the
+    /// circadian stage grants when the body may rest. BRAIN-REST: saved, so a body asleep on
+    /// its own ask stays asleep across a save.
+    #[serde(default)]
+    pub(crate) rest_asks: FxHashMap<u64, RestAsk>,
+
+    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
+    /// BRAIN-REST: the tick each body's granted brain rest bout ends
+    /// ([`sleep::RestTable::brain_bout_s`]), set when the circadian stage first grants it.
+    /// Saved with the ask.
+    #[serde(default)]
+    pub(crate) brain_bouts: FxHashMap<u64, u64>,
+    /// CONTRACTS: each hearer's call records ([`calls::Heard`]). Saved: simpler than not.
+    #[serde(default)]
+    pub(crate) heard: FxHashMap<u64, calls::Heard>,
+    /// VH-TACTICS: each Veilhound's tactical memory ([`Hound`]): its target and commitment,
+    /// its test, its progress, the bodies it shuns, the kicks it saw, a carcass it knows, the
+    /// last regroup howl it heard. Saved: a load continues a hunt.
+    #[serde(default)]
+    pub(crate) hounds: FxHashMap<u64, Hound>,
+
+    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
+    /// NUTS: each glider's tree-check memory ([`treecheck::TreeChecks`]): the hosts it looked
+    /// into and whether they held food. Saved: trap-lining survives a load.
+    #[serde(default)]
+    pub(crate) tree_checks: FxHashMap<u64, treecheck::TreeChecks>,
 }
 
 /// **LJ-HOSTSWITCH's readout** ([`Fauna::host_switches`]), since construction or load: what
