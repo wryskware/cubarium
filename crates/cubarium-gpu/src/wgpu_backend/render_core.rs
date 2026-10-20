@@ -356,8 +356,8 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// [`RenderCore::new`] compiles, built on their own so an app can compile them ahead of the
 /// first free frame, on a thread of its own (RCG-WARM; on a cold driver cache the core's
 /// shader takes the driver up to a minute). Cheap to clone (wgpu handles). They fit any
-/// renderer on the same device with the same world layout and effect switches
-/// ([`Self::fits`]).
+/// renderer on the same device with the same world layout, effect switches and plant
+/// drawing ([`Self::fits`]). The life passes' compile with them (WARM-LIFE).
 #[derive(Clone)]
 pub struct CorePipelines {
     world_layout: wgpu::BindGroupLayout,
@@ -377,6 +377,7 @@ pub struct CorePipelines {
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
+    life: life::LifePipelines,
 }
 
 impl CorePipelines {
@@ -398,27 +399,40 @@ impl CorePipelines {
     pub fn spec(&self) -> [bool; 12] {
         self.spec
     }
+    /// Whether the life passes are built for `p`'s renderer drawing plants as models (the
+    /// plant pass's pipelines then compile too).
+    pub fn plant_models_of(p: &VoxelParams) -> bool {
+        p.plants.is_some()
+    }
+    /// Whether these carry the plant pass's pipelines ([`Self::plant_models_of`]).
+    pub fn plant_models(&self) -> bool {
+        self.life.plant_models()
+    }
 
     /// Whether these pipelines draw `renderer`'s world: the same world layout (layouts are
-    /// shared by their entries on a device) and the same effect switches.
+    /// shared by their entries on a device), the same effect switches, and plants drawn as
+    /// models or not alike.
     pub fn fits(&self, renderer: &VoxelRenderer) -> bool {
-        self.world_layout == *renderer.world_layout() && self.spec == Self::spec_of(&renderer.params())
+        let p = renderer.params();
+        self.world_layout == *renderer.world_layout()
+            && self.spec == Self::spec_of(&p)
+            && self.plant_models() == Self::plant_models_of(&p)
     }
 
     /// Compile the core's pipelines for worlds of `world_layout` drawn with `p`'s effect
-    /// switches (the lit tier only). Blocks for as long as the driver takes; safe on any
-    /// thread (the device is shared).
+    /// switches (the lit tier only), with the life passes' for `p`'s plant drawing. Blocks
+    /// for as long as the driver takes; safe on any thread (the device is shared).
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
         ensure!(p.lit, "the render core draws the lit tier");
         let spec_bits = Self::spec_of(p);
         let made = gpu.validated("the render core's pipelines", || {
-            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits))
+            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits, Self::plant_models_of(p)))
         })?;
         gpu.check_alive()?;
         Ok(made)
     }
 
-    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12]) -> Result<Self> {
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], plant_models: bool) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
@@ -474,7 +488,10 @@ impl CorePipelines {
 
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
-        let (primary, refine) = std::thread::scope(|s| {
+        // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
+        let (primary, refine, life) = std::thread::scope(|s| {
+            let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), plant_models);
+            let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
             let refine = std::thread::Builder::new()
                 .name("cubarium-core-refine".into())
                 .spawn_scoped(s, || {
@@ -495,9 +512,13 @@ impl CorePipelines {
                         &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
                 }),
             };
-            (primary, refine)
+            let life = match life {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core life compile panicked")).and_then(|r| r),
+                Err(_) => life_build(),
+            };
+            (primary, refine, life)
         });
-        let (primary, refine) = (primary?, refine?);
+        let (primary, refine, life) = (primary?, refine?, life?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
@@ -556,6 +577,7 @@ impl CorePipelines {
             build2_layout,
             region_layout,
             sky,
+            life,
         })
     }
 }
@@ -572,7 +594,7 @@ impl RenderCore {
     /// need and off the frame path): only the bricks and buffers are made here.
     pub fn with_pipelines(gpu: &Gpu, renderer: &VoxelRenderer, pipes: &CorePipelines) -> Result<Self> {
         let p = renderer.params();
-        ensure!(pipes.fits(renderer), "these render core pipelines were built for another world layout or effect set");
+        ensure!(pipes.fits(renderer), "these render core pipelines were built for another world layout, effect set or plant drawing");
         renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
@@ -649,7 +671,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.world_layout, Specialization(pipes.spec), &cam_buffer, (&l1.view, &l2.view))?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view))?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
