@@ -1267,6 +1267,19 @@ impl Shared {
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
             done.push((meta, buf, times, latency));
         })?;
+        // ASTRA D4: the picks read with those frames (or between them), each published with
+        // the camera of the frame it read; the newest wins. None while no pointer is set.
+        let width = st.sink.renderer.params().width;
+        let mut picks = Vec::new();
+        st.sink.free_picks(&mut st.free_flight, |_, p, hit| picks.push((p, hit)))?;
+        if st.free_picked.is_some()
+            && let Some((p, hit)) = picks.pop()
+        {
+            let animal = self.free_animal(hit, &p.cam, p.size, p.at, p.radius, width);
+            if let Ok(mut slot) = self.free_pick.lock() {
+                *slot = Some(FreePick { at: p.at, hit, animal });
+            }
+        }
         let n = done.len();
         for (meta, buf, times, latency) in done {
             if let Ok(mut s) = self.stats.lock() {
@@ -1341,6 +1354,7 @@ impl Shared {
         }
         let version = st.sink.renderer.content_version();
         let key = (cam, fs.size, fs.look, version);
+        let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size: fs.size });
         if st.free_drawn != Some(key) {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
@@ -1364,6 +1378,7 @@ impl Shared {
                 cam,
                 size: fs.size,
             };
+            st.free_flight.set_probe(probe);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(fs.size), fs.look, fs.size, upload, meta)?;
             if sub.submitted {
                 if !sub.upload_owed {
@@ -1371,7 +1386,8 @@ impl Shared {
                 }
                 // An owed upload draws again next pass, with the world.
                 st.free_drawn = (!sub.upload_owed).then_some(key);
-                st.free_picked = None;
+                // ASTRA D4: the frame carries the pick under the cursor.
+                st.free_picked = if sub.probed { fs.pointer } else { None };
                 st.sink.frames += 1;
                 if let Ok(mut s) = self.stats.lock() {
                     s.free_wall_ms += sub.wall_ms;
@@ -1384,17 +1400,20 @@ impl Shared {
             }
         }
         if fs.pointer != st.free_picked {
-            st.free_picked = fs.pointer;
-            let pick = match fs.pointer {
-                Some((x, y, radius)) => {
-                    let hit = st.sink.free_surface_at(x, y)?;
-                    let animal = self.free_animal(hit, &cam, fs.size, (x, y), radius, width);
-                    Some(FreePick { at: (x, y), hit, animal })
+            // The pointer moved with nothing to redraw: read the pick off the frame drawn for
+            // this very camera, waiting on nothing (ASTRA D4); handed over by free_deliver.
+            match probe {
+                None => {
+                    st.free_picked = None;
+                    if let Ok(mut p) = self.free_pick.lock() {
+                        *p = None;
+                    }
                 }
-                None => None,
-            };
-            if let Ok(mut p) = self.free_pick.lock() {
-                *p = pick;
+                Some(p) => {
+                    if st.free_drawn == Some(key) && st.sink.free_probe(&mut st.free_flight, p)? {
+                        st.free_picked = fs.pointer;
+                    }
+                }
             }
         }
         Ok(())

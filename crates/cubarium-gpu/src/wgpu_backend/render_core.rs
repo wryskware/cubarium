@@ -1063,10 +1063,7 @@ impl RenderCore {
             self.brick_timing.finish(&mut encoder, t);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.brick_timing.retire();
         gpu.check_alive()?;
         Ok(self.brick_timing.stamps().map(|t| {
@@ -1726,19 +1723,13 @@ impl RenderCore {
             self.timing.finish(&mut encoder, f);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.timing.retire();
         gpu.check_alive()?;
         let refined = {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
+            gpu.wait(None, std::time::Duration::from_secs(10))?;
             let n = {
                 let bytes = slice
                     .get_mapped_range()
@@ -1789,10 +1780,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let bytes = slice
             .get_mapped_range()
             .map_err(|e| anyhow::anyhow!("surface readback: {e:?}"))?;
@@ -1844,10 +1832,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let px = {
             let bytes = slice
                 .get_mapped_range()
@@ -1867,6 +1852,12 @@ impl RenderCore {
     /// The sRGB picture (RGBA8, `COPY_SRC`) the last recorded frame resolves into.
     pub fn resolved(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.srgb.texture)
+    }
+
+    /// The surface output's texture (rgba32u, the last drawn size), for a pick read back
+    /// asynchronously in a frame's own submission (ASTRA D4: [`super::TexelProbe`]).
+    pub fn surface_texture(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.surface.texture)
     }
 
     /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into
