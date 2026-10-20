@@ -24,8 +24,13 @@
 //!
 //! **Structural changes only at the barrier.** Spawn and despawn need the whole world, and
 //! inside the Sim's bio leg any sync point would stall the water overlap. So a body that
-//! leaves the roster mid-tick keeps its entity, marked [`Listed`]`(false)` by the next
-//! scatter, until the barrier despawns it; a row added mid-tick gets its entity there.
+//! leaves the roster mid-tick (a death, a kill, the terrain) is a **pending despawn**: it
+//! keeps its entity, marked [`Listed`]`(false)` by the next scatter, until the barrier
+//! despawns it. A row added mid-tick (a newborn, a hatchling, an emerged adult, a colony
+//! bud) is a **pending spawn**: it has no entity, so the component-mode stages after the
+//! births pass it by, until the barrier spawns it. Ids only rise, so the pending spawns are
+//! exactly the roster's tail past [`IdIndex`]'s last id ([`Bodies::pending_from`]), and the
+//! barrier appends them to the index.
 
 use bevy_ecs::prelude::{Component, Entity, Mut, Resource};
 use bevy_ecs::system::{Query, Res, ResMut, SystemParam, SystemState};
@@ -34,10 +39,12 @@ pub use bevy_ecs::world::World as EcsWorld;
 use cubarium_voxel::World;
 use cubarium_voxel_flora::Flora;
 
+use crate::side::{Kinds, Sides};
 use crate::{Animal, Fauna, FaunaCore, FaunaTick, Senses};
 
 /// A body's identity: its animal id, the key of saves, taps, claims and every keyed draw.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[require(Brain, Sides)]
 pub struct AnimalId(pub u64);
 
 /// A body: today's whole `Animal`, one component for the move (§1: splitting it would change
@@ -96,9 +103,12 @@ pub enum RosterSync {
 /// read/write set that is the bodies. Ported stages take `(&mut FaunaCore, &mut Bodies)`.
 #[derive(SystemParam)]
 pub struct Bodies<'w, 's> {
-    query: Query<'w, 's, (&'static AnimalId, &'static mut Body, &'static mut Listed)>,
+    /// ECS-S7a: each body's side state ([`Sides`]) beside it, for the rules pass.
+    query: Query<'w, 's, (&'static AnimalId, &'static mut Body, &'static mut Listed, &'static mut Sides)>,
     index: Res<'w, IdIndex>,
     sync: ResMut<'w, RosterSync>,
+    /// ECS-S3: the minds ([`Brain`]), beside the bodies (disjoint components).
+    brains: Query<'w, 's, (&'static AnimalId, &'static mut Brain)>,
 }
 
 /// One body's output of a parallel pass ([`Bodies::each_body`]): pushed in order, tagged with
@@ -123,6 +133,14 @@ impl Bodies<'_, '_> {
         *self.sync
     }
 
+    /// **The first id of the pending spawns**: one past the last id with an entity. Every
+    /// roster row from this id on was added since the last barrier and has no entity until
+    /// the next ([`settle`]); every row below it has one (the drivers reconcile before a
+    /// tick). Ids only rise, so this splits the roster in two.
+    pub(crate) fn pending_from(&self) -> u64 {
+        self.index.0.last().map_or(0, |&(id, _)| id + 1)
+    }
+
     /// **Enter roster mode**: gather the components into the roster if they are ahead. The
     /// roster is ahead after it (a roster-mode stage writes rows).
     pub(crate) fn to_roster(&mut self, core: &mut FaunaCore) {
@@ -141,6 +159,19 @@ impl Bodies<'_, '_> {
         *self.sync = RosterSync::ComponentsAhead;
     }
 
+    /// **Read the roster as the frozen view** (ECS-S6): for a stage that reads the bodies only
+    /// from the roster and writes none of them (the cue field, the occupancy windows, the
+    /// remote senses). Gathers the components if they are ahead, after which the two sides are
+    /// equal ([`RosterSync::Fresh`]); otherwise the roster is already current and the state is
+    /// left as it is. Unlike [`Self::to_roster`] it does not mark the roster ahead, so the
+    /// next component-mode stage needs no scatter for it.
+    pub(crate) fn to_frozen(&mut self, core: &mut FaunaCore) {
+        if *self.sync == RosterSync::ComponentsAhead {
+            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather(core) });
+            *self.sync = RosterSync::Fresh;
+        }
+    }
+
     /// The components into the roster rows, in id order: each listed body's entity over the
     /// row of its id. A row with no entity (none mid-tick: rows get entities at the barrier)
     /// is left as it is.
@@ -157,7 +188,7 @@ impl Bodies<'_, '_> {
             if rows[r].id != id {
                 continue;
             }
-            if let Ok((_, body, listed)) = self.query.get(e)
+            if let Ok((_, body, listed, _)) = self.query.get(e)
                 && listed.0
             {
                 rows[r] = body.0;
@@ -167,9 +198,11 @@ impl Bodies<'_, '_> {
     }
 
     /// The roster rows into the components, in id order: each entity whose id has a row takes
-    /// it and is listed; one whose id has none is unlisted. Returns the rows that have no
-    /// entity (none mid-tick; the barrier spawns them).
-    fn scatter(&mut self, core: &FaunaCore) -> usize {
+    /// it and is listed; one whose id has none is unlisted (a pending despawn). The rows past
+    /// the last entity's id are the pending spawns ([`Bodies::pending_from`]): they stay rows
+    /// until the barrier. A row without an entity below that id cannot happen (the drivers
+    /// reconcile before a tick, and ids only rise).
+    fn scatter(&mut self, core: &FaunaCore) {
         let rows = &core.animals;
         let mut r = 0;
         let mut orphans = 0;
@@ -178,7 +211,7 @@ impl Bodies<'_, '_> {
                 orphans += 1;
                 r += 1;
             }
-            let Ok((_, mut body, mut listed)) = self.query.get_mut(e) else {
+            let Ok((_, mut body, mut listed, _)) = self.query.get_mut(e) else {
                 continue;
             };
             if r < rows.len() && rows[r].id == id {
@@ -191,9 +224,20 @@ impl Bodies<'_, '_> {
                 listed.0 = false;
             }
         }
-        orphans += rows.len() - r;
-        debug_assert_eq!(orphans, 0, "a roster row without an entity at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
-        orphans
+        debug_assert_eq!(orphans, 0, "a roster row without an entity below the pending spawns at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
+        debug_assert!(rows[r..].iter().all(|a| a.id >= self.pending_from()), "the pending spawns are the roster's tail");
+    }
+
+    /// ECS-S2: body `id`'s component set to `a`, in component mode: a serial lane's write on
+    /// one body, in id order (determinism rule 3). An unlisted or unknown id is left alone.
+    pub(crate) fn set_body(&mut self, id: u64, a: &Animal) {
+        debug_assert_eq!(*self.sync, RosterSync::ComponentsAhead, "a serial component write outside component mode");
+        if let Some(e) = self.index.get(id)
+            && let Ok((_, mut body, listed, _)) = self.query.get_mut(e)
+            && listed.0
+        {
+            body.0 = *a;
+        }
     }
 
     /// **The component-mode pass** (determinism rules 1, 2 and 5): `each` runs once per listed
@@ -217,7 +261,7 @@ impl Bodies<'_, '_> {
             true
         };
         if serial {
-            for (id, mut body, listed) in self.query.iter_mut() {
+            for (id, mut body, listed, _) in self.query.iter_mut() {
                 if listed.0 {
                     each(&mut body.0, &mut Emit { id: id.0, seq: 0, out: &mut out });
                 }
@@ -231,7 +275,7 @@ impl Bodies<'_, '_> {
                 let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
                 let each = &each;
                 let parts_ref = &parts;
-                self.query.par_iter_mut().for_each(move |(id, mut body, listed)| {
+                self.query.par_iter_mut().for_each(move |(id, mut body, listed, _)| {
                     if listed.0 {
                         parts_ref.scope(|local| each(&mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
                     }
@@ -244,6 +288,279 @@ impl Bodies<'_, '_> {
         out.into_iter().map(|(id, _, t)| (id, t)).collect()
     }
 }
+
+/// **A body's mind** (ECS-S3; plan §3): its controller, on the body's own entity. Every body
+/// entity has one (`AnimalId` requires it); a body without a controller holds `None`.
+///
+/// **Two homes, like the bodies'.** At rest and in roster mode the minds live in
+/// `FaunaCore::controllers` ([`crate::FounderControllers`]): births install a newborn's there,
+/// deaths and edits take them, the colony stage drives its own there, saves read their
+/// memories there in id order. The controller stage moves the due bodies' minds into their
+/// `Brain` for its parallel pass ([`Bodies::minds_in`], [`Bodies::each_mind`]) and back after
+/// ([`Bodies::minds_out`]), in id order both ways: moves of boxes, not copies of minds.
+/// Roster mode's deletion (ECS-S8) leaves them here.
+#[derive(Component, Default)]
+pub struct Brain(pub(crate) Option<Box<dyn crate::Controller>>);
+
+/// The minds [`Bodies::minds_in`] moved into their bodies, for [`Bodies::minds_out`] to bring
+/// back: `(id, entity)` in id order.
+#[must_use = "the minds go back with Bodies::minds_out"]
+pub(crate) struct MindsLent(Vec<(u64, Entity)>);
+
+/// ECS-S3: the controller stage's parallel passes over a given set of bodies, and the minds'
+/// moves.
+impl Bodies<'_, '_> {
+    /// **The minds into their bodies** (plan §3): the controllers of `ids` (id order, distinct)
+    /// move out of `core.controllers` into their bodies' [`Brain`]s, in id order; one whose body
+    /// has no entity (none mid-tick) stays in the table. Pair with [`Bodies::minds_out`].
+    pub(crate) fn minds_in(&mut self, core: &mut FaunaCore, ids: &[u64]) -> MindsLent {
+        cubarium_voxel::voxel_phase!(FaunaSync, {
+            let lent = core.controllers.lend(ids);
+            let mut moved = Vec::with_capacity(lent.len());
+            let mut left = Vec::new();
+            for (id, mind) in lent {
+                let at = self.index.get(id);
+                match at.map(|e| (e, self.brains.get_mut(e))) {
+                    Some((e, Ok((_, mut brain)))) => {
+                        debug_assert!(brain.0.is_none(), "a mind already on body {id}'s entity");
+                        brain.0 = Some(mind);
+                        moved.push((id, e));
+                    }
+                    _ => left.push((id, mind)),
+                }
+            }
+            core.controllers.merge_back(left);
+            MindsLent(moved)
+        })
+    }
+
+    /// **The minds back into the table** ([`Bodies::minds_in`]'s pair), in id order. A mind
+    /// installed in the table meanwhile for the same body wins (none is: nothing runs between
+    /// the two but the stage's pass), and the one in its `Brain` is dropped.
+    pub(crate) fn minds_out(&mut self, core: &mut FaunaCore, moved: MindsLent) {
+        cubarium_voxel::voxel_phase!(FaunaSync, {
+            let mut back = Vec::with_capacity(moved.0.len());
+            for (id, e) in moved.0 {
+                if let Ok((_, mut brain)) = self.brains.get_mut(e)
+                    && let Some(mind) = brain.0.take()
+                {
+                    back.push((id, mind));
+                }
+            }
+            core.controllers.merge_back(back);
+        })
+    }
+
+    /// **The observe pass** (plan §2 row 5): `each` once for each body of `ids` (id order,
+    /// distinct) that has an entity, with its mind's slot in its [`Brain`]; it reads only what
+    /// it captured (frozen data). On the compute pool with `threads > 1`
+    /// (`par_iter_many_unique_mut`, [`JOB_BATCHING`]), else serially in id order. What it
+    /// pushes comes back sorted by `(body id, sequence)`, as [`Bodies::each_body`]'s does.
+    pub(crate) fn each_mind<T, F>(&mut self, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(u64, &mut Option<Box<dyn crate::Controller>>, &mut Emit<'_, T>) + Send + Sync,
+    {
+        let mut out: Vec<(u64, u32, T)> = Vec::new();
+        if Self::serial(threads, ids.len()) {
+            for &id in ids {
+                if let Some(e) = self.index.get(id)
+                    && let Ok((_, mut brain)) = self.brains.get_mut(e)
+                {
+                    each(id, &mut brain.0, &mut Emit { id, seq: 0, out: &mut out });
+                }
+            }
+        } else {
+            #[cfg(feature = "parallel")]
+            {
+                let entities = self.entities_of(ids);
+                Self::init_pool(threads);
+                let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
+                let each = &each;
+                let parts_ref = &parts;
+                self.brains
+                    .par_iter_many_unique_mut(entities)
+                    .batching_strategy(JOB_BATCHING)
+                    .for_each(move |(id, mut brain)| {
+                        parts_ref.scope(|local| each(id.0, &mut brain.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                    });
+                let mut parts = parts;
+                parts.drain_into(&mut out);
+            }
+        }
+        out.sort_unstable_by_key(|&(id, seq, _)| (id, seq));
+        out.into_iter().map(|(id, _, t)| (id, t)).collect()
+    }
+
+    /// **A component-mode pass over some bodies** (the rules, plan §2 row 6): `each` once for
+    /// each listed body of `ids` (id order, distinct), handed the frozen core (whose roster is
+    /// the frozen copy of every body), its id and its own `Body` component to write in place.
+    /// Same determinism as [`Bodies::each_body`]: frozen reads only, outputs sorted by
+    /// `(body id, sequence)`.
+    ///
+    /// **Its own sync, for these bodies only**: the roster is made current first
+    /// ([`Bodies::to_frozen`]: a gather if the components are ahead); when the roster was ahead,
+    /// each of these bodies takes its roster row into its component inside the pass, before
+    /// `each`; after the pass their components are gathered back into their rows. The roster
+    /// is current at the end, and the state says whether the other bodies' components are too
+    /// ([`RosterSync::Fresh`]) or left to the next full scatter ([`RosterSync::RosterAhead`]).
+    /// So a pass over the due bodies costs a copy of each of those in the pass and one after,
+    /// not two of the whole roster. A caller that then writes rows enters roster mode.
+    pub(crate) fn each_lent<T, F>(&mut self, core: &mut FaunaCore, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(&FaunaCore, u64, &mut Animal, &mut Sides, &mut Emit<'_, T>) + Send + Sync,
+    {
+        // After a gather (or when fresh) every component equals its row already.
+        let stale = *self.sync == RosterSync::RosterAhead;
+        self.to_frozen(core);
+        // ECS-S7a: the side entries written since the last sync into their components, so each
+        // decision's own `Sides` is current; the table stays the frozen copy the pass reads.
+        cubarium_voxel::voxel_phase!(FaunaSync, { self.scatter_sides(core, false) });
+        let mut out: Vec<(u64, u32, T)> = Vec::new();
+        {
+            let fz: &FaunaCore = core;
+            // One body: its row into its component if the roster was ahead, then `each`.
+            let one = |id: u64, body: &mut Animal, listed: &mut Listed, sides: &mut Sides, out: &mut Emit<'_, T>| {
+                if stale {
+                    let Ok(r) = fz.animals.binary_search_by_key(&id, |a| a.id) else {
+                        if listed.0 {
+                            listed.0 = false;
+                        }
+                        return;
+                    };
+                    *body = fz.animals[r];
+                    if !listed.0 {
+                        listed.0 = true;
+                    }
+                }
+                if listed.0 {
+                    each(fz, id, body, sides, out);
+                }
+            };
+            if Self::serial(threads, ids.len()) {
+                for &id in ids {
+                    if let Some(e) = self.index.get(id)
+                        && let Ok((_, mut body, mut listed, mut sides)) = self.query.get_mut(e)
+                    {
+                        one(id, &mut body.0, &mut listed, &mut sides, &mut Emit { id, seq: 0, out: &mut out });
+                    }
+                }
+            } else {
+                #[cfg(feature = "parallel")]
+                {
+                    let entities = self.entities_of(ids);
+                    Self::init_pool(threads);
+                    let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
+                    let one = &one;
+                    let parts_ref = &parts;
+                    self.query
+                        .par_iter_many_unique_mut(entities)
+                        .batching_strategy(JOB_BATCHING)
+                        .for_each(move |(id, mut body, mut listed, mut sides)| {
+                            parts_ref.scope(|local| one(id.0, &mut body.0, &mut listed, &mut sides, &mut Emit { id: id.0, seq: 0, out: local }));
+                        });
+                    let mut parts = parts;
+                    parts.drain_into(&mut out);
+                }
+            }
+        }
+        cubarium_voxel::voxel_phase!(FaunaSync, { self.gather_rows(core, ids) });
+        out.sort_unstable_by_key(|&(id, seq, _)| (id, seq));
+        out.into_iter().map(|(id, _, t)| (id, t)).collect()
+    }
+
+    /// The listed components of `ids` (id order) into their roster rows: [`Bodies::gather`]
+    /// for these bodies only, the same forward merge-join over the roster and [`IdIndex`].
+    fn gather_rows(&self, core: &mut FaunaCore, ids: &[u64]) {
+        let rows = &mut core.animals;
+        let index = &self.index.0;
+        let (mut r, mut k) = (0, 0);
+        for &id in ids {
+            while r < rows.len() && rows[r].id < id {
+                r += 1;
+            }
+            while k < index.len() && index[k].0 < id {
+                k += 1;
+            }
+            if r == rows.len() || k == index.len() {
+                break;
+            }
+            if rows[r].id != id || index[k].0 != id {
+                continue;
+            }
+            if let Ok((_, body, listed, _)) = self.query.get(index[k].1)
+                && listed.0
+            {
+                rows[r] = body.0;
+            }
+        }
+    }
+
+    /// **The side sync's scatter** (ECS-S7a): every side entry written since the last sync into
+    /// its body's component, the dirty kinds only, in id order. An id with no entity is kept
+    /// dirty for the barrier, or with `prune` (the barrier, after the structural sync: every
+    /// roster row has an entity) dropped from the table — a body that had none, or none at all.
+    pub(crate) fn scatter_sides(&mut self, core: &mut FaunaCore, prune: bool) {
+        for (id, kinds) in core.side.take_dirty() {
+            match self.index.get(id).map(|e| self.query.get_mut(e)) {
+                Some(Ok((_, _, _, mut sides))) => sides.refresh(&core.side, id, kinds),
+                _ if prune => core.side.forget(id),
+                _ => core.side.remark(id, kinds),
+            }
+        }
+    }
+
+    /// **The side sync's copy back** (ECS-S7a): after the rules pass, each decision's touched
+    /// kinds of its own component into the table, in id order (`back` is in id order), before
+    /// the claims. Unmarked: the components hold them.
+    pub(crate) fn sides_back(&self, core: &mut FaunaCore, back: &[(u64, Kinds)]) {
+        cubarium_voxel::voxel_phase!(FaunaSync, {
+            for &(id, kinds) in back {
+                if kinds != 0
+                    && let Some(e) = self.index.get(id)
+                    && let Ok((_, _, _, sides)) = self.query.get(e)
+                {
+                    sides.back(&mut core.side, id, kinds);
+                }
+            }
+        })
+    }
+
+    /// Whether a pass over `n` bodies runs serially: one thread, one body, or no `parallel`.
+    fn serial(threads: usize, n: usize) -> bool {
+        #[cfg(feature = "parallel")]
+        {
+            threads <= 1 || n <= 1
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = (threads, n);
+            true
+        }
+    }
+
+    /// The entities of `ids` that have one, as the unique set a parallel pass takes.
+    #[cfg(feature = "parallel")]
+    fn entities_of(&self, ids: &[u64]) -> bevy_ecs::entity::UniqueEntityVec {
+        let set: std::collections::BTreeSet<Entity> = ids.iter().filter_map(|&id| self.index.get(id)).collect();
+        bevy_ecs::entity::UniqueEntityVec::from(set)
+    }
+
+    /// The compute pool, made with `threads` workers if no one has made it yet.
+    #[cfg(feature = "parallel")]
+    fn init_pool(threads: usize) {
+        bevy_tasks::ComputeTaskPool::get_or_init(|| bevy_tasks::TaskPoolBuilder::new().num_threads(threads).build());
+    }
+}
+
+/// The batching of [`Bodies::each_mind`] and [`Bodies::each_lent`]: one body's observation or
+/// decision can cost many another's (a flyer's fan, a pack tactic), so several batches per
+/// worker even that out as workers come free, at least two bodies a batch (the controller
+/// stage's old job split, four jobs a worker of at least two bodies).
+#[cfg(feature = "parallel")]
+const JOB_BATCHING: bevy_ecs::batching::BatchingStrategy =
+    bevy_ecs::batching::BatchingStrategy { batch_size_limits: 2..usize::MAX, batches_per_thread: 4 };
 
 /// **The animal layer as a system parameter**: the core and the bodies, the union of the
 /// stages' bundles. The Sim's bio systems take it; the owner's drivers run the same calls on
@@ -345,10 +662,12 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
             .collect()
     };
     let mut index = Vec::with_capacity(rows.len());
+    let mut gone = Vec::new();
     let mut k = 0;
     for (id, fresh) in rows {
         while k < old.len() && old[k].0 < id {
             world.despawn(old[k].1);
+            gone.push(old[k].0);
             k += 1;
         }
         match fresh {
@@ -357,15 +676,24 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
                 k += 1;
             }
             Some(a) => {
-                let e = world.spawn((AnimalId(id), Body(a), Listed(true))).id();
+                // ECS-S7a: a new entity takes the side entries its id has in the table.
+                let sides = world.resource::<FaunaCore>().side.sides_of(id);
+                let e = world.spawn((AnimalId(id), Body(a), Listed(true), sides)).id();
                 index.push((id, e));
             }
         }
     }
-    for &(_, e) in &old[k..] {
+    for &(id, e) in &old[k..] {
         world.despawn(e);
+        gone.push(id);
     }
     world.resource_mut::<IdIndex>().0 = index;
+    // ECS-S7a: a despawned body's side state goes with it — its component with the entity, its
+    // table entries here.
+    let mut core = world.resource_mut::<FaunaCore>();
+    for id in gone {
+        core.side.forget(id);
+    }
     true
 }
 
@@ -387,6 +715,9 @@ fn settle_inner(world: &mut EcsWorld) {
             *p.bodies.sync = RosterSync::Fresh;
         });
     }
+    // ECS-S7a: the side entries written since the last sync into their components; an id
+    // without an entity now has no body, and its entries go.
+    with_param(world, |p| p.bodies.scatter_sides(&mut p.core, true));
 }
 
 /// Run `f` on the world's [`FaunaParam`], through the cached state.
@@ -401,8 +732,11 @@ pub(crate) fn with_param<R>(world: &mut EcsWorld, f: impl FnOnce(&mut FaunaParam
 /// the sync state and the parameter cache.
 pub(crate) fn world_of(core: FaunaCore) -> EcsWorld {
     let mut world = EcsWorld::new();
-    let bodies: Vec<(AnimalId, Body, Listed)> =
-        core.animals.iter().map(|a| (AnimalId(a.id), Body(*a), Listed(true))).collect();
+    let mut core = core;
+    // ECS-S7a: each body's side state from the table, which is then current (nothing dirty).
+    let _ = core.side.take_dirty();
+    let bodies: Vec<(AnimalId, Body, Listed, Sides)> =
+        core.animals.iter().map(|a| (AnimalId(a.id), Body(*a), Listed(true), core.side.sides_of(a.id))).collect();
     let ids: Vec<u64> = core.animals.iter().map(|a| a.id).collect();
     let entities: Vec<Entity> = world.spawn_batch(bodies).collect();
     world.insert_resource(IdIndex(ids.into_iter().zip(entities).collect()));
@@ -442,9 +776,56 @@ impl Fauna {
         reconcile(&mut self.ecs)
     }
 
+    /// ECS-S2, for tests: `f` on the core and the bodies as one stage would have them (the
+    /// structure reconciled first), then back in roster mode, so the test reads the roster.
+    #[cfg(test)]
+    pub(crate) fn in_stage<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        with_param(&mut self.ecs, |p| {
+            let r = f(&mut p.core, &mut p.bodies);
+            p.bodies.to_roster(&mut p.core);
+            r
+        })
+    }
+
     /// The barrier ([`settle`]): what a driver runs after a tick.
     pub fn settle(&mut self) {
         settle(&mut self.ecs)
+    }
+
+    /// ECS-S3: run one stage `f` on this layer's core and bodies, between the structural sync
+    /// ([`reconcile`]) and the barrier ([`settle`]): a stage run outside a tick (the dry
+    /// teachers' copy, tests).
+    pub(crate) fn with_parts<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        let out = with_param(&mut self.ecs, |p| f(&mut p.core, &mut p.bodies));
+        settle(&mut self.ecs);
+        out
+    }
+
+    /// ECS-S3: the core out of its owner (after the barrier, so the roster is current).
+    pub(crate) fn into_core(mut self) -> FaunaCore {
+        settle(&mut self.ecs);
+        self.ecs.remove_resource::<FaunaCore>().expect("the owner's world holds its core")
+    }
+
+    /// Run one stage function on the owner's core and bodies (tests): the entity set
+    /// reconciled with the roster first ([`reconcile`]); the stage syncs the bodies itself.
+    #[cfg(test)]
+    pub(crate) fn with_bodies<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        with_param(&mut self.ecs, |p| f(&mut p.core, &mut p.bodies))
+    }
+
+    /// ECS-S7a: whether every body's side component holds its table entries, and the table has
+    /// no entry of an id without a body — the end-of-tick invariant of the side state.
+    pub fn sides_agree(&mut self) -> bool {
+        let mut q = self.ecs.query::<(&AnimalId, &Sides)>();
+        let index = self.ecs.resource::<IdIndex>().0.clone();
+        let core = self.core();
+        let comps = index.iter().all(|&(id, e)| q.get(&self.ecs, e).is_ok_and(|(_, s)| s.agrees(&core.side, id)));
+        let ids: std::collections::BTreeSet<u64> = core.side.ids().collect();
+        comps && ids.iter().all(|&id| index.binary_search_by_key(&id, |&(k, _)| k).is_ok())
     }
 
     /// Whether every body's component equals its roster row, every entity is listed, and the

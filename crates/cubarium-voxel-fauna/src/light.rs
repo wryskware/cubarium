@@ -325,7 +325,7 @@ pub(crate) fn naive(fauna: &FaunaCore, id: u64, founder: crate::Founder) -> bool
     let cfg = fauna.config.light;
     let c = BeaconKind::Lure.class_seen(&cfg, fauna.config.founder(founder).senses.nir);
     let innate = if c == NIR { cfg.nir_innate } else { cfg.cyan_innate };
-    fauna.percepts.get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
+    fauna.side.percepts.get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
 }
 
 /// The level a beacon of `contrast` is received at `d` metres (module note).
@@ -934,7 +934,7 @@ const MAX_LIGHT_RAYS: usize = 4;
 pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, daylight: f64) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaLight);
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return };
     let table = fauna.config.founder(founder).senses;
     if !(table.light_m > 0.0) && !(table.loom_m > 0.0) {
@@ -978,8 +978,12 @@ pub(crate) fn warm_beacons(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &Flo
         }
     });
     if reads {
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
         let full = fauna.config.scent.nectar_full;
         fauna.beacons.refresh(view, fv, full);
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBeacons, at, false);
     }
 }
 
@@ -995,7 +999,7 @@ pub(crate) fn light_due_of(fauna: &FaunaCore, p: Option<&crate::Percept>, a: &An
 /// body with no light sense or no eye. The v3 observation reads it for a body whose
 /// reflexes do not refresh its record ([`crate::observe_v3`]).
 pub(crate) fn light_reading(fauna: &FaunaCore, a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
-    light_reading_of(fauna, fauna.percepts.get(&a.id), a, view, daylight)
+    light_reading_of(fauna, fauna.side.percepts.get(&a.id), a, view, daylight)
 }
 
 /// [`light_reading`] with body `a`'s record `own` as it now stands (FAUNA-PAR: a decision's
@@ -1157,7 +1161,7 @@ enum Inspection {
 /// `visit_m` of it: begun now (counted), going on, or failed after `visit_s` (marked and
 /// counted).
 fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return Inspection::Going };
     let cfg = fauna.config.light;
     let tick = fauna.tick;
@@ -1247,7 +1251,7 @@ pub(crate) fn steer_flyer_own(
     asked: Actions,
     asked_lift: f64,
 ) -> Option<(Actions, f64)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;
@@ -1466,7 +1470,7 @@ pub(crate) fn steer_glow_own(
     asked: Actions,
     fungal: Option<f64>,
 ) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let table = phys.senses;
@@ -1557,7 +1561,7 @@ fn reset_glow_approach(fauna: &mut Own<'_>) {
 /// Whether the body `id` is drawn to a lure now — inspecting one, or with a lure its
 /// brightest still beacon (the lure-kill readout).
 pub(crate) fn drawn_to_lure(fauna: &FaunaCore, id: u64) -> bool {
-    drawn_to_lure_of(fauna.percepts.get(&id))
+    drawn_to_lure_of(fauna.side.percepts.get(&id))
 }
 
 /// [`drawn_to_lure`] on the body's record `p` as it now stands.

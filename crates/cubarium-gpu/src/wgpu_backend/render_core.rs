@@ -337,6 +337,8 @@ pub struct RenderCore {
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
     mesh_stale: MeshStale,
+    /// RC-LOD: the mesh primary's far-zoom shading cap.
+    shade_cap: super::mesh_core::ShadeCap,
     /// WATER-RASTER: the water layer, whether the last frame drew the water, and whether the
     /// water's depth output reads "none" everywhere (cleared with the water off).
     water_layer: super::mesh_core::water::WaterLayer,
@@ -870,6 +872,7 @@ impl RenderCore {
             mesh_pipes,
             mesh: None,
             mesh_stale: MeshStale::Fresh,
+            shade_cap: super::mesh_core::ShadeCap::default(),
             water_layer,
             drew_water: false,
             water_none: false,
@@ -1032,6 +1035,12 @@ impl RenderCore {
 
     pub fn sky_look(&self) -> SkyLook {
         self.sky_look
+    }
+
+    /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
+    /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
+    pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
+        self.shade_cap = cap;
     }
 
     /// Forget last frame's view: the next frame's motion is zero.
@@ -1262,6 +1271,7 @@ impl RenderCore {
                 2 => stamp(e, 12),
                 _ => {}
             };
+            mesh.set_shade_cap(self.shade_cap);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, &inner)?;
         } else {
             stamp(encoder, 11);
@@ -1330,6 +1340,7 @@ impl RenderCore {
                 depth: &t.depth.view,
                 surface: &t.surface.view,
             };
+            self.life.set_plant_lod(self.shade_cap.plants_under_px);
             self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
         } else {
             stamp(encoder, 4);

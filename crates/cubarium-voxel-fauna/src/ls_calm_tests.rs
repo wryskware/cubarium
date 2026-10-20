@@ -18,7 +18,7 @@ const FG: Founder = Founder::Browser;
 /// Whether body `me` reads threat `id` in its record now as pressing.
 fn pressing_of(f: &Fauna, me: u64, id: u64) -> bool {
     let a = animal(f, me);
-    let p = f.percepts.get(&me).expect("a record");
+    let p = f.side.percepts.get(&me).expect("a record");
     crate::vigil::threat_readout(&f.config, &a, p, f.tick, RING, VOXEL_M)
         .into_iter()
         .find(|t| t.0 == id)
@@ -28,11 +28,11 @@ fn pressing_of(f: &Fauna, me: u64, id: u64) -> bool {
 
 /// Body `me`'s track of body `id`.
 fn track_mut(f: &mut Fauna, me: u64, id: u64) -> &mut Track {
-    f.percepts.get_mut(&me).expect("a record").tracks.iter_mut().find(|t| t.known && t.id == id).expect("a track of it")
+    f.side.percepts.get_mut(&me).expect("a record").tracks.iter_mut().find(|t| t.known && t.id == id).expect("a track of it")
 }
 
 fn kicked(f: &Fauna, me: u64) -> bool {
-    f.ls_teach.get(&me).is_some_and(|t| t.kick)
+    f.side.ls_teach.get(&me).is_some_and(|t| t.kick)
 }
 
 fn pos(f: &Fauna, id: u64) -> (f64, f64) {
@@ -219,7 +219,7 @@ fn keep_case(seed: u64, keep: Option<f64>, dist: f64, walking: bool, kin_dz: Opt
         act,
         away: act.is_some_and(|a| a.forward > 0.0 && bearing_off(&f, adult, pos(&f, vh)).abs() > std::f64::consts::FRAC_PI_2),
         at_kin: kin.map(|k| act.is_some_and(|a| heads_toward(&f, adult, a, pos(&f, k)))),
-        on_hound: f.ls_teach.get(&adult).and_then(|t| t.subject.body()) == Some(vh),
+        on_hound: f.side.ls_teach.get(&adult).and_then(|t| t.subject.body()) == Some(vh),
     }
 }
 

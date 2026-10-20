@@ -961,7 +961,7 @@ fn foray_scene(count: usize, lift: f64) -> (World, Flora, Fauna, u64) {
             modes: crate::perception::SIGHT, x, z: LANE_Z, y_m: SURFACE_M + lift,
             tick: fauna.tick, ..Default::default() }
     }).collect();
-    let p = fauna.percepts.entry(sp).or_default();
+    let p = fauna.side.percepts.entry(sp).or_default();
     p.n = tracks.len() as u8;
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     (world, flora, fauna, sp)
@@ -994,7 +994,7 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
         let (world, flora, mut fauna, sp) = foray_scene(count, lift);
         fauna.config.founders[SP.index()].catch_bellwings = enabled;
         fauna.config.founders[SP.index()].catch_gain_min = gain;
-        if !seen { fauna.percepts.get_mut(&sp).unwrap().n = 0; }
+        if !seen { fauna.side.percepts.get_mut(&sp).unwrap().n = 0; }
         let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
         assert!(crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).is_none());
     }

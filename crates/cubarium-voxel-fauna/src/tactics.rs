@@ -1870,7 +1870,7 @@ pub(crate) fn tactic(
                 mem.vel = [0.0, 0.0];
             }
             fauna.hounds.insert(id, mem);
-            fauna.percepts.entry(id).or_default().set_focus(tid, now);
+            fauna.side.percepts.entry(id).or_default().set_focus(tid, now);
             if mem.committed {
                 let s = assess_of(fauna, i, tid).map_or(f64::NEG_INFINITY, |p| p.assess.value);
                 let stalled = now.saturating_sub(mem.progress_tick) as f64 * DT;
@@ -2029,7 +2029,7 @@ pub(crate) fn tactic(
                 mm.progress_tick = now;
                 mm.last = [p.track.x, p.track.z];
                 mm.last_tick = p.track.tick;
-                fauna.percepts.entry(id).or_default().set_focus(p.track.id, now);
+                fauna.side.percepts.entry(id).or_default().set_focus(p.track.id, now);
             } else if !p.assess.in_group && p.assess.value >= tac.commit_value {
                 // A lone prey worth it: stalk it (committed: it is the hunt).
                 commit(fauna, i, own, &p, &tac);
@@ -2161,7 +2161,7 @@ fn commit(fauna: &mut FaunaCore, i: usize, own: u64, p: &Pick, tac: &Tactics) {
         mm.last_tick = p.track.tick;
         mm.vel = [0.0, 0.0];
     }
-    fauna.percepts.entry(a.id).or_default().set_focus(p.track.id, now);
+    fauna.side.percepts.entry(a.id).or_default().set_focus(p.track.id, now);
     let call = call_kind(fauna, i, HUNT_CUE);
     if call > 0 {
         fauna.hound_teach.entry(a.id).or_default().call = call;

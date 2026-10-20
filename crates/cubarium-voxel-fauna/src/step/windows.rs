@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Whether body `a` is sampled at its **first** controller sampling this tick, the one
+/// whose prior-interval feedback is cleared: a free, awake founder whose age is its
+/// manifest's cadence (so it is due: [`controllers`]' filter, without the dry-run's `only`).
+fn first_sampling(config: &crate::FaunaConfig, a: &Animal) -> bool {
+    let Some(founder) = a.founder else { return false };
+    a.state != State::Asleep
+        && a.attached.is_none()
+        && a.age_ticks % founder.manifest().cadence_ticks() == 0
+        && a.age_ticks == config.manifest(founder).cadence_ticks()
+}
+
+/// Step 4, before the windows: **the first sampling's feedback is zero**.
+///
+/// "Initial intake/loss/motion feedback is zero" (the plan's manifest rules). The ticks
+/// before a body's *first* sampling are not an interval it acted in: it held nothing, so
+/// there is nothing to report back about an action, and the upkeep it paid while standing
+/// there is not feedback. Clear the accumulator before the first observation is built.
+///
+/// This was invisible until P2-C. A founder used to arrive with a full reserve, so those
+/// ticks' maintenance came out of the reserve, `structural_loss` was never incremented, and
+/// channel 3 read zero by accident. A hungry founder pays upkeep out of its structure from
+/// tick one (P2-T finding 3).
+///
+/// ECS-S6, **in component mode**: each body clears its own feedback from its own state and
+/// the frozen config ([`Bodies::each_body`]); nothing is handed to an apply. It runs only on a
+/// tick where the roster holds such a body (a body's first sampling comes once, so most ticks
+/// skip it and its mode switch). A body's feedback is read only by its own observation and
+/// the rules after it, never by the windows or the field, so clearing it before them, and
+/// before the dry-run teachers' copy is taken (`crate::dry::before`, which then carries it),
+/// is what clearing it inside the stage was.
+pub(crate) fn first_feedback(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>) {
+    let config: &crate::FaunaConfig = &fauna.config;
+    if !fauna.animals.iter().any(|a| first_sampling(config, a)) {
+        return;
+    }
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // A field reset per body: one thread does it faster than the pool's split would.
+    let _: Vec<(u64, ())> = bodies.each_body(1, |a, _| {
+        if first_sampling(config, a) {
+            a.founder_state.feedback = IntervalFeedback::default();
+        }
+    });
+}
+
 /// Step 3: the **controller stage** — sample every founder whose controller period is
 /// due, consume its prior-interval feedback into the observation, and hold the resolved
 /// actions until the next sampling.
@@ -23,6 +68,7 @@ use super::*;
 /// decided again after, serially, in body order. The world does not depend on `threads`.
 pub(crate) fn controllers(
     fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     view: &VoxelView<'_>,
     flora: &Flora,
     mut senses: Option<&mut crate::Senses>,
@@ -64,25 +110,8 @@ pub(crate) fn controllers(
     if due.is_empty() {
         return;
     }
-    // "Initial intake/loss/motion feedback is zero" (the plan's manifest rules).
-    // The ticks before a body's *first* sampling are not an interval it acted in:
-    // it held nothing, so there is nothing to report back about an action, and the
-    // upkeep it paid while standing there is not feedback. Clear the accumulator
-    // before the first observation is built.
-    //
-    // This was invisible until P2-C. A founder used to arrive with a full reserve,
-    // so those ticks' maintenance came out of the reserve, `structural_loss` was
-    // never incremented, and channel 3 read zero by accident. A hungry founder pays
-    // upkeep out of its structure from tick one (P2-T finding 3).
-    //
-    // A body's feedback is read only by its own observation, so every due body's is
-    // cleared here, before any observation.
-    for &i in &due {
-        let founder = fauna.animals[i].founder.expect("a due founder");
-        if fauna.animals[i].age_ticks == fauna.config.manifest(founder).cadence_ticks() {
-            fauna.animals[i].founder_state.feedback = IntervalFeedback::default();
-        }
-    }
+    // ECS-S6: a due body's first-sampling feedback was cleared before the stage
+    // ([`first_feedback`], in component mode); nothing here writes a body.
     let fv = flora.view();
     let full_observation: Vec<bool> = fauna.animals.iter().map(|a| !fauna.controllers.taste_only(a.id)).collect();
     // Contract v3: which due bodies' v3 blocks are encoded — a controller that reads them
@@ -162,6 +191,7 @@ pub(crate) fn controllers(
 
     observe_and_decide(
         fauna,
+        bodies,
         view,
         flora,
         &fv,

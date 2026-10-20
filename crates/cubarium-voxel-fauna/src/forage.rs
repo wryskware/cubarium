@@ -137,7 +137,7 @@ pub(crate) fn note_bite(fauna: &mut FaunaCore, i: usize, phys: &FounderPhysiolog
         return;
     }
     let q = offer(a, phys, food, period_s, effort, stock);
-    if let Some(p) = fauna.forage.get_mut(&a.id) {
+    if let Some(p) = fauna.side.forage.get_mut(&a.id) {
         p.offer += q;
         p.bites += 1;
         if key.is_some() {
@@ -158,7 +158,7 @@ pub(crate) fn leave(fauna: &mut FaunaCore, i: usize, actions: Actions, ring: f64
 pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: f64) -> Option<Actions> {
     use crate::own::side;
     let tc = fauna.config.teachers;
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let id = a.id;
     let now = fauna.tick;
@@ -305,13 +305,13 @@ impl FaunaCore {
     /// LS-ROAM: body `id`'s remembered intake while foraging (fractions of its fill rate),
     /// if it keeps one ([`crate::FounderPhysiology::give_up_vs_memory`]).
     pub fn forage_memory(&self, id: u64) -> Option<f64> {
-        self.forage.get(&id).and_then(|p| p.memory)
+        self.side.forage.get(&id).and_then(|p| p.memory)
     }
 
     /// FORAGE-LEAVE: the stays under way, `(id, seconds on the patch so far, trailing offer)`.
     pub fn forage_stays(&self) -> Vec<(u64, f64, Option<f64>)> {
         let mut v: Vec<_> = self
-            .forage
+            .side.forage
             .iter()
             .filter_map(|(&id, p)| p.stay.map(|s| (id, self.tick.saturating_sub(s.since) as f64 * DT, s.rate)))
             .collect();

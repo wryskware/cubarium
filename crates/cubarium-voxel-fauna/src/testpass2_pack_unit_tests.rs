@@ -126,7 +126,7 @@ fn the_herd_shun_takes_armoured_kin_within_herd_shun_m_and_no_other() {
     assert!(hk.members_to_open(adult, adult, 0).is_some_and(|n| n > 1), "fixture: an adult is armour");
     assert_eq!(hk.members_to_open(0.2 * adult, adult, 0), Some(1), "fixture: the juvenile is soft");
     let now = fauna.tick;
-    fauna.percepts.entry(kin[3]).or_default().vigil.opened_until = now + 1000;
+    fauna.side.percepts.entry(kin[3]).or_default().vigil.opened_until = now + 1000;
     drop_target(&mut fauna, &world, own, target);
     assert!(shunned(&fauna, own, target), "the target");
     assert!(shunned(&fauna, own, kin[0]), "the armoured adult within herd_shun_m");

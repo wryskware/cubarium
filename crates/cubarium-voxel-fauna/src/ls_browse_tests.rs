@@ -255,7 +255,7 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
     let phys = *cfg.founder(LS);
     let period = LS.manifest().controller_period_s;
     let full = offer(&fauna.animals[i], &phys, Food::Foliage, period, 1.0, stock);
-    fauna.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() });
+    fauna.side.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() });
     let k = phys.bite_half_stock_for(Food::Foliage);
     let limit = 200_000;
     for _ in 0..limit {

@@ -264,7 +264,7 @@ mod walled {
         let teachers = f.config.teachers;
         f.controllers.set(id, crate::heuristic(SP, teachers));
         let host = crate::larva::LarvaHost::Stand(flora.view().stand_at(site).expect("the stand").id);
-        let m = f.tree_checks.entry(id).or_default();
+        let m = f.side.tree_checks.entry(id).or_default();
         m.aim = Some(host);
         m.aim_since = since;
         id
@@ -297,7 +297,7 @@ fn a_check_walk_that_never_arrives_is_given_up_within_its_walking_bound() {
     let mut f = Fauna::new(config());
     f.set_births_enabled(false);
     let id = checker(&mut f, &w, &flora, site, 0);
-    let host = f.tree_checks[&id].aim.expect("aimed");
+    let host = f.side.tree_checks[&id].aim.expect("aimed");
     let (bound, period) = (bound_s(&f, id), period_s(&f));
     let mut set_out = None;
     let mut gave_up = None;
@@ -306,7 +306,7 @@ fn a_check_walk_that_never_arrives_is_given_up_within_its_walking_bound() {
         if set_out.is_none() && f.steer_of(id) == Some(Steer::Check) {
             set_out = Some(k);
         }
-        if f.tree_checks.get(&id).is_some_and(|m| m.aim != Some(host)) {
+        if f.side.tree_checks.get(&id).is_some_and(|m| m.aim != Some(host)) {
             gave_up = Some(k);
             break;
         }
@@ -335,7 +335,7 @@ fn a_check_walk_left_off_longer_than_its_bound_starts_afresh() {
     f.set_births_enabled(false);
     let id = checker(&mut f, &w, &flora, site, 0);
     let (bound, period) = (bound_s(&f, id), period_s(&f));
-    let host = f.tree_checks[&id].aim.expect("aimed");
+    let host = f.side.tree_checks[&id].aim.expect("aimed");
     let mut first = None;
     for _ in 0..ticks(0.25 * bound) {
         f.step_with(&w, &mut flora, 1);
@@ -362,7 +362,7 @@ fn a_check_walk_left_off_longer_than_its_bound_starts_afresh() {
         }
     }
     let again = again.expect("it checks again");
-    let m = &f.tree_checks[&id];
+    let m = &f.side.tree_checks[&id];
     assert_eq!(m.aim, Some(host), "the same tree");
     assert!(m.aim_since >= resumed, "its clock starts afresh: set out at {} (resumed at {resumed}, checked at {again})", m.aim_since);
     assert!(((again - m.aim_since) as f64) * DT <= 2.0 * period, "at the sample it checked again");

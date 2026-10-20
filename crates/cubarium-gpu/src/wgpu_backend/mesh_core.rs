@@ -174,6 +174,48 @@ pub struct CoreTargets<'a> {
     pub final_: &'a wgpu::TextureView,
 }
 
+/// RC-LOD (`design/render-architecture-2026-10-20.md` §1.5): the far-zoom cap on the extra
+/// shade pass. Where a face texel spans fewer than `under_px` pixels at a pixel's main texel,
+/// the pixel shades at most `texels` distinct texels (those with the most samples, its main
+/// texel first); its other samples take the colour of the nearest texel shaded or reused on
+/// the same face plane. Texels a neighbouring pixel shaded as its main texel are reused as
+/// before and cost nothing. `texels` 0 is no cap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadeCap {
+    pub texels: u32,
+    pub under_px: f32,
+    /// Where no texel on the same face plane is coloured, take the nearest coloured texel of
+    /// another face instead of shading (a hard cap; off shades it).
+    pub any_face: bool,
+    /// The plant pass's LOD: where a plant cell's face texels span fewer than this many
+    /// pixels, the cell is shaded as one box, one texel a face (the texel its first sample in
+    /// the pixel met), instead of each texel its samples met. 0 is off.
+    pub plants_under_px: f32,
+}
+
+impl ShadeCap {
+    /// No cap: every distinct texel shaded (MESH-PRIMARY's picture).
+    pub const OFF: Self = Self { texels: 0, under_px: 0.0, any_face: false, plants_under_px: 0.0 };
+
+    fn immediates(self) -> [f32; 4] {
+        [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), 0.0]
+    }
+}
+
+impl Default for ShadeCap {
+    /// Three texels where a texel is under one pixel, a fourth from the nearest coloured
+    /// texel; the plants' one box off. RC-LOD's measure (1080p, life, water and sky on, against
+    /// uncapped): mean 0.06/255, p99 1 at e-far and 0.10, p99 2 at 512^2 far. §1.5's two
+    /// texels give p99 5 at 512^2 far (terrain alone), and the plants' one box under one pixel
+    /// p99 8 there: both past its bound (mean 0.5, p99 4).
+    fn default() -> Self {
+        Self { texels: 3, under_px: 1.0, any_face: true, plants_under_px: 0.0 }
+    }
+}
+
+/// The extra pass's immediate block (`msCap`).
+pub(crate) const CAP_IMMEDIATES: u32 = 16;
+
 struct Cap {
     top: u32,
     positions: Option<wgpu::Buffer>,
@@ -209,6 +251,8 @@ pub struct MeshCore {
     resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
     cap: Option<Cap>,
+    /// RC-LOD: the far-zoom cap on the extra pass.
+    shade_cap: ShadeCap,
     timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
@@ -386,6 +430,69 @@ fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
         }
     }
     all_out == 0
+}
+
+/// The laps of the ring (`k`: x in `k w .. (k + 1) w`) the view can see of a world `w x h x d`,
+/// widened by `margin` voxels every way, within the laps the mesh draws (`-LAPS .. LAPS`): the
+/// x range of the view's frustum (its near and far planes the rays' ends) cut by the world's
+/// slab (y in 0..h, z in 0..d), exactly, from the vertices of that convex polytope. The mesh
+/// raster and the life passes both draw these (RC-LOD, §1.4).
+pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Range<i32> {
+    let m = &view.view_proj;
+    let row = |r: usize| ([f64::from(m[0][r]), f64::from(m[1][r]), f64::from(m[2][r])], f64::from(m[3][r]));
+    let (x, y, z, ww) = (row(0), row(1), row(2), row(3));
+    let add = |a: ([f64; 3], f64), b: ([f64; 3], f64), s: f64| ([a.0[0] + s * b.0[0], a.0[1] + s * b.0[1], a.0[2] + s * b.0[2]], a.1 + s * b.1);
+    let (m, hm, dm) = (f64::from(margin), f64::from(h + margin), f64::from(d + margin));
+    // Half-spaces a.p + b >= 0: the frustum's six, then the slab's four.
+    let mut planes = [
+        add(ww, x, 1.0),
+        add(ww, x, -1.0),
+        add(ww, y, 1.0),
+        add(ww, y, -1.0),
+        z,
+        add(ww, z, -1.0),
+        ([0.0, 1.0, 0.0], m),
+        ([0.0, -1.0, 0.0], hm),
+        ([0.0, 0.0, 1.0], m),
+        ([0.0, 0.0, -1.0], dm),
+    ];
+    for (a, b) in &mut planes {
+        let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if n > 0.0 {
+            *a = a.map(|v| v / n);
+            *b /= n;
+        }
+    }
+    let det = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for i in 0..planes.len() {
+        for j in i + 1..planes.len() {
+            for k in j + 1..planes.len() {
+                let (pi, pj, pk) = (planes[i], planes[j], planes[k]);
+                let dt = det(pi.0, pj.0, pk.0);
+                if dt.abs() < 1e-9 {
+                    continue;
+                }
+                // a.p = -b for the three: Cramer's rule.
+                let rhs = [-pi.1, -pj.1, -pk.1];
+                let col = |c: usize| [pi.0[c], pj.0[c], pk.0[c]];
+                let px = det(rhs, col(1), col(2)) / dt;
+                let py = det(col(0), rhs, col(2)) / dt;
+                let pz = det(col(0), col(1), rhs) / dt;
+                if planes.iter().all(|(a, b)| a[0] * px + a[1] * py + a[2] * pz + b >= -1e-3) {
+                    lo = lo.min(px);
+                    hi = hi.max(px);
+                }
+            }
+        }
+    }
+    if lo > hi {
+        return 0..0;
+    }
+    let w = f64::from(w);
+    let first = (((lo - m) / w).floor() as i32).max(-LAPS);
+    let last = (((hi + m) / w).floor() as i32).min(LAPS - 1);
+    first..(last + 1).max(first)
 }
 
 /// Whether a face wound counter-clockwise seen from outside is counter-clockwise on screen:
@@ -654,7 +761,7 @@ impl MeshPipelines {
         let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shade"),
             bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(&outs[usize::from(ms)])],
-            immediate_size: 0,
+            immediate_size: if extra { CAP_IMMEDIATES } else { 0 },
         });
         let constants: Vec<(&str, f64)> = self
             .constants
@@ -863,6 +970,7 @@ impl MeshCore {
             resolve_layout,
             targets: None,
             cap: None,
+            shade_cap: ShadeCap::OFF,
             timing: super::timing::Timing::default(),
             prev_view_proj: None,
             build_ms: 0.0,
@@ -1137,6 +1245,12 @@ impl MeshCore {
         }
     }
 
+    /// RC-LOD: the far-zoom cap the extra pass shades with from the next frame (`OFF` until
+    /// set: the bake-off's own frames; the render core sets its own each frame).
+    pub fn set_shade_cap(&mut self, cap: ShadeCap) {
+        self.shade_cap = cap;
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -1238,18 +1352,12 @@ impl MeshCore {
         let [w, _, d] = self.world;
         let c = self.solid.chunk_dims();
         let wf = w as f32;
-        let reach = view.rays.reach;
-        let centre = (view.rays.origin[0] / wf).floor() as i32;
-        let span = (reach / wf).ceil() as i32 + 1;
         let levels = top.div_ceil(CHUNK).min(c[1]);
-        let mut laps = Vec::new();
+        let mut drawn = Vec::new();
         let mut args: Vec<[u32; 5]> = Vec::new();
         let mut quads = 0u64;
-        for lap in (centre - span).max(-LAPS)..=(centre + span).min(LAPS - 1) {
+        for lap in laps(view, [wf, top as f32, d as f32], 0.0) {
             let dx = lap as f32 * wf;
-            if !in_view(&view.view_proj, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32]) {
-                continue;
-            }
             let first = args.len() as u32;
             for cz in 0..c[2] {
                 let z0 = (cz * CHUNK) as f32;
@@ -1280,10 +1388,10 @@ impl MeshCore {
             }
             let n = args.len() as u32 - first;
             if n > 0 {
-                laps.push((lap, first, n));
+                drawn.push((lap, first, n));
             }
         }
-        (laps, args, quads)
+        (drawn, args, quads)
     }
 
     /// The raster's camera block and the draws for `view`, uploaded, and the pipelines a
@@ -1439,6 +1547,7 @@ impl MeshCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(extra);
+            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates()));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);

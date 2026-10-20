@@ -324,7 +324,7 @@ fn nuts_beyond_their_sight_give_no_food_track() {
         }
         let tree = stand_id(&flora, site);
         let food = crate::perception::class::FOOD as usize;
-        let track = f.percepts.get(&id).map(|p| p.best[food]).unwrap_or_default();
+        let track = f.side.percepts.get(&id).map(|p| p.best[food]).unwrap_or_default();
         let i = f.animals.iter().position(|a| a.id == id).expect("alive");
         let range = f.config.founder(SP).senses.sight_m;
         let seen = crate::step::glider_fruit_candidates(&f, i, &w.view(), &flora.view(), range)
@@ -378,7 +378,7 @@ fn a_hungry_seedporter_checks_a_vaulttree_climbs_into_its_crown_and_eats_its_nut
     assert_eq!(on_tree_at_bite, Some(true), "it eats the nuts from the tree it climbed: {:?}", animal(&f, id).mobility);
     assert!(fruit(&flora, site) < before, "the tree lost nuts");
     let a = animal(&f, id);
-    let track = f.percepts.get(&id).map(|p| p.best[crate::perception::class::FOOD as usize]).unwrap_or_default();
+    let track = f.side.percepts.get(&id).map(|p| p.best[crate::perception::class::FOOD as usize]).unwrap_or_default();
     assert!(!(track.known && track.id == stand_id(&flora, site)) || a.mobility.mode != MobilityMode::Ground, "no sight of the nuts sent it");
     closes(&f, &flora, "after the meal");
 }
@@ -462,7 +462,7 @@ fn the_checks_order_drops_remembered_empty_trees_until_the_memory_lapses_and_put
     let host = crate::larva::LarvaHost::Stand(stand_id(&flora, near));
     let g = f.config.founder(SP).glider.expect("a glider");
     let ticks = cubarium_voxel::ticks_at_least_one(g.check_memory_s);
-    f.tree_checks.entry(id).or_default().seen.push(Checked { host, tick: 0, held_food: false });
+    f.side.tree_checks.entry(id).or_default().seen.push(Checked { host, tick: 0, held_food: false });
     let _ = w;
     assert!(crate::treecheck::recall(&f, id, host, ticks - 1, ticks).is_some(), "remembered within its memory");
     assert!(crate::treecheck::recall(&f, id, host, ticks, ticks).is_none(), "forgotten once its memory lapses");
@@ -483,7 +483,7 @@ fn a_tree_remembered_with_food_is_checked_before_an_unchecked_one_at_equal_dista
         f.set_births_enabled(false);
         let id = on_ground(&mut f, &w, 10.125, 0.0, HUNGRY);
         let host = crate::larva::LarvaHost::Stand(stand_id(&flora, if remember_east { east } else { west }));
-        f.tree_checks.entry(id).or_default().seen.push(crate::treecheck::Checked { host, tick: 0, held_food: true });
+        f.side.tree_checks.entry(id).or_default().seen.push(crate::treecheck::Checked { host, tick: 0, held_food: true });
         for _ in 0..6000 {
             step(&mut f, &w, &mut flora);
             if let Some(s) = perched_on(&f, id) {
@@ -561,7 +561,7 @@ fn a_check_walk_keeps_its_aim_until_it_arrives_though_its_route_is_lost_on_a_led
     assert!(centre(below).0 - a.pose.x < g.check_search_m, "fixture: the aim is in the check's range");
     let below_id = crate::larva::LarvaHost::Stand(stand_id(&flora, below));
     {
-        let m = f.tree_checks.entry(id).or_default();
+        let m = f.side.tree_checks.entry(id).or_default();
         m.aim = Some(below_id);
         m.aim_since = 0;
     }

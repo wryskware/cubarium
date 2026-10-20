@@ -1458,64 +1458,69 @@ fn stow_seeds(a: &mut Animal, plant: SeedPlant, seeds: Taken, source: Site, now:
 /// Step 2, after the gut: **every due gut seed lot is voided** at the body's support face
 /// — a stand's seeds into its seed bank, a latticevine's into the vine seed bank
 /// ([`Flora::deposit_vine_seeds`]) — booked `deposited_*`.
-pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, flora: &mut Flora) {
+pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
+    bodies.to_components(fauna);
     let now = fauna.tick;
-    for i in 0..fauna.animals.len() {
-        if fauna.animals[i].gut_seeds.is_empty() {
-            continue;
+    // ECS-S2: each body empties its own due lots; they land in id order (a body's in slot
+    // order), as the roster loop landed them.
+    let due = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
+        if a.gut_seeds.is_empty() {
+            return;
         }
         for k in 0..crate::GutSeedLots::SLOTS {
-            let lot = fauna.animals[i].gut_seeds.lots[k];
-            let Some(plant) = lot.plant else {
-                continue;
-            };
-            if lot.due_tick > now {
+            let lot = a.gut_seeds.lots[k];
+            if lot.plant.is_none() || lot.due_tick > now {
                 continue;
             }
-            fauna.animals[i].gut_seeds.lots[k] = GutSeedLot::default();
-            let (site, id) = (fauna.animals[i].site, fauna.animals[i].id);
-            let seeds = Taken {
-                organic: lot.organic,
-                mineral: lot.mineral,
-                energy: lot.energy,
-            };
-            let banked = match plant {
-                SeedPlant::Stand(species) => {
-                    if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-                // Roster mechanics fix 3: the vine's own seed bank, by the same path.
-                SeedPlant::Latticevine => {
-                    if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-            };
-            fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
-            fauna.ledger.seed_voids += 1;
-            fauna.log_seed_void(SeedVoid {
-                tick: now,
-                animal: id,
-                plant,
-                organic: seeds.organic,
-                source: lot.source,
-                landed: site,
-                banked,
-            });
+            a.gut_seeds.lots[k] = GutSeedLot::default();
+            out.push((a.site, lot));
         }
+    });
+    for (id, (site, lot)) in due {
+        let Some(plant) = lot.plant else {
+            continue;
+        };
+        let seeds = Taken {
+            organic: lot.organic,
+            mineral: lot.mineral,
+            energy: lot.energy,
+        };
+        let banked = match plant {
+            SeedPlant::Stand(species) => {
+                if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger.deposited_organic_out += seeds.organic;
+                    fauna.ledger.deposited_mineral_out += seeds.mineral;
+                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+            // Roster mechanics fix 3: the vine's own seed bank, by the same path.
+            SeedPlant::Latticevine => {
+                if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger.deposited_organic_out += seeds.organic;
+                    fauna.ledger.deposited_mineral_out += seeds.mineral;
+                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+        };
+        fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
+        fauna.ledger.seed_voids += 1;
+        fauna.log_seed_void(SeedVoid {
+            tick: now,
+            animal: id,
+            plant,
+            organic: seeds.organic,
+            source: lot.source,
+            landed: site,
+            banked,
+        });
     }
 }
 
@@ -1649,6 +1654,8 @@ pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraV
     if let Some(list) = ledges_current(fauna) {
         return list.to_vec();
     }
+    #[cfg(feature = "profile")]
+    let at = std::time::Instant::now();
     let mut faces: Vec<VineFace> = fv.cover.iter().map(|f| f.face).filter(|f| !f.dir.is_underside()).collect();
     faces.sort_unstable_by_key(|f| (f.x, f.z, f.dir, f.y));
     let mut out = Vec::new();
@@ -1683,6 +1690,8 @@ pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraV
         });
     }
     fauna.ledges = (Some(fauna.tick), out.clone());
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LedgesBuild, at, false);
     out
 }
 
@@ -1952,7 +1961,7 @@ fn travel_forward(a: &Animal) -> (f64, f64) {
 /// check could find) checks a tree first when one is on offer. With no craving, the nearest,
 /// as before.
 pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let glider = phys.glider?;
@@ -2062,7 +2071,7 @@ fn vine_fruit_key(view: &VoxelView<'_>, face: VineFace) -> u64 {
 }
 
 fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, id: u64) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     // Both sight and remembered-face approaches must honour the walk's shun list.
     if fauna.walk_shunned(a.id, a.founder?).contains(&id) { return None; }
     let face = fv.cover.iter().find(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id)?.face;
@@ -2073,7 +2082,7 @@ fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelVi
 /// its reach of the face's front, into the face, where its footprint touches the plane, with
 /// feeding on. `None` farther off, shunned, or with no covered face in its body rows there.
 fn wall_approach(fauna: &mut crate::own::Own<'_>, _i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, face: VineFace, id: u64, kind: crate::Steer) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if fauna.walk_shunned(a.id, founder).contains(&id) { return None; }
@@ -2326,7 +2335,7 @@ fn fruit_in_sight(fv: &FloraView<'_>, stand: &cubarium_voxel_flora::Stand, d3: f
 fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     use crate::larva::LarvaHost;
     use crate::treecheck::Host;
-    let a = fauna.me;
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     // TEMPERAMENT: a loner (curious) checks trees farther off.
     let glider = crate::temperament::Dials::of(&fauna.config, &a).glider(&phys.glider?);
@@ -2478,7 +2487,7 @@ fn crave_check(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, 
 }
 
 fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;

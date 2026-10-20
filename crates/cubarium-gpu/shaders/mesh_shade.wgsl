@@ -198,9 +198,25 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// RC-LOD: the far-zoom cap on the extra pass (`mesh_core::ShadeCap`). `x`: the most distinct
+// texels a pixel shades (its main texel among them; 0: no cap); `y`: the cap holds where a face
+// texel spans fewer pixels than this at the main texel's depth. A capped pixel's other texels
+// take the colour of the nearest texel shaded or reused on the same face plane; where none is,
+// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1).
+var<immediate> msCap: vec4<f32>;
+
+// How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
+// footprint there (the ray step a pixel down, plus the fan a pixel down times the depth).
+fn msTexelPx(depth: f32) -> f32 {
+    let foot = length(cam.originY.xyz) + length(cam.dirY.xyz) * depth / max(abs(dot(cam.dir.xyz, cam.fwd.xyz)), 1e-6);
+    return 1.0 / (f32(S) * max(foot, 1e-9));
+}
+
 // The listed pixels: their other texels, each taken from a neighbour whose main texel it is
 // (as the core's refine pass reuses its neighbours' centre rays) or else shaded, and the
-// final colour their coverage-weighted mean.
+// final colour their coverage-weighted mean. Under the cap (RC-LOD), texels are shaded in
+// order of coverage until the pixel has shaded `msCap.x`, and the rest take the nearest
+// coloured texel on their face plane.
 @compute @workgroup_size(64)
 fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
@@ -210,31 +226,69 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = vec2<i32>(rcSize());
     let d = msPixelRay(p);
     let g = msGroups(p);
-    var sum = vec3(0.0);
+    var col: array<vec3<f32>, MS_MAX>;
+    var have: array<bool, MS_MAX>;
     for (var i = 0; i < g.known; i++) {
-        var c = vec3(0.0);
-        var found = i == g.best;
-        if (found) {
-            c = textureLoad(centreColour, p, 0).rgb;
+        have[i] = i == g.best;
+        if (have[i]) {
+            col[i] = textureLoad(centreColour, p, 0).rgb;
         } else {
             let want = vec2(g.keys[i].x, g.keys[i].y | (KIND_TERRAIN << 11u));
-            for (var j = -1; j <= 1 && !found; j++) {
-                for (var k = -1; k <= 1 && !found; k++) {
+            for (var j = -1; j <= 1 && !have[i]; j++) {
+                for (var k = -1; k <= 1 && !have[i]; k++) {
                     let q = clamp(p + vec2(k, j), vec2(0), size - 1);
                     if (all(msKeys[q.y * size.x + q.x] == want)) {
-                        c = textureLoad(centreColour, q, 0).rgb;
-                        found = true;
+                        col[i] = textureLoad(centreColour, q, 0).rgb;
+                        have[i] = true;
                     }
                 }
             }
         }
-        if (!found) {
-            let h = msDecode(textureLoad(visTex, p, g.first[i]));
-            let f = rcFrame(h.c, h.n, h.p);
-            RC_DEPTH = msDepth(h.p);
-            c = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
+    }
+    let cap = i32(msCap.x);
+    var capped = false;
+    if (cap > 0 && g.best >= 0) {
+        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+    }
+    var shaded = select(0, 1, g.best >= 0);
+    for (var r = 0; r < g.known; r++) {
+        // The uncoloured texel with the most samples.
+        var j = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (!have[i] && (j < 0 || g.count[i] > g.count[j])) { j = i; }
         }
-        sum += c * f32(g.count[i]);
+        if (j < 0) { break; }
+        let h = msDecode(textureLoad(visTex, p, g.first[j]));
+        if (capped && shaded >= cap) {
+            // The nearest coloured texel on the same face plane.
+            let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+            var near = -1;
+            var best = 3.0e38;
+            for (var i = 0; i < g.known; i++) {
+                if (!have[i]) { continue; }
+                let o = msDecode(textureLoad(visTex, p, g.first[i]));
+                let other = any(o.n != h.n) || abs(o.p[a] - h.p[a]) > 1e-3;
+                if (other && msCap.z == 0.0) { continue; }
+                let e = o.p - h.p;
+                // Another face's texel only where none on this face is (`z` set): far behind.
+                let dd = dot(e, e) + select(0.0, 1e30, other);
+                if (dd < best) { best = dd; near = i; }
+            }
+            if (near >= 0) {
+                col[j] = col[near];
+                have[j] = true;
+                continue;
+            }
+        }
+        let f = rcFrame(h.c, h.n, h.p);
+        RC_DEPTH = msDepth(h.p);
+        col[j] = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
+        have[j] = true;
+        shaded++;
+    }
+    var sum = vec3(0.0);
+    for (var i = 0; i < g.known; i++) {
+        sum += col[i] * f32(g.count[i]);
     }
     if (g.sky > 0) {
         sum += rcSkyDir(d) * f32(g.sky);

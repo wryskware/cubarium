@@ -553,11 +553,11 @@ impl<'a> OwnSide<'a> {
     #[cfg(test)]
     pub(crate) fn of(fauna: &'a crate::FaunaCore, id: u64) -> OwnSide<'a> {
         OwnSide {
-            percept: fauna.percepts.get(&id),
-            ls_teach: fauna.ls_teach.get(&id).copied(),
-            excursion: fauna.excursions.get(&id).copied(),
-            call_answer: fauna.call_answer.get(&id).copied(),
-            pressed: fauna.pressed.get(&id).copied().unwrap_or(0),
+            percept: fauna.side.percepts.get(&id),
+            ls_teach: fauna.side.ls_teach.get(&id).copied(),
+            excursion: fauna.side.excursions.get(&id).copied(),
+            call_answer: fauna.side.call_answer.get(&id).copied(),
+            pressed: fauna.side.pressed.get(&id).copied().unwrap_or(0),
         }
     }
 
@@ -740,7 +740,7 @@ pub(crate) fn teacher_label_of(
 /// with its `seen_tick` refreshed from the record. Places and none always hold.
 #[cfg(test)]
 pub(crate) fn check_subject(fauna: &crate::FaunaCore, me: u64, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
-    check_subject_of(fauna, fauna.percepts.get(&me), subject, lost_s)
+    check_subject_of(fauna, fauna.side.percepts.get(&me), subject, lost_s)
 }
 
 /// [`check_subject`] with body `me`'s record `rec` as it now stands.
@@ -773,7 +773,7 @@ pub(crate) fn record(
     let a = fauna.animals[i];
     let n = crate::calls::kinds_of(founder).len();
     let called = (0..n).find(|&k| fauna.last_call.get(&(a.id, k as u8)) == Some(&fauna.tick)).map(|k| k as u8);
-    let rec = record_of(fauna, &a, fauna.percepts.get(&a.id), called, founder, src, teach, valid, executed);
+    let rec = record_of(fauna, &a, fauna.side.percepts.get(&a.id), called, founder, src, teach, valid, executed);
     fauna.animals[i].intent = rec;
 }
 
@@ -787,7 +787,7 @@ pub(crate) fn record_own(
     valid: &[bool],
     executed: Executed,
 ) {
-    let a = fauna.me;
+    let a = *fauna.me;
     let n = crate::calls::kinds_of(founder).len();
     let called = (0..n)
         .find(|&k| fauna.called & (1 << k) != 0 || fauna.last_call.get(&(a.id, k as u8)) == Some(&fauna.tick))

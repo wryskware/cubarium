@@ -630,7 +630,7 @@ pub(crate) fn steer(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>) -> Op
 pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
     use crate::own::side;
     let i = fauna.i;
-    let a = fauna.me;
+    let a = *fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
     // TEMPERAMENT: its own defence, its dials on the lineage's.

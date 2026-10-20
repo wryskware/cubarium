@@ -398,8 +398,14 @@ pub(crate) enum Wake {
 ///
 /// This replaces RHYTHMS-CADENCE's alarm wake (a running body's emission with no terrain ray):
 /// that is the footfall clause, now through the ray.
+#[cfg(test)]
 pub(crate) fn wakes(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
-    let b = &fauna.animals[i];
+    wakes_body(fauna, view, &fauna.animals[i], loud)
+}
+
+/// ECS-S2: [`wakes`] for the body `b` as it stands (the circadian stage's component-mode pass
+/// hands its own copy), against the other bodies in the frozen roster (`loud` indexes it).
+pub(crate) fn wakes_body(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'_>, b: &crate::Animal, loud: &[usize]) -> Option<Wake> {
     let f = b.founder?;
     let phys = fauna.config.founder(f);
     let since = b.doze.asleep_since;
@@ -428,11 +434,11 @@ pub(crate) fn wakes(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelView<'
     let now = fauna.tick;
     loud.iter()
         .any(|&k| {
-            if k == i {
+            let o = &fauna.animals[k];
+            if o.id == b.id {
                 return false;
             }
-            let o = &fauna.animals[k];
-            let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+            let running = fauna.side.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
             let rushing = rush > 0.0
                 && o.founder.is_some_and(|of| o.speed_m_s > rush * fauna.config.manifest(of).cruise_m_per_s);
             if !(running || rushing) {
@@ -465,7 +471,7 @@ pub(crate) fn loud_bodies(fauna: &crate::FaunaCore) -> Vec<usize> {
         .enumerate()
         .filter(|(_, a)| {
             a.state != crate::State::Asleep
-                && (fauna.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
+                && (fauna.side.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
                     || a.founder.is_some_and(|f| a.speed_m_s > fauna.config.manifest(f).cruise_m_per_s))
         })
         .map(|(k, _)| k)

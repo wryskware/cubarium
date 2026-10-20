@@ -122,12 +122,12 @@ fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {
 /// Body `me` sees exactly `bodies` now: `(id, class, moving)`.
 fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
     let tracks: Vec<Track> = bodies.iter().map(|&(id, c, m)| seen(f, me, id, c, m)).collect();
-    let mut p = f.percepts.get(&me).copied().unwrap_or_default();
+    let mut p = f.side.percepts.get(&me).copied().unwrap_or_default();
     p.tracks = [Track::default(); crate::perception::MAX_TRACKS];
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.percepts.insert(me, p);
+    f.side.percepts.insert(me, p);
 }
 
 /// Body `me` has heard a call of `kind` from `(x, z)` now, `relation` its recognition of the
@@ -157,13 +157,13 @@ fn decide(f: &mut Fauna, w: &World, me: u64) -> Option<crate::Actions> {
 
 /// Body `me`'s defence hold cleared: its next sample chooses afresh.
 fn fresh_hold(f: &mut Fauna, me: u64) {
-    let v = &mut f.percepts.entry(me).or_default().vigil;
+    let v = &mut f.side.percepts.entry(me).or_default().vigil;
     v.defend_held = 0;
     v.defend_since = 0;
 }
 
 fn held(f: &Fauna, me: u64) -> Option<&'static str> {
-    f.ls_teach.get(&me).and_then(|t| t.held)
+    f.side.ls_teach.get(&me).and_then(|t| t.held)
 }
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -198,7 +198,7 @@ fn a_calf_with_a_pressing_threat_runs_to_the_far_side_of_the_nearest_adult_and_s
     sees(&mut f, calf, &[(near, class::KIN, false), (far, class::KIN, false), (vh, class::THREAT, true)]);
     let act = decide(&mut f, &w, calf).expect("a calf with a threat defends");
     assert_eq!(held(&f, calf), Some("go_to_adults"));
-    assert_eq!(f.ls_teach[&calf].subject.body(), Some(near), "the nearest adult");
+    assert_eq!(f.side.ls_teach[&calf].subject.body(), Some(near), "the nearest adult");
     // The far side of the adult from the hound, clear of both footprints.
     let gap = radius(&f, near) + radius(&f, calf) + d(&f).guard_gap_m;
     let (n, h) = (animal(&f, near).pose, animal(&f, vh).pose);
@@ -250,7 +250,7 @@ fn a_stranger_answers_a_bleat_only_after_its_delay() {
     // Its delay later (its ground response keeps when its heeding began).
     let delay = f.config.founder(LS).calls.stranger_delay_s[1];
     assert!(delay + 0.5 < f.config.founder(LS).calls.heed_s[1], "the case stays inside the heed window");
-    f.percepts.entry(adult).or_default().vigil.heard_from = f.tick;
+    f.side.percepts.entry(adult).or_default().vigil.heard_from = f.tick;
     f.tick += ((delay + 0.5) / crate::DT) as u64;
     assert!(decide(&mut f, &w, adult).is_some(), "then it goes");
     assert_eq!(held(&f, adult), Some("go_to_calf"));
@@ -268,7 +268,7 @@ fn a_grown_loftstrider_does_not_flee_a_pair_of_hounds_and_a_lone_calf_still_runs
     let respond = |f: &mut Fauna, id: u64| {
         let i = index(f, id);
         crate::vigil::respond(f, i, &w.view(), &fv.view(), crate::Actions::REST);
-        f.percepts[&id].vigil.fleeing
+        f.side.percepts[&id].vigil.fleeing
     };
     sees(&mut f, adult, &[(a, class::THREAT, true), (b, class::THREAT, true)]);
     assert!(!respond(&mut f, adult), "the defence retires the group flight");
@@ -318,7 +318,7 @@ fn an_adult_watches_a_still_hound_moves_off_from_one_approaching_at_range_and_gu
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
     let act = decide(&mut f, &w, adult).expect("guard");
     assert_eq!(held(&f, adult), Some("guard"));
-    assert_eq!(f.ls_teach[&adult].subject.body(), Some(vh));
+    assert_eq!(f.side.ls_teach[&adult].subject.body(), Some(vh));
     assert_eq!(act.forward, 0.0, "it holds its ground");
 }
 
@@ -332,13 +332,13 @@ fn a_held_guard_ends_early_when_its_hound_is_no_longer_sensed() {
     decide(&mut f, &w, adult).expect("guard");
     // Record it as the write side does.
     let i = index(&f, adult);
-    let teach = f.ls_teach[&adult];
+    let teach = f.side.ls_teach[&adult];
     crate::intent::record(&mut f, i, LS, crate::Steer::Defend, teach, &[true; 10], crate::Executed::default());
     assert_eq!(crate::intent::LOFTSTRIDER.name(usize::from(animal(&f, adult).intent.held)), "guard");
     // The hound gone: under the hold, its guard stands; past it, the calm rules run.
     sees(&mut f, adult, &[]);
     f.tick += 1;
-    let since = f.percepts[&adult].vigil.defend_since;
+    let since = f.side.percepts[&adult].vigil.defend_since;
     assert!((f.tick - since) as f64 * crate::DT < f.config.founder(LS).intent.hold_s, "inside the hold");
     assert!(decide(&mut f, &w, adult).is_none(), "nothing to guard: the intent is masked, its hold ends early");
 }
@@ -386,7 +386,7 @@ fn two_adults_facing_two_hounds_from_different_sectors_do_not_both_face_the_same
     decide(&mut f, &w, b).expect("b guards");
     assert_eq!(held(&f, a), Some("guard"));
     assert_eq!(held(&f, b), Some("guard"));
-    let (ta, tb) = (f.ls_teach[&a].subject.body(), f.ls_teach[&b].subject.body());
+    let (ta, tb) = (f.side.ls_teach[&a].subject.body(), f.side.ls_teach[&b].subject.body());
     assert_eq!(ta, Some(h1), "a, nearer h1, keeps it");
     assert_eq!(tb, Some(h2), "b leaves h1 to a and faces h2");
 }
@@ -402,7 +402,7 @@ fn a_calf_passes_over_an_adult_it_cannot_reach_safely() {
     let vh = hound(&mut f, &w, 12.0, MID_Z + 0.5 * dd.cross_m, WEST);
     sees(&mut f, calf, &[(near, class::KIN, false), (other, class::KIN, false), (vh, class::THREAT, true)]);
     decide(&mut f, &w, calf).expect("defends");
-    assert_eq!(f.ls_teach[&calf].subject.body(), Some(other), "the way to the nearest crosses the hound");
+    assert_eq!(f.side.ls_teach[&calf].subject.body(), Some(other), "the way to the nearest crosses the hound");
     // A rock wall it cannot step: the same.
     let (mut w2, mut g) = world(9);
     let calf = strider(&mut g, &w2, true, 10.0, MID_Z, EAST);
@@ -413,7 +413,7 @@ fn a_calf_passes_over_an_adult_it_cannot_reach_safely() {
     wall(&mut w2, (col, col + 1), (0, D - 1), 8);
     sees(&mut g, calf, &[(near, class::KIN, false), (other, class::KIN, false), (vh, class::THREAT, true)]);
     decide(&mut g, &w2, calf).expect("defends");
-    assert_eq!(g.ls_teach[&calf].subject.body(), Some(other), "a wall between it and the nearest");
+    assert_eq!(g.side.ls_teach[&calf].subject.body(), Some(other), "a wall between it and the nearest");
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn a_guard_kicks_a_hound_in_reach_only_after_the_windup_then_recovers_on_one_bud
     let k = kick_of(&f);
     let mut flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
     decide(&mut f, &w, adult).expect("guard");
-    assert!(f.ls_teach[&adult].kick, "a hound in reach and arc: the aimed kick");
+    assert!(f.side.ls_teach[&adult].kick, "a hound in reach and arc: the aimed kick");
     assert_eq!(animal(&f, adult).kick.phase, Phase::Windup);
     assert_eq!(animal(&f, adult).kick.source, Source::Aimed);
     let windup = (k.windup_s / crate::DT).round() as usize;
@@ -551,7 +551,7 @@ fn a_guard_kicks_a_hound_in_reach_only_after_the_windup_then_recovers_on_one_bud
     assert_eq!(crate::kick::request(&mut f, i, vh, Source::Aimed), Err(Refused::Busy));
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
     decide(&mut f, &w, adult);
-    assert!(!f.ls_teach.get(&adult).is_some_and(|t| t.kick), "no aimed kick while recovering");
+    assert!(!f.side.ls_teach.get(&adult).is_some_and(|t| t.kick), "no aimed kick while recovering");
     steps(&mut f, &w, &mut flora, k.recovery_s);
     assert_eq!(animal(&f, adult).kick.phase, Phase::Ready);
 }
@@ -567,14 +567,14 @@ fn a_guard_charges_a_hound_near_its_post_and_does_not_kick_one_behind_it() {
     let act = decide(&mut f, &w, adult).expect("guard");
     assert_eq!(held(&f, adult), Some("guard"));
     assert!(act.forward > 0.0, "it charges");
-    assert!(!f.ls_teach[&adult].kick);
+    assert!(!f.side.ls_teach[&adult].kick);
     // Behind it, in reach of the hoof's distance but out of the arc: no kick.
     fresh_hold(&mut f, adult);
     let ahead = in_reach(&f, adult, vh);
     place(&mut f, vh, 20.0 - ahead, MID_Z, EAST);
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
     decide(&mut f, &w, adult).expect("guard");
-    assert!(!f.ls_teach[&adult].kick, "out of the front arc");
+    assert!(!f.side.ls_teach[&adult].kick, "out of the front arc");
     assert_eq!(animal(&f, adult).kick.phase, Phase::Ready);
 }
 
@@ -662,14 +662,14 @@ fn a_bonded_calf_runs_to_its_mother_over_a_nearer_adult_unless_her_way_crosses_a
     let all = [(near, class::KIN, false), (mother, class::KIN, false), (vh, class::THREAT, true)];
     sees(&mut f, calf, &all);
     decide(&mut f, &w, calf).expect("defends");
-    assert_eq!(f.ls_teach[&calf].subject.body(), Some(mother), "its mother, though another adult is nearer");
+    assert_eq!(f.side.ls_teach[&calf].subject.body(), Some(mother), "its mother, though another adult is nearer");
     // A hound on the way to her: the nearest adult with a safe way.
     fresh_hold(&mut f, calf);
     place(&mut f, vh, 10.0, MID_Z + 3.0, EAST);
     assert!(0.0 < dd.cross_m);
     sees(&mut f, calf, &all);
     decide(&mut f, &w, calf).expect("defends");
-    assert_eq!(f.ls_teach[&calf].subject.body(), Some(near), "her way crosses the hound");
+    assert_eq!(f.side.ls_teach[&calf].subject.body(), Some(near), "her way crosses the hound");
 }
 
 #[test]
@@ -686,13 +686,13 @@ fn a_mother_goes_to_her_own_calf_before_a_nearer_threatened_one_and_others_still
     sees(&mut f, mother, &all);
     decide(&mut f, &w, mother).expect("defends");
     assert_eq!(held(&f, mother), Some("go_to_calf"));
-    assert_eq!(f.ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
+    assert_eq!(f.side.ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
     // An adult that is no calf's mother goes to the calf in most danger.
     let aunt = strider(&mut f, &w, false, 20.0, MID_Z - 1.0, WEST);
     sees(&mut f, aunt, &all);
     decide(&mut f, &w, aunt).expect("defends");
     assert_eq!(held(&f, aunt), Some("go_to_calf"));
-    assert_eq!(f.ls_teach[&aunt].subject.body(), Some(other), "the calf nearest its hound");
+    assert_eq!(f.side.ls_teach[&aunt].subject.body(), Some(other), "the calf nearest its hound");
 }
 
 #[test]
@@ -736,7 +736,7 @@ fn young_hound_case(young: bool, meet: bool) -> (Option<&'static str>, bool, Opt
     assert_eq!(looks_young(&f.config, &seen(&f, adult, vh, class::THREAT, true)), young, "the premise: its size reads as made");
     sees(&mut f, adult, &[(calf, class::KIN, true), (vh, class::THREAT, true)]);
     decide(&mut f, &w, adult);
-    let (adult_held, kicked) = (held(&f, adult), f.ls_teach.get(&adult).is_some_and(|t| t.kick));
+    let (adult_held, kicked) = (held(&f, adult), f.side.ls_teach.get(&adult).is_some_and(|t| t.kick));
     sees(&mut f, calf, &[(adult, class::KIN, false), (vh, class::THREAT, true)]);
     decide(&mut f, &w, calf);
     (adult_held, kicked, held(&f, calf))
@@ -772,7 +772,7 @@ fn watched_in_reach(any: bool) -> (Option<&'static str>, bool) {
     place(&mut f, vh, 20.0 + ahead, MID_Z, WEST);
     sees(&mut f, adult, &[(vh, class::THREAT, false)]);
     decide(&mut f, &w, adult);
-    (held(&f, adult), f.ls_teach.get(&adult).is_some_and(|t| t.kick))
+    (held(&f, adult), f.side.ls_teach.get(&adult).is_some_and(|t| t.kick))
 }
 
 #[test]
@@ -842,9 +842,9 @@ fn calm_case(seed: u64, moving: bool, pose: u8, heading: f64) -> (Option<&'stati
     let ahead = in_reach(&f, adult, vh);
     place(&mut f, vh, 20.0 + ahead, MID_Z, heading);
     sees(&mut f, adult, &[(vh, class::THREAT, moving)]);
-    f.percepts.get_mut(&adult).expect("a record").tracks[0].posture = pose;
+    f.side.percepts.get_mut(&adult).expect("a record").tracks[0].posture = pose;
     decide(&mut f, &w, adult);
-    (held(&f, adult), f.ls_teach.get(&adult).is_some_and(|t| t.kick))
+    (held(&f, adult), f.side.ls_teach.get(&adult).is_some_and(|t| t.kick))
 }
 
 #[test]
@@ -871,7 +871,7 @@ fn ls_calm_a_calf_goes_to_its_adult_from_a_resting_hound_within_keep_m() {
     let keep = d(&f).keep_m;
     let vh = hound(&mut f, &w, 20.0 + 0.5 * keep, MID_Z, EAST);
     sees(&mut f, calf, &[(vh, class::THREAT, false), (adult, class::KIN, false)]);
-    f.percepts.get_mut(&calf).expect("a record").tracks[0].posture = posture::REST;
+    f.side.percepts.get_mut(&calf).expect("a record").tracks[0].posture = posture::REST;
     decide(&mut f, &w, calf);
     assert_eq!(held(&f, calf), Some("go_to_adults"));
     // Beyond keep_m it is only watched (stand, face): no defence intent moves it.
@@ -880,7 +880,7 @@ fn ls_calm_a_calf_goes_to_its_adult_from_a_resting_hound_within_keep_m() {
     let keep = d(&f).keep_m;
     let vh = hound(&mut f, &w, 20.0 + keep + 1.0, MID_Z, EAST);
     sees(&mut f, adult, &[(vh, class::THREAT, false)]);
-    f.percepts.get_mut(&adult).expect("a record").tracks[0].posture = posture::REST;
+    f.side.percepts.get_mut(&adult).expect("a record").tracks[0].posture = posture::REST;
     decide(&mut f, &w, adult);
     assert_ne!(held(&f, adult), Some("move_off"));
     assert_ne!(held(&f, adult), Some("guard"));

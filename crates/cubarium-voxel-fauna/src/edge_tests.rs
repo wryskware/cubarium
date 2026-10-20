@@ -141,7 +141,7 @@ fn still(fauna: &mut Fauna, id: u64) {
 fn remember_fruit(fauna: &mut Fauna, id: u64, flora: &Flora, site: Site) {
     let (x, z) = centre(i64::from(site.x), site.z);
     let tick = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
+    let p = fauna.side.percepts.entry(id).or_default();
     p.best[class::FOOD as usize] = Track {
         known: true,
         id: stand_id(flora, site),
@@ -421,7 +421,7 @@ fn a_cornered_grazer_in_a_pocket_holds_still_rather_than_pressing() {
     // back wall (straight away from the threat).
     let still_ticks = c.predation.still_after_ticks();
     fauna.tick += still_ticks + 1;
-    fauna.percepts.get_mut(&gr).unwrap().vigil.close_tick = fauna.tick;
+    fauna.side.percepts.get_mut(&gr).unwrap().vigil.close_tick = fauna.tick;
     animal_mut(&mut fauna, gr).still_ticks = still_ticks + 1;
     animal_mut(&mut fauna, gr).pose.heading_rad = WEST;
     for heading in [WEST, NORTH, SOUTH] {

@@ -140,7 +140,7 @@ fn lead_budget_s(lead_give_up_bl: f64, cruise: f64) -> Option<f64> {
 /// the caller gives the lead up, and the count starts over (counted in
 /// [`Fauna::lead_give_ups`]).
 pub(crate) fn lead_spent(fauna: &mut Own<'_>, period_s: f64) -> bool {
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(founder) = a.founder else { return false };
     let Some(budget) = lead_budget_s(fauna.config.teachers.lead_give_up_bl, fauna.config.founder(founder).cruise_body_lengths_per_s) else {
         return false;
@@ -267,7 +267,7 @@ pub(crate) fn search(fauna: &mut FaunaCore, i: usize, actions: Actions, seek: Se
 /// [`search`] for the deciding body ([`crate::own`]).
 pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
     let tc = fauna.config.teachers;
-    let a = fauna.me;
+    let a = *fauna.me;
     if !(tc.search_leg_bl > 0.0) || seek == Seek::Unknown && !side!(fauna, rove).contains() {
         side!(fauna, rove).remove();
         return None;
@@ -353,7 +353,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
     }
 }
 
-/// **SNAIL-STUCK: a face turned the body back.** Body `i`, walking into a terrain face it
+/// **SNAIL-STUCK: a face turned the body back.** The acting body, walking into a terrain face it
 /// would climb, was turned round by its motor: an overhang over the face, a roof, no room at
 /// the top ([`crate::FounderPhysiology::climbs_walls`]). The leg it was on ran into
 /// something, as one its heuristic answers as an obstacle does: it ends, the ground just
@@ -363,14 +363,17 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
 /// Its heuristic, now facing away with nothing ahead, answered with its own search, and the
 /// leg turned it back into the face: a ripple snail in a dead end under an overhang walked
 /// into the face, was turned round and turned back to it for minutes (seed 4, body 322).
-pub(crate) fn turned_back(fauna: &mut FaunaCore, i: usize, period_s: f64, ring: f64) {
-    let tc = fauna.config.teachers;
-    let a = fauna.animals[i];
-    let length = crate::body_of(&fauna.config, &a).map_or(0.0, |b| b.length_m);
-    let now = fauna.tick;
+///
+/// On the acting body ([`crate::own`]): its own rove entry (ECS-S4: the act's parallel
+/// motion pass).
+pub(crate) fn turned_back_own(o: &mut Own<'_>, period_s: f64, ring: f64) {
+    let tc = o.config.teachers;
+    let a = *o.me;
+    let length = crate::body_of(&o.config, &a).map_or(0.0, |b| b.length_m);
+    let now = o.tick;
     let half_ticks = tc.search_memory_half_life_s.max(0.0) / DT;
     let cell_m = tc.search_cell_bl.max(0.0) * length;
-    let Some(r) = fauna.rove.get_mut(&a.id) else { return };
+    let Some(r) = side!(o, rove).get_mut() else { return };
     let Some(heading) = r.leg.map(|l| l.heading) else { return };
     r.run_into((heading.sin(), heading.cos()), (a.pose.x, a.pose.z), cell_m, period_s, now, half_ticks, ring);
 }
@@ -402,7 +405,7 @@ impl FaunaCore {
 
     /// HUNGRY-SEARCH: the leg a body is on, `(heading radians, tick it lapses)`, if any.
     pub fn search_leg(&self, id: u64) -> Option<(f64, u64)> {
-        self.rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
+        self.side.rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
     }
 
     /// LEADS-PAY's readout: the leads given up per lineage, indexed by
@@ -413,7 +416,7 @@ impl FaunaCore {
 
     /// LEADS-PAY: the seconds body `id` has steered by leads since its last taste.
     pub fn lead_seconds(&self, id: u64) -> f64 {
-        self.rove.get(&id).map_or(0.0, |r| r.lead_s)
+        self.side.rove.get(&id).map_or(0.0, |r| r.lead_s)
     }
 }
 

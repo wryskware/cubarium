@@ -11,7 +11,7 @@ use bevy_ecs::prelude::{IntoScheduleConfigs, Res, ResMut, Resource};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site, Species};
-use cubarium_voxel_sim::{Sim, SimConfig, TickPhase, VoxelWorld};
+use cubarium_voxel_sim::{Sim, SimConfig, TickPhase, VoxelWorld, WaterLeg};
 
 fn config(threads: usize, overlap: bool) -> SimConfig {
     SimConfig { threads, overlap, water_every: 1 }
@@ -317,7 +317,7 @@ fn a_drink_from_a_cell_emptied_this_tick_gets_what_is_left() {
             left_m3: left,
             taken_m3: 0.0,
         });
-        sim.add_live_systems(|| drain_hook.in_set(TickPhase::Water));
+        sim.add_live_systems(|| drain_hook.in_set(TickPhase::Water).after(WaterLeg));
         let world_before = sim.world().view().ledger.transpiration_out;
         let flora_before = sim.flora().view().ledger.transpired_m3;
         sim.step();

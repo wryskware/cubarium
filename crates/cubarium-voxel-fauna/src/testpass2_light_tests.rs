@@ -101,7 +101,7 @@ fn a_failed_visit_mark_on_a_lure_holds_against_the_lures_scent() {
         assert!(s.level >= smell_min && s.gx > 0.0, "fixture: it smells the lure up the gradient toward it: {s:?} (smell_min {smell_min})");
         if marked {
             let until = fauna.tick + cubarium_voxel::ticks_at_least_one(fauna.config.light.mark_s);
-            fauna.percepts.entry(bw).or_default().mark(lx, lz, until);
+            fauna.side.percepts.entry(bw).or_default().mark(lx, lz, until);
         }
         // Facing the lure, its heuristic holding still: a walk toward it is the light's or the
         // smell's.
@@ -173,7 +173,7 @@ fn the_naive_readout_reads_the_lures_class_to_the_eye() {
         let cfg = fauna.config.light;
         let innate = if learned == NIR { cfg.nir_innate } else { cfg.cyan_innate };
         let now = fauna.tick;
-        let p = fauna.percepts.entry(bw).or_default();
+        let p = fauna.side.percepts.entry(bw).or_default();
         p.expect = [0.0; light::CLASSES];
         p.expect[learned] = 0.25 * light::NAIVE_FRACTION * innate - innate;
         p.expect_tick = now;

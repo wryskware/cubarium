@@ -161,13 +161,13 @@ fn a_mother_guards_her_placed_calf_first_and_the_calf_runs_to_her() {
     sees(&mut f, mother, &all);
     let i = index(&f, mother);
     crate::defend::steer(&mut f, i, &w.view()).expect("defends");
-    assert_eq!(f.ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
+    assert_eq!(f.side.ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
     // The calf, threatened, runs to its mother over a nearer adult.
     let near = grown(&mut f, &w, LS, 14.0, MID_Z + 4.0, WEST);
     sees(&mut f, mine, &[(near, class::KIN, false), (mother, class::KIN, false), (h1, class::THREAT, true)]);
     let i = index(&f, mine);
     crate::defend::steer(&mut f, i, &w.view()).expect("defends");
-    assert_eq!(f.ls_teach[&mine].subject.body(), Some(mother), "its mother, though another adult is nearer");
+    assert_eq!(f.side.ls_teach[&mine].subject.body(), Some(mother), "its mother, though another adult is nearer");
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn a_nursing_mother_nurses_her_placed_young() {
     place(&mut f, young, 10.0, MID_Z, EAST);
     assert!(crate::nurse::dependent(&f, index(&f, young)));
     let (m0, y0) = (animal(&f, mother).reserve, animal(&f, young).reserve);
-    crate::nurse::nurse(&mut f, &w.view());
+    f.in_stage(|c, b| crate::nurse::nurse(c, b, &w.view(), 1));
     let (m1, y1) = (animal(&f, mother).reserve, animal(&f, young).reserve);
     assert!(m1 < m0 && y1 > y0, "she passes reserve ({m0} -> {m1}) and it receives ({y0} -> {y1})");
 }
@@ -257,12 +257,12 @@ fn hits_on_and_kills_of_a_calf_are_tallied_by_lineage_apart_from_an_adults() {
 /// Body `me` sees exactly `bodies` now: `(id, class, moving)`.
 fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
     let tracks: Vec<Track> = bodies.iter().map(|&(id, c, m)| seen(f, me, id, c, m)).collect();
-    let mut p = f.percepts.get(&me).copied().unwrap_or_default();
+    let mut p = f.side.percepts.get(&me).copied().unwrap_or_default();
     p.tracks = [Track::default(); crate::perception::MAX_TRACKS];
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.percepts.insert(me, p);
+    f.side.percepts.insert(me, p);
 }
 
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {

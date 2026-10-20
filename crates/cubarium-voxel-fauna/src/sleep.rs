@@ -180,10 +180,10 @@ fn ticks(s: f64) -> u64 {
 
 /// **Sight of a relative up** (module note): the latest tick body `i`'s record holds a sight
 /// track of its own lineage that is not in deep sleep (up, still, or in light rest).
-fn note_kin(fauna: &mut FaunaCore, i: usize) {
+fn note_kin(fauna: &FaunaCore, a: &mut Animal) {
     use crate::perception::{SIGHT, class, posture};
-    let id = fauna.animals[i].id;
-    let Some(p) = fauna.percepts.get(&id) else { return };
+    let id = a.id;
+    let Some(p) = fauna.side.percepts.get(&id) else { return };
     let seen = p
         .tracks()
         .iter()
@@ -191,7 +191,7 @@ fn note_kin(fauna: &mut FaunaCore, i: usize) {
         .map(|t| t.tick)
         .max();
     if let Some(t) = seen {
-        let d = &mut fauna.animals[i].doze;
+        let d = &mut a.doze;
         d.kin_awake = d.kin_awake.max(t);
     }
 }
@@ -200,20 +200,28 @@ fn note_kin(fauna: &mut FaunaCore, i: usize) {
 /// after the circadian stage has settled whether it rests: `was_asleep` is its state before.
 /// Keyed draws (`seed`, the body, the tick) keep it stateless across a save. Returns whether a
 /// deep bout began this tick (for a lineage without light rest: whether it fell asleep).
+#[cfg(test)]
 pub(crate) fn step(fauna: &mut FaunaCore, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
+    let mut a = fauna.animals[i];
+    let began = step_body(fauna, &mut a, f, was_asleep, seed);
+    fauna.animals[i] = a;
+    began
+}
+
+/// ECS-S2: [`step`] on the body `a` alone, reading only the frozen layer (its config, tick and
+/// `a`'s own percept record): what the circadian stage's component-mode pass runs.
+pub(crate) fn step_body(fauna: &FaunaCore, a: &mut Animal, f: Founder, was_asleep: bool, seed: u64) -> bool {
     // TEMPERAMENT: a restless body sleeps deep less often.
-    let t = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).rest(&fauna.config.founder(f).rest);
+    let t = crate::temperament::Dials::of(&fauna.config, a).rest(&fauna.config.founder(f).rest);
     let now = fauna.tick;
-    if !was_asleep && fauna.animals[i].state == State::Asleep {
-        fauna.animals[i].doze.asleep_since = now;
+    if !was_asleep && a.state == State::Asleep {
+        a.doze.asleep_since = now;
     }
     if !t.light {
-        let a = &mut fauna.animals[i];
         a.doze.light = false;
         return !was_asleep && a.state == State::Asleep;
     }
-    note_kin(fauna, i);
-    let a = &mut fauna.animals[i];
+    note_kin(fauna, a);
     if a.state != State::Asleep {
         a.doze.light = false;
         a.doze.deep_until = 0;
@@ -276,7 +284,14 @@ fn hunter_smell(fauna: &FaunaCore, view: &cubarium_voxel::VoxelView<'_>, a: &Ani
 /// (`rest.bed_search_s` from the rest's onset) and the hunter scent where it stands is at least
 /// `rest.bed_scent` × its smell floor. Reads only its own smell. `false`: it rests here.
 pub(crate) fn bed_ask(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::VoxelView<'_>) -> bool {
-    let a = fauna.animals[i];
+    let mut a = fauna.animals[i];
+    let asks = bed_ask_body(fauna, &mut a, view);
+    fauna.animals[i] = a;
+    asks
+}
+
+/// ECS-S2: [`bed_ask`] on the body `a` alone (it writes only `a`'s search deadline).
+pub(crate) fn bed_ask_body(fauna: &FaunaCore, a: &mut Animal, view: &cubarium_voxel::VoxelView<'_>) -> bool {
     let Some(f) = a.founder else { return false };
     let t = fauna.config.founder(f).rest;
     if !(t.bed_scent > 0.0) || !(t.bed_search_s > 0.0) || a.state == State::Asleep {
@@ -284,9 +299,9 @@ pub(crate) fn bed_ask(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::Vo
     }
     let now = fauna.tick;
     if a.doze.bed_until == 0 {
-        fauna.animals[i].doze.bed_until = now + ticks(t.bed_search_s).max(1);
+        a.doze.bed_until = now + ticks(t.bed_search_s).max(1);
     }
-    now < fauna.animals[i].doze.bed_until && hunter_smell(fauna, view, &a).is_some_and(|(s, _, _)| s >= t.bed_scent)
+    now < a.doze.bed_until && hunter_smell(fauna, view, a).is_some_and(|(s, _, _)| s >= t.bed_scent)
 }
 
 /// **The walk to a bed** (step 5): a body searching for one ([`bed_ask`]: its search under way

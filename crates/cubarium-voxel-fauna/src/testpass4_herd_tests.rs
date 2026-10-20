@@ -120,7 +120,7 @@ fn vigil(f: &Fauna, id: u64) -> Vigil {
 fn hunker(f: &mut Fauna, id: u64) {
     animal_mut(f, id).hunkered = true;
     let now = f.tick;
-    let v = &mut f.percepts.entry(id).or_default().vigil;
+    let v = &mut f.side.percepts.entry(id).or_default().vigil;
     v.hunkered = true;
     v.hunker_close = now;
 }
@@ -509,7 +509,7 @@ fn herd_config_readouts_and_vigil_state_survive_a_postcard_round_trip() {
     let back = Fauna::load(&f.save()).expect("round trip");
     assert_eq!(back.config.founder(GRAZER).hunker, f.config.founder(GRAZER).hunker);
     assert_eq!(back.ledger.vigil, f.ledger.vigil);
-    assert_eq!(back.percepts.get(&g).map(|p| p.vigil), f.percepts.get(&g).map(|p| p.vigil));
+    assert_eq!(back.side.percepts.get(&g).map(|p| p.vigil), f.side.percepts.get(&g).map(|p| p.vigil));
     let mut off = config();
     off.founders[GRAZER.index()].hunker.herd_enabled = false;
     let back = Fauna::load(&Fauna::new(off).save()).unwrap();

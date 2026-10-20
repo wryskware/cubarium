@@ -186,13 +186,13 @@ fn grooming_overflow_uses_the_existing_carcass_pool() {
 fn grooming_stops_the_hosts_rider_drain() {
     let (world, mut flora, mut fauna, _, h, _) = scene(SP, SP, true);
     let before = animal(&fauna, h).stored_organic();
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert!(animal(&fauna, h).stored_organic() < before);
     let n = duration(&fauna);
     advance(&world, &mut flora, &mut fauna, n);
     let before = animal(&fauna, h).stored_organic();
     let drained = fauna.ledger.parasite_taken_organic;
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert_eq!(animal(&fauna, h).stored_organic(), before);
     assert_eq!(fauna.ledger.parasite_taken_organic, drained);
     assert_closes(&fauna, "no rider drain after grooming");
@@ -235,7 +235,7 @@ fn grooming_interruptions_reset_continuous_contact() {
             "height" => animal_mut(&mut fauna, h).pose.y_m += 2.0,
             "sleep" => animal_mut(&mut fauna, a).state = State::Asleep,
             "flee" => {
-                fauna.steer.insert(a, crate::Steer::Flee);
+                fauna.side.steer.insert(a, crate::Steer::Flee);
             }
             "ride" => animal_mut(&mut fauna, a).attached = Some(Attachment { host: h }),
             "strike" => {
@@ -254,7 +254,7 @@ fn grooming_interruptions_reset_continuous_contact() {
         assert!(fauna.view().animal(r).is_some(), "{interruption}");
         *animal_mut(&mut fauna, a) = saved;
         *animal_mut(&mut fauna, h) = host;
-        fauna.steer.remove(&a);
+        fauna.side.steer.remove(&a);
         advance(&world, &mut flora, &mut fauna, n - 1);
         assert!(
             fauna.view().animal(r).is_some(),

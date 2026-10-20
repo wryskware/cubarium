@@ -1336,7 +1336,7 @@ fn catch_foray(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &Flora
     let cfg = fauna.config.hunt;
     let now = fauna.tick;
     let memory = cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s);
-    let p = fauna.percepts.get(&a.id)?;
+    let p = fauna.side.percepts.get(&a.id)?;
     let list = phys.active_hunter()?;
     let mut targets: Vec<_> = p.tracks.iter().take(usize::from(p.n))
         .filter(|t| t.known && Founder::ALL.get(usize::from(t.lineage)).is_some_and(|&f| list.hunts(f))

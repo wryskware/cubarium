@@ -177,6 +177,15 @@ than a pixel each get shaded.
 - Plants drawn under about one pixel become one box each.
 - The laps law from §1.4.
 
+**As built (RC-LOD, merged 2026-10-20):** two texels broke the bound at 512² far (p99 5), so the
+default caps at **three** texels where a texel is under 1 px, with a fourth taking the nearest
+coloured texel of any face (`mesh_core::ShadeCap`; my call: the bound is the requirement, the count
+was the means). Parity against uncapped: mean ≤ 0.12, p99 ≤ 2 in every view; nearer than
+d-overview the cap never engages. `extra` drops 4.5 → 3.6 ms (e-far), 8.7 → 7.0 ms (512² far).
+The plant one-box LOD ships **off**: at 512² far it gives p99 8. Exact `laps()` replaces `MAX_LAPS`
+for mesh and life. Open: 512² far is ~19.5 ms without the interim water refine (plants 8.5 ms,
+extra 7 ms); drawing whole plants as one box is a look call for Wrysk, later.
+
 ### 1.6 Edits
 
 - **The flow.** TerrainLog commits a dig batch, and the snapshot names its dirty 8³ bricks. Then:

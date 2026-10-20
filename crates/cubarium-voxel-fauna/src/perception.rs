@@ -639,7 +639,7 @@ fn sense_one(fauna: &FaunaCore, view: &VoxelView<'_>, bins: &Bins, day: bool, i:
     let mut out: Vec<Track> = Vec::new();
     // S2: head down between scans, it sees a fraction of its range.
     let now = fauna.tick;
-    let sight_scale = if fauna.percepts.get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
+    let sight_scale = if fauna.side.percepts.get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
     // SP-FOLLOW: a dependent young weighs its mother over its kin cap
     // ([`crate::nurse::weighs_as_mother`]); `None` when it has none to weigh, or once weighed.
     let mut mother = crate::mother_body(b).filter(|&m| crate::nurse::weighs_as_mother(fauna, i, m) && cand.iter().any(|c| c.1 == m));
@@ -673,7 +673,7 @@ fn sense_one(fauna: &FaunaCore, view: &VoxelView<'_>, bins: &Bins, day: bool, i:
 /// A body's emission factor (S2): its lineage's [`crate::Vigilance::run_noise`] while it runs
 /// (flees or bolts), else 1.
 pub(crate) fn run_noise(fauna: &FaunaCore, o: &Animal, now: u64) -> f64 {
-    let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+    let running = fauna.side.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
     match o.founder {
         Some(f) if running => fauna.config.founder(f).vigilance.run_noise,
         _ => 1.0,
@@ -734,21 +734,13 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
 
 /// **The core's remote pass** for the tick (module note): every awake, free body of a live
 /// lineage whose id falls on this tick of the stagger senses; the records are written in
-/// body order. Records of the dead are dropped.
+/// body order. (The records of the dead go at the barrier, with their entities: ECS-S7a.)
 pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaRemote);
     if fauna.tick % 64 == 0 {
         let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.percepts.retain(|id, _| alive.contains(id));
-        fauna.steer.retain(|id, _| alive.contains(id));
-        fauna.walk_targets.retain(|id, _| alive.contains(id));
         fauna.kickers_seen.retain(|id, _| alive.contains(id));
-        fauna.pressed.retain(|id, _| alive.contains(id));
-        fauna.walk_shun.retain(|id, _| alive.contains(id));
-        fauna.route_flee.retain(|id, _| alive.contains(id));
-        fauna.forage.retain(|id, _| alive.contains(id));
-        fauna.nest_trips.retain(|id, _| alive.contains(id));
     }
     let stagger = fauna.config.perception.stagger_ticks();
     let tick = fauna.tick;
@@ -1067,7 +1059,7 @@ pub(crate) fn approach(fauna: &mut FaunaCore, hunter: u64, prey: u64) {
     let Some(hf) = fauna.view().animal(hunter).and_then(|a| a.founder) else { return };
     let Some(pf) = fauna.view().animal(prey).and_then(|a| a.founder) else { return };
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
+    if fauna.side.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
         fauna.ledger.funnel[hf.index()][pf.index()][APPROACHED] += 1;
     }
 }
@@ -1085,7 +1077,7 @@ pub(crate) fn eaten(fauna: &mut FaunaCore, hunter: u64, hf: Founder, prey: usize
     }
     let key = (u64::from(face.x) << 42) | (u64::from(face.y) << 21) | u64::from(face.z);
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.percepts.entry(hunter).or_default().first(EATEN, key, now, window) {
+    if fauna.side.percepts.entry(hunter).or_default().first(EATEN, key, now, window) {
         fauna.ledger.funnel[hf.index()][prey][EATEN] += 1;
     }
 }

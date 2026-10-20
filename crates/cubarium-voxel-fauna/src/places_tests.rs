@@ -92,7 +92,7 @@ fn water_bearing_is_the_reflex_target_and_queries_require_a_reader() {
     assert!(go.turn > 0.0, "the reflex walks right too");
     let range = f.place_cache[&id].range_m;
     assert!((b[3] - (1.0 - VOXEL_M * 4.0 / range)).abs() < 1e-12);
-    assert!(f.walk_pending.is_empty(), "observing sets no walking goal");
+    assert!(f.side.walk_pending.is_empty(), "observing sets no walking goal");
     assert!(
         f.pack_routes.is_empty(),
         "observing moves no heuristic cache clock"

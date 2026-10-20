@@ -249,10 +249,10 @@ fn postcard_preserves_posture_calm_walk_and_refuge_for_multiple_observers() {
         p.vigil.calm_walk = x == 8;
         p.vigil.refuge = x == 14;
         p.vigil.close_tick = 3;
-        f.percepts.insert(a.id, p);
+        f.side.percepts.insert(a.id, p);
     }
     let back = Fauna::load(&f.save()).unwrap();
-    assert_eq!(back.percepts, f.percepts);
+    assert_eq!(back.side.percepts, f.side.percepts);
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn drop_session_plans_are_recomputed_after_postcard_load() {
     let mut f = Fauna::new(configured());
     let i = introduce(&mut f, &w, Founder::Seedporter, 8, 6);
     let a = f.animals[i];
-    f.trapped.insert(
+    f.side.trapped.insert(
         a.id,
         jump::Trapped {
             since: 1,
@@ -299,7 +299,7 @@ fn drop_session_plans_are_recomputed_after_postcard_load() {
             aloft: None,
         },
     );
-    f.drop_plans.insert(
+    f.side.drop_plans.insert(
         a.id,
         jump::DropPlan {
             from: a.site,
@@ -309,6 +309,6 @@ fn drop_session_plans_are_recomputed_after_postcard_load() {
         },
     );
     let back = Fauna::load(&f.save()).unwrap();
-    assert!(back.trapped.is_empty() && back.drop_plans.is_empty());
+    assert!(back.side.trapped.is_empty() && back.side.drop_plans.is_empty());
     assert_eq!(back.config, f.config);
 }

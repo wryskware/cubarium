@@ -6,7 +6,9 @@
 //! began, read through [`std::ops::Deref`] (so `fauna.config`, `fauna.animals[j]`,
 //! `fauna.tick` read as before), plus the one body the rules decide for:
 //!
-//! - **its own body** (`me`, a copy of `animals[i]`), which the rules read and write;
+//! - **its own body** (`me`), which the rules read and write: in the controller stage the
+//!   body's own component, handed out by the parallel pass (ECS-S3, [`Own::over`]); on a live
+//!   base or a test's frozen one, a copy of `animals[i]` ([`Me`]);
 //! - **its own entries of the per-body side maps** ([`Side`]: pressed, steer, walk state,
 //!   wading, percept record, …), copied on first write and read through [`side!`];
 //! - **claims** ([`Own::claim`]): every write to shared state or to another body — ledger
@@ -33,8 +35,7 @@
 
 use std::ops::Deref;
 
-use rustc_hash::FxHashMap;
-
+use crate::side::{Kinds, SideMap, Sides};
 use crate::{Animal, FaunaCore};
 
 /// A deferred write to shared state or to another body.
@@ -55,98 +56,106 @@ impl Base<'_> {
     }
 }
 
-/// One side map's entry for the deciding body: untouched (read from the base), or written
-/// (its value, `None` for removed). Boxed, so an untouched slot is a word and a decision's
-/// writes move cheaply (a percept record is kilobytes).
-#[derive(Clone, Debug)]
-pub(crate) struct Slot<V> {
-    touched: bool,
-    val: Option<Box<V>>,
+/// **The deciding body's side state** (ECS-S7a): its own [`Sides`] component, which the
+/// controller stage's parallel pass hands out and the rules write in place
+/// ([`Own::over`]: no copy-on-write, current at the pass's start by the sync), or a record
+/// staged over the base's table (a live base, and [`Own::frozen`]'s: made on the first write),
+/// read through the table for each kind until that kind is first written.
+pub(crate) enum MySides<'a> {
+    Staged(Option<Box<Sides>>),
+    Comp(&'a mut Sides),
 }
 
-impl<V> Default for Slot<V> {
-    fn default() -> Self {
-        Slot { touched: false, val: None }
+impl MySides<'_> {
+    /// Whether an untouched kind reads through the base's table.
+    pub(crate) fn staged(&self) -> bool {
+        matches!(self, MySides::Staged(_))
     }
-}
 
-impl<V> Slot<V> {
-    /// `Some(value)` once written (`Some(None)`: removed); `None` while untouched.
-    pub(crate) fn touched_val(&self) -> Option<Option<&V>> {
-        self.touched.then_some(self.val.as_deref())
+    /// The record, if there is one yet.
+    pub(crate) fn vals(&self) -> Option<&Sides> {
+        match self {
+            MySides::Staged(s) => s.as_deref(),
+            MySides::Comp(s) => Some(s),
+        }
     }
-}
 
-impl<V: Clone> Slot<V> {
-    fn apply(self, map: &mut FxHashMap<u64, V>, id: u64) {
-        if self.touched {
-            match self.val {
-                Some(v) => {
-                    map.insert(id, *v);
-                }
-                None => {
-                    map.remove(&id);
-                }
-            }
+    /// The record, made (empty) if it is not yet.
+    pub(crate) fn slot(&mut self) -> &mut Sides {
+        match self {
+            MySides::Staged(s) => s.get_or_insert_with(Box::default),
+            MySides::Comp(s) => s,
         }
     }
 }
 
-/// A side map's entry for body `id`, read through the base until it is written.
-pub(crate) struct Handle<'h, V> {
-    pub(crate) slot: &'h mut Slot<V>,
-    pub(crate) base: &'h FxHashMap<u64, V>,
+/// One kind of the deciding body's side state ([`side!`]): its slot (`proj` of the record),
+/// and on a staged record the base's entry it reads until it is written.
+pub(crate) struct Handle<'h, 'x, V> {
+    pub(crate) side: &'h mut MySides<'x>,
+    pub(crate) proj: fn(&mut Sides) -> &mut Option<V>,
+    pub(crate) touched: &'h mut Kinds,
+    pub(crate) bit: Kinds,
+    pub(crate) base: &'h SideMap<V>,
     pub(crate) id: u64,
 }
 
-impl<'h, V: Clone> Handle<'h, V> {
+impl<'h, V: Clone> Handle<'h, '_, V> {
+    fn untouched(&self) -> bool {
+        *self.touched & self.bit == 0
+    }
+
     pub(crate) fn get(self) -> Option<&'h V> {
-        if self.slot.touched {
-            self.slot.val.as_deref()
-        } else {
-            self.base.get(&self.id)
+        if self.side.staged() && self.untouched() {
+            return self.base.get(&self.id);
         }
+        let proj = self.proj;
+        let slot: &'h mut Sides = self.side.slot();
+        proj(slot).as_ref()
     }
 
     pub(crate) fn contains(self) -> bool {
         self.get().is_some()
     }
 
-    fn touch(&mut self) {
-        if !self.slot.touched {
-            self.slot.val = self.base.get(&self.id).map(|v| Box::new(v.clone()));
-            self.slot.touched = true;
+    /// The slot, written from now on: on a staged record first taken from the base.
+    fn touch(self) -> &'h mut Option<V> {
+        let first = self.untouched();
+        *self.touched |= self.bit;
+        let staged = self.side.staged();
+        let (proj, base, id) = (self.proj, self.base, self.id);
+        let slot: &'h mut Option<V> = proj(self.side.slot());
+        if first && staged {
+            *slot = base.get(&id).cloned();
         }
+        slot
     }
 
-    pub(crate) fn get_mut(mut self) -> Option<&'h mut V> {
-        self.touch();
-        self.slot.val.as_deref_mut()
+    pub(crate) fn get_mut(self) -> Option<&'h mut V> {
+        self.touch().as_mut()
     }
 
-    pub(crate) fn entry_with(mut self, make: impl FnOnce() -> V) -> &'h mut V {
-        self.touch();
-        self.slot.val.get_or_insert_with(|| Box::new(make()))
+    pub(crate) fn entry_with(self, make: impl FnOnce() -> V) -> &'h mut V {
+        self.touch().get_or_insert_with(make)
     }
 
     pub(crate) fn insert(self, v: V) {
-        self.slot.touched = true;
-        self.slot.val = Some(Box::new(v));
+        *self.touched |= self.bit;
+        *(self.proj)(self.side.slot()) = Some(v);
     }
 
-    pub(crate) fn remove(mut self) -> Option<V> {
-        self.touch();
-        self.slot.val.take().map(|b| *b)
+    pub(crate) fn remove(self) -> Option<V> {
+        self.touch().take()
     }
 
     /// [`Handle::remove`] without the old value (no copy of it is made).
     pub(crate) fn delete(self) {
-        self.slot.touched = true;
-        self.slot.val = None;
+        *self.touched |= self.bit;
+        *(self.proj)(self.side.slot()) = None;
     }
 }
 
-impl<'h, V: Clone + Default> Handle<'h, V> {
+impl<'h, V: Clone + Default> Handle<'h, '_, V> {
     pub(crate) fn entry(self) -> &'h mut V {
         self.entry_with(V::default)
     }
@@ -155,7 +164,14 @@ impl<'h, V: Clone + Default> Handle<'h, V> {
 /// The deciding body's entry of side map `$m` on `$o` (an `&mut Own`): a [`Handle`].
 macro_rules! side {
     ($o:expr, $m:ident) => {
-        $crate::own::Handle { slot: &mut $o.side.$m, base: &$o.base.get().$m, id: $o.id }
+        $crate::own::Handle {
+            side: &mut $o.side,
+            proj: |s: &mut $crate::side::Sides| &mut s.$m,
+            touched: &mut $o.touched,
+            bit: $crate::side::bit($crate::side::Ix::$m),
+            base: &$o.base.get().side.$m,
+            id: $o.id,
+        }
     };
 }
 pub(crate) use side;
@@ -163,9 +179,10 @@ pub(crate) use side;
 /// The deciding body's entry of side map `$m` on `$o` (an `&Own`), read only.
 macro_rules! side_get {
     ($o:expr, $m:ident) => {
-        match $o.side.$m.touched_val() {
-            Some(v) => v,
-            None => $o.base.get().$m.get(&$o.id),
+        if $o.side.staged() && $o.touched & $crate::side::bit($crate::side::Ix::$m) == 0 {
+            $o.base.get().side.$m.get(&$o.id)
+        } else {
+            $o.side.vals().and_then(|s| s.$m.as_ref())
         }
     };
 }
@@ -180,42 +197,32 @@ macro_rules! claim {
 }
 pub(crate) use claim;
 
-macro_rules! side_maps {
-    ($($m:ident: $v:ty),* $(,)?) => {
-        /// The deciding body's entries of the per-body side maps the write side writes.
-        #[derive(Default)]
-        pub(crate) struct Side {
-            $(pub(crate) $m: Slot<$v>,)*
-        }
-        impl Side {
-            fn apply(self, fauna: &mut FaunaCore, id: u64) {
-                $(self.$m.apply(&mut fauna.$m, id);)*
-            }
-        }
-    };
+/// **The deciding body** ([`Own::me`]): its own `Body` component, which the controller stage's
+/// parallel pass hands out (ECS-S3: written in place, so there is no copy-in and no write-back),
+/// or a copy of its roster row (a live base, and [`Own::frozen`]'s), written back by
+/// [`Own::finish`] or [`apply_all`].
+pub(crate) enum Me<'a> {
+    Copy(Animal),
+    Body(&'a mut Animal),
 }
 
-side_maps! {
-    pressed: u64,
-    steer: crate::Steer,
-    walk_targets: (u64, u64, u64),
-    walk_pending: (u64, crate::Steer),
-    walk_shun: Vec<(u64, u64)>,
-    wading: crate::step::jump::Wade,
-    trapped: crate::step::jump::Trapped,
-    drop_plans: crate::step::jump::DropPlan,
-    rove: crate::step::rove::Rove,
-    forage: crate::step::forage::Patch,
-    ls_teach: crate::intent::Teach,
-    call_answer: u8,
-    rest_asks: crate::RestAsk,
-    percepts: crate::Percept,
-    excursions: crate::roam::Excursion,
-    mother_seen: crate::Track,
-    route_flee: u64,
-    tree_checks: crate::treecheck::TreeChecks,
-    check_walks: crate::treecheck::CheckWalk,
-    nest_trips: crate::NestTrip,
+impl Deref for Me<'_> {
+    type Target = Animal;
+    fn deref(&self) -> &Animal {
+        match self {
+            Me::Copy(a) => a,
+            Me::Body(a) => a,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Me<'_> {
+    fn deref_mut(&mut self) -> &mut Animal {
+        match self {
+            Me::Copy(a) => a,
+            Me::Body(a) => a,
+        }
+    }
 }
 
 /// A decision thrown away: the body is decided again in the serial lane.
@@ -227,8 +234,10 @@ pub(crate) struct Own<'a> {
     pub(crate) base: Base<'a>,
     pub(crate) i: usize,
     pub(crate) id: u64,
-    pub(crate) me: Animal,
-    pub(crate) side: Side,
+    pub(crate) me: Me<'a>,
+    pub(crate) side: MySides<'a>,
+    /// The kinds of [`Own::side`] this decision wrote ([`side!`]).
+    pub(crate) touched: Kinds,
     pub(crate) claims: Vec<Claim>,
     bailed: bool,
     /// The call kinds this decision emitted, a bit each ([`crate::calls::emit_own`]).
@@ -242,24 +251,46 @@ impl Deref for Own<'_> {
     }
 }
 
-/// A frozen decision's writes, applied by [`apply_all`].
+/// A frozen decision's writes, applied by [`apply_all`]. `me` is `None` when the decision wrote
+/// its body's own component in place ([`Own::over`]).
 pub(crate) struct Writes {
     i: usize,
     id: u64,
-    me: Animal,
-    side: Side,
+    me: Option<Animal>,
+    /// The staged record of a decision on a copy, if it wrote one.
+    side: Option<Box<Sides>>,
+    /// Whether it wrote its own component instead ([`Own::over`]).
+    comp: bool,
+    touched: Kinds,
     claims: Vec<Claim>,
+}
+
+impl Writes {
+    /// The body's id and, for a decision that wrote its own component ([`Own::over`]), the
+    /// kinds to copy back into the table ([`crate::ecs::Bodies::sides_back`]).
+    pub(crate) fn sides_back(&self) -> Option<(u64, Kinds)> {
+        self.comp.then_some((self.id, self.touched))
+    }
 }
 
 impl<'a> Own<'a> {
     pub(crate) fn frozen(fauna: &'a FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
-        Own { base: Base::Frozen(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
+        Own { base: Base::Frozen(fauna), i, id: me.id, me: Me::Copy(me), side: MySides::Staged(None), touched: 0, claims: Vec::new(), bailed: false, called: 0 }
+    }
+
+    /// ECS-S3: a frozen decision on body `i`'s own component `body` (the parallel pass's), which
+    /// it writes in place. `body` is the component of roster row `i` as the stage scattered it.
+    /// A decision that bails leaves `body` written: its caller restores it from row `i`.
+    pub(crate) fn over(fauna: &'a FaunaCore, i: usize, body: &'a mut Animal, sides: &'a mut Sides) -> Own<'a> {
+        debug_assert_eq!(fauna.animals[i].id, body.id);
+        let id = body.id;
+        Own { base: Base::Frozen(fauna), i, id, me: Me::Body(body), side: MySides::Comp(sides), touched: 0, claims: Vec::new(), bailed: false, called: 0 }
     }
 
     pub(crate) fn live(fauna: &'a mut FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
-        Own { base: Base::Live(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
+        Own { base: Base::Live(fauna), i, id: me.id, me: Me::Copy(me), side: MySides::Staged(None), touched: 0, claims: Vec::new(), bailed: false, called: 0 }
     }
 
     /// Run `f` for body `i` on the live layer and apply what it wrote: the old `&mut Fauna`
@@ -312,7 +343,7 @@ impl<'a> Own<'a> {
         self.flush();
         let Base::Live(fauna) = &mut self.base else { unreachable!() };
         let out = f(fauna);
-        self.me = fauna.animals[self.i];
+        *self.me = fauna.animals[self.i];
         Some(out)
     }
 
@@ -327,12 +358,16 @@ impl<'a> Own<'a> {
 
     /// Apply this body's writes so far to a live base and start over from the layer.
     fn flush(&mut self) {
-        let side = std::mem::take(&mut self.side);
+        debug_assert!(self.side.staged(), "a live decision stages its side state");
+        let side = std::mem::replace(&mut self.side, MySides::Staged(None));
+        let touched = std::mem::take(&mut self.touched);
         let claims = std::mem::take(&mut self.claims);
-        let (i, id, me) = (self.i, self.id, self.me);
+        let (i, id, me) = (self.i, self.id, *self.me);
         if let Base::Live(f) = &mut self.base {
             f.animals[i] = me;
-            side.apply(f, id);
+            if let MySides::Staged(Some(s)) = side {
+                s.apply(&mut f.side, id, touched);
+            }
             for c in claims {
                 c(f);
             }
@@ -350,7 +385,26 @@ impl<'a> Own<'a> {
         if self.bailed {
             return Err(Bail);
         }
-        Ok(Writes { i: self.i, id: self.id, me: self.me, side: self.side, claims: self.claims })
+        let me = match self.me {
+            Me::Copy(a) => Some(a),
+            Me::Body(_) => None,
+        };
+        let (side, comp) = match self.side {
+            MySides::Staged(s) => (s, false),
+            MySides::Comp(_) => (None, true),
+        };
+        Ok(Writes { i: self.i, id: self.id, me, side, comp, touched: self.touched, claims: self.claims })
+    }
+
+    /// A frozen decision's staged side state and the kinds it wrote, taken (the act's motion
+    /// pass, which applies them in its serial pass: [`Sides::apply`]).
+    pub(crate) fn take_side(&mut self) -> (Option<Box<Sides>>, Kinds) {
+        debug_assert!(self.side.staged());
+        let side = match std::mem::replace(&mut self.side, MySides::Staged(None)) {
+            MySides::Staged(s) => s,
+            MySides::Comp(_) => None,
+        };
+        (side, std::mem::take(&mut self.touched))
     }
 }
 
@@ -434,22 +488,12 @@ impl Own<'_> {
 
     /// [`Fauna::percept`] with this body's own record as it now stands.
     pub(crate) fn percept(&self, id: u64) -> Option<&crate::Percept> {
-        if id == self.id {
-            match self.side.percepts.touched_val() {
-                Some(v) => v,
-                None => self.base.get().percepts.get(&id),
-            }
-        } else {
-            self.base.get().percepts.get(&id)
-        }
+        if id == self.id { side_get!(self, percepts) } else { self.base.get().side.percepts.get(&id) }
     }
 
     /// The pressed run of this body as it now stands ([`Fauna::pressed`]).
     pub(crate) fn pressed_now(&self) -> u64 {
-        match self.side.pressed.touched_val() {
-            Some(v) => v.copied().unwrap_or(0),
-            None => self.base.get().pressed.get(&self.id).copied().unwrap_or(0),
-        }
+        side_get!(self, pressed).copied().unwrap_or(0)
     }
 }
 
@@ -477,7 +521,7 @@ impl Layer for FaunaCore {
         FaunaCore::open_air(self, view, flight)
     }
     fn percept_now(&self, id: u64) -> Option<&crate::Percept> {
-        self.percepts.get(&id)
+        self.side.percepts.get(&id)
     }
 }
 
@@ -486,7 +530,7 @@ impl Layer for Own<'_> {
         self.base.get()
     }
     fn animal(&self, i: usize) -> Animal {
-        if i == self.i { self.me } else { self.base.get().animals[i] }
+        if i == self.i { *self.me } else { self.base.get().animals[i] }
     }
     fn open_air(&mut self, view: &cubarium_voxel::VoxelView<'_>, flight: &crate::Flight) -> std::sync::Arc<crate::flight::OpenAir> {
         if let Base::Live(f) = &mut self.base {
@@ -547,7 +591,7 @@ impl Rules for FaunaCore {
         c(self)
     }
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
-        self.percepts.entry(id).or_default()
+        self.side.percepts.entry(id).or_default()
     }
     fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site> {
         self.carcass_sites(fv).to_vec()
@@ -649,13 +693,20 @@ impl Rules for Own<'_> {
 
 /// Apply the parallel pass's writes, in body order: first every body's own body and side
 /// entries, then every body's claims (so a claim on another body's record is never undone
-/// by that body's own write-back).
+/// by that body's own write-back). A body written in place ([`Own::over`]) is in the roster
+/// already (the stage gathered the components first).
 pub(crate) fn apply_all(fauna: &mut FaunaCore, writes: Vec<Writes>) {
     let mut claims = Vec::with_capacity(writes.len());
     for w in writes {
         debug_assert_eq!(fauna.animals[w.i].id, w.id);
-        fauna.animals[w.i] = w.me;
-        w.side.apply(fauna, w.id);
+        if let Some(me) = w.me {
+            fauna.animals[w.i] = me;
+        }
+        // A decision on its own component was copied back by the pass's caller
+        // ([`crate::ecs::Bodies::sides_back`]), before these applies.
+        if let Some(s) = w.side {
+            s.apply(&mut fauna.side, w.id, w.touched);
+        }
         claims.push(w.claims);
     }
     for cs in claims {

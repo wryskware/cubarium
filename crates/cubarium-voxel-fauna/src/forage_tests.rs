@@ -160,7 +160,7 @@ fn a_big_bite_gives_up_an_almost_empty_patch_but_keeps_a_rich_one() {
         let stop = Actions { forward: cfg.teachers.forage_stay_forward, turn: 0.0, feed: 1.0 };
         fauna.animals[i].founder_state.held = stop;
         fauna.tick = ticks(cfg.teachers.give_up_min_s) + SHREDDER.manifest().cadence_ticks();
-        fauna.forage.insert(id, Patch {
+        fauna.side.forage.insert(id, Patch {
             stay: Some(Stay { at: (a.pose.x, a.pose.z, a.pose.y_m), since: 0, rate: None, key: None }),
             ..Patch::default()
         });
@@ -244,7 +244,7 @@ fn a_given_up_stand_is_shunned_and_the_walk_off_holds_only_in_its_zone_and_time(
     let i = fauna.animals.iter().position(|a| a.id == s).expect("alive");
     let a = animal(&fauna, s);
     let here = (a.pose.x, a.pose.z, a.pose.y_m);
-    fauna.forage.insert(
+    fauna.side.forage.insert(
         s,
         Patch {
             stay: Some(Stay {

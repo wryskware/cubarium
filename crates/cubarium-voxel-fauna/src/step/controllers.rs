@@ -41,16 +41,21 @@ pub(super) struct Sensed {
     dry_obs: Option<Vec<f64>>,
 }
 
-/// The fewest due bodies one observation job takes.
-pub(super) const BODIES_PER_JOB: usize = 2;
-/// Observation jobs per worker thread.
-pub(super) const JOBS_PER_WORKER: usize = 4;
-
 /// The controller stage after its windows ([`controllers`]): every due body's observation
 /// and its controller's answer, then the write side.
+///
+/// ECS-S3, **component mode** (plan §2 rows 5 and 6): the roster is made current first, so it
+/// is the frozen copy both passes read. The observe pass runs over the due bodies' minds in
+/// their [`crate::ecs::Brain`]s (moved in from the controller table and back after, in id
+/// order); the write side runs over the due bodies' own `Body` components
+/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]: those bodies scattered from
+/// and gathered back into the roster), then applies, in roster mode and in id order, every
+/// decision's side entries, then its claims (by `(id, sequence)`), then the bailed bodies'
+/// serial lane. It ends in roster mode.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe_and_decide<'s>(
     fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     view: &VoxelView<'_>,
     flora: &Flora,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -91,13 +96,15 @@ pub(super) fn observe_and_decide<'s>(
         }
     }
     let tap = fauna.tap.is_some();
-    let mut table = std::mem::take(&mut fauna.controllers);
+    // ECS-S3: the roster current (a component-mode stage before this one may have left the
+    // components ahead): the frozen copy both passes read.
+    bodies.to_frozen(fauna);
+    let minds = bodies.minds_in(fauna, &ids);
     let sensed: Vec<Sensed> = {
-        let mut slots = table.slots_mut(&ids);
         let fauna: &FaunaCore = fauna;
         let senses = senses.as_deref();
         let fv = &fv;
-        let read = |i: usize, slot: &mut Option<&mut Box<dyn crate::Controller>>| -> Sensed {
+        let read = |i: usize, slot: &mut Option<Box<dyn crate::Controller>>| -> Sensed {
             let founder = fauna.animals[i].founder.expect("a due founder");
             // YOUNG-ROAM: its resolved forward against its own cruise's reference.
             let manifest = fauna.config.body_manifest(founder, fauna.animals[i].body);
@@ -183,27 +190,18 @@ pub(super) fn observe_and_decide<'s>(
             let tapped = tap.then_some(obs);
             Sensed { manifest, writes, actions: resolved.actions, lure: resolved.body.lure, lift: resolved.body.lift, seek, body_controlled, driven, tapped, body: resolved.body, decision, prep, dry_obs }
         };
-        // Several jobs per worker: one body's observation can cost many another's (a
-        // flyer's fan), and the pool evens that out as workers come free.
-        let ranges = crate::par::ranges(due.len(), threads * JOBS_PER_WORKER, BODIES_PER_JOB);
-        if ranges.len() <= 1 {
-            due.iter().zip(slots.iter_mut()).map(|(&i, slot)| read(i, slot)).collect()
-        } else {
-            let read = &read;
-            let mut jobs: Vec<crate::par::Job<'_, Vec<Sensed>>> = Vec::new();
-            let mut rest: &mut [Option<&mut Box<dyn crate::Controller>>] = &mut slots;
-            for r in ranges {
-                let (mine, tail) = std::mem::take(&mut rest).split_at_mut(r.len());
-                rest = tail;
-                let bodies = &due[r];
-                jobs.push(Box::new(move || {
-                    bodies.iter().zip(mine.iter_mut()).map(|(&i, slot)| read(i, slot)).collect()
-                }));
-            }
-            crate::par::run(threads, jobs).into_iter().flatten().collect()
-        }
+        // ECS-S3: every due body's mind in its `Brain`, side by side on the compute pool
+        // (several batches per worker: one body's observation can cost many another's, a
+        // flyer's fan), the answers back in id order, which is `due`'s.
+        let ids = &ids;
+        let got = bodies.each_mind(threads, ids, |id, slot, out| {
+            let k = ids.binary_search(&id).expect("a due body's id");
+            out.push(read(due[k], slot));
+        });
+        assert_eq!(got.len(), due.len(), "every due body observed once");
+        got.into_iter().map(|(_, s)| s).collect()
     };
-    fauna.controllers = table;
+    bodies.minds_out(fauna, minds);
     if let Some(s) = senses.as_deref_mut() {
         for got in &sensed {
             got.writes.apply(s, view);
@@ -237,26 +235,36 @@ pub(super) fn observe_and_decide<'s>(
         hunters_here,
         predation_occupancy,
     };
+    // ECS-S3: each due body decides on its own `Body` component (`Own::over`), written in
+    // place, reading the roster as the frozen copy of the others; a decision that bails puts
+    // its body back as the roster has it. The pass gathers the due bodies back into the
+    // roster, and what follows is roster mode.
     let decided: Vec<Result<crate::own::Writes, crate::own::Bail>> = {
-        let fz: &FaunaCore = fauna;
-        let one = |k: usize, i: usize| {
-            let mut o = crate::own::Own::frozen(fz, i);
-            decide(&mut o, &stage, &sensed[k]);
-            o.into_writes()
-        };
-        let ranges = crate::par::ranges(due.len(), threads * JOBS_PER_WORKER, BODIES_PER_JOB);
-        if ranges.len() <= 1 {
-            due.iter().enumerate().map(|(k, &i)| one(k, i)).collect()
-        } else {
-            let one = &one;
-            let due = &due;
-            let jobs: Vec<crate::par::Job<'_, Vec<Result<crate::own::Writes, crate::own::Bail>>>> = ranges
-                .into_iter()
-                .map(|r| -> crate::par::Job<'_, _> { Box::new(move || r.map(|k| one(k, due[k])).collect()) })
-                .collect();
-            crate::par::run(threads, jobs).into_iter().flatten().collect()
-        }
+        let ids = &ids;
+        let sensed = &sensed;
+        let stage = &stage;
+        let got = bodies.each_lent(fauna, threads, ids, |fz, id, me, sides, out| {
+            let k = ids.binary_search(&id).expect("a due body's id");
+            let i = due[k];
+            let (writes, touched) = {
+                let mut o = crate::own::Own::over(fz, i, me, sides);
+                decide(&mut o, stage, &sensed[k]);
+                let touched = o.touched;
+                (o.into_writes(), touched)
+            };
+            if writes.is_err() {
+                *me = fz.animals[i];
+                // ECS-S7a: its side state back as the table has it, too.
+                sides.refresh(&fz.side, id, touched);
+            }
+            out.push(writes);
+        });
+        assert_eq!(got.len(), due.len(), "every due body decided once");
+        got.into_iter().map(|(_, w)| w).collect()
     };
+    // Roster mode for the applies: the side entries, the claims (which may write any row) and
+    // the serial lane.
+    bodies.to_roster(fauna);
     #[cfg(feature = "profile")]
     let apply_at = std::time::Instant::now();
     let mut bailed = Vec::new();
@@ -267,6 +275,10 @@ pub(super) fn observe_and_decide<'s>(
             Err(_) => bailed.push(k),
         }
     }
+    // ECS-S7a: each decision's own side state, written in its component, into the table in id
+    // order before the claims (the old order: every body's side entries, then the claims).
+    let back: Vec<(u64, crate::side::Kinds)> = writes.iter().filter_map(crate::own::Writes::sides_back).collect();
+    bodies.sides_back(fauna, &back);
     crate::own::apply_all(fauna, writes);
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());
@@ -875,7 +887,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
                 let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
                 let teach = if heuristic {
                     {
-                        let me = fauna.me;
+                        let me = *fauna.me;
                         crate::intent::teacher_label_of(fauna, &me, &crate::intent::OwnSide::own(fauna), founder, src, actions, herded, fauna.controllers.at_carcass(id))
                     }
                 } else {
@@ -1030,7 +1042,7 @@ pub(super) fn flee_own(
     occupancy: Option<crate::senses::Occ<'_>>,
     held: Actions,
 ) -> Option<Actions> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let founder = a.founder?;
     let config = &fauna.config;
     let hunted = Founder::ALL
@@ -1396,6 +1408,18 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
     let top = (a.site.y + rise).min(c.height.saturating_sub(1));
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
     let ring = f64::from(c.width) * v;
+    // FAUNA-GROW: only the others standing in the scan's square can stand on a face it
+    // scores, so each face's crowd is counted over those (the same count; the whole list
+    // per face cost a scan of the lineage per face).
+    let w = i64::from(c.width);
+    let others_near: Vec<Site> = others
+        .iter()
+        .copied()
+        .filter(|o| {
+            let ddx = (i64::from(o.x) - hx).rem_euclid(w.max(1));
+            (i64::from(o.z) - hz).abs() <= k && (ddx <= k || ddx >= w - k)
+        })
+        .collect();
     let mut scored: Vec<(f64, Site)> = Vec::new();
     for dz in -k..=k {
         let z = hz + dz;
@@ -1421,7 +1445,12 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
             if !wet && !(roam && body::ground_moisture(view, x, y, s.z) >= am.step_moisture_min) {
                 continue;
             }
-            let crowd = 1 + others.iter().filter(|&&o| o == s).count();
+            let crowd = 1 + others_near.iter().filter(|&&o| o == s).count();
+            #[cfg(feature = "profile")]
+            if cubarium_voxel::profile::oracle::on() {
+                let all = 1 + others.iter().filter(|&&o| o == s).count();
+                cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::GrazeCrowd, all == crowd);
+            }
             let per = film(s) / crowd as f64;
             if per < worth || per <= here {
                 continue;

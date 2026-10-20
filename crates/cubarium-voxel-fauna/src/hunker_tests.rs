@@ -187,7 +187,7 @@ fn a_strike_on_a_hunkered_adult_harms_less_than_on_a_cropping_one_and_juvenile_a
         place(&mut fauna, g, STRIKER_X + IN_CAPSULE_M, LANE_Z, WEST);
         drive(&mut fauna, g, 0.0, !hunkered);
         if hunkered {
-            fauna.percepts.entry(g).or_default().vigil.hunkered = true;
+            fauna.side.percepts.entry(g).or_default().vigil.hunkered = true;
             animal_mut(&mut fauna, g).hunkered = true;
         }
         let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, HUNTING);
@@ -230,7 +230,7 @@ fn one_veilhound_cannot_open_a_hunkered_adult_and_enough_pack_members_can() {
         let g = body(&mut fauna, &world, GRAZER, 3.0, EAST, 0.0);
         let birth = fauna.config.founder(GRAZER).core.birth_body;
         animal_mut(&mut fauna, g).body = animal(&fauna, g).body.max(birth);
-        fauna.percepts.entry(g).or_default().vigil.hunkered = true;
+        fauna.side.percepts.entry(g).or_default().vigil.hunkered = true;
         animal_mut(&mut fauna, g).hunkered = true;
         for k in 0..members {
             // In contact: beside it, nose to its flank, around it.
@@ -271,14 +271,14 @@ fn opened_ringed(h: Hunker, members: usize, kin: usize, body_fraction: f64, tick
     let g = body(&mut fauna, &world, GRAZER, 3.0, EAST, 0.0);
     let birth = fauna.config.founder(GRAZER).core.birth_body;
     animal_mut(&mut fauna, g).body = body_fraction * birth;
-    fauna.percepts.entry(g).or_default().vigil.hunkered = true;
+    fauna.side.percepts.entry(g).or_default().vigil.hunkered = true;
     animal_mut(&mut fauna, g).hunkered = true;
     for k in 0..kin {
         let a = k as f64 * std::f64::consts::TAU / kin.max(1) as f64;
         let r = 0.5 * h.ring_m;
         let id = body(&mut fauna, &world, GRAZER, 3.0, EAST, 0.0);
         place(&mut fauna, id, 3.0 + r * a.cos(), LANE_Z + r * a.sin(), 0.0);
-        fauna.percepts.entry(id).or_default().vigil.hunkered = true;
+        fauna.side.percepts.entry(id).or_default().vigil.hunkered = true;
         animal_mut(&mut fauna, id).hunkered = true;
     }
     for k in 0..members {
@@ -367,7 +367,7 @@ fn an_alarmed_grazer_with_kin_in_hearing_moves_toward_them() {
     // The bolting neighbour stands east of it and runs west: S2's bolt would follow it west,
     // the bunching run heads east, to it.
     let runner = body(&mut fauna, &world, GRAZER, 2.0 + 0.6 * hearing_m, WEST, speed);
-    fauna.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+    fauna.side.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
     sense(&mut fauna, &world);
     let act = respond(&mut fauna, &world, &flora, listener, CROP).expect("an alarm overrides cropping");
     let v = vigil(&fauna, listener);

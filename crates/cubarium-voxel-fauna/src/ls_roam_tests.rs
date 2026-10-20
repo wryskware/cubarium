@@ -62,7 +62,7 @@ fn sample_on_patch(fauna: &mut Fauna, w: &World, i: usize, stock: f64, memory: O
     let a = fauna.animals[i];
     fauna.animals[i].founder_state.held = STOP;
     fauna.tick = cubarium_voxel::ticks_at_least_one(fauna.config.teachers.give_up_min_s) + SHREDDER.manifest().cadence_ticks();
-    fauna.forage.insert(id, Patch {
+    fauna.side.forage.insert(id, Patch {
         stay: Some(Stay { at: (a.pose.x, a.pose.z, a.pose.y_m), since: 0, rate: None, key: None }),
         memory,
         ..Patch::default()
@@ -109,13 +109,13 @@ fn the_memory_starts_at_a_bite_counts_the_walks_and_holds_while_sated() {
     let q = offer_at(&fauna, i, stock);
 
     // Hungry and walking, never having bitten: nothing to remember yet.
-    fauna.forage.insert(id, Patch::default());
+    fauna.side.forage.insert(id, Patch::default());
     fauna.animals[i].founder_state.held = WALK;
     assert!(leave(&mut fauna, i, WALK, ring(&w)).is_none());
     assert_eq!(fauna.forage_memory(id), None, "no bite yet, no memory");
 
     // The first bitten interval starts it at that interval's offer.
-    fauna.forage.insert(id, Patch::default());
+    fauna.side.forage.insert(id, Patch::default());
     fauna.animals[i].founder_state.held = STOP;
     let phys = *fauna.config.founder(SHREDDER);
     note_bite(&mut fauna, i, &phys, Food::Litter, period(), 1.0, stock, None);

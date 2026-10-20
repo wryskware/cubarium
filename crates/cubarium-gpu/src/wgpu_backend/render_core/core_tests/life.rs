@@ -98,9 +98,9 @@ fn laps_hold_every_lap_the_pictures_rays_meet_in_the_world() {
 /// visible region by a sphere, so the extreme can lie inside the picture: perspective yaw 45
 /// pitch 30 zoom 4096 (192 x 108) has an interior ray, at pixel (138.75, 31.2), meeting the
 /// world 151.6 voxels past the last lap given (margin 8 or 48 alike); zooms up to 3500 are
-/// clear. Minimal repro: this test (`missed_laps` lists each view).
+/// clear. Minimal repro: this test (`missed_laps` lists each view). Fixed in RC-LOD: `laps` is
+/// the mesh raster's lap law, exact over the frustum and the slab, with no lap cap of its own.
 #[test]
-#[ignore = "DEFECT: laps at the farthest zoom (see the doc comment)"]
 fn laps_hold_every_lap_the_pictures_rays_meet_at_the_farthest_zoom() {
     let missed = missed_laps(&[ZOOM_MAX]);
     assert!(missed.is_empty(), "{} views miss laps, e.g.\n{}", missed.len(), missed[..missed.len().min(6)].join("\n"));
