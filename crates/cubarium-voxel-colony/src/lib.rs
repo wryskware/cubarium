@@ -53,7 +53,7 @@ use bevy_ecs::prelude::{Component, Entity, Resource, With};
 use bevy_ecs::system::{Query, ResMut, SystemParam};
 use bevy_ecs::world::World as EcsWorld;
 use cubarium_voxel::World;
-use cubarium_voxel_fauna::ecs::{AnimalId, IdIndex, Roster};
+use cubarium_voxel_fauna::ecs::{AnimalId, Body, IdIndex, Roster};
 use cubarium_voxel_fauna::{Actions, Animal, ExtView, Fauna, FaunaParam, SaveExt};
 use serde::{Deserialize, Serialize};
 
@@ -819,6 +819,33 @@ impl SaveExt for ColonyCodec {
     fn departed(&self, world: &mut EcsWorld, ids: &[u64]) {
         if let Some(mut claims) = world.get_resource_mut::<Claims>() {
             claims.release(ids);
+        }
+    }
+
+    /// ECS-C-TESTS-6 (Astra's Phase C note: a departure hands the carry to a stock that stays):
+    /// a colonist leaving for good with a load sets it down where it stood, a loose item with
+    /// the colony's next record id, so the items' mass is kept. A lift keeps its carry instead.
+    fn leaving(&self, world: &mut EcsWorld, ids: &[u64]) {
+        let set_down: Vec<(Load, [f64; 3])> = {
+            let index = world.resource::<IdIndex>();
+            ids.iter()
+                .filter_map(|&id| {
+                    let e = world.entity(index.get(id)?);
+                    let load = e.get::<Carry>()?.load?;
+                    let p = e.get::<Body>()?.0.pose;
+                    Some((load, [p.x, p.y_m, p.z]))
+                })
+                .collect()
+        };
+        for (load, at) in set_down {
+            let id = {
+                let mut ids = world.get_resource_or_insert_with(ColonyIds::default);
+                let id = ids.next;
+                ids.next = id.checked_add(1).expect("the colony's record ids are spent");
+                id
+            };
+            // Ids only rise, so the item goes last: the list stays in id order.
+            world.get_resource_or_insert_with(Items::default).0.push(LooseItem { id, load, at });
         }
     }
 

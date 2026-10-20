@@ -784,6 +784,20 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
     if structure_matches(world) {
         return false;
     }
+    // ECS-C-TESTS-6: the bodies leaving for good (out of the roster, not being lifted) are shown
+    // to the extensions while their entities stand.
+    let leaving: Vec<u64> = {
+        let roster = world.resource::<Roster>().animals();
+        let lifting = world.get_resource::<crate::ext::Lifting>().map_or(&[][..], |l| &l.0[..]);
+        world
+            .resource::<IdIndex>()
+            .0
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| roster.binary_search_by_key(id, |a| a.id).is_err() && !lifting.contains(id))
+            .collect()
+    };
+    crate::ext::leaving(world, &leaving);
     let old = std::mem::take(&mut world.resource_mut::<IdIndex>().0);
     let rows: Vec<(u64, Option<Animal>)> = {
         let animals = world.resource::<Roster>();

@@ -885,7 +885,11 @@ impl crate::Fauna {
         ids.extend(self.roster().iter().filter(|a| a.attached == Some(Attachment { host: id })).map(|a| a.id));
         ids.sort_unstable();
         let exts = self.lift_exts(&ids);
-        let mut lifted = self.lane(|cx| cx.lift_body(id))?;
+        // ECS-C-TESTS-6: the lane's sync point despawns them, but they are not leaving for good.
+        self.ecs_mut().insert_resource(crate::ext::Lifting(ids));
+        let lifted = self.lane(|cx| cx.lift_body(id));
+        self.ecs_mut().remove_resource::<crate::ext::Lifting>();
+        let mut lifted = lifted?;
         lifted.exts = exts;
         Ok(lifted)
     }

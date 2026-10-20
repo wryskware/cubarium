@@ -16,8 +16,10 @@
 //! ([`SaveExt::departed`]: a death, a removal, a lift — after their entities despawned, at the
 //! barrier or the edit's sync point, before any save or clone can see the layer), and when a
 //! body is lifted it hands over its state of it ([`SaveExt::lift`]), which a set-down gives
-//! back once the body has its entity again ([`SaveExt::reenter`]). Each runs serially, with
-//! the ids in rising order.
+//! back once the body has its entity again ([`SaveExt::reenter`]). A body leaving for good (a
+//! death, a removal; never a lift) is shown to the codec once more while its entity still
+//! stands ([`SaveExt::leaving`]), so what it held can go to a stock that stays. Each runs
+//! serially, with the ids in rising order.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,6 +42,11 @@ pub trait SaveExt: Send + Sync + 'static {
     /// on them: drop what else of this extension's state they held (a departed colonist's
     /// claims; a claim on a departed animal). A lifted body departs too, and may re-enter.
     fn departed(&self, _world: &mut EcsWorld, _ids: &[u64]) {}
+    /// Bodies `ids` (rising) are leaving the layer for good (a death, a removal; never a lift,
+    /// which [`SaveExt::lift`] covers): their entities still stand, with the components on
+    /// them, and are despawned right after. Hand what they hold to a stock that stays (a
+    /// carrier's load set down where it stood); [`SaveExt::departed`] follows.
+    fn leaving(&self, _world: &mut EcsWorld, _ids: &[u64]) {}
     /// Bodies `ids` (a lifted body and its riders, rising) are about to leave with a lift:
     /// this extension's state of them, as bytes, for [`SaveExt::reenter`]; `None` when it
     /// holds none. Read only (the lift may still be refused).
@@ -64,6 +71,23 @@ pub(crate) fn departed(world: &mut EcsWorld, ids: &[u64]) {
         c.departed(world, ids);
     }
 }
+
+/// [`SaveExt::leaving`] on every installed codec, in install order (the structural sync, for
+/// the ids whose entities it is about to despawn that are not being lifted).
+pub(crate) fn leaving(world: &mut EcsWorld, ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let Some(codecs) = world.get_resource::<SaveExts>().map(|e| e.codecs.clone()) else { return };
+    for c in codecs {
+        c.leaving(world, ids);
+    }
+}
+
+/// The bodies a [`Fauna::lift_body`] is taking off the world (rising), while its lane runs: their
+/// entities go at its sync point, but they are not leaving for good ([`SaveExt::leaving`]).
+#[derive(Resource, Default)]
+pub(crate) struct Lifting(pub(crate) Vec<u64>);
 
 /// The installed codecs and the bytes still waiting for theirs.
 #[derive(Resource, Default, Clone)]

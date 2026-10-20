@@ -374,12 +374,11 @@ fn carrier(life: Option<u64>) -> (Sim, Vec<u64>, f64) {
 }
 
 /// **The colony's item mass survives its carrier's aging death** (loose + carried before the
-/// death tick == after). DEFECT (Astra's Phase C review, "before carry becomes real harvested
-/// stock, departure must transfer it to a defined stock owner"; left open by COLONY-BRIDGE):
-/// the carrier's entity goes at the barrier with its `Carry`, and the 0.75 kg it took out of
-/// `Items` is in neither the items nor any carry after the tick. Not fixed here.
+/// death tick == after). Was a DEFECT (Astra's Phase C review, "before carry becomes real
+/// harvested stock, departure must transfer it to a defined stock owner"): the carrier's entity
+/// went at the barrier with its `Carry`. Fixed: `SaveExt::leaving` sets the load down where the
+/// carrier stood.
 #[test]
-#[ignore = "DEFECT (ECS-C-TESTS-6): a carrier's death destroys the mass it carries (Carry goes with the entity)"]
 fn a_carriers_aging_death_keeps_the_mass_it_carried() {
     let (mut sim, ids, kg) = carrier(Some(6));
     let mut died = false;
@@ -397,9 +396,8 @@ fn a_carriers_aging_death_keeps_the_mass_it_carried() {
 }
 
 /// The same between ticks: **a carrier removed (`remove_body`) leaves its load's mass in the
-/// colony.** DEFECT as above (same cause).
+/// colony.** Was a DEFECT as above (same cause, same fix).
 #[test]
-#[ignore = "DEFECT (ECS-C-TESTS-6): a carrier's removal destroys the mass it carries (Carry goes with the entity)"]
 fn a_carriers_removal_keeps_the_mass_it_carried() {
     let (mut sim, ids, kg) = carrier(None);
     assert_eq!(mass(&sim, &ids), kg);
