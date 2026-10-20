@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use crate::body::WaterRule;
 use crate::{
     Animal, Attachment, BirthMode, Clutch, Controller, Founder, MobilityMode, PackMember, PackRecord,
-    Percept, Pose, Season, Species,
+    Pose, Season, Species,
 };
 use crate::{FaunaCore, flight};
 #[cfg(test)]
@@ -136,18 +136,29 @@ pub enum Placed {
 pub(crate) struct Reentry {
     bodies: Vec<Animal>,
     pack: bool,
+    /// The extensions' state of the bodies ([`Lifted`]), back on their entities once they exist.
+    exts: Vec<(String, Vec<u8>)>,
 }
 
 /// **A body held off the world** ([`Fauna::lift_body`]): its whole state, its riders, its
-/// controller and its percept and place records, and its pack's record when the lift
-/// emptied the pack. It does not step. Not saved: a save while it is held saves a copy back
-/// at its lift spot ([`Fauna::restore_copy`]).
+/// controller, their side state and the extensions' state of them, and its pack's record
+/// when the lift emptied the pack. It does not step. Not saved: a save while it is held
+/// saves a copy back at its lift spot ([`Fauna::restore_copy`]).
+///
+/// **What a lift keeps** (ASTRA-FIX-2 D2): every side kind of the body and its riders — the
+/// eight saved kinds (percepts, rest asks, tree checks, place memory, brain bouts, heard
+/// calls, tactical memory, grooming contacts) and the session kinds that hold no place —
+/// except the session kinds that hold the place it stood at, which the lift drops as a move
+/// does (`forget_body`: steer, walk targets, walk pending, pressed, walk shun, route flee,
+/// forage patch, rove, trapped, drop plans, wading, flushes, nest trips, hunt paths, place
+/// cache). And each installed extension's state of them ([`crate::SaveExt::lift`]: a
+/// colonist's components), which goes back on their entities when they re-enter. Ids kept.
 pub struct Lifted {
     animal: Animal,
     riders: Vec<Animal>,
     controllers: Vec<(u64, Box<dyn Controller>)>,
-    percepts: Vec<(u64, Percept)>,
-    memory: Vec<(u64, crate::step::places::Memory)>,
+    sides: Vec<(u64, crate::side::Sides)>,
+    exts: Vec<(String, Vec<u8>)>,
     pack: Option<PackRecord>,
 }
 
@@ -673,18 +684,15 @@ impl crate::live::Cx<'_> {
                 true
             }
         });
-        let mut lifted = Lifted { animal, riders, controllers: Vec::new(), percepts: Vec::new(), memory: Vec::new(), pack: None };
+        let mut lifted =
+            Lifted { animal, riders, controllers: Vec::new(), sides: Vec::new(), exts: Vec::new(), pack: None };
         for a in std::iter::once(lifted.animal).chain(lifted.riders.iter().copied()) {
             if let Some(c) = self.controllers.take(a.id) {
                 lifted.controllers.push((a.id, c));
             }
-            if let Some(p) = self.side.percepts.remove(&a.id) {
-                lifted.percepts.push((a.id, p));
-            }
-            if let Some(m) = self.side.place_memory.remove(&a.id) {
-                lifted.memory.push((a.id, m));
-            }
+            // ASTRA-FIX-2 D2: the place-bound session kinds dropped, every other kind kept.
             self.forget_body(a.id);
+            lifted.sides.push((a.id, self.side.take_all(a.id)));
             self.ledger_mut().removed_organic_out += a.stored_organic();
             self.ledger_mut().removed_mineral_out += a.stored_mineral();
             self.ledger_mut().removed_energy_out += a.stored_energy();
@@ -725,8 +733,9 @@ impl crate::live::Cx<'_> {
     /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
     /// records reinserted and booked `introduced_*_in`. Its id, and the bodies to re-enter.
     pub(crate) fn restore(&mut self, lifted: Lifted) -> (u64, Reentry) {
-        let Lifted { animal, riders, controllers, percepts, memory, pack } = lifted;
-        let back = self.restore_parts(animal, &riders, &percepts, &memory, pack);
+        let Lifted { animal, riders, controllers, sides, exts, pack } = lifted;
+        let mut back = self.restore_parts(animal, &riders, &sides, pack);
+        back.exts = exts;
         for (id, c) in controllers {
             self.controllers.set(id, c);
         }
@@ -736,15 +745,16 @@ impl crate::live::Cx<'_> {
     /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
     /// layer gets the body as it was, with no controller. Meant for a clone being saved.
     pub(crate) fn restore_copy(&mut self, lifted: &Lifted) -> Reentry {
-        self.restore_parts(lifted.animal, &lifted.riders, &lifted.percepts, &lifted.memory, lifted.pack)
+        let mut back = self.restore_parts(lifted.animal, &lifted.riders, &lifted.sides, lifted.pack);
+        back.exts = lifted.exts.clone();
+        back
     }
 
     fn restore_parts(
         &mut self,
         animal: Animal,
         riders: &[Animal],
-        percepts: &[(u64, Percept)],
-        memory: &[(u64, crate::step::places::Memory)],
+        sides: &[(u64, crate::side::Sides)],
         pack: Option<PackRecord>,
     ) -> Reentry {
         if let Some(p) = pack
@@ -761,16 +771,19 @@ impl crate::live::Cx<'_> {
             self.ledger_mut().introduced_mineral_in += a.stored_mineral();
             self.ledger_mut().introduced_energy_in += a.stored_energy();
         }
-        for (id, p) in percepts {
-            self.side.percepts.insert(*id, *p);
-        }
-        for (id, m) in memory {
-            self.side.place_memory.insert(*id, *m);
+        // ASTRA-FIX-2 D2: their side state as it was lifted (it reaches their new entities from
+        // the projection at the sync point that spawns them).
+        for (id, s) in sides {
+            self.side.put_all(*id, s.clone());
         }
         // ECS-S8b: the bodies keep the ids they had, below the newest, which a lane does not
         // take (only a new body enters one): they re-enter at the edit's sync point, and the
         // pack's succession runs after, over every body ([`Reentry`]).
-        Reentry { bodies: std::iter::once(animal).chain(riders.iter().copied()).collect(), pack: animal.pack.is_some() }
+        Reentry {
+            bodies: std::iter::once(animal).chain(riders.iter().copied()).collect(),
+            pack: animal.pack.is_some(),
+            exts: Vec::new(),
+        }
     }
 
     /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,
@@ -865,7 +878,16 @@ impl crate::Fauna {
     /// **Lift body `id` off the world** (module note): it stops stepping, holding its whole
     /// state; a host carries its riders, a rider lets go of its host.
     pub fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
-        self.lane(|cx| cx.lift_body(id))
+        // ASTRA-FIX-2 D2: the extensions' state of the body and its riders, taken while their
+        // entities stand (the lane's sync point despawns them).
+        self.reconcile();
+        let mut ids = vec![id];
+        ids.extend(self.roster().iter().filter(|a| a.attached == Some(Attachment { host: id })).map(|a| a.id));
+        ids.sort_unstable();
+        let exts = self.lift_exts(&ids);
+        let mut lifted = self.lane(|cx| cx.lift_body(id))?;
+        lifted.exts = exts;
+        Ok(lifted)
     }
 
     /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
@@ -896,8 +918,10 @@ impl crate::Fauna {
     /// the set-down wrote for it; then, for a pack member, the pack's succession over every
     /// body, as the set-down ran it after the bodies were back.
     fn reenter(&mut self, back: Reentry) {
-        let Reentry { bodies, pack } = back;
+        let Reentry { bodies, pack, exts } = back;
         self.with_parts(|core, b| b.reenter(core, bodies));
+        // ASTRA-FIX-2 D2: the extensions' state back on the new entities.
+        self.reenter_exts(exts);
         if pack {
             self.lane(|cx| crate::pack::succession(cx));
         }

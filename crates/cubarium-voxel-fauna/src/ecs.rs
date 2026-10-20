@@ -758,9 +758,11 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
     // projection's entries here.
     let mut roster = world.resource_mut::<Roster>();
     let (table, _) = roster.side_sync();
-    for id in gone {
+    for &id in &gone {
         table.forget(id);
     }
+    // ASTRA-FIX-2 D1: the extensions drop what else they held of the departed (ids rising).
+    crate::ext::departed(world, &gone);
     true
 }
 

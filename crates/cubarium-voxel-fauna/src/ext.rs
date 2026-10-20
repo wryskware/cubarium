@@ -10,6 +10,14 @@
 //! load keeps every extension's bytes **pending** in the world until its codec is installed,
 //! which then reads them; bytes no codec claimed are written back out unchanged, so a tool that
 //! loads and saves a world without the colony crate loses nothing.
+//!
+//! **Lifecycle hooks** (ASTRA-FIX-2): an extension's per-body state lives on the bodies'
+//! entities, and resources may name bodies. So the codec is also told when bodies leave
+//! ([`SaveExt::departed`]: a death, a removal, a lift — after their entities despawned, at the
+//! barrier or the edit's sync point, before any save or clone can see the layer), and when a
+//! body is lifted it hands over its state of it ([`SaveExt::lift`]), which a set-down gives
+//! back once the body has its entity again ([`SaveExt::reenter`]). Each runs serially, with
+//! the ids in rising order.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,6 +36,33 @@ pub trait SaveExt: Send + Sync + 'static {
     /// Read `bytes` (what [`SaveExt::save`] wrote) into `world`, whose bodies' entities exist.
     /// Refuses bytes it cannot read.
     fn load(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()>;
+    /// Bodies `ids` (rising) left the layer and their entities are gone, with the components
+    /// on them: drop what else of this extension's state they held (a departed colonist's
+    /// claims; a claim on a departed animal). A lifted body departs too, and may re-enter.
+    fn departed(&self, _world: &mut EcsWorld, _ids: &[u64]) {}
+    /// Bodies `ids` (a lifted body and its riders, rising) are about to leave with a lift:
+    /// this extension's state of them, as bytes, for [`SaveExt::reenter`]; `None` when it
+    /// holds none. Read only (the lift may still be refused).
+    fn lift(&self, _world: &EcsWorld, _ids: &[u64]) -> Option<Vec<u8>> {
+        None
+    }
+    /// What [`SaveExt::lift`] took, back on the bodies, whose entities exist again (a
+    /// set-down, a restore, a restore of a copy).
+    fn reenter(&self, _world: &mut EcsWorld, _bytes: &[u8]) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`SaveExt::departed`] on every installed codec, in install order (the structural sync, for
+/// the ids whose entities it despawned).
+pub(crate) fn departed(world: &mut EcsWorld, ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let Some(codecs) = world.get_resource::<SaveExts>().map(|e| e.codecs.clone()) else { return };
+    for c in codecs {
+        c.departed(world, ids);
+    }
 }
 
 /// The installed codecs and the bytes still waiting for theirs.
@@ -80,6 +115,27 @@ impl Fauna {
             }
         }
         out.into_iter().collect()
+    }
+
+    /// [`SaveExt::lift`] of every installed codec for `ids`, by name.
+    pub(crate) fn lift_exts(&self, ids: &[u64]) -> Vec<(String, Vec<u8>)> {
+        let Some(exts) = self.ecs().get_resource::<SaveExts>() else { return Vec::new() };
+        exts.codecs.iter().filter_map(|c| c.lift(self.ecs(), ids).map(|b| (c.name().to_string(), b))).collect()
+    }
+
+    /// What [`Fauna::lift_exts`] took, back through each named codec's [`SaveExt::reenter`]
+    /// (a codec this layer does not have is skipped: the state goes with the lift). A codec
+    /// that cannot read what it lifted is a bug, so it panics.
+    pub(crate) fn reenter_exts(&mut self, blobs: Vec<(String, Vec<u8>)>) {
+        if blobs.is_empty() {
+            return;
+        }
+        let Some(codecs) = self.ecs().get_resource::<SaveExts>().map(|e| e.codecs.clone()) else { return };
+        for (name, bytes) in blobs {
+            if let Some(c) = codecs.iter().find(|c| c.name() == name) {
+                c.reenter(self.ecs_mut(), &bytes).unwrap_or_else(|e| panic!("save extension {name} cannot read what it lifted: {e:#}"));
+            }
+        }
     }
 
     /// Keep a load's extension bytes pending until their codecs are installed.
