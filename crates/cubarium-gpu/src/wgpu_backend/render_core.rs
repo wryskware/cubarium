@@ -9,11 +9,14 @@
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
 //!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
-//! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
+//! 2. **water** (RC-WATER, `shaders/rcore_water.wgsl`): today's lit water over the colour,
+//!    walked along the centre ray where the primary's walk passed bricks holding water.
+//! 3. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
 //!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
-//! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
-//!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
-//! 4. **resolve**: the final colour into an sRGB image (captures, readback).
+//! 4. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
+//!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray
+//!    (where water is near, each sample walks its own water over the colour before it).
+//! 5. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
 //! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
 //! final colour are its hook.
@@ -77,6 +80,9 @@ pub struct CoreLook {
     pub aa: Antialias,
     /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
     pub skip: bool,
+    /// Today's lit water (`shaders/rcore_water.wgsl`): the volume's free water, its depth,
+    /// surface, mirror and details. Off draws the ground under it dry.
+    pub water: bool,
 }
 
 impl Default for CoreLook {
@@ -87,6 +93,7 @@ impl Default for CoreLook {
             haze: true,
             aa: Antialias::default(),
             skip: true,
+            water: true,
         }
     }
 }
@@ -103,8 +110,11 @@ pub struct TileBox {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
     pub primary: f64,
+    pub water: f64,
     pub flag: f64,
     pub refine: f64,
+    /// The refine of the listed pixels with water near.
+    pub refine_water: f64,
     pub resolve: f64,
     pub refined: u32,
 }
@@ -112,7 +122,7 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.flag + self.refine
+        self.primary + self.water + self.flag + self.refine + self.refine_water
     }
 }
 
@@ -122,8 +132,14 @@ impl CoreTimes {
 pub struct CoreOutputs<'a> {
     /// rgba16float, linear light: the antialiased picture.
     pub colour: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour alone.
+    /// rgba16float, linear light: the centre ray's colour alone (with the water).
     pub centre: &'a wgpu::TextureView,
+    /// rgba16float, linear light: the centre ray's colour before the water, for a pass that
+    /// draws something under it (the water is its own pass).
+    pub dry: &'a wgpu::TextureView,
+    /// r32float: view depth to the water's surface where the centre ray met water first
+    /// (today's walk's depth there), voxels; 1e30 for none.
+    pub water: &'a wgpu::TextureView,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits.
@@ -140,6 +156,8 @@ struct Image {
 struct Targets {
     size: (u32, u32),
     colour: Image,
+    wet: Image,
+    water: Image,
     final_: Image,
     depth: Image,
     surface: Image,
@@ -147,6 +165,7 @@ struct Targets {
     srgb: Image,
     list: wgpu::Buffer,
     primary_group: wgpu::BindGroup,
+    water_group: wgpu::BindGroup,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
@@ -164,12 +183,15 @@ pub struct RenderCore {
     world_size: (u32, u32, u32),
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    refine_water: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
+    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     cam_buffer: wgpu::Buffer,
@@ -185,16 +207,18 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
 }
 
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16;
+const CAM_BYTES: u64 = 7 * 16 + 64 + 2 * 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
-/// The primary and refine passes' WGSL: `voxel.wgsl` and its imports, then `rcore.wgsl`.
+/// The primary and refine passes' WGSL: `voxel.wgsl` and its imports, then `rcore.wgsl`
+/// and the water (`rcore_water.wgsl`).
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
-        strip_imports(include_str!("../../shaders/rcore.wgsl"))
+        strip_imports(include_str!("../../shaders/rcore.wgsl")),
+        strip_imports(include_str!("../../shaders/rcore_water.wgsl"))
     ))
 }
 const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
@@ -366,6 +390,12 @@ impl RenderCore {
             entry(6, float2d(), CS),
             entry(7, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
         ]);
+        let water_layout = layout(gpu, "core water", &[
+            entry(10, storage(F::Rgba16Float, V::D2), CS),
+            entry(11, storage(F::R32Float, V::D2), CS),
+            entry(12, float2d(), CS),
+            entry(13, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+        ]);
         let flag_layout = layout(gpu, "core flag", &[
             entry(0, float2d(), CS),
             entry(1, storage(F::Rgba16Float, V::D2), CS),
@@ -387,6 +417,10 @@ impl RenderCore {
             &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants);
         let refine = compute(gpu, "core refine", &core_module, "refine",
             &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
+        let refine_water = compute(gpu, "core refine water", &core_module, "refineWater",
+            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
+        let water = compute(gpu, "core water", &core_module, "water",
+            &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
@@ -482,12 +516,15 @@ impl RenderCore {
             world_size,
             primary,
             refine,
+            refine_water,
+            water,
             flag,
             resolve,
             level1,
             level2,
             primary_layout,
             refine_layout,
+            water_layout,
             flag_layout,
             resolve_layout,
             cam_buffer,
@@ -637,6 +674,8 @@ impl RenderCore {
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
         let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw);
+        let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
+        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
@@ -656,6 +695,12 @@ impl RenderCore {
             (2, wgpu::BindingResource::TextureView(&surface.view)),
             (3, wgpu::BindingResource::TextureView(&motion.view)),
         ]);
+        let water_group = group(gpu, "core water", &self.water_layout, &[
+            (10, tv(&wet)),
+            (11, tv(&water)),
+            (12, tv(&colour)),
+            (13, tv(&surface)),
+        ]);
         let refine_group = group(gpu, "core refine", &self.refine_layout, &[
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -663,7 +708,7 @@ impl RenderCore {
             (7, tv(&surface)),
         ]);
         let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&colour)),
+            (0, tv(&wet)),
             (1, tv(&final_)),
             (2, list.as_entire_binding()),
             (3, self.post_buffer.as_entire_binding()),
@@ -672,6 +717,8 @@ impl RenderCore {
         self.targets = Some(Targets {
             size,
             colour,
+            wet,
+            water,
             final_,
             depth,
             surface,
@@ -679,6 +726,7 @@ impl RenderCore {
             srgb,
             list,
             primary_group,
+            water_group,
             refine_group,
             flag_group,
             resolve_group,
@@ -686,8 +734,8 @@ impl RenderCore {
     }
 
     /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
-    /// plant or animal cell, 4 a cell that may stop a sun ray), for passes that march the
-    /// volume too (figure shadows, fog).
+    /// plant or animal cell, 4 a cell that may stop a sun ray, 8 free water in an open
+    /// cell), for passes that march the volume too (figure shadows, fog).
     pub fn bricks(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
         (&self.bricks.l1.view, &self.bricks.l2.view)
     }
@@ -697,7 +745,9 @@ impl RenderCore {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
             colour: &t.final_.view,
-            centre: &t.colour.view,
+            centre: &t.wet.view,
+            dry: &t.colour.view,
+            water: &t.water.view,
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
@@ -705,7 +755,7 @@ impl RenderCore {
     }
 
     /// Record a frame of `renderer`'s newest world through `view` at `size` into `encoder`,
-    /// its passes stamped into `timing` (5 stamps) when given.
+    /// its passes stamped into `timing` (7 stamps) when given.
     pub fn record(
         &mut self,
         gpu: &Gpu,
@@ -750,7 +800,7 @@ impl RenderCore {
             EdgeRules::Fixed => 1,
             EdgeRules::Facing => 2,
         };
-        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
+        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32, look.water as u32, 0, 0, 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
@@ -785,6 +835,18 @@ impl RenderCore {
         stamp(encoder, 1);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core water"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.water);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.water_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 2);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core flag"),
                 timestamp_writes: None,
             });
@@ -792,7 +854,7 @@ impl RenderCore {
             pass.set_bind_group(0, &t.flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
-        stamp(encoder, 2);
+        stamp(encoder, 3);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core refine"),
@@ -804,7 +866,19 @@ impl RenderCore {
             pass.set_bind_group(2, &t.refine_group, &[]);
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 3);
+        stamp(encoder, 4);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core refine water"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.refine_water);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.refine_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.list, 0);
+        }
+        stamp(encoder, 5);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
@@ -826,7 +900,7 @@ impl RenderCore {
             pass.set_bind_group(0, &t.resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 4);
+        stamp(encoder, 6);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok(())
     }
@@ -841,7 +915,7 @@ impl RenderCore {
         size: (u32, u32),
     ) -> Result<(Vec<u8>, Option<CoreTimes>)> {
         let mut encoder = gpu.encoder("render core");
-        let frame = self.timing.begin(gpu, 5);
+        let frame = self.timing.begin(gpu, 7);
         self.record(gpu, &mut encoder, renderer, view, look, size, frame.as_ref())?;
         if let Some(f) = frame {
             self.timing.finish(&mut encoder, f);
@@ -874,9 +948,11 @@ impl RenderCore {
             let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
             CoreTimes {
                 primary: ms(0, 1),
-                flag: ms(1, 2),
-                refine: ms(2, 3),
-                resolve: ms(3, 4),
+                water: ms(1, 2),
+                flag: ms(2, 3),
+                refine: ms(3, 4),
+                refine_water: ms(4, 5),
+                resolve: ms(5, 6),
                 refined,
             }
         });

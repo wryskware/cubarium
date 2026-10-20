@@ -22,7 +22,11 @@
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
 //                        terrain, 2 stamped plant or animal cell) | material << 13 |
 //                        bands << 15 (1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop)
-//                        z: the depth's bits; w: 0
+//                        z: the depth's bits; w: 1 where the walk passed bricks holding
+//                        water and the water is drawn (the water pass looks there), else 0
+// The water pass (`rcore_water.wgsl`) puts today's water over the colour after this, and
+// writes where the ray met water: water r32float, view depth to the water's surface (today's
+// walk's depth), SKY_DEPTH for none.
 //   motion  rg32float    where the surface was last frame minus where it is now, pixels
 //                        (`cam.prevVP`); the history hook for a temporal pass
 // The normal is the face's: k names it.
@@ -42,6 +46,7 @@ struct CoreCam {
     fwd: vec4<f32>,      // the view axis (unit)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells; haze; skip off
+    opts2: vec4<u32>,    // water (RC-WATER); -, -, -
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -82,6 +87,7 @@ fn rcSetup() {
     STAMPED = cam.opts.y != 0u;
     HAZE_ON = cam.opts.z != 0u;
     SKIP = cam.opts.w == 0u;
+    rcWaterSetup();
 }
 
 // --- the volume, cut at the slicer ---------------------------------------------------------
@@ -159,12 +165,16 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
-                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u) {
+                let k2 = textureLoad(brick2, rcB2(c), 0).r;
+                RC_SEEN |= k2;
+                if ((k2 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
-                if ((textureLoad(brick1, b1, 0).r & mask) == 0u) {
+                let k1 = textureLoad(brick1, b1, 0).r;
+                RC_SEEN |= k1;
+                if ((k1 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
@@ -400,6 +410,7 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
     var body = blockBody(v, faceBase(m, slot, xw, c.y, c.z, select(0, 1, !side), f.du, tdv));
+    if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, c.z, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
@@ -641,6 +652,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     pr.d = d;
     pr.t = SKY_DEPTH;
     pr.c = vec3(0);
+    RC_SEEN = select(0u, 0xFFFFFFFFu, !SKIP);
     // The world is a slab in y (cut at the slicer) and z and a ring in x.
     var t0 = tStart;
     var t1 = cam.originY.w;
@@ -732,13 +744,14 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pr = rcProbe(px + 0.5);
     let sh = rcShade(pr);
     var rgb = sh.rgb;
+    let seen = RC_SEEN;
     if (n > 1) {
         // The reference: n x n samples everywhere (n odd keeps the centre ray's outputs).
         var sum = vec3(0.0);
         for (var j = 0; j < n; j++) {
             for (var i = 0; i < n; i++) {
                 if (2 * i + 1 == n && 2 * j + 1 == n) {
-                    sum += sh.rgb;
+                    sum += rgb;
                     continue;
                 }
                 sum += rcShade(rcProbe(px + (vec2(f32(i), f32(j)) + 0.5) / f32(n))).rgb;
@@ -759,7 +772,9 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
     var key = rcKey(pr);
     if (pr.kind == KIND_TERRAIN) { key.y |= (u32(matOf(pr.v)) << 13u) | (sh.bands << 15u); }
-    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), 0u));
+    // The 3x3 reference draws no water (it is the terrain's reference).
+    let wet = select(0u, 1u, WATER_ON && n == 1 && (seen & BIT_WATER) != 0u);
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), wet));
     var motion = vec2(0.0);
     if (abs(prev.w) > 1e-6) {
         let ndc = prev.xy / prev.w;
@@ -778,6 +793,20 @@ const REFINE_MARGIN = 2.0;
 
 @compute @workgroup_size(64)
 fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcRefine(gid, false);
+}
+
+// The refine for listed pixels with water near (a neighbour's walk passed bricks holding
+// water; `refine` leaves them), its own kernel so the water's code costs the dry refine
+// nothing: the samples reuse the colours the centre rays met before the water
+// (`centreColour` is the primary's) and each walks its own water, the centre's too
+// (`rcore_water.wgsl`).
+@compute @workgroup_size(64)
+fn refineWater(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcRefine(gid, true);
+}
+
+fn rcRefine(gid: vec3<u32>, wetPass: bool) {
     rcSetup();
     if (gid.x >= refineList.args.w) { return; }
     let packed = refineList.px[gid.x];
@@ -791,10 +820,12 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
     var known = 0;
     var nearest = SKY_DEPTH;
     var sum = vec3(0.0);
+    var wetAround = false;
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
             let surface = textureLoad(centreSurface, q, 0);
+            wetAround = wetAround || surface.w != 0u;
             let key = surface.xy;
             let c = textureLoad(centreColour, q, 0).rgb;
             if (i == 0 && j == 0) { sum = c; }
@@ -805,6 +836,22 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
                 nearest = min(nearest, bitcast<f32>(surface.z));
             }
         }
+    }
+    if (wetAround != wetPass) { return; }
+    var wcache: RcWaterCache;
+    wcache.n = 0;
+    var tWater = 0.0;
+    if (wetPass) {
+        let q = px + 0.5;
+        let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
+        let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
+        let depth = bitcast<f32>(textureLoad(centreSurface, p, 0).z);
+        let tEnd = select(depth / max(dot(d, cam.fwd.xyz), 1e-6), SKY_DEPTH, depth >= SKY_DEPTH);
+        RC_SEEN = BIT_WATER;
+        let w = rcWaterCached(o, d, 0.0, tEnd, sum, &wcache);
+        sum = w.rgb;
+        // The samples' water walks start a margin before the centre's water.
+        if (w.t >= 0.0) { tWater = max(w.t - REFINE_MARGIN, 0.0); }
     }
     for (var j = 0; j < 3; j++) {
         for (var i = 0; i < 3; i++) {
@@ -823,17 +870,22 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (all(keys[k] == key)) { found = k; }
                 }
             }
+            var c: vec3<f32>;
             if (found >= 0) {
-                sum += cols[found];
+                c = cols[found];
             } else {
-                let c = rcShade(pr).rgb;
-                sum += c;
+                c = rcShade(pr).rgb;
                 if (known < 13 && pr.kind != KIND_SKY) {
                     keys[known] = key;
                     cols[known] = c;
                     known++;
                 }
             }
+            if (wetPass) {
+                RC_SEEN = BIT_WATER;
+                c = rcWaterCached(pr.o, pr.d, min(tWater, tStart), pr.t, c, &wcache).rgb;
+            }
+            sum += c;
         }
     }
     textureStore(refineOut, p, vec4(sum / 9.0, 1.0));
