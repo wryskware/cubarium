@@ -385,7 +385,7 @@ fn a_body_trapped_above_water_it_can_leave_drops_in_and_reaches_dry_ground() {
     let id = place(&mut fauna, &world);
     let a = animal(&fauna, id);
     assert_eq!(
-        crate::step::off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)),
+        fauna.lane(|cx| crate::step::off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))),
         crate::step::OffGraph::Cornered,
         "on the pillar it is cornered"
     );
@@ -424,7 +424,7 @@ fn a_body_above_water_with_no_way_out_does_not_drop() {
     let id = place(&mut fauna, &world);
     let a = animal(&fauna, id);
     assert_eq!(
-        crate::step::off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)),
+        fauna.lane(|cx| crate::step::off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))),
         crate::step::OffGraph::Cornered,
         "fixture: on the pillar it is cornered"
     );

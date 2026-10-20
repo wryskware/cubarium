@@ -90,8 +90,8 @@ fn resolve_lunge(world: &World, fauna: &mut Fauna, hunter: u64, prey: u64) -> Ve
     });
     let mut hits = Vec::new();
     for tick in 0..crate::Hunter::ticks(h.lunge_s) {
-        super::strike_tick(
-            fauna,
+        fauna.lane(|cx| super::strike_tick(
+            cx,
             i,
             &world.view(),
             &phys,
@@ -99,7 +99,7 @@ fn resolve_lunge(world: &World, fauna: &mut Fauna, hunter: u64, prey: u64) -> Ve
             107,
             u64::from(tick),
             &mut hits,
-        );
+        ));
     }
     assert_eq!(
         phase(fauna, hunter),
@@ -154,14 +154,14 @@ fn a_reachable_perched_bellwing_is_still_taken_by_a_seedporter() {
     );
     let mut flora = Flora::new(FloraConfig::default());
     for hit in hits {
-        super::apply_hit(
-            &mut fauna,
+        fauna.lane(|cx| super::apply_hit(
+            cx,
             &mut flora,
             hit.prey,
             hit.damage,
             hit.by,
             Some(&world.view()),
-        );
+        ));
     }
     assert!(
         fauna.view().animal(prey).is_none(),

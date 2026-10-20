@@ -275,7 +275,7 @@ fn a_subject_dying_or_vanishing_ends_the_hold() {
     rec.sample_tick = f.tick;
     f.animals[i].intent = rec;
     let valid = vec![true; crate::intent::menu_of(Founder::Loftstrider).len()];
-    crate::intent::record(&mut f, i, Founder::Loftstrider, crate::Steer::Heuristic, crate::intent::Teach::default(), &valid, crate::Executed::default());
+    f.lane(|cx| crate::intent::record(cx, i, Founder::Loftstrider, crate::Steer::Heuristic, crate::intent::Teach::default(), &valid, crate::Executed::default()));
     let after = f.animals[i].intent;
     assert_eq!(after.ended, Some(EarlyEnd::SubjectDead));
     assert!(after.subject.is_none() || after.subject.body() != Some(b));
@@ -482,13 +482,13 @@ fn a_kick_lands_only_after_its_windup_on_a_target_in_reach_then_recovers() {
     // One budget: another request, aimed or back, is refused through the recovery.
     let i = index_of(&f, ls);
     assert_eq!(kick::request(&mut f, i, vh, Source::Aimed), Err(Refused::Busy));
-    assert!(!kick::kick_back(&mut f, ls, vh));
+    assert!(f.lane(|cx| !kick::kick_back(cx, ls, vh)));
     for _ in 0..ticks(k.recovery_s) {
         f.step(&w, &mut flora);
     }
     assert_eq!(animal(&f, ls).kick.phase, Phase::Ready);
     // Ready again, a bite from inside the arc draws a kick-back.
-    assert!(kick::kick_back(&mut f, ls, vh));
+    assert!(f.lane(|cx| kick::kick_back(cx, ls, vh)));
     assert_eq!(animal(&f, ls).kick.source, Source::Back);
 }
 
@@ -508,7 +508,7 @@ fn a_kick_misses_a_target_beyond_reach_and_a_kick_back_from_behind_is_refused() 
     place(&mut g, vh2, 3.0, LANE_Z, EAST);
     let j = index_of(&g, ls2);
     assert_eq!(kick::request(&mut g, j, vh2, Source::Back), Err(Refused::OutOfArc));
-    assert!(!kick::kick_back(&mut g, ls2, vh2));
+    assert!(g.lane(|cx| !kick::kick_back(cx, ls2, vh2)));
 }
 
 #[test]
@@ -576,7 +576,7 @@ fn call_world(hearers: &[f64], wall_x: Option<f64>, edit: impl FnOnce(&mut calls
 
 fn call_and_hear(w: &World, f: &mut Fauna, caller: u64, kind: usize) {
     let i = index_of(f, caller);
-    assert!(calls::emit(f, i, kind));
+    assert!(f.lane(|cx| calls::emit(cx, i, kind)));
     calls::hear(f, &w.view());
 }
 
@@ -636,17 +636,17 @@ fn two_calves_bleating_at_once_are_two_records_and_one_repeating_is_one() {
     let (w, mut f, a, ids) = call_world(&[4.0, 6.5], None, |t| t.loudness = [1.0, 1.0]);
     let (hearer, b) = (ids[0], ids[1]);
     let (ia, ib) = (index_of(&f, a), index_of(&f, b));
-    assert!(calls::emit(&mut f, ia, 1));
-    assert!(calls::emit(&mut f, ib, 1));
+    assert!(f.lane(|cx| calls::emit(cx, ia, 1)));
+    assert!(f.lane(|cx| calls::emit(cx, ib, 1)));
     calls::hear(&mut f, &w.view());
     let r = calls::heard(&f, hearer);
     assert_eq!(r.len(), 2, "two bleats from two places");
     assert!(r[0].kind == 1 && r[1].kind == 1);
     // A caller cannot repeat within its cooldown; past it, a call from the same spot
     // refreshes its record rather than adding one.
-    assert!(!calls::emit(&mut f, ia, 1));
+    assert!(f.lane(|cx| !calls::emit(cx, ia, 1)));
     f.tick += (f.config.founder(Founder::Loftstrider).calls.cooldown_s[1] / crate::DT) as u64 + 1;
-    assert!(calls::emit(&mut f, ia, 1));
+    assert!(f.lane(|cx| calls::emit(cx, ia, 1)));
     calls::hear(&mut f, &w.view());
     assert_eq!(calls::heard(&f, hearer).len(), 2);
     assert!(calls::heard(&f, hearer).iter().any(|r| r.tick == f.tick));

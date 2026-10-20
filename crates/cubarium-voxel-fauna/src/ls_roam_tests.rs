@@ -68,7 +68,7 @@ fn sample_on_patch(fauna: &mut Fauna, w: &World, i: usize, stock: f64, memory: O
         ..Patch::default()
     });
     let phys = *fauna.config.founder(SHREDDER);
-    note_bite(fauna, i, &phys, Food::Litter, period(), 1.0, stock, None);
+    fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
     leave(fauna, i, STOP, ring(w)).is_some()
 }
 
@@ -118,7 +118,7 @@ fn the_memory_starts_at_a_bite_counts_the_walks_and_holds_while_sated() {
     fauna.side.forage.insert(id, Patch::default());
     fauna.animals[i].founder_state.held = STOP;
     let phys = *fauna.config.founder(SHREDDER);
-    note_bite(&mut fauna, i, &phys, Food::Litter, period(), 1.0, stock, None);
+    fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
     leave(&mut fauna, i, STOP, ring(&w));
     let m0 = fauna.forage_memory(id).expect("a bite starts the memory");
     assert!((m0 - q).abs() <= 1e-12 * q.max(1.0), "{m0} vs {q}");

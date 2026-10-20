@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use cubarium_voxel::DT;
 
 use crate::perception::class;
-use crate::{FaunaCore, Founder};
+use crate::{Founder};
 
 /// **A lineage's young** (module note): its knobs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,7 +171,8 @@ pub fn pace_scale(phys: &crate::FounderPhysiology, body: f64) -> f64 {
 
 /// The age at which body `i`'s roam begins: its lineage's weaning age when it nurses (an
 /// infant does not stray), else birth.
-fn roam_start_s(fauna: &FaunaCore, i: usize) -> f64 {
+fn roam_start_s(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> f64 {
+    let fauna = &fauna.see();
     let Some(f) = fauna.animals.get(i).and_then(|a| a.founder) else { return 0.0 };
     let n = fauna.config.founder(f).nursing;
     if n.on() { n.weaning_age_s.max(0.0) } else { 0.0 }
@@ -180,7 +181,8 @@ fn roam_start_s(fauna: &FaunaCore, i: usize) -> f64 {
 /// **Body `i`'s roam**, 0 at its start (birth, or weaning) to 1 at `independence_s`: `Some`
 /// for a young body of a roaming lineage that knows its mother, past the start and short of
 /// independence; `None` else (an infant before weaning included).
-pub fn progress(fauna: &FaunaCore, i: usize) -> Option<f64> {
+pub fn progress(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<f64> {
+    let fauna = &fauna.see();
     let a = fauna.animals.get(i)?;
     let y = fauna.config.founder(a.founder?).young;
     if !y.roams() || crate::mother_body(a).is_none() {
@@ -197,7 +199,8 @@ pub fn progress(fauna: &FaunaCore, i: usize) -> Option<f64> {
 
 /// **The leash** (module note) of body `i`: its comfort distance from its mother at its age
 /// and the pull's weight, or `None` when it has none ([`progress`]).
-pub fn leash(fauna: &FaunaCore, i: usize) -> Option<(f64, f64)> {
+pub fn leash(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let k = progress(fauna, i)?;
     let a = &fauna.animals[i];
     // TEMPERAMENT: a loner roams farther.
@@ -328,7 +331,7 @@ fn lost_ticks(y: &Young, k: f64) -> u64 {
 /// calls; `k` its roam.
 fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) -> Option<End> {
     let a = &fauna.animal(i);
-    let heard = crate::calls::heard(fauna.layer(), a.id);
+    let heard = crate::calls::heard(fauna.layer().core(), a.id);
     if heard.iter().any(|r| r.relation == 1 && r.tick >= e.since) {
         return Some(End::MotherCalled);
     }
@@ -394,8 +397,8 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 /// chance for its roam; returns the walk toward its goal while one is under way. `period_s`
 /// is its controller period.
 #[cfg(test)]
-pub(crate) fn excursion(fauna: &mut FaunaCore, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
-    crate::own::Own::run(fauna, i, |o| excursion_own(o, calm, period_s, seed, ring))
+pub(crate) fn excursion(fauna: &mut crate::FaunaCore, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| excursion_own(o, calm, period_s, seed, ring)))
 }
 
 /// [`excursion`] for the deciding body ([`crate::own`]).
@@ -464,12 +467,12 @@ pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_
 pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: f64) -> Option<(crate::Actions, crate::calls::CallRecord)> {
     let a = fauna.animal(i);
     let f = a.founder?;
-    let t = fauna.layer().config.founder(f).calls;
+    let t = fauna.layer().core().config.founder(f).calls;
     if crate::calls::kinds_of(f).len() < 2 || !(t.heed_s[1] > 0.0) || !crate::calls::heeds(&fauna.layer().config, f, &a, 1) {
         return None;
     }
     let now = fauna.layer().tick;
-    let r = crate::calls::heard(fauna.layer(), a.id)
+    let r = crate::calls::heard(fauna.layer().core(), a.id)
         .iter()
         .filter(|r| r.kind == 1 && r.relation == 2 && now.saturating_sub(r.tick) as f64 * DT <= t.heed_s[1])
         .max_by_key(|r| r.tick)

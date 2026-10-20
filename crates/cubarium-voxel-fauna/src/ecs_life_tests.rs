@@ -130,7 +130,7 @@ fn first_feedback_clears_only_a_free_awake_founder_at_its_first_sampling() {
         core.animals[3].age_ticks = 2 * cadence;
     }
     fauna.settle();
-    let before: Vec<Animal> = fauna.core().animals.clone();
+    let before: Vec<Animal> = fauna.core().animals.to_vec();
     let mut st: CoreAndBodies = SystemState::new(fauna.ecs_mut());
     {
         let (mut core, mut bodies) = st.get_mut(fauna.ecs_mut()).expect("the layer's resources");

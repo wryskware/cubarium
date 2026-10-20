@@ -3969,6 +3969,9 @@ mod tests {
     use cubarium_voxel_fauna::{Command as FaunaCommand, FaunaConfig};
     use cubarium_voxel_flora::{Command as FloraCommand, FloraConfig, Species};
 
+    /// DIG-PATH-TESTS: the terrain patch against a full pack (`tests/dig_path.rs`).
+    mod dig_path;
+
     /// Compare a real 64-pixel plant/terrain crop with the same pixels of the full
     /// projection, crossing the ring seam and moving vertically. This checks both
     /// the widened plant IDs and that target size does not become world circumference.

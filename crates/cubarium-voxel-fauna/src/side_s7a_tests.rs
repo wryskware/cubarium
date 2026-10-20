@@ -326,7 +326,7 @@ fn a_live_owns_staged_reads_see_the_table_until_its_first_write() {
     fauna.side.pressed.insert(id, 9);
     fauna.settle();
     let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    Own::run(&mut fauna, i, |o| {
+    fauna.lane(|cx| Own::run(cx, i, |o| {
         assert_eq!(side_get!(o, excursions).map(|e| e.since), Some(5), "an untouched kind reads the table");
         side!(o, excursions).get_mut().expect("the table's excursion").since = 6;
         assert_eq!(side_get!(o, excursions).map(|e| (e.since, e.track)), Some((6, 42)), "its write, over the table's value");
@@ -334,7 +334,7 @@ fn a_live_owns_staged_reads_see_the_table_until_its_first_write() {
         assert_eq!(side!(o, pressed).remove(), Some(9), "a first remove takes the table's value");
         assert_eq!(side_get!(o, pressed), None);
         assert_eq!(side_get!(o, call_answer), Some(&1), "still the table's, after other kinds were written");
-    });
+    }));
     assert_eq!(fauna.side.excursions.get(&id).map(|e| (e.since, e.track)), Some((6, 42)));
     assert_eq!(fauna.side.pressed.get(&id), None);
     assert_eq!(fauna.side.call_answer.get(&id), Some(&1), "an untouched kind is not deleted by the finish");

@@ -10,9 +10,14 @@
 //!
 //! DIG-PATH (Astra's review R2, 2026-10-20): a terrain edit the core is told the cells of
 //! ([`SkyCut::invalidate_cells`]) rebuilds only the cells whose fan it can reach — the cone under
-//! each changed box, `cubarium_voxel::edit_log::sky_reach` columns out per row below it, boxed in
-//! bands of [`BAND`] rows — not every cell under the cut; a change that is not terrain (water,
-//! life) rebuilds nothing. A terrain change of unknown extent still rebuilds everything.
+//! each changed box, [`reach`] cells out per row below it, boxed in bands of [`BAND`] rows, cones
+//! apart kept apart ([`partial_regions`]) — not every cell under the cut; a change that is not
+//! terrain (water, life) rebuilds nothing. A terrain change of unknown extent still rebuilds
+//! everything. [`reach`] is this module's own conservative reach, measured in the renderer's
+//! frame (the lowest 30° fan rays from the middle of the open cell's floor, plus the half cell
+//! to its edge, rounded up), not `cubarium_voxel::edit_log::sky_reach` (a face's sky
+//! visibility, measured from the face's top, one row higher); it is at least as wide at every
+//! height.
 //!
 //! It holds every cell under the cut, whatever its sky plane: the plane is read at draw time,
 //! so a new plane needs no rebuild. An f32 rather than a byte keeps it exact (4 bytes a cell:
@@ -111,9 +116,11 @@ pub fn reach(dy: u32) -> u32 {
 }
 
 /// The boxes (origin, count) a rebuild after `stale` casts under a cut at `top` in a `world`
-/// (`(w, h, d)`): per band of [`BAND`] rows under the highest changed row, the union over
-/// the boxes of each one's cone (its reach at the band's lowest row), split where it wraps
-/// the ring; `None` when nothing needs casting.
+/// (`(w, h, d)`): per band of [`BAND`] rows under the highest changed row, each box's cone (its
+/// reach at the band's lowest row); cones that overlap or touch (round the ring too) are merged
+/// into their bounding box, and cones apart stay apart (two digs far round the ring recast
+/// their own cones, not the stretch between them); each split where it wraps the ring. Empty
+/// when nothing needs casting.
 pub fn partial_regions(stale: &[CellBox], world: (u32, u32, u32), top: u32) -> Vec<([u32; 3], [u32; 3])> {
     let (w, _, d) = world;
     let (wi, di) = (i64::from(w), i64::from(d));
@@ -123,47 +130,86 @@ pub fn partial_regions(stale: &[CellBox], world: (u32, u32, u32), top: u32) -> V
     let mut yb = 0;
     while yb < ytop {
         let ye = (yb + BAND).min(ytop);
-        // The union of each box's cone over this band, x unwrapped near the first box's.
-        let mut union: Option<(i64, i64, i64, i64, u32)> = None;
+        // Each box's cone over this band: x as (start in 0..w, length ≤ w), z clipped, the
+        // band's rows up to the box's top.
+        let mut cones: Vec<Cone> = Vec::new();
         for b in stale.iter().filter(|b| b.y.start < b.y.end && b.y.end > yb && b.x.start < b.x.end && b.z.start < b.z.end) {
             let r = i64::from(reach(b.y.end - 1 - yb.min(b.y.end - 1)));
-            let (mut x0, mut x1) = (i64::from(b.x.start) - r, i64::from(b.x.end) + r);
+            let (x0, x1) = (i64::from(b.x.start) - r, i64::from(b.x.end) + r);
             let (z0, z1) = ((i64::from(b.z.start) - r).max(0), (i64::from(b.z.end) + r).min(di));
-            let ylim = ye.min(b.y.end);
-            union = Some(match union {
-                None => (x0, x1, z0, z1, ylim),
-                Some((ux0, ux1, uz0, uz1, uy)) => {
-                    // Shift by whole laps to the copy nearest the union so far.
-                    let mid = (ux0 + ux1) / 2;
-                    let shift = ((mid - (x0 + x1) / 2) as f64 / wi as f64).round() as i64 * wi;
-                    x0 += shift;
-                    x1 += shift;
-                    (ux0.min(x0), ux1.max(x1), uz0.min(z0), uz1.max(z1), uy.max(ylim))
-                }
-            });
+            if z0 < z1 {
+                cones.push(Cone::new(x0, x1 - x0, z0, z1, ye.min(b.y.end), wi));
+            }
         }
-        if let Some((x0, x1, z0, z1, y1)) = union
-            && z0 < z1
-            && yb < y1
-        {
-            let (y, ny) = (yb, y1 - yb);
-            let (z, nz) = (z0 as u32, (z1 - z0) as u32);
-            if x1 - x0 >= wi {
-                out.push(([0, y, z], [w, ny, nz]));
-            } else {
-                let a = x0.rem_euclid(wi);
-                let len = x1 - x0;
-                if a + len <= wi {
-                    out.push(([a as u32, y, z], [len as u32, ny, nz]));
-                } else {
-                    out.push(([a as u32, y, z], [(wi - a) as u32, ny, nz]));
-                    out.push(([0, y, z], [(a + len - wi) as u32, ny, nz]));
+        // Merge every pair that overlaps or touches until none does (a merge can grow a box
+        // into a third).
+        let mut merged = true;
+        while merged {
+            merged = false;
+            'pairs: for i in 0..cones.len() {
+                for j in i + 1..cones.len() {
+                    if let Some(m) = cones[i].merge(&cones[j], wi) {
+                        cones[i] = m;
+                        cones.swap_remove(j);
+                        merged = true;
+                        break 'pairs;
+                    }
                 }
+            }
+        }
+        for c in cones.iter().filter(|c| yb < c.y1) {
+            let (y, ny) = (yb, c.y1 - yb);
+            let (z, nz) = (c.z0 as u32, (c.z1 - c.z0) as u32);
+            if c.x + c.len <= wi {
+                out.push(([c.x as u32, y, z], [c.len as u32, ny, nz]));
+            } else {
+                out.push(([c.x as u32, y, z], [(wi - c.x) as u32, ny, nz]));
+                out.push(([0, y, z], [(c.x + c.len - wi) as u32, ny, nz]));
             }
         }
         yb = ye;
     }
     out
+}
+
+/// One cone's box in a band of [`partial_regions`]: `x` its start round the ring (`0..w`),
+/// `len` its cells round (at most `w`), `z0..z1`, and the band's rows up to `y1`.
+#[derive(Clone, Copy, Debug)]
+struct Cone {
+    x: i64,
+    len: i64,
+    z0: i64,
+    z1: i64,
+    y1: u32,
+}
+
+impl Cone {
+    fn new(x0: i64, len: i64, z0: i64, z1: i64, y1: u32, w: i64) -> Self {
+        if len >= w { Cone { x: 0, len: w, z0, z1, y1 } } else { Cone { x: x0.rem_euclid(w), len, z0, z1, y1 } }
+    }
+
+    /// The bounding box of `self` and `o` when they overlap or touch (in z, and in x round a
+    /// ring `w` round; every cone of a band starts at its lowest row, so they always meet in
+    /// y), else `None`.
+    fn merge(&self, o: &Cone, w: i64) -> Option<Cone> {
+        if o.z0 > self.z1 || self.z0 > o.z1 {
+            return None;
+        }
+        let (z0, z1, y1) = (self.z0.min(o.z0), self.z1.max(o.z1), self.y1.max(o.y1));
+        if self.len >= w || o.len >= w {
+            return Some(Cone { x: 0, len: w, z0, z1, y1 });
+        }
+        // The copy of `o` a lap either way that touches `self`, if any; the shortest union.
+        (-1..=1)
+            .map(|k| o.x + k * w)
+            .filter(|&ox| ox <= self.x + self.len && self.x <= ox + o.len)
+            .map(|ox| {
+                let x0 = self.x.min(ox);
+                (x0, (self.x + self.len).max(ox + o.len) - x0)
+            })
+            .min_by_key(|&(_, len)| len)
+            .map(|(x0, len)| Cone::new(x0, len, z0, z1, y1, w))
+    }
 }
 
 /// The slicer's sky fan per cell, shared by every primary drawing one world.

@@ -157,6 +157,9 @@ fn level_size(size: (u32, u32), i: usize) -> (u32, u32) {
 
 pub(super) struct SkyTargets {
     size: (u32, u32),
+    /// The core targets' generation the groups bind (ASTRA D2: rebuilt whenever it changed,
+    /// however many frames the sky sat out).
+    generation: u64,
     _lit: Image,
     _bloom_src: Image,
     pub(super) shown: Image,
@@ -252,7 +255,7 @@ impl CoreSky {
     }
 
     pub(super) fn ensure_targets(&mut self, gpu: &Gpu, core: &Targets, resolve_layout: &wgpu::BindGroupLayout) {
-        if self.targets.as_ref().is_some_and(|t| t.size == core.size) {
+        if self.targets.as_ref().is_some_and(|t| t.size == core.size && t.generation == core.generation) {
             return;
         }
         use wgpu::TextureFormat as F;
@@ -300,6 +303,7 @@ impl CoreSky {
         let resolve_group = group(gpu, "core resolve shown", resolve_layout, &[(0, tv(&shown))]);
         self.targets = Some(SkyTargets {
             size,
+            generation: core.generation,
             _lit: lit,
             _bloom_src: bloom_src,
             shown,

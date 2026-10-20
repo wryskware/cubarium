@@ -328,10 +328,14 @@ pub enum Count {
     ConeCells,
     /// Of those, cells of empty air: no terrain, no free water, no occupancy at all.
     ConeEmptyCells,
+    /// Whole-roster gathers of the animal bodies (components into the roster, ECS).
+    FaunaGathers,
+    /// Whole-roster scatters of the animal bodies (the roster into the components, ECS).
+    FaunaScatters,
 }
 
 impl Count {
-    pub const ALL: [Count; 30] = [
+    pub const ALL: [Count; 32] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -362,6 +366,8 @@ impl Count {
         Count::ConeRays,
         Count::ConeCells,
         Count::ConeEmptyCells,
+        Count::FaunaGathers,
+        Count::FaunaScatters,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -401,6 +407,8 @@ impl Count {
             Count::ConeRays => "cone: rays marched",
             Count::ConeCells => "cone: cells stepped",
             Count::ConeEmptyCells => "cone: empty-air cells stepped",
+            Count::FaunaGathers => "animal bodies: whole-roster gathers",
+            Count::FaunaScatters => "animal bodies: whole-roster scatters",
         }
     }
 }

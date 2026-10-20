@@ -220,7 +220,7 @@ fn respiration_keeps_the_body_s_mineral_to_organic_ratio() {
 
     // Motion out of the reserve alone.
     let want = 0.5 * start.reserve;
-    let (paid, from_body) = respire(&mut fauna, i, want, Respiration::Motor);
+    let (paid, from_body) = fauna.lane(|cx| respire(cx, i, want, Respiration::Motor));
     assert_eq!((paid, from_body), (want, 0.0));
     let a = fauna.animals[i];
     assert!((a.mineral / a.organic() - ratio).abs() <= 1e-12 * ratio);
@@ -229,14 +229,14 @@ fn respiration_keeps_the_body_s_mineral_to_organic_ratio() {
 
     // Upkeep that empties the reserve and eats into the body.
     let want = a.reserve + 0.25 * a.body;
-    let (_, from_body) = respire(&mut fauna, i, want, Respiration::Maintenance);
+    let (_, from_body) = fauna.lane(|cx| respire(cx, i, want, Respiration::Maintenance));
     assert!(from_body > 0.0, "the body paid part of it");
     let b = fauna.animals[i];
     assert!((b.mineral / b.organic() - ratio).abs() <= 1e-12 * ratio);
     assert!((b.mineral + b.gut.mineral - start.mineral).abs() <= 1e-15 * start.mineral);
 
     // Respired to nothing: every unit of its mineral is in the gut.
-    respire(&mut fauna, i, 1.0, Respiration::Maintenance);
+    fauna.lane(|cx| respire(cx, i, 1.0, Respiration::Maintenance));
     let c = fauna.animals[i];
     assert_eq!(c.organic(), 0.0);
     assert_eq!(c.mineral, 0.0);

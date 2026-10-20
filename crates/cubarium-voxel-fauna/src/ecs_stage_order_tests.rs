@@ -516,7 +516,7 @@ fn apply_frozen(core: &mut FaunaCore, mut o: Own<'_>) {
         s.apply(&mut core.side, id, kinds);
     }
     for c in claims {
-        c(core);
+        core.lane(|cx| c(cx));
     }
 }
 

@@ -307,7 +307,7 @@ fn a_stalking_veilhound_under_the_hearing_floor_is_not_heard_and_the_rush_is() {
         let g = body(&mut fauna, &world, GRAZER, 1.0 + d, EAST, 0.0);
         let t = Track { known: true, id: g, x: 1.0 + d, z: LANE_Z, ..Track::default() };
         let a = animal(&fauna, vh);
-        let forward = crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0).expect("the pack stalks");
+        let forward = fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)).expect("the pack stalks");
         if stalks {
             assert!(forward < 1.0, "beyond the commit distance it slows: {forward}");
         } else {
@@ -336,9 +336,9 @@ fn the_stalker_freezes_while_its_prey_looks_up() {
     let t = Track { known: true, id: g, x: 1.0 + d, z: LANE_Z, modes: SIGHT, ..Track::default() };
     fauna.side.percepts.entry(g).or_default().vigil.scan_until = fauna.tick + 10;
     let a = animal(&fauna, vh);
-    assert_eq!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0), Some(0.0), "still while it looks up");
+    assert_eq!(fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)), Some(0.0), "still while it looks up");
     fauna.side.percepts.entry(g).or_default().vigil.scan_until = 0;
-    assert!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0).is_some_and(|f| f > 0.0), "moving again once it crops");
+    assert!(fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)).is_some_and(|f| f > 0.0), "moving again once it crops");
 }
 
 // ------------------------------------------------------------------ D5: awareness

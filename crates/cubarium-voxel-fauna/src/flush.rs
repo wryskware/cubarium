@@ -27,7 +27,7 @@
 //!   that began on a lured flyer ([`crate::Strike::lure`]) is not sensed by it.
 
 use crate::predation::StrikePhase;
-use crate::{Animal, FaunaCore, Founder};
+use crate::{Animal, Founder};
 
 /// One flyer's escape, kept in `side.flushes` ([`crate::side::SideTable`]) (session state).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +65,8 @@ fn ticks(s: f64) -> u64 {
 
 /// The nearest body among `hunters` (indices into the animals) that the flyer `a` senses
 /// looming at it now (module note), `None` when there is none.
-pub(crate) fn sensed_threat(fauna: &FaunaCore, a: &Animal, hunters: &[usize], v: f64, ring: f64) -> Option<usize> {
+pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, hunters: &[usize], v: f64, ring: f64) -> Option<usize> {
+    let fauna = &fauna.see();
     let founder = a.founder?;
     let table = fauna.config.founder(founder).senses;
     if !(table.loom_m > 0.0) {
@@ -169,7 +170,7 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
     }
     if slot.is_none() {
         let k = sensed_threat(o, &a, hunters, v, ring)?;
-        let t = o.animals[k];
+        let t = o.see().animals[k];
         // TEMPERAMENT: a bold flyer reacts later.
         let go = now + ticks(crate::temperament::Dials::of(&o.config, &a).flight(flight).flush_reaction_s);
         let burst_until = go + ticks(flight.flush_burst_s).max(1);
@@ -184,18 +185,18 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
         Some(h) => (h, false),
         None => {
             // The burst begins: off the threat's line as it is now (or as it was sensed).
-            let (tx, tz, th) = o
-                .animals
+            let seen = o.see().animals;
+            let (tx, tz, th) = seen
                 .binary_search_by_key(&f.from, |t| t.id)
                 .ok()
-                .map(|j| o.animals[j])
+                .map(|j| seen[j])
                 .map_or((f.from_x, f.from_z, f.from_heading), |t| (t.pose.x, t.pose.z, t.pose.heading_rad));
             let h = escape_heading(&a, tx, tz, th, ring);
             if let Some(e) = slot.as_mut() {
                 e.heading = Some(h);
             }
             let k = founder.index();
-            o.claim(move |fauna: &mut FaunaCore| fauna.ledger.flushes_by_founder[k] += 1);
+            o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.flushes_by_founder[k] += 1);
             (h, true)
         }
     };
@@ -208,6 +209,7 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
 
 /// Whether the body `id` has burst from a threat and is still in its flush (the strike's
 /// escape readout).
-pub(crate) fn fled(fauna: &FaunaCore, id: u64) -> bool {
+pub(crate) fn fled(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
+    let fauna = &fauna.see();
     fauna.side.flushes.get(&id).is_some_and(|f| f.heading.is_some())
 }

@@ -53,6 +53,35 @@ const LAPS: i32 = 16;
 use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
+/// (`supported(format, samples)`; [`samples_supported`] asks the adapter): 1, 4 or 8, and
+/// past 1 the visibility and depth formats must both multisample at that count. Only the
+/// count asked for is checked (ASTRA D1): Mesh{4} draws where 4x is offered and 8x is not.
+pub fn check_samples(samples: u32, supported: impl Fn(wgpu::TextureFormat, u32) -> bool) -> Result<()> {
+    ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+    if samples > 1 {
+        for f in [VIS, DEPTH] {
+            ensure!(supported(f, samples), "the mesh primary at {samples}x needs {samples}x multisampling of {f:?}, which this adapter does not offer; ask for a count it does (1x always draws)");
+        }
+    }
+    Ok(())
+}
+
+/// [`check_samples`] against `gpu`'s adapter.
+pub fn samples_supported(gpu: &Gpu, samples: u32) -> Result<()> {
+    check_samples(samples, |f, n| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(n))
+}
+
+/// [`check_samples`] against `offer` (bit n set: n samples offered for both formats), or
+/// against `gpu`'s adapter when `None`: the record path's seam for the adapter's facts
+/// ([`super::render_core::RenderCore::set_sample_offer`]).
+pub(crate) fn samples_offered(gpu: &Gpu, samples: u32, offer: Option<u32>) -> Result<()> {
+    match offer {
+        None => samples_supported(gpu, samples),
+        Some(mask) => check_samples(samples, |_, n| n < 32 && mask & (1 << n) != 0),
+    }
+}
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
 /// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
 const GLYPH_PASS: &str = "// GLYPH_PASS";
@@ -165,6 +194,10 @@ struct Targets {
 struct Attached {
     size: (u32, u32),
     samples: u32,
+    /// The core targets' generation these groups bind ([`CoreTargets::generation`]).
+    generation: u64,
+    /// Bumped at every attach: the layers that bind these images key on it.
+    epoch: u64,
     vis: Image,
     depth: Image,
     list: wgpu::Buffer,
@@ -206,6 +239,10 @@ pub struct CoreTargets<'a> {
     pub surface: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
     pub final_: &'a wgpu::TextureView,
+    /// Which allocation of the core's targets these are (it grows each time they are made
+    /// anew): the mesh rebinds whenever it differs from what it last bound, however many
+    /// frames it sat out (ASTRA D2).
+    pub generation: u64,
 }
 
 /// RC-LOD (`design/render-architecture-2026-10-20.md` §1.5): the far-zoom cap on the extra
@@ -314,6 +351,10 @@ pub struct MeshCore {
     /// The render core's targets this draws into (MESH-PRIMARY), and the mesh's own beside
     /// them.
     attached: Option<Attached>,
+    /// The sample counts taken as offered ([`samples_offered`]; `None`: the adapter's).
+    pub(crate) sample_offer: Option<u32>,
+    /// Attaches made so far ([`Attached::epoch`]).
+    attaches: u64,
     /// The voxel volume the meshes are read from (the renderer's, for the core's dirty list).
     volume: wgpu::Texture,
     cam_buffer: wgpu::Buffer,
@@ -425,11 +466,41 @@ fn blas_input(gpu: &Gpu) -> wgpu::BufferUsages {
     let _ = gpu;
     wgpu::BufferUsages::empty()
 }
+/// The mesh pool's size in vertices for `total` meshed vertices: a quarter spare and room for
+/// four chunks' worst growth. R3: its positions (12 bytes a vertex) must fit one buffer of
+/// `limit` bytes (the device's `max_buffer_size`) and its count a `u32`; a world that needs
+/// more fails cleanly here (also when the arithmetic itself would overflow), not in the
+/// allocation.
+fn pool_plan(total: u64, limit: u64) -> Result<u32> {
+    let capacity = total.checked_add(total / 4).and_then(|c| c.checked_add(4 * u64::from(MAX_QUADS)));
+    let bytes = capacity.and_then(|c| c.checked_mul(12));
+    match (capacity, bytes) {
+        (Some(c), Some(b)) if b <= limit => {
+            u32::try_from(c).map_err(|_| anyhow::anyhow!("the mesh pool needs {c} vertices ({total} meshed and a quarter spare), over a u32's count"))
+        }
+        _ => anyhow::bail!(
+            "the mesh pool needs {} bytes of positions ({total} vertices and a quarter spare), over the device's {limit}-byte buffer limit",
+            bytes.map_or_else(|| "more than u64::MAX".to_string(), |b| b.to_string())
+        ),
+    }
+}
+
+/// The first freed slot `(base, quads)` in `free` of at least `cap` quads, taken: its base, and
+/// the rest of it kept free (an exact fit leaves nothing behind).
+fn take_free(free: &mut Vec<(u32, u32)>, cap: u32) -> Option<u32> {
+    let k = free.iter().position(|&(_, c)| c >= cap)?;
+    let (base, c) = free[k];
+    if c > cap {
+        free[k] = (base + cap * 4, c - cap);
+    } else {
+        free.swap_remove(k);
+    }
+    Some(base)
+}
+
+/// A blocking wait on `submission`, counted by [`Gpu::waits`].
 fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
-    gpu.device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(std::time::Duration::from_secs(60)),
-    })?;
+    gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
     Ok(())
 }
 fn ms(since: Instant) -> f64 {
@@ -1029,10 +1100,6 @@ impl MeshCore {
             .context("the renderer has not finished a frame yet")?;
         let world = [p.width, p.height, p.depth];
         ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
-        for samples in [4, 8] {
-            let ok = |f: wgpu::TextureFormat| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(samples);
-            ensure!(ok(VIS) && ok(DEPTH), "{samples}x multisampling of {VIS:?} / {DEPTH:?} is not supported here");
-        }
         let solid = match cells {
             Some(cells) => {
                 ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
@@ -1131,6 +1198,8 @@ impl MeshCore {
             glyph_group,
             pipes,
             attached: None,
+            sample_offer: None,
+            attaches: 0,
             volume: renderer.volume_view().texture().clone(),
             head_read: gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("mesh extra count"),
@@ -1199,16 +1268,7 @@ impl MeshCore {
         let meshes = self.mesh(&all);
         self.mesh_ms = ms(t);
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
-        let capacity = total + total / 4 + 4 * u64::from(MAX_QUADS);
-        // R3: the positions (12 bytes a vertex) must fit one buffer of this device; fail
-        // cleanly here rather than in the allocation.
-        let limit = gpu.device.limits().max_buffer_size;
-        ensure!(
-            capacity <= u64::from(u32::MAX) && capacity * 12 <= limit,
-            "the mesh pool needs {} bytes of positions ({total} vertices and a quarter spare), over the device's {limit}-byte buffer limit",
-            capacity * 12
-        );
-        let capacity = capacity as u32;
+        let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
         self.free.clear();
         self.positions = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh positions"),
@@ -1261,18 +1321,6 @@ impl MeshCore {
         self.remesh_with(gpu, chunks, true)
     }
 
-    /// The first freed slot of at least `cap` quads, taken (its rest kept free).
-    fn take_free(&mut self, cap: u32) -> Option<u32> {
-        let k = self.free.iter().position(|&(_, c)| c >= cap)?;
-        let (base, c) = self.free[k];
-        if c > cap {
-            self.free[k] = (base + cap * 4, c - cap);
-        } else {
-            self.free.swap_remove(k);
-        }
-        Some(base)
-    }
-
     /// [`Self::remesh`]; `wait`: submit and wait for the writes (the timed path). The frame
     /// path (D5) only queues them: the frame's own submission carries them ahead of the
     /// raster and the acceleration structure builds that read them.
@@ -1306,7 +1354,7 @@ impl MeshCore {
             }
             let cap = total + total / 4 + 16;
             let old = (slot.base, slot.cap);
-            let base = match self.take_free(cap) {
+            let base = match take_free(&mut self.free, cap) {
                 Some(base) => base,
                 None if self.used + cap * 4 <= self.capacity => {
                     self.used += cap * 4;
@@ -1944,7 +1992,7 @@ impl MeshCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        ensure!(matches!(samples, 1 | 4 | 8), "1, 4 or 8 samples, not {samples}");
+        samples_supported(gpu, samples)?;
         self.ensure_targets(gpu, size, samples);
         let top = view.visible_top(self.world[1]) as u32;
 
@@ -2030,7 +2078,7 @@ impl MeshCore {
     }
 
     /// MESH-PRIMARY: the render core's primary pass drawn from the meshes, into the core's
-    /// own targets (`out`, which `rebuilt` says were made anew), shading through the core's
+    /// own targets (`out`, rebound whenever their generation changed), shading through the core's
     /// camera group (`cam_group`, its block written by the core for one sample a pixel).
     /// `glyphs`: the stamped cells drawn, and whether the plant pass draws the dry plant
     /// cells (`None`: stamped cells off; the core's `CoreLook::stamped`).
@@ -2047,12 +2095,13 @@ impl MeshCore {
         samples: u32,
         size: (u32, u32),
         out: CoreTargets<'_>,
-        rebuilt: bool,
         glyphs: Option<bool>,
         stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<u32> {
+        samples_offered(gpu, samples, self.sample_offer)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
-        if rebuilt || self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples) {
+        if self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples || a.generation != out.generation) {
+            self.attaches += 1;
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
         let a = self.attached.as_ref().unwrap();
@@ -2077,6 +2126,7 @@ impl MeshCore {
             vis: &a.vis.view,
             depth: &a.depth.view,
             keys: &a.keys,
+            epoch: a.epoch,
         })
     }
 
@@ -2110,6 +2160,8 @@ impl MeshCore {
         Attached {
             size,
             samples,
+            generation: out.generation,
+            epoch: self.attaches,
             vis,
             depth,
             list,
@@ -2162,10 +2214,7 @@ impl MeshCore {
         let listed = {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
+            gpu.wait(None, std::time::Duration::from_secs(10))?;
             let n = {
                 let bytes = slice
                     .get_mapped_range()
@@ -2285,6 +2334,19 @@ mod tests {
     }
 
     #[test]
+    fn only_the_sample_count_asked_for_must_be_offered() {
+        // ASTRA D1: an adapter offering 1x and 4x but not 8x.
+        let offers = |_: wgpu::TextureFormat, n: u32| n == 1 || n == 4;
+        assert!(check_samples(4, offers).is_ok(), "Mesh{{4}} draws without 8x");
+        assert!(check_samples(1, offers).is_ok());
+        let err = check_samples(8, offers).unwrap_err().to_string();
+        assert!(err.contains("8x"), "an explicit Mesh{{8}} says why: {err}");
+        assert!(check_samples(2, |_, _| true).is_err(), "only 1, 4 or 8");
+        // One format short is enough to refuse.
+        assert!(check_samples(4, |f, n| n == 1 || f != DEPTH).is_err());
+    }
+
+    #[test]
     fn a_box_in_front_of_the_camera_is_in_view_and_one_behind_is_not() {
         let cam = super::super::render_core::CoreCamera::perspective([50.0, 10.0, 50.0], 0.0, 30.0, 35.0, 60.0);
         let view = cam.view((640, 360));
@@ -2298,3 +2360,7 @@ mod tests {
 
 #[cfg(test)]
 mod class_tests;
+
+// DIG-PATH's slot reuse and the frame path's unwaited remesh (DIG-PATH-TESTS).
+#[cfg(test)]
+mod dig_path_tests;

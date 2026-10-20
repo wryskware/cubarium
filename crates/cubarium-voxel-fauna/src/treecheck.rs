@@ -81,7 +81,8 @@ pub(crate) struct CheckWalk {
 /// lengths per second × its own length). A walk that has spent this long walking toward its
 /// aim without arriving is given up; one not walked for this long has lapsed, and the next
 /// walk to the same host starts afresh. `None` without a glider, a search or a pace.
-pub(crate) fn walk_bound(fauna: &FaunaCore, a: &crate::Animal) -> Option<u64> {
+pub(crate) fn walk_bound(fauna: &(impl crate::live::AsSee + ?Sized), a: &crate::Animal) -> Option<u64> {
+    let fauna = &fauna.see();
     let phys = fauna.config.founder(a.founder?);
     let glider = crate::temperament::Dials::of(&fauna.config, a).glider(&phys.glider?);
     let length = crate::body_of(&fauna.config, a)?.length_m;
@@ -110,7 +111,8 @@ impl Host<'_> {
 
 /// Whether an eater with physiology `eater` looks for larvae: it eats them and some lineage
 /// lays them.
-pub(crate) fn seeks_larvae(fauna: &FaunaCore, eater: &FounderPhysiology) -> bool {
+pub(crate) fn seeks_larvae(fauna: &(impl crate::live::AsSee + ?Sized), eater: &FounderPhysiology) -> bool {
+    let fauna = &fauna.see();
     eater.eating_diet().eats(Food::Larva) && fauna.config.founders.iter().any(|p| p.larva.is_some())
 }
 
@@ -121,7 +123,8 @@ pub(crate) fn seeks_larvae(fauna: &FaunaCore, eater: &FounderPhysiology) -> bool
 /// an eater that seeks larvae, a larva host ([`crate::larva::may_hold_hidden_larvae`]: a
 /// crowned vaulttree with leaves, a latticevine at a leafy face). A vaulttree counts for its
 /// nuts, its larvae or both. Whether it holds any is not read: that is what a check finds out.
-pub fn may_hold_hidden_food(fauna: &FaunaCore, fv: &FloraView<'_>, eater: &FounderPhysiology, host: Host<'_>) -> bool {
+pub fn may_hold_hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, eater: &FounderPhysiology, host: Host<'_>) -> bool {
+    let fauna = &fauna.see();
     let nuts = match host {
         Host::Stand(stand) => {
             let sc = fv.config.species(stand.species);
@@ -134,7 +137,8 @@ pub fn may_hold_hidden_food(fauna: &FaunaCore, fv: &FloraView<'_>, eater: &Found
 
 /// **What a host holds** for a body that looks: a stand's hanging fruit, and the hatched
 /// larvae it would see on a stand or a vine ([`crate::larva::visible`]).
-pub fn hidden_food(fauna: &FaunaCore, _fv: &FloraView<'_>, host: Host<'_>) -> bool {
+pub fn hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), _fv: &FloraView<'_>, host: Host<'_>) -> bool {
+    let fauna = &fauna.see();
     let fruit = matches!(host, Host::Stand(s) if s.fruit > 0.0);
     fruit || crate::larva::visible(fauna, host.key()).is_some()
 }
@@ -142,7 +146,8 @@ pub fn hidden_food(fauna: &FaunaCore, _fv: &FloraView<'_>, host: Host<'_>) -> bo
 /// What body `id` remembers of `host` within `memory` ticks of `now` (one host; the check reads
 /// them all at once, [`recall_all_own`]).
 #[cfg(test)]
-pub(crate) fn recall(fauna: &FaunaCore, id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
+pub(crate) fn recall(fauna: &(impl crate::live::AsSee + ?Sized), id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
+    let fauna = &fauna.see();
     fauna
         .side.tree_checks
         .get(&id)?
@@ -178,7 +183,8 @@ pub(crate) fn order<H: Copy + PartialEq, T: Copy>(cands: &[(f64, H, T)], aim: Op
 
 /// The host body `id`'s check walk is taking it to, if any.
 #[cfg(test)]
-pub(crate) fn aim_of(fauna: &FaunaCore, id: u64) -> Option<LarvaHost> {
+pub(crate) fn aim_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<LarvaHost> {
+    let fauna = &fauna.see();
     fauna.side.tree_checks.get(&id)?.aim
 }
 
@@ -247,7 +253,8 @@ pub(crate) fn give_up_if_overdue_own(o: &mut crate::own::Own<'_>, bound: u64) ->
 /// crown's food in its mouth's reach; on a vine host its mouth reaches a leafy face of that
 /// vine (where it would bite the vine's larvae, [`crate::step::glider_larva_in_reach`]). Off
 /// every host it is on none. Nothing is kept while the check is off (`check_search_m` 0).
-pub(crate) fn note(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::VoxelView<'_>, fv: &FloraView<'_>) {
+pub(crate) fn note(fauna: &mut crate::live::Cx<'_>, i: usize, view: &cubarium_voxel::VoxelView<'_>, fv: &FloraView<'_>) {
+    // ECS-S8a: the body as the lane has it; the rest is the core's (larvae, side state, tallies).
     let a = fauna.animals[i];
     let Some(founder) = a.founder else { return };
     let phys = *fauna.config.founder(founder);
@@ -286,14 +293,15 @@ pub(crate) fn note(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::Voxel
     };
     let food = hidden_food(fauna, fv, host);
     let key = host.key();
-    let tally = &mut fauna.check_tally;
-    let m = fauna.side.tree_checks.entry(a.id).or_default();
+    let core: &mut FaunaCore = fauna;
+    let tally = &mut core.check_tally;
+    let m = core.side.tree_checks.entry(a.id).or_default();
     if m.here != Some(key) {
         m.here = Some(key);
         tally.visits += 1;
         if m.aim == Some(key) {
             m.aim = None;
-            fauna.side.check_walks.remove(&a.id);
+            core.side.check_walks.remove(&a.id);
             tally.checks += 1;
             tally.found += u64::from(food);
             if m.checks == 0 {
@@ -323,7 +331,7 @@ pub(crate) fn remember(fauna: &mut FaunaCore, id: u64, host: LarvaHost, food: bo
 /// (**SP-CHURN**) Each living body forgets the looks older than its memory
 /// (`Glider::check_memory_s`, as [`recall_all_own`] reads it), at most once a tick and every 256
 /// ticks. (The dead's memories go at the barrier, with their entities: ECS-S7a.)
-pub(crate) fn prune(fauna: &mut FaunaCore) {
+pub(crate) fn prune(fauna: &mut crate::live::Cx<'_>) {
     let now = fauna.tick;
     if now % 256 != 0 || fauna.check_pruned == Some(now) || fauna.side.tree_checks.is_empty() {
         return;

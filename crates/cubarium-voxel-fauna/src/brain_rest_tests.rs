@@ -178,7 +178,7 @@ fn a_wake_or_an_emergency_ends_a_brains_bout_early() {
     }
     assert!(asleep(&f, id) && f.side.brain_bouts.contains_key(&id), "mid-bout");
     let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-    assert!(crate::calls::emit(&mut f, i, 0), "the alarm is emitted");
+    assert!(f.lane(|cx| crate::calls::emit(cx, i, 0)), "the alarm is emitted");
     let woke = step_until(&mut f, &w, &mut flora, 5, |f| !asleep(f, id));
     assert!(woke.is_some(), "the call wakes it before its bout ends");
     assert!(!f.side.brain_bouts.contains_key(&id), "the wake ended the bout");

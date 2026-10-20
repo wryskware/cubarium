@@ -164,7 +164,8 @@ pub fn nursing_of(founder: Founder) -> Nursing {
 }
 
 /// The nursing table of body `i`'s lineage, when on.
-fn table_of(fauna: &FaunaCore, i: usize) -> Option<Nursing> {
+fn table_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<Nursing> {
+    let fauna = &fauna.see();
     table_of_body(&fauna.config, fauna.animals.get(i)?)
 }
 
@@ -177,7 +178,8 @@ fn table_of_body(config: &crate::FaunaConfig, a: &crate::Animal) -> Option<Nursi
 
 /// Whether body `i` is a **dependent young**: it knows its mother, its lineage nurses, and it
 /// is younger than the weaning age. Says nothing of whether its mother is alive or near.
-pub fn dependent(fauna: &FaunaCore, i: usize) -> bool {
+pub fn dependent(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> bool {
+    let fauna = &fauna.see();
     fauna.animals.get(i).is_some_and(|a| dependent_body(&fauna.config, a))
 }
 
@@ -187,7 +189,8 @@ fn dependent_body(config: &crate::FaunaConfig, a: &crate::Animal) -> bool {
 }
 
 /// The 3D distance between bodies `a` and `b`, metres, x wrapping on the ring.
-fn distance_3d(fauna: &FaunaCore, a: usize, b: usize, ring: f64) -> f64 {
+fn distance_3d(fauna: &(impl crate::live::AsSee + ?Sized), a: usize, b: usize, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     pose_distance_3d(fauna.animals[a].pose, fauna.animals[b].pose, ring)
 }
 
@@ -198,7 +201,8 @@ fn pose_distance_3d(p: crate::Pose, q: crate::Pose, ring: f64) -> f64 {
 }
 
 /// Body `i`'s reserve room: its cap less its reserve (negative when over).
-fn reserve_room(fauna: &FaunaCore, i: usize) -> f64 {
+fn reserve_room(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> f64 {
+    let fauna = &fauna.see();
     reserve_room_body(&fauna.config, &fauna.animals[i])
 }
 
@@ -346,15 +350,15 @@ struct Nursed {
 /// roaming leash ([`crate::roam::leash`]) is pulled the same way, at the leash's comfort for
 /// its age and its weight.
 pub(crate) fn mother_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64) -> Option<Option<Pull>> {
-    let (comfort, weight) = if dependent(fauna.layer(), i) {
-        let t = table_of(fauna.layer(), i)?;
+    let (comfort, weight) = if dependent(&fauna.layer(), i) {
+        let t = table_of(&fauna.layer(), i)?;
         if !(t.follow_m > 0.0) {
             return None;
         }
         // SP-FOLLOW: with the leash on, the young is left to itself within it ([`mother_goal_own`]).
         (if t.leash_m > 0.0 { t.leash_m.max(t.follow_m) } else { t.follow_m }, t.follow_pull.clamp(0.0, 1.0))
     } else {
-        crate::roam::leash(fauna.layer(), i)?
+        crate::roam::leash(&fauna.layer(), i)?
     };
     let a = &fauna.animal(i);
     let track = mother_track(fauna, i)?;
@@ -382,7 +386,8 @@ pub(crate) fn mother_track<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize) -
 ///
 /// YOUNG-ROAM: a young under its lineage's roaming leash weighs her too
 /// ([`crate::roam::progress`]).
-pub(crate) fn weighs_as_mother(fauna: &FaunaCore, i: usize, o: u64) -> bool {
+pub(crate) fn weighs_as_mother(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: u64) -> bool {
+    let fauna = &fauna.see();
     fauna.animals.get(i).is_some_and(|a| crate::mother_body(a) == Some(o))
         && ((dependent(fauna, i) && table_of(fauna, i).is_some_and(|t| t.follows())) || crate::roam::progress(fauna, i).is_some())
 }
@@ -418,7 +423,7 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     };
     let a = *fauna.me;
     let mother = crate::mother_body(&a)?;
-    if fauna.animals.binary_search_by_key(&mother, |b| b.id).is_err() {
+    if fauna.see().animals.binary_search_by_key(&mother, |b| b.id).is_err() {
         side!(fauna, mother_seen).delete();
         return None;
     }
@@ -460,7 +465,8 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
 /// **Touch** (SP-FOLLOW-2): the track of its mother, by id, that the body at `i` feels in
 /// contact with her (within `radius_m`, 3D, as nursing takes it), else `None`. Her centre,
 /// base height, support face and lift, as a sensing records them.
-fn felt(fauna: &FaunaCore, i: usize, mother: u64, ring: f64, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
+fn felt(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, mother: u64, ring: f64, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
+    let fauna = &fauna.see();
     let g = fauna.animals.binary_search_by_key(&mother, |b| b.id).ok()?;
     if !(distance_3d(fauna, i, g, ring) <= radius_m) {
         return None;

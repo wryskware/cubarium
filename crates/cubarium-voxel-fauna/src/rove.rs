@@ -151,7 +151,7 @@ pub(crate) fn lead_spent(fauna: &mut Own<'_>, period_s: f64) -> bool {
         return false;
     }
     r.lead_s = 0.0;
-    claim!(fauna, move |f: &mut FaunaCore| f.lead_give_ups[founder.index()] += 1);
+    claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.lead_give_ups[founder.index()] += 1);
     true
 }
 
@@ -261,7 +261,7 @@ impl Rove {
 /// controller period, `ring` the world's x circumference, metres.
 #[cfg(test)]
 pub(crate) fn search(fauna: &mut FaunaCore, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
-    Own::run(fauna, i, |o| search_own(o, actions, seek, period_s, ring))
+    fauna.lane(|cx| Own::run(cx, i, |o| search_own(o, actions, seek, period_s, ring)))
 }
 
 /// [`search`] for the deciding body ([`crate::own`]).
@@ -327,7 +327,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
             r.leg = Some(Leg { heading, from: here, until: leg_until(now, tc.search_leg_bl, cruise), dropped: true });
             r.blocked = None;
             let leg = r.leg;
-            claim!(fauna, move |f: &mut FaunaCore| f.lead_give_ups[founder.index()] += 1);
+            claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.lead_give_ups[founder.index()] += 1);
             Some(along(&a, leg, actions))
         }
         Seek::Obstacle => {

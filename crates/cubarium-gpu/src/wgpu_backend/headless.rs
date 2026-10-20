@@ -81,10 +81,7 @@ impl Headless {
             }
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        let result = gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(Duration::from_secs(30)),
-        });
+        let result = gpu.wait(Some(submission), Duration::from_secs(30));
         source.frame_retired();
         result?;
         Ok(source.gpu_ms(gpu))

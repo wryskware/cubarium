@@ -1613,7 +1613,7 @@ fn juvenile_clinging_escape_does_not_turn_forever_with_zero_forward() {
         let prey = fauna.view().ledger.births - 1;
         hold(&mut fauna, prey, 0.0, 0.0);
         assert!(crate::is_prey_of(fauna.config(), &animal(&fauna, id), &animal(&fauna, prey)), "fixture: the catch reflex considers this low bellwing");
-        let catch = crate::hunt::catch_step(&mut fauna, k, &world.view(), &flora.view());
+        let catch = fauna.lane(|cx| crate::hunt::catch_step(cx, k, &world.view(), &flora.view()));
         assert!(catch.is_none(), "{initial:?}: a turn cannot bring this prey into a vine-locked mouth: {catch:?}");
         use_teacher(&mut fauna, id);
         let mut escaped = false;
@@ -1738,7 +1738,7 @@ fn lineage_give_up_override_can_inherit_enable_and_disable_the_patch_rule() {
         let mut left = false;
         for _ in 0..4 {
             // A zero offer is a hand-built exhausted patch, independently of every K.
-            crate::step::forage::note_bite(&mut fauna, k, &phys, Food::Fruit, period as f64 * DT, 0.0, 1.0, None);
+            fauna.lane(|cx| crate::step::forage::note_bite(cx, k, &phys, Food::Fruit, period as f64 * DT, 0.0, 1.0, None));
             left |= crate::step::forage::leave(&mut fauna, k, still_feeding, ring).is_some();
             fauna.tick += period;
         }

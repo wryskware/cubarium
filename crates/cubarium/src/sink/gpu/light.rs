@@ -1334,6 +1334,22 @@ pub(crate) struct GlowSet {
     anim_prev: Vec<u32>,
 }
 
+/// DIG-PATH-TESTS' hook: each glow cell's voxels and air, as the terrain last left them
+/// (the patch's air-count moves are checked against a count from scratch).
+#[cfg(test)]
+impl Glow {
+    pub(crate) fn air_counts(&self) -> (&[u16], &[u16]) {
+        (&self.total, &self.air)
+    }
+}
+
+#[cfg(test)]
+impl GlowSet {
+    pub(crate) fn grid_air_counts(&self) -> Vec<(&[u16], &[u16])> {
+        self.grids.iter().map(Glow::air_counts).collect()
+    }
+}
+
 impl GlowSet {
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> GlowSet {
         let n = usize::from(crate::voxel::candle::CLASSES) + 1;
