@@ -494,6 +494,12 @@ impl Soil {
         self.slots[r].run
     }
 
+    /// Rows `0..sat_rows()` of every permeable run are full by rule (the saturated zone).
+    #[inline]
+    pub fn sat_rows(&self) -> u32 {
+        self.sat_rows
+    }
+
     /// The soil column of terrain column `col` (today the same column).
     #[inline]
     pub fn soil_col(&self, col: usize) -> usize {

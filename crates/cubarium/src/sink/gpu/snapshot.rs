@@ -260,6 +260,12 @@ pub struct SnapshotCopier {
     /// between fills and changed only where the field did; a snapshot carries them among
     /// its stands.
     tufts: crate::voxel::tufts::Tufts,
+    /// The soil's saturated rows at the last fill ([`cubarium_voxel::soil::Soil::sat_rows`]).
+    sat_rows: Option<u32>,
+    /// DIG-512: a listed terrain edit that left the saturated zone where it was owes the
+    /// pack's pore water only the soil columns it re-laid ([`SnapshotCopier::set_pore_local`]);
+    /// off, the whole grid (DIG-PATH's path).
+    pore_local: bool,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -283,7 +289,17 @@ impl SnapshotCopier {
             fills: 0,
             soil_every: SOIL_EVERY.min(u64::from(sweep.max(1))),
             tufts: Default::default(),
+            sat_rows: None,
+            pore_local: true,
         }
+    }
+
+    /// DIG-512's switch for the pore water after a terrain edit: on (the default), a listed
+    /// edit owes only the soil columns of its dirty bricks, every row of them (an edit
+    /// re-lays its column's water, `cubarium_voxel::water::set_material`), when the
+    /// saturated zone stayed put; off, every edit owes the whole grid, as before.
+    pub fn set_pore_local(&mut self, on: bool) {
+        self.pore_local = on;
     }
 
     /// Another world: the next fill carries everything.
@@ -310,6 +326,9 @@ impl SnapshotCopier {
         // bricks, or `None` for whole.
         let mut dirty: Option<Vec<u32>> = Some(Vec::new());
         let was = self.terrain.map(|t| t.0);
+        let sat_rows = view.soil().map(|s| s.sat_rows());
+        // DIG-512: the soil columns a listed edit re-laid, as `(x, z)` brick columns.
+        let mut relaid: Vec<(u32, u32)> = Vec::new();
         if self.terrain != Some((view.terrain_version, n)) || self.world_id != world_id {
             let t = std::time::Instant::now();
             dirty = self.refresh_terrain(view, world_id);
@@ -317,11 +336,23 @@ impl SnapshotCopier {
             self.world_id = world_id;
             self.terrain_local = dirty.is_some();
             self.terrain_ms = t.elapsed().as_secs_f64() * 1e3;
-            // The pore grid is still owed whole on any terrain change: an edit re-lays its
-            // column's pore water and may lower the saturated zone everywhere, which the
-            // record does not list.
-            self.whole = true;
+            // An edit re-lays its column's pore water, and one may lower the saturated zone
+            // everywhere (a porous cell made inside it the aquifer cannot fill), which the
+            // record does not list: the columns of a listed edit when the zone stayed put,
+            // else the whole grid.
+            match &dirty {
+                Some(bricks) if self.pore_local && sat_rows.is_some() && sat_rows == self.sat_rows => {
+                    use cubarium_gpu::voxel::BRICK;
+                    let c = view.config;
+                    let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+                    relaid.extend(bricks.iter().map(|&b| (b % bw, b / (bw * bh))));
+                    relaid.sort_unstable_by_key(|&(bx, bz)| (bz, bx));
+                    relaid.dedup();
+                }
+                _ => self.whole = true,
+            }
         }
+        self.sat_rows = sat_rows;
         // A snapshot refilled before a mirror took it in keeps what it owed.
         snap.dirty = match (dirty, was) {
             (Some(mut bricks), Some(from)) => {
@@ -370,7 +401,7 @@ impl SnapshotCopier {
         } else {
             snap.pore_ranges.clear();
         }
-        let copy_soil = self.whole || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
+        let copy_soil = self.whole || !relaid.is_empty() || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
         self.fills += 1;
         if self.whole || n == 0 {
             snap.pore_ranges.clear();
@@ -387,6 +418,27 @@ impl SnapshotCopier {
                 snap.pore_ranges.push((0, share - first));
             }
             self.cursor = (start + share) % n;
+            // The re-laid soil columns, every row: one range per row of each run of brick
+            // columns side by side along x.
+            let c = view.config;
+            let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+            let b = cubarium_gpu::voxel::BRICK as usize;
+            let mut k = 0;
+            while k < relaid.len() {
+                let (bx0, bz) = (relaid[k].0 as usize, relaid[k].1 as usize);
+                let mut bx1 = bx0;
+                while k + 1 < relaid.len() && relaid[k + 1] == (bx1 as u32 + 1, bz as u32) {
+                    k += 1;
+                    bx1 += 1;
+                }
+                k += 1;
+                let (x0, x1) = (bx0 * b, ((bx1 + 1) * b).min(w));
+                for y in 0..h {
+                    for z in bz * b..((bz + 1) * b).min(d) {
+                        snap.pore_ranges.push(((y * d + z) * w + x0, x1 - x0));
+                    }
+                }
+            }
         }
         if copy_soil {
             match view.soil() {

@@ -813,6 +813,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.terrain_patch = on;
     }
 
+    /// DIG-512's switch: `false` starts the stands' change-only rebuild again from nothing
+    /// on every patched terrain edit (DIG-PATH's path), instead of restamping only the
+    /// stands the edit can reach. On by default.
+    pub fn set_stand_patch(&mut self, on: bool) {
+        self.packer.stand_patch = on;
+    }
+
     /// The frame's time: the sim's `tick` plus the `fraction` of the next tick elapsed.
     /// The lit tier's water animates on it (`[light] water_hz` steps a second of sim
     /// time), and redraws a frame whose step has moved while there is water; the flat
@@ -1535,11 +1542,25 @@ impl Stager<'_> {
             0.0
         };
         self.renderer.update_weather(atmosphere, rain_tick);
+        lap!("update weather");
         if self.tops.0 != Some(view.terrain_version) {
-            let (tops, floor) = super::weather::column_tops(view);
-            *self.tops = (Some(view.terrain_version), tops);
+            // DIG-512: a patched edit's columns alone, from the tops of the version it
+            // patched; anything else, every column.
+            let n = (p.width * p.depth) as usize;
+            let floor = match &self.packer.tops_patch {
+                Some((from, to, cols)) if self.tops.0 == Some(*from) && *to == view.terrain_version && self.tops.1.len() == n => {
+                    super::weather::patch_column_tops(view, &mut self.tops.1, cols)
+                }
+                _ => {
+                    let (tops, floor) = super::weather::column_tops(view);
+                    self.tops.1 = tops;
+                    floor
+                }
+            };
+            self.tops.0 = Some(view.terrain_version);
             self.renderer.set_fog_floor(floor);
         }
+        lap!("column tops");
         if !self.weather_preview {
             let mut w = view.weather;
             if self.force_rain && w.mode == cubarium_voxel::weather::RainMode::Clear {
@@ -1552,6 +1573,7 @@ impl Stager<'_> {
             }));
         }
         self.renderer.set_water_visible(self.packer.wet);
+        lap!("weather");
         *self.ticks_staged += 1;
         *self.staged_tick = Some(view.tick);
         done(self.pack_ms, self.last_pack_ms);
@@ -1631,6 +1653,13 @@ struct Packer {
     /// ([`Packer::patch_terrain`]); off, every terrain edit packs in full (today's path before
     /// DIG-PATH, kept for measurement and as the oracle's path).
     terrain_patch: bool,
+    /// DIG-512: a patched terrain edit restamps only the stands it can reach
+    /// ([`crate::voxel::stand::Stands::terrain_flipped`]); off, the stands start again from nothing on every
+    /// terrain edit (DIG-PATH's path, kept for measurement).
+    stand_patch: bool,
+    /// DIG-512: the last pack's terrain patch as the weather's column tops read it: the
+    /// terrain version it patched from and to, and the columns (`x + z·width`) it changed.
+    tops_patch: Option<(u64, u64, Vec<u32>)>,
     /// What the last pack did with the terrain.
     last_terrain: TerrainPack,
     /// The terrain changes packed since the free camera's core last took them
@@ -2060,6 +2089,8 @@ impl Packer {
             roof_version: None,
             roof_world: None,
             terrain_patch: true,
+            stand_patch: true,
+            tops_patch: None,
             last_terrain: TerrainPack::default(),
             core_terrain: CoreTerrain::Nothing,
             roof_key: 0,
@@ -2233,6 +2264,7 @@ impl Packer {
             });
         self.roof_snapshot = hint.terrain.cloned();
         self.last_terrain = TerrainPack::default();
+        self.tops_patch = None;
         // DIG-PATH: a terrain the change record lists the edits of is patched where it moved;
         // anything else (another world, no list, too large a list) packs in full.
         let world = hint.world.or_else(|| view.terrain_cache_key().map(|k| k.0));
@@ -3053,9 +3085,10 @@ impl Packer {
     /// record says it moved, instead of packing in full: the cells of the dirty 8^3 bricks
     /// whose material changed (against `roof_materials`) are composed this pack (their
     /// bricks alone uploaded), the roof columns over them and the porous rows through them
-    /// rebuilt, the glow's air counts moved by their solidity flips. The sky plane's bake and
-    /// the stands' change-only rebuild start again as on a full pack (both read the whole
-    /// terrain). Returns the bricks and changed cells, or `None` when the edit cannot be
+    /// rebuilt, the glow's air counts moved by their solidity flips. The sky plane's bake
+    /// starts again as on a full pack (its worker re-bakes locally, SKY-BAKE-LOCAL); the
+    /// stands restamp only what the flips reach (DIG-512, [`Packer::stand_patch`]), and the
+    /// weather's column tops are read again in the changed columns alone. Returns the bricks and changed cells, or `None` when the edit cannot be
     /// patched — the switch is off, the pack is full anyway, another world, no list since
     /// the terrain packed last — or the list holds more than a quarter of the world's
     /// bricks: past that the voxel upload goes whole anyway
@@ -3121,6 +3154,7 @@ impl Packer {
             }
         }
         self.roof_version = Some(view.terrain_version);
+        lap!("patch cells");
         if changed.is_empty() {
             return Some((bricks.len(), 0));
         }
@@ -3157,6 +3191,7 @@ impl Packer {
         let mut cols: Vec<usize> = changed.iter().map(|&(src, _)| (src / wu % du) * wu + src % wu).collect();
         cols.sort_unstable();
         cols.dedup();
+        self.tops_patch = Some((from, view.terrain_version, cols.iter().map(|&c| c as u32).collect()));
         let mut roof_moved = false;
         for &col in &cols {
             let (x, z) = (col % wu, col / wu);
@@ -3174,25 +3209,39 @@ impl Packer {
         if roof_moved {
             self.roof_key += 1;
         }
+        lap!("patch roof");
         // The porous runs of each row through a changed cell.
         let mut rows: Vec<usize> = changed.iter().map(|&(src, _)| src / wu).collect();
         rows.dedup();
         self.delta.repor_rows(view, &rows);
+        lap!("patch pores");
         // The terrain's readers on other threads and in the lit tier.
-        self.stands.reset_incremental();
+        let flips: Vec<(u32, u32, u32, bool)> = changed
+            .iter()
+            .filter(|&&(src, was)| was.is_solid() != view.material[src].is_solid())
+            .map(|&(src, _)| {
+                let (x, y, z) = c.coords(src);
+                (x, y, z, !view.material[src].is_solid())
+            })
+            .collect();
+        if self.stand_patch {
+            // DIG-512: the stands read the terrain as solidity alone.
+            if !flips.is_empty() {
+                self.stands.terrain_flipped(flips.iter().map(|&(x, y, z, _)| (x, y, z)));
+            }
+        } else {
+            self.stands.reset_incremental();
+        }
         if let Some(l) = &mut self.light {
             if l.bake {
                 l.submitted += 1;
                 l.current = false;
                 l.worker.submit(l.submitted, view.config, view.material);
             }
-            let flips = changed.iter().filter(|&&(src, was)| was.is_solid() != view.material[src].is_solid()).map(|&(src, _)| {
-                let (x, y, z) = c.coords(src);
-                (x, y, z, !view.material[src].is_solid())
-            });
-            let flips: Vec<_> = flips.collect();
+            lap!("patch sky");
             l.glow.edit_terrain(&flips);
             l.glow_set.edit_terrain(&flips);
+            lap!("patch glow");
         }
         Some((bricks.len(), changed.len()))
     }

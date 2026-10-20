@@ -695,6 +695,23 @@ impl Stands {
         }
     }
 
+    /// **DIG-512**: the terrain's solidity flipped at `cells` (`(x, y, z)`, `x` in
+    /// `0..width`) since the last rebuild. The change-only rebuild then restamps only the
+    /// stands, marks and vine that can reach those cells ([`delta::Touch`]) instead of
+    /// starting again from nothing ([`Stands::reset_incremental`]); past
+    /// [`delta::TOUCH_CELLS_MAX`] cells it does start again. Nothing for the full rebuild,
+    /// which reads the terrain every time.
+    pub fn terrain_flipped(&mut self, cells: impl IntoIterator<Item = (u32, u32, u32)>) {
+        let Some(inc) = &mut self.inc else { return };
+        if inc.reset {
+            return;
+        }
+        if !inc.touch.get_or_insert_with(Default::default).add(cells) {
+            inc.touch = None;
+            inc.reset = true;
+        }
+    }
+
     /// Whether rebuilds are change-only ([`Stands::set_incremental`]): then an empty
     /// [`Stands::dirty`] means the last rebuild moved nothing.
     pub fn incremental(&self) -> bool {
@@ -2679,6 +2696,59 @@ mod tests {
         stands.set_incremental(incremental);
         stands.rebuild_with(&world.view(), flora.view(), lib);
         stands
+    }
+
+    /// **DIG-512**: a dig through the rock that clipped a stand's model, told to the
+    /// change-only rebuild ([`Stands::terrain_flipped`]), draws the cell it uncovers as the
+    /// full rebuild of the dug terrain does, every cell of the grid alike; untold, the
+    /// change-only rebuild keeps its clipped stamp (what the notice is for). Rock put back
+    /// clips it again the same way.
+    #[test]
+    fn a_dig_the_stands_are_told_of_restamps_the_stand_it_uncovers() {
+        let lib = under_lib();
+        let mut world = world();
+        let mut flora = Flora::new(FloraConfig::default());
+        tree(&mut flora, &world, 10);
+        let set = |w: &mut World, material| {
+            w.apply(VoxelCommand::SetMaterial { x: 10, y: 5, z: 2, material });
+        };
+        let kind = |s: &Stands, x: i64, y: i64, z: u32| std::mem::discriminant(&s.at(x, y, z));
+        let same_as_full = |told: &Stands, world: &World, what: &str| {
+            let full = grid(&lib, world, &flora, false);
+            for z in 0..4 {
+                for y in 0..16 {
+                    for x in 0..32 {
+                        assert_eq!(kind(told, x, y, z), kind(&full, x, y, z), "{what}: ({x}, {y}, {z})");
+                    }
+                }
+            }
+        };
+        set(&mut world, Material::Rock);
+        let incremental = || {
+            let mut s = Stands::empty(32, 16, 4);
+            s.set_plant_turn(false);
+            s.set_incremental(true);
+            s
+        };
+        let (mut told, mut untold) = (incremental(), incremental());
+        told.rebuild_with(&world.view(), flora.view(), &lib);
+        untold.rebuild_with(&world.view(), flora.view(), &lib);
+        assert_eq!(told.at(10, 5, 2), Part::None, "fixture: the rock clips the trunk");
+        assert!(matches!(told.at(10, 6, 2), Part::Trunk(_)), "fixture: the trunk above the rock stands");
+
+        set(&mut world, Material::Air);
+        told.terrain_flipped([(10, 5, 2)]);
+        told.rebuild_with(&world.view(), flora.view(), &lib);
+        untold.rebuild_with(&world.view(), flora.view(), &lib);
+        assert!(matches!(told.at(10, 5, 2), Part::Trunk(_)), "the dug cell is the trunk's again");
+        same_as_full(&told, &world, "dug");
+        assert_eq!(untold.at(10, 5, 2), Part::None, "fixture: untold, the clipped stamp is kept");
+
+        set(&mut world, Material::Rock);
+        told.terrain_flipped([(10, 5, 2)]);
+        told.rebuild_with(&world.view(), flora.view(), &lib);
+        assert_eq!(told.at(10, 5, 2), Part::None, "rock put back clips it again");
+        same_as_full(&told, &world, "filled");
     }
 
     /// A cover beneath a tree on its face draws the cells the trunk holds in the first
