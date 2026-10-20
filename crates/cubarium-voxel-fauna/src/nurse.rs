@@ -241,7 +241,12 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     }
     young.sort_unstable_by_key(|&(m, id, _, _)| (m, id));
     // 2. each mother passes reserve to her young in reach with room, split by their rooms
-    //    (her young are hers alone, so no other mother's transfer reaches them);
+    //    (her young are hers alone, so no other mother's transfer reaches them), from her
+    //    reserve as the pass began. **The accepted one-tick lag** (ASTRA-FIX-1 R3, the parent's
+    //    call 2026-10-20): a mother who is herself still nursed (G → M → C) gives from what
+    //    she held before her own mother's transfer this tick, so what M takes in from G reaches
+    //    C a tick later (at her floor, M gives C nothing that tick). Not serialised by chain and
+    //    no weaning rule added for it; `nurse_tests`' three-generation case holds it;
     let young = &young;
     let given = bodies.each_body(threads, |g, out: &mut crate::ecs::Emit<'_, Nursed>| {
         let id = g.id;

@@ -1055,12 +1055,14 @@ dependencies = [
 name = "cubarium-voxel-sim"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bevy_ecs",
  "bevy_tasks",
  "cubarium-voxel",
  "cubarium-voxel-colony",
  "cubarium-voxel-fauna",
  "cubarium-voxel-flora",
+ "postcard",
  "serde",
  "serde_json",
  "toml",

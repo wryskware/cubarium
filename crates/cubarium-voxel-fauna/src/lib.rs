@@ -4597,7 +4597,7 @@ impl Fauna {
     /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
     /// extensions hold nothing saves exactly the core's bytes.
     pub fn save(&self) -> Vec<u8> {
-        snapshot::encode_with_exts(self.core(), &self.save_exts())
+        snapshot::encode(self)
     }
 }
 
@@ -4632,9 +4632,12 @@ impl std::fmt::Debug for Fauna {
 }
 
 /// The layer's state as a self-describing document (ECS-S7a): the core's saved fields, its
-/// `animals` and each body's saved side state by id. For comparing and hand-editing states in
-/// tests and tools (JSON); saves go through [`Fauna::save`] / [`Fauna::load`]. Not for postcard
-/// (the core is flattened in).
+/// `animals` and each body's saved side state by id. **A test-editing format, not a save**
+/// (ASTRA-FIX-1 R1): it carries the core only, never the save extensions' state (a colonist's
+/// components, the colony's resources), and a layer read from it has none. For comparing and
+/// hand-editing states in tests and tools (JSON); saves go through [`Fauna::save`] /
+/// [`Fauna::load`] (or [`snapshot::encode`] / [`snapshot::decode`]). Not for postcard (the core
+/// is flattened in).
 #[derive(Serialize, Deserialize)]
 struct FaunaDoc {
     #[serde(flatten)]
@@ -4643,6 +4646,7 @@ struct FaunaDoc {
     sides: Vec<(u64, side::SavedSides)>,
 }
 
+/// The test-editing document (`FaunaDoc`): the core only, **not a save** (no extension state).
 impl Serialize for Fauna {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -4657,6 +4661,7 @@ impl Serialize for Fauna {
     }
 }
 
+/// The test-editing document (`FaunaDoc`) read back: a layer with no extension state.
 impl<'de> Deserialize<'de> for Fauna {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
         let FaunaDoc { mut core, animals, sides } = FaunaDoc::deserialize(d)?;
@@ -7308,11 +7313,13 @@ impl FaunaCore {
         true
     }
 
-    /// Save as postcard bytes behind this layer's own schema tag. A different tag is
-    /// refused by [`Fauna::load`]; there is no migration, ever
-    /// (`always-fresh-never-migrate`).
-    pub fn save(&self) -> Vec<u8> {
-        snapshot::encode(self)
+    /// The core's envelope alone, as postcard bytes behind this layer's own schema tag
+    /// ([`snapshot::encode_core_only`]): **not a save** of a layer whose extensions hold state
+    /// (ASTRA-FIX-1 R1: named apart from [`Fauna::save`], which a save calls, so a `&Fauna`
+    /// cannot reach it through `Deref`). A different tag is refused by [`Fauna::load`]; there
+    /// is no migration, ever (`always-fresh-never-migrate`).
+    pub fn save_core_only(&self) -> Vec<u8> {
+        snapshot::encode_core_only(self)
     }
 
 

@@ -334,3 +334,66 @@ fn the_counter_strike_leaves_the_strike_on_the_lanternjaw_as_it_was() {
         }
     }
 }
+
+/// ASTRA-FIX-1 D2: a Veilhound's lunge that ends this tick on a bellwing 6 m off (a sure miss,
+/// beyond its senses), the bellwing's flush entry set by hand to begin its burst this tick
+/// (`clear` false: `go` passed, no heading yet) or to end this tick (`clear` true: `until`
+/// reached). The two introduced in either id order. After the one tick: (escapes booked,
+/// flushes booked, the bellwing's flush entry left, the strike resolved).
+fn flush_turn_case(flyer_first: bool, clear: bool, threads: usize) -> (u64, u64, bool, bool) {
+    let world = open_world();
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(config(true));
+    fauna.set_births_enabled(false);
+    let far = (STRIKER_X + 6.0, LANE_Z);
+    let (vh, bw) = if flyer_first {
+        let bw = perched_bellwing(&mut fauna, &world, far);
+        (striker(&mut fauna, &world, VH), bw)
+    } else {
+        let vh = striker(&mut fauna, &world, VH);
+        (vh, perched_bellwing(&mut fauna, &world, far))
+    };
+    assert_eq!(flyer_first, bw < vh, "fixture: the id order asked for");
+    let p = animal(&fauna, vh).pose;
+    animal_mut(&mut fauna, vh).strike =
+        Some(crate::Strike { phase: crate::StrikePhase::Lunge, ticks_left: 1, prey: bw, from_x: p.x, from_z: p.z, lure: false });
+    let flush = if clear {
+        crate::flush::Flush { from: vh, from_x: p.x, from_z: p.z, from_heading: EAST, go: 0, burst_until: 0, until: 0, heading: Some(0.0) }
+    } else {
+        let long = fauna.tick + 1000;
+        crate::flush::Flush { from: vh, from_x: p.x, from_z: p.z, from_heading: EAST, go: 0, burst_until: long, until: long, heading: None }
+    };
+    fauna.side.flushes.insert(bw, flush);
+    assert!(crate::flush::fled(&fauna, bw) == clear, "fixture: before the tick it has fled only in the ending flush");
+    fauna.step_with(&world, &mut flora, threads);
+    assert!(alive(&fauna, bw), "a jaw 6 m off closes on air");
+    let resolved = animal(&fauna, vh).strike.is_some_and(|s| s.phase == crate::StrikePhase::Recovery);
+    (
+        fauna.ledger.flush_escapes_by_founder[BW.index()],
+        fauna.ledger.flushes_by_founder[BW.index()],
+        fauna.side.flushes.get(&bw).is_some(),
+        resolved,
+    )
+}
+
+#[test]
+fn a_strike_reads_the_flush_its_prey_moved_into_this_tick_in_either_id_order() {
+    for threads in [1, 4] {
+        for flyer_first in [false, true] {
+            let what = format!("threads {threads}, flyer first {flyer_first}");
+            // Burst-start tick: the bellwing's burst begins in its motion, so the jaw that
+            // closes on air after the motion closes on a fled bellwing: one escape.
+            let (escapes, flushes, entry, resolved) = flush_turn_case(flyer_first, false, threads);
+            assert!(resolved, "{what}: the lunge ended this tick");
+            assert_eq!(flushes, 1, "{what}: fixture: its burst began this tick");
+            assert!(entry, "{what}: it is in its flush");
+            assert_eq!(escapes, 1, "{what}: the miss is booked as its escape");
+            // Flush-clear tick: its flush ends in its motion, so the miss is not an escape.
+            let (escapes, flushes, entry, resolved) = flush_turn_case(flyer_first, true, threads);
+            assert!(resolved, "{what}: the lunge ended this tick");
+            assert_eq!(flushes, 0, "{what}: fixture: no new burst");
+            assert!(!entry, "{what}: fixture: its flush ended this tick");
+            assert_eq!(escapes, 0, "{what}: a miss on a bellwing whose flush ended is no escape");
+        }
+    }
+}

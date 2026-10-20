@@ -9,8 +9,9 @@
 //! - a dead colonist's components go with its body: nothing is saved for it;
 //! - a load keeps the colony bytes pending until the codec is installed, `Clone` carries
 //!   them, a save writes them back unchanged;
-//! - the codec refuses another `COLONY_SCHEMA` and a colonist whose body is gone (and keeps
-//!   the bytes pending), decoding refuses a malformed trailer;
+//! - the codec refuses another `COLONY_SCHEMA` (and keeps the bytes pending) and drops a
+//!   colonist whose body is gone (the parent's call, ASTRA-FIX-1), decoding refuses a
+//!   malformed trailer;
 //! - a colonist's world steps the same at one thread and several.
 //!
 //! Tiny flat worlds, explicit seeds. The trailer is located by its stated layout (postcard
@@ -155,7 +156,7 @@ fn saved_colony() -> (Sim, Vec<u64>, Vec<u8>, Vec<u8>) {
     load_up(&mut sim, ids[1]);
     sim.step();
     let save = sim.fauna().save();
-    let core = sim.fauna().core().save();
+    let core = sim.fauna().core().save_core_only();
     (sim, ids, save, core)
 }
 
@@ -197,7 +198,7 @@ fn make_colonist_refuses_a_non_founder_body_and_takes_a_body_placed_since_the_ti
     assert!(sim.fauna().view().animals.iter().any(|a| a.id == ids[0] && a.founder.is_none()), "fixture: a body with no lineage");
     assert!(sim.make_colonist(ids[0]).is_err(), "a body with no founder lineage is refused");
     assert!(colonists(sim.fauna()).is_empty());
-    assert!(sim.fauna().save() == sim.fauna().core().save(), "a refusal leaves nothing to save");
+    assert!(sim.fauna().save() == sim.fauna().core().save_core_only(), "a refusal leaves nothing to save");
     // A body placed between ticks has no entity until the next sync; make_colonist gives it one.
     let placed = sim.with_layers_mut(|w, _, fa| {
         assert!(fa.apply(w, FaunaCommand::IntroduceFounder { x: 20, z: 4, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
@@ -235,8 +236,8 @@ fn a_colonist_that_dies_leaves_no_colony_state() {
     assert_eq!(left, 0, "an entity still holds a Colonist");
     sim.step();
     assert_eq!(pass(&mut sim).colonists, 0);
-    assert!(sim.fauna().save() == sim.fauna().core().save(), "nothing left to save");
-    assert!(sim.fauna().clone().save() == sim.fauna().core().save(), "nor in a clone");
+    assert!(sim.fauna().save() == sim.fauna().core().save_core_only(), "nothing left to save");
+    assert!(sim.fauna().clone().save() == sim.fauna().core().save_core_only(), "nor in a clone");
 }
 
 // ------------------------------------------------------------------ pending bytes, refusals
@@ -270,18 +271,19 @@ fn another_colony_schema_is_refused_and_kept_pending() {
     assert!(bare.save() == bytes, "the refused bytes are kept pending, unchanged");
 }
 
-/// **A colony save naming a colonist whose body is gone is refused**: the colony bytes of a
-/// world with colonist X after the core of the same world without X.
+/// **A colony save naming a colonist whose body is gone drops it** (the parent's call,
+/// ASTRA-FIX-1: a dead colonist; this case was a refusal under S9's first rule): the colony
+/// bytes of a world with colonist X after the core of the same world without X.
 #[test]
-fn a_colonist_without_its_body_is_refused() {
+fn a_colonist_without_its_body_is_dropped() {
     let (mut sim, ids, save, core) = saved_colony();
     let (_, blob) = split(&save, &core);
     sim.with_layers_mut(|w, fl, fa| cubarium_voxel_sim::edit::Edit::new(w, fl, fa).remove_animal(ids[1])).unwrap();
     sim.step();
-    let without = sim.fauna().core().save();
+    let without = sim.fauna().core().save_core_only();
     let bytes = join(&without, &blob);
     let mut bare = Fauna::load(&bytes).expect("the animal layer reads");
-    assert!(cubarium_voxel_colony::install(&mut bare).is_err(), "a colonist with no body was read");
+    assert!(cubarium_voxel_colony::install(&mut bare).is_ok(), "a colonist with no body is dropped, not refused");
     assert!(colonists(&bare).is_empty());
 }
 
@@ -303,12 +305,9 @@ fn a_malformed_trailer_is_refused() {
 /// **Colony bytes a tool kept pending must still read after the tool stepped the world**: a
 /// bare load (no colony codec) whose colonist dies, saved, then loaded with the codec. The
 /// stated rules (bytes no codec claimed are saved back unchanged; a colonist whose body is
-/// gone is refused; `Sim::new` panics on a refusal) together make that world unloadable.
+/// gone was refused; `Sim::new` panics on a refusal) together made that world unloadable.
+/// Fixed in ASTRA-FIX-1: the codec drops a colonist whose body is gone.
 #[test]
-// DEFECT (ECS-C-TESTS-1): the bare layer saves the colony bytes it could not read back
-// unchanged, naming colonist 3, whose body died meanwhile; the codec then refuses the world
-// ("the colony save names colonist 3 but no such body stands") and `Sim::new` would panic.
-#[ignore = "DEFECT: stale pending colony bytes make a world unloadable (ECS-C-TESTS-1)"]
 fn a_bare_tool_that_steps_past_a_colonists_death_saves_a_loadable_world() {
     let (w, f, ids) = layers(|doc, ids| set_body(doc, ids[3], &[("lifespan_ticks", 6.into()), ("age_ticks", 0.into())]));
     let mut sim = sim_of(w, f, 1, false);
@@ -343,7 +342,7 @@ fn a_colonists_world_is_the_same_at_one_thread_and_four() {
                 assert!(one.fauna().save() == four.fauna().save(), "overlap {overlap} tick {tick}: the layers differ at 1 and 4 threads");
             }
         }
-        assert!(one.fauna().save() != one.fauna().core().save(), "fixture: the colony state is in the save");
+        assert!(one.fauna().save() != one.fauna().core().save_core_only(), "fixture: the colony state is in the save");
         assert_eq!(colonist(one.fauna(), ids[0]), colonist(four.fauna(), ids[0]));
     }
 }

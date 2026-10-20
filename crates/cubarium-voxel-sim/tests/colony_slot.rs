@@ -89,7 +89,7 @@ fn the_colony_pass_reads_the_colonist_on_every_schedule() {
 fn a_world_without_colony_state_saves_the_core_bytes() {
     let (mut sim, _) = sim(1, false);
     sim.step();
-    assert_eq!(sim.fauna().save(), sim.fauna().core().save());
+    assert_eq!(sim.fauna().save(), sim.fauna().core().save_core_only());
 }
 
 /// Save → load → step: the colonist's components come back on its body, the loaded layer saves
@@ -110,7 +110,7 @@ fn save_load_step_round_trip_keeps_the_colonist() {
         sim.step();
     }
     let saved = sim.fauna().save();
-    assert_ne!(saved, sim.fauna().core().save(), "the colony state is in the save");
+    assert_ne!(saved, sim.fauna().core().save_core_only(), "the colony state is in the save");
     let (world, flora, fauna) = cubarium_voxel_sim::saved::decode(
         &sim.world().save(),
         &cubarium_voxel_flora::snapshot::encode(sim.flora()),
@@ -159,6 +159,6 @@ fn a_removed_colonist_takes_its_components_with_it() {
     assert!(colonists(sim.fauna()).is_empty());
     sim.step();
     assert_eq!(pass(&mut sim).colonists, 0);
-    assert_eq!(sim.fauna().save(), sim.fauna().core().save(), "nothing left to save");
+    assert_eq!(sim.fauna().save(), sim.fauna().core().save_core_only(), "nothing left to save");
 }
 
