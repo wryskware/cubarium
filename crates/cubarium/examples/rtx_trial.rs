@@ -34,6 +34,8 @@ const FIXED: CoreLook = CoreLook {
     haze: true,
     aa: Antialias::Adaptive { threshold: cubarium_gpu::wgpu_backend::render_core::DEFAULT_THRESHOLD },
     skip: true,
+    // The trial times the core's terrain with its interim stamped cells (as when it ran).
+    life: false,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
@@ -337,6 +339,7 @@ fn main() -> Result<()> {
                     refine: med(&|t| t.refine),
                     resolve: med(&|t| t.resolve),
                     refined: all.first().map_or(0, |t| t.refined),
+                    ..CoreTimes::default()
                 };
                 note(&mut log, format!("TIMING {} {tag} {lt}: {}", v.name, line(&t)));
             }
