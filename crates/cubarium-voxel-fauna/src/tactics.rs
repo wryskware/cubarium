@@ -518,7 +518,7 @@ impl Hound {
 /// The hound `id`'s memory (default when it has none).
 pub(crate) fn memory(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Hound {
     let fauna = &fauna.see();
-    fauna.side.hounds.get(&id).copied().unwrap_or_default()
+    fauna.side.hounds().get(&id).copied().unwrap_or_default()
 }
 
 /// **The teacher's labels** of a hound's sample (§10.2, §11.3): its proposal (the best intent
@@ -1243,7 +1243,7 @@ fn kickers_kept(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tac: &Tact
     let sensed = fauna.percept(a.id).map_or(&[][..], |p| p.tracks());
     let sensed = sensed.iter().filter(|t| now.saturating_sub(t.tick) <= fresh);
     let lost = a.founder.map_or(0.0, |f| fauna.config.founder(f).intent.subject_lost_s);
-    let remembered = fauna.side.kickers_seen.get(&a.id).map_or(&[][..], |v| v.as_slice());
+    let remembered = fauna.side.kickers_seen().get(&a.id).map_or(&[][..], |v| v.as_slice());
     let remembered = remembered.iter().filter(|k| remembers(tac, &mem, k, now, lost) && !fauna.percept(a.id).is_some_and(|p| p.tracks().iter().any(|t| t.id == k.id && now.saturating_sub(t.tick) <= fresh)));
     sensed.chain(remembered).filter(|t| clears(fauna, tac, t, len, &mem, now)).copied().collect()
 }
@@ -1545,7 +1545,7 @@ fn pack_holds(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, lin
     fauna.animals.iter().any(|b| {
         b.id != me
             && b.pack.is_some_and(|m| m.pack == own)
-            && fauna.side.hounds.get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
+            && fauna.side.hounds().get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
     })
 }
 
@@ -1619,14 +1619,14 @@ fn ix(name: &str) -> usize {
 }
 
 /// Label the hound's sample: its proposal, held intent, subject and call.
-fn teach(fauna: &mut FaunaCore, id: u64, proposal: &'static str, held: &'static str, subject: Subject, call: u8) {
+fn teach(fauna: &mut crate::live::Cx<'_>, id: u64, proposal: &'static str, held: &'static str, subject: Subject, call: u8) {
     let call = fauna.side.hound_teach.get(&id).map_or(call, |t| if call == 0 { t.call } else { call });
     fauna.side.hound_teach.insert(id, HoundTeach { proposal, held, subject, call });
     hint(fauna, id, held);
 }
 
 /// One label for both (no hold between them: a phase or a body state).
-fn label(fauna: &mut FaunaCore, id: u64, name: &'static str, subject: Subject) {
+fn label(fauna: &mut crate::live::Cx<'_>, id: u64, name: &'static str, subject: Subject) {
     teach(fauna, id, name, name, subject, 0);
 }
 
@@ -2826,7 +2826,7 @@ pub(crate) fn attacks(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, pr
     let Some(m) = o.pack else { return false };
     let on = o.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
     if on {
-        fauna.side.hounds.get(&o.id).is_some_and(|h| h.target == Some(prey))
+        fauna.side.hounds().get(&o.id).is_some_and(|h| h.target == Some(prey))
     } else {
         fauna.packs.iter().any(|r| r.id == m.pack && r.target == Some(prey))
     }

@@ -77,7 +77,7 @@ fn pack(fauna: &mut Fauna, world: &World) -> Vec<u64> {
     let den = Site { x: 10, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_unstable();
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -224,8 +224,8 @@ fn a_target_that_breaks_away_after_contact_is_kept_while_the_pack_closes_on_it_a
 fn sample(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, events: &mut Vec<PackEvent>) {
     fauna.tick += 1;
     let view = world.view();
-    crate::perception::sense_pass(fauna, &view, false, 1.0, 1);
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    crate::perception::sense_pass_on(fauna, &view, false, 1.0, 1);
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let _ = fauna.lane(|cx| crate::pack::steer(cx, i, &view, &flora.view(), false, 1.0, crate::controller::Actions::REST, None));
     events.extend(fauna.take_pack_events());
 }
@@ -376,7 +376,7 @@ fn a_target_on_a_pillar_no_member_can_climb_is_broken_off_once_stalled_and_not_t
     let (x, z) = ((px as f64 + 1.0) * VOXEL_M, (f64::from(pz) + 1.0) * VOXEL_M);
     place(&mut fauna, g, x, z, WEST);
     {
-        let a = animal_mut(&mut fauna, g);
+        let mut a = animal_mut(&mut fauna, g);
         a.site.y = SURFACE_Y + rise;
         a.pose.y_m = crate::surface_m(SURFACE_Y + rise, VOXEL_M);
     }
@@ -430,7 +430,7 @@ fn one_member(world: &World, flora: &mut Flora, c: FaunaConfig) -> (Fauna, u64, 
     }
     let a = members[0];
     {
-        let m = animal_mut(&mut fauna, a);
+        let mut m = animal_mut(&mut fauna, a);
         m.eating = true;
         m.strike = None;
         m.founder_state.held = crate::controller::Actions::REST;
@@ -783,17 +783,17 @@ fn every_new_state_field_and_knob_round_trips_a_snapshot() {
     l.pack_out_of_reach = 9;
     // EDGE's session state.
     let m = members[0];
-    fauna.side.pressed.insert(m, 40);
-    fauna.side.walk_targets.insert(m, (77, 10, 20));
-    fauna.side.walk_shun.insert(m, vec![(77, 9999)]);
-    fauna.side.route_flee.insert(m, 5);
+    fauna.side_mut(|s| { s.pressed.insert(m, 40); });
+    fauna.side_mut(|s| { s.walk_targets.insert(m, (77, 10, 20)); });
+    fauna.side_mut(|s| { s.walk_shun.insert(m, vec![(77, 9999)]); });
+    fauna.side_mut(|s| { s.route_flee.insert(m, 5); });
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("a live layer's own bytes load");
     assert_eq!(back.config, fauna.config, "the knobs");
     assert_eq!(back.packs(), fauna.packs(), "the pack's progress clock and season");
-    assert_eq!(back.animals, fauna.animals, "the body's season");
+    assert_eq!(back.animals(), fauna.animals(), "the body's season");
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");
     assert_eq!(back.press_of(m), (0, None, Vec::new()), "EDGE's session state loads empty");
-    assert!(back.side.route_flee.is_empty());
+    assert!(back.side().route_flee.is_empty());
     // An unbounded nearest-so-far (a commit on a target gone) loads as it was.
     fauna.pack_mut(own).unwrap().chase_best_m = f64::INFINITY;
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("an infinite nearest-so-far loads");

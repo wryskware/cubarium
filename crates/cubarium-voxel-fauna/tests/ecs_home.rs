@@ -214,8 +214,8 @@ fn deref_mut_gathers_components_that_are_ahead() {
     ecs.get_mut::<Body>(e).unwrap().0.wound = 0.25;
     *ecs.resource_mut::<RosterSync>() = RosterSync::ComponentsAhead;
 
-    assert!(fauna.set_reserve_fraction(b, 0.5), "a roster write through DerefMut");
-    assert_eq!(*fauna.ecs().resource::<RosterSync>(), RosterSync::RosterAhead, "the roster is ahead after a DerefMut");
+    assert!(fauna.set_reserve_fraction(b, 0.5), "a body write between ticks (a lane)");
+    assert_eq!(*fauna.ecs().resource::<RosterSync>(), RosterSync::Fresh, "the roster is current after a lane (ECS-S8b)");
     assert_eq!(body_of(&fauna, a).wound, 0.25, "the component write was gathered first");
     fauna.settle();
     assert_agree(&mut fauna, "after the barrier");

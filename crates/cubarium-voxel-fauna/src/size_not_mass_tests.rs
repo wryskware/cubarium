@@ -41,7 +41,7 @@ pub(crate) fn scene(hf: Founder, pf: Founder) -> (World, Fauna, u64, u64) {
     let p = introduce(&mut fauna, &world, pf, StartingStores::FULL);
     for id in [h, p] {
         place(&mut fauna, id, 2.0, LANE_Z, EAST);
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.mobility.mode = crate::MobilityMode::Ground;
         a.mobility.falling = false;
         a.mobility.climb = None;
@@ -129,7 +129,7 @@ fn pack_window_sums_physical_sizes_after_demand_rescaling() {
     let (world, mut fauna, hid, pid) = scene(Founder::Chorister, Founder::Browser);
     let pack = 37;
     for id in [hid, pid] {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.pack = Some(crate::PackMember {
             pack,
             pup: false,
@@ -137,10 +137,11 @@ fn pack_window_sums_physical_sizes_after_demand_rescaling() {
         });
         a.eating = true;
         a.state = crate::State::Resting;
+        drop(a);
         place(&mut fauna, id, 2.0, LANE_Z, EAST);
     }
     // A mixed fixture makes each participant's own demand scale observable.
-    let i = fauna.animals.binary_search_by_key(&hid, |a| a.id).unwrap();
+    let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
     let view = world.view();
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let before = crate::pack::window_body(&fauna, i, ring);

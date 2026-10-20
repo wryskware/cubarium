@@ -1,13 +1,14 @@
-//! **ECS-S8a: the serial applies' bodies** (`design/fauna-ecs-plan-2026-10-19.md` §1, §2;
-//! Astra's ECS review, Phase C §3).
+//! **ECS-S8a/S8b: the serial applies' bodies, and the frozen view** (`design/fauna-ecs-plan-2026-10-19.md`
+//! §1, §2; Astra's ECS review, Phase C §3).
 //!
 //! Every stage that writes bodies one after another in id order — the act's serial pass and
 //! its tails, the kicks, the pack's work on hunkered prey, the hits, grooming, the births'
 //! and the deaths' applies, the circadian and the rules' serial lanes, the terrain, the dens,
 //! dispersal, the drop-offs and host seeks, the pack upkeep, the anchored set-aside, the
 //! colony and larva phases, the claims — runs inside a **lane**: an explicit body-access
-//! context, [`Cx`], which reads and writes the bodies through [`Live`] (`cx.animals`) and the
-//! rest of the core through `Deref<Target = FaunaCore>`.
+//! context, [`Cx`], which reads and writes the bodies through [`Live`] (`cx.animals`), their
+//! side state through [`LiveSide`] (`cx.side`, ECS-S8b) and the rest of the core through
+//! `Deref<Target = FaunaCore>`.
 //!
 //! - **In a tick** ([`crate::ecs::Bodies::lane`]) `cx.animals` is the `Body` components: the
 //!   listed bodies in id order, then the **pending spawns** at the tail (this tick's newborns,
@@ -16,77 +17,81 @@
 //!   the barrier); an unlisted body is not in `cx.animals`. The anchored bodies set aside
 //!   ([`Live::set_aside`]) are unlisted too, with a copy in `FaunaCore::anchored_aside`, until
 //!   [`Live::put_back`] writes the copies into their components and lists them again.
-//! - **Out of a tick** ([`FaunaCore::lane`]: a tool's edit, a test) it is the roster's rows,
-//!   moved out of the core for the lane and back after; the owner marks the roster ahead
-//!   ([`crate::Fauna::core_mut`]).
+//! - **Out of a tick** ([`crate::Fauna::lane`]: a tool's edit, a test) it is the same lane over
+//!   the components, between the structural sync and the barrier.
+//! - `cx.side` reads through to the frozen side projection and keeps the lane's writes beside
+//!   it; they land on the bodies' `Sides` components (and the projection) when the lane closes
+//!   (`crate::side`).
 //!
-//! **The frozen roster** (`FaunaCore::animals`, a [`Roster`]) is the bodies as the last frozen
-//! point ([`crate::ecs::Bodies::to_frozen`]) gathered them: what the parallel passes read the
-//! other bodies from, and what [`crate::FaunaView`] publishes. It is **lent** to the lane while
-//! the lane runs: a read of it through the core inside a lane is a stale read of a body the
-//! lane may have written, and a debug build panics on it. A lane reads the bodies through
-//! `cx.animals`. (The circadian bail lane reads the frozen roster itself, out of any lane, as
-//! its roster loop did: `step/maintenance.rs`.)
+//! **The frozen view** ([`Roster`], its own resource, ECS-S8b) is the bodies and their side
+//! state as the last frozen point ([`crate::ecs::Bodies::to_frozen`]) left them: what the
+//! parallel passes read the other bodies from, and what [`crate::FaunaView`] publishes. Only
+//! the sync writes it. A lane holds the core but not the roster, so a lane cannot read the
+//! frozen bodies by mistake: it reads them through `cx.animals`. (The circadian bail lane reads
+//! the frozen roster on purpose, through [`crate::ecs::Bodies::frozen_lane`]:
+//! `step/maintenance.rs`.)
 
 use std::ops::{Deref, DerefMut, Index, IndexMut};
 
-use bevy_ecs::prelude::Mut;
+use bevy_ecs::prelude::{Mut, Resource};
 
 use crate::ecs::{Body, Listed};
+use crate::side::{LiveSide, SideSeen, SideTable};
 use crate::{Animal, FaunaCore};
 
-/// **The frozen roster**: the bodies, id-ordered, as the last frozen point left them (module
-/// note). Reads go through `Deref` (as the `Vec` it was); only the sync points, the decoders
-/// and the out-of-tick lanes write it ([`Roster::sync_rows`]; tests through `DerefMut`).
-#[derive(Clone, Debug, Default)]
+/// **The frozen view** (module note): the bodies, id-ordered, and their side state's projection
+/// ([`SideTable`]), as the last frozen point left them. Reads go through `Deref` (as the `Vec` it
+/// was) and [`Roster::side`]; only the sync points and the decoders write it
+/// ([`Roster::sync_rows`], [`Roster::side_sync`]).
+#[derive(Resource, Clone, Debug, Default)]
 pub struct Roster {
     rows: Vec<Animal>,
-    /// A lane holds the bodies: a read through the core is stale (module note).
-    lent: bool,
+    side: SideTable,
+    /// The ids a lane wrote side state for with no entity to hold it (a pending spawn's, or a
+    /// gone body's), for the barrier's prune.
+    homeless: Vec<u64>,
 }
 
 impl Roster {
-    /// The rows, to write: **the sync points only** (`crate::ecs`'s gathers and scatters), a
-    /// decode or a constructor, and the out-of-tick lane ([`FaunaCore::lane`]).
+    /// A frozen view of `rows` (id order) and their side state.
+    pub(crate) fn of(rows: Vec<Animal>, side: SideTable) -> Roster {
+        Roster { rows, side, homeless: Vec::new() }
+    }
+
+    /// The rows, to write: **the sync points only** (`crate::ecs`'s gathers), a decode, and the
+    /// circadian bail lane's one-row refresh.
     pub(crate) fn sync_rows(&mut self) -> &mut Vec<Animal> {
         &mut self.rows
+    }
+
+    /// The side projection, read.
+    pub(crate) fn side(&self) -> &SideTable {
+        &self.side
+    }
+
+    /// The side projection, to write: the sync only (a lane's close, the rules pass's copy back,
+    /// a load, the barrier's prune).
+    pub(crate) fn side_sync(&mut self) -> (&mut SideTable, &mut Vec<u64>) {
+        (&mut self.side, &mut self.homeless)
+    }
+
+    /// The bodies, id order.
+    pub fn animals(&self) -> &[Animal] {
+        &self.rows
     }
 }
 
 impl Deref for Roster {
     type Target = Vec<Animal>;
-    #[track_caller]
     fn deref(&self) -> &Vec<Animal> {
-        debug_assert!(
-            !self.lent,
-            "the frozen roster read through the core inside a lane: read the bodies through the lane's `cx.animals` (crate::live)"
-        );
         &self.rows
     }
 }
 
-/// Tests write rows in place (ECS-S8b rewrites them to body writes).
-#[cfg(test)]
-impl DerefMut for Roster {
-    #[track_caller]
-    fn deref_mut(&mut self) -> &mut Vec<Animal> {
-        debug_assert!(!self.lent, "the frozen roster written inside a lane");
-        &mut self.rows
-    }
-}
-
-/// Rows compare (the lend is bookkeeping).
+/// Rows compare (the side projection is checked apart: [`crate::Fauna::sides_agree`]).
 impl PartialEq for Roster {
     fn eq(&self, other: &Roster) -> bool {
-        **self == **other
-    }
-}
-
-impl IntoIterator for Roster {
-    type Item = Animal;
-    type IntoIter = std::vec::IntoIter<Animal>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.rows.into_iter()
+        self.rows == other.rows
     }
 }
 
@@ -94,22 +99,13 @@ impl<'a> IntoIterator for &'a Roster {
     type Item = &'a Animal;
     type IntoIter = std::slice::Iter<'a, Animal>;
     fn into_iter(self) -> Self::IntoIter {
-        self.deref().iter()
-    }
-}
-
-#[cfg(test)]
-impl<'a> IntoIterator for &'a mut Roster {
-    type Item = &'a mut Animal;
-    type IntoIter = std::slice::IterMut<'a, Animal>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.deref_mut().iter_mut()
+        self.rows.iter()
     }
 }
 
 /// **Where a lane's bodies live**: the components ([`Comps`]) or the roster's rows moved out
 /// ([`Rows`]). Index `i` is the `i`-th body in id order; the store is sorted by id.
-pub(crate) trait Store {
+pub(crate) trait Store: Sync {
     fn len(&self) -> usize;
     fn row(&self, i: usize) -> &Animal;
     fn row_mut(&mut self, i: usize) -> &mut Animal;
@@ -127,6 +123,11 @@ pub(crate) trait Store {
     fn set_aside(&mut self, pick: &dyn Fn(&Animal) -> bool) -> Vec<Animal>;
     /// Bodies set aside back into the lane, as `back` has them (id order).
     fn put_back(&mut self, back: Vec<Animal>);
+    /// The bodies as one slice, when the store holds them so (the frozen view's rows): a
+    /// reader then reads them without the store's dispatch.
+    fn as_rows(&self) -> Option<&[Animal]> {
+        None
+    }
 }
 
 /// One listed (or set-aside) body's components in a lane.
@@ -266,13 +267,27 @@ impl Store for Comps<'_> {
     }
 }
 
-/// **The bodies as the roster's rows**, moved out of the core for an out-of-tick lane
-/// ([`FaunaCore::lane`]).
+/// **The bodies as the frozen roster's rows**, moved out of the [`Roster`] for a lane over the
+/// frozen view ([`crate::ecs::Bodies::frozen_lane`]: an apply that writes side state, the books
+/// and the caches but no body, reading the frozen bodies; [`crate::ecs::Bodies::refresh_lane`]:
+/// the circadian bail lane's route asks, whose row writes refresh the frozen view).
 pub(crate) struct Rows {
-    rows: Vec<Animal>,
+    pub(crate) rows: Vec<Animal>,
+    /// A body write here is a mistake: the lane writes no body ([`crate::ecs::Bodies::frozen_lane`]).
+    pub(crate) read_only: bool,
+}
+
+impl Rows {
+    #[track_caller]
+    fn writable(&self) {
+        assert!(!self.read_only, "a body written in a lane over the frozen view: write it in a lane over the components (Bodies::lane)");
+    }
 }
 
 impl Store for Rows {
+    fn as_rows(&self) -> Option<&[Animal]> {
+        Some(&self.rows)
+    }
     fn len(&self) -> usize {
         self.rows.len()
     }
@@ -280,27 +295,34 @@ impl Store for Rows {
         &self.rows[i]
     }
     fn row_mut(&mut self, i: usize) -> &mut Animal {
+        self.writable();
         &mut self.rows[i]
     }
     fn remove(&mut self, i: usize) -> Animal {
+        self.writable();
         self.rows.remove(i)
     }
     fn retain(&mut self, keep: &mut dyn FnMut(&Animal) -> bool) {
+        self.writable();
         self.rows.retain(|a| keep(a));
     }
     fn push(&mut self, a: Animal) {
+        self.writable();
         self.rows.push(a);
     }
     fn insert(&mut self, a: Animal) {
+        self.writable();
         match self.rows.binary_search_by_key(&a.id, |r| r.id) {
             Ok(_) => unreachable!("an animal id is never reused"),
             Err(at) => self.rows.insert(at, a),
         }
     }
     fn rows_mut(&mut self) -> Vec<&mut Animal> {
+        self.writable();
         self.rows.iter_mut().collect()
     }
     fn set_aside(&mut self, pick: &dyn Fn(&Animal) -> bool) -> Vec<Animal> {
+        self.writable();
         if !self.rows.iter().any(pick) {
             return Vec::new();
         }
@@ -312,6 +334,7 @@ impl Store for Rows {
         if back.is_empty() {
             return;
         }
+        self.writable();
         let rest = std::mem::take(&mut self.rows);
         let mut merged = Vec::with_capacity(rest.len() + back.len());
         let (mut r, mut s) = (rest.into_iter().peekable(), back.into_iter().peekable());
@@ -464,9 +487,6 @@ impl IndexMut<usize> for Live<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum Seen<'a> {
     Rows(&'a [Animal]),
-    /// The frozen roster, checked at each read: a read of it inside a lane is stale (module
-    /// note), and a debug build panics there, at the read.
-    Frozen(&'a Roster),
     Live(&'a (dyn Store + 'a)),
 }
 
@@ -475,7 +495,6 @@ impl<'a> Seen<'a> {
     fn rows(&self) -> Result<&'a [Animal], &'a (dyn Store + 'a)> {
         match *self {
             Seen::Rows(r) => Ok(r),
-            Seen::Frozen(r) => Ok(&r[..]),
             Seen::Live(s) => Err(s),
         }
     }
@@ -598,17 +617,24 @@ impl Index<usize> for Seen<'_> {
 }
 
 /// **A reader's view of the layer** (ECS-S8a): the bodies as the reader should see them
-/// ([`See::animals`]: a lane's own, live; a pass's, the frozen roster) beside the rest of the
-/// core (`Deref<Target = FaunaCore>`). A helper that reads other bodies takes any
-/// [`AsSee`] — the bare core (a pass), a lane, an `Own` — and shadows it with its `see()`, so
-/// `fauna.animals` in its body reads the right copy.
+/// ([`See::animals`]: a lane's own, live; a pass's, the frozen roster), their side state likewise
+/// ([`See::side`], ECS-S8b), beside the rest of the core (`Deref<Target = FaunaCore>`). A
+/// helper that reads other bodies takes any [`AsSee`] — the owner, a lane, an `Own`, a pass's
+/// frozen view — and shadows it with its `see()`, so `fauna.animals` in its body reads the
+/// right copy.
 #[derive(Clone, Copy)]
 pub(crate) struct See<'a> {
     pub(crate) animals: Seen<'a>,
+    pub(crate) side: SideSeen<'a>,
     core: &'a FaunaCore,
 }
 
 impl<'a> See<'a> {
+    /// The frozen view: `roster`'s rows and side projection, beside `core`.
+    pub(crate) fn frozen(core: &'a FaunaCore, roster: &'a Roster) -> See<'a> {
+        See { animals: Seen::Rows(&roster.rows), side: SideSeen::frozen(&roster.side), core }
+    }
+
     /// The core, for the life of the read.
     pub(crate) fn core(&self) -> &'a FaunaCore {
         self.core
@@ -617,6 +643,33 @@ impl<'a> See<'a> {
     /// Body `id`, as this reader sees it ([`crate::FaunaView::animal`]'s lookup).
     pub(crate) fn animal_by_id(&self, id: u64) -> Option<&'a Animal> {
         self.animals.index_of(id).map(|k| self.animals.at(k))
+    }
+
+    /// Body `id`'s percept record as this reader sees it ([`crate::Fauna::percept`]).
+    pub(crate) fn percept(&self, id: u64) -> Option<&'a crate::Percept> {
+        self.side.percepts().get(&id)
+    }
+
+    /// Body `id`'s call records as this reader sees them ([`crate::calls::heard`]).
+    pub(crate) fn heard(&self, id: u64) -> &'a [crate::calls::CallRecord] {
+        self.side.heard().get(&id).map_or(&[], |h| h.records.as_slice())
+    }
+
+    /// [`crate::Fauna::steer_of`] as this reader sees it.
+    pub(crate) fn steer_of(&self, id: u64) -> Option<crate::Steer> {
+        self.side.steer().get(&id).copied()
+    }
+
+    /// `f` on the layer's read surface ([`crate::Fauna::view`]) over this reader's bodies: the
+    /// frozen rows as they are, a lane's bodies copied out (in id order).
+    pub(crate) fn with_view<R>(&self, f: impl FnOnce(&crate::FaunaView<'_>) -> R) -> R {
+        match self.animals {
+            Seen::Rows(rows) => f(&self.core.view_of(rows)),
+            Seen::Live(_) => {
+                let rows: Vec<Animal> = self.animals.iter().copied().collect();
+                f(&self.core.view_of(&rows))
+            }
+        }
     }
 
     /// [`crate::FaunaView::tremor`] over this reader's bodies.
@@ -637,17 +690,13 @@ pub(crate) trait AsSee {
     fn see(&self) -> See<'_>;
 }
 
-/// The bare core reads its frozen roster (a pass, a frozen reader, a test between ticks). In a
-/// lane that is a stale read, and a debug build panics on it (module note): pass the lane.
-impl AsSee for FaunaCore {
-    fn see(&self) -> See<'_> {
-        See { animals: Seen::Frozen(&self.animals), core: self }
-    }
-}
-
 impl AsSee for Cx<'_> {
     fn see(&self) -> See<'_> {
-        See { animals: Seen::Live(&*self.animals.s), core: &*self.core }
+        let animals = match self.animals.s.as_rows() {
+            Some(rows) => Seen::Rows(rows),
+            None => Seen::Live(&*self.animals.s),
+        };
+        See { animals, side: self.side.seen(), core: &*self.core }
     }
 }
 
@@ -659,15 +708,16 @@ impl AsSee for See<'_> {
 
 impl AsSee for crate::Fauna {
     fn see(&self) -> See<'_> {
-        self.core().see()
+        crate::Fauna::see(self)
     }
 }
 
-/// **A lane** (module note): the bodies ([`Cx::animals`], written where they live) beside the
-/// rest of the core (`Deref<Target = FaunaCore>`: the config, the ledger, the side table, the
-/// packs, the caches).
+/// **A lane** (module note): the bodies ([`Cx::animals`], written where they live) and their side
+/// state ([`Cx::side`]) beside the rest of the core (`Deref<Target = FaunaCore>`: the config, the
+/// ledger, the packs, the caches).
 pub(crate) struct Cx<'a> {
     pub(crate) animals: Live<'a>,
+    pub(crate) side: LiveSide<'a>,
     core: &'a mut FaunaCore,
 }
 
@@ -685,17 +735,22 @@ impl DerefMut for Cx<'_> {
 }
 
 impl<'a> Cx<'a> {
-    /// The lane over `store` beside `core`; the roster is lent to it (module note).
-    pub(crate) fn new(core: &'a mut FaunaCore, store: &'a mut (dyn Store + 'a)) -> Cx<'a> {
-        Cx { animals: Live { s: store }, core }
+    /// Body `id`'s percept record as the lane has it now ([`crate::Fauna::percept`]).
+    pub(crate) fn percept(&self, id: u64) -> Option<&crate::Percept> {
+        self.side.percepts.get(&id)
+    }
+
+    /// The lane over `store` and `side` beside `core`.
+    pub(crate) fn new(core: &'a mut FaunaCore, store: &'a mut (dyn Store + 'a), side: LiveSide<'a>) -> Cx<'a> {
+        Cx { animals: Live { s: store }, side, core }
     }
 
     /// The same lane, for a callee that holds it by value (a live [`crate::own::Own`]).
     pub(crate) fn reborrow(&mut self) -> Cx<'_> {
-        Cx { animals: Live { s: &mut *self.animals.s }, core: &mut *self.core }
+        Cx { animals: Live { s: &mut *self.animals.s }, side: self.side.reborrow(), core: &mut *self.core }
     }
 
-    /// The lane as a reader sees it ([`See`]): its bodies, live, beside the core.
+    /// The lane as a reader sees it ([`See`]): its bodies and side state, live, beside the core.
     pub(crate) fn see(&self) -> See<'_> {
         AsSee::see(self)
     }
@@ -709,35 +764,9 @@ impl<'a> Cx<'a> {
     pub(crate) fn split(&mut self) -> (&mut FaunaCore, &mut Live<'a>) {
         (self.core, &mut self.animals)
     }
-}
 
-impl FaunaCore {
-    /// **An out-of-tick lane** (module note): `f` on this core with its roster's rows as the
-    /// bodies, moved out for the lane and back after. A tool's edit or a test; in a tick the
-    /// lanes are the components' ([`crate::ecs::Bodies::lane`]).
-    pub(crate) fn lane<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-        assert!(!self.animals.lent, "a lane opened inside a lane: pass the lane (`&mut Cx`) down instead");
-        let mut store = Rows { rows: std::mem::take(&mut self.animals.rows) };
-        self.animals.lent = true;
-        let out = f(&mut Cx::new(self, &mut store));
-        self.animals.lent = false;
-        self.animals.rows = store.rows;
-        out
-    }
-
-    /// Body `id` of the frozen roster ([`crate::FaunaView::animal`]'s lookup; a stale read in a
-    /// lane, which a debug build refuses). Tests; the stages read through a lane or a [`See`].
-    #[cfg(test)]
-    #[track_caller]
-    pub(crate) fn animal_by_id(&self, id: u64) -> Option<&Animal> {
-        let rows: &[Animal] = &self.animals;
-        rows.binary_search_by_key(&id, |a| a.id).ok().map(|k| &rows[k])
-    }
-
-    /// Lend the roster to a lane over the components ([`crate::ecs::Bodies::lane`]), or take
-    /// it back.
-    pub(crate) fn lend_roster(&mut self, lent: bool) {
-        assert!(!lent || !self.animals.lent, "a lane opened inside a lane: pass the lane (`&mut Cx`) down instead");
-        self.animals.lent = lent;
+    /// The core, the bodies and their side state at once (a callee that borrows all three).
+    pub(crate) fn parts(&mut self) -> (&mut FaunaCore, &mut Live<'a>, &mut LiveSide<'a>) {
+        (self.core, &mut self.animals, &mut self.side)
     }
 }

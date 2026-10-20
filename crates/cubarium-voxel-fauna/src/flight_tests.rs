@@ -1172,7 +1172,7 @@ fn the_fan_sees_a_flower_below_ahead_and_altitude_and_ceiling_read_true() {
     };
     let (alt, ceil) = (selfm.offset + channel("altitude"), selfm.offset + channel("ceiling"));
     let read = |id: u64| {
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
         crate::body::observation(&fauna, i, &world.view(), &flora.view(), &manifest, None, None)
     };
     let (u, o) = (read(under), read(open));
@@ -1724,9 +1724,9 @@ fn indexed_nest_search_matches_full_scan_across_seam_height_and_candidate_ties()
     // Move the same body and change sight filtering while the geometry index is warm.
     for x in [0.0, ring - 0.125, WALL_FACE_M - 0.5] {
         for y in [0.875, 1.5, 2.375] {
-            fauna.animals[0].pose.x = x;
-            fauna.animals[0].pose.y_m = y;
-            let a = fauna.animals[0];
+            fauna.body_mut(fauna.animals()[0].id).pose.x = x;
+            fauna.body_mut(fauna.animals()[0].id).pose.y_m = y;
+            let a = fauna.animals()[0];
             let sc = crate::body::effective_config(&fauna.config, &a);
             for reach in [0.0, 0.625, 1.75, ring] {
                 let mut near: Vec<_> = faces.iter().copied().filter_map(|face| {
@@ -1982,8 +1982,8 @@ fn a_bellwing_brushing_along_flowers_visits_none_unless_its_lineage_has_the_swit
         let mut fauna = Fauna::new(config);
         let r = bellwing_flight(&fauna).span_m / 2.0;
         let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, 0.2, 6.0 * V + 0.05, 0.0, StartingStores::FULL);
-        let k = fauna.animals.iter().position(|a| a.id == id).expect("the body");
-        fauna.animals[k].last_bloom = Some(Bloom::Stand(Site { x: 0, y: 0, z: 0 }));
+        let k = fauna.animals().iter().position(|a| a.id == id).expect("the body");
+        fauna.body_mut(fauna.animals()[k].id).last_bloom = Some(Bloom::Stand(Site { x: 0, y: 0, z: 0 }));
         fly(&mut fauna, id, 1.0, 0.0, 0.0);
         let z0 = animal(&fauna, id).pose.z;
         steps(&mut fauna, &world, &mut flora, 30);

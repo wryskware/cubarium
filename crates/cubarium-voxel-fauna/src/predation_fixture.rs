@@ -134,24 +134,21 @@ pub(super) fn introduce(
         "introducing a {}",
         founder.name()
     );
-    fauna.animals.last().expect("just introduced").id
+    fauna.animals().last().expect("just introduced").id
 }
 
 pub(super) fn animal(fauna: &Fauna, id: u64) -> Animal {
     *fauna.view().animal(id).expect("alive")
 }
 
-pub(super) fn animal_mut(fauna: &mut Fauna, id: u64) -> &mut Animal {
-    fauna
-        .animals
-        .iter_mut()
-        .find(|a| a.id == id)
-        .expect("alive")
+/// Body `id`, to write (ECS-S8b: a guard that puts it back, in a lane, when it drops).
+pub(super) fn animal_mut(fauna: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    fauna.body_mut(id)
 }
 
 /// Put a body at `(x_m, z_m)` facing `heading_rad`, its support site following the pose.
 pub(super) fn place(fauna: &mut Fauna, id: u64, x_m: f64, z_m: f64, heading_rad: f64) {
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose = Pose {
         x: x_m,
         z: z_m,
@@ -240,7 +237,7 @@ pub(super) fn dodged(fauna: &Fauna) -> u64 {
 /// Lanternjaws alive.
 pub(super) fn lanternjaws(fauna: &Fauna) -> usize {
     fauna
-        .animals
+        .animals()
         .iter()
         .filter(|a| a.founder == Some(Founder::Lanternjaw))
         .count()

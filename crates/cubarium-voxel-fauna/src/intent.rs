@@ -552,13 +552,14 @@ pub(crate) struct OwnSide<'a> {
 impl<'a> OwnSide<'a> {
     /// Body `id`'s, on the live layer.
     #[cfg(test)]
-    pub(crate) fn of(fauna: &'a crate::FaunaCore, id: u64) -> OwnSide<'a> {
+    pub(crate) fn of(fauna: &'a crate::live::See<'a>, id: u64) -> OwnSide<'a> {
+        let side = fauna.side;
         OwnSide {
-            percept: fauna.side.percepts.get(&id),
-            ls_teach: fauna.side.ls_teach.get(&id).copied(),
-            excursion: fauna.side.excursions.get(&id).copied(),
-            call_answer: fauna.side.call_answer.get(&id).copied(),
-            pressed: fauna.side.pressed.get(&id).copied().unwrap_or(0),
+            percept: side.percepts().get(&id),
+            ls_teach: side.ls_teach().get(&id).copied(),
+            excursion: side.excursions().get(&id).copied(),
+            call_answer: side.call_answer().get(&id).copied(),
+            pressed: side.pressed().get(&id).copied().unwrap_or(0),
         }
     }
 
@@ -693,12 +694,12 @@ pub(crate) fn teacher_label_of(
         },
         Founder::Chorister => match src {
             // VH-TACTICS: the tactic's own proposal, hold and call.
-            S::Pack if fauna.side.hound_teach.contains_key(&a.id) => {
-                let h = fauna.side.hound_teach[&a.id];
+            S::Pack if fauna.side.hound_teach().contains_key(&a.id) => {
+                let h = fauna.side.hound_teach()[&a.id];
                 Teach { name: Some(h.proposal), subject: h.subject, held: Some(h.held), call: h.call, kick: false }
             }
             S::Pack => {
-                let name = fauna.side.pack_hint.get(&a.id).copied().unwrap_or("search");
+                let name = fauna.side.pack_hint().get(&a.id).copied().unwrap_or("search");
                 let target = a.pack.and_then(|m| fauna.pack(m.pack)).and_then(|p| p.target);
                 let subject = match (name, target) {
                     ("stalk" | "drive", Some(id)) => body_subject(fauna, rec, id),
@@ -744,7 +745,7 @@ pub(crate) fn teacher_label_of(
 #[cfg(test)]
 pub(crate) fn check_subject(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
     let fauna = &fauna.see();
-    check_subject_of(fauna, fauna.side.percepts.get(&me), subject, lost_s)
+    check_subject_of(fauna, fauna.side.percepts().get(&me), subject, lost_s)
 }
 
 /// [`check_subject`] with body `me`'s record `rec` as it now stands.

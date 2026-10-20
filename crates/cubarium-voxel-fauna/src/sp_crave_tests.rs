@@ -26,7 +26,7 @@ const SP: Founder = Founder::Seedporter;
 const EAST: f64 = std::f64::consts::FRAC_PI_2;
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("the body")
+    fauna.animals().iter().position(|a| a.id == id).expect("the body")
 }
 
 fn animal(f: &Fauna, id: u64) -> crate::Animal {
@@ -151,7 +151,7 @@ mod grove {
     /// A seedporter at `BODY_X` facing east on its own heuristic, with `stores` (fuel empty).
     pub fn body(f: &mut Fauna, w: &World, stores: StartingStores) -> u64 {
         assert!(f.apply(w, Command::IntroduceFounder { x: BODY_X, z: ROW, founder: SP, stores, heading_rad: EAST }));
-        let id = f.animals.last().expect("introduced").id;
+        let id = f.animals().last().expect("introduced").id;
         let teachers = f.config.teachers;
         f.controllers.set(id, crate::heuristic(SP, teachers));
         id
@@ -338,7 +338,7 @@ mod moat {
     /// An adult seedporter on the pillar's centre, facing east, on its own heuristic.
     pub fn place(fauna: &mut Fauna, world: &World) -> u64 {
         assert!(fauna.apply(world, Command::IntroduceFounder { x: PX, z: PZ, founder: SP, stores: StartingStores::FULL, heading_rad: EAST }));
-        let id = fauna.animals.last().expect("just placed").id;
+        let id = fauna.animals().last().expect("just placed").id;
         let a = animal(fauna, id);
         assert_eq!(a.site, Site { x: PX as u32, y: TOP, z: PZ }, "fixture: it stands on the pillar");
         let t = fauna.config.teachers;
@@ -451,10 +451,11 @@ fn young_with_pool(fill: f64) -> crate::crave::Cravings {
     let id = body(&mut f, &w, young(&c, 0.9));
     let i = index(&f, id);
     let sc = c.founder(SP).core;
-    let a = &mut f.animals[i];
+    let mut a = f.body_mut(f.animals()[i].id);
     assert!(a.body < sc.birth_body, "fixture: a growing young");
     assert!(a.reserve < sc.reserve_of(a.body) && a.fuel < sc.fuel_cap * a.body, "fixture: room to fill");
     a.n_pool = fill * sc.n_pool_cap * sc.n_tissue * a.body;
+    drop(a);
     crate::crave::cravings(&f, i)
 }
 

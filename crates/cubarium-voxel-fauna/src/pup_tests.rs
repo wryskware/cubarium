@@ -48,7 +48,7 @@ fn pack_at_den(fauna: &mut Fauna, world: &World, adults: usize) -> (u64, Vec<u64
     fauna.config.founders[C.index()].pack = Some(p);
     assert!(fauna.apply(world, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: EAST }));
     let pack = fauna.packs().last().expect("founded").id;
-    let ids: Vec<u64> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let ids: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
     let (x, z) = den_m();
     for (k, &id) in ids.iter().enumerate() {
         place(fauna, id, x + 0.3 * k as f64, z, EAST);
@@ -85,9 +85,10 @@ fn fill_stomach(fauna: &mut Fauna, id: u64, fraction: f64) {
     let k = fauna.config.founder(C).gut.capacity(a.body);
     let organic = fraction * k;
     let t = Taken { organic, mineral: 0.01 * organic, energy: organic };
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.stomach = crate::Stomach::default();
     a.stomach.pools[Food::Carrion.index()] = t;
+    drop(a);
     let l = &mut fauna.ledger;
     l.introduced_organic_in += t.organic;
     l.introduced_mineral_in += t.mineral;
@@ -185,7 +186,7 @@ fn a_pup_with_a_spent_reserve_and_an_empty_stomach_starves() {
         let id = litter(&mut fauna, &world, pack, 1)[0];
         let sc = crate::body::effective_config(&fauna.config, &animal(&fauna, id));
         {
-            let a = animal_mut(&mut fauna, id);
+            let mut a = animal_mut(&mut fauna, id);
             a.body = 2.0 * sc.body_min;
             a.reserve = 0.0;
             a.stomach = crate::Stomach::default();
@@ -224,9 +225,10 @@ fn ration_case(scramble: bool, young: u32, ration: f64, start: f64, ticks: u64) 
     let sc = crate::body::effective_config(&fauna.config, &animal(&fauna, pups[0]));
     // Bodies a hair apart, the first the largest; reserves `start` ticks of upkeep.
     for (k, &id) in pups.iter().enumerate() {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.body = sc.body_min * (1.0 + 1e-3 * f64::from(young - k as u32));
         a.stomach = crate::Stomach::default();
+        drop(a);
         let u = pup_upkeep_tick(&fauna, id);
         animal_mut(&mut fauna, id).reserve = start * u;
     }
@@ -390,7 +392,7 @@ fn with_an_ample_ration_every_pup_of_the_litter_is_fed_through_a_night() {
     let pups = litter(&mut fauna, &world, pack, 4);
     for &id in &pups {
         let u = pup_upkeep_tick(&fauna, id);
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.reserve = 0.1 * u * night_s / crate::DT;
         a.stomach = crate::Stomach::default();
     }

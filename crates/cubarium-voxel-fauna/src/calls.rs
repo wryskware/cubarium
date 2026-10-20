@@ -306,8 +306,10 @@ fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
     }
 }
 
-/// **Hear** every call in the buffer (module note), then empty it; drop old records.
-pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+/// **Hear** every call in the buffer (module note), then empty it; drop old records. ECS-S8b:
+/// an apply over the frozen view ([`crate::ecs::Bodies::frozen_lane`]): it reads the bodies and
+/// writes their call records.
+pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let now = fauna.tick;
     // The records of the dead go at the barrier, with their entities (ECS-S7b).
     if !fauna.side.heard.is_empty() && now % 16 == 0 {
@@ -336,7 +338,7 @@ pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         let Ok(c) = fauna.animals.binary_search_by_key(&e.caller, |a| a.id) else { continue };
         let caller = fauna.animals[c];
         let mut got: Vec<(u64, CallRecord)> = Vec::new();
-        for h in &fauna.animals {
+        for h in fauna.animals.iter() {
             if h.id == e.caller || h.founder != Some(e.lineage) || h.attached.is_some() {
                 continue;
             }
@@ -394,9 +396,15 @@ pub(crate) fn hear(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     }
 }
 
-/// Body `id`'s call records.
-pub fn heard(fauna: &FaunaCore, id: u64) -> &[CallRecord] {
-    fauna.side.heard.get(&id).map_or(&[], |h| h.records.as_slice())
+/// Body `id`'s call records, as `fauna` sees them.
+pub fn heard(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> &[CallRecord] {
+    fauna.see().side.heard().get(&id).map_or(&[], |h| h.records.as_slice())
+}
+
+/// [`hear`] between ticks (tests), in a lane.
+#[cfg(test)]
+pub(crate) fn hear_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>) {
+    fauna.lane(|cx| hear(cx, view));
 }
 
 /// The `Calls` block's channels per kind.
@@ -586,7 +594,7 @@ fn bolting_kin(config: &crate::FaunaConfig, f: Founder, t: &crate::Track, now: u
 /// sensing's: the nearest kin it heard running loud enough ([`bolting_kin`]), at the runner's
 /// point and heading, or none. So the record says exactly what the sensing's tracks say, as
 /// the herd alarm read them before (S2).
-pub(crate) fn sense_alarms(fauna: &mut FaunaCore, id: u64, f: Founder) {
+pub(crate) fn sense_alarms(fauna: &mut crate::live::Cx<'_>, id: u64, f: Founder) {
     let t = fauna.config.founder(f).calls;
     let n = kinds_of(f).len();
     if !(0..n).any(|k| t.sensed_kind(k)) {

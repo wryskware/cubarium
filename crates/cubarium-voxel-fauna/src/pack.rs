@@ -1122,7 +1122,7 @@ fn close_in(
 /// up); the chase's stop distance (half its length) held them on the wrong level.
 #[allow(clippy::too_many_arguments)]
 fn level_step(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     founder: crate::Founder,
     a: &Animal,
@@ -1891,7 +1891,7 @@ pub(crate) fn steer(
 
 /// CONTRACTS: what the tactic's answer was for, as a Veilhound intent name (the label its
 /// intent record takes; read by no rule).
-fn hint(fauna: &mut FaunaCore, id: u64, intent: &'static str) {
+fn hint(fauna: &mut crate::live::Cx<'_>, id: u64, intent: &'static str) {
     fauna.side.pack_hint.insert(id, intent);
 }
 

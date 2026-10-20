@@ -289,7 +289,7 @@ pub(crate) fn read(
     let view = world.view();
     // Maintenance and age settle first. A due field update then reads the litter as
     // it stands after the previous tick's feeding, before this tick's controllers.
-    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, &view, flora, senses.as_deref_mut(), start, threads) });
+    cubarium_voxel::voxel_phase!(FaunaField, { field(fauna, bodies, &view, flora, senses.as_deref_mut(), start, threads) });
     cubarium_voxel::voxel_phase!(FaunaSense, {
         // ECS-S6: the first sampling's feedback cleared, in component mode (when any).
         first_feedback(fauna, bodies);
@@ -303,7 +303,7 @@ pub(crate) fn read(
         // controller of the tick reads.
         // BRAIN-NEXT: the dry-run teachers read the layer as it stands before the stage,
         // after it, on a copy (`crate::dry`); the stage itself runs as without them.
-        let before = crate::dry::before(fauna);
+        let before = crate::dry::before(fauna, bodies);
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
@@ -313,7 +313,7 @@ pub(crate) fn read(
         bodies.to_frozen(fauna);
         fauna.nest.close();
         if let Some(copy) = before {
-            crate::dry::after(fauna, copy, &view, flora, &start.sky, threads);
+            crate::dry::after(fauna, bodies, copy, &view, flora, &start.sky, threads);
         }
     });
 }
@@ -337,7 +337,7 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         let mut hits: Vec<Hit> = Vec::new();
         // The balance measures: a free founder awake with its eating latch on wants
         // food this tick (a counter only).
-        for a in fauna.animals.iter() {
+        for a in bodies.roster().iter() {
             if let Some(f) = a.founder
                 && a.attached.is_none()
             {

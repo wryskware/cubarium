@@ -94,7 +94,8 @@ fn saved_fixture() -> Fauna {
             None,
             0.0
         ));
-        let a = f.animals.last_mut().unwrap();
+        let last = f.animals().last().unwrap().id;
+        let mut a = f.body_mut(last);
         // Deliberately different inventories make omitted compartments visible.
         a.gut = Taken {
             organic: 0.11 * body,
@@ -131,6 +132,7 @@ fn saved_fixture() -> Fauna {
         a.reproduction.brood = 0.2 * a.reserve;
         a.reproduction.given = 0.23 * body;
         a.wound = 0.125;
+        drop(a);
         f.clutches.push(Clutch {
             site,
             count: 2,
@@ -168,13 +170,13 @@ fn scaled_config(f: &Fauna, ratio: f64) -> FaunaConfig {
 fn saved_lineage_stocks_and_eggs_scale_up_and_down_by_the_mass_ratio() {
     for ratio in [2.5, 0.4] {
         let mut loaded = saved_fixture();
-        let animals = loaded.animals.clone();
+        let animals = loaded.animals().to_vec();
         let clutches = loaded.clutches.clone();
         let config = scaled_config(&loaded, ratio);
         let ratios = Founder::ALL
             .map(|f| config.founder(f).mass_scale / loaded.config.founder(f).mass_scale);
         loaded.replace_config(config).unwrap();
-        for (before, after) in animals.iter().zip(&loaded.animals) {
+        for (before, after) in animals.iter().zip(loaded.animals()) {
             let k = ratios[before.founder.unwrap().index()];
             for (old, new) in stocks(before).into_iter().zip(stocks(after)) {
                 close(new, old * k);
@@ -248,13 +250,13 @@ fn rescaled_saved_stocks_book_the_signed_net_change_in_each_currency() {
 #[test]
 fn an_unchanged_mass_preserves_saved_stocks_bit_for_bit() {
     let mut loaded = saved_fixture();
-    loaded.animals[0].gut.energy = -0.0;
-    let animals = loaded.animals.clone();
+    loaded.body_mut(loaded.animals()[0].id).gut.energy = -0.0;
+    let animals = loaded.animals().to_vec();
     let clutches = loaded.clutches.clone();
     let ledger = loaded.ledger.clone();
     let config = *loaded.config;
     loaded.replace_config(config).unwrap();
-    for (before, after) in animals.iter().zip(&loaded.animals) {
+    for (before, after) in animals.iter().zip(loaded.animals()) {
         assert_eq!(
             stocks(before)
                 .iter()
@@ -266,7 +268,7 @@ fn an_unchanged_mass_preserves_saved_stocks_bit_for_bit() {
                 .collect::<Vec<_>>()
         );
     }
-    assert_eq!(loaded.animals, animals);
+    assert_eq!(loaded.animals(), animals);
     assert_eq!(loaded.clutches, clutches);
     assert_eq!(loaded.ledger, ledger);
 }
@@ -274,12 +276,12 @@ fn an_unchanged_mass_preserves_saved_stocks_bit_for_bit() {
 #[test]
 fn changing_one_lineage_preserves_other_lineages_and_their_eggs() {
     let mut loaded = saved_fixture();
-    let animals = loaded.animals.clone();
+    let animals = loaded.animals().to_vec();
     let clutches = loaded.clutches.clone();
     let mut config = *loaded.config;
     config.founders[Founder::Browser.index()].scale_mass(3.0);
     loaded.replace_config(config).unwrap();
-    for (before, after) in animals.iter().zip(&loaded.animals) {
+    for (before, after) in animals.iter().zip(loaded.animals()) {
         if before.founder != Some(Founder::Browser) {
             assert_eq!(before, after);
         }
@@ -312,8 +314,8 @@ fn loaded_bodies_survive(ratio: f64) {
     config.founders[Founder::Browser.index()].scale_mass(ratio);
     loaded.replace_config(config).unwrap();
     let minimum = loaded.config.founder(Founder::Browser).core.body_min;
-    assert!(loaded.animals.iter().all(|a| a.body >= minimum));
-    let ids: Vec<_> = loaded.animals.iter().map(|a| a.id).collect();
+    assert!(loaded.animals().iter().all(|a| a.body >= minimum));
+    let ids: Vec<_> = loaded.animals().iter().map(|a| a.id).collect();
     loaded.set_births_enabled(false);
     loaded.step_with(
         &world,

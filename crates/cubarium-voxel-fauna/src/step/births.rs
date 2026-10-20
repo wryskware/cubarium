@@ -74,7 +74,7 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
     bodies.to_frozen(fauna);
     timed!(BirthClutch, clutch_fate(fauna, view, flora));
     timed!(BirthShore, shore_eggs(fauna, view, flora));
-    let parents = fauna.animals.len();
+    let parents = bodies.roster().len();
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
     fauna.nest.open();
@@ -155,12 +155,13 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
 /// tests; the tick runs [`eligibility_tick`] in the parents' pass, [`decide_parents`].)
 #[cfg(test)]
 pub(super) fn advance_eligibility(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::Fauna,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
 ) {
-    eligibility_tick(&mut fauna.animals[i], sc, rule);
+    let id = fauna.roster()[i].id;
+    eligibility_tick(&mut fauna.body_mut(id), sc, rule);
 }
 
 /// [`advance_eligibility`] on one body: its own record only.
@@ -853,7 +854,7 @@ pub(super) fn lay_query(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, me
         return None;
     }
     let phys = fauna.config.founder(lineage);
-    let mut o = crate::own::Own::frozen(fauna, i);
+    let mut o = crate::own::Own::frozen(*fauna, i);
     *o.me = *me;
     let got = if phys.larva.is_some() {
         LaySite::Larva(larva_goal(&mut o, i, view, flora))
@@ -875,7 +876,7 @@ pub(super) fn lay_query(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, me
 pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &VoxelView<'_>, flora: &Flora) -> Vec<Option<LaySite>> {
     // The open air the vine and larva queries read, current before they run.
     let mut seen = [false; Founder::COUNT];
-    for a in &fauna.animals {
+    for a in bodies.roster() {
         if let Some(f) = a.founder {
             seen[f.index()] = true;
         }
@@ -889,9 +890,7 @@ pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>,
         }
     }
     let threads = fauna.pool_threads.max(1);
-    bodies.to_components(fauna);
-    let fz: &FaunaCore = fauna;
-    let made = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, LaySite>| {
+    let made = bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, LaySite>| {
         let sc = body::effective_config(&fz.config, a);
         let rule = sc.reproduction;
         timed!(BirthEligibility, eligibility_tick(a, &sc, &rule));
@@ -906,13 +905,14 @@ pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>,
         }
     });
     // Into roster order: both are id-sorted (the roster is the frozen one the pass read).
-    let mut pre: Vec<Option<LaySite>> = vec![None; fauna.animals.len()];
+    let roster = bodies.roster();
+    let mut pre: Vec<Option<LaySite>> = vec![None; roster.len()];
     let mut i = 0;
     for (id, site) in made {
-        while fauna.animals[i].id < id {
+        while roster[i].id < id {
             i += 1;
         }
-        debug_assert_eq!(fauna.animals[i].id, id);
+        debug_assert_eq!(roster[i].id, id);
         pre[i] = Some(site);
     }
     pre
@@ -1180,7 +1180,7 @@ pub(super) fn lay(
 /// to it at. With none, `None`: its own steering goes on and it keeps its clutch. Never a
 /// bloomcrown. `(actions, lift)`.
 #[cfg(test)]
-pub(crate) fn nest_reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
+pub(crate) fn nest_reflex(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| nest_reflex_own(o, view, flora)))
 }
 
@@ -1715,8 +1715,7 @@ pub(super) fn clutch_fate(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &m
 /// A clutch in the vines (VINE-C) is on its wall face, not the ground: it holds while the
 /// face's cell stays solid and the air in front of it under no deeper water than its lineage
 /// drowns in, the support face below playing no part.
-pub(super) fn clutch_holds(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, c: &crate::Clutch) -> bool {
-    let fauna = &fauna.see();
+pub(super) fn clutch_holds(fauna: &FaunaCore, view: &VoxelView<'_>, c: &crate::Clutch) -> bool {
     let phys = fauna.config.founder(c.lineage);
     if let Some(face) = c.face {
         if !view.is_solid(i64::from(face.x), face.y, face.z) {

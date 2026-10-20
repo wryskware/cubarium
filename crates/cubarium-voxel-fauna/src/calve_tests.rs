@@ -84,7 +84,7 @@ fn face_at(x: f64, z: f64) -> Spot {
 }
 
 fn index(f: &Fauna, id: u64) -> usize {
-    f.animals.iter().position(|a| a.id == id).expect("a live body")
+    f.animals().iter().position(|a| a.id == id).expect("a live body")
 }
 
 fn ticks(s: f64) -> u64 {
@@ -136,12 +136,12 @@ fn a_calf_is_refused_for_a_missing_ungrown_or_egg_laying_mother_and_nothing_chan
         .find(|&g| f.config.founder(g).core.reproduction.mode == BirthMode::Eggs)
         .expect("an egg-laying lineage");
     let hen = grown(&mut f, &w, layer, 20.0, MID_Z, EAST);
-    let (n, introduced) = (f.animals.len(), f.ledger.introduced);
+    let (n, introduced) = (f.animals().len(), f.ledger.introduced);
     for (mother, at) in [(ungrown, (10.0, MID_Z)), (hen, (20.0, MID_Z)), (9_999, (30.0, MID_Z))] {
         let r = f.place_calf(&w, &flora, mother, face_at(at.0, at.1), 0, None);
         assert!(r.is_err(), "mother {mother}: {r:?}");
     }
-    assert_eq!(f.animals.len(), n);
+    assert_eq!(f.animals().len(), n);
     assert_eq!(f.ledger.introduced, introduced);
 }
 
@@ -161,13 +161,13 @@ fn a_mother_guards_her_placed_calf_first_and_the_calf_runs_to_her() {
     sees(&mut f, mother, &all);
     let i = index(&f, mother);
     crate::defend::steer(&mut f, i, &w.view()).expect("defends");
-    assert_eq!(f.side.ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
+    assert_eq!(f.side().ls_teach[&mother].subject.body(), Some(mine), "her own calf first");
     // The calf, threatened, runs to its mother over a nearer adult.
     let near = grown(&mut f, &w, LS, 14.0, MID_Z + 4.0, WEST);
     sees(&mut f, mine, &[(near, class::KIN, false), (mother, class::KIN, false), (h1, class::THREAT, true)]);
     let i = index(&f, mine);
     crate::defend::steer(&mut f, i, &w.view()).expect("defends");
-    assert_eq!(f.side.ls_teach[&mine].subject.body(), Some(mother), "its mother, though another adult is nearer");
+    assert_eq!(f.side().ls_teach[&mine].subject.body(), Some(mother), "its mother, though another adult is nearer");
 }
 
 #[test]
@@ -257,12 +257,12 @@ fn hits_on_and_kills_of_a_calf_are_tallied_by_lineage_apart_from_an_adults() {
 /// Body `me` sees exactly `bodies` now: `(id, class, moving)`.
 fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
     let tracks: Vec<Track> = bodies.iter().map(|&(id, c, m)| seen(f, me, id, c, m)).collect();
-    let mut p = f.side.percepts.get(&me).copied().unwrap_or_default();
+    let mut p = f.side().percepts.get(&me).copied().unwrap_or_default();
     p.tracks = [Track::default(); crate::perception::MAX_TRACKS];
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.side.percepts.insert(me, p);
+    f.side_mut(|s| { s.percepts.insert(me, p); });
 }
 
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {

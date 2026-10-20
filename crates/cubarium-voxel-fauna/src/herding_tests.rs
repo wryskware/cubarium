@@ -57,7 +57,7 @@ fn put(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, gr
     let id = introduce(f, w, kind, StartingStores::FULL);
     place(f, id, x, z, heading);
     let adult = f.config.founder(kind).core.birth_body;
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.body = grown * adult;
     a.state = State::Walking;
     a.speed_m_s = 0.0;
@@ -66,18 +66,18 @@ fn put(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, gr
 
 fn sense(f: &mut Fauna, w: &World) {
     f.tick += 1;
-    crate::perception::sense_pass(f, &w.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(f, &w.view(), false, 1.0, 1);
 }
 
 fn index(f: &Fauna, id: u64) -> usize {
-    f.animals.iter().position(|a| a.id == id).expect("alive")
+    f.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// The drift back's answer for `id` over `asked`, after one sensing.
 fn steer(f: &mut Fauna, w: &World, id: u64, asked: Actions, seek: Seek) -> Option<Actions> {
     sense(f, w);
     let i = index(f, id);
-    crate::herding::steer(f, i, asked, seek, ring(w))
+    f.lane(|cx| crate::herding::steer(cx, i, asked, seek, ring(w)))
 }
 
 /// A scene: the subject of `kind` at x = 3 m facing north, kin at the given x (z on the lane).

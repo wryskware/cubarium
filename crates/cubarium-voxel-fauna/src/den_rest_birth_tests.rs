@@ -98,7 +98,7 @@ fn found(world: &World, den: Site) -> (Fauna, u64) {
     let pack = fauna
         .found_pack_sized(world, den, C, StartingStores::FULL, FRAC_PI_2, 1)
         .expect("one adult");
-    let id = fauna.animals[0].id;
+    let id = fauna.animals()[0].id;
     let teachers = fauna.config.teachers;
     fauna
         .controllers
@@ -107,7 +107,7 @@ fn found(world: &World, den: Site) -> (Fauna, u64) {
 }
 
 fn place(fauna: &mut Fauna, site: Site) {
-    let a = &mut fauna.animals[0];
+    let mut a = fauna.body_mut(fauna.animals()[0].id);
     a.site = site;
     (a.pose.x, a.pose.z) = crate::pack::centre(site, V);
     a.pose.y_m = crate::surface_m(site.y, V);
@@ -186,9 +186,9 @@ fn a_fed_adult_walks_home_then_rests_inside_the_configured_radius() {
     assert_eq!((act.forward, act.feed), (0.0, 0.0));
     assert!(fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &world.view())));
     let radius = fauna.config.founder(C).pack.unwrap().rest_radius_m;
-    fauna.animals[0].pose.x += 0.9 * radius;
+    fauna.body_mut(fauna.animals()[0].id).pose.x += 0.9 * radius;
     assert!(fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &world.view())));
-    fauna.animals[0].pose.x += 0.2 * radius;
+    fauna.body_mut(fauna.animals()[0].id).pose.x += 0.2 * radius;
     assert!(
         fauna.lane(|cx| crate::pack::must_walk_home(cx, 0, &world.view())),
         "the rest radius is the arrival rule"
@@ -202,12 +202,12 @@ fn sleep_waits_for_home_but_an_unaffordable_trip_sleeps_in_the_field() {
     let (mut fauna, _) = found(&world, den);
     place(&mut fauna, site(7, 6));
     fauna.in_stage(|c, b| circadian(c, b, &world.view(), &Flora::new(FloraConfig::default()).view(), true, 1.0, 1));
-    assert_ne!(fauna.animals[0].state, State::Asleep);
-    assert_eq!(fauna.animals[0].rest, None);
+    assert_ne!(fauna.animals()[0].state, State::Asleep);
+    assert_eq!(fauna.animals()[0].rest, None);
     place(&mut fauna, den);
     fauna.in_stage(|c, b| circadian(c, b, &world.view(), &Flora::new(FloraConfig::default()).view(), true, 1.0, 1));
-    assert_eq!(fauna.animals[0].state, State::Asleep);
-    assert_eq!(fauna.animals[0].rest, Some(Rest::Sleep));
+    assert_eq!(fauna.animals()[0].state, State::Asleep);
+    assert_eq!(fauna.animals()[0].rest, Some(Rest::Sleep));
     place(&mut fauna, site(7, 6));
     fauna.config.founders[C.index()]
         .pack
@@ -215,9 +215,9 @@ fn sleep_waits_for_home_but_an_unaffordable_trip_sleeps_in_the_field() {
         .unwrap()
         .home_reserve_share = 0.0;
     fauna.in_stage(|c, b| circadian(c, b, &world.view(), &Flora::new(FloraConfig::default()).view(), true, 1.0, 1));
-    assert_eq!(fauna.animals[0].state, State::Asleep);
+    assert_eq!(fauna.animals()[0].state, State::Asleep);
     assert!(
-        !fauna.animals[0].emergency,
+        !fauna.animals()[0].emergency,
         "field sleep comes from the trip budget"
     );
 }
@@ -229,8 +229,8 @@ fn the_home_budget_uses_current_reserves_above_the_wake_floor() {
     place(&mut fauna, site(7, 6));
     assert!(fauna.lane(|cx| crate::pack::must_walk_home(cx, 0, &world.view())));
     let phys = *fauna.config.founder(C);
-    fauna.animals[0].reserve =
-        (1.0 - phys.wake_hunger) * phys.core.reserve_of(fauna.animals[0].body);
+    fauna.body_mut(fauna.animals()[0].id).reserve =
+        (1.0 - phys.wake_hunger) * phys.core.reserve_of(fauna.animals()[0].body);
     assert!(
         fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &world.view())),
         "the trip cannot spend the emergency wake reserve"
@@ -255,25 +255,25 @@ fn a_home_trip_is_budgeted_for_its_detour_and_has_no_elapsed_time_cutoff() {
     place(&mut fauna, site(7, 4));
     let view = world.view();
     let graph = fauna.pack_routes(&view, C);
-    let from = graph.face(fauna.animals[0].site).expect("start face");
+    let from = graph.face(fauna.animals()[0].site).expect("start face");
     let to = graph.face(den).expect("home face");
     let (_, field) = fauna.den_path(&view, C, pack, to);
     let route_m = f64::from(field[&from]) * V;
     let straight_m = 4.0 * V;
     assert!(route_m > straight_m, "fixture: the wall forces a detour");
     let phys = *fauna.config.founder(C);
-    let a = fauna.animals[0];
+    let a = fauna.animals()[0];
     let cruise = phys.cruise_body_lengths_per_s * phys.body_at(a.body).length_m;
     let spend_per_m =
         a.body * (phys.core.maintenance_per_s + phys.motor_respiration_per_s) / cruise;
     let wake_floor = (1.0 - phys.wake_hunger) * phys.core.reserve_of(a.body);
-    fauna.animals[0].reserve = wake_floor + 0.5 * (straight_m + route_m) * spend_per_m;
+    fauna.body_mut(fauna.animals()[0].id).reserve = wake_floor + 0.5 * (straight_m + route_m) * spend_per_m;
     assert!(
         fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &view)),
         "reserves fund the straight line but not the actual walk"
     );
-    fauna.animals[0].reserve = phys.core.reserve_of(a.body);
-    fauna.animals[0].homing_ticks = 1_000_000;
+    fauna.body_mut(fauna.animals()[0].id).reserve = phys.core.reserve_of(a.body);
+    fauna.body_mut(fauna.animals()[0].id).homing_ticks = 1_000_000;
     assert!(
         fauna.lane(|cx| crate::pack::must_walk_home(cx, 0, &view)),
         "elapsed homing time does not excuse an affordable trip"
@@ -291,7 +291,7 @@ fn a_fed_pregnant_breeder_rests_at_home_even_with_a_held_feed_action() {
         .as_mut()
         .unwrap()
         .whelp_at_den = true;
-    fauna.animals[0].reproduction.escrow = Some(crate::Escrow {
+    fauna.body_mut(fauna.animals()[0].id).reproduction.escrow = Some(crate::Escrow {
         young: 1,
         ..crate::Escrow::default()
     });
@@ -353,7 +353,7 @@ fn an_unreachable_den_allows_field_sleep_and_is_reselected_on_the_same_component
     wall(&mut world, 30);
     assert!(fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &world.view())));
     fauna.in_stage(|c, b| circadian(c, b, &world.view(), &Flora::new(FloraConfig::default()).view(), true, 1.0, 1));
-    assert_eq!(fauna.animals[0].state, State::Asleep);
+    assert_eq!(fauna.animals()[0].state, State::Asleep);
     let flora = Flora::new(FloraConfig::default());
     fauna.lane(|cx| crate::pack::renew_dens(
         cx,
@@ -365,7 +365,7 @@ fn an_unreachable_den_allows_field_sleep_and_is_reselected_on_the_same_component
     let graph = fauna.pack_routes(&world.view(), C);
     assert_eq!(
         graph.components[graph.face(new_den).unwrap()],
-        graph.components[graph.face(fauna.animals[0].site).unwrap()]
+        graph.components[graph.face(fauna.animals()[0].site).unwrap()]
     );
     assert!(
         crate::den_quality(
@@ -434,7 +434,7 @@ fn an_off_graph_pack_with_a_wet_den_rebuilds_no_graph() {
     let flora = Flora::new(FloraConfig::default());
     let glowcap = flora.config().species(Species::Glowcap);
     let graph = fauna.pack_routes(&world.view(), C);
-    assert!(graph.face(fauna.animals[0].site).is_none());
+    assert!(graph.face(fauna.animals()[0].site).is_none());
     for _ in 0..2 {
         fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
         assert!(Arc::ptr_eq(&graph, &fauna.pack_routes(&world.view(), C)));
@@ -484,7 +484,7 @@ fn a_loftstrider_is_not_gravid_at_introduction_and_has_one_calf_before_its_birth
             heading_rad: 0.0
         }
     ));
-    assert!(fauna.animals[0].reproduction.escrow.is_none());
+    assert!(fauna.animals()[0].reproduction.escrow.is_none());
     let mut newborns = Vec::new();
     let first_birth = rule.hold_ticks() + rule.gestation_ticks() - 1;
     for tick in 1..=first_birth {
@@ -506,7 +506,7 @@ fn a_loftstrider_is_not_gravid_at_introduction_and_has_one_calf_before_its_birth
     );
     assert_eq!(newborns[0].founder, Some(f));
     assert_eq!(
-        fauna.animals[0].reproduction.refractory_ticks,
+        fauna.animals()[0].reproduction.refractory_ticks,
         rule.interval_ticks()
     );
     for tick in 1..=rule.interval_ticks() {
@@ -521,7 +521,7 @@ fn a_loftstrider_is_not_gravid_at_introduction_and_has_one_calf_before_its_birth
             &mut newborns,
         ));
         assert!(
-            fauna.animals[0].reproduction.escrow.is_none(),
+            fauna.animals()[0].reproduction.escrow.is_none(),
             "no conception during the configured postbirth wait"
         );
         assert_eq!(newborns.len(), 1);
@@ -645,11 +645,11 @@ fn a_pack_on_the_roof_above_its_cave_den_walks_the_route_down() {
     let graph = fauna.pack_routes(&view, C);
     let (from, to) = (graph.face(above).expect("fixture: the roof is walkable"), graph.face(den).expect("fixture: the cave floor is walkable"));
     assert_eq!(graph.components[from], graph.components[to], "fixture: the stair joins roof and cave");
-    let xz = (fauna.animals[0].pose.x, fauna.animals[0].pose.z);
+    let xz = (fauna.animals()[0].pose.x, fauna.animals()[0].pose.z);
     assert!(graph.walk_line(from, xz, graph.centre(to)), "fixture: the column-only line test passes on the wrong layer");
     assert!(!graph.walk_line_to(from, xz, graph.centre(to), to));
     assert!(fauna.lane(|cx| crate::pack::must_walk_home(cx, 0, &view)));
-    let a = fauna.animals[0];
+    let a = fauna.animals()[0];
     let phys = *fauna.config.founder(C);
     let geometry = phys.body_at(a.body);
     let h = phys.active_hunter().unwrap();
@@ -688,7 +688,7 @@ fn nonpack_birth_fixture(young: Option<u32>) -> (Fauna, World, crate::SpeciesCon
 fn nonpack_birth_conserves(young: Option<u32>, expected: usize) {
     let (mut fauna, world, sc) = nonpack_birth_fixture(young);
     let rule = sc.reproduction;
-    let before = fauna.animals[0].clone();
+    let before = fauna.animals()[0].clone();
     let mut newborns = Vec::new();
     for tick in 1..=rule.gestation_ticks() {
         fauna.tick = tick;
@@ -703,7 +703,7 @@ fn nonpack_birth_conserves(young: Option<u32>, expected: usize) {
         ));
     }
     assert_eq!(newborns.len(), expected);
-    let after = &fauna.animals[0];
+    let after = &fauna.animals()[0];
     let paid = before.reserve - after.reserve;
     assert!((paid - sc.birth_cost * expected as f64).abs() < 1e-14);
     let organic: f64 = newborns.iter().map(|a| a.body + a.reserve).sum();
@@ -733,7 +733,7 @@ fn default_nonpack_live_birth_still_has_one_newborn() {
 fn pack_litter_rule_ignores_young_per_birth() {
     let world = plain();
     let (mut fauna, pack) = found(&world, site(8, 6));
-    let id = fauna.animals[0].id;
+    let id = fauna.animals()[0].id;
     fauna.pack_mut(pack).unwrap().breeder = Some(id);
     let sc = fauna.config.founder(C).core;
     let mut rule = sc.reproduction;
@@ -764,11 +764,11 @@ fn an_unpaid_twin_instalment_returns_escrow_and_books_the_loss() {
         (world.config().seed, None),
         &mut newborns,
     ));
-    let escrow = fauna.animals[0].reproduction.escrow.unwrap();
+    let escrow = fauna.animals()[0].reproduction.escrow.unwrap();
     assert_eq!(escrow.young, 2);
     assert!(escrow.organic > 0.0);
-    fauna.animals[0].reserve = 0.0;
-    let before = fauna.animals[0].clone();
+    fauna.body_mut(fauna.animals()[0].id).reserve = 0.0;
+    let before = fauna.animals()[0].clone();
     let heat_before = fauna.ledger.heat_out;
     let respired_before = fauna.ledger.respired_gestation_out;
     fauna.lane(|cx| gestate(
@@ -779,7 +779,7 @@ fn an_unpaid_twin_instalment_returns_escrow_and_books_the_loss() {
         (world.config().seed, None),
         &mut newborns,
     ));
-    let after = &fauna.animals[0];
+    let after = &fauna.animals()[0];
     let lost = rule.gestation_loss_fraction;
     assert!(newborns.is_empty());
     assert!(after.reproduction.escrow.is_none());
@@ -820,21 +820,21 @@ fn surplus_history(ticks: u64, hold: u64) -> crate::SurplusWindow {
 fn seedporter_birth_spacing_includes_the_wait_hold_and_gestation() {
     let (mut fauna, world, _) = nonpack_birth_fixture(None);
     let sc = FaunaConfig::default().founder(Founder::Seedporter).core;
-    fauna.animals[0].founder = Some(Founder::Seedporter);
-    fauna.animals[0].body = sc.body_max;
-    fauna.animals[0].reserve = 10.0 * sc.birth_cost;
+    fauna.body_mut(fauna.animals()[0].id).founder = Some(Founder::Seedporter);
+    fauna.body_mut(fauna.animals()[0].id).body = sc.body_max;
+    fauna.body_mut(fauna.animals()[0].id).reserve = 10.0 * sc.birth_cost;
     let rule = sc.reproduction;
     let mut newborns = Vec::new();
     let mut births = Vec::new();
     for birth in 0..2 {
         if birth > 0 {
             assert_eq!(
-                fauna.animals[0].reproduction.refractory_ticks,
+                fauna.animals()[0].reproduction.refractory_ticks,
                 rule.interval_ticks()
             );
             // Jump to the last refractory tick and verify it still clears surplus.
             fauna.tick += rule.interval_ticks();
-            fauna.animals[0].reproduction.refractory_ticks = 1;
+            fauna.body_mut(fauna.animals()[0].id).reproduction.refractory_ticks = 1;
             advance_eligibility(&mut fauna, 0, &sc, &rule);
             fauna.lane(|cx| gestate(
                 cx,
@@ -844,14 +844,14 @@ fn seedporter_birth_spacing_includes_the_wait_hold_and_gestation() {
                 (world.config().seed, None),
                 &mut newborns,
             ));
-            assert!(fauna.animals[0].reproduction.escrow.is_none());
-            assert_eq!(fauna.animals[0].reproduction.surplus_ticks, 0);
+            assert!(fauna.animals()[0].reproduction.escrow.is_none());
+            assert_eq!(fauna.animals()[0].reproduction.surplus_ticks, 0);
         }
         fauna.tick += rule.hold_required() - 1;
-        fauna.animals[0].reproduction.window =
+        fauna.body_mut(fauna.animals()[0].id).reproduction.window =
             surplus_history(rule.hold_required() - 1, rule.hold_ticks());
-        fauna.animals[0].reproduction.surplus_ticks = rule.hold_required() - 1;
-        fauna.animals[0].reproduction.eligible_now = true;
+        fauna.body_mut(fauna.animals()[0].id).reproduction.surplus_ticks = rule.hold_required() - 1;
+        fauna.body_mut(fauna.animals()[0].id).reproduction.eligible_now = true;
         fauna.lane(|cx| gestate(
             cx,
             0,
@@ -861,7 +861,7 @@ fn seedporter_birth_spacing_includes_the_wait_hold_and_gestation() {
             &mut newborns,
         ));
         assert!(
-            fauna.animals[0].reproduction.escrow.is_none(),
+            fauna.animals()[0].reproduction.escrow.is_none(),
             "hold not yet met"
         );
         fauna.tick += 1;
@@ -874,10 +874,10 @@ fn seedporter_birth_spacing_includes_the_wait_hold_and_gestation() {
             (world.config().seed, None),
             &mut newborns,
         ));
-        assert!(fauna.animals[0].reproduction.escrow.is_some());
+        assert!(fauna.animals()[0].reproduction.escrow.is_some());
         // The cumulative target lets the final tick pay the skipped instalments.
         fauna.tick += rule.gestation_ticks() - 2;
-        fauna.animals[0].reproduction.escrow.as_mut().unwrap().ticks = rule.gestation_ticks() - 1;
+        fauna.body_mut(fauna.animals()[0].id).reproduction.escrow.as_mut().unwrap().ticks = rule.gestation_ticks() - 1;
         fauna.tick += 1;
         fauna.lane(|cx| gestate(
             cx,
@@ -917,12 +917,12 @@ fn split_pack(size: usize) -> (World, Fauna, u64, Site, usize) {
         .found_pack_sized(&world, den, C, StartingStores::FULL, FRAC_PI_2, size)
         .expect("a pack");
     let breeder = fauna.pack(pack).unwrap().breeder.expect("a breeder");
-    let b = fauna.animals.iter().position(|a| a.id == breeder).unwrap();
+    let b = fauna.animals().iter().position(|a| a.id == breeder).unwrap();
     (world, fauna, pack, den, b)
 }
 
 fn place_at(fauna: &mut Fauna, i: usize, s: Site) {
-    let a = &mut fauna.animals[i];
+    let mut a = fauna.body_mut(fauna.animals()[i].id);
     a.site = s;
     (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
     a.pose.y_m = crate::surface_m(s.y, V);
@@ -936,7 +936,7 @@ fn component(fauna: &mut Fauna, world: &World, s: Site) -> crate::ComponentId {
 #[test]
 fn a_den_only_the_breeder_walks_to_moves_to_where_the_rest_of_the_pack_stands() {
     let (world, mut fauna, pack, den, b) = split_pack(3);
-    let others: Vec<usize> = (0..fauna.animals.len()).filter(|&i| i != b).collect();
+    let others: Vec<usize> = (0..fauna.animals().len()).filter(|&i| i != b).collect();
     place_at(&mut fauna, b, site(20, 6));
     for (k, &i) in others.iter().enumerate() {
         place_at(&mut fauna, i, site(5 + 2 * k as u32, 6));
@@ -952,11 +952,11 @@ fn a_den_only_the_breeder_walks_to_moves_to_where_the_rest_of_the_pack_stands() 
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     let new_den = fauna.pack(pack).unwrap().den;
     assert_ne!(new_den, den);
-    let s0 = fauna.animals[others[0]].site;
+    let s0 = fauna.animals()[others[0]].site;
     let west = component(&mut fauna, &world, s0);
     assert_eq!(component(&mut fauna, &world, new_den), west);
     for &i in &others {
-        let s = fauna.animals[i].site;
+        let s = fauna.animals()[i].site;
         assert_eq!(component(&mut fauna, &world, s), west);
     }
 }
@@ -982,24 +982,24 @@ fn a_den_every_member_walks_to_is_kept_and_an_even_split_keeps_its_den() {
 #[test]
 fn a_den_with_pups_in_it_is_kept_though_most_grown_members_cannot_walk_to_it() {
     let (world, mut fauna, pack, den, b) = split_pack(4);
-    let others: Vec<usize> = (0..fauna.animals.len()).filter(|&i| i != b).collect();
+    let others: Vec<usize> = (0..fauna.animals().len()).filter(|&i| i != b).collect();
     place_at(&mut fauna, b, site(20, 6));
     place_at(&mut fauna, others[0], site(5, 6));
     place_at(&mut fauna, others[1], site(7, 6));
     // The third is a pup at the den.
     place_at(&mut fauna, others[2], site(20, 7));
-    let mut m = fauna.animals[others[2]].pack.unwrap();
+    let mut m = fauna.animals()[others[2]].pack.unwrap();
     m.pup = true;
-    fauna.animals[others[2]].pack = Some(m);
+    fauna.body_mut(fauna.animals()[others[2]].id).pack = Some(m);
     let flora = Flora::new(FloraConfig::default());
     let glowcap = flora.config().species(Species::Glowcap);
     fauna.config.founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     assert_eq!(fauna.pack(pack).unwrap().den, den);
     // Grown, the same body leaves the den to move to where most of the pack stands.
-    let mut m = fauna.animals[others[2]].pack.unwrap();
+    let mut m = fauna.animals()[others[2]].pack.unwrap();
     m.pup = false;
-    fauna.animals[others[2]].pack = Some(m);
+    fauna.body_mut(fauna.animals()[others[2]].id).pack = Some(m);
     place_at(&mut fauna, others[2], site(9, 6));
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     assert_ne!(fauna.pack(pack).unwrap().den, den);
@@ -1007,7 +1007,7 @@ fn a_den_with_pups_in_it_is_kept_though_most_grown_members_cannot_walk_to_it() {
 
 /// Move body `id` onto `s`, standing.
 fn put(fauna: &mut Fauna, id: u64, s: Site) {
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    let mut a = fauna.body_mut(id);
     a.site = s;
     (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
     a.pose.y_m = crate::surface_m(s.y, V);
@@ -1037,7 +1037,7 @@ fn the_den_moves_to_a_litter_with_no_walking_way_home() {
     let pups = fauna.whelp(&world.view(), pack, 2).expect("the breeder pays for a litter");
     let phys = *fauna.config.founder(C);
     let t = phys.pack.unwrap();
-    let pup_body = fauna.animals.iter().find(|a| a.id == pups[0]).unwrap().body;
+    let pup_body = fauna.animals().iter().find(|a| a.id == pups[0]).unwrap().body;
     let (pup_wade, adult_wade) = (phys.wade_depth_m(&phys.body_at(pup_body)), phys.wade_depth_m(&phys.adult_body()));
     assert!(pup_wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
     let away = site(30, 6);
@@ -1093,7 +1093,7 @@ fn pup_moat(n: u32, depth_m: impl Fn(f64, f64) -> f64, zs: std::ops::Range<u32>)
     let (mut fauna, pack) = found(&world, den);
     let pups = fauna.whelp(&world.view(), pack, n).expect("the breeder pays for a litter");
     let phys = *fauna.config.founder(C);
-    let pup_body = fauna.animals.iter().find(|a| a.id == pups[0]).unwrap().body;
+    let pup_body = fauna.animals().iter().find(|a| a.id == pups[0]).unwrap().body;
     let (pup_wade, adult_wade) = (phys.wade_depth_m(&phys.body_at(pup_body)), phys.wade_depth_m(&phys.adult_body()));
     assert!(pup_wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
     let depth = depth_m(pup_wade, adult_wade);
@@ -1128,7 +1128,7 @@ fn walk_pup_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f
     let ring = f64::from(world.config().width) * V;
     let mut stood = Vec::new();
     for _ in 0..periods {
-        let a = *fauna.animals.iter().find(|a| a.id == id).unwrap();
+        let a = *fauna.animals().iter().find(|a| a.id == id).unwrap();
         let geometry = phys.body_at(a.body);
         let ((x, z), _) = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &geometry, &h, den));
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
@@ -1141,7 +1141,7 @@ fn walk_pup_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f
             assert!(depth <= wade_m, "a pup's way home steps into water {depth} m deep at ({cx}, {cz}); it wades {wade_m}");
         }
         let s = site(((x / V).floor() as i64).rem_euclid(i64::from(world.config().width)) as u32, (z / V).floor() as u32);
-        let b = fauna.animals.iter_mut().find(|b| b.id == id).unwrap();
+        let mut b = fauna.body_mut(id);
         b.site = s;
         (b.pose.x, b.pose.z) = (x.rem_euclid(ring), z);
         b.pose.y_m = crate::surface_m(s.y, V);
@@ -1166,10 +1166,10 @@ fn a_pups_way_home_goes_round_water_it_cannot_wade() {
     let view = world.view();
     let phys = *fauna.config.founder(C);
     let h = phys.active_hunter().unwrap();
-    let adult = fauna.animals.iter().position(|a| a.pack.is_some_and(|m| !m.pup)).unwrap();
-    let adult_id = fauna.animals[adult].id;
+    let adult = fauna.animals().iter().position(|a| a.pack.is_some_and(|m| !m.pup)).unwrap();
+    let adult_id = fauna.animals()[adult].id;
     put(&mut fauna, adult_id, away);
-    let a = fauna.animals[adult];
+    let a = fauna.animals()[adult];
     let geometry = phys.body_at(a.body);
     let (to, routed) = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &geometry, &h, den));
     assert!(routed);
@@ -1182,7 +1182,7 @@ fn a_pup_with_no_wading_way_home_stands_out_of_the_water() {
     let (world, mut fauna, _, pups, den, away, wade) = pup_moat(1, |p, a| 0.5 * (p + a), 0..12);
     let stood = walk_pup_home(&world, &mut fauna, pups[0], den, wade, 200);
     let ring = f64::from(world.config().width) * V;
-    let a = fauna.animals.iter().find(|a| a.id == pups[0]).unwrap();
+    let a = fauna.animals().iter().find(|a| a.id == pups[0]).unwrap();
     let (cx, cz) = crate::pack::centre(away, V);
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
     assert!(dx.hypot(dz) < V, "it stands where it was: {stood:?}");
@@ -1216,9 +1216,9 @@ fn the_den_moves_when_the_shallowest_wading_pup_is_cut_off() {
     let pups = fauna.whelp(&world.view(), pack, 2).expect("the breeder pays for a litter");
     let phys = *fauna.config.founder(C);
     let t = phys.pack.unwrap();
-    let young = fauna.animals.iter().find(|a| a.id == pups[0]).unwrap().body;
+    let young = fauna.animals().iter().find(|a| a.id == pups[0]).unwrap().body;
     let older = 0.5 * (young + phys.core.body_max);
-    fauna.animals.iter_mut().find(|a| a.id == pups[1]).unwrap().body = older;
+    fauna.body_mut(pups[1]).body = older;
     let (shallow, deeper, adult) =
         (phys.wade_depth_m(&phys.body_at(young)), phys.wade_depth_m(&phys.body_at(older)), phys.wade_depth_m(&phys.adult_body()));
     assert!(shallow < deeper && deeper <= adult, "fixture: {shallow} < {deeper} <= {adult}");

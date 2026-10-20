@@ -132,9 +132,10 @@ fn young(f: &mut Fauna, w: &World, x: f64, z: f64, heading: f64, mother: Option<
     let core = f.config.founder(SP).core;
     let id = introduce(f, w, SP, StartingStores { body: core.body_min / core.body_max, reserve: fill });
     place(f, id, x, z, heading);
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.mother = mother;
     a.age_ticks = (10.0 * f64::from(crate::TICK_HZ)) as u64;
+    drop(a);
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(SP, teachers));
     id
@@ -232,7 +233,7 @@ fn a_dependent_young_reaches_its_mother_up_a_tree_and_is_nursed() {
     let (sx, sz) = ((f64::from(site.x) + 0.5) * VOXEL_M, (f64::from(site.z) + 0.5) * VOXEL_M);
     let pose = Pose { x: sx, z: sz, heading_rad: EAST, y_m: crown_top(&flora, site) };
     assert!(f.apply(&w, Command::IntroduceAloft { pose, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.9 } }));
-    let m = f.animals.last().expect("introduced").id;
+    let m = f.animals().last().expect("introduced").id;
     drive(&mut f, m, 0.0, false);
     steps(&mut f, &w, &mut flora, 1);
     assert_eq!(perched_on(&f, m), Some(site), "fixture: she is perched in the crown");
@@ -298,7 +299,7 @@ fn lost_scene(memory_s: f64) -> f64 {
     let m = mother(&mut f, &w, 6.0, LANE_Z);
     let y = young(&mut f, &w, 3.0, LANE_Z, EAST, Some(m), 0.1);
     steps(&mut f, &w, &mut flora, 20);
-    assert!(f.side.mother_seen.contains_key(&y), "fixture: it has sensed her");
+    assert!(f.side().mother_seen.contains_key(&y), "fixture: it has sensed her");
     let x0 = animal(&f, y).pose.x;
     f.config.founders[SP.index()].senses = SenseTable { live: true, ..SenseTable::default() };
     place(&mut f, m, 1.0, LANE_Z, EAST);
@@ -325,7 +326,7 @@ fn a_dependent_young_weighs_its_mother_past_a_nearer_troop_mate() {
         let y = young(&mut f, &w, 3.0, LANE_Z, EAST, Some(m), 0.1);
         young(&mut f, &w, 3.3, LANE_Z, EAST, Some(m), 0.1);
         f.tick += 1;
-        crate::perception::sense_pass(&mut f, &w.view(), false, 1.0, 1);
+        crate::perception::sense_pass_on(&mut f, &w.view(), false, 1.0, 1);
         f.percept(y).is_some_and(|p| p.tracks().iter().any(|t| t.id == m))
     };
     assert!(scene(|_| {}), "it senses its mother past its twin");
@@ -390,7 +391,7 @@ fn mixed(edit: fn(&mut Nursing), ticks: u32) -> Fauna {
 #[test]
 fn a_weaned_young_an_orphan_and_other_lineages_behave_as_with_the_follow_off() {
     let (on, off) = (mixed(|_| {}, 200), mixed(leash_off, 200));
-    assert_eq!(on.animals, off.animals, "no body differs");
+    assert_eq!(on.animals(), off.animals(), "no body differs");
     assert_eq!(on.ledger, off.ledger, "no book differs");
 }
 

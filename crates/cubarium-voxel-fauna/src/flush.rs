@@ -211,5 +211,5 @@ pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, fl
 /// escape readout).
 pub(crate) fn fled(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
     let fauna = &fauna.see();
-    fauna.side.flushes.get(&id).is_some_and(|f| f.heading.is_some())
+    fauna.side.flushes().get(&id).is_some_and(|f| f.heading.is_some())
 }

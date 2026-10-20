@@ -326,7 +326,7 @@ pub(crate) fn naive(fauna: &(impl crate::live::AsSee + ?Sized), id: u64, founder
     let cfg = fauna.config.light;
     let c = BeaconKind::Lure.class_seen(&cfg, fauna.config.founder(founder).senses.nir);
     let innate = if c == NIR { cfg.nir_innate } else { cfg.cyan_innate };
-    fauna.side.percepts.get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
+    fauna.side.percepts().get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
 }
 
 /// The level a beacon of `contrast` is received at `d` metres (module note).
@@ -1004,7 +1004,7 @@ pub(crate) fn light_due_of(fauna: &(impl crate::live::AsSee + ?Sized), p: Option
 /// reflexes do not refresh its record ([`crate::observe_v3`]).
 pub(crate) fn light_reading(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
     let fauna = &fauna.see();
-    light_reading_of(fauna, fauna.side.percepts.get(&a.id), a, view, daylight)
+    light_reading_of(fauna, fauna.side.percepts().get(&a.id), a, view, daylight)
 }
 
 /// [`light_reading`] with body `a`'s record `own` as it now stands (FAUNA-PAR: a decision's
@@ -1237,7 +1237,7 @@ fn away(bearing: f64) -> f64 {
 /// them, `None` leaves them. Only a live table with a light sense on a flyer.
 #[cfg(test)]
 pub(crate) fn steer_flyer(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::Fauna,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -1424,12 +1424,13 @@ fn scent_from_marked_of(fauna: &(impl crate::live::AsSee + ?Sized), record: Opti
 /// **The nectar plume bellwing `a` smells** (NECTAR-SCENT, [`crate::scent::nectar_plume`]),
 /// at its eye: every flower holding nectar and every lit lure but its own, by 3D distance
 /// from the bloom; nothing under `floor`.
-pub(crate) fn smell_nectar(fauna: &mut FaunaCore, a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>, floor: f64) -> crate::scent::Plume {
+pub(crate) fn smell_nectar(fauna: &mut crate::live::Cx<'_>, a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>, floor: f64) -> crate::scent::Plume {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
     let v = view.config.voxel_m;
     let Some(eye) = eye_of(&fauna.config, a, v) else { return crate::scent::Plume::default() };
-    fauna.beacons.refresh(view, fv, fauna.config.scent.nectar_full);
+    let full = fauna.config.scent.nectar_full;
+    fauna.beacons.refresh(view, fv, full);
     crate::scent::nectar_plume_indexed(fauna, view, eye, a.id, floor)
 }
 
@@ -1457,7 +1458,7 @@ fn smell_nectar_own(fauna: &mut Own<'_>, a: &Animal, view: &VoxelView<'_>, fv: &
 /// replaces the answer. Only a live table with a light sense on a body that walks.
 #[cfg(test)]
 pub(crate) fn steer_glow(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::Fauna,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -1569,7 +1570,7 @@ fn reset_glow_approach(fauna: &mut Own<'_>) {
 /// brightest still beacon (the lure-kill readout).
 pub(crate) fn drawn_to_lure(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
     let fauna = &fauna.see();
-    drawn_to_lure_of(fauna.side.percepts.get(&id))
+    drawn_to_lure_of(fauna.side.percepts().get(&id))
 }
 
 /// [`drawn_to_lure`] on the body's record `p` as it now stands.

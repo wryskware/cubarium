@@ -1,39 +1,42 @@
-//! **The animals' home in the ECS** (ECS-S1b; `design/fauna-ecs-plan-2026-10-19.md` §1, §2).
+//! **The animals' home in the ECS** (ECS-S1b, S8b; `design/fauna-ecs-plan-2026-10-19.md` §1, §2).
 //!
 //! [`Fauna`] owns a bevy [`EcsWorld`]. In it:
-//! - [`FaunaCore`], a resource: today's animal layer (config, clock, ledger, tallies, caches,
-//!   packs) and its `animals`, the **roster** — the id-ordered frozen copy of the bodies that
-//!   the parallel passes and every outside reader read ([`crate::FaunaView`]);
-//! - one entity per body: [`AnimalId`], [`Body`] (today's whole `Animal`) and [`Listed`];
+//! - [`FaunaCore`], a resource: the animal layer's config, clock, ledger, tallies, caches and
+//!   packs — no bodies;
+//! - one entity per body: [`AnimalId`], [`Body`] (today's whole `Animal`), [`Listed`] and its
+//!   side state ([`Sides`]) — **the bodies' home**;
+//! - [`Roster`], the **frozen view** (ECS-S8b: its own resource): the id-ordered copy of the
+//!   bodies and their side state's projection that the parallel passes and every outside reader
+//!   read ([`crate::FaunaView`]);
 //! - [`IdIndex`] (the bodies' entities in id order), [`Pending`] (this tick's new bodies) and
-//!   [`RosterSync`] (which side is ahead).
+//!   [`RosterSync`] (whether the roster is behind the components).
 //!
-//! **The components are the bodies' home in a tick** (ECS-S8a). A parallel pass writes them in
-//! place ([`Bodies::each_body`], [`Bodies::each_lent`]); a serial apply writes them in a
-//! **lane** ([`Bodies::lane`], `crate::live`), which also adds the pending spawns and unlists
-//! the bodies that leave. No stage writes the roster: it is gathered from the components at
-//! the tick's **frozen points** ([`Bodies::to_frozen`]: after the terrain and the dens, at the
-//! end of `begin`, after the controller stage, before the births, at the end of the tick), and
-//! the barrier ([`settle`]) spawns and despawns entities to match it, leaving both sides equal
-//! ([`RosterSync::Fresh`]). A `&mut Fauna` between ticks (tests, `Sim::fauna_mut`, god tools)
-//! writes the roster and marks it ahead ([`Bodies::to_roster`]), so the next stage scatters it
-//! into the components ([`Bodies::to_components`]).
+//! **The components are the bodies' home** (ECS-S8a, S8b). A parallel pass writes them in
+//! place ([`Bodies::each_body`], [`Bodies::each_lent`]), reading the others from the frozen
+//! view it is handed; a serial apply writes them in a **lane** ([`Bodies::lane`],
+//! `crate::live`), which also adds the pending spawns, unlists the bodies that leave and puts
+//! its side writes on the bodies' `Sides` when it closes. Nothing else writes a body: the
+//! roster is gathered from the components at the tick's **frozen points**
+//! ([`Bodies::to_frozen`]: after the terrain and the dens, at the end of `begin`, after the
+//! controller stage, before the births, at the end of the tick), and the barrier ([`settle`])
+//! spawns and despawns entities to match it, leaving both sides equal ([`RosterSync::Fresh`]).
+//! Between ticks an edit is a lane too ([`Fauna::lane`], [`Fauna::body_mut`]): there is no
+//! roster-ahead mode (ECS-S8b deleted it with the scatter).
 //!
 //! **Determinism** (§1): a parallel pass ([`Bodies::each_body`]) writes only the body it
-//! iterates and reads only frozen data; what it produces for others comes back sorted by
-//! `(body id, sequence)` for a serial apply, so one thread and N threads fold the same
-//! numbers in the same order. `Entity` never leaves this crate: it is never saved, sorted
-//! on or hashed into a draw. Ids stay the identity everywhere.
+//! iterates and reads only frozen data (the [`See`] it is handed, the config); what it produces
+//! for others comes back sorted by `(body id, sequence)` for a serial apply, so one thread and
+//! N threads fold the same numbers in the same order. `Entity` never leaves this crate: it is
+//! never saved, sorted on or hashed into a draw. Ids stay the identity everywhere.
 //!
 //! **Structural changes only at the barrier.** Spawn and despawn need the whole world, and
 //! inside the Sim's bio leg any sync point would stall the water overlap. So a body that
-//! leaves the roster mid-tick (a death, a kill, the terrain) is a **pending despawn**: it
-//! keeps its entity, marked [`Listed`]`(false)` by the next scatter, until the barrier
-//! despawns it. A row added mid-tick (a newborn, a hatchling, an emerged adult, a colony
-//! bud) is a **pending spawn**: it has no entity, so the component-mode stages after the
-//! births pass it by, until the barrier spawns it. Ids only rise, so the pending spawns are
-//! exactly the roster's tail past [`IdIndex`]'s last id ([`Bodies::pending_from`]), and the
-//! barrier appends them to the index.
+//! leaves mid-tick (a death, a kill, the terrain) is a **pending despawn**: a lane unlists it
+//! ([`Listed`]`(false)`) and its entity waits for the barrier. A body added mid-tick (a
+//! newborn, a hatchling, an emerged adult, a colony bud) is a **pending spawn**: a row in
+//! [`Pending`] with no entity, which the passes pass by, until the barrier spawns it. Ids only
+//! rise, so the pending spawns are exactly the roster's tail past [`IdIndex`]'s last id
+//! ([`Bodies::pending_from`]), and the barrier appends them to the index.
 
 use bevy_ecs::prelude::{Component, Entity, Mut, Resource};
 use bevy_ecs::system::{Query, Res, ResMut, SystemParam, SystemState};
@@ -42,8 +45,9 @@ pub use bevy_ecs::world::World as EcsWorld;
 use cubarium_voxel::World;
 use cubarium_voxel_flora::Flora;
 
-use crate::live::{Comps, Cx};
-use crate::side::{Kinds, Sides};
+pub use crate::live::Roster;
+use crate::live::{Comps, Cx, Rows, See};
+use crate::side::{Kinds, LiveSide, Overlay, SideHome, Sides};
 use crate::{Animal, Fauna, FaunaCore, FaunaTick, Senses};
 
 /// A body's identity: its animal id, the key of saves, taps, claims and every keyed draw.
@@ -96,24 +100,21 @@ impl IdIndex {
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Pending(pub(crate) Vec<Animal>);
 
-/// **Which copy of the bodies is current** (§2, sync modes).
+/// **Whether the frozen roster is behind the bodies** (§2).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RosterSync {
-    /// The roster and the components hold the same bodies (after the barrier, or a frozen
+    /// The roster holds the bodies as the components do (after the barrier, or a frozen
     /// point).
     #[default]
     Fresh,
-    /// A `&mut Fauna` (a tool, a test) may have written the roster since the last sync: the
-    /// next stage scatters first. No tick stage makes it (ECS-S8a: the stages write the
-    /// components, in passes and in lanes).
-    RosterAhead,
     /// A pass or a lane wrote the components: the next frozen point (or the barrier)
     /// gathers first.
     ComponentsAhead,
 }
 
-/// **The body query and its bookkeeping**: the part of a component-mode stage's declared
-/// read/write set that is the bodies. Ported stages take `(&mut FaunaCore, &mut Bodies)`.
+/// **The body query and its bookkeeping**: the part of a stage's declared read/write set that
+/// is the bodies, their side state and their frozen view. Stages take
+/// `(&mut FaunaCore, &mut Bodies)`.
 #[derive(SystemParam)]
 pub struct Bodies<'w, 's> {
     /// ECS-S7a: each body's side state ([`Sides`]) beside it, for the rules pass.
@@ -122,6 +123,8 @@ pub struct Bodies<'w, 's> {
     sync: ResMut<'w, RosterSync>,
     /// ECS-S8a: this tick's pending spawns ([`Pending`]).
     pending: ResMut<'w, Pending>,
+    /// ECS-S8b: the frozen view ([`Roster`]), written only by the sync here.
+    roster: ResMut<'w, Roster>,
     /// ECS-S3: the minds ([`Brain`]), beside the bodies (disjoint components).
     brains: Query<'w, 's, (&'static AnimalId, &'static mut Brain)>,
 }
@@ -156,57 +159,115 @@ impl Bodies<'_, '_> {
         self.index.0.last().map_or(0, |&(id, _)| id + 1)
     }
 
-    /// **The roster handed to an out-of-tick writer** (a `&mut Fauna`: a tool, a test): the
-    /// components gathered if they are ahead, and the roster marked ahead. No tick stage
-    /// calls it (ECS-S8a: the stages write the components, in passes and in lanes).
-    pub(crate) fn to_roster(&mut self, core: &mut FaunaCore) {
-        if *self.sync == RosterSync::ComponentsAhead || !self.pending.0.is_empty() {
-            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather(core) });
-        }
-        *self.sync = RosterSync::RosterAhead;
+    /// **The frozen view** (`crate::live`): the roster's rows and side projection beside
+    /// `core`, as the last frozen point left them.
+    pub(crate) fn frozen<'a>(&'a self, core: &'a FaunaCore) -> See<'a> {
+        See::frozen(core, &self.roster)
     }
 
-    /// **The components current**: the roster scattered into them if a `&mut Fauna` wrote it
-    /// since the last sync (a tool's or a test's edit; never inside a tick), after which the
-    /// two are equal. A pass or a lane then writes the components.
-    pub(crate) fn to_components(&mut self, core: &FaunaCore) {
-        if *self.sync == RosterSync::RosterAhead {
-            cubarium_voxel::voxel_phase!(FaunaSync, { self.scatter(core) });
-            *self.sync = RosterSync::Fresh;
-        }
+    /// The frozen roster's rows (id order).
+    pub(crate) fn roster(&self) -> &[Animal] {
+        &self.roster
+    }
+
+    /// A copy of the frozen roster, rows and side projection (the dry teachers' copy of the
+    /// layer, `crate::dry::before`).
+    pub(crate) fn roster_copy(&self) -> Roster {
+        (*self.roster).clone()
     }
 
     /// **A lane** (ECS-S8a, `crate::live`): `f` on the core and the bodies as components — the
     /// listed bodies in id order, then the pending spawns — for a serial apply that writes
-    /// bodies one after another in id order. The roster is lent to the lane while it runs (a
-    /// read of it through the core is stale: `crate::live`'s module note). The components are
-    /// ahead after a lane that may have written a body.
+    /// bodies one after another in id order. Its side writes (`cx.side`) go onto the bodies'
+    /// `Sides` and the side projection when it closes (ECS-S8b, `crate::side`). The components
+    /// are ahead after a lane that may have written a body.
     pub(crate) fn lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-        self.to_components(core);
         let aside: Vec<u64> = core.anchored_aside.iter().map(|a| a.id).collect();
-        core.lend_roster(true);
+        let mut over = Overlay::default();
         let (out, wrote) = {
             let items = self.query.iter_mut().map(|(id, body, listed, _)| (id.0, body, listed));
             let mut store = Comps::new(items, &mut self.pending.0, &aside);
-            let out = f(&mut Cx::new(core, &mut store));
+            let side = LiveSide::over(self.roster.side(), &mut over);
+            let out = f(&mut Cx::new(core, &mut store, side));
             (out, store.wrote)
         };
-        core.lend_roster(false);
         if wrote {
             *self.sync = RosterSync::ComponentsAhead;
         }
+        self.close_side(over);
         out
     }
 
-    /// **Read the roster as the frozen view** (ECS-S6): for a stage that reads the bodies only
-    /// from the roster and writes none of them (the cue field, the occupancy windows, the
-    /// remote senses). Gathers the components if they are ahead, after which the two sides are
-    /// equal ([`RosterSync::Fresh`]); otherwise the roster is already current and the state is
-    /// left as it is. Unlike [`Self::to_roster`] it does not mark the roster ahead, so the
-    /// next component-mode stage needs no scatter for it.
-    pub(crate) fn to_frozen(&mut self, core: &mut FaunaCore) {
+    /// **An apply over the frozen view** (ECS-S8b): `f` on the core and the frozen roster's
+    /// rows, read only (a body write panics: [`Bodies::lane`] writes bodies), for a serial apply
+    /// that writes side state, the books and the caches but no body, as its reads of the bodies
+    /// read the frozen view. Its side writes go onto the bodies as a lane's do. Cheap to open: the
+    /// rows are moved, not gathered.
+    pub(crate) fn frozen_lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        self.rows_lane(core, true, f)
+    }
+
+    /// **A lane over the frozen view whose row writes stay in it** (ECS-S8b): the circadian bail
+    /// lane's route asks (`step/maintenance.rs`), the one stage that reads and refreshes the
+    /// frozen bodies one at a time; its redone bodies go to their components after, in a lane.
+    pub(crate) fn refresh_lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        self.rows_lane(core, false, f)
+    }
+
+    /// The circadian bail lane's one-row frozen point: row `i` of the frozen view set to `a`
+    /// (its component follows in a lane).
+    pub(crate) fn refresh_row(&mut self, i: usize, a: Animal) {
+        self.roster.sync_rows()[i] = a;
+    }
+
+    /// **Bodies back with the ids they had** (ECS-S8b, between ticks only, inside
+    /// [`Fauna::with_parts`]): a lifted body and its riders set down, or a raw placement. Their
+    /// rows go into the frozen roster at their ids, and the sync point that closes the edit gives
+    /// each its entity, with its side projection's entries. A lane takes only a new id above
+    /// every body's, so a body below them re-enters here.
+    pub(crate) fn reenter(&mut self, core: &mut FaunaCore, back: Vec<Animal>) {
+        if back.is_empty() {
+            return;
+        }
+        self.to_frozen(core);
+        let rows = self.roster.sync_rows();
+        for a in back {
+            match rows.binary_search_by_key(&a.id, |r| r.id) {
+                Ok(_) => panic!("an animal id is never reused: {} is already a body", a.id),
+                Err(at) => rows.insert(at, a),
+            }
+        }
+    }
+
+    fn rows_lane<R>(&mut self, core: &mut FaunaCore, read_only: bool, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let mut over = Overlay::default();
+        let mut store = Rows { rows: std::mem::take(self.roster.sync_rows()), read_only };
+        let out = {
+            let side = LiveSide::over(self.roster.side(), &mut over);
+            f(&mut Cx::new(core, &mut store, side))
+        };
+        *self.roster.sync_rows() = store.rows;
+        self.close_side(over);
+        out
+    }
+
+    /// A closed lane's side writes onto the bodies' components and the side projection
+    /// (`crate::side`'s module note).
+    fn close_side(&mut self, over: Overlay) {
+        if over.is_empty() {
+            return;
+        }
+        let mut home = Home { index: &self.index, query: &mut self.query };
+        let (table, homeless) = self.roster.side_sync();
+        over.apply(table, &mut home, homeless);
+    }
+
+    /// **Read the roster as the frozen view** (ECS-S6): the components gathered if they are
+    /// ahead, after which the two sides are equal ([`RosterSync::Fresh`]); otherwise the roster
+    /// is already current.
+    pub(crate) fn to_frozen(&mut self, _core: &mut FaunaCore) {
         if *self.sync == RosterSync::ComponentsAhead {
-            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather(core) });
+            cubarium_voxel::voxel_phase!(FaunaSync, { self.gather() });
             *self.sync = RosterSync::Fresh;
         }
     }
@@ -214,10 +275,10 @@ impl Bodies<'_, '_> {
     /// **The roster rebuilt from the components** (ECS-S8a: the components are the bodies'
     /// home): every listed body's component in [`IdIndex`] order, then the pending spawns.
     /// An unlisted body (removed or set aside since the barrier) has no row.
-    fn gather(&self, core: &mut FaunaCore) {
+    fn gather(&mut self) {
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathers, 1);
-        let rows = core.animals.sync_rows();
+        let rows = self.roster.sync_rows();
         rows.clear();
         for &(_, e) in &self.index.0 {
             if let Ok((_, body, listed, _)) = self.query.get(e)
@@ -229,52 +290,21 @@ impl Bodies<'_, '_> {
         rows.extend_from_slice(&self.pending.0);
     }
 
-    /// The roster rows into the components, in id order: each entity whose id has a row takes
-    /// it and is listed; one whose id has none is unlisted (a pending despawn). The rows past
-    /// the last entity's id are the pending spawns ([`Bodies::pending_from`]): they stay rows
-    /// until the barrier. A row without an entity below that id cannot happen (the drivers
-    /// reconcile before a tick, and ids only rise).
-    fn scatter(&mut self, core: &FaunaCore) {
-        #[cfg(feature = "profile")]
-        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaScatters, 1);
-        let rows = &core.animals;
-        let mut r = 0;
-        let mut orphans = 0;
-        for &(id, e) in &self.index.0 {
-            while r < rows.len() && rows[r].id < id {
-                orphans += 1;
-                r += 1;
-            }
-            let Ok((_, mut body, mut listed, _)) = self.query.get_mut(e) else {
-                continue;
-            };
-            if r < rows.len() && rows[r].id == id {
-                body.0 = rows[r];
-                if !listed.0 {
-                    listed.0 = true;
-                }
-                r += 1;
-            } else if listed.0 {
-                listed.0 = false;
-            }
-        }
-        debug_assert_eq!(orphans, 0, "a roster row without an entity below the pending spawns at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
-        debug_assert!(rows[r..].iter().all(|a| a.id >= self.pending_from()), "the pending spawns are the roster's tail");
-    }
-
     /// **The component-mode pass** (determinism rules 1, 2 and 5): `each` runs once per listed
-    /// body, on that body alone, reading only what it captured (frozen data: `&FaunaCore`, the
-    /// roster in it, the config). On the compute pool with `threads > 1` (`par_iter_mut`, which
-    /// needs the pool initialised and splits over the pool's own size, not `threads`), else
-    /// serially (`iter_mut`). What it [`Emit::push`]es comes back sorted by
-    /// `(body id, sequence)` whichever thread made it, for the caller's serial apply.
-    pub(crate) fn each_body<T, F>(&mut self, threads: usize, each: F) -> Vec<(u64, T)>
+    /// body, on that body alone, reading only frozen data: the frozen view it is handed (the
+    /// roster and the side projection beside `core`) and what it captured (the config). On the
+    /// compute pool with `threads > 1` (`par_iter_mut`, which needs the pool initialised and
+    /// splits over the pool's own size, not `threads`), else serially (`iter_mut`). What it
+    /// [`Emit::push`]es comes back sorted by `(body id, sequence)` whichever thread made it,
+    /// for the caller's serial apply.
+    pub(crate) fn each_body<T, F>(&mut self, core: &FaunaCore, threads: usize, each: F) -> Vec<(u64, T)>
     where
         T: Send,
-        F: Fn(&mut Animal, &mut Emit<'_, T>) + Send + Sync,
+        F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
     {
-        debug_assert_ne!(*self.sync, RosterSync::RosterAhead, "a component-mode pass over components behind the roster");
         *self.sync = RosterSync::ComponentsAhead;
+        let fz = See::frozen(core, &self.roster);
+        let fz = &fz;
         let mut out: Vec<(u64, u32, T)> = Vec::new();
         #[cfg(feature = "parallel")]
         let serial = threads <= 1;
@@ -286,7 +316,7 @@ impl Bodies<'_, '_> {
         if serial {
             for (id, mut body, listed, _) in self.query.iter_mut() {
                 if listed.0 {
-                    each(&mut body.0, &mut Emit { id: id.0, seq: 0, out: &mut out });
+                    each(fz, &mut body.0, &mut Emit { id: id.0, seq: 0, out: &mut out });
                 }
             }
         } else {
@@ -300,7 +330,7 @@ impl Bodies<'_, '_> {
                 let parts_ref = &parts;
                 self.query.par_iter_mut().for_each(move |(id, mut body, listed, _)| {
                     if listed.0 {
-                        parts_ref.scope(|local| each(&mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        parts_ref.scope(|local| each(fz, &mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
                     }
                 });
                 let mut parts = parts;
@@ -375,22 +405,24 @@ impl Bodies<'_, '_> {
     }
 
     /// **The observe pass** (plan §2 row 5): `each` once for each body of `ids` (id order,
-    /// distinct) that has an entity, with its mind's slot in its [`Brain`]; it reads only what
-    /// it captured (frozen data). On the compute pool with `threads > 1`
+    /// distinct) that has an entity, with its mind's slot in its [`Brain`]; it reads only frozen
+    /// data (the frozen view it is handed beside `core`). On the compute pool with `threads > 1`
     /// (`par_iter_many_unique_mut`, [`JOB_BATCHING`]), else serially in id order. What it
     /// pushes comes back sorted by `(body id, sequence)`, as [`Bodies::each_body`]'s does.
-    pub(crate) fn each_mind<T, F>(&mut self, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
+    pub(crate) fn each_mind<T, F>(&mut self, core: &FaunaCore, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
     where
         T: Send,
-        F: Fn(u64, &mut Option<Box<dyn crate::Controller>>, &mut Emit<'_, T>) + Send + Sync,
+        F: Fn(&See<'_>, u64, &mut Option<Box<dyn crate::Controller>>, &mut Emit<'_, T>) + Send + Sync,
     {
+        let fz = See::frozen(core, &self.roster);
+        let fz = &fz;
         let mut out: Vec<(u64, u32, T)> = Vec::new();
         if Self::serial(threads, ids.len()) {
             for &id in ids {
                 if let Some(e) = self.index.get(id)
                     && let Ok((_, mut brain)) = self.brains.get_mut(e)
                 {
-                    each(id, &mut brain.0, &mut Emit { id, seq: 0, out: &mut out });
+                    each(fz, id, &mut brain.0, &mut Emit { id, seq: 0, out: &mut out });
                 }
             }
         } else {
@@ -405,7 +437,7 @@ impl Bodies<'_, '_> {
                     .par_iter_many_unique_mut(entities)
                     .batching_strategy(JOB_BATCHING)
                     .for_each(move |(id, mut brain)| {
-                        parts_ref.scope(|local| each(id.0, &mut brain.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        parts_ref.scope(|local| each(fz, id.0, &mut brain.0, &mut Emit { id: id.0, seq: 0, out: local }));
                     });
                 let mut parts = parts;
                 parts.drain_into(&mut out);
@@ -416,57 +448,33 @@ impl Bodies<'_, '_> {
     }
 
     /// **A component-mode pass over some bodies** (the rules, plan §2 row 6): `each` once for
-    /// each listed body of `ids` (id order, distinct), handed the frozen core (whose roster is
-    /// the frozen copy of every body), its id and its own `Body` component to write in place.
-    /// Same determinism as [`Bodies::each_body`]: frozen reads only, outputs sorted by
-    /// `(body id, sequence)`.
+    /// each listed body of `ids` (id order, distinct), handed the frozen view (the roster and
+    /// the side projection beside `core`, the frozen copy of every body), its id and its own
+    /// `Body` and `Sides` components to write in place. Same determinism as
+    /// [`Bodies::each_body`]: frozen reads only, outputs sorted by `(body id, sequence)`.
     ///
-    /// **Its own sync, for these bodies only**: the roster is made current first
-    /// ([`Bodies::to_frozen`]: a gather if the components are ahead); when the roster was ahead,
-    /// each of these bodies takes its roster row into its component inside the pass, before
-    /// `each`; after the pass their components are gathered back into their rows. The roster
-    /// is current at the end, and the state says whether the other bodies' components are too
-    /// ([`RosterSync::Fresh`]) or left to the next full scatter ([`RosterSync::RosterAhead`]).
-    /// So a pass over the due bodies costs a copy of each of those in the pass and one after,
-    /// not two of the whole roster.
+    /// The roster is made current first ([`Bodies::to_frozen`]: a gather if the components are
+    /// ahead), and after the pass these bodies' components are gathered back into their rows
+    /// ([`Bodies::gather_rows`]), so the roster is current at the end and a pass over the due
+    /// bodies costs one copy of each of those, not of the whole roster. (Their side writes go
+    /// into the projection with [`Bodies::sides_back`].)
     pub(crate) fn each_lent<T, F>(&mut self, core: &mut FaunaCore, threads: usize, ids: &[u64], each: F) -> Vec<(u64, T)>
     where
         T: Send,
-        F: Fn(&FaunaCore, u64, &mut Animal, &mut Sides, &mut Emit<'_, T>) + Send + Sync,
+        F: Fn(&See<'_>, u64, &mut Animal, &mut Sides, &mut Emit<'_, T>) + Send + Sync,
     {
-        // After a gather (or when fresh) every component equals its row already.
-        let stale = *self.sync == RosterSync::RosterAhead;
         self.to_frozen(core);
-        // ECS-S7a: the side entries written since the last sync into their components, so each
-        // decision's own `Sides` is current; the table stays the frozen copy the pass reads.
-        cubarium_voxel::voxel_phase!(FaunaSync, { self.scatter_sides(core, false) });
         let mut out: Vec<(u64, u32, T)> = Vec::new();
         {
-            let fz: &FaunaCore = core;
-            // One body: its row into its component if the roster was ahead, then `each`.
-            let one = |id: u64, body: &mut Animal, listed: &mut Listed, sides: &mut Sides, out: &mut Emit<'_, T>| {
-                if stale {
-                    let Ok(r) = fz.animals.binary_search_by_key(&id, |a| a.id) else {
-                        if listed.0 {
-                            listed.0 = false;
-                        }
-                        return;
-                    };
-                    *body = fz.animals[r];
-                    if !listed.0 {
-                        listed.0 = true;
-                    }
-                }
-                if listed.0 {
-                    each(fz, id, body, sides, out);
-                }
-            };
+            let fz = See::frozen(core, &self.roster);
+            let fz = &fz;
             if Self::serial(threads, ids.len()) {
                 for &id in ids {
                     if let Some(e) = self.index.get(id)
-                        && let Ok((_, mut body, mut listed, mut sides)) = self.query.get_mut(e)
+                        && let Ok((_, mut body, listed, mut sides)) = self.query.get_mut(e)
+                        && listed.0
                     {
-                        one(id, &mut body.0, &mut listed, &mut sides, &mut Emit { id, seq: 0, out: &mut out });
+                        each(fz, id, &mut body.0, &mut sides, &mut Emit { id, seq: 0, out: &mut out });
                     }
                 }
             } else {
@@ -475,28 +483,30 @@ impl Bodies<'_, '_> {
                     let entities = self.entities_of(ids);
                     Self::init_pool(threads);
                     let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
-                    let one = &one;
+                    let each = &each;
                     let parts_ref = &parts;
                     self.query
                         .par_iter_many_unique_mut(entities)
                         .batching_strategy(JOB_BATCHING)
-                        .for_each(move |(id, mut body, mut listed, mut sides)| {
-                            parts_ref.scope(|local| one(id.0, &mut body.0, &mut listed, &mut sides, &mut Emit { id: id.0, seq: 0, out: local }));
+                        .for_each(move |(id, mut body, listed, mut sides)| {
+                            if listed.0 {
+                                parts_ref.scope(|local| each(fz, id.0, &mut body.0, &mut sides, &mut Emit { id: id.0, seq: 0, out: local }));
+                            }
                         });
                     let mut parts = parts;
                     parts.drain_into(&mut out);
                 }
             }
         }
-        cubarium_voxel::voxel_phase!(FaunaSync, { self.gather_rows(core, ids) });
+        cubarium_voxel::voxel_phase!(FaunaSync, { self.gather_rows(ids) });
         out.sort_unstable_by_key(|&(id, seq, _)| (id, seq));
         out.into_iter().map(|(id, _, t)| (id, t)).collect()
     }
 
     /// The listed components of `ids` (id order) into their roster rows: [`Bodies::gather`]
     /// for these bodies only, the same forward merge-join over the roster and [`IdIndex`].
-    fn gather_rows(&self, core: &mut FaunaCore, ids: &[u64]) {
-        let rows = core.animals.sync_rows();
+    fn gather_rows(&mut self, ids: &[u64]) {
+        let rows = self.roster.sync_rows();
         let index = &self.index.0;
         let (mut r, mut k) = (0, 0);
         for &id in ids {
@@ -520,31 +530,18 @@ impl Bodies<'_, '_> {
         }
     }
 
-    /// **The side sync's scatter** (ECS-S7a): every side entry written since the last sync into
-    /// its body's component, the dirty kinds only, in id order. An id with no entity is kept
-    /// dirty for the barrier, or with `prune` (the barrier, after the structural sync: every
-    /// roster row has an entity) dropped from the table — a body that had none, or none at all.
-    pub(crate) fn scatter_sides(&mut self, core: &mut FaunaCore, prune: bool) {
-        for (id, kinds) in core.side.take_dirty() {
-            match self.index.get(id).map(|e| self.query.get_mut(e)) {
-                Some(Ok((_, _, _, mut sides))) => sides.refresh(&core.side, id, kinds),
-                _ if prune => core.side.forget(id),
-                _ => core.side.remark(id, kinds),
-            }
-        }
-    }
-
     /// **The side sync's copy back** (ECS-S7a): after the rules pass, each decision's touched
-    /// kinds of its own component into the table, in id order (`back` is in id order), before
-    /// the claims. Unmarked: the components hold them.
-    pub(crate) fn sides_back(&self, core: &mut FaunaCore, back: &[(u64, Kinds)]) {
+    /// kinds of its own component into the side projection, in id order (`back` is in id order),
+    /// before the claims.
+    pub(crate) fn sides_back(&mut self, back: &[(u64, Kinds)]) {
         cubarium_voxel::voxel_phase!(FaunaSync, {
+            let (table, _) = self.roster.side_sync();
             for &(id, kinds) in back {
                 if kinds != 0
                     && let Some(e) = self.index.get(id)
                     && let Ok((_, _, _, sides)) = self.query.get(e)
                 {
-                    sides.back(&mut core.side, id, kinds);
+                    sides.back(table, id, kinds);
                 }
             }
         })
@@ -600,11 +597,6 @@ impl FaunaParam<'_, '_> {
         &self.core
     }
 
-    /// The roster handed to an out-of-tick writer ([`Bodies::to_roster`]).
-    pub(crate) fn to_roster(&mut self) {
-        self.bodies.to_roster(&mut self.core);
-    }
-
     /// [`Fauna::step_with`] on this world. The caller runs [`reconcile`] before and [`settle`]
     /// after (the Sim: `Sim::step` and the barrier).
     pub fn step_with(&mut self, world: &World, flora: &mut Flora, threads: usize) {
@@ -650,17 +642,48 @@ impl FaunaParam<'_, '_> {
 #[derive(Resource)]
 struct ParamCache(SystemState<FaunaParam<'static, 'static>>);
 
+/// Where a closing lane's side writes land (`crate::side::SideHome`): the entity's own
+/// [`Sides`], found through the id index.
+struct Home<'a, 'w, 's> {
+    index: &'a IdIndex,
+    query: &'a mut Query<'w, 's, (&'static AnimalId, &'static mut Body, &'static mut Listed, &'static mut Sides)>,
+}
+
+impl SideHome for Home<'_, '_, '_> {
+    fn with(&mut self, id: u64, f: &mut dyn FnMut(&mut Sides)) -> bool {
+        match self.index.get(id).map(|e| self.query.get_mut(e)) {
+            Some(Ok((_, _, _, mut sides))) => {
+                f(&mut sides);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The fast check: the entity set already matches the roster's ids.
+/// The barrier's structural half ([`settle`] without its prune): the components (and the
+/// pending spawns) into the roster, which is then the bodies, and an entity for each new body.
+/// A lane that adds a pending spawn leaves the components ahead, so a roster that is not
+/// behind already ends with them (the tick's last frozen point gathered them).
+fn sync_inner(world: &mut EcsWorld) {
+    with_param(world, |p| {
+        p.bodies.to_frozen(&mut p.core);
+        p.bodies.pending.0.clear();
+    });
+    reconcile_inner(world);
+}
+
 fn structure_matches(world: &EcsWorld) -> bool {
-    let rows = &world.resource::<FaunaCore>().animals;
+    let rows = &world.resource::<Roster>();
     let index = &world.resource::<IdIndex>().0;
-    index.len() == rows.len() && index.iter().zip(rows).all(|(&(id, _), a)| id == a.id)
+    index.len() == rows.len() && index.iter().zip(rows.iter()).all(|(&(id, _), a)| id == a.id)
 }
 
 /// **The structural sync**: spawn an entity for every roster row that has none (holding the
-/// row, listed) and despawn every entity whose id left the roster, then rebuild [`IdIndex`].
-/// Existing bodies' contents are left to the next scatter. Needs the whole world, so it runs
-/// only between ticks and at the barrier. Returns whether anything changed.
+/// row and its side projection, listed) and despawn every entity whose id left the roster, then
+/// rebuild [`IdIndex`]. Needs the whole world, so it runs only between ticks and at the
+/// barrier. Returns whether anything changed.
 pub fn reconcile(world: &mut EcsWorld) -> bool {
     cubarium_voxel::voxel_phase!(FaunaSync, { reconcile_inner(world) })
 }
@@ -671,7 +694,7 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
     }
     let old = std::mem::take(&mut world.resource_mut::<IdIndex>().0);
     let rows: Vec<(u64, Option<Animal>)> = {
-        let animals = &world.resource::<FaunaCore>().animals;
+        let animals = world.resource::<Roster>();
         let mut k = 0;
         animals
             .iter()
@@ -699,8 +722,9 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
                 k += 1;
             }
             Some(a) => {
-                // ECS-S7a: a new entity takes the side entries its id has in the table.
-                let sides = world.resource::<FaunaCore>().side.sides_of(id);
+                // ECS-S7a: a new entity takes the side entries its id has in the projection (a
+                // pending spawn's, written in a lane before it had an entity).
+                let sides = world.resource::<Roster>().side().sides_of(id);
                 let e = world.spawn((AnimalId(id), Body(a), Listed(true), sides)).id();
                 index.push((id, e));
             }
@@ -711,41 +735,52 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
         gone.push(id);
     }
     world.resource_mut::<IdIndex>().0 = index;
+    // ECS-S8b (S8a's open item): a body set aside (`FaunaCore::anchored_aside`, unlisted) is
+    // still a body; a sync point that finds it out of the roster has dropped its entity, and the
+    // lane that puts it back would find no component. Set aside and put back within one tick or
+    // one edit's lane.
+    debug_assert!(
+        {
+            let aside = &world.resource::<FaunaCore>().anchored_aside;
+            gone.iter().all(|id| !aside.iter().any(|a| a.id == *id))
+        },
+        "a sync point despawned a body set aside: {:?}",
+        gone
+    );
     // ECS-S7a: a despawned body's side state goes with it — its component with the entity, its
-    // table entries here.
-    let mut core = world.resource_mut::<FaunaCore>();
+    // projection's entries here.
+    let mut roster = world.resource_mut::<Roster>();
+    let (table, _) = roster.side_sync();
     for id in gone {
-        core.side.forget(id);
+        table.forget(id);
     }
     true
 }
 
-/// **The barrier** (`Settle`): the components gathered if they are ahead, the entity set
-/// reconciled with the roster ([`reconcile`]), then the roster scattered into every body, so
-/// the two are equal at the end of the tick ([`RosterSync::Fresh`]).
+/// **The barrier** (`Settle`): the components gathered if they are ahead, then the entity set
+/// reconciled with the roster ([`reconcile`]), so the two are equal at the end of the tick
+/// ([`RosterSync::Fresh`]), and the side entries of every id written without an entity that
+/// still has none pruned.
 pub fn settle(world: &mut EcsWorld) {
     cubarium_voxel::voxel_phase!(FaunaSync, { settle_inner(world) });
 }
 
 fn settle_inner(world: &mut EcsWorld) {
-    // ECS-S8a: the components (and the pending spawns) into the roster, which is then the
-    // bodies: no scatter after, unless a `&mut Fauna` wrote the roster. A lane that adds a
-    // pending spawn leaves the components ahead, so a roster that is not behind already ends
-    // with them (the tick's last frozen point gathered them).
-    with_param(world, |p| {
-        p.bodies.to_frozen(&mut p.core);
-        p.bodies.pending.0.clear();
-    });
-    reconcile_inner(world);
-    if *world.resource::<RosterSync>() != RosterSync::Fresh {
-        with_param(world, |p| {
-            p.bodies.scatter(&p.core);
-            *p.bodies.sync = RosterSync::Fresh;
-        });
+    sync_inner(world);
+    // ECS-S8b: a lane's side writes for an id with no entity (a pending spawn's went with it
+    // into its new entity above) — an id with none now has no body, and its entries go.
+    let homeless = std::mem::take(world.resource_mut::<Roster>().side_sync().1);
+    if !homeless.is_empty() {
+        let gone: Vec<u64> = {
+            let index = world.resource::<IdIndex>();
+            homeless.into_iter().filter(|&id| index.get(id).is_none()).collect()
+        };
+        let mut roster = world.resource_mut::<Roster>();
+        let (table, _) = roster.side_sync();
+        for id in gone {
+            table.forget(id);
+        }
     }
-    // ECS-S7a: the side entries written since the last sync into their components; an id
-    // without an entity now has no body, and its entries go.
-    with_param(world, |p| p.bodies.scatter_sides(&mut p.core, true));
 }
 
 /// Run `f` on the world's [`FaunaParam`], through the cached state.
@@ -756,19 +791,18 @@ pub(crate) fn with_param<R>(world: &mut EcsWorld, f: impl FnOnce(&mut FaunaParam
     })
 }
 
-/// **A new owner's world** around `core`: one entity per roster row, in id order, the index,
-/// the sync state and the parameter cache.
-pub(crate) fn world_of(core: FaunaCore) -> EcsWorld {
+/// **A new owner's world** around `core` and the bodies `roster` holds: one entity per row, in id
+/// order, with its side state from the roster's projection; the index, the sync state and the
+/// parameter cache.
+pub(crate) fn world_of(core: FaunaCore, roster: Roster) -> EcsWorld {
     let mut world = EcsWorld::new();
-    let mut core = core;
-    // ECS-S7a: each body's side state from the table, which is then current (nothing dirty).
-    let _ = core.side.take_dirty();
     let bodies: Vec<(AnimalId, Body, Listed, Sides)> =
-        core.animals.iter().map(|a| (AnimalId(a.id), Body(*a), Listed(true), core.side.sides_of(a.id))).collect();
-    let ids: Vec<u64> = core.animals.iter().map(|a| a.id).collect();
+        roster.iter().map(|a| (AnimalId(a.id), Body(*a), Listed(true), roster.side().sides_of(a.id))).collect();
+    let ids: Vec<u64> = roster.iter().map(|a| a.id).collect();
     let entities: Vec<Entity> = world.spawn_batch(bodies).collect();
     world.insert_resource(IdIndex(ids.into_iter().zip(entities).collect()));
     world.insert_resource(core);
+    world.insert_resource(roster);
     world.insert_resource(RosterSync::Fresh);
     world.insert_resource(Pending::default());
     let cache = ParamCache(SystemState::new(&mut world));
@@ -794,8 +828,9 @@ impl Fauna {
         &self.ecs
     }
 
-    /// The owner's world, mutably. A write to [`FaunaCore`]'s roster through it is not seen
-    /// by the sync: write through `&mut Fauna` (which marks the roster ahead) instead.
+    /// The owner's world, mutably. The bodies are written through a lane ([`Fauna::lane`],
+    /// [`Fauna::body_mut`]), which keeps the frozen roster current; a write to a [`Body`]
+    /// through the world directly is not seen by it.
     pub fn ecs_mut(&mut self) -> &mut EcsWorld {
         &mut self.ecs
     }
@@ -805,44 +840,34 @@ impl Fauna {
         reconcile(&mut self.ecs)
     }
 
-    /// ECS-S2, for tests: `f` on the core and the bodies as one stage would have them (the
-    /// structure reconciled first), then the roster handed back ([`Bodies::to_roster`]), so
-    /// the test reads and writes it.
-    #[cfg(test)]
-    pub(crate) fn in_stage<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
-        reconcile(&mut self.ecs);
-        with_param(&mut self.ecs, |p| {
-            let r = f(&mut p.core, &mut p.bodies);
-            p.bodies.to_roster(&mut p.core);
-            r
-        })
-    }
-
     /// The barrier ([`settle`]): what a driver runs after a tick.
     pub fn settle(&mut self) {
         settle(&mut self.ecs)
     }
 
+    /// **An edit between ticks** (ECS-S8b): `f` in a lane over the components
+    /// ([`Bodies::lane`]: the bodies, their side state, the core) inside [`Fauna::with_parts`],
+    /// so the frozen roster holds what it wrote when it returns. A tool's edit, a test's write.
+    pub(crate) fn lane<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        self.with_parts(|core, bodies| bodies.lane(core, f))
+    }
+
     /// ECS-S3: run one stage `f` on this layer's core and bodies, between the structural sync
-    /// ([`reconcile`]) and the barrier ([`settle`]): a stage run outside a tick (the dry
-    /// teachers' copy, tests).
+    /// ([`reconcile`]) and the barrier's structural half (the roster gathered, an entity for each
+    /// new body): a stage run outside a tick (the dry teachers' copy, an edit, tests). ECS-S8b:
+    /// not the barrier's prune — side state written for an id with no body stays until the
+    /// barrier ([`Fauna::settle`]), as a write between ticks to the side table did (ECS-S7).
     pub(crate) fn with_parts<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
         reconcile(&mut self.ecs);
         let out = with_param(&mut self.ecs, |p| f(&mut p.core, &mut p.bodies));
-        settle(&mut self.ecs);
+        cubarium_voxel::voxel_phase!(FaunaSync, { sync_inner(&mut self.ecs) });
         out
-    }
-
-    /// ECS-S3: the core out of its owner (after the barrier, so the roster is current).
-    pub(crate) fn into_core(mut self) -> FaunaCore {
-        settle(&mut self.ecs);
-        self.ecs.remove_resource::<FaunaCore>().expect("the owner's world holds its core")
     }
 
     /// Run one stage function on the owner's core and bodies (tests): the entity set
     /// reconciled with the roster first ([`reconcile`]); the stage syncs the bodies itself, and
-    /// the roster is gathered after (ECS-S8a: a stage ends with the components ahead), so the
-    /// test reads what it wrote.
+    /// the roster is gathered after (a stage ends with the components ahead), so the test reads
+    /// what it wrote. No barrier: a stage's pending spawns and removals stay pending.
     #[cfg(test)]
     pub(crate) fn with_bodies<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
         reconcile(&mut self.ecs);
@@ -853,14 +878,21 @@ impl Fauna {
         })
     }
 
-    /// ECS-S7a: whether every body's side component holds its table entries, and the table has
-    /// no entry of an id without a body — the end-of-tick invariant of the side state.
+    /// [`Fauna::with_bodies`] (ECS-S2's name for it).
+    #[cfg(test)]
+    pub(crate) fn in_stage<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        self.with_bodies(f)
+    }
+
+    /// ECS-S7a: whether every body's side component holds its projection's entries, and the
+    /// projection has no entry of an id without a body — the end-of-tick invariant of the side
+    /// state.
     pub fn sides_agree(&mut self) -> bool {
         let mut q = self.ecs.query::<(&AnimalId, &Sides)>();
         let index = self.ecs.resource::<IdIndex>().0.clone();
-        let core = self.core();
-        let comps = index.iter().all(|&(id, e)| q.get(&self.ecs, e).is_ok_and(|(_, s)| s.agrees(&core.side, id)));
-        let ids: std::collections::BTreeSet<u64> = core.side.ids().collect();
+        let table = self.ecs.resource::<Roster>().side();
+        let comps = index.iter().all(|&(id, e)| q.get(&self.ecs, e).is_ok_and(|(_, s)| s.agrees(table, id)));
+        let ids: std::collections::BTreeSet<u64> = table.ids().collect();
         comps && ids.iter().all(|&id| index.binary_search_by_key(&id, |&(k, _)| k).is_ok())
     }
 
@@ -868,9 +900,9 @@ impl Fauna {
     /// entity set is the roster's ids — the end-of-tick invariant.
     pub fn bodies_agree(&mut self) -> bool {
         let bodies = bodies_of(&mut self.ecs);
-        let rows = &self.core().animals;
+        let rows = self.ecs.resource::<Roster>();
         bodies.len() == rows.len()
-            && bodies.iter().zip(rows).all(|((id, b, listed), a)| *listed && *id == a.id && same(b, a))
+            && bodies.iter().zip(rows.iter()).all(|((id, b, listed), a)| *listed && *id == a.id && same(b, a))
     }
 }
 

@@ -184,7 +184,7 @@ fn note_kin(fauna: &(impl crate::live::AsSee + ?Sized), a: &mut Animal) {
     let fauna = &fauna.see();
     use crate::perception::{SIGHT, class, posture};
     let id = a.id;
-    let Some(p) = fauna.side.percepts.get(&id) else { return };
+    let Some(p) = fauna.side.percepts().get(&id) else { return };
     let seen = p
         .tracks()
         .iter()
@@ -202,10 +202,10 @@ fn note_kin(fauna: &(impl crate::live::AsSee + ?Sized), a: &mut Animal) {
 /// Keyed draws (`seed`, the body, the tick) keep it stateless across a save. Returns whether a
 /// deep bout began this tick (for a lineage without light rest: whether it fell asleep).
 #[cfg(test)]
-pub(crate) fn step(fauna: &mut crate::FaunaCore, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
-    let mut a = fauna.animals[i];
-    let began = step_body(fauna, &mut a, f, was_asleep, seed);
-    fauna.animals[i] = a;
+pub(crate) fn step(fauna: &mut crate::Fauna, i: usize, f: Founder, was_asleep: bool, seed: u64) -> bool {
+    let mut a = fauna.roster()[i];
+    let began = step_body(&*fauna, &mut a, f, was_asleep, seed);
+    *fauna.body_mut(a.id) = a;
     began
 }
 

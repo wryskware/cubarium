@@ -31,9 +31,10 @@ fn awake(mut c: FaunaConfig) -> FaunaConfig {
 fn hold_tick(fauna: &mut Fauna, world: &World, flora: &mut Flora, id: u64, forward: f64) -> f64 {
     let f = animal(fauna, id).founder.expect("a founder");
     let cad = f.manifest().cadence_ticks().max(3);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.age_ticks = 10 * cad + 1;
     a.founder_state.held = Actions { forward, turn: 0.0, feed: 0.0 };
+    drop(a);
     fauna.step_with(world, flora, 1);
     animal(fauna, id).speed_m_s
 }

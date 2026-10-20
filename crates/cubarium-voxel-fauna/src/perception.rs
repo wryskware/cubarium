@@ -59,7 +59,7 @@ use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
-use crate::{Animal, FaunaCore, FaunaConfig, Founder, SenseTable};
+use crate::{Animal, FaunaConfig, Founder, SenseTable};
 
 /// The modality bits of a [`Track::modes`].
 pub const SIGHT: u8 = 1;
@@ -641,7 +641,7 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
     let mut out: Vec<Track> = Vec::new();
     // S2: head down between scans, it sees a fraction of its range.
     let now = fauna.tick;
-    let sight_scale = if fauna.side.percepts.get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
+    let sight_scale = if fauna.side.percepts().get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
     // SP-FOLLOW: a dependent young weighs its mother over its kin cap
     // ([`crate::nurse::weighs_as_mother`]); `None` when it has none to weigh, or once weighed.
     let mut mother = crate::mother_body(b).filter(|&m| crate::nurse::weighs_as_mother(fauna, i, m) && cand.iter().any(|c| c.1 == m));
@@ -676,7 +676,7 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
 /// (flees or bolts), else 1.
 pub(crate) fn run_noise(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, now: u64) -> f64 {
     let fauna = &fauna.see();
-    let running = fauna.side.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+    let running = fauna.side.percepts().get(&o.id).is_some_and(|p| p.vigil.running(now));
     match o.founder {
         Some(f) if running => fauna.config.founder(f).vigilance.run_noise,
         _ => 1.0,
@@ -738,7 +738,7 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
 /// **The core's remote pass** for the tick (module note): every awake, free body of a live
 /// lineage whose id falls on this tick of the stagger senses; the records are written in
 /// body order. (The records of the dead go at the barrier, with their entities: ECS-S7a.)
-pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
+pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaRemote);
     let stagger = fauna.config.perception.stagger_ticks();
@@ -761,7 +761,8 @@ pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: 
     let day = is_day(&fauna.config, clock_on, daylight);
     let bins = Bins::build(fauna, view);
     let results: Vec<(usize, Vec<Track>, Cost)> = {
-        let fauna: &FaunaCore = fauna;
+        let fz = crate::live::AsSee::see(fauna);
+        let fauna = &fz;
         let bins = &bins;
         let one = move |i: usize| {
             let mut cost = Cost::default();
@@ -793,6 +794,12 @@ pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: 
         l.percept_pairs += cost.pairs;
         l.percept_ray_cells += cost.cells;
     }
+}
+
+/// [`sense_pass`] between ticks (tests): the remote pass over the owner's bodies, in a lane.
+#[cfg(test)]
+pub(crate) fn sense_pass_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
+    fauna.lane(|cx| sense_pass(cx, view, clock_on, daylight, threads));
 }
 
 /// What a reflex is about to read of its record ([`refresh`]).

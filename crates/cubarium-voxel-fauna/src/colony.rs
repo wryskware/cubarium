@@ -1227,7 +1227,7 @@ pub(crate) fn bury(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Anima
 /// **World founding** ([`Fauna::found_colonies`], [`crate::Founding::PerHost`], plan §4): a
 /// colony of `world_found_workers` on every crowned vaulttree, then on every big vine (the
 /// leafiest first) with no nest within `forage_m` of its root. How many were founded.
-pub(crate) fn found(fauna: &mut FaunaCore, world: &World, flora: &Flora) -> usize {
+pub(crate) fn found(fauna: &mut crate::Fauna, world: &World, flora: &Flora) -> usize {
     let t = fauna.config.colony;
     let c = world.config();
     let v = c.voxel_m;
@@ -1240,8 +1240,8 @@ pub(crate) fn found(fauna: &mut FaunaCore, world: &World, flora: &Flora) -> usiz
         vine(&a.0).cmp(&vine(&b.0)).then(if vine(&a.0) { b.2.total_cmp(&a.2) } else { std::cmp::Ordering::Equal }).then(a.0.cmp(&b.0))
     });
     let mut guarded: BTreeSet<LarvaHost> =
-        fauna.animals.iter().filter(|a| is_colony(a)).filter_map(|a| a.anchor.map(|x| x.host)).collect();
-    let mut nests: Vec<Site> = fauna.animals.iter().filter(|a| is_colony(a)).map(|a| a.site).collect();
+        fauna.roster().iter().filter(|a| is_colony(a)).filter_map(|a| a.anchor.map(|x| x.host)).collect();
+    let mut nests: Vec<Site> = fauna.roster().iter().filter(|a| is_colony(a)).map(|a| a.site).collect();
     let mut n = 0;
     for (host, site, _) in cands {
         if guarded.contains(&host) {

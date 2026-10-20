@@ -50,7 +50,7 @@ fn places() -> Vec<(Vec<u32>, std::ops::RangeInclusive<u32>, (f64, f64), &'stati
 }
 
 fn put(fauna: &mut Fauna, id: u64, col: u32, row: u32) {
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    let mut a = fauna.body_mut(id);
     a.site = Site { x: col, y: SURFACE_Y, z: row };
     a.pose.x = (f64::from(col) + 0.5) * V;
     a.pose.z = (f64::from(row) + 0.5) * V;
@@ -84,12 +84,12 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
         let mut fauna = Fauna::new(c);
         fauna.set_births_enabled(false);
         assert!(fauna.apply(&world, Command::IntroduceFounder { x: 12, z: 8, founder: Founder::Lanternjaw, stores: StartingStores::HUNGRY, heading_rad: 0.0 }));
-        let id = fauna.animals.last().unwrap().id;
+        let id = fauna.animals().last().unwrap().id;
         put(&mut fauna, id, 12, 8);
         let y_m = crate::surface_m(SURFACE_Y, V);
         let beacon = Beacon { kind: BeaconKind::Flower, x: flower.0, z: flower.1, y_m, sky: 1.0, power: 1.0, moving: false, body: 0 };
         fauna.beacons.fixed(&world.view(), &flora.view(), vec![beacon]);
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
         let view = world.view();
         let r = fauna.lane(|cx| route_from(cx, i, &view)).expect("a route field");
         // The old pick's candidates: every field node on the flower's light (all of them here).
@@ -103,7 +103,7 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
         if what == "seam" {
             assert!(r.graph.faces[want].x > W / 2, "{what}: fixture: the nearest node across the seam ({:?})", r.graph.faces[want]);
         }
-        let a = fauna.animals[i];
+        let a = fauna.animals()[i];
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, flower.0, flower.1, f64::from(W) * V);
         assert!(dx.hypot(dz) > 4.0 * dstar, "fixture: the lanternjaw is not beside the flower");
         for (radius, found) in [(dstar, true), (under(dstar), false)] {
@@ -112,8 +112,8 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
             let got = f.lane(|cx| flower_ambush(cx, i, &view));
             if found {
                 assert!(got.is_some_and(|act| act.forward != 0.0 || act.turn != 0.0), "{what}: radius {radius}: a travel toward the goal");
-                assert_eq!(f.animals[i].hunt.mode, HuntMode::Travel, "{what}");
-                assert_eq!(f.animals[i].hunt.patch, r.graph.centre(want), "{what}: the goal is the old pick's node {:?}", r.graph.faces[want]);
+                assert_eq!(f.animals()[i].hunt.mode, HuntMode::Travel, "{what}");
+                assert_eq!(f.animals()[i].hunt.patch, r.graph.centre(want), "{what}: the goal is the old pick's node {:?}", r.graph.faces[want]);
             } else {
                 assert_eq!(got, None, "{what}: radius {radius} under the nearest node: no goal");
             }
@@ -139,9 +139,9 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
         let mut fauna = Fauna::new(c);
         fauna.set_births_enabled(false);
         assert!(fauna.apply(&world, Command::IntroduceFounder { x: 12, z: 8, founder: SP, stores: StartingStores::HUNGRY, heading_rad: 0.0 }));
-        let sp = fauna.animals.last().unwrap().id;
+        let sp = fauna.animals().last().unwrap().id;
         put(&mut fauna, sp, 12, 8);
-        fauna.animals.iter_mut().find(|a| a.id == sp).unwrap().eating = true;
+        fauna.try_body_mut(sp).unwrap().eating = true;
         fauna.tick = 10;
         let y_m = crate::surface_m(SURFACE_Y, V);
         let mut tracks = Vec::new();
@@ -149,20 +149,22 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
             // The body itself in open air elsewhere (the block fills the target's column); the
             // foray reads where it was sensed.
             assert!(fauna.apply(&world, Command::IntroduceAloft { pose: Pose { x: 10.0, z: 2.0, heading_rad: 0.0, y_m }, founder: BW, stores: StartingStores::FULL }));
-            let bw = fauna.animals.last().unwrap().id;
+            let bw = fauna.animals().last().unwrap().id;
             tracks.push(crate::Track { known: true, id: bw, lineage: BW.index() as u8, modes: crate::perception::SIGHT, x: target.0, z: target.1, y_m, tick: fauna.tick, ..Default::default() });
         }
-        let p = fauna.side.percepts.entry(sp).or_default();
-        p.n = tracks.len() as u8;
-        p.tracks[..tracks.len()].copy_from_slice(&tracks);
-        let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(sp).or_default();
+            p.n = tracks.len() as u8;
+            p.tracks[..tracks.len()].copy_from_slice(&tracks);
+        });
+        let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
         let view = world.view();
         let r = fauna.lane(|cx| route_from(cx, i, &view)).expect("a route field");
         // Every field node is on the floor, level with the target (dy = 0).
         let dstar = r.field.keys().map(|&j| dist(&r.graph, target, j)).fold(f64::INFINITY, f64::min);
         assert!(dstar > V && dstar < 5.0, "{what}: fixture: the nearest node off the target's column ({dstar} m)");
         let phys = *fauna.config.founder(SP);
-        let len = phys.body_at(fauna.animals[i].body).length_m;
+        let len = phys.body_at(fauna.animals()[i].body).length_m;
         // The reach `(jaw + strike) × length` set to the least value the product reaches at
         // or over `dstar` (the node exactly at the reach, to a few ulps), and the greatest
         // under it.
@@ -185,8 +187,8 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
             let got = f.lane(|cx| catch_foray(cx, i, &view, &fv));
             if found {
                 assert!(got.is_some(), "{what}: reach {reach}: a foray toward the node exactly at it");
-                assert_eq!(f.animals[i].hunt.mode, HuntMode::Travel);
-                assert_eq!(f.animals[i].hunt.patch, target);
+                assert_eq!(f.animals()[i].hunt.mode, HuntMode::Travel);
+                assert_eq!(f.animals()[i].hunt.patch, target);
             } else {
                 assert_eq!(got, None, "{what}: reach {reach} under the nearest node: no goal");
             }

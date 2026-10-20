@@ -111,7 +111,7 @@ fn pack(fauna: &mut Fauna, world: &World, stores: StartingStores, hungry: bool, 
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores, heading_rad: heading }));
     let teachers = fauna.config.teachers;
     let breeder = fauna.packs()[0].breeder;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_by_key(|&id| Some(id) != breeder);
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -140,20 +140,20 @@ fn table(fauna: &Fauna) -> crate::SenseTable {
 
 /// The index of body `id`.
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// One remote sensing for every live body now.
 fn sense_now(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    crate::perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 /// What the pack's first member knows of `prey` now (its own sensing or a packmate's within
 /// its hearing): the modality mask, `None` when it knows nothing of it.
 fn sensed(fauna: &mut Fauna, world: &World, prey: u64) -> Option<u8> {
     sense_now(fauna, world);
-    let members: Vec<usize> = fauna.animals.iter().enumerate().filter(|(_, a)| a.founder == Some(CH)).map(|(i, _)| i).collect();
+    let members: Vec<usize> = fauna.animals().iter().enumerate().filter(|(_, a)| a.founder == Some(CH)).map(|(i, _)| i).collect();
     members.into_iter().find_map(|i| crate::pack::known(fauna, i, RING).into_iter().find(|t| t.id == prey).map(|t| t.modes))
 }
 
@@ -161,12 +161,13 @@ fn sensed(fauna: &mut Fauna, world: &World, prey: u64) -> Option<u8> {
 /// off: a sated body (the latch goes on only at a low stomach).
 fn fill_stomach(fauna: &mut Fauna, id: u64) {
     let k = fauna.config.founder(CH).gut.capacity(animal(fauna, id).body);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     let old = a.stomach.total();
     let new = cubarium_voxel_flora::Taken { organic: k, mineral: 0.05 * k, energy: 2.0 * k };
     a.stomach = crate::Stomach::default();
     a.stomach.pools[crate::Food::Carrion.index()] = new;
     a.eating = false;
+    drop(a);
     let l = &mut fauna.ledger;
     l.introduced_organic_in += new.organic - old.organic;
     l.introduced_mineral_in += new.mineral - old.mineral;
@@ -399,7 +400,7 @@ fn a_perched_bellwing_in_reach_is_takeable_and_one_out_of_reach_is_not() {
     let mut takeable = Vec::new();
     for lift in [0.5 * band, band + 1.0] {
         {
-            let a = animal_mut(&mut fauna, bw);
+            let mut a = animal_mut(&mut fauna, bw);
             a.mobility.mode = crate::MobilityMode::Perched;
             a.pose.y_m = SURFACE_M + lift;
         }
@@ -506,7 +507,7 @@ fn grazer(fauna: &mut Fauna, world: &World, x: f64, z: f64, fraction: f64, hunke
     drive(fauna, id, 0.0, false);
     if hunkered {
         animal_mut(fauna, id).hunkered = true;
-        fauna.side.percepts.entry(id).or_default().vigil.hunkered = true;
+        fauna.side_mut(|s| { s.percepts.entry(id).or_default().vigil.hunkered = true; });
     }
     id
 }
@@ -555,7 +556,7 @@ fn a_pack_breaks_off_a_test_on_a_defended_target() {
     grazer(&mut fauna, &world, x + 0.4, LANE_Z - 0.8, 1.0, true);
     grazer(&mut fauna, &world, x + 0.4, LANE_Z + 0.8, 1.0, true);
     animal_mut(&mut fauna, prey).hunkered = true;
-    fauna.side.percepts.entry(prey).or_default().vigil.hunkered = true;
+    fauna.side_mut(|s| { s.percepts.entry(prey).or_default().vigil.hunkered = true; });
     let before = fauna.ledger.pack_break_offs;
     let dropped = step_until(&mut fauna, &world, &mut flora, give_up, |f| f.packs()[0].target != Some(prey));
     assert!(dropped.is_some_and(|t| t < give_up / 2), "dropped in {dropped:?} ticks (give-up {give_up})");
@@ -580,7 +581,7 @@ fn a_hovering_bellwing_above_reach_is_never_committed_to() {
     for _ in 0..400 {
         place(&mut fauna, bw, 4.5, LANE_Z, WEST);
         {
-            let a = animal_mut(&mut fauna, bw);
+            let mut a = animal_mut(&mut fauna, bw);
             a.mobility.mode = crate::MobilityMode::Fly;
             a.pose.y_m = SURFACE_M + band + 0.5;
         }

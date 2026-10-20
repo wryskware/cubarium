@@ -482,7 +482,7 @@ fn the_larva_stand_goal_is_the_old_walks_choice_across_the_wrap() {
         let mut fauna = Fauna::new(cfg);
         let pose = Pose { x: px, z: 8.5 * V, heading_rad: 0.0, y_m: 1.25 };
         assert!(fauna.apply(&world, Command::IntroduceAloft { pose, founder: BW, stores: StartingStores::FULL }));
-        let i = fauna.animals.len() - 1;
+        let i = fauna.animals().len() - 1;
         let goal = crate::step::larva_goal(&mut fauna, i, &world.view(), &flora).expect("a host in range");
         assert_eq!(goal_stand(&flora, goal), id_at(want), "trees at {a} and {b}, bellwing at {px} m: {goal:?}");
     }

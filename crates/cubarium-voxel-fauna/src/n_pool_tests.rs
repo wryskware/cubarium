@@ -58,9 +58,9 @@ fn grazer(fauna: &mut Fauna, world: &World, x: i64, reserve: f64) -> usize {
             heading_rad: 0.0,
         }
     ));
-    let i = fauna.animals.len() - 1;
-    assert_eq!(fauna.animals[i].fuel, 0.0, "a case starts without fuel");
-    assert_eq!(fauna.animals[i].n_pool, 0.0, "and with an empty pool");
+    let i = fauna.animals().len() - 1;
+    assert_eq!(fauna.animals()[i].fuel, 0.0, "a case starts without fuel");
+    assert_eq!(fauna.animals()[i].n_pool, 0.0, "and with an empty pool");
     i
 }
 
@@ -70,13 +70,13 @@ fn bite(fauna: &mut Fauna, i: usize, t: Taken, y: f64, d: f64) -> f64 {
     fauna.ledger.introduced_organic_in += t.organic;
     fauna.ledger.introduced_mineral_in += t.mineral;
     fauna.ledger.introduced_energy_in += t.energy;
-    let sc = super::body::effective_config(&fauna.config, &fauna.animals[i]);
+    let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     fauna.lane(|cx| assimilate_food(cx, i, &sc, t, y, d))
 }
 
 /// The pool emptied into the gut, as its decay empties it: mineral only moves.
 fn empty_pool(fauna: &mut Fauna, i: usize) {
-    let a = &mut fauna.animals[i];
+    let mut a = fauna.body_mut(fauna.animals()[i].id);
     a.gut.mineral += a.n_pool;
     a.n_pool = 0.0;
 }
@@ -132,8 +132,8 @@ fn an_n_rich_then_a_carbon_rich_bite_build_more_together_than_apart() {
     let r = bite(&mut fauna, alone_rich, rich.0, rich.1, rich.2);
     let alone_poor = grazer(&mut fauna, &world, 2, 0.1);
     let p = bite(&mut fauna, alone_poor, poor.0, poor.1, poor.2);
-    assert!(fauna.animals[alone_rich].n_pool > 0.0, "the N-rich bite leaves N its carbon cannot match");
-    assert_eq!(fauna.animals[alone_poor].n_pool, 0.0, "the N-poor bite's N is all built");
+    assert!(fauna.animals()[alone_rich].n_pool > 0.0, "the N-rich bite leaves N its carbon cannot match");
+    assert_eq!(fauna.animals()[alone_poor].n_pool, 0.0, "the N-poor bite's N is all built");
 
     let together = grazer(&mut fauna, &world, 3, 0.1);
     let t = bite(&mut fauna, together, rich.0, rich.1, rich.2) + bite(&mut fauna, together, poor.0, poor.1, poor.2);
@@ -157,12 +157,12 @@ fn pool_n_builds_with_stored_fuel_as_far_as_it_funds() {
     let i = grazer(&mut fauna, &world, 2, 0.1);
     // Fuel from a mineral-free bite.
     bite(&mut fauna, i, Taken { organic: 1e-3, mineral: 0.0, energy: 1e-3 }, 0.9, 1.0);
-    let fueled = fauna.animals[i];
+    let fueled = fauna.animals()[i];
     assert!(fueled.fuel > 0.0 && fueled.n_pool == 0.0);
     // Protein N with almost no carbon of its own.
     let m = 1e-6;
     let placed = bite(&mut fauna, i, Taken { organic: 1e-12, mineral: m, energy: 1e-12 }, 0.5, 1.0);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert!(placed > 0.0, "the fuel's carbon builds with the pool's N");
     assert!(placed * n <= m * (1.0 + 1e-12), "never more than the N funds");
     assert!(a.fuel < fueled.fuel, "out of the fuel");
@@ -182,7 +182,7 @@ fn at_equal_n_eaten_a_more_digestible_food_puts_more_n_in_the_pool() {
     let t = Taken { organic: 1e-4, mineral: 4e-6, energy: 1e-4 };
     assert_eq!(bite(&mut fauna, hi, t, 0.5, 0.9), 0.0);
     assert_eq!(bite(&mut fauna, lo, t, 0.5, 0.5), 0.0);
-    let (h, l) = (fauna.animals[hi], fauna.animals[lo]);
+    let (h, l) = (fauna.animals()[hi], fauna.animals()[lo]);
     assert!(h.n_pool > l.n_pool, "{} against {}", h.n_pool, l.n_pool);
     assert!(h.gut.mineral < l.gut.mineral);
     assert_fauna_closes(&fauna, "after the two bites");
@@ -203,18 +203,18 @@ fn pool_n_not_built_leaves_through_the_gut_as_dung_and_the_ledgers_balance() {
     let i = grazer(&mut fauna, &world, 2, 1.0);
     let t = Taken { organic: 1e-4, mineral: 4e-6, energy: 1e-4 };
     bite(&mut fauna, i, t, 0.5, 1.0);
-    let held = fauna.animals[i].n_pool;
+    let held = fauna.animals()[i].n_pool;
     assert!(held > 0.0);
     let deposited_before = fauna.ledger.deposited_mineral_out;
     // Ten half-lives, then on to the next void.
     let ticks = (10.0 * half_life / DT).ceil() as u64;
     let period = (fauna.config.life.gut_void_s / DT).round() as u64;
     let mut k = 0;
-    while k < ticks || fauna.animals[i].age_ticks % period != 0 {
+    while k < ticks || fauna.animals()[i].age_ticks % period != 0 {
         fauna.step(&world, &mut flora);
         k += 1;
     }
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert!(a.n_pool <= held * 0.5f64.powi(9), "the pool decayed: {} of {held}", a.n_pool);
     assert!(
         fauna.ledger.deposited_mineral_out - deposited_before >= (held - a.n_pool) * (1.0 - 1e-9),
@@ -230,11 +230,11 @@ fn the_pool_is_held_to_its_cap_and_the_overflow_goes_to_the_gut() {
     let world = plain(6);
     let mut fauna = Fauna::new(config_with(|s| s.n_pool_cap = 1e-4));
     let i = grazer(&mut fauna, &world, 2, 1.0);
-    let sc = super::body::effective_config(&fauna.config, &fauna.animals[i]);
+    let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     bite(&mut fauna, i, Taken { organic: 1e-4, mineral: 4e-5, energy: 1e-4 }, 0.5, 1.0);
-    let before = fauna.animals[i];
+    let before = fauna.animals()[i];
     fauna.in_stage(|c, b| n_pool_step(c, b, 1));
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     let cap = sc.n_pool_cap * sc.n_tissue * a.body;
     assert!(before.n_pool > cap && a.n_pool <= cap * (1.0 + 1e-12));
     assert!((a.gut.mineral - before.gut.mineral - (before.n_pool - a.n_pool)).abs() <= 1e-18);
@@ -272,11 +272,11 @@ fn a_save_load_round_trip_keeps_the_pool() {
     let mut fauna = Fauna::new(config_with(|_| {}));
     let i = grazer(&mut fauna, &world, 2, 1.0);
     bite(&mut fauna, i, Taken { organic: 1e-4, mineral: 4e-6, energy: 1e-4 }, 0.5, 0.9);
-    let pool = fauna.animals[i].n_pool;
+    let pool = fauna.animals()[i].n_pool;
     assert!(pool > 0.0);
     let loaded = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).unwrap();
-    let id = fauna.animals[i].id;
-    let a = loaded.animals.iter().find(|a| a.id == id).expect("the body");
+    let id = fauna.animals()[i].id;
+    let a = loaded.animals().iter().find(|a| a.id == id).expect("the body");
     assert_eq!(a.n_pool, pool);
     assert_fauna_closes(&loaded, "after a round trip");
 }

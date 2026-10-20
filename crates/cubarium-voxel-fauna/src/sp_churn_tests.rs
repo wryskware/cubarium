@@ -37,7 +37,7 @@ fn one_body() -> (Fauna, u64, u64) {
     let mut f = Fauna::new(FaunaConfig::default());
     f.set_births_enabled(false);
     assert!(f.apply(&w, Command::IntroduceFounder { x: 16, z: 8, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: 0.0 }));
-    let id = f.animals.last().expect("introduced").id;
+    let id = f.animals().last().expect("introduced").id;
     let g = f.config.founder(SP).glider.expect("a glider");
     assert!(g.check_memory_s > 1.0, "fixture: a memory of more than a second");
     (f, id, cubarium_voxel::ticks_at_least_one(g.check_memory_s))
@@ -51,13 +51,13 @@ fn a_checked_host_stays_remembered_for_the_memory_however_many_others_it_looks_a
     let (mut f, id, memory) = one_body();
     let checked = LarvaHost::Stand(1);
     f.tick = 10;
-    remember(&mut f, id, checked, false);
+    f.lane(|cx| remember(cx, id, checked, false));
     // Many more looks than any small slot count, spread inside half the memory.
     let looks = 256u64.min(memory / 2).max(1);
     let step = (memory / 2 / looks).max(1);
     for k in 0..looks {
         f.tick += step;
-        remember(&mut f, id, LarvaHost::Vine(k as _), false);
+        f.lane(|cx| remember(cx, id, LarvaHost::Vine(k as _), false));
     }
     let now = f.tick;
     assert!(now - 10 < memory, "fixture: still within the memory");
@@ -75,14 +75,14 @@ fn what_a_body_looked_at_longer_ago_than_its_memory_is_forgotten() {
     let (mut f, id, memory) = one_body();
     let (old, recent) = (LarvaHost::Stand(1), LarvaHost::Stand(2));
     f.tick = 0;
-    remember(&mut f, id, old, false);
+    f.lane(|cx| remember(cx, id, old, false));
     // The first tidy at least a memory after the old look, the recent one just before it.
     let tidy = memory.div_ceil(256).max(1) * 256 + 256;
     f.tick = tidy - 1;
-    remember(&mut f, id, recent, true);
+    f.lane(|cx| remember(cx, id, recent, true));
     f.tick = tidy;
     f.lane(|cx| crate::treecheck::prune(cx));
-    let seen = &f.side.tree_checks[&id].seen;
+    let seen = &f.side().tree_checks[&id].seen;
     assert!(seen.iter().all(|c| c.host != old), "the lapsed look is forgotten: {seen:?}");
     assert!(seen.iter().any(|c| c.host == recent), "the recent one is kept: {seen:?}");
 }

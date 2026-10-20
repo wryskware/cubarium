@@ -1462,11 +1462,10 @@ fn stow_seeds(a: &mut Animal, plant: SeedPlant, seeds: Taken, source: Site, now:
 /// — a stand's seeds into its seed bank, a latticevine's into the vine seed bank
 /// ([`Flora::deposit_vine_seeds`]) — booked `deposited_*`.
 pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
-    bodies.to_components(fauna);
     let now = fauna.tick;
     // ECS-S2: each body empties its own due lots; they land in id order (a body's in slot
     // order), as the roster loop landed them.
-    let due = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
+    let due = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
         if a.gut_seeds.is_empty() {
             return;
         }
@@ -2353,8 +2352,8 @@ fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, f
     let (now, memory) = (fauna.tick, cubarium_voxel::ticks_at_least_one(glider.check_memory_s.max(0.0)));
     // `(distance, host, (walk key, the walk's site, the vine face a vine walk goes into))`.
     let mut near: Vec<(f64, LarvaHost, (u64, Site, Option<VineFace>))> = {
-        let f: &FaunaCore = fauna;
-        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(f, fv, &phys, Host::Stand(s)))
+        let f = crate::own::Layer::layer(&*fauna);
+        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(&f, fv, &phys, Host::Stand(s)))
             .into_iter()
             .map(|(d, id, site)| (d, LarvaHost::Stand(id), (id, site, None)))
             .collect()
@@ -2906,7 +2905,7 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
     None
 }
 
-impl FaunaCore {
+impl crate::Fauna {
     /// [`crate::Command::IntroduceAloft`] for a glider (F3). The command sees the world
     /// and not the plant layer, so a pose in the air is introduced **gliding, its perch
     /// unresolved** ([`Mobility::falling`] set in `Glide`): its first tick perches it on
@@ -2954,7 +2953,7 @@ impl FaunaCore {
             return false;
         }
         let id = self.ledger.births - 1;
-        // ECS-S8a: an introduction runs between ticks, on an out-of-tick lane.
+        // ECS-S8a: an introduction runs between ticks, in a lane.
         self.lane(|cx| {
             let i = cx.animals.binary_search_by_key(&id, |a| a.id).expect("just placed");
             let a = &mut cx.animals[i];

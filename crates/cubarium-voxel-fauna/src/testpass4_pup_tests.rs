@@ -37,7 +37,7 @@ fn config(edit: impl FnOnce(&mut crate::Pack)) -> FaunaConfig {
 fn den_scene(fauna: &mut Fauna, world: &World, young: u32) -> (u64, Vec<u64>) {
     assert!(fauna.apply(world, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: EAST }));
     let pack = fauna.packs().last().unwrap().id;
-    let adult = fauna.animals.iter().find(|a| a.pack.is_some_and(|m| m.pack == pack)).unwrap().id;
+    let adult = fauna.animals().iter().find(|a| a.pack.is_some_and(|m| m.pack == pack)).unwrap().id;
     let pups = fauna.whelp(&world.view(), pack, young).expect("the breeder pays");
     let (x, z) = ((f64::from(den().x) + 0.5) * VOXEL_M, (f64::from(den().z) + 0.5) * VOXEL_M);
     place(fauna, adult, x, z, EAST);
@@ -52,9 +52,10 @@ fn den_scene(fauna: &mut Fauna, world: &World, young: u32) -> (u64, Vec<u64>) {
 /// Carrion in `id`'s stomach, booked introduced so the layer's books stay whole.
 fn fill(fauna: &mut Fauna, id: u64, organic: f64) {
     let t = Taken { organic, mineral: 0.01 * organic, energy: 2.0 * organic };
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.stomach = crate::Stomach::default();
     a.stomach.pools[Food::Carrion.index()] = t;
+    drop(a);
     let l = &mut fauna.ledger;
     l.introduced_organic_in += t.organic;
     l.introduced_mineral_in += t.mineral;
@@ -63,7 +64,7 @@ fn fill(fauna: &mut Fauna, id: u64, organic: f64) {
 
 /// Empty `id`'s stomach and reserve.
 fn empty(fauna: &mut Fauna, id: u64) {
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.stomach = crate::Stomach::default();
     a.reserve = 0.0;
 }
@@ -167,7 +168,7 @@ fn pup_switches_fraction_and_readouts_survive_a_postcard_round_trip() {
     assert_eq!(t.regurgitate_reserve_fraction, 0.375);
     assert!(t.provision_scramble && t.pup_starves_on_empty);
     assert_eq!(back.ledger, fauna.ledger);
-    assert_eq!(back.animals, fauna.animals);
+    assert_eq!(back.animals(), fauna.animals());
     assert_eq!(back.packs(), fauna.packs());
     // And off stays off.
     let mut off = Fauna::new(config(|p| {

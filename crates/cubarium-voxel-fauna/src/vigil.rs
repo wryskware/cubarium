@@ -795,7 +795,7 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
 /// watches), fresh and from a sensing at or after `since`.
 pub(crate) fn pressing_since(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, since: u64, view: &VoxelView<'_>) -> bool {
     let fauna = &fauna.see();
-    let Some(p) = fauna.side.percepts.get(&a.id) else { return false };
+    let Some(p) = fauna.side.percepts().get(&a.id) else { return false };
     if p.tick < since {
         return false;
     }
@@ -1044,12 +1044,12 @@ fn kin_of(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64) ->
 
 /// Test entry points on the live layer ([`crate::own::Own::run`]).
 #[cfg(test)]
-pub(crate) fn respond(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, held: Actions) -> Option<Actions> {
+pub(crate) fn respond(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, held: Actions) -> Option<Actions> {
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| respond_own(o, i, view, fv, held)))
 }
 
 #[cfg(test)]
-pub(crate) fn arboreal(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
+pub(crate) fn arboreal(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| arboreal_own(o, i, view, fv, ring, held)))
 }
 
@@ -1057,7 +1057,7 @@ pub(crate) fn arboreal(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<
 pub(crate) fn calm_walk(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: f64) -> Option<Actions> {
     let fauna = &fauna.see();
     let i = fauna.animals.iter().position(|b| b.id == a.id).expect("a living body");
-    calm_walk_own(&crate::own::Own::frozen(fauna, i), view, a, vg, th, ring)
+    calm_walk_own(&crate::own::Own::frozen(*fauna, i), view, a, vg, th, ring)
 }
 
 /// **The ground response** of the body at `i` (module note), for a live lineage with a mode;
@@ -1101,12 +1101,13 @@ fn escape_blocked(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'
 fn shelter_adults<'a>(fauna: crate::live::See<'a>, prey: &'a Animal, vm: f64) -> impl Iterator<Item = &'a Animal> {
     // ECS-S8a: the bodies as the reader sees them (a lane's live), the core beside them.
     let bodies = fauna.animals;
+    let see = fauna;
     let fauna = fauna.core();
     let phys = prey.founder.map(|f| fauna.config.founder(f));
     bodies.iter().filter(move |o| {
         phys.is_some_and(|p| p.hunker.enabled && p.hunker.herd_enabled && prey.body < p.core.birth_body &&
             o.id != prey.id && o.founder == prey.founder && o.body >= p.core.birth_body && o.hunkered &&
-            matches!(guard(&fauna.config, o, fauna.percept(o.id), fauna.tick), Guard::Shield(_)) &&
+            matches!(guard(&fauna.config, o, see.percept(o.id), fauna.tick), Guard::Shield(_)) &&
             (crate::perception::base_m(o, vm) - crate::perception::base_m(prey, vm)).abs() <= p.hunker.shelter_margin_m)
     })
 }

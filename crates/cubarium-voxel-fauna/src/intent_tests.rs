@@ -112,7 +112,7 @@ fn mixed_world(c: FaunaConfig) -> (World, Flora, Fauna, Vec<u64>) {
     let den = Site { x: 40, y: SURFACE_Y, z: 6 };
     f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).expect("a Veilhound pair");
     {
-        for a in f.animals.clone() {
+        for a in f.animals().to_vec() {
             if a.founder == Some(Founder::Chorister) {
                 f.controllers.set(a.id, crate::heuristic(Founder::Chorister, teachers));
                 ids.push(a.id);
@@ -156,9 +156,9 @@ fn the_records_ride_along_steering_and_positions_match_a_run_with_them_stripped(
         a.step(&w, &mut flora_a);
         b.step(&w, &mut flora_b);
         // Strip b's records after every tick: nothing may read them.
-        for x in &mut b.animals {
+        b.each_body_mut(|x| {
             x.intent = crate::IntentRecord::default();
-        }
+        });
         for &id in &ids {
             let (pa, pb) = (a.view().animal(id).map(|x| x.pose), b.view().animal(id).map(|x| x.pose));
             assert_eq!(pa, pb, "tick {t}: body {id} moved the same");
@@ -202,11 +202,11 @@ fn set_tracks(f: &mut Fauna, me: u64, tracks: &[Track]) {
     p.tracks[..tracks.len()].copy_from_slice(tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.side.percepts.insert(me, p);
+    f.side_mut(|s| { s.percepts.insert(me, p); });
 }
 
 fn index_of(f: &Fauna, id: u64) -> usize {
-    f.animals.iter().position(|a| a.id == id).unwrap()
+    f.animals().iter().position(|a| a.id == id).unwrap()
 }
 
 #[test]
@@ -264,19 +264,19 @@ fn a_subject_dying_or_vanishing_ends_the_hold() {
     assert!(candidates(&f, index_of(&f, me), Founder::Loftstrider, sa).row_of(sa).is_none());
     // Dying: its id names no living body.
     let sb = Subject::of_track(&track(b, class::THREAT, 8.0, 2.0, f.tick));
-    f.animals.retain(|x| x.id != b);
+    f.lane(|cx| cx.animals.retain(|x| x.id != b));
     assert_eq!(crate::intent::check_subject(&f, me, sb, lost), Err(EarlyEnd::SubjectDead));
     // In the record: the hold ends early and the subject becomes none.
     let i = index_of(&f, me);
-    let mut rec = f.animals[i].intent;
+    let mut rec = f.animals()[i].intent;
     rec.subject = sb;
     rec.held = 2;
     rec.since_tick = f.tick;
     rec.sample_tick = f.tick;
-    f.animals[i].intent = rec;
+    f.body_mut(f.animals()[i].id).intent = rec;
     let valid = vec![true; crate::intent::menu_of(Founder::Loftstrider).len()];
     f.lane(|cx| crate::intent::record(cx, i, Founder::Loftstrider, crate::Steer::Heuristic, crate::intent::Teach::default(), &valid, crate::Executed::default()));
-    let after = f.animals[i].intent;
+    let after = f.animals()[i].intent;
     assert_eq!(after.ended, Some(EarlyEnd::SubjectDead));
     assert!(after.subject.is_none() || after.subject.body() != Some(b));
 }
@@ -287,13 +287,13 @@ fn a_recognised_mother_keeps_the_first_kin_slot_over_nearer_kin() {
     f.config.founders[Founder::Loftstrider.index()].intent.kin_slots = 1;
     let (near, mother) = (ids[0], ids[1]);
     let i = index_of(&f, me);
-    f.animals[i].mother = Some(mother);
+    f.body_mut(f.animals()[i].id).mother = Some(mother);
     set_tracks(&mut f, me, &[track(near, class::KIN, 7.0, 1.0, 0), track(mother, class::KIN, 9.0, 3.0, 0)]);
     let c = candidates(&f, i, Founder::Loftstrider, Subject::None);
     assert_eq!(c.rows[0].subject.body(), Some(mother));
     assert_eq!(c.rows[0].row[20], 1.0, "marked mother");
     // A founding mother id names nobody: no one is marked as its mother.
-    f.animals[i].mother = Some(crate::founding_mother(1));
+    f.body_mut(f.animals()[i].id).mother = Some(crate::founding_mother(1));
     let c = candidates(&f, i, Founder::Loftstrider, Subject::None);
     assert_eq!(c.rows[0].subject.body(), Some(near));
     assert_eq!(c.rows[0].row[20], 0.0);
@@ -469,7 +469,7 @@ fn a_kick_lands_only_after_its_windup_on_a_target_in_reach_then_recovers() {
     let k = Kick::LOFTSTRIDER;
     let (w, mut flora, mut f, ls, vh) = kick_world(1.0, k);
     let i = index_of(&f, ls);
-    kick::request(&mut f, i, vh, Source::Aimed).unwrap();
+    f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)).unwrap();
     let w0 = animal(&f, vh).wound;
     for _ in 0..ticks(k.windup_s) - 1 {
         f.step(&w, &mut flora);
@@ -481,7 +481,7 @@ fn a_kick_lands_only_after_its_windup_on_a_target_in_reach_then_recovers() {
     assert_eq!(animal(&f, ls).kick.phase, Phase::Recovery);
     // One budget: another request, aimed or back, is refused through the recovery.
     let i = index_of(&f, ls);
-    assert_eq!(kick::request(&mut f, i, vh, Source::Aimed), Err(Refused::Busy));
+    assert_eq!(f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)), Err(Refused::Busy));
     assert!(f.lane(|cx| !kick::kick_back(cx, ls, vh)));
     for _ in 0..ticks(k.recovery_s) {
         f.step(&w, &mut flora);
@@ -497,7 +497,7 @@ fn a_kick_misses_a_target_beyond_reach_and_a_kick_back_from_behind_is_refused() 
     let k = Kick::LOFTSTRIDER;
     let (w, mut flora, mut f, ls, vh) = kick_world(k.reach_m + 3.0, k);
     let i = index_of(&f, ls);
-    kick::request(&mut f, i, vh, Source::Aimed).unwrap();
+    f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)).unwrap();
     for _ in 0..ticks(k.windup_s) {
         f.step(&w, &mut flora);
     }
@@ -507,7 +507,7 @@ fn a_kick_misses_a_target_beyond_reach_and_a_kick_back_from_behind_is_refused() 
     let (_, _, mut g, ls2, vh2) = kick_world(1.0, k);
     place(&mut g, vh2, 3.0, LANE_Z, EAST);
     let j = index_of(&g, ls2);
-    assert_eq!(kick::request(&mut g, j, vh2, Source::Back), Err(Refused::OutOfArc));
+    assert_eq!(g.lane(|cx| kick::request(cx, j, vh2, Source::Back)), Err(Refused::OutOfArc));
     assert!(g.lane(|cx| !kick::kick_back(cx, ls2, vh2)));
 }
 
@@ -519,7 +519,7 @@ fn the_kick_tracks_a_target_moving_during_the_windup_within_the_turn_rate() {
     place(&mut f, vh, 4.7, LANE_Z + 0.7, EAST);
     let h0 = animal(&f, ls).pose.heading_rad;
     let i = index_of(&f, ls);
-    kick::request(&mut f, i, vh, Source::Aimed).unwrap();
+    f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)).unwrap();
     f.step(&w, &mut flora);
     let cap = f.config.founder(Founder::Loftstrider).yaw_cap_rad_per_s * crate::DT;
     let turned = (animal(&f, ls).pose.heading_rad - h0).abs();
@@ -534,7 +534,7 @@ fn a_lineage_without_a_kick_table_cannot_kick() {
     let (_, _, mut f, ls, vh) = kick_world(1.0, Kick::LOFTSTRIDER);
     f.config.founders[Founder::Loftstrider.index()].kick = None;
     let i = index_of(&f, ls);
-    assert_eq!(kick::request(&mut f, i, vh, Source::Aimed), Err(Refused::NoKick));
+    assert_eq!(f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)), Err(Refused::NoKick));
 }
 
 // ---- Step 5: calls and hearing (§11.2) ----
@@ -577,7 +577,7 @@ fn call_world(hearers: &[f64], wall_x: Option<f64>, edit: impl FnOnce(&mut calls
 fn call_and_hear(w: &World, f: &mut Fauna, caller: u64, kind: usize) {
     let i = index_of(f, caller);
     assert!(f.lane(|cx| calls::emit(cx, i, kind)));
-    calls::hear(f, &w.view());
+    calls::hear_on(f, &w.view());
 }
 
 #[test]
@@ -638,7 +638,7 @@ fn two_calves_bleating_at_once_are_two_records_and_one_repeating_is_one() {
     let (ia, ib) = (index_of(&f, a), index_of(&f, b));
     assert!(f.lane(|cx| calls::emit(cx, ia, 1)));
     assert!(f.lane(|cx| calls::emit(cx, ib, 1)));
-    calls::hear(&mut f, &w.view());
+    calls::hear_on(&mut f, &w.view());
     let r = calls::heard(&f, hearer);
     assert_eq!(r.len(), 2, "two bleats from two places");
     assert!(r[0].kind == 1 && r[1].kind == 1);
@@ -647,7 +647,7 @@ fn two_calves_bleating_at_once_are_two_records_and_one_repeating_is_one() {
     assert!(f.lane(|cx| !calls::emit(cx, ia, 1)));
     f.tick += (f.config.founder(Founder::Loftstrider).calls.cooldown_s[1] / crate::DT) as u64 + 1;
     assert!(f.lane(|cx| calls::emit(cx, ia, 1)));
-    calls::hear(&mut f, &w.view());
+    calls::hear_on(&mut f, &w.view());
     assert_eq!(calls::heard(&f, hearer).len(), 2);
     assert!(calls::heard(&f, hearer).iter().any(|r| r.tick == f.tick));
 }
@@ -685,7 +685,7 @@ fn a_save_mid_hold_restores_the_intent_its_subject_and_hold_the_brain_memory_and
         f.step(&w, &mut flora);
     }
     let i = index_of(&f, ls);
-    kick::request(&mut f, i, vh, Source::Aimed).unwrap();
+    f.lane(|cx| kick::request(cx, i, vh, Source::Aimed)).unwrap();
     f.step(&w, &mut flora);
     let before = animal(&f, ls);
     assert_eq!(before.kick.phase, Phase::Windup);
@@ -724,11 +724,11 @@ fn a_save_mid_hold_restores_the_intent_its_subject_and_hold_the_brain_memory_and
 #[test]
 fn a_packs_founders_are_littermates_of_a_founding_mother_no_living_body_is() {
     let (_, _, f, ids) = mixed_world(quiet_config());
-    let hounds: Vec<crate::Animal> = f.animals.iter().filter(|a| a.founder == Some(Founder::Chorister)).copied().collect();
+    let hounds: Vec<crate::Animal> = f.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)).copied().collect();
     assert_eq!(hounds.len(), 2);
     let m = hounds[0].mother.expect("a founding mother id");
     assert!(crate::is_founding_mother(m));
-    assert!(f.animals.iter().all(|a| a.id != m), "it names no living body");
+    assert!(f.animals().iter().all(|a| a.id != m), "it names no living body");
     assert!(crate::siblings(&hounds[0], &hounds[1]));
     assert!(hounds.iter().all(|h| crate::mother_body(h).is_none()));
     // Bodies founded alone have no mother and are nobody's siblings.

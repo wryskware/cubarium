@@ -69,22 +69,21 @@ pub(super) fn act(
     let threads = fauna.pool_threads.max(1);
     // FLUSH: the bodies a flyer may sense coming at it, the hunters (indices into the roster
     // the motion pass reads: no body leaves during the act).
-    let hunters: Vec<usize> = (0..fauna.animals.len())
+    let roster = bodies.roster();
+    let hunters: Vec<usize> = (0..roster.len())
         .filter(|&k| {
-            let o = &fauna.animals[k];
+            let o = &roster[k];
             o.attached.is_none() && o.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some())
         })
         .collect();
-    bodies.to_components(fauna);
     let acted = {
-        let core: &FaunaCore = fauna;
         let plants: &Flora = flora;
         let hunters = &hunters;
-        bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Acted>| {
-            let Ok(i) = core.animals.binary_search_by_key(&a.id, |b| b.id) else {
+        bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, Acted>| {
+            let Ok(i) = fz.animals.binary_search_by_key(&a.id, |b| b.id) else {
                 return;
             };
-            let mut o = Own::frozen(core, i);
+            let mut o = Own::frozen(*fz, i);
             let before = o.me.pose;
             let mut flush = None;
             let tail = act_motion(&mut o, view, plants, sky, hunters, &mut flush);
@@ -96,21 +95,21 @@ pub(super) fn act(
     // escape readout (`flush::fled`) reads the prey's flush as its motion left it, as its
     // contact reads its pose, whichever of the two has the lower id. (It was the body's own
     // claim, applied at its turn, so a lower-id hunter read a higher-id flyer's old entry.)
-    let mut acted = acted;
-    for (id, acted) in &mut acted {
-        let id = *id;
-        match acted.flush.take() {
-            Some(Some(f)) => {
-                fauna.side.flushes.insert(id, f);
-            }
-            Some(None) => {
-                fauna.side.flushes.remove(&id);
-            }
-            None => {}
-        }
-    }
     // ECS-S8a: the serial pass in a lane, on the components, in id order; then the riders.
     bodies.lane(fauna, |fauna| {
+        let mut acted = acted;
+        for (id, acted) in &mut acted {
+            let id = *id;
+            match acted.flush.take() {
+                Some(Some(f)) => {
+                    fauna.side.flushes.insert(id, f);
+                }
+                Some(None) => {
+                    fauna.side.flushes.remove(&id);
+                }
+                None => {}
+            }
+        }
         for (id, acted) in acted {
             let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
                 continue;
@@ -491,7 +490,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     let wall_friction = o.config.life.wall_friction;
     // WADE-OUT: a body wading its way out admits the way's water (`jump::Wade`). Its own
     // wading entry: nothing in the act wrote it before this.
-    let wade_m = o.wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
+    let wade_m = crate::own::Layer::layer(&*o).wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
     let (motion, standing_y) = {
         let a: &mut Animal = &mut o.me;
         let mut standing_y = a.site.y;
@@ -620,7 +619,7 @@ pub(super) fn flyer_motion(
     hunters: &[usize],
     out: &mut Option<Option<crate::flush::Flush>>,
 ) -> Tail {
-    let start = o.table().flushes.get(&o.id).copied();
+    let start = o.table().flushes().get(&o.id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
     // Its flush entry, written back for every mover before the tails ([`act`]).
@@ -2422,7 +2421,7 @@ pub(super) fn book_assimilated(fauna: &mut FaunaCore, founder: Option<crate::Fou
 /// [`assimilate_food`] for a bite whose protein is wholly digestible: the per-bite cases'
 /// entry, where the digestibility is not what is being asked about.
 #[cfg(test)]
-pub(super) fn assimilate(fauna: &mut FaunaCore, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
+pub(super) fn assimilate(fauna: &mut crate::Fauna, i: usize, sc: &SpeciesConfig, t: Taken, yield_fraction: f64) -> f64 {
     fauna.lane(|cx| assimilate_food(cx, i, sc, t, yield_fraction, 1.0))
 }
 

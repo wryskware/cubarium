@@ -412,9 +412,13 @@ pub(crate) fn table(fauna: &(impl crate::live::AsSee + ?Sized), lineage: Founder
 
 /// The size at which a lineage's larvae emerge: its emergence body and reserve, per larva.
 pub(crate) fn emerge_size(fauna: &(impl crate::live::AsSee + ?Sized), lineage: Founder) -> Option<(f64, f64)> {
-    let fauna = &fauna.see();
-    let t = table(fauna, lineage)?;
-    let sc = fauna.config.founder(lineage).core;
+    emerge_size_in(&fauna.see().config, lineage)
+}
+
+/// [`emerge_size`] from the configuration.
+pub(crate) fn emerge_size_in(config: &crate::FaunaConfig, lineage: Founder) -> Option<(f64, f64)> {
+    let t = config.founder(lineage).larva?;
+    let sc = config.founder(lineage).core;
     let body = t.emerge_body_fraction.max(0.0) * sc.body_max;
     Some((body, body * (1.0 + t.emerge_reserve_fraction.max(0.0))))
 }
@@ -618,7 +622,7 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     // Each vine host's leafy faces, in one pass over the cover (only when one is due).
     let mut vine_faces: BTreeMap<VineId, Vec<(VineFace, f64)>> = BTreeMap::new();
     let due = |fauna: &FaunaCore, lineage: Founder| {
-        table(fauna, lineage).is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
+        fauna.config.founder(lineage).larva.is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
     };
     let any_vine_due = keys.iter().any(|k| {
         matches!(k, LarvaHost::Vine(_)) && fauna.larvae.hosts.get(k).is_some_and(|h| due(fauna, h.lineage))
@@ -1126,10 +1130,10 @@ pub(crate) fn draws_vaulttree(fauna: &(impl crate::live::AsSee + ?Sized), i: usi
 /// the background death rate so ~`founding_emerge_per_h` adults emerge each hour. Each host's
 /// cohorts sit at the midpoint of its share of the leaf, so the emergence stream is even.
 /// Introduced matter, booked `introduced_*`. How many larvae.
-pub(crate) fn found(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, lineage: Founder) -> f64 {
-    let Some(t) = table(fauna, lineage) else { return 0.0 };
+pub(crate) fn found(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'_>, flora: &Flora, lineage: Founder) -> f64 {
+    let Some(t) = fauna.config.founder(lineage).larva else { return 0.0 };
     let sc = fauna.config.founder(lineage).core;
-    let Some((_, target)) = emerge_size(fauna, lineage) else { return 0.0 };
+    let Some((_, target)) = emerge_size_in(&fauna.config, lineage) else { return 0.0 };
     let egg = sc.reproduction.egg_organic;
     let inc = sc.reproduction.incubation_s.max(0.0);
     let r = growth_rate(&t, egg, target);
@@ -1139,7 +1143,7 @@ pub(crate) fn found(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, 
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let bodies: Vec<(f64, f64)> =
-        fauna.animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
+        animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
     if bodies.is_empty() {
         return 0.0;
     }
@@ -1234,7 +1238,7 @@ pub(crate) fn found(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, 
 /// A cohort given with no mother gets a fresh draw, as a founding one does; one given with a
 /// mother keeps her.
 pub(crate) fn introduce(fauna: &mut FaunaCore, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
-    let Some(t) = table(fauna, lineage) else { return };
+    let Some(t) = fauna.config.founder(lineage).larva else { return };
     if cohort.mother.is_none() {
         let n = fauna.larvae.hosts.get(&host).map_or(0, |h| h.cohorts.len()) as u64;
         cohort.mother = Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ (n << 48) ^ (1 << 47)));

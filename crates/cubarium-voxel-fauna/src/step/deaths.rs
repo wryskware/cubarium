@@ -79,16 +79,16 @@ pub(super) fn water_over_feet(view: &VoxelView<'_>, a: &Animal) -> f64 {
 /// The roster-mode loop over [`dry_tick`], for tests; the tick runs the clock in the deaths'
 /// component pass ([`deaths`]).
 #[cfg(test)]
-pub(super) fn desiccation(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) {
+pub(super) fn desiccation(fauna: &mut crate::Fauna, view: &VoxelView<'_>, sky: &Sky) {
     let (day, raining) = drying_weather(fauna, view, sky);
-    for i in 0..fauna.animals.len() {
+    fauna.lane(|fauna| for i in 0..fauna.animals.len() {
         let mut a = fauna.animals[i];
         let tick = dry_tick(&fauna.config, view, day, raining, &mut a);
         fauna.animals[i] = a;
         if let Some((night, ashore)) = tick {
             fauna.ledger.amphibious_ticks[night][ashore] += 1;
         }
-    }
+    });
 }
 
 /// The drying clock's weather for this tick: whether it is day and whether rain falls; a
@@ -213,9 +213,8 @@ pub(super) enum Fate {
 pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &VoxelView<'_>, flora: &mut Flora, sky: &Sky) {
     let (day, raining) = drying_weather(fauna, view, sky);
     let threads = fauna.pool_threads.max(1);
-    bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
-    let fates = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Fate>| {
+    let fates = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, Fate>| {
         if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
             out.push(Fate::Dried(night, ashore));
         }

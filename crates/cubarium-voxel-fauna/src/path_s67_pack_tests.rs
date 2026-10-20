@@ -116,14 +116,14 @@ fn found(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
 }
 
 fn put(fauna: &mut Fauna, id: u64, s: Site) {
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    let mut a = fauna.body_mut(id);
     a.site = s;
     (a.pose.x, a.pose.z) = centre(s, DV);
     a.pose.y_m = crate::surface_m(s.y, DV);
 }
 
 fn adult_of(fauna: &Fauna, pack: u64) -> Animal {
-    *fauna.animals.iter().find(|a| a.pack.is_some_and(|m| m.pack == pack && !m.pup)).expect("an adult")
+    *fauna.animals().iter().find(|a| a.pack.is_some_and(|m| m.pack == pack && !m.pup)).expect("an adult")
 }
 
 fn quality(world: &World, glowcap: &cubarium_voxel_flora::SpeciesConfig, fauna: &Fauna, s: Site) -> crate::DenQuality {
@@ -296,7 +296,7 @@ fn old_litter_pick(fauna: &Fauna, view: &VoxelView<'_>, glowcap: &cubarium_voxel
     let t = phys.pack.unwrap();
     let v = DV;
     let ring = f64::from(DW) * v;
-    let pups: Vec<&Animal> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == own && m.pup)).collect();
+    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == own && m.pup)).collect();
     let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
     for s in graph.nodes().map(|i| graph.faces[i]) {
         let (x, z) = centre(s, v);
@@ -341,7 +341,7 @@ fn litter_pick(fauna: &mut Fauna, world: &World, pack: u64, what: &str) -> Optio
     let rec = *fauna.pack(pack).unwrap();
     let phys = *fauna.config.founder(VH);
     let t = phys.pack.unwrap();
-    let pups: Vec<&Animal> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).collect();
+    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).collect();
     assert!(!litter_walks_home(&view, &graph, rec.den, &pups, &phys), "fixture: the litter cannot walk home");
     let got = litter_den(fauna, &view, glowcap, &graph, &rec, &t, &phys);
     let want = old_litter_pick(fauna, &view, glowcap, &graph, pack);
@@ -452,7 +452,7 @@ fn choice_wall(world: &mut World, x: u32) {
 }
 
 fn place_at(fauna: &mut Fauna, id: u64, col: u32, row: u32) {
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    let mut a = fauna.body_mut(id);
     a.site = Site { x: col, y: FLOOR, z: row };
     a.pose.x = (f64::from(col) + 0.5) * CV;
     a.pose.z = (f64::from(row) + 0.5) * CV;
@@ -496,16 +496,16 @@ fn choice_case(prey_cols: &[u32], walls: &[u32]) -> ChoiceCase {
     let mut prey = Vec::new();
     for &col in prey_cols {
         assert!(fauna.apply(&world, Command::IntroduceFounder { x: i64::from(col), z: 8, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-        let id = fauna.animals.last().unwrap().id;
+        let id = fauna.animals().last().unwrap().id;
         place_at(&mut fauna, id, col, 8);
         prey.push(id);
     }
     fauna.tick += 1;
-    crate::perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
     for &x in walls {
         choice_wall(&mut world, x);
     }
-    let member = fauna.animals.iter().position(|a| a.id == hound).unwrap();
+    let member = fauna.animals().iter().position(|a| a.id == hound).unwrap();
     ChoiceCase { world, fauna, pack, member, prey }
 }
 
@@ -519,7 +519,7 @@ impl ChoiceCase {
     fn routes(&mut self) -> (usize, Vec<(Option<usize>, Option<u32>)>) {
         let view = self.world.view();
         let routes = self.fauna.pack_routes(&view, VH);
-        let a = self.fauna.animals[self.member];
+        let a = self.fauna.animals()[self.member];
         let phys = *self.fauna.config.founder(VH);
         let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
         let (own_r, _) = node_radii(&geometry, &h, CV);
@@ -563,7 +563,7 @@ impl ChoiceCase {
         t.select_min_prospect = 0.0;
         t.route_reach_fraction = (f64::from(steps) + 0.5) * CV / (cruise * t.chase_give_up_s);
         assert_eq!(reach_steps(&t, cruise, CV), steps, "fixture: the reach set to {steps} steps");
-        let a = self.fauna.animals[self.member];
+        let a = self.fauna.animals()[self.member];
         let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
         let view = self.world.view();
         let ring = self.ring();

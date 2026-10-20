@@ -174,7 +174,7 @@ pub(crate) struct DropPlan {
 /// trapped and has been for its lineage's `drop.after_s` and a jump is on offer; then the
 /// walk to the edge and over it (held by [`DropPlan`] for the motor).
 #[cfg(test)]
-pub(crate) fn reflex(fauna: &mut crate::FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+pub(crate) fn reflex(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     fauna.lane(|cx| Own::run(cx, i, |o| reflex_own(o, view, fv)))
 }
 
@@ -282,7 +282,7 @@ pub(crate) struct Trapped {
 /// side of its column; out over the edge, a disc wider than half a voxel jumps clear of the
 /// riser). The wound, the ledger, and the plan and the clock cleared.
 #[cfg(test)]
-pub(crate) fn take_off(fauna: &mut crate::FaunaCore, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
+pub(crate) fn take_off(fauna: &mut crate::Fauna, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
     fauna.lane(|cx| Own::run(cx, i, |o| take_off_own(o, founder, view, held)));
 }
 

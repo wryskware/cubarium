@@ -83,20 +83,20 @@ fn colony_config_refuses_host_slot_mismatch() {
 #[test]
 fn colony_editor_refuses_move_and_lift_without_changing_anchor() {
     let (world, _flora, mut fauna, id) = fixture();
-    let before = fauna.animals[0];
+    let before = fauna.animals()[0];
     let spot = Spot::Face(Site {
         x: 10,
         ..before.site
     });
     assert!(fauna.move_body(&world, id, spot).is_err());
     assert!(fauna.lift_body(id).is_err());
-    assert_eq!(fauna.animals[0], before);
+    assert_eq!(fauna.animals()[0], before);
 }
 
 #[test]
 fn colony_save_refuses_unfinished_tick_and_round_trips_finished_tick() {
     let (world, mut flora, mut fauna, id) = fixture();
-    let anchor = fauna.animals[0].anchor;
+    let anchor = fauna.animals()[0].anchor;
     let tick = fauna.begin_tick(&world, &mut flora);
     assert!(!fauna.anchored_aside.is_empty());
     let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fauna.save()));
@@ -115,7 +115,7 @@ fn colony_save_refuses_unfinished_tick_and_round_trips_finished_tick() {
     fauna.finish_tick(tick, &world, &mut flora);
     let loaded = Fauna::load(&fauna.save()).expect("save between ticks");
     assert_eq!(
-        loaded.animals.iter().find(|a| a.id == id).unwrap().anchor,
+        loaded.animals().iter().find(|a| a.id == id).unwrap().anchor,
         anchor
     );
 }
@@ -125,11 +125,12 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
     let (world, mut flora, mut fauna, id) = fixture();
     fauna.config.colony.deter = 1.0;
     fauna.config.colony.defend_cost = 1.0;
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).unwrap();
+    let mut a = fauna.body_mut(id);
     a.intent.held = crate::intent::menu_of(Founder::Colony)
         .index("defend")
         .unwrap() as _;
     a.colony.defend = 1.0;
+    drop(a);
     assert!(fauna.apply(
         &world,
         crate::Command::IntroduceFounder {
@@ -143,59 +144,64 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
             heading_rad: std::f64::consts::FRAC_PI_2,
         }
     ));
-    fauna.lane(|cx| set_anchored_aside(cx));
-    let i = 0;
-    fauna.animals[i].eating = true;
     let manifest = fauna.config.manifest(Founder::Loftstrider);
     let phys = *fauna.config.founder(Founder::Loftstrider);
-    let geometry = phys.body_at(fauna.animals[i].body);
-    let stock = flora.view().edible_foliage(&flora.view().stands[0]);
-    // The same mouth actually eats without defence, proving the bite is viable.
-    fauna.anchored_aside[0].colony.defend = 0.0;
-    assert!(fauna.lane(|cx| founder_feed(
-        cx,
-        i,
-        &world.view(),
-        &mut flora,
-        &manifest,
-        &geometry,
-        &phys,
-        1.0
-    )));
-    assert!(flora.view().edible_foliage(&flora.view().stands[0]) < stock);
-    fauna.anchored_aside[0].colony.defend = 1.0;
-    let before = fauna.anchored_aside[0].body;
-    let count = fauna.ledger.colony.bites_deterred;
-    let leaf = flora.view().edible_foliage(&flora.view().stands[0]);
-    assert!(fauna.lane(|cx| !founder_feed(
-        cx,
-        i,
-        &world.view(),
-        &mut flora,
-        &manifest,
-        &geometry,
-        &phys,
-        1.0
-    )));
-    assert_eq!(flora.view().edible_foliage(&flora.view().stands[0]), leaf);
-    assert!(fauna.ledger.colony.bites_deterred > count);
-    fauna.animals[i].eating = false;
-    let count = fauna.ledger.colony.bites_deterred;
-    assert!(fauna.lane(|cx| !founder_feed(
-        cx,
-        i,
-        &world.view(),
-        &mut flora,
-        &manifest,
-        &geometry,
-        &phys,
-        1.0
-    )));
-    assert_eq!(fauna.ledger.colony.bites_deterred, count);
-    fauna.lane(|cx| restore_anchored(cx));
+    // ECS-S8b: the colony stays aside from set to restore within one lane, as in a tick — an
+    // edit ends at a sync point, where a body still set aside would lose its entity.
+    let before = fauna.lane(|cx| {
+        set_anchored_aside(cx);
+        let i = 0;
+        cx.animals[i].eating = true;
+        let geometry = phys.body_at(cx.animals[i].body);
+        let stock = flora.view().edible_foliage(&flora.view().stands[0]);
+        // The same mouth actually eats without defence, proving the bite is viable.
+        cx.anchored_aside[0].colony.defend = 0.0;
+        assert!(founder_feed(
+            cx,
+            i,
+            &world.view(),
+            &mut flora,
+            &manifest,
+            &geometry,
+            &phys,
+            1.0
+        ));
+        assert!(flora.view().edible_foliage(&flora.view().stands[0]) < stock);
+        cx.anchored_aside[0].colony.defend = 1.0;
+        let before = cx.anchored_aside[0].body;
+        let count = cx.ledger.colony.bites_deterred;
+        let leaf = flora.view().edible_foliage(&flora.view().stands[0]);
+        assert!(!founder_feed(
+            cx,
+            i,
+            &world.view(),
+            &mut flora,
+            &manifest,
+            &geometry,
+            &phys,
+            1.0
+        ));
+        assert_eq!(flora.view().edible_foliage(&flora.view().stands[0]), leaf);
+        assert!(cx.ledger.colony.bites_deterred > count);
+        cx.animals[i].eating = false;
+        let count = cx.ledger.colony.bites_deterred;
+        assert!(!founder_feed(
+            cx,
+            i,
+            &world.view(),
+            &mut flora,
+            &manifest,
+            &geometry,
+            &phys,
+            1.0
+        ));
+        assert_eq!(cx.ledger.colony.bites_deterred, count);
+        restore_anchored(cx);
+        before
+    });
     fauna.tick = colony::stride_ticks(&fauna.config);
     fauna.lane(|cx| colony::step(cx, &world.view(), &mut flora, &mut Vec::new()));
-    assert!(fauna.animals.iter().find(|a| a.id == id).unwrap().body < before);
+    assert!(fauna.animals().iter().find(|a| a.id == id).unwrap().body < before);
     assert!(fauna.ledger.colony.defend_out.organic > 0.0);
 }
 

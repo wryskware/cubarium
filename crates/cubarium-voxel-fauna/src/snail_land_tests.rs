@@ -597,8 +597,8 @@ fn a_film_face_grazed_to_its_refuge_tastes_of_nothing_and_a_snail_leaves_it() {
     let id = introduce(&mut fauna, &world, 3, 2, StartingStores { body: 1.0, reserve: 0.3 });
     {
         let (view, fv) = (world.view(), flora.view());
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("placed");
-        let a = &fauna.animals[i];
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("placed");
+        let a = &fauna.animals()[i];
         let body = fauna.config().founder(SNAIL).body_at(a.body);
         let cols = crate::body::mouth_columns(&view, &a.pose, &body);
         assert!(cols.iter().all(|&(x, _)| (2..=5).contains(&x)), "fixture: the mouth is over grazed faces only: {cols:?}");

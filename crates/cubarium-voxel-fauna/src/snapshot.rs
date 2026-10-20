@@ -267,7 +267,7 @@ const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"),
 /// **The whole layer's save** ([`Fauna::save`]): the core's envelope and the installed save
 /// extensions' state ([`crate::ext`]). This is what a save writes; [`decode`] reads it back.
 pub fn encode(fauna: &Fauna) -> Vec<u8> {
-    encode_with_exts(fauna.core(), &fauna.save_exts())
+    encode_with_exts(fauna, &fauna.save_exts())
 }
 
 /// **The core's envelope alone** (ASTRA-FIX-1 R1): the bodies, ledger and the rest of
@@ -281,7 +281,7 @@ pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&fauna.config),
-        fauna,
+        fauna: fauna.core(),
         bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: fauna.controllers.memories(),
     })
@@ -315,16 +315,20 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             let mut core = env.fauna;
-            core.animals.sync_rows().reserve(env.bodies.len());
+            *core.config = config;
+            // ECS-S8b: the bodies and their side state into the roster before the layer is made
+            // (its entities spawn from them); the stocks' float dust cleared first.
+            let mut rows = Vec::with_capacity(env.bodies.len());
+            let mut table = crate::side::SideTable::default();
             for (a, sides) in env.bodies {
-                core.side.put_saved(a.id, sides);
-                core.animals.sync_rows().push(a);
+                table.put_saved(a.id, sides);
+                rows.push(a);
             }
-            let mut fauna = Fauna::from_core(core);
-            *fauna.config = config;
             for (id, m) in env.brains {
-                fauna.side.brain_memory.insert(id, m);
+                table.load_brain_memory(id, m);
             }
+            clear_dust(&mut rows);
+            let mut fauna = Fauna::from_parts(core, crate::live::Roster::of(rows, table));
             if !rest.is_empty() {
                 let (exts, tail): (Vec<(String, Vec<u8>)>, &[u8]) =
                     postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;
@@ -348,7 +352,6 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = fauna.config().validate() {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    clear_dust(&mut fauna);
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
@@ -367,9 +370,9 @@ const DUST_PER_BODY: f64 = 1e-9;
 /// [`DUST_PER_BODY`]: every animal's stock that is negative within its dust is set to zero
 /// before [`validate`] reads it. Anything further below zero, or not finite, is left for
 /// [`validate`] to refuse.
-fn clear_dust(fauna: &mut FaunaCore) {
-    // A decoder's write (ECS-S8a: the roster is written only at the sync points and here).
-    for a in fauna.animals.sync_rows().iter_mut() {
+fn clear_dust(rows: &mut [crate::Animal]) {
+    // A decoder's write, before the layer is made from the rows (ECS-S8b).
+    for a in rows.iter_mut() {
         let dust = DUST_PER_BODY * if a.body.is_finite() { a.body.abs() } else { 0.0 };
         for stock in [
             &mut a.reserve,
@@ -390,8 +393,7 @@ fn clear_dust(fauna: &mut FaunaCore) {
 /// lineage, does not itself ride, and carries no more than `parasite_max_per_host`
 /// riders — the conditions the hatching rule establishes and the drain and the carry
 /// read.
-fn riders(fauna: &(impl crate::live::AsSee + ?Sized)) -> Result<(), String> {
-    let fauna = &fauna.see();
+fn riders(fauna: &Fauna) -> Result<(), String> {
     let animals = &fauna.view().animals;
     let most = fauna.config().parasite_max_per_host as usize;
     for a in animals.iter() {
@@ -451,8 +453,7 @@ fn riders(fauna: &(impl crate::live::AsSee + ?Sized)) -> Result<(), String> {
 ///
 /// Postcard bytes are not the only way in: a hand-built or hand-edited snapshot is exactly
 /// what this is for, and a round trip of a live layer cannot fail it.
-fn validate(fauna: &(impl crate::live::AsSee + ?Sized)) -> Result<(), String> {
-    let fauna = &fauna.see();
+fn validate(fauna: &Fauna) -> Result<(), String> {
     let v = fauna.view();
     riders(fauna)?;
     let mut last: Option<u64> = None;
@@ -732,8 +733,8 @@ mod tests {
             births,
             ..FaunaLedger::default()
         };
-        *fauna.animals = animals;
-        fauna
+        // ECS-S8b: the rows as given (sorted or not: what a hand-built snapshot holds).
+        Fauna::from_parts(fauna.core().clone(), crate::live::Roster::of(animals, Default::default()))
     }
 
     fn animal(id: u64, body: f64) -> Animal {
@@ -868,8 +869,8 @@ mod tests {
         let fauna = layer(vec![a], 1);
         let mut bytes = encode(&fauna);
         let back = decode(&bytes).expect("fuel world round trip");
-        assert_eq!(back.animals[0].fuel, a.fuel);
-        assert_eq!(back.animals[0].fuel_energy, a.fuel_energy);
+        assert_eq!(back.animals()[0].fuel, a.fuel);
+        assert_eq!(back.animals()[0].fuel_energy, a.fuel_energy);
         assert_eq!(back.view().energy(), fauna.view().energy());
         bytes[0] = 77;
         let err = format!("{:#}", decode(&bytes).expect_err("schema 77 refused"));
@@ -877,7 +878,7 @@ mod tests {
     }
 
     fn with_doc(fauna: &Fauna, doc: Vec<u8>) -> Vec<u8> {
-        let bodies = fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect();
+        let bodies = fauna.animals().iter().map(|a| (a, fauna.side().saved_of(a.id))).collect();
         postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() }).unwrap()
     }
 

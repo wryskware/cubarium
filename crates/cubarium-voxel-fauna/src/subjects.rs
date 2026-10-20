@@ -285,7 +285,7 @@ pub(crate) fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f
 pub fn candidates(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, founder: Founder, held: Subject) -> Candidates {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
-    candidates_of(fauna, a, fauna.side.percepts.get(&a.id), founder, held)
+    candidates_of(fauna, a, fauna.side.percepts().get(&a.id), founder, held)
 }
 
 /// [`candidates`] for body `a` with its record `rec` as it now stands (FAUNA-PAR: a
@@ -411,7 +411,7 @@ pub fn decision_prep(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, found
     let menu = crate::intent::menu_of(founder);
     let knobs = fauna.config.founder(founder).intent;
     let rec = a.intent;
-    let held_subject = crate::intent::check_subject_of(fauna, fauna.side.percepts.get(&a.id), rec.subject, knobs.subject_lost_s);
+    let held_subject = crate::intent::check_subject_of(fauna, fauna.side.percepts().get(&a.id), rec.subject, knobs.subject_lost_s);
     let candidates = candidates(fauna, i, founder, held_subject.unwrap_or(Subject::None));
     let young = crate::intent::young(fauna, a, founder);
     let intent_mask = crate::intent::intent_mask(menu, young, |f| candidates.any(f));

@@ -220,7 +220,6 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).nursing.on()) {
         return;
     }
-    bodies.to_components(fauna);
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     // SP-FOLLOW: the memories of the departed go at the barrier, with their entities (ECS-S7a;
     // a young's own is checked as it reads it).
@@ -229,7 +228,7 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     // 1. every dependent young as it stands now: (mother id, young id, its pose, its room),
     //    mothers grouped in id order, each mother's young in id order;
     let mut young: Vec<(u64, u64, crate::Pose, f64)> = bodies
-        .each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (u64, crate::Pose, f64)>| {
+        .each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, (u64, crate::Pose, f64)>| {
             if !dependent_body(config, a) {
                 return;
             }
@@ -252,7 +251,7 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     //    C a tick later (at her floor, M gives C nothing that tick). Not serialised by chain and
     //    no weaning rule added for it; `nurse_tests`' three-generation case holds it;
     let young = &young;
-    let given = bodies.each_body(threads, |g, out: &mut crate::ecs::Emit<'_, Nursed>| {
+    let given = bodies.each_body(fauna, threads, |_, g, out: &mut crate::ecs::Emit<'_, Nursed>| {
         let id = g.id;
         let start = young.partition_point(|&(m, _, _, _)| m < id);
         let brood = &young[start..start + young[start..].iter().take_while(|&&(m, _, _, _)| m == id).count()];
@@ -306,7 +305,7 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     let mut received: Vec<(u64, usize)> = given.iter().enumerate().map(|(n, (_, t))| (t.young, n)).collect();
     received.sort_unstable();
     let (given_ref, received_ref) = (&given, &received);
-    bodies.each_body(threads, |p, _: &mut crate::ecs::Emit<'_, ()>| {
+    bodies.each_body(fauna, threads, |_, p, _: &mut crate::ecs::Emit<'_, ()>| {
         let id = p.id;
         let start = received_ref.partition_point(|&(k, _)| k < id);
         for &(_, n) in received_ref[start..].iter().take_while(|&&(k, _)| k == id) {

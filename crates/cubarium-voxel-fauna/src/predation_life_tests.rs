@@ -87,12 +87,13 @@ fn a_full_lanternjaw_rests_awake_at_its_basal_upkeep() {
     // A full stomach: its eating latch stays off.
     {
         let k = phys.gut.capacity(animal(&fauna, lj).body);
-        let a = animal_mut(&mut fauna, lj);
+        let mut a = animal_mut(&mut fauna, lj);
         let food = &mut a.stomach.pools[crate::Food::Carrion.index()];
         let extra = k - food.organic;
         food.organic += extra;
         food.mineral += 0.05 * extra;
         food.energy += 2.0 * extra;
+        drop(a);
         fauna.ledger.introduced_organic_in += extra;
         fauna.ledger.introduced_mineral_in += 0.05 * extra;
         fauna.ledger.introduced_energy_in += 2.0 * extra;
@@ -131,9 +132,10 @@ fn the_ambush_heuristic_eats_a_carcass_to_the_full_event() {
     fauna.set_births_enabled(false);
     let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores::FULL);
     {
-        let a = animal_mut(&mut fauna, lj);
+        let mut a = animal_mut(&mut fauna, lj);
         let s = a.stomach.total();
         a.stomach = crate::Stomach::default();
+        drop(a);
         fauna.ledger.introduced_organic_in -= s.organic;
         fauna.ledger.introduced_mineral_in -= s.mineral;
         fauna.ledger.introduced_energy_in -= s.energy;
@@ -490,7 +492,7 @@ fn an_egg_hatches_at_dusk_once_its_footfall_reaches_its_threshold() {
     );
     assert!(eggs(&fauna).is_empty());
     let young = fauna
-        .animals
+        .animals()
         .iter()
         .find(|a| a.founder == Some(Founder::Lanternjaw))
         .expect("the hatchling");
@@ -544,7 +546,7 @@ fn a_snapshot_keeps_wounds_rest_strikes_and_eggs() {
     }
 
     let loaded = Fauna::load(&fauna.save()).expect("round trip");
-    assert_eq!(loaded.animals, fauna.animals);
+    assert_eq!(loaded.animals(), fauna.animals());
     assert_eq!(loaded.clutches, fauna.clutches);
     assert_eq!(loaded.ledger, fauna.ledger);
     let get = |id| *loaded.view().animal(id).unwrap();

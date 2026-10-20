@@ -40,7 +40,7 @@ fn member(fauna: &mut Fauna, world: &World, founder: Founder, x: f64, z: f64, yo
     place(fauna, id, x, z, EAST);
     if young {
         let birth = fauna.config.founder(founder).core.birth_body;
-        let a = animal_mut(fauna, id);
+        let mut a = animal_mut(fauna, id);
         a.body = birth * 0.9;
         a.reserve = birth * 2.0;
     }
@@ -167,7 +167,7 @@ fn herd_labels_join_chains_and_wrap_x() {
     for x in [0.2, ring - 0.2, 5.0, 5.5, 6.0, 9.0] {
         member(&mut f, &world, L, x, 1.5, false);
     }
-    let refs: Vec<&crate::Animal> = f.animals.iter().collect();
+    let refs: Vec<&crate::Animal> = f.animals().iter().collect();
     assert_eq!(crate::herd_labels(&refs, 0.6, ring), vec![0, 0, 2, 2, 2, 5]);
     assert_eq!(crate::herd_labels(&refs, 0.3, ring), vec![0, 1, 2, 3, 4, 5]);
 }
@@ -179,7 +179,7 @@ fn dispersal_transfers_every_inventory_to_the_leavers_face_without_an_external_t
     let mut plants = flora();
     member(&mut f, &world, L, 2.0, 1.5, false);
     let calf = member(&mut f, &world, L, 2.1, 1.5, true);
-    let a = animal_mut(&mut f, calf);
+    let mut a = animal_mut(&mut f, calf);
     a.gut = Taken {
         organic: 0.07,
         mineral: 0.02,
@@ -204,6 +204,7 @@ fn dispersal_transfers_every_inventory_to_the_leavers_face_without_an_external_t
         energy: 0.09,
         ..Escrow::default()
     });
+    drop(a);
     let held = animal(&f, calf);
     let before = [f.view().organic(), f.view().mineral(), f.view().energy()];
     let seeded_mineral = plants.view().ledger.seeded_mineral_in;
@@ -267,7 +268,7 @@ fn disabling_dispersal_matches_growth_without_a_dispersal_call() {
 
 fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
     let before: Vec<u64> = f
-        .animals
+        .animals()
         .iter()
         .filter(|a| a.pack.is_some_and(|p| p.pup))
         .map(|a| a.id)
@@ -314,7 +315,7 @@ fn repeated_veilhound_cohorts_keep_the_breeder_and_limit_independent_members() {
     ));
     let pack = f.packs()[0].id;
     let breeder = f.pack(pack).unwrap().breeder.unwrap();
-    let established: Vec<u64> = f.animals.iter().map(|a| a.id).collect();
+    let established: Vec<u64> = f.animals().iter().map(|a| a.id).collect();
     let mut plants = flora();
     for _ in 0..3 {
         f.set_reserve_fraction(breeder, 1.0);
@@ -325,16 +326,16 @@ fn repeated_veilhound_cohorts_keep_the_breeder_and_limit_independent_members() {
             "dependent pups remain"
         );
         let dependent = f
-            .animals
+            .animals()
             .iter()
             .filter(|a| a.pack.is_some_and(|p| p.pup))
             .count();
-        assert!(f.animals.len() <= 3 + dependent);
+        assert!(f.animals().len() <= 3 + dependent);
         for id in pups {
             animal_mut(&mut f, id).age_ticks = 3;
         }
         independence(&mut f, &world, &mut plants);
-        assert!(f.animals.len() <= 3);
+        assert!(f.animals().len() <= 3);
         assert!(established.iter().all(|&id| alive(&f, id)));
         assert_eq!(f.pack(pack).unwrap().breeder, Some(breeder));
     }
@@ -363,7 +364,7 @@ fn dependent_pups_do_not_count_and_an_independent_pup_counts_established_plus_it
         ));
         let pack = f.packs()[0].id;
         let breeder = f.pack(pack).unwrap().breeder.unwrap();
-        let adults: Vec<u64> = f.animals.iter().map(|a| a.id).collect();
+        let adults: Vec<u64> = f.animals().iter().map(|a| a.id).collect();
         assert_eq!(adults.len(), 2);
         f.set_reserve_fraction(breeder, 1.0);
         let pups = f.whelp(&world.view(), pack, 4).unwrap();
@@ -432,9 +433,9 @@ fn loftstrider_season_limits_conceptions_and_births_follow_gestation() {
     let year_s = world.config().climate.year_s(&world.config().day);
     let year_ticks = (year_s / super::DT).round() as u64;
     for tick in 0..4 * year_ticks {
-        let index = f.animals.iter().position(|a| a.id == parent).unwrap();
-        let sc = crate::body::effective_config(&f.config, &f.animals[index]);
-        f.animals[index].reserve = sc.reproduction.package_cost(&sc) * 10.0;
+        let index = f.animals().iter().position(|a| a.id == parent).unwrap();
+        let sc = crate::body::effective_config(&f.config, &f.animals()[index]);
+        f.body_mut(f.animals()[index].id).reserve = sc.reproduction.package_cost(&sc) * 10.0;
         super::advance_eligibility(&mut f, index, &sc, &rule);
         let opened = f.ledger.gestations_opened;
         let mut newborns = Vec::new();
@@ -523,8 +524,9 @@ fn litter_energy_overflow_is_heat_and_the_whole_closed_world_still_conserves() {
     });
     member(&mut f, &world, L, 2.0, 1.5, false);
     let calf = member(&mut f, &world, L, 2.1, 1.5, true);
-    let a = animal_mut(&mut f, calf);
+    let mut a = animal_mut(&mut f, calf);
     a.energy = a.stored_organic() * 2.0;
+    drop(a);
     let held = animal(&f, calf);
     grow_and_disperse(&mut f, &world, &mut plants);
     let g = plants.view().ground_at(held.site).unwrap().clone();

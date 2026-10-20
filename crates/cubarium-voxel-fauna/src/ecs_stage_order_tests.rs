@@ -24,7 +24,7 @@ use super::predation_fixture::*;
 use super::{circadian, drain_riders};
 use crate::own::Own;
 use crate::temperament::Temperament;
-use crate::{Activity, Animal, Attachment, Fauna, FaunaConfig, FaunaCore, Founder, Nursing, Pose, State, StartingStores};
+use crate::{Activity, Animal, Attachment, Fauna, FaunaConfig, Founder, Nursing, Pose, State, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
 
@@ -45,9 +45,7 @@ fn bytes(animals: &[Animal]) -> Vec<u8> {
 }
 
 fn neutral(f: &mut Fauna) {
-    for a in f.animals.iter_mut() {
-        a.temperament = Temperament::NEUTRAL;
-    }
+    f.each_body_mut(|a| a.temperament = Temperament::NEUTRAL);
 }
 
 /// Run `stage` once at one thread and once at four on two copies of `f`; both copies must
@@ -56,7 +54,7 @@ fn one_and_four(f: &Fauna, stage: impl Fn(&mut Fauna, usize)) -> Fauna {
     let (mut one, mut four) = (f.clone(), f.clone());
     stage(&mut one, 1);
     stage(&mut four, 4);
-    assert!(bytes(&one.animals) == bytes(&four.animals), "the bodies at one thread and at four differ");
+    assert!(bytes(&one.animals()) == bytes(&four.animals()), "the bodies at one thread and at four differ");
     assert_eq!(format!("{:?}", one.ledger), format!("{:?}", four.ledger), "the books at one thread and at four");
     one
 }
@@ -105,7 +103,7 @@ fn two_riders_on_one_host_take_in_rider_id_order() {
     assert!(want_small > 0.0 && want_big > want_small, "fixture: the bigger rider wants more ({want_small}, {want_big})");
     let fuel = want_small + 0.5 * want_big;
     {
-        let h = animal_mut(&mut f, host);
+        let mut h = animal_mut(&mut f, host);
         h.fuel = fuel;
         h.fuel_energy = 7.0 * fuel;
     }
@@ -166,7 +164,7 @@ fn seedporter(f: &mut Fauna, w: &World, x: f64, mother: Option<u64>, fill: f64) 
     let id = introduce(f, w, SP, StartingStores { body, reserve: fill });
     place(f, id, x, LANE_Z, 0.0);
     drive(f, id, 0.0, false);
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.mother = mother;
     a.age_ticks = if mother.is_some() { 200 } else { 100_000 };
     a.temperament = Temperament::NEUTRAL;
@@ -320,7 +318,7 @@ fn a_rider_dropping_off_on_its_void_tick_voids_on_its_hosts_face() {
     let h = animal(&f, host);
     let p = period(&f);
     {
-        let r = animal_mut(&mut f, rider);
+        let mut r = animal_mut(&mut f, rider);
         r.attached = Some(Attachment { host });
         r.site = h.site;
         r.pose = h.pose;
@@ -370,7 +368,7 @@ fn a_body_dispersing_on_its_seed_void_tick_banks_the_seeds_before_it_leaves() {
     let birth = f.config.founder(BR).core.birth_body;
     let seeds = 0.013;
     {
-        let a = animal_mut(&mut f, calf);
+        let mut a = animal_mut(&mut f, calf);
         a.body = birth * 0.9;
         a.reserve = birth * 2.0;
         a.gut_seeds.lots[0] = crate::GutSeedLot {
@@ -436,12 +434,12 @@ fn approach(hound_first: bool) -> (u32, f64, f64) {
         } else {
             let (x, z) = (STRIKER_X + 3.0, LANE_Z);
             assert!(f.apply(&world, crate::Command::IntroduceAloft { pose: Pose { x, z, heading_rad: WEST, y_m: SURFACE_M }, founder: BW, stores: StartingStores::FULL }));
-            let id = f.animals.last().unwrap().id;
+            let id = f.animals().last().unwrap().id;
             drive(&mut f, id, 0.0, false);
             let site = Site { x: (x / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (z / VOXEL_M).floor() as u32 };
-            let a = animal_mut(&mut f, id);
+            let mut a = animal_mut(&mut f, id);
             a.site = site;
-            crate::flight::perch_on_face(a, site);
+            crate::flight::perch_on_face(&mut a, site);
             ids.push(("bellwing", id));
         }
     }
@@ -458,7 +456,7 @@ fn approach(hound_first: bool) -> (u32, f64, f64) {
         if moved_at.is_none() && x != x0 {
             moved_at = Some(t);
         }
-        if let Some(fl) = f.side.flushes.get(&bw).copied() {
+        if let Some(fl) = f.side().flushes.get(&bw).copied() {
             let m = moved_at.expect("the hound moved before the flush");
             assert_eq!(fl.from, hound, "flushed from the hound");
             return (t - m, fl.from_x - last_x, x - fl.from_x);
@@ -507,35 +505,40 @@ impl Mix {
 
 /// Apply a frozen decision's writes the way the act's serial pass does: the body, then its
 /// side entries, then its claims in the order made.
-fn apply_frozen(core: &mut FaunaCore, mut o: Own<'_>) {
+fn apply_frozen(out: &mut Fauna, mut o: Own<'_>) {
     let me: Animal = *o.me;
     let (side, kinds) = o.take_side();
     let (i, id, claims) = (o.i, o.id, o.claims);
-    core.animals[i] = me;
-    if let Some(s) = side {
-        s.apply(&mut core.side, id, kinds);
-    }
-    for c in claims {
-        core.lane(|cx| c(cx));
-    }
+    out.lane(|cx| {
+        cx.animals[i] = me;
+        if let Some(s) = side {
+            s.apply(&mut cx.side, id, kinds);
+        }
+        for c in claims {
+            c(cx);
+        }
+    });
 }
 
 /// The sprint gate as it was before ECS-S4 (`gait::gate`, the live rule on the roster row),
 /// restated as the reference.
-fn gate_before(fauna: &mut FaunaCore, i: usize, founder: Founder, may: bool, held: &mut crate::Actions) {
-    let p = *fauna.config.founder(founder);
-    let fs = &mut fauna.animals[i].founder_state;
-    let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, fs, held.forward, may, cubarium_voxel::DT);
-    if forward > 1.0 {
-        fauna.ledger.sprint_ticks_by_founder[founder.index()] += 1;
-    }
-    if winded {
-        fauna.ledger.winded_by_founder[founder.index()] += 1;
-    }
-    held.forward = forward;
-    if let Some(tap) = fauna.tap.as_mut() {
-        tap.gait(fauna.animals[i].id, fauna.tick, forward, p.sprint.effort(p.cruise_body_lengths_per_s));
-    }
+fn gate_before(fauna: &mut Fauna, i: usize, founder: Founder, may: bool, held: &mut crate::Actions) {
+    fauna.lane(|fauna| {
+        let p = *fauna.config.founder(founder);
+        let fs = &mut fauna.animals[i].founder_state;
+        let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, fs, held.forward, may, cubarium_voxel::DT);
+        if forward > 1.0 {
+            fauna.ledger.sprint_ticks_by_founder[founder.index()] += 1;
+        }
+        if winded {
+            fauna.ledger.winded_by_founder[founder.index()] += 1;
+        }
+        held.forward = forward;
+        let (id, tick) = (fauna.animals[i].id, fauna.tick);
+        if let Some(tap) = fauna.tap.as_mut() {
+            tap.gait(id, tick, forward, p.sprint.effort(p.cruise_body_lengths_per_s));
+        }
+    });
 }
 
 /// **`gate_own` on a frozen layer equals the live gate on the body as the act has it**
@@ -550,7 +553,7 @@ fn gate_own_on_the_frozen_layer_equals_the_live_gate() {
     let mut f = Fauna::new(hunting_config());
     f.set_births_enabled(false);
     let id = introduce(&mut f, &world, VH, HUNTING);
-    let mut base: FaunaCore = (*f).clone();
+    let mut base = f.clone();
     base.tick = 40;
     let sample = crate::TapSample {
         tick: 40,
@@ -567,36 +570,36 @@ fn gate_own_on_the_frozen_layer_equals_the_live_gate() {
     let mut rng = Mix(0x5eed);
     let (mut sprinted, mut winded) = (0, 0);
     for case in 0..300 {
-        let mut stale = base.animals[0];
+        let mut stale = base.roster()[0];
         stale.founder_state.sprint_spent = rng.unit();
         stale.founder_state.winded = rng.coin();
-        let mut me = base.animals[0];
+        let mut me = base.roster()[0];
         me.founder_state.sprint_spent = if rng.unit() < 0.2 { 1.0 - 1e-3 * rng.unit() } else { rng.unit() };
         me.founder_state.winded = rng.coin();
         let asked = 3.0 * rng.unit();
         let may = rng.unit() < 0.8;
 
         let mut live = base.clone();
-        live.animals[0] = me;
+        *live.body_mut(id) = me;
         let mut held_live = crate::Actions { forward: asked, ..crate::Actions::REST };
         gate_before(&mut live, 0, VH, may, &mut held_live);
 
         let mut frozen = base.clone();
-        frozen.animals[0] = stale;
+        *frozen.body_mut(id) = stale;
         let mut held_own = crate::Actions { forward: asked, ..crate::Actions::REST };
         let mut out = frozen.clone();
         {
-            let mut o = Own::frozen(&frozen, 0);
+            let mut o = Own::frozen(frozen.see(), 0);
             o.me = crate::own::Me::Copy(me);
             crate::gait::gate_own(&mut o, VH, may, &mut held_own);
             apply_frozen(&mut out, o);
         }
         assert_eq!(held_own.forward, held_live.forward, "case {case}: the forward");
-        assert!(bytes(&out.animals) == bytes(&live.animals), "case {case}: the body differs: stamina {:?} against {:?}", out.animals[0].founder_state.sprint_spent, live.animals[0].founder_state.sprint_spent);
+        assert!(bytes(out.roster()) == bytes(live.roster()), "case {case}: the body differs: stamina {:?} against {:?}", out.roster()[0].founder_state.sprint_spent, live.roster()[0].founder_state.sprint_spent);
         let k = VH.index();
         assert_eq!(out.ledger.sprint_ticks_by_founder[k], live.ledger.sprint_ticks_by_founder[k], "case {case}: sprint ticks");
         assert_eq!(out.ledger.winded_by_founder[k], live.ledger.winded_by_founder[k], "case {case}: windings");
-        let label = |c: &FaunaCore| c.tap.as_ref().unwrap().stream(id).unwrap()[0].executed;
+        let label = |c: &Fauna| c.tap.as_ref().unwrap().stream(id).unwrap()[0].executed;
         assert_eq!(label(&out), label(&live), "case {case}: the tap's gait label");
         sprinted += usize::from(live.ledger.sprint_ticks_by_founder[k] > 0);
         winded += usize::from(live.ledger.winded_by_founder[k] > 0);
@@ -633,10 +636,10 @@ fn drop_scene() -> (World, Fauna) {
     f.set_births_enabled(false);
     put(&mut f, &w, SP, 4, 2);
     at(&mut f, 0, Site { x: 20, y: 5, z: 8 }, -std::f64::consts::FRAC_PI_2);
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let plan = super::jump::DropPlan { from: a.site, land: Site { x: 19, y: 3, z: 8 }, edge: Site { x: 19, y: 5, z: 8 }, at: 0 };
-    f.side.drop_plans.insert(a.id, plan);
-    f.side.trapped.insert(a.id, super::jump::Trapped { since: 0, checked: 0, site: a.site, cornered: true, aloft: None });
+    f.side_mut(|s| { s.drop_plans.insert(a.id, plan); });
+    f.side_mut(|s| { s.trapped.insert(a.id, super::jump::Trapped { since: 0, checked: 0, site: a.site, cornered: true, aloft: None }); });
     (w, f)
 }
 
@@ -653,39 +656,39 @@ fn take_off_own_on_the_frozen_layer_equals_the_live_jump() {
     use crate::testpass3_support::V;
     let (w, f) = drop_scene();
     let view = w.view();
-    let base: FaunaCore = (*f).clone();
-    let id = base.animals[0].id;
+    let base = f.clone();
+    let id = base.roster()[0].id;
     let go = crate::Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
-    let mut stale = base.animals[0];
+    let mut stale = base.roster()[0];
     stale.pose.x = 20.0 * V + 0.24;
     stale.pose.heading_rad = std::f64::consts::FRAC_PI_2;
     let mut rng = Mix(0xd209);
     let mut jumps = 0;
     for case in 0..200 {
-        let mut me = base.animals[0];
+        let mut me = base.roster()[0];
         me.pose.x = 20.0 * V + 0.25 * V * rng.unit() * 2.0;
         me.pose.z = 8.0 * V + V * rng.unit();
         me.pose.heading_rad = -std::f64::consts::FRAC_PI_2 + (rng.unit() - 0.5) * 2.0;
         me.wound = 0.1 * rng.unit();
 
         let mut live = base.clone();
-        live.animals[0] = me;
+        *live.body_mut(id) = me;
         super::jump::take_off(&mut live, 0, SP, &view, go);
 
         let mut frozen = base.clone();
-        frozen.animals[0] = stale;
+        *frozen.body_mut(id) = stale;
         let mut out = frozen.clone();
         {
-            let mut o = Own::frozen(&frozen, 0);
+            let mut o = Own::frozen(frozen.see(), 0);
             o.me = crate::own::Me::Copy(me);
             super::jump::take_off_own(&mut o, SP, &view, go);
             apply_frozen(&mut out, o);
         }
-        assert!(bytes(&out.animals) == bytes(&live.animals), "case {case}: the body differs: {:?} against {:?}", out.animals[0].pose, live.animals[0].pose);
-        assert_eq!(out.side.drop_plans.get(&id), live.side.drop_plans.get(&id), "case {case}: the drop plan");
-        assert_eq!(out.side.trapped.contains_key(&id), live.side.trapped.contains_key(&id), "case {case}: the trapped clock");
+        assert!(bytes(out.roster()) == bytes(live.roster()), "case {case}: the body differs: {:?} against {:?}", out.roster()[0].pose, live.roster()[0].pose);
+        assert_eq!(out.side().drop_plans.get(&id), live.side().drop_plans.get(&id), "case {case}: the drop plan");
+        assert_eq!(out.side().trapped.contains_key(&id), live.side().trapped.contains_key(&id), "case {case}: the trapped clock");
         let k = SP.index();
-        let books = |c: &FaunaCore| (c.ledger.drops_by_founder[k], c.ledger.drop_m_by_founder[k], c.ledger.drop_wound_by_founder[k]);
+        let books = |c: &Fauna| (c.ledger.drops_by_founder[k], c.ledger.drop_m_by_founder[k], c.ledger.drop_wound_by_founder[k]);
         assert_eq!(books(&out), books(&live), "case {case}: the drop books");
         jumps += usize::from(live.ledger.drops_by_founder[k] > 0);
     }
@@ -715,7 +718,7 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
         let den = Site { x: den_x, y: SURFACE_Y, z: 2 + 6 * k };
         assert!(f.apply(&world, crate::Command::FoundPack { den, founder: VH, stores: HUNTING, heading_rad: EAST }), "a pack at {den:?}");
     }
-    let hounds: Vec<u64> = f.animals.iter().filter(|a| a.founder == Some(VH)).map(|a| a.id).collect();
+    let hounds: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(VH)).map(|a| a.id).collect();
     assert!(hounds.len() >= 2, "fixture: pack adults");
     for (n, &id) in hounds.iter().enumerate() {
         place(&mut f, id, 18.0 + 0.7 * n as f64, 0.5 + 0.4 * (n % 5) as f64, EAST);
@@ -723,9 +726,9 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
     for n in 0..6 {
         let id = introduce(&mut f, &world, SP, StartingStores::FULL);
         place(&mut f, id, 2.0 + 1.3 * n as f64, 2.2, WEST);
-        let a = animal_mut(&mut f, id);
+        let mut a = animal_mut(&mut f, id);
         let site = a.site;
-        crate::flight::perch_on_face(a, site);
+        crate::flight::perch_on_face(&mut a, site);
     }
     for n in 0..6 {
         let id = introduce(&mut f, &world, BR, StartingStores::FULL);
@@ -738,7 +741,7 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
     // Every body under its own heuristic (a copy of the layer starts mindless).
     let heuristics = |f: &mut Fauna| {
         let teachers = f.config.teachers;
-        let ids: Vec<(u64, Founder)> = f.animals.iter().map(|a| (a.id, a.founder.unwrap())).collect();
+        let ids: Vec<(u64, Founder)> = f.animals().iter().map(|a| (a.id, a.founder.unwrap())).collect();
         for (id, g) in ids {
             f.controllers.set(id, crate::heuristic(g, teachers));
             assert!(f.controllers.layer(id) == crate::Layer::Heuristic, "fixture: {id} runs its heuristic");
@@ -754,7 +757,7 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
         four.step_with(&world, &mut flora_four, 4);
         assert!(one.bodies_agree() && four.bodies_agree(), "tick {t}: the roster equals the components after the barrier");
         walk_home += one
-            .animals
+            .animals()
             .iter()
             .filter(|a| a.founder == Some(VH) && a.homing_ticks > 0)
             .count();

@@ -50,10 +50,10 @@ fn three() -> (World, Fauna) {
 #[test]
 fn a_frozen_decision_reads_its_own_writes_and_the_layer_sees_them_only_when_applied() {
     let (_w, mut fauna) = three();
-    let id = fauna.animals[1].id;
-    let reserve0 = fauna.animals[1].reserve;
+    let id = fauna.animals()[1].id;
+    let reserve0 = fauna.animals()[1].reserve;
     let writes = {
-        let fz: &Fauna = &fauna;
+        let fz = fauna.see();
         let mut o = Own::frozen(fz, 1);
         // Pressed.
         assert_eq!(o.pressed_now(), 0);
@@ -78,25 +78,25 @@ fn a_frozen_decision_reads_its_own_writes_and_the_layer_sees_them_only_when_appl
         assert!(emit_own(&mut o, 1), "the other kind is not refused by the first");
         assert!(!emit_own(&mut o, 1));
         // Nothing reached the frozen layer.
-        assert!(fz.side.pressed.get(&id).is_none());
-        assert!(fz.side.percepts.get(&id).is_none_or(|p| p.tick != 4242));
-        assert!(fz.side.excursions.get(&id).is_none());
+        assert!(fz.side.pressed().get(&id).is_none());
+        assert!(fz.side.percepts().get(&id).is_none_or(|p| p.tick != 4242));
+        assert!(fz.side.excursions().get(&id).is_none());
         assert_eq!(fz.animals[1].reserve, reserve0);
         assert!(fz.calls.is_empty());
         assert!(fz.last_call.is_empty());
         o.into_writes().expect("nothing bailed")
     };
     fauna.lane(|cx| apply_all(cx, vec![writes]));
-    assert_eq!(fauna.side.pressed.get(&id), Some(&7));
-    assert_eq!(fauna.side.percepts.get(&id).map(|p| p.tick), Some(4242));
-    assert_eq!(fauna.side.excursions.get(&id).map(|e| e.since), Some(9));
-    assert_eq!(fauna.animals[1].reserve, reserve0 + 0.125);
+    assert_eq!(fauna.side().pressed.get(&id), Some(&7));
+    assert_eq!(fauna.side().percepts.get(&id).map(|p| p.tick), Some(4242));
+    assert_eq!(fauna.side().excursions.get(&id).map(|e| e.since), Some(9));
+    assert_eq!(fauna.animals()[1].reserve, reserve0 + 0.125);
     let kinds: Vec<(u64, u8)> = fauna.calls.iter().map(|c| (c.caller, c.kind)).collect();
     assert_eq!(kinds, vec![(id, 0), (id, 1)], "one event per kind, in the order made");
     assert_eq!(fauna.last_call.get(&(id, 0)), Some(&fauna.tick));
     assert_eq!(fauna.last_call.get(&(id, 1)), Some(&fauna.tick));
     // The cooldown now stands on the layer: a later decision in the same tick is refused.
-    let fz: &Fauna = &fauna;
+    let fz = fauna.see();
     let mut later = Own::frozen(fz, 1);
     assert!(!emit_own(&mut later, 0), "the applied cooldown refuses it");
 }
@@ -109,11 +109,11 @@ fn a_frozen_decision_reads_its_own_writes_and_the_layer_sees_them_only_when_appl
 #[test]
 fn own_records_land_before_any_claim_and_claims_land_once_in_body_order() {
     let (_w, mut fauna) = three();
-    let ids: Vec<u64> = fauna.animals.iter().map(|a| a.id).collect();
-    let reserve1 = fauna.animals[1].reserve;
+    let ids: Vec<u64> = fauna.animals().iter().map(|a| a.id).collect();
+    let reserve1 = fauna.animals()[1].reserve;
     let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let writes = {
-        let fz: &Fauna = &fauna;
+        let fz = fauna.see();
         let mut out = Vec::new();
         // Body 0: two claims, the first on body 1's record, the second reading body 2's.
         let mut o = Own::frozen(fz, 0);
@@ -145,10 +145,10 @@ fn own_records_land_before_any_claim_and_claims_land_once_in_body_order() {
         out
     };
     fauna.lane(|cx| apply_all(cx, writes));
-    assert_eq!(fauna.animals[1].reserve, reserve1 + 0.25, "body 0's claim on body 1 survives body 1's write-back, applied once");
-    assert_eq!(fauna.animals[1].pose.heading_rad, 1.0, "body 1's own write lands");
-    assert_eq!(fauna.side.pressed.get(&ids[1]), Some(&3));
-    assert_eq!(fauna.animals[2].pose.heading_rad, 2.5);
+    assert_eq!(fauna.animals()[1].reserve, reserve1 + 0.25, "body 0's claim on body 1 survives body 1's write-back, applied once");
+    assert_eq!(fauna.animals()[1].pose.heading_rad, 1.0, "body 1's own write lands");
+    assert_eq!(fauna.side().pressed.get(&ids[1]), Some(&3));
+    assert_eq!(fauna.animals()[2].pose.heading_rad, 2.5);
     assert_eq!(*log.lock().unwrap(), vec!["0a".to_string(), "0b saw 2.5".into(), "1a".into(), "2a".into()]);
 }
 
@@ -163,8 +163,8 @@ fn own_records_land_before_any_claim_and_claims_land_once_in_body_order() {
 fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     let (_w, staged) = three();
     let (_w2, direct) = three();
-    let ids: Vec<u64> = staged.animals.iter().map(|a| a.id).collect();
-    let r1 = staged.animals[1].reserve;
+    let ids: Vec<u64> = staged.animals().iter().map(|a| a.id).collect();
+    let r1 = staged.animals()[1].reserve;
     let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     // Body 0's decision converts fully: its own heading.
     let body0 = |o: &mut Own<'_>| {
@@ -199,7 +199,7 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     // The stage's way.
     let mut staged = staged;
     let (w0, d1) = {
-        let fz: &Fauna = &staged;
+        let fz = staged.see();
         let mut o = Own::frozen(fz, 0);
         body0(&mut o);
         let w0 = o.into_writes();
@@ -210,8 +210,8 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     assert!(d1.is_err(), "a decision that reached the live layer on a frozen base bails");
     assert!(log.lock().unwrap().is_empty(), "the live-only part did not run on the frozen base");
     staged.lane(|cx| apply_all(cx, vec![w0.expect("body 0 does not bail")]));
-    assert_eq!(staged.animals[1].reserve, r1, "nothing of the bailed decision landed");
-    assert!(staged.side.pressed.get(&ids[1]).is_none());
+    assert_eq!(staged.animals()[1].reserve, r1, "nothing of the bailed decision landed");
+    assert!(staged.side().pressed.get(&ids[1]).is_none());
     staged.lane(|cx| Own::run(cx, 1, body1.clone()));
     let staged_log = std::mem::take(&mut *log.lock().unwrap());
     // Directly live, in body order.
@@ -225,10 +225,10 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     assert_eq!(staged_log, want, "the rerun's live part sees its own writes and body 0's applied ones; its claim lands once");
     assert_eq!(direct_log, want);
     for f in [&staged, &direct] {
-        assert_eq!(f.animals[1].reserve, r1 + 0.5);
-        assert_eq!(f.animals[1].pose.heading_rad, -0.5, "the write after the live part lands");
-        assert_eq!(f.animals[2].pose.heading_rad, 2.0, "the live part's write lands");
-        assert_eq!(f.side.pressed.get(&ids[1]), Some(&4));
+        assert_eq!(f.animals()[1].reserve, r1 + 0.5);
+        assert_eq!(f.animals()[1].pose.heading_rad, -0.5, "the write after the live part lands");
+        assert_eq!(f.animals()[2].pose.heading_rad, 2.0, "the live part's write lands");
+        assert_eq!(f.side().pressed.get(&ids[1]), Some(&4));
     }
     assert!(staged.save() == direct.save(), "the staged and the live decisions leave the same layer");
 }
@@ -239,9 +239,9 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
 #[test]
 fn same_tick_calls_of_several_bodies_land_in_body_order() {
     let (_w, mut fauna) = three();
-    let ids: Vec<u64> = fauna.animals.iter().map(|a| a.id).collect();
+    let ids: Vec<u64> = fauna.animals().iter().map(|a| a.id).collect();
     let writes: Vec<_> = {
-        let fz: &Fauna = &fauna;
+        let fz = fauna.see();
         // Decided in reverse (as threads may finish), collected in body order as the stage does.
         let mut got: Vec<(usize, crate::own::Writes)> = [2usize, 0, 1]
             .into_iter()
@@ -340,14 +340,14 @@ fn stage_scene() -> (World, Flora, Fauna) {
     }
     // Two in three bellwings perched on the ground face against the vine wall (their discs
     // may touch it), within a mouth's reach of its faces.
-    let bw: Vec<usize> = (0..fauna.animals.len()).filter(|&i| fauna.animals[i].founder == Some(Founder::Bellwing)).collect();
+    let bw: Vec<usize> = (0..fauna.animals().len()).filter(|&i| fauna.animals()[i].founder == Some(Founder::Bellwing)).collect();
     for (k, &i) in bw.iter().enumerate() {
         if k % 3 != 0 {
             to_wall(&mut fauna, i);
         }
     }
     let teachers = fauna.config.teachers;
-    let ids: Vec<(u64, Founder)> = fauna.animals.iter().filter_map(|a| a.founder.map(|f| (a.id, f))).collect();
+    let ids: Vec<(u64, Founder)> = fauna.animals().iter().filter_map(|a| a.founder.map(|f| (a.id, f))).collect();
     assert!(ids.len() >= 34, "fixture: {} bodies", ids.len());
     for (id, f) in ids {
         assert!(fauna.set_controller(id, crate::heuristic(f, teachers)));
@@ -358,10 +358,11 @@ fn stage_scene() -> (World, Flora, Fauna) {
 /// Body `i` perched on the ground face of the column before the vine wall, its middle at
 /// that column's centre.
 fn to_wall(fauna: &mut Fauna, i: usize) {
-    let a = &mut fauna.animals[i];
+    let mut a = fauna.body_mut(fauna.animals()[i].id);
     a.site.x = WALL_X - 1;
     a.pose.x = (f64::from(WALL_X) - 0.5) * SV;
-    crate::flight::perch_on_face(a, a.site);
+    let site = a.site;
+    crate::flight::perch_on_face(&mut a, site);
 }
 
 /// **One thread and four give the same world** through the controller stage (the parallel
@@ -386,9 +387,9 @@ fn one_thread_and_four_step_to_the_same_bytes() {
         );
     }
     // Not vacuous: two query jobs' worth of parents, and the queries found vine sites.
-    assert!(fauna_1.animals.len() >= 32, "fewer than two query jobs' parents remain");
+    assert!(fauna_1.animals().len() >= 32, "fewer than two query jobs' parents remain");
     assert!(
-        fauna_1.animals.iter().any(|a| a.founder == Some(Founder::Bellwing) && a.reproduction.given > 0.0),
+        fauna_1.animals().iter().any(|a| a.founder == Some(Founder::Bellwing) && a.reproduction.given > 0.0),
         "no bellwing laid on the vine"
     );
 }
@@ -402,16 +403,16 @@ fn a_births_site_query_on_the_frozen_layer_matches_the_inline_query() {
     let (world, flora, mut fauna) = stage_scene();
     let view = world.view();
     // Two in three bellwings are at the vine wall (`stage_scene`), the rest a few columns off.
-    let bw: Vec<usize> = (0..fauna.animals.len()).filter(|&i| fauna.animals[i].founder == Some(Founder::Bellwing)).collect();
+    let bw: Vec<usize> = (0..fauna.animals().len()).filter(|&i| fauna.animals()[i].founder == Some(Founder::Bellwing)).collect();
     let phys = *fauna.config.founder(Founder::Bellwing);
     let flight = phys.flight.expect("a bellwing flies");
     let _ = fauna.open_air(&view, &flight);
-    let body_min = crate::body::effective_config(&fauna.config, &fauna.animals[bw[0]]).body_min;
+    let body_min = crate::body::effective_config(&fauna.config, &fauna.animals()[bw[0]]).body_min;
     let inline: Vec<_> = bw
         .iter()
         .map(|&i| (crate::step::vine_egg_site(&mut fauna, i, &view, &flora, body_min), crate::step::larva_goal(&mut fauna, i, &view, &flora)))
         .collect();
-    let fz: &Fauna = &fauna;
+    let fz = fauna.see();
     for (k, &i) in bw.iter().enumerate() {
         let mut o = Own::frozen(fz, i);
         let site = crate::step::vine_egg_site(&mut o, i, &view, &flora, body_min);

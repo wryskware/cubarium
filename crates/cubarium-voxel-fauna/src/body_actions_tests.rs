@@ -65,7 +65,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64) -> u64 {
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, LANE_Z, EAST);
     brain(fauna, id, Actions::REST, BodyActions::default());
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = crate::surface_m(a.site.y, world.config().voxel_m);
     a.state = State::Resting;
     a.mobility.mode = MobilityMode::Ground;
@@ -75,7 +75,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64) -> u64 {
 
 fn index(fauna: &Fauna, id: u64) -> usize {
     fauna
-        .animals
+        .animals()
         .iter()
         .position(|a| a.id == id)
         .expect("alive")
@@ -184,7 +184,7 @@ fn a_winded_brain_body_refuses_sprint_and_taps_zero() {
         },
     );
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.founder_state.sprint_spent = 1.0;
         a.founder_state.winded = true;
     }
@@ -257,10 +257,10 @@ fn an_off_ground_seedporter_taps_no_sprint_and_recovers_stamina() {
         },
     );
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.pose.y_m = SURFACE_M;
         let site = a.site;
-        crate::flight::perch_on_face(a, site);
+        crate::flight::perch_on_face(&mut a, site);
         a.founder_state.sprint_spent = 0.5;
     }
     fauna.start_tap();
@@ -348,7 +348,7 @@ fn a_zero_brain_hunker_does_not_auto_hunker_at_a_seen_approaching_threat() {
     place(&mut fauna, threat, 3.0, LANE_Z, WEST);
     let cruise = fauna.config.manifest(Founder::Chorister).cruise_m_per_s;
     {
-        let a = animal_mut(&mut fauna, threat);
+        let mut a = animal_mut(&mut fauna, threat);
         a.speed_m_s = cruise;
         a.still_ticks = 0;
         a.state = State::Walking;

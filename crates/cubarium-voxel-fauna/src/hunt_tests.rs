@@ -450,13 +450,14 @@ fn a_rare_prey_in_reach_is_not_struck_while_the_hunter_goes_for_a_common_one() {
         drive(&mut fauna, shredder, 0.0, false);
         let lj = patroller(&mut fauna, &world, STRIKER_X, LANE_Z, EAST, HUNTING);
         let tick = fauna.tick;
-        let a = animal_mut(&mut fauna, lj);
+        let mut a = animal_mut(&mut fauna, lj);
         a.hunt.image = [0.0; Founder::COUNT];
         let (common, rare) = if cap_common { (cap, shred) } else { (shred, cap) };
         a.hunt.image[common.index()] = 1e6;
         a.hunt.image[rare.index()] = 0.0;
         a.hunt.image_tick = tick;
         a.eating = true; // hungry from the first sample
+        drop(a);
         let (h, body) = (hunter(&fauna), animal(&fauna, lj).body);
         for (id, f) in [(gnawer, cap), (shredder, shred)] {
             let armour = fauna.config.founder(f).armour;
@@ -581,7 +582,7 @@ fn a_seedporter_below_the_veilhounds_reach_is_struck_and_one_above_is_safe() {
             );
             place(&mut fauna, prey, x, LANE_Z, WEST);
             drive(&mut fauna, prey, 0.0, false);
-            let a = animal_mut(&mut fauna, prey);
+            let mut a = animal_mut(&mut fauna, prey);
             a.pose.y_m = if mode == MobilityMode::Perched {
                 (top.cell + 1) as f64 * VOXEL_M
             } else {
@@ -595,6 +596,7 @@ fn a_seedporter_below_the_veilhounds_reach_is_struck_and_one_above_is_safe() {
                     layer: top.foliage_index.unwrap() as u8,
                 },
             });
+            drop(a);
             let hunter = introduce(&mut fauna, &world, Founder::Chorister, HUNTING);
             place(&mut fauna, hunter, STRIKER_X, LANE_Z, EAST);
             animal_mut(&mut fauna, hunter).pose.y_m = SURFACE_M;

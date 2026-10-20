@@ -581,7 +581,7 @@ fn a_wound_heals_at_the_set_rate_paying_reserve_and_the_speed_cap_follows_it() {
     };
     let wounded = run(0.5, 1.0);
     let whole = run(0.0, 1.0);
-    let a = wounded.animals[0];
+    let a = wounded.animals()[0];
     let healed = 0.5 - a.wound;
     let want = f64::from(TICKS) * DT * wounded.config.predation.wound_heal_per_s;
     assert!(
@@ -599,7 +599,7 @@ fn a_wound_heals_at_the_set_rate_paying_reserve_and_the_speed_cap_follows_it() {
 
     // Starving: no reserve, no healing.
     let starving = run(0.5, 0.0);
-    assert_eq!(starving.animals[0].wound, 0.5, "a starving animal does not heal");
+    assert_eq!(starving.animals()[0].wound, 0.5, "a starving animal does not heal");
 
     // The speed cap: two grazers walking flat out, one wounded 0.5.
     let (world, mut flora, mut fauna) = arena(None, 8);

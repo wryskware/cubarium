@@ -324,8 +324,8 @@ fn disabling_shore_egg_site_restores_no_shore_mortality() {
 fn grazer(w: &World) -> Fauna {
     let mut f = Fauna::new(cfg());
     introduce(&mut f, w, SN, 5, 2);
-    f.animals[0].eating = true;
-    f.animals[0].state = crate::State::Walking;
+    f.body_mut(f.animals()[0].id).eating = true;
+    f.body_mut(f.animals()[0].id).state = crate::State::Walking;
     f
 }
 
@@ -353,14 +353,14 @@ fn graze_search_and_worth_include_their_exact_boundaries() {
         }
     };
     assert_eq!(
-        graze_target(&w.view(), &am, &f.animals[0], true, k, &offer, &[]),
+        graze_target(&w.view(), &am, &f.animals()[0], true, k, &offer, &[]),
         Some((V, 0.0))
     );
     let short = crate::Amphibious {
         graze_search_m: V - 1e-5,
         ..am
     };
-    assert!(graze_target(&w.view(), &short, &f.animals[0], true, k, &offer, &[]).is_none());
+    assert!(graze_target(&w.view(), &short, &f.animals()[0], true, k, &offer, &[]).is_none());
     let poor = |s| {
         if s == site(6) {
             am.graze_worth * k - 1e-5
@@ -368,7 +368,7 @@ fn graze_search_and_worth_include_their_exact_boundaries() {
             0.0
         }
     };
-    assert!(graze_target(&w.view(), &am, &f.animals[0], true, k, &poor, &[]).is_none());
+    assert!(graze_target(&w.view(), &am, &f.animals()[0], true, k, &poor, &[]).is_none());
 }
 
 #[test]
@@ -383,12 +383,12 @@ fn crowding_at_worth_boundary_and_equal_current_stock_are_distinct() {
             0.0
         }
     };
-    assert!(graze_target(&w.view(), &am, &f.animals[0], true, 1.0, &offer, &[site(6)]).is_some());
+    assert!(graze_target(&w.view(), &am, &f.animals()[0], true, 1.0, &offer, &[site(6)]).is_some());
     assert!(
         graze_target(
             &w.view(),
             &am,
-            &f.animals[0],
+            &f.animals()[0],
             true,
             1.0,
             &offer,
@@ -403,7 +403,7 @@ fn crowding_at_worth_boundary_and_equal_current_stock_are_distinct() {
             0.0
         }
     };
-    assert!(graze_target(&w.view(), &am, &f.animals[0], true, 1.0, &equal, &[]).is_none());
+    assert!(graze_target(&w.view(), &am, &f.animals()[0], true, 1.0, &equal, &[]).is_none());
 }
 
 #[test]
@@ -419,13 +419,13 @@ fn graze_give_up_zero_disables_the_reflex_on_a_refuge_only_shore() {
         .as_mut()
         .unwrap()
         .graze_give_up = 0.0;
-    assert!(graze_reflex(&mut f, 0, &w.view(), &flora.view(), &sky()).is_none());
+    assert!(f.lane(|cx| graze_reflex(cx, 0, &w.view(), &flora.view(), &sky())).is_none());
     f.config.founders[SN.index()]
         .amphibious
         .as_mut()
         .unwrap()
         .graze_give_up = 0.3;
-    assert!(graze_reflex(&mut f, 0, &w.view(), &flora.view(), &sky()).is_some());
+    assert!(f.lane(|cx| graze_reflex(cx, 0, &w.view(), &flora.view(), &sky())).is_some());
 }
 
 #[test]
@@ -439,9 +439,9 @@ fn edible_density_at_give_up_stays_and_just_below_leaves() {
     assert!(now > threshold);
     flora.take_film(site(5), now - threshold).unwrap();
     close(flora.view().edible_film_at(site(5)), threshold);
-    assert!(graze_reflex(&mut f, 0, &w.view(), &flora.view(), &sky()).is_none());
+    assert!(f.lane(|cx| graze_reflex(cx, 0, &w.view(), &flora.view(), &sky())).is_none());
     flora.take_film(site(5), threshold * 0.01).unwrap();
-    assert!(graze_reflex(&mut f, 0, &w.view(), &flora.view(), &sky()).is_some());
+    assert!(f.lane(|cx| graze_reflex(cx, 0, &w.view(), &flora.view(), &sky())).is_some());
 }
 
 #[test]
@@ -474,14 +474,14 @@ fn a_snail_leaves_a_refuge_patch_with_both_layers_books_closed() {
     let w = shore();
     let mut f = grazer(&w);
     f.set_births_enabled(false);
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     let mut flora = film(&w);
     for x in 3..=5 {
         for z in 0..6 {
             flora.take_film(Site { x, y: 2, z }, 1e6);
         }
     }
-    let old = f.animals[0].site;
+    let old = f.animals()[0].site;
     assert_eq!(flora.view().edible_film_at(old), 0.0);
     let teachers = f.config.teachers;
     assert!(f.set_controller(id, crate::controller::heuristic(SN, teachers)));
@@ -611,10 +611,10 @@ fn places_film_and_shore_egg_point_at_the_reflexes_faces() {
     p.senses.still_gain = 1.0;
     p.senses.feeding_sight_fraction = 1.0;
     f.start_tap();
-    f.tick = f.animals[0].id % f.config.perception.stagger_ticks();
+    f.tick = f.animals()[0].id % f.config.perception.stagger_ticks();
     let sky = sky();
-    crate::places::refresh(&mut f, &w.view(), &flora.view(), &sky);
-    let a = f.animals[0];
+    crate::places::refresh_on(&mut f, &w.view(), &flora.view(), &sky);
+    let a = f.animals()[0];
     let am = f.config.founder(SN).amphibious.unwrap();
     let v = w.view();
     let fv = flora.view();

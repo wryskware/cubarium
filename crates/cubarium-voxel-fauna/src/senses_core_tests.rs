@@ -65,7 +65,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, z: f64, speed: f64
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, z, WEST);
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.speed_m_s = speed;
     a.still_ticks = if speed > 0.0 { 0 } else { u64::MAX / 2 };
     id
@@ -74,7 +74,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, z: f64, speed: f64
 /// One remote sensing for every live body now.
 fn sense(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 /// The track `who` holds of `of`, if any.
@@ -121,14 +121,14 @@ fn range_is_three_dimensional() {
     let me = observer(&mut fauna, &world, 2.0);
     let bw = body(&mut fauna, &world, Founder::Bellwing, 5.0, LANE_Z, 0.0);
     {
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.mobility.mode = MobilityMode::Ground;
         a.mobility.perch = None;
     }
     sense(&mut fauna, &world);
     assert_ne!(modes(&fauna, me, bw) & SIGHT, 0, "3 m off on the ground: seen");
     {
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.mobility.mode = MobilityMode::Fly;
         a.pose.y_m = SURFACE_M + 4.0;
     }
@@ -276,7 +276,7 @@ fn the_focus_keeps_the_last_known_point() {
     let p = body(&mut fauna, &world, PREY, 4.0, LANE_Z, 0.0);
     sense(&mut fauna, &world);
     let now = fauna.tick;
-    fauna.side.percepts.get_mut(&me).unwrap().set_focus(p, now);
+    fauna.side_mut(|s| { s.percepts.get_mut(&me).unwrap().set_focus(p, now); });
     let seen_at = fauna.percept(me).unwrap().focus;
     assert!(seen_at.known && (seen_at.x - 4.0).abs() < 1e-9);
     place(&mut fauna, p, 8.0, LANE_Z, WEST); // 6 m round the ring either way: out of sight
@@ -298,7 +298,7 @@ fn the_focus_keeps_the_last_known_point() {
 fn settle(fauna: &mut Fauna, world: &World, flora: &Flora, updates: u32) {
     for _ in 0..updates {
         let mut field = std::mem::take(&mut fauna.scent);
-        field.update(&world.view(), &flora.view(), &fauna.animals, &fauna.config);
+        field.update(&world.view(), &flora.view(), &fauna.animals(), &fauna.config);
         fauna.scent = field;
     }
 }
@@ -343,7 +343,7 @@ fn scent_follows_mass_and_its_gradient_points_to_the_source() {
     let small = body(&mut fauna, &world, PREY, 3.0, LANE_Z, 0.0);
     let big = body(&mut fauna, &world, PREY, 9.0, LANE_Z, 0.0);
     {
-        let a = animal_mut(&mut fauna, small);
+        let mut a = animal_mut(&mut fauna, small);
         a.reserve *= 0.25;
     }
     settle(&mut fauna, &world, &flora, 1);

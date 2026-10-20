@@ -70,7 +70,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, LANE_Z, heading);
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.speed_m_s = speed;
     a.still_ticks = if speed > 0.0 { 0 } else { u64::MAX / 2 };
     a.state = state;
@@ -80,7 +80,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
 /// The Veilhound up and walking (moving) at its cruise.
 fn walking(fauna: &mut Fauna, id: u64) {
     let cruise = fauna.config.manifest(VH).cruise_m_per_s;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.state = State::Walking;
     a.speed_m_s = cruise;
     a.still_ticks = 0;
@@ -89,13 +89,13 @@ fn walking(fauna: &mut Fauna, id: u64) {
 /// One remote sensing for every live body, at the next tick.
 fn sense(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 fn respond(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, held: Actions) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let want = perception::Want { tremor: true, ..Default::default() };
-    perception::refresh(fauna, i, &world.view(), &flora.view(), None, want);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
     crate::vigil::respond(fauna, i, &world.view(), &flora.view(), held)
 }
 
@@ -110,7 +110,7 @@ fn sees(fauna: &Fauna, who: u64, of: u64) -> bool {
 /// `id` perched in a crown `PERCH_M` over the surface.
 fn perch(fauna: &mut Fauna, id: u64) {
     let reach = crate::step::refuge_height_m(&fauna.config);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.mobility.mode = MobilityMode::Perched;
     a.pose.y_m = SURFACE_M + reach + VOXEL_M;
 }
@@ -118,7 +118,7 @@ fn perch(fauna: &mut Fauna, id: u64) {
 
 /// The hunter gone from every sense: out of the world.
 fn vanish(fauna: &mut Fauna, id: u64) {
-    fauna.animals.retain(|a| a.id != id);
+    fauna.lane(|cx| cx.animals.retain(|a| a.id != id));
 }
 
 /// **A flight from a hunter that goes unseen ends within `lost_calm_s`**: a seedporter and a
@@ -184,8 +184,8 @@ fn a_seedporter_perched_in_refuge_with_a_sleeping_veilhound_below_feeds() {
     perch(&mut fauna, sp);
     // As it reached the crown: in flight from the Veilhound, last near just now.
     let now = fauna.tick;
-    fauna.side.percepts.entry(sp).or_default().vigil =
-        Vigil { fleeing: true, flee_id: vh, flee_tick: now, close_tick: now, from_x: PREY_X + 2.0, from_z: LANE_Z, ..Vigil::default() };
+    fauna.side_mut(|s| { s.percepts.entry(sp).or_default().vigil =
+        Vigil { fleeing: true, flee_id: vh, flee_tick: now, close_tick: now, from_x: PREY_X + 2.0, from_z: LANE_Z, ..Vigil::default() }; });
     sense(&mut fauna, &world);
     assert!(sees(&fauna, sp, vh), "fixture: it sees the Veilhound");
     let feed_and_go = Actions { forward: 1.0, turn: 0.25, feed: 1.0 };
@@ -292,7 +292,7 @@ fn an_awake_hunter_in_contact_keeps_a_hunkered_grazer_clamped_down() {
         let g = body(&mut fauna, &world, GRAZER, PREY_X, EAST, 0.0, State::Resting);
         let vh = body(&mut fauna, &world, VH, PREY_X + 0.8 * near, EAST, 0.0, state);
         let now = fauna.tick;
-        fauna.side.percepts.entry(g).or_default().vigil = Vigil { hunkered: true, hunker_close: now, ..Vigil::default() };
+        fauna.side_mut(|s| { s.percepts.entry(g).or_default().vigil = Vigil { hunkered: true, hunker_close: now, ..Vigil::default() }; });
         animal_mut(&mut fauna, g).hunkered = true;
         sense(&mut fauna, &world);
         assert!(sees(&fauna, g, vh), "fixture: the grazer sees the Veilhound");

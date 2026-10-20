@@ -63,16 +63,16 @@ fn fixture() -> (World, Flora, Fauna) {
 }
 
 fn arm(f: &mut Fauna) -> DropPlan {
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let plan = DropPlan {
         from: a.site,
         land: Site { x: 19, y: 3, z: 8 },
         edge: Site { x: 19, y: 5, z: 8 },
         at: 0,
     };
-    f.animals[0].pose.x = 20.0 * V + 1e-4;
-    f.side.drop_plans.insert(a.id, plan);
-    f.side.trapped.insert(
+    f.body_mut(f.animals()[0].id).pose.x = 20.0 * V + 1e-4;
+    f.side_mut(|s| { s.drop_plans.insert(a.id, plan); });
+    f.side_mut(|s| { s.trapped.insert(
         a.id,
         Trapped {
             since: 0,
@@ -81,7 +81,7 @@ fn arm(f: &mut Fauna) -> DropPlan {
             cornered: true,
             aloft: None,
         },
-    );
+    ); });
     plan
 }
 
@@ -97,9 +97,9 @@ fn go() -> Actions {
 fn trapped_delay_is_inclusive_on_the_exact_controller_sample() {
     let (w, flora, mut f) = fixture();
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     assert!(
-        f.side.trapped[&id].cornered,
+        f.side().trapped[&id].cornered,
         "fixture is truly trapped, no glide or walking exit"
     );
     let due = (f.config.founder(SP).drop.after_s / DT).round() as u64;
@@ -107,17 +107,17 @@ fn trapped_delay_is_inclusive_on_the_exact_controller_sample() {
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
     f.tick = due;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_some());
-    assert!(f.side.drop_plans.contains_key(&id));
+    assert!(f.side().drop_plans.contains_key(&id));
 }
 
 #[test]
 fn disabling_drop_reach_clears_clock_and_pending_landing() {
     let (w, flora, mut f) = fixture();
     arm(&mut f);
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     f.config.founders[SP.index()].drop.max_m = 0.0;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    assert!(!f.side.drop_plans.contains_key(&id) && !f.side.trapped.contains_key(&id));
+    assert!(!f.side().drop_plans.contains_key(&id) && !f.side().trapped.contains_key(&id));
     take_off(&mut f, 0, SP, &w.view(), go());
     assert_eq!(f.ledger.drops_by_founder[SP.index()], 0);
 }
@@ -128,18 +128,18 @@ fn disabling_drop_reach_clears_clock_and_pending_landing() {
 fn leaving_ground_clears_a_pending_drop() {
     let (w, flora, mut f) = fixture();
     arm(&mut f);
-    let id = f.animals[0].id;
-    f.animals[0].mobility.mode = MobilityMode::Perched;
+    let id = f.animals()[0].id;
+    f.body_mut(f.animals()[0].id).mobility.mode = MobilityMode::Perched;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    assert!(!f.side.drop_plans.contains_key(&id), "the jump is off");
-    assert!(f.side.trapped.contains_key(&id), "the clock keeps running a moment off its feet");
+    assert!(!f.side().drop_plans.contains_key(&id), "the jump is off");
+    assert!(f.side().trapped.contains_key(&id), "the clock keeps running a moment off its feet");
 }
 
 #[test]
 fn reach_scales_with_the_configured_body_height_and_rejects_nonfinite_reach() {
     let (_, _, f) = fixture();
     let p = f.config.founder(SP);
-    let body = p.body_at(f.animals[0].body);
+    let body = p.body_at(f.animals()[0].body);
     let rule = DropRule {
         after_s: 0.0,
         max_m: 2.5,
@@ -169,14 +169,14 @@ fn taking_off_requires_forward_motion_and_facing_the_landing() {
             ..go()
         },
     );
-    assert_eq!(f.animals[0].site, plan.from);
-    f.animals[0].pose.heading_rad = FRAC_PI_2;
+    assert_eq!(f.animals()[0].site, plan.from);
+    f.body_mut(f.animals()[0].id).pose.heading_rad = FRAC_PI_2;
     take_off(&mut f, 0, SP, &w.view(), go());
-    assert_eq!(f.animals[0].site, plan.from);
+    assert_eq!(f.animals()[0].site, plan.from);
     assert_eq!(f.ledger.drops_by_founder[SP.index()], 0);
-    f.animals[0].pose.heading_rad = -FRAC_PI_2;
+    f.body_mut(f.animals()[0].id).pose.heading_rad = -FRAC_PI_2;
     take_off(&mut f, 0, SP, &w.view(), go());
-    assert_eq!(f.animals[0].site, plan.land);
+    assert_eq!(f.animals()[0].site, plan.land);
 }
 
 #[test]
@@ -184,13 +184,13 @@ fn a_landing_adds_to_an_existing_wound_and_is_booked_once() {
     let (w, flora, mut f) = fixture();
     let plan = arm(&mut f);
     let prior = 0.2;
-    f.animals[0].wound = prior;
+    f.body_mut(f.animals()[0].id).wound = prior;
     let p = f.config.founder(SP);
     let height = f64::from(plan.from.y - plan.land.y) * V;
     let expected = p.drop.wound_per_m * (height - p.step_down_m);
     let before = f.view().organic();
     take_off(&mut f, 0, SP, &w.view(), go());
-    close(f.animals[0].wound, prior + expected);
+    close(f.animals()[0].wound, prior + expected);
     close(f.ledger.drop_m_by_founder[SP.index()], height);
     close(f.ledger.drop_wound_by_founder[SP.index()], expected);
     take_off(&mut f, 0, SP, &w.view(), go());
@@ -219,12 +219,12 @@ fn drop_wound_has_no_cost_at_or_below_the_configured_step() {
 fn accumulated_fall_wound_kills_as_fell_and_conserves_all_currencies() {
     let (w, mut flora, mut f) = fixture();
     let plan = arm(&mut f);
-    f.animals[0].wound = 0.75;
+    f.body_mut(f.animals()[0].id).wound = 0.75;
     let excess = f64::from(plan.from.y - plan.land.y) * V - f.config.founder(SP).step_down_m;
     f.config.founders[SP.index()].drop.wound_per_m = 0.25 / excess;
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     take_off(&mut f, 0, SP, &w.view(), go());
-    assert_eq!(f.animals[0].wound, 1.0);
+    assert_eq!(f.animals()[0].wound, 1.0);
     f.step(&w, &mut flora);
     assert!(f.view().animal(id).is_none());
     assert_eq!(f.ledger.departed_founder(SP, Departure::Fell), 1);
@@ -235,10 +235,10 @@ fn accumulated_fall_wound_kills_as_fell_and_conserves_all_currencies() {
 #[test]
 fn calm_watch_does_not_block_a_trapped_preys_due_drop() {
     let (w, flora, mut f) = fixture();
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     f.config.founders[SP.index()].vigilance.watch_calm = true;
     f.config.founders[SP.index()].vigilance.calm_margin_m = 0.0;
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut p = crate::Percept {
         n: 1,
         ..Default::default()
@@ -254,9 +254,9 @@ fn calm_watch_does_not_block_a_trapped_preys_due_drop() {
         y_m: a.pose.y_m,
         ..Default::default()
     };
-    f.side.percepts.insert(id, p);
+    f.side_mut(|s| { s.percepts.insert(id, p); });
     assert!(crate::vigil::respond(&mut f, 0, &w.view(), &flora.view(), go()).is_none());
-    assert!(!f.side.percepts[&id].vigil.fleeing);
+    assert!(!f.side().percepts[&id].vigil.fleeing);
     reflex(&mut f, 0, &w.view(), &flora.view());
     f.tick = (f.config.founder(SP).drop.after_s / DT).round() as u64;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_some());
@@ -280,7 +280,7 @@ fn drop_prefers_the_smallest_fall_when_two_heights_reach_the_graph() {
             }
         }
     }
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let p = *f.config.founder(SP);
     let b = p.body_at(a.body);
     let r = b.footprint_radius();
@@ -393,7 +393,7 @@ fn a_drop_landing_on_a_moist_shore_face_is_an_eligible_egg_site() {
     am.egg_climb_max_m = 0.0;
     am.egg_moisture_min = 0.5;
     take_off(&mut f, 0, SP, &w.view(), go());
-    assert_eq!(f.animals[0].site, plan.land);
-    assert!(crate::shore_egg_site(&w.view(), &am, f.animals[0].site));
+    assert_eq!(f.animals()[0].site, plan.land);
+    assert!(crate::shore_egg_site(&w.view(), &am, f.animals()[0].site));
     ledgers(&f, &flora);
 }

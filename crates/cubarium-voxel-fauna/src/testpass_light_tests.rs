@@ -46,7 +46,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
         Command::IntroduceAloft { pose: Pose { x, z: LANE_Z, heading_rad: NORTH, y_m: SURFACE_M + UP_M }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     a.still_ticks = 0;
     assert_eq!(a.mobility.mode, MobilityMode::Fly);
@@ -54,7 +54,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 fn eye_y(fauna: &Fauna, id: u64) -> f64 {
@@ -92,8 +92,8 @@ fn a_sip_far_from_a_stale_glowcap_visit_teaches_nir_not_cyan() {
     let far = 2.0 + 4.0;
     assert!(4.0 > fauna.config.light.visit_m + fauna.config.light.mark_radius_m, "the stale visit is well away");
     let since = fauna.tick;
-    fauna.side.percepts.entry(bw).or_default().visit =
-        perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: far, z: LANE_Z, since };
+    fauna.side_mut(|s| { s.percepts.entry(bw).or_default().visit =
+        perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: far, z: LANE_Z, since }; });
     let (nir0, cyan0) = (expect(&fauna, bw, BeaconKind::Flower), expect(&fauna, bw, BeaconKind::Glowcap));
     assert!(steer_with(&mut fauna, &world, &flora, bw, SIP).is_none(), "the sip stands");
     let (nir1, cyan1) = (expect(&fauna, bw, BeaconKind::Flower), expect(&fauna, bw, BeaconKind::Glowcap));
@@ -117,7 +117,7 @@ fn an_open_visit_it_flew_away_from_closes_as_failed() {
     let glowcap = BeaconKind::Glowcap.index();
     let open_at = |fauna: &mut Fauna, x: f64| {
         let since = fauna.tick;
-        fauna.side.percepts.entry(bw).or_default().visit = perception::Visit { active: true, kind: glowcap as u8, x, z: LANE_Z, since };
+        fauna.side_mut(|s| { s.percepts.entry(bw).or_default().visit = perception::Visit { active: true, kind: glowcap as u8, x, z: LANE_Z, since }; });
     };
     // Just inside visit_m + visit_leave_m: still open.
     open_at(&mut fauna, 2.0 + 0.25 + 0.5 - 0.05);
@@ -153,8 +153,8 @@ fn a_sip_at_the_inspected_beacon_teaches_its_class() {
     let mut fauna = Fauna::new(config(0.5));
     let bw = bellwing(&mut fauna, &world, 2.0);
     let since = fauna.tick;
-    fauna.side.percepts.entry(bw).or_default().visit =
-        perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: 2.0, z: LANE_Z, since };
+    fauna.side_mut(|s| { s.percepts.entry(bw).or_default().visit =
+        perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: 2.0, z: LANE_Z, since }; });
     let cyan0 = expect(&fauna, bw, BeaconKind::Glowcap);
     steer_with(&mut fauna, &world, &flora, bw, SIP);
     let want = cyan0 + fauna.config.light.learn_rate * (1.0 - cyan0);
@@ -201,9 +201,11 @@ fn a_class_learned_under_expect_min_is_not_approached_unless_learning_is_off() {
         fauna.beacons.fixed(&world.view(), &flora.view(), vec![beacon(BeaconKind::Flower, 4.5, y, 1.0)]);
         let now = fauna.tick;
         let nir_innate = fauna.config.light.nir_innate;
-        let p = fauna.side.percepts.entry(bw).or_default();
-        p.expect[NIR] = 0.5 * 0.2 - nir_innate;
-        p.expect_tick = now;
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(bw).or_default();
+            p.expect[NIR] = 0.5 * 0.2 - nir_innate;
+            p.expect_tick = now;
+        });
         let got = steer_with(&mut fauna, &world, &flora, bw, WANDER);
         let r = fauna.percept(bw).unwrap().light;
         assert_eq!(r.beacon, !learn, "learn {learn}: beacon {}", r.beacon);
@@ -334,12 +336,14 @@ fn a_lure_kill_is_counted_naive_only_while_the_prey_is_naive_and_the_books_close
         let bw = bellwing(&mut fauna, &world, 3.0);
         let now = fauna.tick;
         let innate = fauna.config.light.cyan_innate;
-        let p = fauna.side.percepts.entry(bw).or_default();
-        p.visit = perception::Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: 3.0, z: LANE_Z, since: now };
-        if learned {
-            p.expect[CYAN] = 0.5 * light::NAIVE_FRACTION * innate - innate;
-            p.expect_tick = now;
-        }
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(bw).or_default();
+            p.visit = perception::Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: 3.0, z: LANE_Z, since: now };
+            if learned {
+                p.expect[CYAN] = 0.5 * light::NAIVE_FRACTION * innate - innate;
+                p.expect_tick = now;
+            }
+        });
         books_close(&fauna, &flora);
         fauna.lane(|cx| super::apply_hit(cx, &mut flora, bw, 1.0, LJ, None));
         assert!(fauna.view().animal(bw).is_none(), "killed");
@@ -378,7 +382,7 @@ fn kin_tracks_cap_kin_apart_from_the_candidate_cap() {
     let kin: Vec<u64> = [1.6, 2.2, 2.8, 3.4].iter().map(|&x| put(&mut fauna, g, x)).collect();
     let vh: Vec<u64> = [1.9, 2.5].iter().map(|&x| put(&mut fauna, Founder::Chorister, x)).collect();
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
     let p = *fauna.percept(me).expect("a record");
     let ids = |c: u8| -> Vec<u64> { p.tracks().iter().filter(|t| t.class == c).map(|t| t.id).collect() };
     assert_eq!(ids(class::KIN), kin[..2].to_vec(), "the two nearest kin");
@@ -399,15 +403,17 @@ fn an_asleep_body_keeps_its_record_unsensed() {
     place(&mut fauna, me, 1.0, LANE_Z, NORTH);
     let old = Track { known: true, id: 4242, class: class::THREAT, tick: 1, ..Track::default() };
     {
-        let p = fauna.side.percepts.entry(me).or_default();
-        p.tracks[0] = old;
-        p.n = 1;
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(me).or_default();
+            p.tracks[0] = old;
+            p.n = 1;
+        });
     }
     animal_mut(&mut fauna, me).state = State::Asleep;
     let vh = introduce(&mut fauna, &world, Founder::Chorister, StartingStores::FULL);
     place(&mut fauna, vh, 2.0, LANE_Z, NORTH);
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
     let p = fauna.percept(me).expect("kept");
     assert_eq!(p.tracks(), &[old], "asleep: no sensing, the record kept");
 }
@@ -437,29 +443,31 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     let g = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     let snail = introduce(&mut fauna, &world, Founder::RippleSnail, StartingStores::FULL);
     let bw = bellwing(&mut fauna, &world, 2.0);
-    let vh = fauna.animals.iter().find(|a| a.founder == Some(Founder::Chorister)).unwrap().id;
+    let vh = fauna.animals().iter().find(|a| a.founder == Some(Founder::Chorister)).unwrap().id;
     fauna.tick = 500;
     {
-        let v = &mut fauna.side.percepts.entry(g).or_default().vigil;
-        v.fleeing = true;
-        v.flee_id = vh;
-        v.flee_tick = 480;
-        v.hunkered = true;
-        v.hunker_close = 490;
-        v.pry = 0.37;
-        v.opened_until = 520;
-        v.bolt_until = 505;
-        v.bolt_heading = 1.25;
-        v.alarm_ready = 600;
-        v.orient_id = vh;
-        v.orient_until = 510;
-        v.scan_until = 503;
-        v.next_scan = 650;
+        fauna.side_mut(|s| {
+            let v = &mut s.percepts.entry(g).or_default().vigil;
+            v.fleeing = true;
+            v.flee_id = vh;
+            v.flee_tick = 480;
+            v.hunkered = true;
+            v.hunker_close = 490;
+            v.pry = 0.37;
+            v.opened_until = 520;
+            v.bolt_until = 505;
+            v.bolt_heading = 1.25;
+            v.alarm_ready = 600;
+            v.orient_id = vh;
+            v.orient_until = 510;
+            v.scan_until = 503;
+            v.next_scan = 650;
+        });
     }
     animal_mut(&mut fauna, g).hunkered = true;
     {
         let top = crate::gait::sprint_forward(&fauna.config, Founder::Chorister);
-        let a = animal_mut(&mut fauna, vh);
+        let mut a = animal_mut(&mut fauna, vh);
         a.founder_state.sprint_spent = 0.42;
         a.founder_state.winded = true;
         a.founder_state.held = Actions { forward: top, turn: 0.0, feed: 0.0 };
@@ -472,16 +480,18 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
         m.thirsty = true;
     }
     {
-        let p = fauna.side.percepts.entry(bw).or_default();
-        p.mark(1.5, 2.5, 900);
-        p.visit = perception::Visit { active: true, kind: 2, x: 3.5, z: 1.0, since: 499 };
-        p.expect = [0.11, -0.22];
-        p.expect_tick = 450;
-        p.last_sip = 444;
-        p.light.beacon = true;
-        p.light.beacon_level = 0.33;
-        p.light.looming = 0.2;
-        p.light.tick = 499;
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(bw).or_default();
+            p.mark(1.5, 2.5, 900);
+            p.visit = perception::Visit { active: true, kind: 2, x: 3.5, z: 1.0, since: 499 };
+            p.expect = [0.11, -0.22];
+            p.expect_tick = 450;
+            p.last_sip = 444;
+            p.light.beacon = true;
+            p.light.beacon_level = 0.33;
+            p.light.looming = 0.2;
+            p.light.tick = 499;
+        });
     }
     fauna.last_rain_tick = Some(321);
     let pack_id = fauna.packs()[0].id;
@@ -495,8 +505,8 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
 
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("a live layer's own bytes load");
     assert_eq!(back.config, fauna.config, "the config's new knobs");
-    assert_eq!(back.animals, fauna.animals, "every body, its stamina, clock, retraction and hunker flag");
-    assert_eq!(back.side.percepts, fauna.side.percepts, "every record: vigil, light, marks, visit, expectations");
+    assert_eq!(back.animals(), fauna.animals(), "every body, its stamina, clock, retraction and hunker flag");
+    assert_eq!(back.side().percepts, fauna.side().percepts, "every record: vigil, light, marks, visit, expectations");
     assert_eq!(back.packs(), fauna.packs(), "the shun list");
     assert_eq!(back.last_rain_tick, Some(321));
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");
