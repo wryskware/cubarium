@@ -82,7 +82,6 @@ fn against_fresh(rig: &Rig, scene: &Scene, steps: &[(CoreLook, (u32, u32))], las
 /// `MeshCore::record_into` re-attaches (new `vis`/`depth`/`keys`) whenever its own samples
 /// change, without anything the water key sees.
 #[test]
-#[ignore = "DEFECT: the water binds the mesh's abandoned 4x attachments after sitting out a 4x -> 1x -> 4x switch"]
 fn defect_the_water_over_the_mesh_after_it_sat_out_a_sample_switch_draws_as_a_fresh_core() {
     let Some(mut rig) = rig() else { return };
     let scene = wet_sparse();
@@ -158,5 +157,44 @@ fn the_record_path_draws_the_counts_the_adapter_offers_and_refuses_the_rest_by_n
     let mut fresh_core = rig.core();
     let fresh = draw(&rig, &mut fresh_core, &scene, &last_view(A), look(after, false), A);
     assert!(reused.rgba == fresh.rgba && reused.surface == fresh.surface, "after refused counts the core draws {after:?} unlike a fresh core");
+    rig.no_errors();
+}
+
+/// **On an adapter offering 1x and 4x but not 8x, Mesh{4} (the app's default) draws through
+/// the real record path, with water, as on an adapter offering all three; Mesh{8} is refused
+/// by name before any GPU work.** The offer is narrowed through the record path's seam
+/// (`RenderCore::set_sample_offer`), since both local GPUs offer 8x (ASTRA D1). Oracle: the
+/// same frames on a core asking the adapter itself. Skipped where this adapter lacks 4x.
+#[test]
+fn mesh_4x_draws_through_the_record_path_where_8x_is_not_offered() {
+    let Some(mut rig) = rig() else { return };
+    let offered4 = [wgpu::TextureFormat::Rgba16Uint, wgpu::TextureFormat::Depth32Float]
+        .iter()
+        .all(|&f| rig.gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(4));
+    if !offered4 {
+        eprintln!("skipped: this adapter offers no 4x");
+        return;
+    }
+    let scene = wet_sparse();
+    rig.load(&scene);
+    let m4 = super::super::MESH_4X;
+    let mut narrow = rig.core();
+    narrow.set_sample_offer(Some(&[1, 4]));
+    let mut full = rig.core();
+    for (i, wet) in [false, true].into_iter().enumerate() {
+        let view = if i == 0 { first_view(A) } else { last_view(A) };
+        let got = draw(&rig, &mut narrow, &scene, &view, look(m4, wet), A);
+        let want = draw(&rig, &mut full, &scene, &view, look(m4, wet), A);
+        assert!(got.rgba == want.rgba && got.surface == want.surface, "Mesh{{4}} (water {wet}) with 8x not offered draws unlike the adapter's own offer");
+        rig.no_errors();
+    }
+    narrow.sync_meshes(&rig.gpu, &rig.r, &scene.cells).expect("sync meshes");
+    let e = narrow.render(&rig.gpu, &rig.r, &first_view(A), look(Primary::Mesh { samples: 8 }, false), A).expect_err("Mesh{8} drew though 8x is not offered");
+    assert!(format!("{e:#}").contains("8x"), "the refusal does not name 8x: {e:#}");
+    rig.no_errors();
+    // The refusal leaves the core whole: Mesh{4} again draws as before.
+    let got = draw(&rig, &mut narrow, &scene, &last_view(A), look(m4, true), A);
+    let want = draw(&rig, &mut full, &scene, &last_view(A), look(m4, true), A);
+    assert!(got.rgba == want.rgba && got.surface == want.surface, "Mesh{{4}} after a refused Mesh{{8}} draws unlike before");
     rig.no_errors();
 }

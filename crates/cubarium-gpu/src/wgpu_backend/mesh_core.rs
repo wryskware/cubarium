@@ -72,6 +72,16 @@ pub fn check_samples(samples: u32, supported: impl Fn(wgpu::TextureFormat, u32) 
 pub fn samples_supported(gpu: &Gpu, samples: u32) -> Result<()> {
     check_samples(samples, |f, n| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(n))
 }
+
+/// [`check_samples`] against `offer` (bit n set: n samples offered for both formats), or
+/// against `gpu`'s adapter when `None`: the record path's seam for the adapter's facts
+/// ([`super::render_core::RenderCore::set_sample_offer`]).
+pub(crate) fn samples_offered(gpu: &Gpu, samples: u32, offer: Option<u32>) -> Result<()> {
+    match offer {
+        None => samples_supported(gpu, samples),
+        Some(mask) => check_samples(samples, |_, n| n < 32 && mask & (1 << n) != 0),
+    }
+}
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
 /// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
 const GLYPH_PASS: &str = "// GLYPH_PASS";
@@ -186,6 +196,8 @@ struct Attached {
     samples: u32,
     /// The core targets' generation these groups bind ([`CoreTargets::generation`]).
     generation: u64,
+    /// Bumped at every attach: the layers that bind these images key on it.
+    epoch: u64,
     vis: Image,
     depth: Image,
     list: wgpu::Buffer,
@@ -335,6 +347,10 @@ pub struct MeshCore {
     /// The render core's targets this draws into (MESH-PRIMARY), and the mesh's own beside
     /// them.
     attached: Option<Attached>,
+    /// The sample counts taken as offered ([`samples_offered`]; `None`: the adapter's).
+    pub(crate) sample_offer: Option<u32>,
+    /// Attaches made so far ([`Attached::epoch`]).
+    attaches: u64,
     /// The voxel volume the meshes are read from (the renderer's, for the core's dirty list).
     volume: wgpu::Texture,
     cam_buffer: wgpu::Buffer,
@@ -1147,6 +1163,8 @@ impl MeshCore {
             glyph_group,
             pipes,
             attached: None,
+            sample_offer: None,
+            attaches: 0,
             volume: renderer.volume_view().texture().clone(),
             head_read: gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("mesh extra count"),
@@ -2014,9 +2032,10 @@ impl MeshCore {
         glyphs: Option<bool>,
         stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<u32> {
-        samples_supported(gpu, samples)?;
+        samples_offered(gpu, samples, self.sample_offer)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
         if self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples || a.generation != out.generation) {
+            self.attaches += 1;
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
         let a = self.attached.as_ref().unwrap();
@@ -2041,6 +2060,7 @@ impl MeshCore {
             vis: &a.vis.view,
             depth: &a.depth.view,
             keys: &a.keys,
+            epoch: a.epoch,
         })
     }
 
@@ -2075,6 +2095,7 @@ impl MeshCore {
             size,
             samples,
             generation: out.generation,
+            epoch: self.attaches,
             vis,
             depth,
             list,

@@ -400,6 +400,8 @@ pub struct RenderCore {
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
+    /// The mesh primary's sample counts taken as offered ([`Self::set_sample_offer`]).
+    sample_offer: Option<u32>,
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
@@ -968,6 +970,7 @@ impl RenderCore {
             sky_look: SkyLook::default(),
             mesh_pipes,
             mesh: None,
+            sample_offer: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
             sky_cut,
@@ -1119,12 +1122,28 @@ impl RenderCore {
         }
     }
 
+    /// ASTRA D1 seam: the mesh primary's sample counts the record path takes as the adapter's
+    /// offer (`None`: ask the adapter, the default), so a test can run a count this adapter
+    /// offers as one it does not. Only narrows what is checked; the device still makes the
+    /// attachments, so name only counts the adapter really offers.
+    pub fn set_sample_offer(&mut self, counts: Option<&[u32]>) {
+        self.set_sample_offer_mask(counts.map(|c| c.iter().filter(|&&n| n < 32).fold(0u32, |m, &n| m | 1 << n)));
+    }
+
+    fn set_sample_offer_mask(&mut self, mask: Option<u32>) {
+        self.sample_offer = mask;
+        if let Some(m) = self.mesh.as_mut() {
+            m.sample_offer = mask;
+        }
+    }
+
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1155,6 +1174,7 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1435,7 +1455,7 @@ impl RenderCore {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
                 // ASTRA D1: only the count asked for has to be offered.
-                super::mesh_core::samples_supported(gpu, samples)?;
+                super::mesh_core::samples_offered(gpu, samples, self.sample_offer)?;
                 Some(samples)
             }
         };

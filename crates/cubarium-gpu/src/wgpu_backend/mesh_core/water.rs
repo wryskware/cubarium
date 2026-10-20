@@ -285,6 +285,9 @@ pub(crate) struct MeshInputs<'a> {
     pub vis: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub keys: &'a wgpu::Buffer,
+    /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
+    /// groups that bind them.
+    pub epoch: u64,
 }
 
 /// What one frame of the water layer draws.
@@ -303,7 +306,7 @@ pub(crate) struct WaterFrame<'a> {
 }
 
 struct Targets {
-    key: ((u32, u32), u32, bool, u64),
+    key: ((u32, u32), u32, Option<u64>, u64),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
@@ -441,7 +444,7 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.is_some(), f.generation);
+        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation);
         if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }

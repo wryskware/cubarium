@@ -658,6 +658,11 @@ pub struct FreePick {
     pub hit: Option<SurfaceHit>,
     /// The animal under it, or the nearest within the pick radius in front of the surface.
     pub animal: Option<u64>,
+    /// The camera and picture size of the frame the pick was read from, and that frame's tag
+    /// in the free camera's flight (it is handed over with or before the pick).
+    pub cam: CoreCamera,
+    pub size: (u32, u32),
+    pub tag: u64,
 }
 
 /// **How a still world (a new-world preview) is lit**: a renderer option a lighting
@@ -782,10 +787,12 @@ struct SinkState {
     /// The content version last submitted.
     drawn_version: Option<u64>,
     /// The free camera's last frame (camera, size, look, content version), the content
-    /// version last uploaded for it, and the cursor last picked.
+    /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
+    /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
+    /// yet handled).
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64)>,
     free_uploaded: Option<u64>,
-    free_picked: Option<(u32, u32, f32)>,
+    free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
     /// `(tag, view_x, tick)` of the frames in flight.
@@ -1268,16 +1275,15 @@ impl Shared {
             done.push((meta, buf, times, latency));
         })?;
         // ASTRA D4: the picks read with those frames (or between them), each published with
-        // the camera of the frame it read; the newest wins. None while no pointer is set.
+        // the camera of the frame it read; the newest wins. None while no pointer is set (the
+        // picks taken before the pointer was cleared or left the picture are forgotten).
         let width = st.sink.renderer.params().width;
         let mut picks = Vec::new();
-        st.sink.free_picks(&mut st.free_flight, |_, p, hit| picks.push((p, hit)))?;
-        if st.free_picked.is_some()
-            && let Some((p, hit)) = picks.pop()
-        {
+        st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
+        if let Some((tag, p, hit)) = picks.pop() {
             let animal = self.free_animal(hit, &p.cam, p.size, p.at, p.radius, width);
             if let Ok(mut slot) = self.free_pick.lock() {
-                *slot = Some(FreePick { at: p.at, hit, animal });
+                *slot = Some(FreePick { at: p.at, hit, animal, cam: p.cam, size: p.size, tag });
             }
         }
         let n = done.len();
@@ -1387,7 +1393,7 @@ impl Shared {
                 // An owed upload draws again next pass, with the world.
                 st.free_drawn = (!sub.upload_owed).then_some(key);
                 // ASTRA D4: the frame carries the pick under the cursor.
-                st.free_picked = if sub.probed { fs.pointer } else { None };
+                st.free_picked = sub.probed.then_some(fs.pointer);
                 st.sink.frames += 1;
                 if let Ok(mut s) = self.stats.lock() {
                     s.free_wall_ms += sub.wall_ms;
@@ -1399,19 +1405,22 @@ impl Shared {
                 }
             }
         }
-        if fs.pointer != st.free_picked {
+        if st.free_picked != Some(fs.pointer) {
             // The pointer moved with nothing to redraw: read the pick off the frame drawn for
             // this very camera, waiting on nothing (ASTRA D4); handed over by free_deliver.
+            // Cleared or off the picture: no pick, at once, and none of the picks still in
+            // flight for where it was.
             match probe {
-                None => {
-                    st.free_picked = None;
-                    if let Ok(mut p) = self.free_pick.lock() {
-                        *p = None;
+                Some(p) if p.at.0 < fs.size.0 && p.at.1 < fs.size.1 => {
+                    if st.free_drawn == Some(key) && st.sink.free_probe(&mut st.free_flight, p)? {
+                        st.free_picked = Some(fs.pointer);
                     }
                 }
-                Some(p) => {
-                    if st.free_drawn == Some(key) && st.sink.free_probe(&mut st.free_flight, p)? {
-                        st.free_picked = fs.pointer;
+                _ => {
+                    st.free_flight.forget_picks();
+                    st.free_picked = Some(fs.pointer);
+                    if let Ok(mut p) = self.free_pick.lock() {
+                        *p = None;
                     }
                 }
             }

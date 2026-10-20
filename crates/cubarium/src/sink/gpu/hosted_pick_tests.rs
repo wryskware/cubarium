@@ -138,7 +138,6 @@ fn hovered(name: &str, at: (u32, u32)) -> Option<Hosted> {
 /// `present_free` neither publishes anything for the new pointer and `free_picked` never
 /// reaches it, so the slot keeps the pick of the old position.
 #[test]
-#[ignore = "DEFECT: a pointer moved outside the picture keeps the old position's pick published"]
 fn defect_a_pointer_moved_outside_the_picture_leaves_no_pick_of_where_it_was() {
     let _queues = preview_queues();
     let Some(host) = hovered("pick-outside", (48, 32)) else { return };
@@ -159,7 +158,6 @@ fn defect_a_pointer_moved_outside_the_picture_leaves_no_pick_of_where_it_was() {
 /// that clears `free_pick` never runs; `free_deliver` publishes nothing with `free_picked`
 /// unset either.
 #[test]
-#[ignore = "DEFECT: clearing the pointer in the same pass as a redraw keeps the old pick published"]
 fn defect_the_pointer_cleared_while_the_camera_turns_leaves_no_pick() {
     let _queues = preview_queues();
     let Some(host) = hovered("pick-cleared", (48, 32)) else { return };

@@ -334,11 +334,14 @@ pub struct FreeFlight<M> {
     /// ASTRA D4: where each frame submitted from now on reads its surface texel (the pick
     /// under the cursor), in the frame's own submission; the probes in flight (each with its
     /// frame's tag), those read back whose frame is not handed over yet, and the newest tag
-    /// handed over.
+    /// handed over. Each probe also carries its serial: those below `pick_floor` were
+    /// forgotten ([`FreeFlight::forget_picks`]) and hand nothing back.
     probe: Option<ProbeAt>,
-    probes: Option<TexelProbe<(u64, ProbeAt)>>,
+    probes: Option<TexelProbe<(u64, u64, ProbeAt)>>,
     picked: VecDeque<(u64, ProbeAt, Option<SurfaceHit>)>,
     delivered: Option<u64>,
+    probe_serial: u64,
+    pick_floor: u64,
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -353,6 +356,8 @@ impl<M> Default for FreeFlight<M> {
             probes: None,
             picked: VecDeque::new(),
             delivered: None,
+            probe_serial: 0,
+            pick_floor: 0,
         }
     }
 }
@@ -377,6 +382,13 @@ impl<M> FreeFlight<M> {
     /// Where the frames submitted from now on read their pick (`None`: no pick).
     pub fn set_probe(&mut self, probe: Option<ProbeAt>) {
         self.probe = probe;
+    }
+
+    /// Forget every pick taken so far, in flight or read back: none of them is handed back
+    /// (the pointer left the picture or was cleared, so their positions are stale).
+    pub fn forget_picks(&mut self) {
+        self.pick_floor = self.probe_serial;
+        self.picked.clear();
     }
 }
 
@@ -556,7 +568,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let probed = match flight.probe {
             Some(p) if p.size == size => {
                 let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
-                core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, p)))
+                flight.probe_serial += 1;
+                core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
             }
             _ => false,
         };
@@ -629,7 +642,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let Some(surface) = self.core.as_ref().and_then(|(c, _)| c.surface_texture()) else { return Ok(false) };
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
-        if !probes.record(&mut encoder, surface, p.at, (tag, p)) {
+        flight.probe_serial += 1;
+        if !probes.record(&mut encoder, surface, p.at, (tag, flight.probe_serial - 1, p)) {
             return Ok(false);
         }
         self.gpu.queue.submit([encoder.finish()]);
@@ -642,8 +656,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// (`None`: sky). Never waits.
     pub fn free_picks<M>(&mut self, flight: &mut FreeFlight<M>, mut done: impl FnMut(u64, ProbeAt, Option<SurfaceHit>)) -> Result<usize> {
         if let Some(probes) = &mut flight.probes {
-            let picked = &mut flight.picked;
-            probes.poll(&self.gpu, |(tag, p), b| {
+            let (picked, floor) = (&mut flight.picked, flight.pick_floor);
+            probes.poll(&self.gpu, |(tag, serial, p), b| {
+                if serial < floor {
+                    return;
+                }
                 let word = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
                 picked.push_back((tag, p, SurfaceHit::decode([word(0), word(1), word(2), word(3)])));
             })?;
