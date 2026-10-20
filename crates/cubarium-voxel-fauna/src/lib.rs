@@ -127,6 +127,7 @@ pub use registry::registry;
 mod senses;
 mod snapshot;
 mod nest_index;
+mod near;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
 #[cfg(feature = "profile")]
 pub use nest_index::profile as nest_profile;
@@ -5175,6 +5176,17 @@ pub(crate) struct RouteL0Cache {
     asked: u32,
 }
 
+/// FAUNA-GROW: books its rule's time when dropped (a profile slot over a block with early exits).
+#[cfg(feature = "profile")]
+struct RuleTimer(cubarium_voxel::profile::rules::Rule, std::time::Instant);
+
+#[cfg(feature = "profile")]
+impl Drop for RuleTimer {
+    fn drop(&mut self) {
+        cubarium_voxel::profile::rules::book(self.0, self.1, false);
+    }
+}
+
 /// ROUTE-GRAPH: the shared water read ([`encounter::RouteWater`]) and its keys.
 #[derive(Clone, Debug)]
 pub(crate) struct RouteWaterCache {
@@ -5498,6 +5510,8 @@ impl Fauna {
         // shared L0's patch left its bits in every rebuilt chunk as they were) keeps its
         // terrain graph and its live graph, rebound to the new terrain's water read.
         if let Some(was) = self.pack_routes.get(&founder.index()).map(|c| c.terrain_key).filter(|&k| k != key) {
+            #[cfg(feature = "profile")]
+            let _kept_timer = RuleTimer(cubarium_voxel::profile::rules::Rule::WarmKept, std::time::Instant::now());
             self.sync_route_l0(view, founder, key);
             let l = self.route_l0.as_ref().expect("synced above");
             if l.slots[founder.index()].is_some_and(|s| l.l0.unchanged_since(s, was)) {
@@ -5531,13 +5545,21 @@ impl Fauna {
                     let over = wades().fold(wade, f64::min);
                     // PATH-S4: depths summed only past the deepest finite wade.
                     let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
+                    #[cfg(feature = "profile")]
+                    let at = std::time::Instant::now();
                     std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
+                    #[cfg(feature = "profile")]
+                    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
                     w.read = Some(now);
                     stats.water_reads += 1;
                     stats.water_wet += w.water.wet_len() as u64;
                 }
+                #[cfg(feature = "profile")]
+                let at = std::time::Instant::now();
                 let mut deep = Vec::new();
                 c.terrain.deep_nodes(&w.water, &mut deep);
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
                 if deep != c.deep {
                     // A node toggling about its wade depth brings back the graph before the
                     // last change: the same nodes, so the same graph.
@@ -5581,6 +5603,8 @@ impl Fauna {
                     graph.stamp = Some(std::sync::Arc::new(st.derived(&mut self.route_versions, dirty, None)));
                 }
                 c.graph = std::sync::Arc::new(graph);
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmRewet, t1, !how.local);
                 stats.derives += 1;
                 stats.derive_s += t1.elapsed().as_secs_f64();
                 stats.flips += how.flips as u64;
@@ -5639,6 +5663,8 @@ impl Fauna {
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
         graph
     }
 

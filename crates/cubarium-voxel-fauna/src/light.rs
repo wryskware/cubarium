@@ -978,8 +978,12 @@ pub(crate) fn warm_beacons(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraVi
         }
     });
     if reads {
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
         let full = fauna.config.scent.nectar_full;
         fauna.beacons.refresh(view, fv, full);
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBeacons, at, false);
     }
 }
 

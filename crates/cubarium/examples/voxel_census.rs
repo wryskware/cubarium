@@ -205,6 +205,8 @@ const FOUNDING_ONLY: &[&str] = &[
 
 fn main() {
     let raw: Vec<String> = std::env::args().collect();
+    // FAUNA-GROW: `CUB_ORACLE=1` runs the indexed queries' equality checks (measurement).
+    cubarium_voxel::profile::oracle::set(std::env::var("CUB_ORACLE").is_ok_and(|v| v == "1"));
     // `resume=DIR` continues a staged run from its latest checkpoint
     // (`cubarium_voxel_sim::staged`).
     let args = staged::resume_args(&raw, FOUNDING_ONLY).unwrap_or_else(|e| panic!("{e}"));
@@ -1935,6 +1937,17 @@ impl PhaseWindow {
             eprintln!("{rules}");
             eprintln!("{births}");
             self.rules = now;
+        }
+        // FAUNA-GROW: with `CUB_ORACLE=1`, the indexed queries' equality checks against the
+        // scans they replaced, cumulative: `name=checks/differences`.
+        if cubarium_voxel::profile::oracle::on() {
+            use cubarium_voxel::profile::oracle::{Check, read};
+            let mut line = format!("oracle: min={minute}");
+            for c in Check::ALL {
+                let [n, d] = read(*c);
+                line.push_str(&format!(" {}={n}/{d}", c.name()));
+            }
+            eprintln!("{line}");
         }
         self.nanos = now;
     }

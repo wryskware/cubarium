@@ -676,6 +676,25 @@ pub mod rules {
         Hold => "hold_tap",
         // The shared caches warmed before the parallel pass (route graphs, beacons, ...).
         Warm => "warm",
+        // FAUNA-GROW: the shared caches' parts, wherever they are brought up (the warm-up or
+        // a rule): the walking route graphs' water read, their deep-node diffs, re-wettings,
+        // graphs kept across a terrain change and graphs built; the beacons' refresh; the
+        // roost ledges' rebuilds.
+        WarmWater => "warm_water",
+        WarmDeep => "warm_deep",
+        WarmRewet => "warm_rewet",
+        WarmKept => "warm_kept",
+        WarmBuild => "warm_build",
+        WarmBeacons => "warm_beacons",
+        LedgesBuild => "ledges_build",
+        // FAUNA-GROW: the nest queries' parts, wherever they run (the vine-nest rule, the
+        // births' site queries): a larva layer's stand and vine goals, the nearest vine nest
+        // face, the vine egg site at the mouth.
+        LarvaStand => "larva_stand",
+        LarvaVine => "larva_vine",
+        NestTarget => "nest_target",
+        NestScan => "nest_scan",
+        VineEgg => "vine_egg",
         // The serial apply pass of the bodies' claims and own writes.
         Apply => "apply",
         // The serial lane: bodies whose frozen decision bailed, decided on the live layer.
@@ -731,6 +750,70 @@ pub mod rules {
             RAN[k].store(0, Ordering::Relaxed);
             TOOK[k].store(0, Ordering::Relaxed);
         }
+    }
+}
+
+/// **FAUNA-GROW: the equality oracles** of the indexed queries that replaced whole scans:
+/// with [`oracle::set`] on, each indexed query also runs the scan it replaced and books
+/// whether the two answered the same. Off (the default), each query reads one relaxed flag.
+/// Measurement only, like everything in this module.
+pub mod oracle {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    macro_rules! check_table {
+        ($($v:ident => $n:literal),* $(,)?) => {
+            /// One checked query.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Check { $($v),* }
+            impl Check {
+                pub const ALL: &'static [Check] = &[$(Check::$v),*];
+                /// Its short name on the census's `oracle:` line.
+                pub fn name(self) -> &'static str {
+                    match self { $(Check::$v => $n),* }
+                }
+            }
+        };
+    }
+
+    check_table! {
+        // The nearest covered wall faces of a vine nest search (`nest_target_where`).
+        NestNear => "nest_near",
+        // A larva layer's vaulttree host (`larva_stand_goal`).
+        LarvaStand => "larva_stand",
+        // A grazer's crowd on a face it scores (`film_faces`).
+        GrazeCrowd => "graze_crowd",
+    }
+
+    impl Check {
+        pub const COUNT: usize = Check::ALL.len();
+    }
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    #[allow(clippy::declare_interior_mutable_const)]
+    const ZERO: AtomicU64 = AtomicU64::new(0);
+    static CHECKED: [AtomicU64; Check::COUNT] = [ZERO; Check::COUNT];
+    static DIFFER: [AtomicU64; Check::COUNT] = [ZERO; Check::COUNT];
+
+    /// Turn the oracles on or off (process-wide).
+    pub fn set(on: bool) {
+        ON.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the oracles run.
+    pub fn on() -> bool {
+        ON.load(Ordering::Relaxed)
+    }
+
+    /// Book one check of `check`, and whether the indexed answer equalled the scan's.
+    pub fn book(check: Check, same: bool) {
+        CHECKED[check as usize].fetch_add(1, Ordering::Relaxed);
+        DIFFER[check as usize].fetch_add(u64::from(!same), Ordering::Relaxed);
+    }
+
+    /// `[checks, differences]` for `check`, since the start.
+    pub fn read(check: Check) -> [u64; 2] {
+        let k = check as usize;
+        [CHECKED[k].load(Ordering::Relaxed), DIFFER[k].load(Ordering::Relaxed)]
     }
 }
 
