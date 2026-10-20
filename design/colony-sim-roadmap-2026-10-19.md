@@ -466,6 +466,25 @@ Asked one at a time; recommendations are provisional.
   it would unlock terraform mode". Water works (channels, dams, wells, pumps, a condenser, soil making, a
   nursery, costed reintroduction; P5) cost real labour and can't beat a dry season alone; the terraform
   mode reuses them with milestone progress and waking a dormant Core.
+- **Q9, camera and look (2026-10-19): a Timberborn-style free camera, drawn smooth and antialiased,
+  with today's voxel edge rules.** He turned down quarter turns on a map that's tall in the middle and low
+  at the edges: "its like just keep it a regular single facing world then. doesnt add much and makes it
+  feel liek there are four separate worlds now linked on the edges. this is probably how we'll set up a
+  world if we ever do run it on my led cube.. but this isnt the game for me. what would it take if we
+  basically did timberborn style map and camera?" A render study (free-cam branch, dff702ee; sheets in
+  art/gen/runs/free-cam-2026-10-19/quick/) drew one world in a smooth supersampled look and a low-res pixel
+  look, with the edge rules on and off. Wrysk: "i cant tell you which edge effect i like.. do the one that
+  we currently use. but smooth is a lot better look than the pixel version. pixel version would only work
+  with like a crt post processing or screendoor effect". So our own wgpu renderer gets a free-camera core:
+  orbit, tilt, zoom, pan, perspective and a max-visible-level slicer, smooth antialiased edges, and today's
+  edge rules. The pixel look is dropped unless a CRT or screen-door pass is tried later. VR stays its own
+  later track. Terrain rules for the free camera (SC2) are still his call.
+- **Animals move into the ECS (2026-10-19), revising the engine lessons' "plants and animals stay in their
+  stores" for animals.** The animals' ~30 override rules ran one after another only because each took
+  write access to the whole animal store. Wrysk: "once again why i kept suggesting ecs, cuz it woulda
+  forced us to better organize write access", and then: "we should try to get animals moved over the next
+  couple days though". Plants stay in their store. The FAUNA-PAR cleanup (rules read a frozen view and
+  their own body; shared writes go through claims) comes first, then the port.
 
 ## 9. Risks, and what not to build
 
