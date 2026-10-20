@@ -11,6 +11,7 @@ mod perf_tests;
 pub mod mesh_core;
 pub mod render_core;
 pub mod shader;
+pub mod sky_bake;
 pub mod sunvis;
 pub mod timing;
 mod texel_probe;

@@ -1181,11 +1181,17 @@ impl VoxelRenderer {
     pub fn params(&self) -> VoxelParams {
         self.params
     }
+    /// SKY-PLANES: slow plane `plane` (the roof or the sky) at key `to` is its content at key
+    /// `from` but in `boxes` ([`SlowPlanes::note`]): packs and uploads from a buffer or images
+    /// holding `from` move only the boxes.
+    pub fn note_plane_change(&mut self, plane: usize, from: u64, to: u64, boxes: Vec<crate::voxel::PlaneBox>) {
+        self.slow.note(plane, from, to, boxes);
+    }
     pub fn stage(&mut self, keys: [u64; SLOW_PLANES], fill: impl FnOnce(VoxelStaging<'_>)) -> bool {
         let Some(into) = self.ring.for_pack() else {
             return false;
         };
-        let write = self.slow.pack(into, keys);
+        let (write, regions) = self.slow.pack_regions(into, keys);
         let b = &mut self.staging[into];
         self.pose_tables[into] = PoseTable::EMPTY;
         self.emit_curve_tables[into].fill(0);
@@ -1203,16 +1209,14 @@ impl VoxelRenderer {
             poses: &mut self.pose_tables[into],
             emit_curves: &mut self.emit_curve_tables[into],
             write,
+            regions,
             owed: &mut self.owed,
             carried: &mut self.carried[into],
             styles_key: &mut styles_key,
         });
         self.slow.restamp(into, PLANE_STYLES, styles_key);
-        self.last_upload = image_upload_bytes(
-            &self.params,
-            &self.carried[into],
-            self.slow.would_upload(into),
-        );
+        let (copy, boxes) = self.slow.would_upload_regions(into);
+        self.last_upload = image_upload_bytes(&self.params, &self.carried[into], copy, &boxes);
         self.ring.packed(into);
         self.dirty = true;
         self.staged = true;
@@ -1355,15 +1359,15 @@ impl VoxelRenderer {
         self.dirty = false;
         // Which of the roof and the atlas this upload carries: only the ones the images
         // do not already hold.
-        let slow = match frame.staging {
-            Some(i) if upload => self.slow.upload(i),
-            _ => [false; SLOW_PLANES],
+        let (slow, boxes) = match frame.staging {
+            Some(i) if upload => self.slow.upload_regions(i),
+            _ => ([false; SLOW_PLANES], Default::default()),
         };
         if upload && let Some(i) = frame.staging {
             self.owed.taken(&self.carried[i]);
         }
         let bytes = frame.staging.filter(|_| upload).map_or(0, |i| {
-            image_upload_bytes(&self.params, &self.carried[i], slow) as u64
+            image_upload_bytes(&self.params, &self.carried[i], slow, &boxes) as u64
         });
         let batches = u64::from(upload);
         self.frame_uploads[frame.slot] = (bytes, batches);
@@ -1534,8 +1538,24 @@ impl VoxelRenderer {
                     &b.glow,
                 ),
             ];
-            for (on, i, size, bytes, data) in planes {
-                if on {
+            for (k, (on, i, size, bytes, data)) in planes.into_iter().enumerate() {
+                // SKY-PLANES: the roof and the sky only where they changed, when known.
+                let plane = [PLANE_ROOF, PLANE_STYLES, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][k];
+                if on && let Some(list) = &boxes[plane] {
+                    for bx in list {
+                        let at = ((bx.z0 * h + bx.y0) * w + bx.x0) as usize;
+                        writer.texture_rows(
+                            encoder,
+                            &self.world[i].texture,
+                            wgpu::Origin3d { x: bx.x0, y: bx.y0, z: bx.z0 },
+                            extent((bx.x1 - bx.x0, bx.y1 - bx.y0, bx.z1 - bx.z0)),
+                            1,
+                            &data[at..],
+                            w,
+                            h,
+                        )?;
+                    }
+                } else if on {
                     writer.texture(
                         encoder,
                         &self.world[i].texture,
@@ -1839,3 +1859,8 @@ impl VoxelRenderer {
         ))
     }
 }
+
+/// SKY-PLANES-TESTS: the roof's and the sky's box uploads on a device.
+#[cfg(test)]
+#[path = "voxel_sky_planes_upload_tests.rs"]
+mod sky_planes_upload_tests;

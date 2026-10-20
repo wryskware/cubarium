@@ -80,6 +80,8 @@ fn open_device() -> anyhow::Result<cubarium_gpu::Gpu> {
 
 #[path = "gpu/light.rs"]
 mod light;
+#[doc(hidden)]
+pub use light::{SkyBakeCompare, compare_sky_bakes};
 mod palette;
 #[doc(hidden)]
 pub mod pack_timer;
