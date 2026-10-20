@@ -122,7 +122,8 @@ pub fn drop_of(founder: Founder) -> DropRule {
         // Small bodies a fall hardly hurts.
         Founder::Blind => DropRule { max_m: 1.0, wound_per_m: 0.02, ..none },
         Founder::Capgnawer => DropRule { max_m: 1.0, wound_per_m: 0.03, ..none },
-        Founder::Bellwing | Founder::RippleSnail => none,
+        // The colony (COLONY C1) is anchored: it never moves, so never jumps.
+        Founder::Bellwing | Founder::RippleSnail | Founder::Colony => none,
     }
 }
 

@@ -342,7 +342,8 @@ pub fn rhythm_of(founder: Founder) -> Rhythm {
             rest_min_h: 0.5,
             ..r
         },
-        Founder::Lanternjaw | Founder::RippleSnail => r,
+        // COLONY C1: the colony keeps no leaning (it is never in the circadian stage).
+        Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => r,
     }
 }
 
@@ -363,7 +364,9 @@ pub fn cadence_of(founder: Founder) -> Cadence {
         Founder::Browser | Founder::Loftstrider => paced(10.0, 1.0, 3.0),
         Founder::Seedporter => paced(8.0, 0.5, 2.0),
         Founder::Chorister => paced(12.0, 1.0, 3.0),
-        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail => Cadence::default(),
+        // COLONY C5: no pace; the colony samples its controller in its own phase, on its
+        // manifest's period (the larva field's clock, `colony::step`).
+        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => Cadence::default(),
     }
 }
 

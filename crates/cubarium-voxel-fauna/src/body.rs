@@ -237,6 +237,11 @@ const FRUIT_YIELD: f64 = 0.6;
 /// vertebrates' carrion yield (0.5).
 const LARVA_YIELD: f64 = 0.5;
 
+/// **The colony's life cap** (COLONY C1, colony plan §12.4; the coordinator's call
+/// 2026-10-18, after Wrysk's 2026-10-15 "2 days irl is probably about the right lifespan to
+/// cap at"): a 48 h median, drawn ×U[0.8, 1.2]. Buds retake the tree.
+pub const COLONY_LIFESPAN_S: f64 = 48.0 * 3600.0;
+
 /// The seedporter's body volume over the frondgrazer's (F3): 0.5 × 0.25 × 0.2 m over
 /// 0.75 × 0.375 × 0.375 m, r ≈ 0.237. A derivation, not a knob, as
 /// [`LOFTSTRIDER_VOLUME_RATIO`] is.
@@ -1929,6 +1934,11 @@ pub enum Founding {
     /// `founding_count` **packs** (roster R3, the chorister): each `pack_size` adults
     /// ([`Pack`]) with one pack id, the first the breeder, around a covered den.
     Pack,
+    /// **One per host** (COLONY C3, the tree-guard colony, colony plan §4): a colony of
+    /// `fauna.colony.world_found_workers` on every crowned vaulttree and every uncovered big
+    /// latticevine ([`crate::Fauna::found_colonies`]) while `fauna.colony.found_per_host` is
+    /// on; `founding_count` is not read.
+    PerHost,
 }
 
 /// Where a founding body goes ([`FounderPhysiology::founding_site`]). Both read the
@@ -2047,7 +2057,8 @@ impl Hunter {
         // snails can be eaten when ashore."): the list stays; the grazer and the seedporter
         // only young (`prey_juveniles_only`), the snail only ashore (`prey_ashore_only`), and
         // `prey_weight` makes the bellwing and the capgnawer its main prey.
-        prey: [true, true, false, true, false, true, true, true, false],
+        // The colony (9, COLONY C1) is on no hunter's list: an anchored body is never prey.
+        prey: [true, true, false, true, false, true, true, true, false, false],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
         strike_reach_length_fraction: 0.6,
@@ -2063,10 +2074,10 @@ impl Hunter {
         // Main prey (bellwing, capgnawer) at 1; the littershredder and an ashore snail at
         // half; a young grazer or seedporter a quarter ("occasionally"). Not-listed lineages
         // carry 1, unread. Order: shredder, grazer, lanternjaw, capgnawer, loftstrider,
-        // ripple-snail, bellwing, seedporter, chorister.
-        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0],
-        prey_juveniles_only: [false, true, false, false, false, false, false, true, false],
-        prey_ashore_only: [false, false, false, false, false, true, false, false, false],
+        // ripple-snail, bellwing, seedporter, Veilhound, colony.
+        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0],
+        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false],
+        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false],
         lunge_blocks: false,
     };
 
@@ -3051,7 +3062,7 @@ impl FounderPhysiology {
                     // SP-SHREDDER (Wrysk 2026-10-10): littershredders are also
                     // opportunistic prey; the same size, reach and gain gates apply.
                     hunter: Some(Hunter {
-                        prey: [true, false, true, false, false, false, true, false, false],
+                        prey: [true, false, true, false, false, false, true, false, false, false],
                         strike_power: 4.0,
                         prey_max_ratio: 1.0,
                         strike_reach_length_fraction: 0.8,
@@ -3156,7 +3167,7 @@ impl FounderPhysiology {
                     // the lanternjaw, a grounded seedporter, and (the detritus web D2) a
                     // bellwing at rest in reach.
                     hunter: Some(Hunter {
-                        prey: [false, true, true, false, true, false, true, true, false],
+                        prey: [false, true, true, false, true, false, true, true, false, false],
                         lure_power: 0.0,
                         vertical_reach_m: 2.25,
                         // The lanternjaw's strike, not its diet (LANTERNJAW-DIET).
@@ -3186,6 +3197,48 @@ impl FounderPhysiology {
                     // lanternjaw's alone.
                     yield_by_food: [LITTER_YIELD; crate::Food::COUNT],
                     ..lj
+                }
+            }
+            // COLONY C1 (`design/colony-plan-2026-10-18.md` §2, §3): the tree-guard colony, one
+            // sessile body per colony. Placeholder physiology on the littershredder's table:
+            // only the numbers the colony reads are its own, all from its table
+            // (`fauna.colony.*`, [`crate::colony::ColonyTable`]) at its live mass (its
+            // `gut_mass_factor` makes the shipped scale 1). The shared upkeep, gut, growth and
+            // reproduction never run for an anchored body; its own budget is C2's.
+            // - `body_min` the floor of `min_workers`, `birth_body` a bud's `found_workers`,
+            //   `body_max` twice the split (a placeholder ceiling, read by no colony rule);
+            // - the life cap (§12.4, the coordinator's call 2026-10-18): a ~48 h median, drawn
+            //   ×U[0.8, 1.2] as every body's ([`crate::draw_lifespan_ticks`]);
+            // - founding `PerHost` (C3): one colony per crowned vaulttree and uncovered big
+            //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
+            //   stays 0 and is not read.
+            Founder::Colony => {
+                let shredder = FounderPhysiology::placeholder(Founder::Blind);
+                let t = crate::colony::ColonyTable::default();
+                let mut core = shredder.core;
+                core.body_min = t.min_workers * t.worker_organic;
+                core.birth_body = t.found_workers * t.worker_organic;
+                core.birth_cost = core.birth_body;
+                core.body_max = 2.0 * t.split_workers * t.worker_organic;
+                core.reproduction.surplus_floor = core.birth_body;
+                core.reproduction.egg_organic = core.body_min;
+                core.lifespan_median_s = COLONY_LIFESPAN_S;
+                FounderPhysiology {
+                    core,
+                    // Physical placeholders (undrawn; the look is Wrysk's): the nest's extent.
+                    adult_length_m: 0.5,
+                    adult_width_m: 0.5,
+                    adult_height_m: 0.5,
+                    active: crate::Activity::Always,
+                    diet: crate::Diet::only(crate::Food::Larva),
+                    founding: crate::Founding::PerHost,
+                    founding_count: 0,
+                    hunter: None,
+                    larva: None,
+                    // TEMPERAMENT: a colony's dials are off (it is a nest, not a body with a
+                    // character); its bodies carry `Temperament::NEUTRAL`.
+                    temperament: crate::TemperamentTable::inert(),
+                    ..shredder
                 }
             }
             Founder::RippleSnail => {
@@ -5859,6 +5912,8 @@ fn clamp_sym(v: f64) -> f64 {
 /// its species' placeholder otherwise.
 pub fn effective_config(config: &crate::FaunaConfig, animal: &Animal) -> SpeciesConfig {
     match animal.founder {
+        // COLONY: the floor follows the live colony table (`min_workers`).
+        Some(founder @ Founder::Colony) => SpeciesConfig { body_min: crate::colony::body_min(config), ..config.founder(founder).core },
         Some(founder) => config.founder(founder).core,
         None => *config.species(animal.species),
     }
@@ -7402,6 +7457,9 @@ pub fn senses_of(founder: Founder) -> SenseTable {
             scent: Some(Hunter),
             ..t
         },
+        // COLONY C1: the colony senses nothing through the shared senses; its observation is
+        // built by its own phase (colony plan §5, C5).
+        Founder::Colony => SenseTable::default(),
     }
 }
 
@@ -7432,6 +7490,8 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
         // The Veilhound: a six-footed runner under back plates that crosses the open
         // hills at a run; legs and the call membrane's folds catch.
         Founder::Chorister => 0.5,
+        // The colony (COLONY C1) is anchored in a crown: no coat, no burrs.
+        Founder::Colony => 0.0,
     }
 }
 
@@ -7452,6 +7512,8 @@ fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
         Founder::Bellwing => (0.000583334, 102.85702530625679),
         Founder::Seedporter => (0.00025926000000000004, 385.71318367661803),
         Founder::Chorister => (0.0003111106666666667, 1285.7161224516035),
+        // COLONY C1: the colony has no gut (colony plan §3); its placeholder gut stays.
+        Founder::Colony => return,
     };
     gut.bite_per_body_s = bite;
     for food in crate::Food::ALL {

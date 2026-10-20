@@ -1011,7 +1011,8 @@ impl Animals {
         };
         let hold = (idle::HOLD_S / DT).round() as u64;
         for a in animals {
-            if a.founder.is_none() {
+            // COLONY C1: an undrawn colony has no pose state.
+            if a.founder.is_none() || cubarium_voxel_fauna::anchored(a) {
                 continue;
             }
             let asleep = a.state == State::Asleep;
@@ -1471,6 +1472,10 @@ impl Animals {
         // animals on one face paint the same cells and the later id wins; which of two
         // identical interim blocks won is not a visible fact.
         for animal in fauna.animals {
+            // COLONY C1: a colony is undrawn (colony plan §8): no interim glyph.
+            if cubarium_voxel_fauna::anchored(animal) {
+                continue;
+            }
             self.owner = animal.id;
             // A parasite hatchling riding its host (interim, stage 1: plain voxels, no
             // final look): its own small box, lifted onto the host's back.
@@ -1858,6 +1863,11 @@ impl Animals {
             let Some(&founder) = Founder::ALL.get(usize::from(carcass.lineage)) else {
                 continue;
             };
+            // COLONY C1: a colony leaves no carcass (colony plan §2, §8); should one ever be
+            // recorded, it is undrawn.
+            if founder == Founder::Colony {
+                continue;
+            }
             let phys = config.founder(founder);
             let y = g.site.y + 1;
             let (cx, cz) = (i64::from(g.site.x), i64::from(g.site.z));

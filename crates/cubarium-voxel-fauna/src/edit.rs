@@ -640,6 +640,9 @@ impl Fauna {
     /// state; a host carries its riders, a rider lets go of its host.
     pub fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
+        if crate::anchored(&self.animals[i]) {
+            return Err("anchored bodies must be placed through place_colony".into());
+        }
         let mut animal = self.animals.remove(i);
         if animal.attached.take().is_some() {
             self.ledger.riders_freed += 1;
@@ -682,6 +685,9 @@ impl Fauna {
     /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
     /// reason, nothing changed) where its lineage could not be at that size.
     pub fn set_down_body(&mut self, world: &World, mut lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
+        if crate::anchored(&lifted.animal) {
+            return Err((lifted, "anchored bodies must be placed through place_colony".into()));
+        }
         let Some(founder) = lifted.animal.founder else {
             return Err((lifted, "not a founder body".into()));
         };
@@ -754,6 +760,9 @@ impl Fauna {
     /// its state and group stay. Books nothing. A rider moved lets go of its host.
     pub fn move_body(&mut self, world: &World, id: u64, spot: Spot) -> Result<(), String> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
+        if crate::anchored(&self.animals[i]) {
+            return Err("anchored bodies must be placed through place_colony".into());
+        }
         let a = self.animals[i];
         let founder = a.founder.ok_or("not a founder body")?;
         let stance = self.stance(&world.view(), founder, a.body, spot, a.pose.heading_rad)?;

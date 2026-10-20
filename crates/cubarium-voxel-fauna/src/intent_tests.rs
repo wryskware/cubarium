@@ -14,7 +14,8 @@ use cubarium_voxel::World;
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use fixture::*;
 
-const MENU_LINEAGES: [Founder; 4] = [Founder::Seedporter, Founder::Loftstrider, Founder::Chorister, Founder::Lanternjaw];
+// COLONY C1: the colony carries a menu (colony plan §5).
+const MENU_LINEAGES: [Founder; 5] = [Founder::Seedporter, Founder::Loftstrider, Founder::Chorister, Founder::Lanternjaw, Founder::Colony];
 
 #[test]
 fn menu_lineages_carry_named_intents_and_two_masked_spares_and_plain_ones_one_item() {

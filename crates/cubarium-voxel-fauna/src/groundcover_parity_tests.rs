@@ -430,8 +430,8 @@ fn browse_share_counts_only_the_layers_whose_disc_reaches_the_mouth() {
                 if crate::body::mouth_foliage_offer(&fs, &view, &cols, sy, &body, diet).is_none() {
                     continue;
                 }
-                let s = crate::step::browse_factors(&fs, &view, &phys, crate::body::Meal::Stand { root: site, place: FaceLayer::Plant, food: Food::Foliage }, &cols, sy, &body).0;
-                let f = crate::step::browse_factors(&ff, &view, &phys, crate::body::Meal::Field { cell: site, species: sp }, &cols, sy, &body).0;
+                let s = crate::step::browse_factors(&fs, &view, &phys, crate::body::Meal::Stand { root: site, place: FaceLayer::Plant, food: Food::Foliage }, &cols, sy, &body, 1.0).0;
+                let f = crate::step::browse_factors(&ff, &view, &phys, crate::body::Meal::Field { cell: site, species: sp }, &cols, sy, &body, 1.0).0;
                 assert!(close(f, s), "mouth ({cx}, {cz}) standing {sy}: field strip {f} against the stand's {s}");
                 let band = body.mouth_layers(sy, V);
                 let both = band.contains(&rows[0]) && band.contains(&rows[1]);

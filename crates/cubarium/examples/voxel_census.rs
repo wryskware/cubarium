@@ -2194,6 +2194,37 @@ fn print_header() {
     for f in Founder::ALL {
         header.push_str(&format!(",n_absorbed_{0},n_built_{0}", f.name()));
     }
+    // COLONY C4/C6 (design/colony-plan-2026-10-18.md §7): the tree-guard colonies now (count,
+    // on trees and vines, workers, organic body, brood and swarm pools), then cumulative: larvae
+    // killed (count, organic, on the home host or another in reach, on trees or vines), the
+    // top-up in (sap, fruit), workers out (turnover, defence), buds, absconds, deaths
+    // (`starved` counts every floor death, host-lost ones included, `aged` the life cap); the
+    // hosts now (crowned vaulttrees and big vines, guarded or not, and the crowned share
+    // guarded); colonies defending now and the bites they deterred; the larva ledger's colony
+    // take; and the loftstriders' foliage bites by plant.
+    header.push_str(",colonies,colonies_tree,colonies_vine,colony_workers,colony_body,colony_brood,colony_swarm_pool");
+    header.push_str(",colony_kills,colony_kills_organic,colony_kills_home,colony_kills_reach,colony_kills_tree,colony_kills_vine");
+    header.push_str(",colony_sap_in,colony_fruit_in,colony_turnover_out,colony_defend_out");
+    header.push_str(",colony_buds,colony_absconds,colony_died_starved,colony_died_aged,colony_died_host_lost");
+    header.push_str(",crowned_vaulttrees,crowned_guarded,big_vines,big_vines_guarded,crowned_guarded_share");
+    header.push_str(",colony_defending,ls_bites_deterred,larva_eaten_colony,larva_eaten_colony_organic");
+    header.push_str(",ls_foliage_bites_vaulttree,ls_foliage_bites_umbrellafrond,ls_foliage_bites_lanternberry");
+    // COLONY C5, cumulative: colony samples by the intent held after them.
+    header.push_str(",colony_held_forage,colony_held_defend,colony_held_bud");
+    // COLONY-REACH: larvae (eggs + hatched) within some colony's reach (the kill code's
+    // `forage_m` filter) and outside every one, by host kind; the big-vine threshold, the live
+    // mean crowned tree and the five leafiest vines (m² of leaf); vines >= 20 m² and >= half the
+    // mean crown; big vines a colony's reach covers or not; then the out-of-reach share if the
+    // reach were forage_m/8/10/12/15 m (r*) and vines at or above a leaf floor also held a
+    // colony (none, 20 m², half mean crown, 10 m², 5 m²).
+    header.push_str(",reach_larvae_in_tree,reach_larvae_out_tree,reach_larvae_in_vine,reach_larvae_out_vine,reach_out_share");
+    header.push_str(",big_vine_m2,mean_crown_m2,vine_top1_m2,vine_top2_m2,vine_top3_m2,vine_top4_m2,vine_top5_m2");
+    header.push_str(",vines_ge_20m2,vines_ge_half_crown,big_vines_covered,big_vines_uncovered");
+    for r in ["rnow", "r8", "r10", "r12", "r15"] {
+        for n in ["none", "v20", "vhalf", "v10", "v5"] {
+            header.push_str(&format!(",out_{r}_{n}"));
+        }
+    }
     // GROUNDCOVER-1 (2026-10-18): the ground covers' standing foliage, stands and field
     // together (comparable across the switch); per cover species the field's cover in faces
     // (comparable with one-face stand counts) and m², its foliage and its cured faces; the
@@ -2702,7 +2733,73 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(format!("{:.6e}", a.ledger.n_absorbed_by_founder[k.index()]));
         row.push(format!("{:.6e}", a.ledger.n_built_by_founder[k.index()]));
     }
-    // Read the kept world's seed, including fallback and loaded-world starts.
+    // COLONY C4/C6: the colony columns (header comment).
+    {
+        let fa = sim.fauna();
+        let av = fa.view();
+        let fv = sim.flora().view();
+        let c = cubarium_voxel_fauna::colony::census(fa, &fv);
+        let l = &av.ledger.colony;
+        let col = Founder::Colony;
+        row.push(c.colonies.to_string());
+        row.push(c.on_trees.to_string());
+        row.push(c.on_vines.to_string());
+        row.push(format!("{:.1}", c.workers));
+        row.push(format!("{:.6e}", c.body));
+        row.push(format!("{:.6e}", c.brood));
+        row.push(format!("{:.6e}", c.pool));
+        row.push(format!("{:.3}", l.kills));
+        row.push(format!("{:.6e}", l.kills_organic));
+        row.push(format!("{:.3}", l.kills_home));
+        row.push(format!("{:.3}", l.kills_reach));
+        row.push(format!("{:.3}", l.kills_tree));
+        row.push(format!("{:.3}", l.kills_vine));
+        row.push(format!("{:.6e}", l.sap_in.organic));
+        row.push(format!("{:.6e}", l.fruit_in.organic));
+        row.push(format!("{:.6e}", l.turnover_out.organic));
+        row.push(format!("{:.6e}", l.defend_out.organic));
+        row.push(l.buds.to_string());
+        row.push(l.absconds.to_string());
+        row.push(av.ledger.departed_founder(col, cubarium_voxel_fauna::Departure::Starved).to_string());
+        row.push(av.ledger.departed_founder(col, cubarium_voxel_fauna::Departure::Aged).to_string());
+        row.push(l.died_host_lost.to_string());
+        row.push(c.crowned.to_string());
+        row.push(c.crowned_guarded.to_string());
+        row.push(c.big_vines.to_string());
+        row.push(c.big_vines_guarded.to_string());
+        row.push(if c.crowned > 0 { format!("{:.3}", c.crowned_guarded as f64 / c.crowned as f64) } else { String::new() });
+        row.push(c.defending.to_string());
+        row.push(l.bites_deterred.to_string());
+        row.push(format!("{:.3}", av.ledger.larva.eaten_colony));
+        row.push(format!("{:.6e}", av.ledger.larva.eaten_colony_out.organic));
+        let ls = &av.ledger.foliage_bites_by_founder_plant[Founder::Loftstrider.index()];
+        for p in [Plant::Vaulttree, Plant::Umbrellafrond, Plant::Lanternberry] {
+            row.push(ls[p.index()].to_string());
+        }
+        for n in l.held_samples {
+            row.push(n.to_string());
+        }
+        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv);
+        let all = r.in_tree + r.out_tree + r.in_vine + r.out_vine;
+        for x in [r.in_tree, r.out_tree, r.in_vine, r.out_vine] {
+            row.push(format!("{x:.2}"));
+        }
+        row.push(if all > 0.0 { format!("{:.3}", (r.out_tree + r.out_vine) / all) } else { String::new() });
+        row.push(format!("{:.2}", r.big_m2));
+        row.push(format!("{:.2}", r.mean_crown_m2));
+        for x in r.vine_top_m2 {
+            row.push(format!("{x:.2}"));
+        }
+        row.push(r.vines_ge_20.to_string());
+        row.push(r.vines_ge_half_crown.to_string());
+        row.push(r.big_covered.to_string());
+        row.push(r.big_uncovered.to_string());
+        for line in r.whatif {
+            for x in line {
+                row.push(if x.is_finite() { format!("{x:.3}") } else { String::new() });
+            }
+        }
+    }
     {
         let field = f.field;
         let stand_gc: f64 = f.stands.iter().filter(|st| GC_SPECIES.contains(&st.species)).map(|st| st.foliage).sum();
@@ -2773,6 +2870,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(format!("{:.3e}", view.ledger.transpiration_out - f.ledger.transpired_m3));
         wall_map(&view, f.cover, vc, &mut row);
     }
+    // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
     println!("{}", row.join(","));
 }

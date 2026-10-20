@@ -70,7 +70,8 @@ fn every_hunters_size_window_ignores_individual_demand_scales() {
         .collect();
     assert!(!hunters.is_empty());
     for hf in hunters {
-        for pf in Founder::ALL {
+        // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+        for pf in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
             for inside in [true, false] {
                 for scaled in [hf, pf] {
                     let (_, mut fauna, hid, pid) = scene(hf, pf);
@@ -199,7 +200,8 @@ fn catch_profit_budget_keeps_strike_count_when_hunter_demand_scales() {
 
 #[test]
 fn every_founders_physical_dimensions_ignore_demand_rescaling() {
-    for f in Founder::ALL {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for f in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         let (_, mut fauna, id, _) = scene(f, Founder::Browser);
         let body_max = fauna.config.founder(f).core.body_max;
         animal_mut(&mut fauna, id).body = 0.4 * body_max;

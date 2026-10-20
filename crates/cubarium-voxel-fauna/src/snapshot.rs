@@ -212,11 +212,22 @@ use crate::{Fauna, FaunaConfig};
 // 90: TEMPERAMENT — `Animal::temperament` (each body's three dials) and `Clutch::temperament`
 //     (the layer's dials for its hatchlings): a state layout change.
 //     `FounderPhysiology::temperament` is named config.
+// 90: COLONY C1 — `Founder::Colony` (every per-founder array gains an entry), `Animal::anchor`
+//     (the colony's anchor), `BodyActions::{focus, defend, release}`, `FaunaLedger::colony`
+//     and `LarvaLedger::{eaten_colony, eaten_colony_out}` (state layout changes). Old worlds
+//     are refused: always fresh. `FaunaConfig::colony` is named config.
+// 91: COLONY C2/C3 — `Animal::colony` (a colony's brood stages and swarm pool, a state
+//     layout change). `ColonyTable::found_per_host` and `Founding::PerHost` are named config.
+// 92: COLONY C4/C5/C6 — `ColonyStores` gains the executed focus/defend, the bites at the
+//     crown and the observation's memory; `ColonyLedger` gains `defend_out`, the kill counts
+//     and `held_samples`; `FaunaLedger::foliage_bites_by_founder_plant` (state layout changes).
+// 93: COLONY after TEMPERAMENT — colony (90–92) merged onto temperament's 90; both layouts.
 // 91: BW-INHERIT — `larva::Cohort::mother` and `larva::ReadyPool::mother` (each cohort's and
 //     pool's one mother, so bellwing young inherit): a state layout change.
 // 92: GC-PERCH — `PerchAnchor::Field` (a perch on a ground-cover field cell's layer, keyed by
 //     cell site and species): a saved perch may hold a variant older builds cannot read.
-pub const SCHEMA: u32 = 92;
+// 94: COLONY after BW-INHERIT and GC-PERCH — both layouts, including colony state.
+pub const SCHEMA: u32 = 94;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -241,6 +252,7 @@ struct EnvelopeIn {
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
 pub fn encode(fauna: &Fauna) -> Vec<u8> {
+    assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&fauna.config),
@@ -710,6 +722,8 @@ mod tests {
         kick: crate::kick::KickState::default(),
         stance: 0,
             bite: crate::LastBite::default(),
+            anchor: None,
+            colony: crate::colony::ColonyStores::default(),
         }
     }
 

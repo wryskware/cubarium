@@ -516,7 +516,7 @@ fn a_rider_cannot_be_struck_on_its_own() {
             .hunter
             .as_mut()
             .expect("the lanternjaw hunts");
-        h.prey = [false, false, true, false, false, false, false, false, false];
+        h.prey = [false, false, true, false, false, false, false, false, false, false];
         c
     };
     let (mut s, host, rider) = ride(hunts_lanternjaws(config()));
@@ -1381,7 +1381,8 @@ fn a_faster_take_brings_a_rider_to_drop_off_sooner_on_the_same_host() {
 /// its reserve pays before its structure.
 #[test]
 fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Lanternjaw) {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Lanternjaw && *f != Founder::Colony) {
         for fullness in [0.0, 1.0] {
             let mut s = Scene::new(config(), 1);
             let host = s.add(founder, StartingStores::FULL, 0.0);

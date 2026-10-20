@@ -135,7 +135,7 @@ pub fn rest_of(founder: Founder) -> RestTable {
         Founder::Loftstrider => RestTable { rush_over_cruise: 1.2, bed_scent: 1.0, bed_search_s: 30.0, ..light },
         Founder::Chorister => light,
         Founder::Blind | Founder::Capgnawer | Founder::Browser | Founder::Seedporter => pause(founder),
-        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail => d,
+        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => d,
     }
 }
 
