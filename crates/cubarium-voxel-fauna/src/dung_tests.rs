@@ -79,17 +79,17 @@ fn grazer(fauna: &mut Fauna, world: &World, x: i64) -> usize {
             heading_rad: 0.0,
         }
     ));
-    fauna.animals.len() - 1
+    fauna.animals().len() - 1
 }
 
 /// Put `t` into animal `i`'s gut, booked as introduced so the ledger still closes.
 fn give_gut(fauna: &mut Fauna, i: usize, t: Taken) {
-    fauna.animals[i].gut.organic += t.organic;
-    fauna.animals[i].gut.mineral += t.mineral;
-    fauna.animals[i].gut.energy += t.energy;
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
+    fauna.body_mut(fauna.animals()[i].id).gut.organic += t.organic;
+    fauna.body_mut(fauna.animals()[i].id).gut.mineral += t.mineral;
+    fauna.body_mut(fauna.animals()[i].id).gut.energy += t.energy;
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
 }
 
 fn period() -> u64 {
@@ -142,10 +142,10 @@ fn the_gut_voids_on_its_period_tick_and_not_before_as_litter_on_its_site() {
         energy: 1e-3,
     };
     give_gut(&mut fauna, i, dung);
-    fauna.animals[i].age_ticks = period() - 2;
+    fauna.body_mut(fauna.animals()[i].id).age_ticks = period() - 2;
 
     fauna.step(&world, &mut flora);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert_eq!(a.age_ticks, period() - 1);
     assert_eq!(a.gut, dung, "one tick short of the period, the gut is kept");
     assert_eq!(fauna.ledger.deposited_organic_out, 0.0);
@@ -156,7 +156,7 @@ fn the_gut_voids_on_its_period_tick_and_not_before_as_litter_on_its_site() {
     );
 
     fauna.step(&world, &mut flora);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert_eq!(a.age_ticks, period());
     assert_eq!(a.gut, Taken::default(), "the void empties the gut");
     assert_eq!(fauna.ledger.deposited_organic_out, dung.organic);
@@ -191,10 +191,10 @@ fn a_mineral_only_gut_voids_into_the_soluble_pool() {
         energy: 0.0,
     };
     give_gut(&mut fauna, i, dung);
-    fauna.animals[i].age_ticks = period() - 1;
+    fauna.body_mut(fauna.animals()[i].id).age_ticks = period() - 1;
 
     fauna.step(&world, &mut flora);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert_eq!(a.gut, Taken::default());
     assert_eq!(fauna.ledger.deposited_mineral_out, dung.mineral);
     let g = flora.view().ground_at(a.site).expect("provisioned").clone();
@@ -214,7 +214,7 @@ fn respiration_keeps_the_body_s_mineral_to_organic_ratio() {
     let world = plain(6);
     let mut fauna = Fauna::new(no_meal(FaunaConfig::placeholder()));
     let i = grazer(&mut fauna, &world, 2);
-    let start = fauna.animals[i];
+    let start = fauna.animals()[i];
     assert!(start.reserve > 0.0 && start.mineral > 0.0);
     let ratio = start.mineral / start.organic();
 
@@ -222,7 +222,7 @@ fn respiration_keeps_the_body_s_mineral_to_organic_ratio() {
     let want = 0.5 * start.reserve;
     let (paid, from_body) = fauna.lane(|cx| respire(cx, i, want, Respiration::Motor));
     assert_eq!((paid, from_body), (want, 0.0));
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert!((a.mineral / a.organic() - ratio).abs() <= 1e-12 * ratio);
     assert!((a.gut.mineral - start.mineral * want / start.organic()).abs() <= 1e-15);
     assert_eq!(fauna.ledger.respired_motor_out, want);
@@ -231,13 +231,13 @@ fn respiration_keeps_the_body_s_mineral_to_organic_ratio() {
     let want = a.reserve + 0.25 * a.body;
     let (_, from_body) = fauna.lane(|cx| respire(cx, i, want, Respiration::Maintenance));
     assert!(from_body > 0.0, "the body paid part of it");
-    let b = fauna.animals[i];
+    let b = fauna.animals()[i];
     assert!((b.mineral / b.organic() - ratio).abs() <= 1e-12 * ratio);
     assert!((b.mineral + b.gut.mineral - start.mineral).abs() <= 1e-15 * start.mineral);
 
     // Respired to nothing: every unit of its mineral is in the gut.
     fauna.lane(|cx| respire(cx, i, 1.0, Respiration::Maintenance));
-    let c = fauna.animals[i];
+    let c = fauna.animals()[i];
     assert_eq!(c.organic(), 0.0);
     assert_eq!(c.mineral, 0.0);
     assert!((c.gut.mineral - start.mineral).abs() <= 1e-15 * start.mineral);
@@ -262,26 +262,26 @@ fn death_puts_the_gut_into_the_carrion() {
     // Starve it outright: a body under `body_min` dies this tick. The organic matter taken
     // off it is booked as removed so the ledger still closes.
     let body_min = fauna.config.founder(Founder::Browser).core.body_min;
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     let cut = a.body - 0.5 * body_min;
     let f = cut / a.organic();
     let (m, e) = (a.mineral * f, a.energy * f);
     {
-        let a = &mut fauna.animals[i];
+        let mut a = fauna.body_mut(fauna.animals()[i].id);
         a.body -= cut;
         a.mineral -= m;
         a.energy -= e;
     }
-    fauna.ledger.removed_organic_out += cut;
-    fauna.ledger.removed_mineral_out += m;
-    fauna.ledger.removed_energy_out += e;
-    let before = fauna.animals[i];
+    fauna.ledger_mut().removed_organic_out += cut;
+    fauna.ledger_mut().removed_mineral_out += m;
+    fauna.ledger_mut().removed_energy_out += e;
+    let before = fauna.animals()[i];
     assert_ne!(before.age_ticks % period(), period() - 1, "no void this tick");
 
     fauna.step(&world, &mut flora);
 
     assert_eq!(fauna.ledger.deaths, 1, "it died");
-    assert!(fauna.animals.is_empty());
+    assert!(fauna.animals().is_empty());
     let g = flora.view().ground_at(before.site).expect("the corpse").clone();
     assert!((g.carrion - (before.organic() + dung.organic)).abs() <= 1e-18);
     assert!((g.carrion_mineral - (before.mineral + dung.mineral)).abs() <= 1e-18);
@@ -313,7 +313,7 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
     let mut fauna = Fauna::new(no_meal(FaunaConfig::placeholder()));
     let i = grazer(&mut fauna, &world, 3);
     // Feed on every tick, standing still.
-    let id = fauna.animals[i].id;
+    let id = fauna.animals()[i].id;
     assert!(fauna.set_controller(
         id,
         Box::new(Scripted::new(vec![Actions {
@@ -324,21 +324,21 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
     ));
     // Bites on its controller's due ticks: two of them before the void, two after.
     let cadence = Founder::Browser.manifest().cadence_ticks();
-    fauna.animals[i].age_ticks = period() - 2 * cadence - 1;
-    let before = fauna.animals[i];
+    fauna.body_mut(fauna.animals()[i].id).age_ticks = period() - 2 * cadence - 1;
+    let before = fauna.animals()[i];
     let site: Site = before.site;
 
     for _ in 0..2 * cadence {
         fauna.step(&world, &mut flora);
     }
-    let fed = fauna.animals[i];
+    let fed = fauna.animals()[i];
     assert!(fauna.ledger.bites > 0, "it ate");
     assert!(fed.gut.organic > 0.0, "and its gut holds the undigested share");
     assert_eq!(fauna.ledger.deposited_organic_out, 0.0, "not voided yet");
 
     let digested0 = fauna.ledger.digested.organic;
     fauna.step(&world, &mut flora);
-    assert_eq!(fauna.animals[i].age_ticks % period(), 0, "the void tick");
+    assert_eq!(fauna.animals()[i].age_ticks % period(), 0, "the void tick");
     // The void is taken after the tick's upkeep and digestion and before its bite: the
     // organic matter is what the gut held plus what that tick's digestion egested (the
     // minimal gut), the mineral that plus the upkeep's shed share.
@@ -350,7 +350,7 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
         fauna.step(&world, &mut flora);
     }
 
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert_eq!(a.site, site, "it grazed where it stood");
     let l = fauna.ledger;
     let checks = [
@@ -392,10 +392,10 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
 /// Hand animal `i` one bite `t` straight to [`assimilate`] at yield `y`, booked as
 /// introduced so the layer's residuals stay closed. Returns what was placed in the reserve.
 fn feed_directly(fauna: &mut Fauna, i: usize, t: Taken, y: f64) -> f64 {
-    fauna.ledger.introduced_organic_in += t.organic;
-    fauna.ledger.introduced_mineral_in += t.mineral;
-    fauna.ledger.introduced_energy_in += t.energy;
-    let sc = super::body::effective_config(&fauna.config, &fauna.animals[i]);
+    fauna.ledger_mut().introduced_organic_in += t.organic;
+    fauna.ledger_mut().introduced_mineral_in += t.mineral;
+    fauna.ledger_mut().introduced_energy_in += t.energy;
+    let sc = super::body::effective_config(&fauna.config, &fauna.animals()[i]);
     assimilate(fauna, i, &sc, t, y)
 }
 
@@ -407,7 +407,7 @@ fn a_mineral_free_bite_builds_no_tissue_and_stores_fuel() {
     let world = plain(6);
     let mut fauna = Fauna::new(config_with(|s| s.maintenance_per_s = 0.0));
     let i = grazer(&mut fauna, &world, 2);
-    let before = fauna.animals[i];
+    let before = fauna.animals()[i];
     let (bite, y) = (1e-4, 0.5);
     let t = Taken {
         organic: bite,
@@ -415,7 +415,7 @@ fn a_mineral_free_bite_builds_no_tissue_and_stores_fuel() {
         energy: bite,
     };
     let placed = feed_directly(&mut fauna, i, t, y);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert_eq!(placed, 0.0, "nothing is funded");
     assert_eq!(a.reserve, before.reserve);
     assert_eq!(a.mineral, before.mineral, "its own mineral is not a reserve");
@@ -441,7 +441,7 @@ fn a_bite_stores_what_its_mineral_funds_and_the_excess_mineral_waits_in_the_pool
     let (bite, y) = (1e-4, 0.5);
 
     // Funds four fifths of what the yield would build.
-    let before = fauna.animals[i];
+    let before = fauna.animals()[i];
     let funded = 0.8 * y * bite;
     let t = Taken {
         organic: bite,
@@ -449,7 +449,7 @@ fn a_bite_stores_what_its_mineral_funds_and_the_excess_mineral_waits_in_the_pool
         energy: bite,
     };
     let placed = feed_directly(&mut fauna, i, t, y);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert!((placed - funded).abs() <= 1e-12 * funded, "{placed} against {funded}");
     assert!((a.reserve - (before.reserve + placed)).abs() <= 1e-15);
     assert!((a.mineral - (before.mineral + t.mineral)).abs() <= 1e-18);
@@ -462,14 +462,14 @@ fn a_bite_stores_what_its_mineral_funds_and_the_excess_mineral_waits_in_the_pool
 
     // Carries twice what its tissue needs: the yield binds, the excess builds with the
     // first bite's fuel and the rest waits in the pool.
-    let before = fauna.animals[i];
+    let before = fauna.animals()[i];
     let t = Taken {
         organic: bite,
         mineral: 2.0 * y * bite * n,
         energy: bite,
     };
     let placed = feed_directly(&mut fauna, i, t, y);
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     assert!(placed >= y * bite - 1e-15, "the yield is placed");
     assert!(
         ((placed - y * bite) - (before.fuel - a.fuel)).abs() <= 1e-15,

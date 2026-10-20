@@ -124,7 +124,7 @@ fn a_brain_that_asks_to_rest_once_sleeps_one_bout_then_is_sampled_again() {
         let run = asleep_run(&mut f, &w, &mut flora, id, 4 * bout);
         assert_eq!(run, bout, "once={once}: the granted rest lasts one bout");
         assert_eq!(samples.load(Ordering::Relaxed), before, "an asleep brain is not sampled");
-        assert!(!f.side.rest_asks.contains_key(&id), "the ask cleared at the bout's end");
+        assert!(!f.side().rest_asks.contains_key(&id), "the ask cleared at the bout's end");
         // Awake: the brain is sampled on its next cadence tick.
         assert!(step_until(&mut f, &w, &mut flora, period as u32 + 1, |_| samples.load(Ordering::Relaxed) > before).is_some(), "once={once}: sampled again");
         let slept_again = step_until(&mut f, &w, &mut flora, 2 * period as u32 + 2, |f| asleep(f, id)).is_some();
@@ -176,12 +176,12 @@ fn a_wake_or_an_emergency_ends_a_brains_bout_early() {
     for _ in 0..3 {
         f.step_with(&w, &mut flora, 1);
     }
-    assert!(asleep(&f, id) && f.side.brain_bouts.contains_key(&id), "mid-bout");
-    let i = f.animals.iter().position(|a| a.id == caller).unwrap();
+    assert!(asleep(&f, id) && f.side().brain_bouts.contains_key(&id), "mid-bout");
+    let i = f.animals().iter().position(|a| a.id == caller).unwrap();
     assert!(f.lane(|cx| crate::calls::emit(cx, i, 0)), "the alarm is emitted");
     let woke = step_until(&mut f, &w, &mut flora, 5, |f| !asleep(f, id));
     assert!(woke.is_some(), "the call wakes it before its bout ends");
-    assert!(!f.side.brain_bouts.contains_key(&id), "the wake ended the bout");
+    assert!(!f.side().brain_bouts.contains_key(&id), "the wake ended the bout");
 
     // An emergency: hunger past its wake line mid-bout.
     let mut f = Fauna::new(c);
@@ -191,10 +191,10 @@ fn a_wake_or_an_emergency_ends_a_brains_bout_early() {
     until_asleep(&mut f, &w, &mut flora, id, 4 * LS.manifest().cadence_ticks() as u32);
     f.step_with(&w, &mut flora, 1);
     assert!(asleep(&f, id));
-    f.config.founders[LS.index()].wake_hunger = 0.0;
+    f.config_mut().founders[LS.index()].wake_hunger = 0.0;
     f.step_with(&w, &mut flora, 1);
     assert!(!asleep(&f, id), "the emergency wakes it");
-    assert!(!f.side.brain_bouts.contains_key(&id), "the emergency ended the bout");
+    assert!(!f.side().brain_bouts.contains_key(&id), "the emergency ended the bout");
 }
 
 /// A heuristic body put to sleep by its rhythm sleeps on past any brain bout; a brain's bout
@@ -215,7 +215,7 @@ fn a_heuristic_bodys_sleep_is_untouched() {
     assert!(asleep(&f, id), "its rhythm puts it to sleep at midnight");
     let span = 3 * bout_ticks(&f);
     assert_eq!(asleep_run(&mut f, &w, &mut flora, id, span), span);
-    assert!(f.side.brain_bouts.is_empty() && f.side.rest_asks.is_empty());
+    assert!(f.side().brain_bouts.is_empty() && f.side().rest_asks.is_empty());
 }
 
 /// **A save mid-bout continues identically**: a body asleep on its own ask, saved halfway

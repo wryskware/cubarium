@@ -460,9 +460,9 @@ fn a_voided_latticevine_seed_enters_the_bank_and_founds_a_vine() {
         hold(&mut fauna, id, 0.0, 0.0, 0.0);
         let here = animal(&fauna, id).site;
         assert_eq!(here, Site { x: 5, y: 2, z: 2 }, "fixture: at the wall's foot");
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("placed");
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("placed");
         let organic = 1.5 * package;
-        fauna.animals[i].gut_seeds.lots[0] = GutSeedLot {
+        fauna.body_mut(fauna.animals()[i].id).gut_seeds.lots[0] = GutSeedLot {
             plant: Some(SeedPlant::Latticevine),
             organic,
             mineral: 0.0,
@@ -635,7 +635,7 @@ fn the_snails_taste_reference_is_the_film_capacity_of_the_worlds_cell() {
         );
         let id = on_ground(&mut fauna, &world, SNAIL, 4, 2, 0.0, StartingStores::FULL);
         hold(&mut fauna, id, 0.0, 0.0, 0.0);
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("placed");
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("placed");
         let manifest = fauna.config().manifest(SNAIL);
         let m = *SNAIL
             .manifest()

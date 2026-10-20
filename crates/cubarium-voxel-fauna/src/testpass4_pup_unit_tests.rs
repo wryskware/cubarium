@@ -65,11 +65,11 @@ fn scene(edit: impl FnOnce(&mut Pack), adults: usize, young: u32) -> (World, Fau
     f.set_births_enabled(false);
     assert!(f.apply(&w, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: 0.0 }));
     let pack = f.packs().last().unwrap().id;
-    let adults: Vec<u64> = f.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let adults: Vec<u64> = f.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
     let pups = f.whelp(&w.view(), pack, young).expect("fixture: the breeder pays");
     let (cx, cz) = centre(den(), V);
     for id in adults.iter().chain(pups.iter()) {
-        let a = get_mut(&mut f, *id);
+        let mut a = get_mut(&mut f, *id);
         a.pose.x = cx;
         a.pose.z = cz;
         a.site = den();
@@ -80,11 +80,11 @@ fn scene(edit: impl FnOnce(&mut Pack), adults: usize, young: u32) -> (World, Fau
 }
 
 fn get(f: &Fauna, id: u64) -> Animal {
-    *f.animals.iter().find(|a| a.id == id).unwrap()
+    *f.animals().iter().find(|a| a.id == id).unwrap()
 }
 
-fn get_mut(f: &mut Fauna, id: u64) -> &mut Animal {
-    f.animals.iter_mut().find(|a| a.id == id).unwrap()
+fn get_mut(f: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    f.body_mut(id)
 }
 
 fn cap(f: &Fauna, id: u64) -> f64 {
@@ -94,7 +94,7 @@ fn cap(f: &Fauna, id: u64) -> f64 {
 
 /// Put carrion worth `organic` in `id`'s stomach.
 fn feed(f: &mut Fauna, id: u64, organic: f64) {
-    let a = get_mut(f, id);
+    let mut a = get_mut(f, id);
     a.stomach.pools[Food::Carrion.index()] = Taken { organic, mineral: 0.01 * organic, energy: 2.0 * organic };
 }
 
@@ -216,7 +216,7 @@ fn fed_pup(scramble: bool, bodies: [f64; 3], fractions: [f64; 3], fallback: bool
     for (k, &id) in pups.iter().enumerate() {
         get_mut(&mut f, id).body = bodies[k] * birth;
         let c = cap(&f, id);
-        let a = get_mut(&mut f, id);
+        let mut a = get_mut(&mut f, id);
         a.reserve = fractions[k] * c;
         a.eating = true;
     }

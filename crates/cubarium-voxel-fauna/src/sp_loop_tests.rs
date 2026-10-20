@@ -76,7 +76,7 @@ fn catch_scene(blocked: bool) -> (World, Fauna, u64, u64) {
 }
 
 fn resolve_lunge(world: &World, fauna: &mut Fauna, hunter: u64, prey: u64) -> Vec<crate::Hit> {
-    let i = fauna.animals.iter().position(|a| a.id == hunter).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == hunter).unwrap();
     let phys = *fauna.config.founder(SP);
     let h = phys.active_hunter().unwrap();
     let a = animal(fauna, hunter);
@@ -118,7 +118,7 @@ fn a_blocked_missed_seedporter_strike_cannot_immediately_select_the_same_bellwin
         hits.is_empty(),
         "a blocked jaw cannot hit the stationary bellwing across the wall"
     );
-    let i = fauna.animals.iter().position(|a| a.id == hunter).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == hunter).unwrap();
     let phys = fauna.config.founder(SP);
     let geometry = phys.body_at(animal(&fauna, hunter).body);
     let h = phys.active_hunter().unwrap();
@@ -139,7 +139,7 @@ fn a_blocked_missed_seedporter_strike_cannot_immediately_select_the_same_bellwin
 #[test]
 fn a_reachable_perched_bellwing_is_still_taken_by_a_seedporter() {
     let (world, mut fauna, hunter, prey) = catch_scene(false);
-    let i = fauna.animals.iter().position(|a| a.id == hunter).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == hunter).unwrap();
     let phys = fauna.config.founder(SP);
     let geometry = phys.body_at(animal(&fauna, hunter).body);
     let h = phys.active_hunter().unwrap();

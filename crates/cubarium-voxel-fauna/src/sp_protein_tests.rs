@@ -36,7 +36,7 @@ fn rock(w: &mut World, xs: std::ops::RangeInclusive<i64>, zs: std::ops::RangeInc
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("the body")
+    fauna.animals().iter().position(|a| a.id == id).expect("the body")
 }
 
 fn ticks(s: f64) -> usize {
@@ -91,12 +91,13 @@ mod perch {
     /// (its disc touching both walls behind it), facing `heading`, on its own heuristic.
     pub fn place(fauna: &mut Fauna, world: &World, heading: f64) -> u64 {
         assert!(fauna.apply(world, Command::IntroduceFounder { x: 2, z: 2, founder: SP, stores: StartingStores::FULL, heading_rad: heading }));
-        let id = fauna.animals.last().expect("just placed").id;
-        let k = fauna.animals.len() - 1;
-        let a = &mut fauna.animals[k];
+        let id = fauna.animals().last().expect("just placed").id;
+        let k = fauna.animals().len() - 1;
+        let mut a = fauna.body_mut(fauna.animals()[k].id);
         (a.pose.x, a.pose.z, a.pose.heading_rad) = (PX as f64 * V, f64::from(PZ) * V, heading);
         a.site = Site { x: PX as u32, y: T, z: PZ };
         a.pose.y_m = crate::surface_m(T, V);
+        drop(a);
         let t = fauna.config.teachers;
         fauna.controllers.set(id, crate::controller::heuristic(SP, t));
         id
@@ -132,7 +133,7 @@ fn a_body_pressed_into_the_corner_of_a_one_column_perch_jumps_down_and_walks_on(
     let mut fauna = Fauna::new(c.clone());
     fauna.set_births_enabled(false);
     let id = place(&mut fauna, &world, -PI / 2.0);
-    let a = fauna.animals[index(&fauna, id)];
+    let a = fauna.animals()[index(&fauna, id)];
     let view = world.view();
     assert_eq!(
         fauna.lane(|cx| crate::step::off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))),
@@ -148,7 +149,7 @@ fn a_body_pressed_into_the_corner_of_a_one_column_perch_jumps_down_and_walks_on(
     let mut landed = None;
     for _ in 0..ticks(bound) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if a.site.y < T {
             landed = Some(a);
             break;
@@ -260,20 +261,22 @@ mod walled {
         let x = ((f64::from(site.x) - out) * V - 2.0) / V;
         assert!((f64::from(site.x) - x) * V < f.config.founder(SP).glider.expect("a glider").check_search_m, "fixture: the tree is in the check's range");
         assert!(f.apply(w, Command::IntroduceFounder { x: x.floor() as i64, z: ROW, founder: SP, stores: HUNGRY, heading_rad: EAST }));
-        let id = f.animals.last().expect("introduced").id;
+        let id = f.animals().last().expect("introduced").id;
         let teachers = f.config.teachers;
         f.controllers.set(id, crate::heuristic(SP, teachers));
         let host = crate::larva::LarvaHost::Stand(flora.view().stand_at(site).expect("the stand").id);
-        let m = f.side.tree_checks.entry(id).or_default();
-        m.aim = Some(host);
-        m.aim_since = since;
+        f.side_mut(|s| {
+            let m = s.tree_checks.entry(id).or_default();
+            m.aim = Some(host);
+            m.aim_since = since;
+        });
         id
     }
 
     /// The walking bound, seconds, read from the config: `check_walk_factor` ×
     /// `route_detour` × `check_search_m` at the body's own cruise.
     pub fn bound_s(f: &Fauna, id: u64) -> f64 {
-        let a = f.animals[index(f, id)];
+        let a = f.animals()[index(f, id)];
         let p = f.config.founder(SP);
         let g = p.glider.expect("a glider");
         let length = crate::body_of(&f.config, &a).expect("a body").length_m;
@@ -297,7 +300,7 @@ fn a_check_walk_that_never_arrives_is_given_up_within_its_walking_bound() {
     let mut f = Fauna::new(config());
     f.set_births_enabled(false);
     let id = checker(&mut f, &w, &flora, site, 0);
-    let host = f.side.tree_checks[&id].aim.expect("aimed");
+    let host = f.side().tree_checks[&id].aim.expect("aimed");
     let (bound, period) = (bound_s(&f, id), period_s(&f));
     let mut set_out = None;
     let mut gave_up = None;
@@ -306,7 +309,7 @@ fn a_check_walk_that_never_arrives_is_given_up_within_its_walking_bound() {
         if set_out.is_none() && f.steer_of(id) == Some(Steer::Check) {
             set_out = Some(k);
         }
-        if f.side.tree_checks.get(&id).is_some_and(|m| m.aim != Some(host)) {
+        if f.side().tree_checks.get(&id).is_some_and(|m| m.aim != Some(host)) {
             gave_up = Some(k);
             break;
         }
@@ -335,7 +338,7 @@ fn a_check_walk_left_off_longer_than_its_bound_starts_afresh() {
     f.set_births_enabled(false);
     let id = checker(&mut f, &w, &flora, site, 0);
     let (bound, period) = (bound_s(&f, id), period_s(&f));
-    let host = f.side.tree_checks[&id].aim.expect("aimed");
+    let host = f.side().tree_checks[&id].aim.expect("aimed");
     let mut first = None;
     for _ in 0..ticks(0.25 * bound) {
         f.step_with(&w, &mut flora, 1);
@@ -362,7 +365,7 @@ fn a_check_walk_left_off_longer_than_its_bound_starts_afresh() {
         }
     }
     let again = again.expect("it checks again");
-    let m = &f.side.tree_checks[&id];
+    let m = &f.side().tree_checks[&id];
     assert_eq!(m.aim, Some(host), "the same tree");
     assert!(m.aim_since >= resumed, "its clock starts afresh: set out at {} (resumed at {resumed}, checked at {again})", m.aim_since);
     assert!(((again - m.aim_since) as f64) * DT <= 2.0 * period, "at the sample it checked again");
@@ -444,16 +447,16 @@ fn larvae_and_fruit_at_one_mouth_are_bitten_in_proportion_to_what_each_holds() {
     let id = fauna.view().ledger.births - 1;
     assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]))));
     for _ in 0..40 {
-        if fauna.animals[index(&fauna, id)].mobility.mode == MobilityMode::Perched {
+        if fauna.animals()[index(&fauna, id)].mobility.mode == MobilityMode::Perched {
             break;
         }
         fauna.step(&world, &mut flora);
     }
-    assert_eq!(fauna.animals[index(&fauna, id)].mobility.mode, MobilityMode::Perched, "fixture: perched in the crown");
+    assert_eq!(fauna.animals()[index(&fauna, id)].mobility.mode, MobilityMode::Perched, "fixture: perched in the crown");
     let bites = |f: &Fauna| f.view().ledger.bites_by_founder_food[SP.index()];
     let mut seen = None;
     for _ in 0..400 {
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         let phys = *fauna.config.founder(SP);
         let fv = flora.view();
         let fruit = crate::step::glider_fruit_in_reach(&world.view(), &fv, &a, &phys).map(|(_, s)| s);

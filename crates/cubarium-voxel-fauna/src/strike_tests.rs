@@ -77,7 +77,7 @@ fn scene(seed: u64, c: FaunaConfig, prey: (f64, f64), at: &[(f64, f64, f64)]) ->
     let den = Site { x: 10, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_unstable();
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -100,7 +100,7 @@ fn scene(seed: u64, c: FaunaConfig, prey: (f64, f64), at: &[(f64, f64, f64)]) ->
     for (k, &(x, z, heading)) in at.iter().enumerate() {
         let id = members[k];
         place(&mut fauna, id, x, z, heading);
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.eating = true;
         a.strike = None;
         // Its next sampling decides: no walk held over from before the move.
@@ -226,7 +226,7 @@ fn a_member_below_its_prey_climbs_to_a_face_it_strikes_from() {
     let den = Site { x: 10, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_unstable();
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -254,7 +254,7 @@ fn a_member_below_its_prey_climbs_to_a_face_it_strikes_from() {
     animal_mut(&mut fauna, g).site.y = SURFACE_Y + 2;
     place(&mut fauna, a, ax, LANE_Z, EAST);
     {
-        let m = animal_mut(&mut fauna, a);
+        let mut m = animal_mut(&mut fauna, a);
         m.eating = true;
         m.strike = None;
         m.founder_state.held = crate::controller::Actions::REST;
@@ -324,7 +324,7 @@ fn a_pack_that_gives_up_an_armoured_grazer_leaves_its_herd() {
         let den = Site { x: 20, y: SURFACE_Y, z: 6 };
         assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
         let teachers = fauna.config.teachers;
-        let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+        let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
         members.sort_unstable();
         assert!(members.len() >= 4, "a pack of four");
         for (k, &id) in members.iter().enumerate() {

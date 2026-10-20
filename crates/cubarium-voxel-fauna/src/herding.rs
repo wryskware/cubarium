@@ -284,13 +284,15 @@ impl FaunaCore {
     pub fn herd_tally(&self) -> [HerdTally; Founder::COUNT] {
         self.herd_tally
     }
+}
 
+impl crate::Fauna {
     /// **Herd spacing** (a diagnostic, never scored): the mean over the lineage's bodies of
     /// the distance to its nearest other body of the lineage, metres, on the ground plane with
     /// x wrapping on the ring; `None` with fewer than two. `ring` is the world's x
     /// circumference, metres.
     pub fn mean_nearest_kin_m(&self, founder: Founder, ring: f64) -> Option<f64> {
-        let pts: Vec<(f64, f64)> = self.animals.iter().filter(|a| a.founder == Some(founder)).map(|a| (a.pose.x, a.pose.z)).collect();
+        let pts: Vec<(f64, f64)> = self.roster().iter().filter(|a| a.founder == Some(founder)).map(|a| (a.pose.x, a.pose.z)).collect();
         if pts.len() < 2 {
             return None;
         }

@@ -219,14 +219,14 @@ fn a_nest_walk_across_a_barrier_goes_round_it_or_is_given_up_and_never_spins() {
             a.site,
             a.pose.x,
             a.pose.z,
-            fauna.side.nest_trips.get(&id)
+            fauna.side().nest_trips.get(&id)
         );
         if let Some(c) = fauna.clutches.first() {
             let dx = f64::from(c.site.x) - f64::from(HOME.0);
             let dz = f64::from(c.site.z) - f64::from(HOME.1);
             assert!((dx * dx + dz * dz).sqrt() * VOXEL_M > rule().nest_radius_m, "{barrier:?}: laid outside the crowd's nest: {:?}", c.site);
         } else {
-            assert!(!fauna.side.nest_trips.contains_key(&id), "{barrier:?}: a walk given up ends");
+            assert!(!fauna.side().nest_trips.contains_key(&id), "{barrier:?}: a walk given up ends");
             assert!(a.reproduction.retry_ticks > 0, "{barrier:?}: and it waits out its retry, foraging");
         }
         assert_closes(&fauna, "after the walk");
@@ -242,7 +242,7 @@ fn a_free_face_behind_a_closed_barrier_is_not_set_out_for() {
         let (mut fauna, world, mut flora, id) = scene(barrier, true);
         fauna.step_with(&world, &mut flora, 1);
         assert!(fauna.clutches.is_empty(), "{barrier:?}: refused in the crowd");
-        assert!(!fauna.side.nest_trips.contains_key(&id), "{barrier:?}: no walk to a face it cannot reach: {:?}", fauna.side.nest_trips.get(&id));
+        assert!(!fauna.side().nest_trips.contains_key(&id), "{barrier:?}: no walk to a face it cannot reach: {:?}", fauna.side().nest_trips.get(&id));
         assert_eq!(fauna.nest_seek_tally()[SHREDDER.index()].walk_offs, 0, "{barrier:?}");
         assert!(animal(&fauna, id).reproduction.retry_ticks > 0, "{barrier:?}: it waits out its retry");
         assert_closes(&fauna, "after the refusal");

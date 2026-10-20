@@ -88,8 +88,8 @@ struct DryBody {
     hound: Option<crate::pack::tactics::Hound>,
 }
 
-/// A per-body map [`put`] writes: a side map's roster ([`crate::side::SideMap`]) or an id-keyed
-/// map not yet moved (ECS-S7b).
+/// A per-body map [`put`] writes: a lane's side kind ([`crate::side::LiveKind`]) or an id-keyed
+/// map.
 trait PutMap<V> {
     fn put(&mut self, id: u64, v: V);
     fn drop_id(&mut self, id: u64);
@@ -104,7 +104,7 @@ impl<V> PutMap<V> for FxHashMap<u64, V> {
     }
 }
 
-impl<V> PutMap<V> for crate::side::SideMap<V> {
+impl<V: Clone> PutMap<V> for crate::side::LiveKind<'_, V> {
     fn put(&mut self, id: u64, v: V) {
         self.insert(id, v);
     }
@@ -130,20 +130,20 @@ impl DryBody {
             founder,
             teacher: Some(crate::heuristic(founder, fauna.config.teachers)),
             record: IntentRecord { last_wound: a.wound, ..IntentRecord::default() },
-            vigil: fauna.side.percepts.get(&id).map(|p| p.vigil).unwrap_or_default(),
+            vigil: fauna.side.percepts().get(&id).map(|p| p.vigil).unwrap_or_default(),
             hunt: a.hunt,
             yielding: a.yielding,
             bed_until: a.doze.bed_until,
-            steer: fauna.side.steer.get(&id).copied(),
-            rove: fauna.side.rove.get(&id).cloned(),
-            forage: fauna.side.forage.get(&id).copied(),
-            mother_seen: fauna.side.mother_seen.get(&id).copied(),
-            kickers_seen: fauna.side.kickers_seen.get(&id).cloned(),
-            route_flee: fauna.side.route_flee.get(&id).copied(),
-            walk_targets: fauna.side.walk_targets.get(&id).copied(),
-            walk_pending: fauna.side.walk_pending.get(&id).copied(),
-            walk_shun: fauna.side.walk_shun.get(&id).cloned(),
-            hound: fauna.side.hounds.get(&id).copied(),
+            steer: fauna.side.steer().get(&id).copied(),
+            rove: fauna.side.rove().get(&id).cloned(),
+            forage: fauna.side.forage().get(&id).copied(),
+            mother_seen: fauna.side.mother_seen().get(&id).copied(),
+            kickers_seen: fauna.side.kickers_seen().get(&id).cloned(),
+            route_flee: fauna.side.route_flee().get(&id).copied(),
+            walk_targets: fauna.side.walk_targets().get(&id).copied(),
+            walk_pending: fauna.side.walk_pending().get(&id).copied(),
+            walk_shun: fauna.side.walk_shun().get(&id).cloned(),
+            hound: fauna.side.hounds().get(&id).copied(),
         }
     }
 
@@ -179,19 +179,19 @@ impl DryBody {
         self.hunt = a.hunt;
         self.yielding = a.yielding;
         self.bed_until = a.doze.bed_until;
-        if let Some(p) = copy.side.percepts.get(&id) {
+        if let Some(p) = copy.side.percepts().get(&id) {
             self.vigil = p.vigil;
         }
-        self.steer = copy.side.steer.get(&id).copied();
-        self.rove = copy.side.rove.get(&id).cloned();
-        self.forage = copy.side.forage.get(&id).copied();
-        self.mother_seen = copy.side.mother_seen.get(&id).copied();
-        self.kickers_seen = copy.side.kickers_seen.get(&id).cloned();
-        self.route_flee = copy.side.route_flee.get(&id).copied();
-        self.walk_targets = copy.side.walk_targets.get(&id).copied();
-        self.walk_pending = copy.side.walk_pending.get(&id).copied();
-        self.walk_shun = copy.side.walk_shun.get(&id).cloned();
-        self.hound = copy.side.hounds.get(&id).copied();
+        self.steer = copy.side.steer().get(&id).copied();
+        self.rove = copy.side.rove().get(&id).cloned();
+        self.forage = copy.side.forage().get(&id).copied();
+        self.mother_seen = copy.side.mother_seen().get(&id).copied();
+        self.kickers_seen = copy.side.kickers_seen().get(&id).cloned();
+        self.route_flee = copy.side.route_flee().get(&id).copied();
+        self.walk_targets = copy.side.walk_targets().get(&id).copied();
+        self.walk_pending = copy.side.walk_pending().get(&id).copied();
+        self.walk_shun = copy.side.walk_shun().get(&id).cloned();
+        self.hound = copy.side.hounds().get(&id).copied();
     }
 }
 
@@ -254,8 +254,9 @@ impl DryTeachers {
     }
 }
 
-/// Before the controller stage: a copy of the layer as it stands, when a dry teacher runs.
-pub(crate) fn before(fauna: &mut FaunaCore) -> Option<FaunaCore> {
+/// Before the controller stage: a copy of the layer as it stands (the core and the frozen
+/// roster, ECS-S8b: an owner of its own), when a dry teacher runs.
+pub(crate) fn before(fauna: &mut FaunaCore, bodies: &crate::ecs::Bodies<'_, '_>) -> Option<crate::Fauna> {
     if !fauna.dry.on() {
         return None;
     }
@@ -263,44 +264,52 @@ pub(crate) fn before(fauna: &mut FaunaCore) -> Option<FaunaCore> {
     let tap = fauna.tap.take();
     let copy = fauna.clone();
     fauna.tap = tap;
-    Some(copy)
+    Some(crate::Fauna::from_parts(copy, bodies.roster_copy()))
 }
 
 /// After the controller stage: run this stage's dry bodies' teachers on `copy` (the layer
 /// as it stood before the stage) and record what they decided.
 pub(crate) fn after(
     fauna: &mut FaunaCore,
-    mut copy: FaunaCore,
+    bodies: &crate::ecs::Bodies<'_, '_>,
+    mut copy: crate::Fauna,
     view: &cubarium_voxel::VoxelView<'_>,
     flora: &cubarium_voxel_flora::Flora,
     sky: &crate::step::Sky,
     threads: usize,
 ) {
     let captured = std::mem::take(&mut fauna.dry.captured);
-    let live: std::collections::BTreeSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
+    let live: std::collections::BTreeSet<u64> = bodies.roster().iter().map(|a| a.id).collect();
     fauna.dry.bodies.retain(|id, _| live.contains(id));
     if captured.is_empty() {
         return;
     }
     let mut ids = Vec::with_capacity(captured.len());
+    let mut injected = Vec::with_capacity(captured.len());
     for (id, obs) in captured {
-        let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };
-        let Some(founder) = copy.animals[i].founder else { continue };
+        let Ok(i) = copy.roster().binary_search_by_key(&id, |a| a.id) else { continue };
+        let Some(founder) = copy.roster()[i].founder else { continue };
         let body = fauna.dry.bodies.entry(id).or_insert_with(|| DryBody::new(&copy, i, founder));
-        copy.lane(|cx| body.inject(cx, i));
+        injected.push((id, i));
         let Some(teacher) = body.teacher.take() else { continue };
         copy.controllers.set(id, teacher);
         copy.dry.given.insert(id, obs);
         ids.push(id);
     }
+    // Each dry body's memory into the copy, one lane for them all (each writes only its own body
+    // and side entries).
+    let dry = &fauna.dry.bodies;
+    copy.lane(|cx| {
+        for &(id, i) in &injected {
+            dry[&id].inject(cx, i);
+        }
+    });
     copy.tap = Some(crate::ActionTap::default());
     // ECS-S3: the stage runs in component mode, so the copy runs it in an owner of its own.
-    let mut owner = crate::Fauna::from_core(copy);
-    owner.with_parts(|core, bodies| crate::step::controllers(core, bodies, view, flora, None, sky, threads, Some(&ids)));
-    let mut copy = owner.into_core();
+    copy.with_parts(|core, bodies| crate::step::controllers(core, bodies, view, flora, None, sky, threads, Some(&ids)));
     let tap = copy.tap.take().unwrap_or_default();
     for id in ids {
-        let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };
+        let Ok(i) = copy.roster().binary_search_by_key(&id, |a| a.id) else { continue };
         let Some(body) = fauna.dry.bodies.get_mut(&id) else { continue };
         body.teacher = copy.controllers.take(id);
         body.extract(&copy, i);
@@ -310,7 +319,7 @@ pub(crate) fn after(
         if sample.tick != fauna.tick {
             continue;
         }
-        let rec = copy.animals[i].intent;
+        let rec = copy.roster()[i].intent;
         let rows = real
             .decisions(id)
             .and_then(<[_]>::last)

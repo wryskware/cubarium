@@ -41,7 +41,7 @@ pub(crate) fn scene(hf: Founder, pf: Founder) -> (World, Fauna, u64, u64) {
     let p = introduce(&mut fauna, &world, pf, StartingStores::FULL);
     for id in [h, p] {
         place(&mut fauna, id, 2.0, LANE_Z, EAST);
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.mobility.mode = crate::MobilityMode::Ground;
         a.mobility.falling = false;
         a.mobility.climb = None;
@@ -99,7 +99,7 @@ fn grown_lanternjaw_window_factor_ignores_demand_scales() {
     for grown in [false, true] {
         for scaled in [Founder::Chorister, Founder::Lanternjaw] {
             let (_, mut fauna, hid, pid) = scene(Founder::Chorister, Founder::Lanternjaw);
-            fauna.config.founders[Founder::Lanternjaw.index()].adult_size_window_factor = 4.0;
+            fauna.config_mut().founders[Founder::Lanternjaw.index()].adult_size_window_factor = 4.0;
             let birth = fauna.config.founder(Founder::Lanternjaw).core.birth_body;
             animal_mut(&mut fauna, pid).body = if grown { 1.25 * birth } else { 0.75 * birth };
             let pb = get(&fauna, pid).body;
@@ -129,7 +129,7 @@ fn pack_window_sums_physical_sizes_after_demand_rescaling() {
     let (world, mut fauna, hid, pid) = scene(Founder::Chorister, Founder::Browser);
     let pack = 37;
     for id in [hid, pid] {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.pack = Some(crate::PackMember {
             pack,
             pup: false,
@@ -137,10 +137,11 @@ fn pack_window_sums_physical_sizes_after_demand_rescaling() {
         });
         a.eating = true;
         a.state = crate::State::Resting;
+        drop(a);
         place(&mut fauna, id, 2.0, LANE_Z, EAST);
     }
     // A mixed fixture makes each participant's own demand scale observable.
-    let i = fauna.animals.binary_search_by_key(&hid, |a| a.id).unwrap();
+    let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
     let view = world.view();
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let before = crate::pack::window_body(&fauna, i, ring);
@@ -157,7 +158,7 @@ fn attack_profitability_uses_physical_sizes_after_demand_rescaling() {
         let (_, mut fauna, hid, pid) = scene(Founder::Lanternjaw, Founder::Browser);
         let hb = get(&fauna, hid).body;
         animal_mut(&mut fauna, pid).body = 2.0 * hb;
-        fauna.config.founders[Founder::Lanternjaw.index()]
+        fauna.config_mut().founders[Founder::Lanternjaw.index()]
             .hunter
             .as_mut()
             .unwrap()
@@ -181,8 +182,8 @@ fn catch_profit_budget_keeps_strike_count_when_hunter_demand_scales() {
     let hb = get(&fauna, hid).body;
     animal_mut(&mut fauna, pid).body = 2.0 * hb;
     animal_mut(&mut fauna, pid).reserve = 10.0 - 2.0 * hb;
-    fauna.config.founders[Founder::Blind.index()].armour = 0.0;
-    let p = &mut fauna.config.founders[Founder::Seedporter.index()];
+    fauna.config_mut().founders[Founder::Blind.index()].armour = 0.0;
+    let p = &mut fauna.config_mut().founders[Founder::Seedporter.index()];
     p.yield_by_food[crate::Food::Carrion.index()] = 1.0;
     let h = p.hunter.as_mut().unwrap();
     h.strike_power = 0.25;

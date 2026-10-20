@@ -157,7 +157,7 @@ pub fn tremor(t: [f64; 2]) -> [f64; 2] {
 pub(crate) fn fresh_record(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, clock: Clock) -> Percept {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
-    let mut p = fauna.side.percepts.get(&a.id).copied().unwrap_or_default();
+    let mut p = fauna.side.percepts().get(&a.id).copied().unwrap_or_default();
     let Some(founder) = a.founder else { return p };
     let table = fauna.config.founder(founder).senses;
     if table.live {

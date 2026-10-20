@@ -325,9 +325,9 @@ fn set_mode(a: &mut Animal, mode: MobilityMode, perch: Option<Perch>, down: bool
 fn start_glide(fauna: &mut crate::live::Cx<'_>, i: usize, forced: bool) {
     set_mode(&mut fauna.animals[i], MobilityMode::Glide, None, false);
     if forced {
-        fauna.ledger.glides_forced += 1;
+        fauna.ledger_mut().glides_forced += 1;
     } else {
-        fauna.ledger.glides += 1;
+        fauna.ledger_mut().glides += 1;
     }
 }
 
@@ -359,7 +359,7 @@ pub(super) fn glider_act(
     let mode = fauna.animals[i].mobility.mode;
     if mode == MobilityMode::Ground {
         if asleep {
-            fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+            fauna.ledger_mut().founder_ticks_by_founder[founder.index()] += 1;
             crate::gait::rest(fauna, i, founder);
             return;
         }
@@ -368,7 +368,7 @@ pub(super) fn glider_act(
         crate::treecheck::note(fauna, i, view, &flora.view());
         return;
     }
-    fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+    fauna.ledger_mut().founder_ticks_by_founder[founder.index()] += 1;
     // GAIT: off its feet it does not sprint, and rests.
     crate::gait::rest(fauna, i, founder);
     let phys = *fauna.config.founder(founder);
@@ -481,7 +481,7 @@ fn ground_tick(
                 false,
             );
             fauna.animals[i].state = State::Climbing;
-            fauna.ledger.climbs += 1;
+            fauna.ledger_mut().climbs += 1;
             return;
         }
         let ring = f64::from(view.config.width) * v;
@@ -513,7 +513,7 @@ fn ground_tick(
                     false,
                 );
                 a.state = State::Climbing;
-                fauna.ledger.climbs += 1;
+                fauna.ledger_mut().climbs += 1;
                 return;
             }
             if let Some((x, z)) = glide_off_edge(view, &fv, &a, s, &glider, &phys) {
@@ -803,7 +803,7 @@ fn glide_tick(
     let basal = phys.core.maintenance_per_s * fauna.animals[i].body;
     let cost = (glider.glide_cost_factor - 1.0).max(0.0) * basal * DT;
     let (paid, body) = respire(fauna, i, cost, Respiration::Motor);
-    fauna.ledger.respired_flight_out += paid;
+    fauna.ledger_mut().respired_flight_out += paid;
     let s = shape(phys, fauna.animals[i].body);
     let (distance, fall) = glide_pace(&glider, manifest.cruise_m_per_s);
     let puddle = phys.drown_depth_m(&phys.body_at(fauna.animals[i].body));
@@ -812,7 +812,7 @@ fn glide_tick(
         .rem_euclid(std::f64::consts::TAU);
     // It steers clear of an end in water deeper than it wades (roster mechanics fix 1).
     let heading = steer_dry(view, &fv, &glider, phys, &fauna.animals[i], asked, manifest.yaw_cap_rad_per_s * DT);
-    let (core, animals) = fauna.split();
+    let (mut core, animals) = fauna.split();
     let a = &mut animals[i];
     a.pose.heading_rad = heading;
     let (moved, end) = glide_motion(view, &fv, &glider, s, puddle, distance, fall, &mut a.pose);
@@ -820,13 +820,13 @@ fn glide_tick(
     match end {
         Some(GlideEnd::Crown(site, l)) => {
             set_mode(a, MobilityMode::Perched, Some(stand_perch(PerchKind::CrownTop, site, &l)), false);
-            core.ledger.landings_by_perch[PerchKind::CrownTop.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::CrownTop.index()] += 1;
         }
         Some(GlideEnd::Floor(site)) => {
             a.site = site;
             set_mode(a, MobilityMode::Ground, None, false);
             settle(view, a, phys);
-            core.ledger.landings_by_perch[PerchKind::Face.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::Face.index()] += 1;
         }
         Some(GlideEnd::Vine(face)) => {
             a.pose.heading_rad = into_face(face);
@@ -839,7 +839,7 @@ fn glide_tick(
                 }),
                 false,
             );
-            core.ledger.landings_by_perch[PerchKind::VineFace.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::VineFace.index()] += 1;
         }
         None => {}
     }
@@ -1278,17 +1278,17 @@ fn glider_fruit_bite(
     let Some(taken) = taken else {
         return false;
     };
-    let taken = fauna.book_eaten(taken, Food::Fruit);
+    let taken = fauna.ledger_mut().book_eaten(taken, Food::Fruit);
     let k = match source {
         Bloom::Stand(_) => 0,
         Bloom::Vine(_) => 1,
     };
-    fauna.ledger.fruit_eaten_by_source[k] += taken.organic;
-    fauna.ledger.fruit_bites_by_source[k] += 1;
+    fauna.ledger_mut().fruit_eaten_by_source[k] += taken.organic;
+    fauna.ledger_mut().fruit_bites_by_source[k] += 1;
     if let Some(SeedPlant::Stand(sp)) = plant {
-        fauna.ledger.bites_by_plant[sp.index()] += 1;
-        fauna.ledger.eaten_by_plant[sp.index()] += taken.organic;
-        fauna.ledger.fruit_eaten_by_plant[sp.index()] += taken.organic;
+        fauna.ledger_mut().bites_by_plant[sp.index()] += 1;
+        fauna.ledger_mut().eaten_by_plant[sp.index()] += taken.organic;
+        fauna.ledger_mut().fruit_eaten_by_plant[sp.index()] += taken.organic;
     }
     // The seeds ride in the gut: their share of all three currencies.
     let rest = match (phys.gut_seeds, plant) {
@@ -1310,7 +1310,7 @@ fn glider_fruit_bite(
         }
         _ => taken,
     };
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Fruit.index()] += 1;
     swallow(fauna, i, Food::Fruit, rest);
@@ -1403,7 +1403,7 @@ fn glider_larva_feed(
     let Some((taken, _)) = crate::larva::take_larvae(fauna, host, bite) else {
         return false;
     };
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Larva.index()] += 1;
     swallow(fauna, i, Food::Larva, taken);
@@ -1462,11 +1462,10 @@ fn stow_seeds(a: &mut Animal, plant: SeedPlant, seeds: Taken, source: Site, now:
 /// — a stand's seeds into its seed bank, a latticevine's into the vine seed bank
 /// ([`Flora::deposit_vine_seeds`]) — booked `deposited_*`.
 pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
-    bodies.to_components(fauna);
     let now = fauna.tick;
     // ECS-S2: each body empties its own due lots; they land in id order (a body's in slot
     // order), as the roster loop landed them.
-    let due = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
+    let due = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
         if a.gut_seeds.is_empty() {
             return;
         }
@@ -1479,6 +1478,7 @@ pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bod
             out.push((a.site, lot));
         }
     });
+    let mut fauna = bodies.apply(fauna);
     for (id, (site, lot)) in due {
         let Some(plant) = lot.plant else {
             continue;
@@ -1491,30 +1491,30 @@ pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bod
         let banked = match plant {
             SeedPlant::Stand(species) => {
                 if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
-                    fauna.ledger.deposited_organic_out += seeds.organic;
-                    fauna.ledger.deposited_mineral_out += seeds.mineral;
-                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    fauna.ledger_mut().deposited_organic_out += seeds.organic;
+                    fauna.ledger_mut().deposited_mineral_out += seeds.mineral;
+                    fauna.ledger_mut().deposited_energy_out += seeds.energy;
                     true
                 } else {
-                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, seeds);
                     false
                 }
             }
             // Roster mechanics fix 3: the vine's own seed bank, by the same path.
             SeedPlant::Latticevine => {
                 if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
-                    fauna.ledger.deposited_organic_out += seeds.organic;
-                    fauna.ledger.deposited_mineral_out += seeds.mineral;
-                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    fauna.ledger_mut().deposited_organic_out += seeds.organic;
+                    fauna.ledger_mut().deposited_mineral_out += seeds.mineral;
+                    fauna.ledger_mut().deposited_energy_out += seeds.energy;
                     true
                 } else {
-                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, seeds);
                     false
                 }
             }
         };
-        fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
-        fauna.ledger.seed_voids += 1;
+        fauna.ledger_mut().seeds_voided_by_source[plant.source_index()] += seeds.organic;
+        fauna.ledger_mut().seed_voids += 1;
         fauna.log_seed_void(SeedVoid {
             tick: now,
             animal: id,
@@ -2353,8 +2353,8 @@ fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, f
     let (now, memory) = (fauna.tick, cubarium_voxel::ticks_at_least_one(glider.check_memory_s.max(0.0)));
     // `(distance, host, (walk key, the walk's site, the vine face a vine walk goes into))`.
     let mut near: Vec<(f64, LarvaHost, (u64, Site, Option<VineFace>))> = {
-        let f: &FaunaCore = fauna;
-        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(f, fv, &phys, Host::Stand(s)))
+        let f = crate::own::Layer::layer(&*fauna);
+        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(&f, fv, &phys, Host::Stand(s)))
             .into_iter()
             .map(|(d, id, site)| (d, LarvaHost::Stand(id), (id, site, None)))
             .collect()
@@ -2906,7 +2906,7 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
     None
 }
 
-impl FaunaCore {
+impl crate::Fauna {
     /// [`crate::Command::IntroduceAloft`] for a glider (F3). The command sees the world
     /// and not the plant layer, so a pose in the air is introduced **gliding, its perch
     /// unresolved** ([`Mobility::falling`] set in `Glide`): its first tick perches it on
@@ -2954,7 +2954,7 @@ impl FaunaCore {
             return false;
         }
         let id = self.ledger.births - 1;
-        // ECS-S8a: an introduction runs between ticks, on an out-of-tick lane.
+        // ECS-S8a: an introduction runs between ticks, in a lane.
         self.lane(|cx| {
             let i = cx.animals.binary_search_by_key(&id, |a| a.id).expect("just placed");
             let a = &mut cx.animals[i];

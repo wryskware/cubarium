@@ -105,7 +105,7 @@ fn bellwing(fauna: &mut Fauna, world: &World) -> u64 {
         Command::IntroduceAloft { pose: Pose { x: MID_X, z: LANE_Z, heading_rad: NORTH, y_m: SURFACE_M + 0.3 }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     a.still_ticks = 0;
     assert_eq!(a.mobility.mode, MobilityMode::Fly, "fixture: aloft");
@@ -128,14 +128,14 @@ fn glowcap_at(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, d: f64) 
 /// advanced first); whether a glowcap draws it.
 fn drawn(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64) -> bool {
     {
-        let a = animal_mut(fauna, id);
+        let mut a = animal_mut(fauna, id);
         a.pose.x = MID_X;
         a.pose.z = LANE_Z;
         a.pose.heading_rad = NORTH;
         a.still_ticks = 0;
     }
     fauna.tick += 1;
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let _ = light::steer_flyer(fauna, i, &world.view(), &flora.view(), 1.0, WANDER, 0.0);
     let l = fauna.percept(id).expect("a record").light;
     l.beacon && l.beacon_kind == BeaconKind::Glowcap.index() as u8
@@ -185,12 +185,12 @@ fn a_bellwing_that_just_failed_on_a_glowcap_is_not_drawn_until_its_expectation_r
     assert!(drawn(&mut fauna, &world, &flora, bw), "fixture: unlearned, it is drawn");
     // The failed visit: on the glowcap, inspecting it for `visit_s` with no sip.
     {
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.pose.x = g.x;
         a.still_ticks = 0;
     }
     let failed0: u64 = fauna.ledger.failed_visits[BW.index()].iter().sum();
-    let i = fauna.animals.iter().position(|a| a.id == bw).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == bw).expect("alive");
     fauna.tick += 1;
     assert!(light::steer_flyer(&mut fauna, i, &world.view(), &flora.view(), 1.0, WANDER, 0.0).is_some(), "inspecting");
     fauna.tick += cubarium_voxel::ticks_at_least_one(c.light.visit_s);

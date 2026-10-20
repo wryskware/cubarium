@@ -45,7 +45,7 @@ use cubarium_voxel_flora::{DepositKind, Flora, FloraView, Site, Taken, VineId};
 use serde::{Deserialize, Serialize};
 
 use crate::larva::{Books, LarvaHost};
-use crate::{Anchor, Animal, Departure, FaunaCore, FaunaConfig, Founder, Pose};
+use crate::{Anchor, Animal, Departure, FaunaConfig, Founder, Pose};
 
 /// **The colony's numbers** (`fauna.colony.*`, colony plan §3), one table for the lineage as
 /// `fauna.predation.*` is. The defaults are the plan's model values; every one is a
@@ -509,18 +509,18 @@ enum Out {
 
 /// Matter out of a colony to the litter of its nest's site, booked in the colony's books
 /// (`turnover`, `excess` or `defend`) and on the layer's boundary.
-fn to_litter(fauna: &mut FaunaCore, flora: &mut Flora, site: Site, b: Books, out: Out) {
+fn to_litter(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, site: Site, b: Books, out: Out) {
     let t = taken_of(b);
     if !(t.organic > 0.0 || t.mineral > 0.0 || t.energy > 0.0) {
         return;
     }
-    let l = &mut fauna.ledger.colony;
+    let l = &mut fauna.ledger_mut().colony;
     match out {
         Out::Turnover => l.turnover_out.add(t),
         Out::Excess => l.excess_out.add(t),
         Out::Defend => l.defend_out.add(t),
     }
-    fauna.book_deposit(flora, site, DepositKind::Litter, t);
+    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, t);
 }
 
 // ------------------------------------------------------------------ C5: the samples
@@ -854,7 +854,7 @@ fn sample(fauna: &mut crate::live::Cx<'_>, flora: &Flora, i: usize, scene: &Scen
     let focus_host = if focus > 0.0 { prep.candidates.row_of(rec.subject).and_then(|r| row_host.get(r).copied().flatten()) } else { None };
     let defend_v = if held == defend { c01(resolved.body.defend) } else { 0.0 };
     let release = held == bud_k && bud_valid && c01(resolved.body.release) > 0.0;
-    if let Some(n) = fauna.ledger.colony.held_samples.get_mut(held) {
+    if let Some(n) = fauna.ledger_mut().colony.held_samples.get_mut(held) {
         *n += 1;
     }
     {
@@ -974,7 +974,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             b.site = site;
             b.pose = Pose { heading_rad: b.pose.heading_rad, ..pose };
             guarded.insert(to);
-            fauna.ledger.colony.absconds += 1;
+            fauna.ledger_mut().colony.absconds += 1;
         } else {
             // Too small to move, or nowhere to go: its workers, brood and pool to the litter
             // of its old site, and the shared deaths take it `Starved` (plan §12.5).
@@ -986,7 +986,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             b.mineral = 0.0;
             b.energy = 0.0;
             b.colony = ColonyStores::default();
-            fauna.ledger.colony.died_host_lost += 1;
+            fauna.ledger_mut().colony.died_host_lost += 1;
             lost.insert(a.id);
         }
     }
@@ -1048,7 +1048,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             let fraction = -(-sum * dt).exp_m1();
             let count = fauna.larvae.host(host).map_or(0.0, |h| h.count()) * fraction.clamp(0.0, 1.0);
             let Some(got) = crate::larva::colony_take(fauna, host, fraction) else { continue };
-            let l = &mut fauna.ledger.colony;
+            let l = &mut fauna.ledger_mut().colony;
             l.kills += count;
             l.kills_organic += got.organic;
             match host {
@@ -1059,7 +1059,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 add(kills.entry(i).or_default(), scaled(books_of(got), h / sum));
                 let share = count * h / sum;
                 let home = fauna.animals[i].anchor.map(|x| x.host) == Some(host);
-                let l = &mut fauna.ledger.colony;
+                let l = &mut fauna.ledger_mut().colony;
                 if home {
                     l.kills_home += share;
                 } else {
@@ -1127,7 +1127,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 }
             };
             if let Some((g, sap)) = got {
-                let l = &mut fauna.ledger;
+                let l = fauna.ledger_mut();
                 l.eaten_organic_in += g.organic;
                 l.eaten_mineral_in += g.mineral;
                 l.eaten_energy_in += g.energy;
@@ -1192,7 +1192,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             b.reproduction.given += parcel.organic;
             b.id
         };
-        if let Some(r) = &mut fauna.census_readout {
+        if let Some(r) = fauna.census_readout_mut() {
             r.organic_given[Founder::Colony.index()] += parcel.organic;
         }
         let mut d = crate::step::newborn(
@@ -1210,7 +1210,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         d.mother = Some(mother);
         newborns.push(d);
         guarded.insert(to);
-        fauna.ledger.colony.buds += 1;
+        fauna.ledger_mut().colony.buds += 1;
     }
 }
 
@@ -1219,15 +1219,15 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
 /// scavenges it. The death booked as any body's.
 pub(crate) fn bury(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure) {
     let corpse = Taken { organic: a.stored_organic(), mineral: a.stored_mineral(), energy: a.stored_energy() };
-    fauna.book_deposit(flora, a.site, DepositKind::Litter, corpse);
-    fauna.ledger.deaths += 1;
-    fauna.book_departure(a, cause);
+    fauna.ledger_mut().book_deposit(flora, a.site, DepositKind::Litter, corpse);
+    fauna.ledger_mut().deaths += 1;
+    fauna.ledger_mut().book_departure(a, cause);
 }
 
 /// **World founding** ([`Fauna::found_colonies`], [`crate::Founding::PerHost`], plan §4): a
 /// colony of `world_found_workers` on every crowned vaulttree, then on every big vine (the
 /// leafiest first) with no nest within `forage_m` of its root. How many were founded.
-pub(crate) fn found(fauna: &mut FaunaCore, world: &World, flora: &Flora) -> usize {
+pub(crate) fn found(fauna: &mut crate::Fauna, world: &World, flora: &Flora) -> usize {
     let t = fauna.config.colony;
     let c = world.config();
     let v = c.voxel_m;
@@ -1240,8 +1240,8 @@ pub(crate) fn found(fauna: &mut FaunaCore, world: &World, flora: &Flora) -> usiz
         vine(&a.0).cmp(&vine(&b.0)).then(if vine(&a.0) { b.2.total_cmp(&a.2) } else { std::cmp::Ordering::Equal }).then(a.0.cmp(&b.0))
     });
     let mut guarded: BTreeSet<LarvaHost> =
-        fauna.animals.iter().filter(|a| is_colony(a)).filter_map(|a| a.anchor.map(|x| x.host)).collect();
-    let mut nests: Vec<Site> = fauna.animals.iter().filter(|a| is_colony(a)).map(|a| a.site).collect();
+        fauna.roster().iter().filter(|a| is_colony(a)).filter_map(|a| a.anchor.map(|x| x.host)).collect();
+    let mut nests: Vec<Site> = fauna.roster().iter().filter(|a| is_colony(a)).map(|a| a.site).collect();
     let mut n = 0;
     for (host, site, _) in cands {
         if guarded.contains(&host) {
@@ -1319,12 +1319,12 @@ pub(crate) fn guard_of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraVie
 
 /// **A foliage bite taken at a guarded stand** (COLONY C4): noted on the colony (its `Home`
 /// module's "browsers biting"), and a deterred one counted for its cost and the ledger.
-pub(crate) fn note_bite(fauna: &mut FaunaCore, k: usize, factor: f64) {
+pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, k: usize, factor: f64) {
     let Some(a) = fauna.anchored_aside.get_mut(k) else { return };
     a.colony.bites = a.colony.bites.saturating_add(1);
     if factor < 1.0 {
         a.colony.deterred = a.colony.deterred.saturating_add(1);
-        fauna.ledger.colony.bites_deterred += 1;
+        fauna.ledger_mut().colony.bites_deterred += 1;
     }
 }
 

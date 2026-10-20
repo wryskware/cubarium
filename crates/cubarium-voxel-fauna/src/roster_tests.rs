@@ -184,7 +184,7 @@ fn ledgers_close(fauna: &Fauna, flora: &Flora, flora_organic_before: f64) {
 /// The founder body's index in `fauna.animals`.
 fn index_of(fauna: &Fauna, id: u64) -> usize {
     fauna
-        .animals
+        .animals()
         .iter()
         .position(|a| a.id == id)
         .expect("the body is alive")
@@ -330,7 +330,7 @@ fn a_capgnawer_takes_a_cap_in_its_band_and_litter_at_its_own_yield() {
 
 /// The capgnawer's `Chem` response (validity 1) at body `i`, after the field settled.
 fn chem(fauna: &Fauna, i: usize, world: &World, flora: &Flora, senses: &mut crate::Senses) -> f64 {
-    let founder = fauna.animals[i].founder.expect("a founder");
+    let founder = fauna.animals()[i].founder.expect("a founder");
     let m = module(founder, "Chem");
     let manifest = fauna.config().manifest(founder);
     let (view, fv) = (world.view(), flora.view());
@@ -496,7 +496,7 @@ fn a_loftstrider_cone_reads_foliage_in_its_band_and_none_below_its_floor() {
         let mut fauna = Fauna::new(config);
         let id = introduce(&mut fauna, &world, Founder::Loftstrider, i64::from(x), z, EAST, HUNGRY_ADULT);
         let i = index_of(&fauna, id);
-        let eye = fauna.config().founder(Founder::Loftstrider).body_at(fauna.animals[i].body).eye_m;
+        let eye = fauna.config().founder(Founder::Loftstrider).body_at(fauna.animals()[i].body).eye_m;
         let manifest = fauna.config().manifest(Founder::Loftstrider);
         let steepest = manifest
             .ray_pitch_offsets_deg

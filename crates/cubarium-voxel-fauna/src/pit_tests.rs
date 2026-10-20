@@ -103,15 +103,15 @@ fn animal(fauna: &Fauna, id: u64) -> Animal {
     *fauna.view().animal(id).expect("alive")
 }
 
-fn animal_mut(fauna: &mut Fauna, id: u64) -> &mut Animal {
-    fauna.animals.iter_mut().find(|a| a.id == id).expect("alive")
+fn animal_mut(fauna: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    fauna.body_mut(id)
 }
 
 /// Put a body on the support face under `(x_m, z_m)` nearest `y` (the plateau or the floor).
 fn place(fauna: &mut Fauna, world: &World, id: u64, x_m: f64, z_m: f64, y: u32) {
     let site = Site { x: (x_m / V).floor() as u32, y, z: (z_m / V).floor() as u32 };
     assert!(world.view().is_support(i64::from(site.x), site.y, site.z), "{site:?} is a support face");
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose = Pose { x: x_m, z: z_m, heading_rad: EAST, y_m: crate::surface_m(y, V) };
     a.site = site;
     a.founder_state.held = crate::controller::Actions::REST;
@@ -122,7 +122,7 @@ fn pack(fauna: &mut Fauna, world: &World, c: &FaunaConfig) -> (Site, u64, u64) {
     let den = Site { x: X1 + 12, y: TOP, z: (lane_z(c) / V).floor() as u32 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
     let p = fauna.packs()[0].id;
-    let adult = fauna.animals.iter().find(|a| a.founder == Some(CH)).expect("founded").id;
+    let adult = fauna.animals().iter().find(|a| a.founder == Some(CH)).expect("founded").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(adult, crate::controller::heuristic(CH, teachers));
     (den, p, adult)
@@ -240,7 +240,7 @@ fn a_pup_away_from_its_den_walks_home_round_a_pit() {
             heading_rad: EAST,
         }
     ));
-    let pup = fauna.animals.last().expect("introduced").id;
+    let pup = fauna.animals().last().expect("introduced").id;
     animal_mut(&mut fauna, pup).pack = Some(PackMember { pack: p, pup: true, calling_ticks: 0 });
     let teachers = fauna.config.teachers;
     fauna.controllers.set(pup, crate::controller::heuristic(CH, teachers));

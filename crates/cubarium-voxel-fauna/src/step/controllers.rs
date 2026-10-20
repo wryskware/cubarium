@@ -84,16 +84,19 @@ pub(super) fn observe_and_decide<'s>(
     if let Some(s) = senses.as_deref_mut() {
         s.index_light(view);
     }
-    let ids: Vec<u64> = due.iter().map(|&i| fauna.animals[i].id).collect();
-    // CONTRACTS: a loaded brain's memory goes back to its controller before it samples.
-    if !fauna.side.brain_memory.is_empty() {
-        for &id in &ids {
-            if fauna.controllers.has(id) {
-                if let Some(m) = fauna.side.brain_memory.remove(&id) {
-                    fauna.controllers.restore(id, &m);
+    let ids: Vec<u64> = due.iter().map(|&i| bodies.roster()[i].id).collect();
+    // CONTRACTS: a loaded brain's memory goes back to its controller before it samples (ECS-S8b:
+    // a side write, in an apply over the frozen view).
+    if !bodies.frozen(fauna).side.brain_memory().is_empty() {
+        bodies.frozen_lane(fauna, |fauna| {
+            for &id in &ids {
+                if fauna.controllers.has(id) {
+                    if let Some(m) = fauna.side.brain_memory.remove(&id) {
+                        fauna.controllers.restore(id, &m);
+                    }
                 }
             }
-        }
+        });
     }
     let tap = fauna.tap.is_some();
     // ECS-S3: the roster current (a component-mode stage before this one may have left the
@@ -101,10 +104,9 @@ pub(super) fn observe_and_decide<'s>(
     bodies.to_frozen(fauna);
     let minds = bodies.minds_in(fauna, &ids);
     let sensed: Vec<Sensed> = {
-        let fauna: &FaunaCore = fauna;
         let senses = senses.as_deref();
         let fv = &fv;
-        let read = |i: usize, slot: &mut Option<Box<dyn crate::Controller>>| -> Sensed {
+        let read = |fauna: &crate::live::See<'_>, i: usize, slot: &mut Option<Box<dyn crate::Controller>>| -> Sensed {
             let founder = fauna.animals[i].founder.expect("a due founder");
             // YOUNG-ROAM: its resolved forward against its own cruise's reference.
             let manifest = fauna.config.body_manifest(founder, fauna.animals[i].body);
@@ -194,9 +196,9 @@ pub(super) fn observe_and_decide<'s>(
         // (several batches per worker: one body's observation can cost many another's, a
         // flyer's fan), the answers back in id order, which is `due`'s.
         let ids = &ids;
-        let got = bodies.each_mind(threads, ids, |id, slot, out| {
+        let got = bodies.each_mind(fauna, threads, ids, |fz, id, slot, out| {
             let k = ids.binary_search(&id).expect("a due body's id");
-            out.push(read(due[k], slot));
+            out.push(read(fz, due[k], slot));
         });
         assert_eq!(got.len(), due.len(), "every due body observed once");
         got.into_iter().map(|(_, s)| s).collect()
@@ -211,7 +213,7 @@ pub(super) fn observe_and_decide<'s>(
         let dry: Vec<(u64, Vec<f64>)> = due
             .iter()
             .zip(&sensed)
-            .filter_map(|(&i, s)| s.dry_obs.clone().map(|o| (fauna.animals[i].id, o)))
+            .filter_map(|(&i, s)| s.dry_obs.clone().map(|o| (bodies.roster()[i].id, o)))
             .collect();
         if !dry.is_empty() {
             fauna.dry.capture(dry);
@@ -225,7 +227,7 @@ pub(super) fn observe_and_decide<'s>(
     // stands now (`crate::own`), its writes applied in body order; a body whose decision
     // reached a rule or a cache that needs the live layer is decided again after, serially,
     // in body order.
-    timed!(Warm, warm(fauna, view, &fv, &due));
+    timed!(Warm, warm(fauna, bodies.roster(), view, &fv, &due));
     let stage = Stage {
         view,
         fv: &fv,
@@ -247,7 +249,7 @@ pub(super) fn observe_and_decide<'s>(
             let k = ids.binary_search(&id).expect("a due body's id");
             let i = due[k];
             let (writes, touched) = {
-                let mut o = crate::own::Own::over(fz, i, me, sides);
+                let mut o = crate::own::Own::over(*fz, i, me, sides);
                 decide(&mut o, stage, &sensed[k]);
                 let touched = o.touched;
                 (o.into_writes(), touched)
@@ -255,7 +257,7 @@ pub(super) fn observe_and_decide<'s>(
             if writes.is_err() {
                 *me = fz.animals[i];
                 // ECS-S7a: its side state back as the table has it, too.
-                sides.refresh(&fz.side, id, touched);
+                sides.refresh(fz.side.table(), id, touched);
             }
             out.push(writes);
         });
@@ -278,7 +280,7 @@ pub(super) fn observe_and_decide<'s>(
     // ECS-S7a: each decision's own side state, written in its component, into the table in id
     // order before the claims (the old order: every body's side entries, then the claims).
     let back: Vec<(u64, crate::side::Kinds)> = writes.iter().filter_map(crate::own::Writes::sides_back).collect();
-    bodies.sides_back(fauna, &back);
+    bodies.sides_back(&back);
     bodies.lane(fauna, |cx| {
         crate::own::apply_all(cx, writes);
         #[cfg(feature = "profile")]
@@ -311,10 +313,10 @@ pub(super) struct Stage<'s, 'v> {
 /// (a flyer's rules read none; one that does bails to the serial lane), the beacons, a vine
 /// nester's open air, a glider's roost ledges. Each is what the first reader would have
 /// brought up this tick.
-pub(super) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
+pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
     let mut seen = [false; Founder::COUNT];
     for &i in due {
-        if let Some(f) = fauna.animals[i].founder {
+        if let Some(f) = animals[i].founder {
             seen[f.index()] = true;
         }
     }
@@ -768,12 +770,12 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     // The stay-on-food readout: a heuristic body holding still to feed.
     if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
-        fauna.claim(move |f| f.ledger.feed_still_ticks_by_founder[founder.index()] += 1);
+        fauna.claim(move |f| f.ledger_mut().feed_still_ticks_by_founder[founder.index()] += 1);
     }
     // TWO-LAYER staged scenes (`Fauna::force_own`): a forced body holds its controller's
     // own answer over every heuristic-layer override above; the physical ways out below
     // (DROP, WADE-OUT) and the shallows still win.
-    let forced = driven && !fauna.table().forced_own.is_empty() && fauna.table().forced_own.contains_key(&id) && src != crate::Steer::Shallows;
+    let forced = driven && !fauna.table().forced_own().is_empty() && fauna.table().forced_own().contains_key(&id) && src != crate::Steer::Shallows;
     if forced {
         timed!(Forced, true);
         (actions, lure, lift) = own;
@@ -1001,9 +1003,9 @@ pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed:
     let p = cadence.at(seed, a.id, fauna.layer().tick);
     let paused = p.paused;
     fauna.defer(move |f| {
-        f.ledger.paced_ticks_by_founder[founder.index()] += period;
+        f.ledger_mut().paced_ticks_by_founder[founder.index()] += period;
         if paused {
-            f.ledger.paused_ticks_by_founder[founder.index()] += period;
+            f.ledger_mut().paused_ticks_by_founder[founder.index()] += period;
         }
     });
     if p.paused {
@@ -1025,7 +1027,7 @@ pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed:
 /// alone; `held` is what its heuristic asked this sample.
 #[cfg(test)]
 pub(super) fn flee(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::Fauna,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -1143,7 +1145,7 @@ pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
         return;
     }
     if fauna.animal(i).mobility.retract_ticks == 0 {
-        fauna.defer(|f| f.ledger.retracts += 1);
+        fauna.defer(|f| f.ledger_mut().retracts += 1);
     }
     let m = &mut fauna.me_mut(i).mobility;
     m.retract_ticks = m.retract_ticks.max(crate::Hunter::ticks(am.retract_hold_s));

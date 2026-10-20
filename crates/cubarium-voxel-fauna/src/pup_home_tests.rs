@@ -76,7 +76,7 @@ fn config() -> FaunaConfig {
 fn found_in(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
     let pack = fauna.found_pack_sized(world, den, C, StartingStores::FULL, FRAC_PI_2, 1).expect("one adult");
     let teachers = fauna.config.teachers;
-    for a in fauna.animals.clone() {
+    for a in fauna.animals().to_vec() {
         if a.pack.is_some_and(|m| m.pack == pack) {
             fauna.controllers.set(a.id, crate::controller::heuristic(C, teachers));
         }
@@ -104,14 +104,14 @@ fn whelp(fauna: &mut Fauna, world: &World, pack: u64, n: u32) -> Result<Vec<u64>
 
 /// Move body `id` onto the centre of `s`, standing.
 fn put(fauna: &mut Fauna, id: u64, s: Site) {
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("a body");
+    let mut a = fauna.body_mut(id);
     a.site = s;
     (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
     a.pose.y_m = crate::surface_m(s.y, V);
 }
 
 fn body(fauna: &Fauna, id: u64) -> crate::Animal {
-    *fauna.animals.iter().find(|a| a.id == id).expect("a body")
+    *fauna.animals().iter().find(|a| a.id == id).expect("a body")
 }
 
 fn depth_at(world: &World, x: u32, z: u32) -> f64 {
@@ -165,7 +165,7 @@ fn step_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f64) 
         assert!(d <= wade_m, "body {id}'s way home steps into water {d} m deep at ({cx}, {cz}); its limit is {wade_m}");
     }
     let s = site(((x / V).floor() as i64).rem_euclid(i64::from(WIDTH)) as u32, (z / V).floor() as u32);
-    let b = fauna.animals.iter_mut().find(|b| b.id == id).unwrap();
+    let mut b = fauna.body_mut(id);
     b.site = s;
     (b.pose.x, b.pose.z) = (x.rem_euclid(ring), z);
     b.pose.y_m = crate::surface_m(s.y, V);
@@ -295,7 +295,7 @@ fn an_adults_way_home_is_the_same_with_pups_in_its_pack() {
     for &p in &pups {
         put(&mut fauna, p, away);
     }
-    let adult = |f: &Fauna| f.animals.iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
+    let adult = |f: &Fauna| f.animals().iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
     let (id, lone_id) = (adult(&fauna), adult(&lone));
     put(&mut fauna, id, away);
     put(&mut lone, lone_id, away);
@@ -327,7 +327,7 @@ fn a_litter_keeps_to_its_shallowest_wading_pups_depth() {
     let phys = *fauna.config.founder(C);
     let young = body(&fauna, pups[0]).body;
     let older = 0.5 * (young + phys.core.body_max);
-    fauna.animals.iter_mut().find(|a| a.id == pups[1]).unwrap().body = older;
+    fauna.body_mut(pups[1]).body = older;
     let (shallow, _, _) = depths(&fauna, pups[0]);
     let (deeper, adult_wade, _) = depths(&fauna, pups[1]);
     assert!(shallow < deeper && deeper <= adult_wade, "fixture: {shallow} < {deeper} <= {adult_wade}");
@@ -384,7 +384,7 @@ fn a_cut_off_pup_stands_still_under_the_real_step() {
         let ring = f64::from(WIDTH) * V;
         for _ in 0..ticks {
             fauna.step(&world, &mut flora);
-            let Some(now) = fauna.animals.iter().find(|a| a.id == pup) else { break };
+            let Some(now) = fauna.animals().iter().find(|a| a.id == pup) else { break };
             let (dx, dz) = crate::pose::wrapped_delta(start.pose.x, start.pose.z, now.pose.x, now.pose.z, ring);
             far = far.max(dx.hypot(dz));
             let d = (now.pose.heading_rad - start.pose.heading_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
@@ -419,13 +419,13 @@ fn a_pup_in_water_it_drowns_in_wades_out_within_its_drown_clock() {
     let mut out = None;
     for t in 0..clock {
         fauna.step(&world, &mut flora);
-        let Some(a) = fauna.animals.iter().find(|a| a.id == pup) else { panic!("the pup died in the water at tick {t}") };
+        let Some(a) = fauna.animals().iter().find(|a| a.id == pup) else { panic!("the pup died in the water at tick {t}") };
         if world.view().water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) <= wade {
             out = Some(t);
             break;
         }
     }
     assert!(out.is_some(), "the pup is out of water it cannot wade within {clock} ticks");
-    assert!(fauna.animals.iter().any(|a| a.id == pup), "and alive");
+    assert!(fauna.animals().iter().any(|a| a.id == pup), "and alive");
 }
 

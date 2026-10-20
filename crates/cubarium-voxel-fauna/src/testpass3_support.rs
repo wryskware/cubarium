@@ -51,11 +51,11 @@ pub(crate) fn introduce(fauna: &mut Fauna, w: &World, f: Founder, x: i64, z: u32
         "fixture: introduce {}",
         f.name()
     );
-    fauna.animals.len() - 1
+    fauna.animals().len() - 1
 }
 
 pub(crate) fn place(fauna: &mut Fauna, i: usize, s: Site, heading: f64) {
-    let a = &mut fauna.animals[i];
+    let mut a = fauna.body_mut(fauna.animals()[i].id);
     a.site = s;
     a.pose.x = (f64::from(s.x) + 0.5) * V;
     a.pose.z = (f64::from(s.z) + 0.5) * V;

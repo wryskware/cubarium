@@ -175,7 +175,7 @@ pub(crate) fn kick_back(fauna: &mut crate::live::Cx<'_>, bitten: u64, biter: u64
         return false;
     }
     let ok = request(fauna, i, biter, Source::Back).is_ok();
-    fauna.ledger.kick_backs += u64::from(ok);
+    fauna.ledger_mut().kick_backs += u64::from(ok);
     ok
 }
 

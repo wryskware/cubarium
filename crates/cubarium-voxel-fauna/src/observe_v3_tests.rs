@@ -203,7 +203,7 @@ fn a_veilhounds_rest_bout_reads_on_its_rhythm_channel() {
     let mut fauna = Fauna::new(hunting_config());
     let id = introduce(&mut fauna, &world, Founder::Chorister, StartingStores::FULL);
     place(&mut fauna, id, 4.0, 1.5, 0.0);
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("the hound");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("the hound");
     let m = Founder::Chorister.manifest();
     let rhythm = m.modules.iter().find(|x| x.name == "Rhythm").expect("the Veilhound reads its rhythm");
     let clock = crate::observe_v3::Clock { clock_on: true, daylight: 1.0, day_phase: 0.5 };
@@ -212,9 +212,9 @@ fn a_veilhounds_rest_bout_reads_on_its_rhythm_channel() {
         crate::observe_v3::encode(fauna, i, &world.view(), &flora.view(), &m, clock, &mut obs);
         obs
     };
-    fauna.animals[i].rest_ticks = 0;
+    fauna.body_mut(fauna.animals()[i].id).rest_ticks = 0;
     let awake = read(&fauna);
-    fauna.animals[i].rest_ticks = 5;
+    fauna.body_mut(fauna.animals()[i].id).rest_ticks = 5;
     let bout = read(&fauna);
     assert_eq!(awake[rhythm.offset], 0.0, "awake");
     assert_eq!(bout[rhythm.offset], 1.0, "in a rest bout");

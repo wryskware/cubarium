@@ -50,7 +50,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
         Command::IntroduceAloft { pose: Pose { x, z: LANE_Z, heading_rad: NORTH, y_m: SURFACE_M + 0.3 }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     a.still_ticks = 0;
     assert_eq!(a.mobility.mode, MobilityMode::Fly, "fixture: aloft");
@@ -62,7 +62,7 @@ fn still_lure(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
     let lj = introduce(fauna, world, LJ, StartingStores::FULL);
     place(fauna, lj, x, LANE_Z, WEST);
     drive(fauna, lj, 0.0, false);
-    let a = animal_mut(fauna, lj);
+    let mut a = animal_mut(fauna, lj);
     a.pose.y_m = SURFACE_M;
     a.state = State::Resting;
     a.rest = None;
@@ -73,7 +73,7 @@ fn still_lure(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 fn steer(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64) -> Option<(Actions, f64)> {
@@ -91,10 +91,12 @@ fn expect_class(fauna: &mut Fauna, id: u64, c: usize, value: f64) {
     let cfg = fauna.config.light;
     let innate = if c == NIR { cfg.nir_innate } else { cfg.cyan_innate };
     let now = fauna.tick;
-    let p = fauna.side.percepts.entry(id).or_default();
-    p.expect = [0.0; light::CLASSES];
-    p.expect[c] = value - innate;
-    p.expect_tick = now;
+    fauna.side_mut(|s| {
+        let p = s.percepts.entry(id).or_default();
+        p.expect = [0.0; light::CLASSES];
+        p.expect[c] = value - innate;
+        p.expect_tick = now;
+    });
 }
 
 fn expectation(fauna: &Fauna, id: u64, c: usize) -> f64 {
@@ -152,9 +154,10 @@ fn a_visit_to_a_lure_with_no_nectar_marks_a_failed_nir_visit() {
         let lj = still_lure(&mut fauna, &world, BW_X + LJ_DX);
         let (lx, lz, _) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).expect("a lure");
         // Hover over the lure point (no nectar here).
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.pose.x = lx;
         a.pose.z = lz;
+        drop(a);
         assert!(steer(&mut fauna, &world, &flora, bw).is_some(), "inspecting the lure");
         assert!(fauna.percept(bw).unwrap().visit.active, "a visit is open");
         fauna.tick += cubarium_voxel::ticks_at_least_one(fauna.config.light.visit_s);
@@ -229,8 +232,9 @@ fn a_lit_lure_lays_nectar_scent_and_a_dark_one_or_a_scentless_one_does_not() {
         animal_mut(&mut fauna, lj).founder_state.lure = lit;
         let (view, fv) = (world.view(), flora.view());
         for _ in 0..4 {
+            let rows = fauna.animals().to_vec();
             let core: &mut crate::FaunaCore = &mut fauna;
-            core.scent.update(&view, &fv, &core.animals, &core.config);
+            core.scent.update(&view, &fv, &rows, &core.config);
         }
         let a = animal(&fauna, lj);
         let sources = crate::scent::nectar_sources(&fauna, &view, None);

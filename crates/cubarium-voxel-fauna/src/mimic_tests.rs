@@ -104,7 +104,7 @@ fn waiting_lanternjaw(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
     let id = introduce(fauna, world, LJ, HUNTING);
     place(fauna, id, x, LANE_Z, EAST);
     heuristic(fauna, id, LJ);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = SURFACE_M;
     a.eating = true;
     a.hunt.mode = HuntMode::Wait;
@@ -127,7 +127,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, lift: f64) -> u64 {
             stores: StartingStores::FULL,
         }
     ));
-    let id = fauna.animals.last().unwrap().id;
+    let id = fauna.animals().last().unwrap().id;
     drive(fauna, id, 0.0, false);
     animal_mut(fauna, id).eating = true;
     animal_mut(fauna, id).still_ticks = 0;
@@ -211,7 +211,7 @@ fn daytime_lure_is_approached_inspected_and_teaches_the_flower_class() {
     );
     let steer = |fauna: &mut Fauna| {
         fauna.tick += 1;
-        let i = fauna.animals.iter().position(|a| a.id == bw).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == bw).unwrap();
         light::steer_flyer(
             fauna,
             i,
@@ -232,11 +232,12 @@ fn daytime_lure_is_approached_inspected_and_teaches_the_flower_class() {
     assert!(act.turn > 0.0, "turns toward the lure on its right");
     assert_eq!(BeaconKind::Lure.class_seen(&fauna.config.light, true), NIR);
     let (x, z, y) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).unwrap();
-    let a = animal_mut(&mut fauna, bw);
+    let mut a = animal_mut(&mut fauna, bw);
     a.pose.x = x;
     a.pose.z = z;
     a.pose.y_m = y;
     a.still_ticks = 0;
+    drop(a);
     assert!(steer(&mut fauna).is_some());
     assert!(
         fauna.percept(bw).unwrap().visit.active,
@@ -287,7 +288,7 @@ fn a_daytime_lure_inspection_can_be_struck() {
     fauna
         .beacons
         .fixed(&world.view(), &flora.view(), vec![flower(6.0, y)]);
-    let i = fauna.animals.iter().position(|a| a.id == bw).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == bw).unwrap();
     let _ = light::steer_flyer(
         &mut fauna,
         i,
@@ -323,7 +324,7 @@ fn a_daytime_lanternjaw_moves_to_and_holds_a_flower_ambush() {
         let mut fauna = Fauna::new(config());
         fauna.set_births_enabled(false);
         // Keep DarkActive: the flower rule itself must make the daytime exception.
-        fauna.config.founders[LJ.index()].active = Activity::DarkActive;
+        fauna.config_mut().founders[LJ.index()].active = Activity::DarkActive;
         let lj = waiting_lanternjaw(&mut fauna, &world, 3.0);
         let target = 3.0 + offset;
         fauna.beacons.fixed(
@@ -413,7 +414,7 @@ fn catch_case(on: bool, ahead_scale: f64, lift: f64, min_gain: f64) -> (Fauna, u
             place(&mut fauna, sp, 3.0, LANE_Z, heading);
             animal_mut(&mut fauna, sp).pose.y_m = SURFACE_M;
         }
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+        if let Some(mut a) = fauna.try_body_mut(bw) {
             a.pose.x = 3.0 + ahead;
             a.pose.z = LANE_Z;
             a.pose.y_m = SURFACE_M + lift;
@@ -442,7 +443,7 @@ fn a_seedporter_strikes_kills_and_eats_a_perched_or_low_flying_bellwing() {
             fauna.ledger.strikes_by_founder[SP.index()] > 0,
             "catch at lift {lift}: hunter pose {:?}; prey pose {:?}",
             fauna
-                .animals
+                .animals()
                 .iter()
                 .find(|a| a.founder == Some(SP))
                 .map(|a| a.pose),
@@ -532,7 +533,7 @@ fn seedporter_opportunistic_catches_are_day_only_even_when_awake_and_feed_driven
                 "fixture: an otherwise eligible prey in each arm"
             );
             for _ in 0..100 {
-                if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+                if let Some(mut a) = fauna.try_body_mut(bw) {
                     a.pose.x = x;
                     a.pose.z = LANE_Z;
                     a.pose.y_m = SURFACE_M;
@@ -605,7 +606,7 @@ fn a_bellwing_rising_above_the_catch_ceiling_during_windup_is_not_hit() {
         if phase(&fauna, sp) == Some(crate::StrikePhase::Windup) {
             raised = true;
         }
-        let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) else {
+        let Some(mut a) = fauna.try_body_mut(bw) else {
             break;
         };
         a.pose.x = x;
@@ -613,6 +614,7 @@ fn a_bellwing_rising_above_the_catch_ceiling_during_windup_is_not_hit() {
         a.pose.y_m = SURFACE_M + if raised { high } else { 0.25 * ceiling };
         a.mobility.mode = MobilityMode::Fly;
         a.mobility.falling = false;
+        drop(a);
         fauna.step_with(&world, &mut flora, 1);
     }
     assert!(
@@ -671,7 +673,7 @@ fn a_seedporter_can_strike_a_low_bellwing_from_its_crown_perch() {
             stores: HUNTING,
         }
     ));
-    let sp = fauna.animals.last().unwrap().id;
+    let sp = fauna.animals().last().unwrap().id;
     drive(&mut fauna, sp, 0.0, false);
     fauna.step_with(&world, &mut flora, 1);
     assert_eq!(
@@ -689,7 +691,7 @@ fn a_seedporter_can_strike_a_low_bellwing_from_its_crown_perch() {
     let prey_y = top + 0.25 * phys.catch_ceiling_m;
     let bw = bellwing(&mut fauna, &world, prey_x, prey_y - SURFACE_M);
     for _ in 0..40 {
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+        if let Some(mut a) = fauna.try_body_mut(bw) {
             a.pose.x = prey_x;
             a.pose.z = z;
             a.pose.y_m = prey_y;
@@ -762,7 +764,7 @@ fn a_seedporter_above_ground_carrion_requests_descent_instead_of_feeding_through
             stores: HUNTING,
         }
     ));
-    let sp = fauna.animals.last().unwrap().id;
+    let sp = fauna.animals().last().unwrap().id;
     drive(&mut fauna, sp, 0.0, false);
     fauna.step_with(&world, &mut flora, 1);
     animal_mut(&mut fauna, sp).eating = true;
@@ -808,7 +810,7 @@ fn a_seedporter_above_ground_carrion_requests_descent_instead_of_feeding_through
         crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g),
         "fixture: old horizontal check would report a meal at the mouth"
     );
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()))
         .expect("it knows the carrion underneath and requests a descent");
     assert!(
@@ -880,7 +882,7 @@ fn catching_enabled_seedporter_still_eats_lanternberry_fruit() {
             stores: HUNTING,
         }
     ));
-    let sp = fauna.animals.last().unwrap().id;
+    let sp = fauna.animals().last().unwrap().id;
     fauna.step_with(&world, &mut flora, 1);
     drive(&mut fauna, sp, 0.0, true);
     for _ in 0..40 {
@@ -922,7 +924,7 @@ fn a_capgnawer_circling_a_day_lure_gives_up_and_resumes_foraging() {
     let asked = Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
     let steer = |fauna: &mut Fauna| {
         fauna.tick += 1;
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
         light::steer_glow(fauna, i, &world.view(), &flora.view(), 1.0, asked, None)
     };
     assert!(steer(&mut fauna).is_some(), "initially drawn toward the lure");
@@ -961,16 +963,18 @@ fn foray_scene(count: usize, lift: f64) -> (World, Flora, Fauna, u64) {
             modes: crate::perception::SIGHT, x, z: LANE_Z, y_m: SURFACE_M + lift,
             tick: fauna.tick, ..Default::default() }
     }).collect();
-    let p = fauna.side.percepts.entry(sp).or_default();
-    p.n = tracks.len() as u8;
-    p.tracks[..tracks.len()].copy_from_slice(&tracks);
+    fauna.side_mut(|s| {
+        let p = s.percepts.entry(sp).or_default();
+        p.n = tracks.len() as u8;
+        p.tracks[..tracks.len()].copy_from_slice(&tracks);
+    });
     (world, flora, fauna, sp)
 }
 
 #[test]
 fn a_seedporter_forays_toward_a_sensed_low_bellwing_cluster_then_gives_up() {
     let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     let go = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).expect("a nearby cluster invites a foray beyond strike reach");
     assert!(go.forward > 0.0 && go.turn.abs() < 1e-9, "walks toward the flowers' low visitors");
     let cadence_s = SP.manifest().cadence_ticks() as f64 / f64::from(crate::TICK_HZ);
@@ -992,10 +996,10 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
         (2, 0.0, true, true, 1e9),
     ] {
         let (world, flora, mut fauna, sp) = foray_scene(count, lift);
-        fauna.config.founders[SP.index()].catch_bellwings = enabled;
-        fauna.config.founders[SP.index()].catch_gain_min = gain;
-        if !seen { fauna.side.percepts.get_mut(&sp).unwrap().n = 0; }
-        let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+        fauna.config_mut().founders[SP.index()].catch_bellwings = enabled;
+        fauna.config_mut().founders[SP.index()].catch_gain_min = gain;
+        if !seen { fauna.side_mut(|s| { s.percepts.get_mut(&sp).unwrap().n = 0; }); }
+        let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
         assert!(fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none());
     }
 }
@@ -1003,8 +1007,8 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
 #[test]
 fn a_seedporter_foray_uses_a_reachable_ground_route() {
     let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
-    fauna.config.hunt.reachable_only = true;
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    fauna.config_mut().hunt.reachable_only = true;
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     let go = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).expect("the low cluster has a reachable catch face");
     assert!(go.forward > 0.0);
 }
@@ -1040,7 +1044,7 @@ fn a_capgnawer_circling_outside_the_near_band_marks_a_failed_approach() {
     fauna.beacons.fixed(&world.view(), &flora.view(), vec![]);
     let steer = |fauna: &mut Fauna| {
         fauna.tick += manifest.cadence_ticks();
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
         light::steer_glow(fauna, i, &world.view(), &flora.view(), 1.0,
             Actions { forward: 1.0, turn: 0.0, feed: 0.0 }, None)
     };
@@ -1082,14 +1086,14 @@ fn a_seedporter_does_not_wait_under_a_bellwing_its_strike_cannot_reach_in_height
     assert!(crate::is_prey_of(&fauna.config, &animal(&fauna, sp), &animal(&fauna, bw)), "fixture: prey by the ceiling");
     let mut waited = 0;
     for _ in 0..100 {
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+        if let Some(mut a) = fauna.try_body_mut(bw) {
             a.pose.y_m = SURFACE_M + lift;
             a.mobility.mode = MobilityMode::Perched;
             a.mobility.falling = false;
         }
         // Keep it overhead within reach of wherever the seedporter stands.
         let p = animal(&fauna, sp).pose;
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+        if let Some(mut a) = fauna.try_body_mut(bw) {
             a.pose.x = p.x + ahead * p.heading_rad.sin();
             a.pose.z = p.z + ahead * p.heading_rad.cos();
         }

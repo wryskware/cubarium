@@ -135,10 +135,10 @@ pub(crate) fn gate_own(o: &mut Own<'_>, founder: Founder, may: bool, held: &mut 
     let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, &mut o.me.founder_state, held.forward, may, cubarium_voxel::DT);
     let k = founder.index();
     if forward > 1.0 {
-        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.sprint_ticks_by_founder[k] += 1);
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().sprint_ticks_by_founder[k] += 1);
     }
     if winded {
-        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger.winded_by_founder[k] += 1);
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().winded_by_founder[k] += 1);
     }
     held.forward = forward;
     if o.tap.is_some() {
