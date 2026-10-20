@@ -1,6 +1,11 @@
 //! `World::withdraw_pores`, the batched root-water withdrawal, against one
 //! `Command::WithdrawPore` per cell on hand-built worlds: the same receipts, the same
 //! water ledger, the same world (pore water, damp and drainable marks, atmosphere).
+//!
+//! The ledger and atmosphere agree to the bit here because these worlds start them at
+//! zero: the batch books its summed receipts once (SEEP-LEDGER) while the commands add
+//! each receipt to the running total, the same additions only from a zero start. On a
+//! world with non-zero totals the two can differ by rounding.
 
 use cubarium_voxel::{Command, Config, Material, World};
 
