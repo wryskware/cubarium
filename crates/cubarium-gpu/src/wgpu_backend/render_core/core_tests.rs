@@ -1388,3 +1388,6 @@ mod water;
 
 // The core's pipelines compiled ahead of need (WARM-TESTS).
 mod warm;
+
+// RC-LOD: the far-zoom shade cap, the lap law and the plants' one box (LOD-TESTS).
+mod lod;
