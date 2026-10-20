@@ -474,6 +474,14 @@ impl Fauna {
         settle(&mut self.ecs)
     }
 
+    /// Run one stage function on the owner's core and bodies (tests): the entity set
+    /// reconciled with the roster first ([`reconcile`]); the stage syncs the bodies itself.
+    #[cfg(test)]
+    pub(crate) fn with_bodies<R>(&mut self, f: impl FnOnce(&mut FaunaCore, &mut Bodies<'_, '_>) -> R) -> R {
+        reconcile(&mut self.ecs);
+        with_param(&mut self.ecs, |p| f(&mut p.core, &mut p.bodies))
+    }
+
     /// Whether every body's component equals its roster row, every entity is listed, and the
     /// entity set is the roster's ids — the end-of-tick invariant.
     pub fn bodies_agree(&mut self) -> bool {

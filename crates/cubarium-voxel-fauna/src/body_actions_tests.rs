@@ -103,15 +103,9 @@ fn control(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64) {
 
 fn act(fauna: &mut Fauna, world: &World, flora: &mut Flora) {
     let tick = fauna.tick;
-    super::act(
-        fauna,
-        &world.view(),
-        flora,
-        1,
-        tick,
-        &sky(false, 1.0),
-        &mut Vec::new(),
-    );
+    fauna.with_bodies(|core, bodies| {
+        super::act(core, bodies, &world.view(), flora, 1, tick, &sky(false, 1.0), &mut Vec::new());
+    });
 }
 
 fn executed(fauna: &Fauna, id: u64) -> crate::Held {
