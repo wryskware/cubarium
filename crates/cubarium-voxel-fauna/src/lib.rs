@@ -204,6 +204,9 @@ mod ecs_rules_tests;
 #[cfg(test)]
 // ECS-C-TESTS-1: independent tests for ECS-S7a (side maps as components).
 mod side_s7a_tests;
+#[cfg(test)]
+// ECS-C-TESTS-2: independent tests for ECS-S7b (the remaining side kinds, schema 96).
+mod side_s7b_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
