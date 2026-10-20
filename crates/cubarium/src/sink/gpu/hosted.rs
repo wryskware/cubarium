@@ -75,6 +75,10 @@ mod free_tests;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
+/// RENDER-TESTS-B: the free camera's frame handoff, edits, lift and core claims (GPU).
+#[cfg(test)]
+#[path = "hosted_frame_tests.rs"]
+mod hosted_frame_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
