@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (387 rows)
+**`world.*`** (390 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -16,6 +16,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
+| `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
+| `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
+| `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |
 | `world.soil_layer_growth` | 2.0 | ratio | [1, inf) |  | N | numerics | each soil layer below the second is this many times the one above |
 | `world.soil_layer_max` | 6 | layers | [1, 8] |  | N | numerics | bucket layers per soil run; the last takes every row below |

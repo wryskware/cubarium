@@ -13,6 +13,12 @@ fn cfg(width: u32, height: u32) -> Config {
         voxel_m: 1.0,
         seed: 7,
         water_substeps: 4,
+        // These fixtures pin the exchange's own levels to 1e-6 of a cell, below what sleeping
+        // columns (SLEEPING-WATER) resolve; sleeping has tests of its own.
+        water_sleep: cubarium_voxel::WaterSleep {
+            enabled: false,
+            ..cubarium_voxel::WaterSleep::default()
+        },
         ..Config::default()
     }
 }
