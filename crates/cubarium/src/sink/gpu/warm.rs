@@ -19,6 +19,11 @@
 //! background ([`claim_core`], [`build_core`]). Until they are ready the free camera keeps
 //! today's view.
 //!
+//! RTX-APP: on a device with ray queries, the hardware sun's pipelines follow the core's on
+//! the same thread ([`build_core`]; a cold driver takes about a minute), into a store of their
+//! own ([`hardware_sun_for`]); until they are ready the free camera draws its sun with the
+//! march, the same picture.
+//!
 //! **The backend seam** is [`compile`]: build renderers of the given [`Pipelines`] in turn for
 //! a small world with the app's config, on one device, and destroy them. Everything else here
 //! is backend-neutral.
@@ -116,6 +121,12 @@ pub fn stop() {
     let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
     core.ready.clear();
     core.failed.clear();
+    #[cfg(feature = "rtx")]
+    {
+        let mut rtx = RTX.lock().unwrap_or_else(|e| e.into_inner());
+        rtx.ready.clear();
+        rtx.failed.clear();
+    }
 }
 
 /// The key a config's warm-up goes by.
@@ -356,6 +367,13 @@ pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -
     true
 }
 
+/// Give up a [`claim_core`] that will never be built (its renderer shut down before the
+/// build could start), so a later renderer of the same world layout claims it afresh.
+pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    let key = core_key(layout, params);
+    CORE.lock().unwrap_or_else(|e| e.into_inner()).building.retain(|k| *k != key);
+}
+
 fn core_key_of(p: &CorePipelines) -> CoreKey {
     (p.world_layout().clone(), p.spec(), p.plant_models())
 }
@@ -382,14 +400,122 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
     unwound.0 = None;
     let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
     store.building.retain(|k| *k != key);
-    match made {
+    let made = match made {
         Ok(p) => {
             eprintln!("cubarium free camera: the render core's pipelines compiled in {ms:.0} ms");
-            store.ready.push(p);
+            store.ready.push(p.clone());
+            Some(p)
         }
         Err(e) => {
             eprintln!("cubarium free camera: compiling the render core's pipelines failed ({ms:.0} ms): {e:#}");
             store.failed.push(key);
+            None
+        }
+    };
+    drop(store);
+    // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
+    // meanwhile).
+    #[cfg(feature = "rtx")]
+    if let Some(p) = made
+        && claim_hardware_sun(gpu, p.mesh())
+    {
+        build_hardware_sun(gpu, p.mesh());
+    }
+    #[cfg(not(feature = "rtx"))]
+    let _ = made;
+}
+
+// --- the hardware sun's pipelines (RTX-APP) ------------------------------------------------
+
+#[cfg(feature = "rtx")]
+use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::RtxPipelines};
+
+/// The hardware sun's pipelines compiled in this process, those being compiled and those
+/// that failed (by device and mesh pipelines).
+#[cfg(feature = "rtx")]
+struct RtxStore {
+    ready: Vec<RtxPipelines>,
+    building: Vec<(u64, MeshPipelines)>,
+    failed: Vec<(u64, MeshPipelines)>,
+}
+
+#[cfg(feature = "rtx")]
+static RTX: Mutex<RtxStore> = Mutex::new(RtxStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+
+/// The hardware sun's pipelines for meshes drawn with `mesh` on `gpu`, when compiled. Never
+/// blocks on a build: when nobody has started one (a core whose pipelines no warm-up built),
+/// one starts on a thread of its own and this returns `None` until it is done. `None` too on
+/// a device without ray queries, or after a failed build (the march draws the sun).
+#[cfg(feature = "rtx")]
+pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines) -> Option<RtxPipelines> {
+    if !gpu.ray_queries() {
+        return None;
+    }
+    {
+        let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = store.ready.iter().find(|p| p.fits(gpu, mesh)) {
+            return Some(p.clone());
+        }
+    }
+    if claim_hardware_sun(gpu, mesh) {
+        let (gpu, mesh) = (gpu.clone(), mesh.clone());
+        let spawned = std::thread::Builder::new().name("cubarium-rtx-warm".into()).spawn(move || {
+            lower_priority();
+            build_hardware_sun(&gpu, &mesh);
+        });
+        if let Err(e) = spawned {
+            eprintln!("cubarium free camera: no hardware sun warm-up thread ({e}); the sun stays marched");
+        }
+    }
+    None
+}
+
+/// Take the build of the hardware sun's pipelines for `mesh` on `gpu` on: true when nobody
+/// has built, is building or failed to build them (the caller then must call
+/// [`build_hardware_sun`]).
+#[cfg(feature = "rtx")]
+fn claim_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) -> bool {
+    if !gpu.ray_queries() {
+        return false;
+    }
+    let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+    let known = |list: &[(u64, MeshPipelines)]| list.iter().any(|(id, m)| *id == gpu.id() && m.same(mesh));
+    if known(&store.building) || known(&store.failed) || store.ready.iter().any(|p| p.fits(gpu, mesh)) {
+        return false;
+    }
+    store.building.push((gpu.id(), mesh.clone()));
+    true
+}
+
+/// Compile the hardware sun's pipelines a [`claim_hardware_sun`] took on, and publish them (or
+/// the failure: the sun then stays marched). Blocks for as long as the driver takes.
+#[cfg(feature = "rtx")]
+fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
+    struct Unwound<'a>(Option<(u64, &'a MeshPipelines)>);
+    impl Drop for Unwound<'_> {
+        fn drop(&mut self) {
+            if let Some((id, mesh)) = self.0.take() {
+                let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+                store.building.retain(|(i, m)| !(*i == id && m.same(mesh)));
+                store.failed.push((id, mesh.clone()));
+            }
+        }
+    }
+    let mut unwound = Unwound(Some((gpu.id(), mesh)));
+    let at = Instant::now();
+    let made = RtxPipelines::build(gpu, mesh);
+    let ms = at.elapsed().as_secs_f64() * 1e3;
+    unwound.0 = None;
+    let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+    store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(mesh)));
+    match made {
+        Ok(p) => {
+            eprintln!("cubarium free camera: the hardware sun's pipelines compiled in {ms:.0} ms");
+            store.ready.push(p);
+        }
+        Err(e) => {
+            eprintln!("cubarium free camera: compiling the hardware sun's pipelines failed ({ms:.0} ms), the sun stays marched: {e:#}");
+            store.failed.push((gpu.id(), mesh.clone()));
         }
     }
 }

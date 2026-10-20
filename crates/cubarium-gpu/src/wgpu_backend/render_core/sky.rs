@@ -175,7 +175,7 @@ pub(super) struct CoreSky {
     atmos_layout: wgpu::BindGroupLayout,
     bloom: wgpu::ComputePipeline,
     bloom_layout: wgpu::BindGroupLayout,
-    sky_buffer: wgpu::Buffer,
+    pub(super) sky_buffer: wgpu::Buffer,
     bloom_buffer: wgpu::Buffer,
     pub(super) targets: Option<SkyTargets>,
 }

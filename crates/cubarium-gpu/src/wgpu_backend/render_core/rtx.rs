@@ -1,7 +1,7 @@
 //! RTX-TRIAL (Wrysk, 2026-10-20: "could we try using nvidia RTX accelleration??"): the render
 //! core's rays traced by the RTX cores through wgpu's experimental ray queries, beside its
 //! brick march, switchable per ray type for the bake-off. Headless, on the trial's own
-//! device ([`crate::Gpu::open_ray_query_trial`]); built only with the `rtx-trial` feature.
+//! device ([`crate::Gpu::open_ray_query_trial`]); built only with the `rtx` feature.
 //!
 //! - **Acceleration structures**: one BLAS a 16^3 chunk holding its non-empty 4^3 bricks as
 //!   AABBs (wgpu 30 takes AABBs or triangles; a brick box is one AABB, where triangles would
@@ -77,9 +77,11 @@ pub fn source() -> Result<String> {
         renamed = renamed.replace(from, to);
     }
     Ok(format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}",
+        "enable wgpu_ray_query;\n{}\n{}\n{}\n{}",
         super::super::shader::compose("voxel.wgsl")?,
         renamed,
+        // The core's water helpers (`rcWaterSetup` and the rest) live beside it since WATER-RASTER.
+        super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")),
         RTX
     ))
 }

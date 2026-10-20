@@ -8,18 +8,19 @@
 //!
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
-//!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
-//! 2. **water** (RC-WATER, `shaders/rcore_water.wgsl`): today's lit water over the colour,
-//!    walked along the centre ray where the primary's walk passed a 4^3 brick holding water.
-//! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
-//!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
-//! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
-//!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
-//!    Listed pixels whose neighbourhood met water are refined by their own kernel
-//!    (`refineWater`), each sample walking its own water over the colour before it.
+//!    the sun march skips over the same bricks. Writes [`CoreOutputs`]. Or the mesh primary
+//!    ([`Primary::Mesh`]), which writes the same outputs from rastered chunk meshes.
+//! 2. **flag** (the ray primary): copies the colour to the final colour and lists the pixels
+//!    whose 3x3 neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
+//! 3. **refine** (indirect, the ray primary): those pixels' other eight 3x3 samples, averaged
+//!    into the final colour, so a listed pixel is a 3x3 supersample and the rest their centre
+//!    ray.
 //! 4. **life** (RC-LIFE, [`life`]): the plant pass and the animals, rastered from the camera
-//!    over the final colour, depth-tested against the core's depth ([`CoreLook::life`]).
-//! 5. **resolve**: the final colour into an sRGB image (captures, readback).
+//!    over the final colour (with the water on, into a layer of their own that the water
+//!    composes), depth-tested against the core's depth ([`CoreLook::life`]).
+//! 5. **water** (WATER-RASTER, [`super::mesh_core::water`]): RC-WATER's lit water from its
+//!    rastered surfaces at the primary's samples, over the dry picture and the life layer.
+//! 6. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
 //! Between the refine and the resolve, RC-SKY's passes ([`sky`]): the whole sky, the
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
@@ -30,9 +31,10 @@
 
 pub mod camera;
 pub mod life;
-#[cfg(feature = "rtx-trial")]
+#[cfg(feature = "rtx")]
 pub mod rtx;
 pub mod sky;
+pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
 
@@ -88,11 +90,11 @@ pub enum Primary {
     /// reference.
     #[default]
     Ray,
-    /// The terrain's chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8)
-    /// a pixel, each distinct face texel shaded once and the pixel their coverage-weighted
-    /// mean. Draws terrain alone: the volume's stamped cells are not meshed yet
-    /// (MESH-GLYPHS). Water is the interim: the water pass walks each centre ray to the
-    /// raster's depth, and its 3x3 refine runs over the flag list as on `Ray`.
+    /// The chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8) a pixel,
+    /// each distinct face texel shaded once and the pixel their coverage-weighted mean. The
+    /// terrain and (MESH-GLYPHS) the volume's stamped cells, each sample of a stamped cell's
+    /// face kept where its glyph is opaque, as the ray's walk stops. The water's surfaces are
+    /// rastered at the same samples (WATER-RASTER). The app's pick ([`CoreLook::app`]).
     Mesh { samples: u32 },
 }
 
@@ -124,17 +126,37 @@ pub struct CoreLook {
     /// entry point rather than at the centre of the face texel it came in through (today's,
     /// where a pixel is a texel): a study switch, off by default.
     pub water_smooth: bool,
-    /// RC-STREAM study: how falling water is drawn (RC-WATER's flat rule by default).
+    /// How falling water is drawn: Wrysk's pick, the soft sheet, by default (RC-STREAM).
     pub stream: StreamLook,
+    /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
+    /// the app's [`CoreLook::app`] traces it in hardware where it can).
+    pub sun: SunPath,
 }
 
-/// RC-STREAM (2026-10-20): softer falling-water candidates for Wrysk to pick from, each
-/// keeping today's water colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`).
+/// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
+/// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
+/// differs. The ray primary, the water passes and the life passes march either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SunPath {
+    /// The brick march, on every device: the reference.
+    #[default]
+    March,
+    /// Traced by the RTX cores against the meshes' acceleration structures where the device
+    /// has ray queries ([`Gpu::ray_queries`]) and the hardware sun's pipelines have been
+    /// handed in ([`RenderCore::set_hardware_sun`], compiled ahead off the frame path); the
+    /// march until then and everywhere else.
+    Hardware,
+}
+
+/// RC-STREAM (2026-10-20): softer falling-water candidates, each keeping today's water
+/// colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`). Wrysk picked C, the
+/// soft sheet, as the default ("i guess C is okay. i dont love it though. might wanna keep the
+/// RC-WATER still and put it under a toggle or revisit later"): RC-WATER's flat rule is the
+/// toggle, and B stays reachable for a later look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StreamLook {
     /// RC-WATER's carry-over of today's flat rule: each falling cell a box with its own
     /// opacity, a bright top and skin line, terms by face texel.
-    #[default]
     Flat,
     /// A: no box edges. Per cell still, but a run of falling cells along the ray takes one
     /// cell's opacity (shared faces suppressed); no skin line or bright top; terms per sample.
@@ -143,7 +165,8 @@ pub enum StreamLook {
     /// rounded ribbon, opacity by path length, light and Fresnel mirror from its normal.
     Smooth,
     /// C: a soft translucent sheet: opacity and tint from the thickness through falling
-    /// water (lighter where thin), streaks only, no face terms.
+    /// water (lighter where thin), streaks only, no face terms. The default.
+    #[default]
     Sheet,
 }
 
@@ -154,6 +177,20 @@ impl StreamLook {
             Self::NoEdges => 1,
             Self::Smooth => 2,
             Self::Sheet => 3,
+        }
+    }
+}
+
+impl CoreLook {
+    /// What the app's free camera draws with (MESH-GLYPHS, `design/render-architecture-2026-10-20.md`
+    /// §1.1): the default look on the mesh primary at 4x ([`MESH_4X`]). The ray primary stays
+    /// one switch away (`primary: Primary::Ray`) and is the reference for tests and captures,
+    /// which keep [`CoreLook::default`].
+    pub fn app() -> Self {
+        Self {
+            primary: MESH_4X,
+            sun: SunPath::Hardware,
+            ..Self::default()
         }
     }
 }
@@ -170,7 +207,8 @@ impl Default for CoreLook {
             skip: true,
             water: true,
             water_smooth: false,
-            stream: StreamLook::Flat,
+            stream: StreamLook::Sheet,
+            sun: SunPath::March,
         }
     }
 }
@@ -192,11 +230,15 @@ pub struct CoreTimes {
     /// is the extra texels and the motion); 0 on `Ray`.
     pub raster: f64,
     pub shade: f64,
-    /// RC-WATER: the water pass, and the refine of listed pixels whose neighbourhood met water.
+    /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
+    /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
+    /// many).
     pub water: f64,
+    pub water_raster: f64,
+    pub water_extra: f64,
+    pub water_listed: u32,
     pub flag: f64,
     pub refine: f64,
-    pub refine_water: f64,
     /// The plant pass (RC-LIFE): visibility and shade.
     pub plants: f64,
     /// The animals (RC-LIFE): their layers and the composite.
@@ -211,17 +253,41 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.water + self.flag + self.refine + self.refine_water + self.plants + self.figures
+        self.primary + self.water + self.flag + self.refine + self.plants + self.figures
     }
 
     /// The core and the sky passes: the frame but the readback resolve.
     pub fn frame(&self) -> f64 {
         self.core() + self.atmos + self.bloom
     }
+
+    /// The passes' times from [`RenderCore::record`]'s [`STAMPS`] timestamps `t` (ticks of
+    /// `period` ms): the one mapping both read-back paths use (the waited frame and APP-FRAME's
+    /// retired one), so a stamp moved in `record` moves for both.
+    fn from_stamps(t: &[u64], period: f64, mesh: bool, refined: u32, water_listed: u32) -> Self {
+        let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
+        Self {
+            primary: ms(0, 1),
+            raster: if mesh { ms(0, 11) } else { 0.0 },
+            shade: if mesh { ms(11, 12) } else { 0.0 },
+            flag: ms(1, 2),
+            refine: ms(2, 3),
+            plants: ms(3, 4),
+            figures: ms(4, 5),
+            water: ms(5, 7),
+            water_raster: ms(5, 6),
+            water_extra: ms(13, 7),
+            water_listed,
+            atmos: ms(7, 8),
+            bloom: ms(8, 9),
+            resolve: ms(9, 10),
+            refined,
+        }
+    }
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 13;
+pub const STAMPS: u32 = 14;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -229,19 +295,21 @@ pub const STAMPS: u32 = 13;
 pub struct CoreOutputs<'a> {
     /// rgba16float, linear light: the antialiased picture.
     pub colour: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour alone.
+    /// rgba16float, linear light: the centre ray's colour alone (with its water: the water
+    /// most of the pixel's samples met, over the centre's colour).
     pub centre: &'a wgpu::TextureView,
     /// rgba16float, linear light: the centre ray's colour before the water (RC-WATER), for a
     /// pass that draws something under it.
     pub dry: &'a wgpu::TextureView,
-    /// r32float: view depth to the water's surface where the centre ray met water first
-    /// (today's walk's depth there), voxels; 1e30 for none. `None` from a producer that draws
-    /// no water.
+    /// r32float: view depth to the nearest water the pixel's samples met (today's walk's
+    /// depth there; one sample: the centre ray's), voxels; 1e30 for none. `None` from a
+    /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
-    /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm).
+    /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
+    /// front of it) and the wet flag (the high byte).
     pub surface: &'a wgpu::TextureView,
     /// rg32float: where the surface was last frame minus where it is, pixels.
     pub motion: &'a wgpu::TextureView,
@@ -257,10 +325,14 @@ struct Image {
 struct Targets {
     size: (u32, u32),
     colour: Image,
+    /// The water layer's: the centre colour with its water, the water's view depth, the
+    /// surface and final colour it writes (copied back into the core's), and the life layer
+    /// it composes (the life passes draw there with the water on).
     wet: Image,
     water: Image,
-    /// The surface with where the ray met water in its w (the water pass's; the refines read it).
-    _wet_surface: Image,
+    wet_surface: Image,
+    final_wet: Image,
+    life: Image,
     final_: Image,
     depth: Image,
     surface: Image,
@@ -268,7 +340,6 @@ struct Targets {
     srgb: Image,
     list: wgpu::Buffer,
     primary_group: wgpu::BindGroup,
-    water_group: wgpu::BindGroup,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
@@ -284,7 +355,7 @@ struct Bricks {
 
 /// A trial's own primary and refine pipelines and the bind group (3) they add, drawn in
 /// the core's passes in place of its own (RTX-TRIAL's hook).
-#[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))]
 struct PassOverride {
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
@@ -295,18 +366,15 @@ pub struct RenderCore {
     world_size: (u32, u32, u32),
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
-    refine_water: wgpu::ComputePipeline,
-    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
-    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    #[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+    #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
     cam_layout: wgpu::BindGroupLayout,
     pass_override: Option<PassOverride>,
     cam_buffer: wgpu::Buffer,
@@ -330,6 +398,28 @@ pub struct RenderCore {
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
+    /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
+    sky_cut: skycut::SkyCut,
+    /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
+    #[cfg(feature = "rtx")]
+    hw: HardwareSun,
+    /// WATER-RASTER: the water layer, whether the last frame drew the water, and whether the
+    /// water's depth output reads "none" everywhere (cleared with the water off).
+    water_layer: super::mesh_core::water::WaterLayer,
+    drew_water: bool,
+    water_none: bool,
+}
+
+/// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
+/// the meshes once a frame drew with it, the last build, and whether the last mesh frame
+/// traced its sun in hardware.
+#[cfg(feature = "rtx")]
+#[derive(Default)]
+struct HardwareSun {
+    pipes: Option<super::mesh_core::rtx::RtxPipelines>,
+    rtx: Option<super::mesh_core::rtx::MeshRtx>,
+    last: Option<super::mesh_core::rtx::RtxBuild>,
+    drawn: bool,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -342,20 +432,22 @@ enum MeshStale {
     All,
 }
 
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
+/// `rcore.wgsl`'s `CoreCam` block, bytes: the one size every primary binds and writes (the
+/// mesh primary's own camera buffer too; `core_cam_matches_the_shader` checks it against the
+/// shader's struct).
+pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
 /// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
-/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl` and `rcore_water_pass.wgsl`, then
-/// `rcore_sky.wgsl`.
+/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl`, then `rcore_sky.wgsl`. (The water layer's
+/// kernels are composed after the mesh shade's, `super::mesh_core::water`.)
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
         strip_imports(include_str!("../../shaders/rcore.wgsl")),
         strip_imports(include_str!("../../shaders/rcore_water.wgsl")),
-        strip_imports(include_str!("../../shaders/rcore_water_pass.wgsl")),
         sky::SKY
     ))
 }
@@ -491,8 +583,6 @@ pub struct CorePipelines {
     spec: [bool; 12],
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
-    refine_water: wgpu::ComputePipeline,
-    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
@@ -500,7 +590,6 @@ pub struct CorePipelines {
     cam_layout: wgpu::BindGroupLayout,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
-    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
@@ -508,8 +597,10 @@ pub struct CorePipelines {
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     life: life::LifePipelines,
-    /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`].
+    /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
+    /// layer's (WATER-RASTER).
     mesh: super::mesh_core::MeshPipelines,
+    sky_cut: skycut::SkyCutPipelines,
 }
 
 impl CorePipelines {
@@ -530,6 +621,11 @@ impl CorePipelines {
     /// The effect switches these were compiled for ([`Self::spec_of`]).
     pub fn spec(&self) -> [bool; 12] {
         self.spec
+    }
+    /// The mesh primary's pipelines among these (what the hardware sun's are compiled for,
+    /// RTX-APP: `mesh_core::rtx::RtxPipelines::build`).
+    pub fn mesh(&self) -> &super::mesh_core::MeshPipelines {
+        &self.mesh
     }
     /// Whether the life passes are built for `p`'s renderer drawing plants as models (the
     /// plant pass's pipelines then compile too).
@@ -590,6 +686,7 @@ impl CorePipelines {
             entry(0, uniform(false), CS),
             entry(1, uint3d(), CS),
             entry(2, uint3d(), CS),
+            skycut::layout_entry(CS),
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
@@ -602,13 +699,6 @@ impl CorePipelines {
             entry(5, storage(F::Rgba16Float, V::D2), CS),
             entry(6, float2d(), CS),
             entry(7, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
-        ]);
-        let water_layout = layout(gpu, "core water", &[
-            entry(16, storage(F::Rgba16Float, V::D2), CS),
-            entry(17, storage(F::R32Float, V::D2), CS),
-            entry(18, float2d(), CS),
-            entry(19, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
-            entry(20, storage(F::Rgba32Uint, V::D2), CS),
         ]);
         let flag_layout = layout(gpu, "core flag", &[
             entry(0, float2d(), CS),
@@ -631,7 +721,8 @@ impl CorePipelines {
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
         // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own).
+        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
+        // the water layer's).
         let (primary, refine, life, mesh) = std::thread::scope(|s| {
             let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), plant_models);
             let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
@@ -668,32 +759,9 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        // RC-WATER's two, side by side as well.
-        let (water, refine_water) = std::thread::scope(|s| {
-            let refine_water = std::thread::Builder::new()
-                .name("cubarium-core-refine-water".into())
-                .spawn_scoped(s, || {
-                    gpu.validated("core refine water", || {
-                        Ok(compute(gpu, "core refine water", &core_module, "refineWater",
-                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                    })
-                });
-            let water = gpu.validated("core water", || {
-                Ok(compute(gpu, "core water", &core_module, "water",
-                    &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants))
-            });
-            let refine_water = match refine_water {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine water compile panicked")).and_then(|r| r),
-                Err(_) => gpu.validated("core refine water", || {
-                    Ok(compute(gpu, "core refine water", &core_module, "refineWater",
-                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                }),
-            };
-            (water, refine_water)
-        });
-        let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
+        let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &source, &constants))?;
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
         let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
@@ -738,8 +806,6 @@ impl CorePipelines {
             spec: spec_bits,
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
@@ -747,7 +813,6 @@ impl CorePipelines {
             cam_layout,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -756,6 +821,7 @@ impl CorePipelines {
             sky,
             life,
             mesh,
+            sky_cut,
         })
     }
 }
@@ -784,8 +850,6 @@ impl RenderCore {
         let CorePipelines {
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
@@ -793,7 +857,6 @@ impl RenderCore {
             cam_layout,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -801,6 +864,7 @@ impl RenderCore {
             region_layout,
             sky: sky_pipes,
             mesh: mesh_pipes,
+            sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
         let sky = sky::CoreSky::new(gpu, &sky_pipes);
@@ -846,10 +910,12 @@ impl RenderCore {
                 size: wgpu::BufferSize::new(48),
             }),
         )]);
+        let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, (&l1.view, &l2.view))?;
         let cam_group = group(gpu, "core camera", &cam_layout, &[
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
             (2, wgpu::BindingResource::TextureView(&l2.view)),
+            (skycut::BINDING, sky_cut.binding()),
         ]);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
@@ -857,21 +923,19 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view))?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
+        let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
             primary,
             refine,
-            refine_water,
-            water,
             flag,
             resolve,
             level1,
             level2,
             primary_layout,
             refine_layout,
-            water_layout,
             flag_layout,
             resolve_layout,
             cam_layout,
@@ -900,6 +964,12 @@ impl RenderCore {
             mesh: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
+            sky_cut,
+            #[cfg(feature = "rtx")]
+            hw: HardwareSun::default(),
+            water_layer,
+            drew_water: false,
+            water_none: false,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -907,9 +977,8 @@ impl RenderCore {
 
     /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
     pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
-        if self.mesh.is_some() {
-            self.mesh_stale = MeshStale::All;
-        }
+        self.mesh_stale_under(None);
+        self.water_layer.mark_stale();
         let all = self.bricks.dims1;
         self.patch(gpu, &[((0, 0, 0), all)])
     }
@@ -918,6 +987,35 @@ impl RenderCore {
     /// they hold were uploaded; its GPU time, ms. More boxes than the region table holds
     /// rebuild everything.
     pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
+        match self.tile_regions(tiles) {
+            Some(regions) => {
+                self.mesh_stale_under(Some(tiles));
+                // WATER-RASTER: the water's surfaces are rebuilt over the new cells.
+                if !regions.is_empty() {
+                    self.water_layer.mark_stale();
+                }
+                self.patch(gpu, &regions)
+            }
+            None => self.rebuild_bricks(gpu),
+        }
+    }
+
+    /// The mesh primary's chunks under `tiles` (`None`: all) are behind the cells.
+    fn mesh_stale_under(&mut self, tiles: Option<&[TileBox]>) {
+        if self.mesh.is_none() {
+            return;
+        }
+        match (tiles, &mut self.mesh_stale) {
+            (None, stale) => *stale = MeshStale::All,
+            (Some(_), MeshStale::All) => {}
+            (Some(tiles), MeshStale::Tiles(t)) => t.extend_from_slice(tiles),
+            (Some(tiles), stale) => *stale = MeshStale::Tiles(tiles.to_vec()),
+        }
+    }
+
+    /// The level-1 brick regions under `tiles`, or `None` when they are more than the region
+    /// table holds (rebuild everything).
+    fn tile_regions(&self, tiles: &[TileBox]) -> Option<Vec<((u32, u32, u32), (u32, u32, u32))>> {
         let (w, _, d) = self.world_size;
         let mut regions = Vec::new();
         for tile in tiles {
@@ -939,17 +1037,7 @@ impl RenderCore {
                 regions.push((lo, (hi.0 - lo.0, hi.1 - lo.1, hi.2 - lo.2)));
             }
         }
-        if regions.len() > MAX_REGIONS {
-            return self.rebuild_bricks(gpu);
-        }
-        if self.mesh.is_some() {
-            match &mut self.mesh_stale {
-                MeshStale::All => {}
-                MeshStale::Tiles(t) => t.extend_from_slice(tiles),
-                stale => *stale = MeshStale::Tiles(tiles.to_vec()),
-            }
-        }
-        self.patch(gpu, &regions)
+        (regions.len() <= MAX_REGIONS).then_some(regions)
     }
 
     /// Rebuild the level-1 bricks of each region (origin, count in 4^3 bricks), then the
@@ -957,6 +1045,37 @@ impl RenderCore {
     fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))]) -> Result<Option<f64>> {
         if regions.is_empty() {
             return Ok(Some(0.0));
+        }
+        let mut encoder = gpu.encoder("core bricks");
+        let timing = self.brick_timing.begin(gpu, 2);
+        if let Some(t) = &timing {
+            t.stamp(&mut encoder, 0);
+        }
+        self.encode_patch(gpu, &mut encoder, regions);
+        if let Some(t) = timing {
+            t.stamp(&mut encoder, 1);
+            self.brick_timing.finish(&mut encoder, t);
+        }
+        let submission = gpu.queue.submit([encoder.finish()]);
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(60)),
+        })?;
+        self.brick_timing.retire();
+        gpu.check_alive()?;
+        Ok(self.brick_timing.stamps().map(|t| {
+            t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
+        }))
+    }
+
+    /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
+    /// into `encoder` (the region table is written on the queue, so it lands before the
+    /// encoder's next submission).
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+        // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
+        // frame's own record_tiles both mark it).
+        if !regions.is_empty() {
+            self.sky_cut.invalidate();
         }
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
@@ -977,11 +1096,6 @@ impl RenderCore {
             level2.push(c2);
         }
         gpu.queue.write_buffer(&self.region_buffer, 0, &bytes);
-        let mut encoder = gpu.encoder("core bricks");
-        let timing = self.brick_timing.begin(gpu, 2);
-        if let Some(t) = &timing {
-            t.stamp(&mut encoder, 0);
-        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core bricks"),
@@ -1000,20 +1114,6 @@ impl RenderCore {
                 pass.dispatch_workgroups(c.0.div_ceil(4), c.1.div_ceil(4), c.2.div_ceil(4));
             }
         }
-        if let Some(t) = timing {
-            t.stamp(&mut encoder, 1);
-            self.brick_timing.finish(&mut encoder, t);
-        }
-        let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
-        self.brick_timing.retire();
-        gpu.check_alive()?;
-        Ok(self.brick_timing.stamps().map(|t| {
-            t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
-        }))
     }
 
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
@@ -1021,7 +1121,11 @@ impl RenderCore {
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
-            self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, self.mesh_pipes.clone())?);
+            self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            #[cfg(feature = "rtx")]
+            {
+                self.hw.rtx = None;
+            }
             self.mesh_stale = MeshStale::Fresh;
             return Ok(());
         }
@@ -1038,9 +1142,145 @@ impl RenderCore {
         Ok(())
     }
 
+    /// MESH-GLYPHS: the meshes built from, or brought up to, `cells` (the CPU-side cells the
+    /// volume was uploaded from, its texture order: the sink's pack master), so the next mesh
+    /// frame reads nothing back. What changed since the bricks last did ([`Self::update_tiles`]'s
+    /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
+    /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
+    pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
+        if self.mesh.is_none() {
+            let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+            self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            #[cfg(feature = "rtx")]
+            {
+                self.hw.rtx = None;
+            }
+            self.mesh_stale = MeshStale::Fresh;
+            return Ok(None);
+        }
+        let mesh = self.mesh.as_mut().unwrap();
+        let remesh = match std::mem::take(&mut self.mesh_stale) {
+            MeshStale::Fresh => super::mesh_core::Remesh::default(),
+            MeshStale::Tiles(tiles) => mesh.sync(gpu, cells, Some(&tiles))?,
+            MeshStale::All => mesh.sync(gpu, cells, None)?,
+        };
+        Ok(Some(remesh))
+    }
+
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
+    }
+
+    /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
+    /// world over these bricks, and its switch to the per-pixel reference.
+    pub fn sky_cut(&self) -> &skycut::SkyCut {
+        &self.sky_cut
+    }
+
+    /// The mesh primary's pipelines (what the hardware sun's are compiled for:
+    /// [`super::mesh_core::rtx::RtxPipelines::build`]).
+    pub fn mesh_pipelines(&self) -> &super::mesh_core::MeshPipelines {
+        &self.mesh_pipes
+    }
+
+    /// RTX-APP: draw [`SunPath::Hardware`] frames with these hardware sun pipelines (compiled
+    /// ahead for this core's mesh pipelines on this device) from the next mesh frame on.
+    #[cfg(feature = "rtx")]
+    pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
+        ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
+        ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        self.hw.pipes = Some(pipes);
+        Ok(())
+    }
+
+    /// Whether the hardware sun's pipelines are here ([`Self::set_hardware_sun`]).
+    pub fn hardware_sun_ready(&self) -> bool {
+        #[cfg(feature = "rtx")]
+        return self.hw.pipes.is_some();
+        #[cfg(not(feature = "rtx"))]
+        false
+    }
+
+    /// Whether the last mesh frame traced its sun in hardware.
+    pub fn hardware_sun_drawn(&self) -> bool {
+        #[cfg(feature = "rtx")]
+        return self.hw.drawn;
+        #[cfg(not(feature = "rtx"))]
+        false
+    }
+
+    /// The acceleration structures' last build (on the frame path its GPU time is the build
+    /// before's), once a frame drew with the hardware sun.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_build(&self) -> Option<super::mesh_core::rtx::RtxBuild> {
+        self.hw.last
+    }
+
+    /// The acceleration structures brought up to the meshes now (after
+    /// [`Self::sync_meshes`]), waited on and timed: a measurement of what a frame's sync
+    /// costs. `None` before a frame drew with the hardware sun.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_sync(&mut self, gpu: &Gpu) -> Result<Option<super::mesh_core::rtx::RtxBuild>> {
+        let (Some(rtx), Some(mesh)) = (self.hw.rtx.as_mut(), self.mesh.as_mut()) else {
+            return Ok(None);
+        };
+        let b = rtx.sync(gpu, mesh)?;
+        self.hw.last = Some(b);
+        Ok(Some(b))
+    }
+
+    /// Drop the acceleration structures: the next hardware sun frame builds them afresh from
+    /// the meshes (a check that a frame's syncs come to a fresh build).
+    #[cfg(feature = "rtx")]
+    pub fn reset_hardware_sun(&mut self) {
+        if self.hw.rtx.take().is_some()
+            && let Some(mesh) = self.mesh.as_mut()
+        {
+            super::mesh_core::rtx::MeshRtx::detach(mesh);
+        }
+    }
+
+    /// The hardware sun for this mesh frame: the acceleration structures built (the first
+    /// frame) or brought up to the chunks remeshed since, and the shade passes swapped; or,
+    /// where `sun` is the march, the device has no ray queries or the pipelines are not here
+    /// yet, the march (and the structures dropped).
+    #[cfg(feature = "rtx")]
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+        use super::mesh_core::rtx::{MeshRtx, MeshSun};
+        let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
+        let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
+        let Some(pipes) = pipes else {
+            if self.hw.rtx.take().is_some() {
+                MeshRtx::detach(mesh);
+            }
+            self.hw.drawn = false;
+            return Ok(());
+        };
+        match self.hw.rtx.as_mut() {
+            None => {
+                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                self.hw.last = Some(built);
+                self.hw.rtx = Some(rtx);
+            }
+            Some(rtx) => {
+                let b = rtx.sync_frame(gpu, mesh)?;
+                if b.built {
+                    self.hw.last = Some(b);
+                }
+            }
+        }
+        if let Some(rtx) = &self.hw.rtx {
+            rtx.shade(mesh, MeshSun::Hardware);
+        }
+        self.hw.drawn = true;
+        Ok(())
+    }
+
+    /// The water's quads the last build wrote, and the room it has (a read-back: captures).
+    pub fn water_quads(&self, gpu: &Gpu) -> Result<(u32, u32)> {
+        self.water_layer.quads(gpu)
     }
 
     /// What the sky passes draw from the next frame on ([`sky`]).
@@ -1082,13 +1322,15 @@ impl RenderCore {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
-        // The life passes draw over the final colour.
-        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
+        // The life passes draw over the final colour; the water layer's is copied back into it.
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT | U::COPY_DST);
         let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
-        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw);
+        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw | U::RENDER_ATTACHMENT);
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
+        let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
+        let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
-        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
+        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw | U::COPY_DST);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         let list = gpu.buffer(&wgpu::BufferDescriptor {
@@ -1110,17 +1352,10 @@ impl RenderCore {
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
-            (7, tv(&wet_surface)),
-        ]);
-        let water_group = group(gpu, "core water", &self.water_layout, &[
-            (16, tv(&wet)),
-            (17, tv(&water)),
-            (18, tv(&colour)),
-            (19, tv(&surface)),
-            (20, tv(&wet_surface)),
+            (7, tv(&surface)),
         ]);
         let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&wet)),
+            (0, tv(&colour)),
             (1, tv(&final_)),
             (2, list.as_entire_binding()),
             (3, self.post_buffer.as_entire_binding()),
@@ -1132,7 +1367,9 @@ impl RenderCore {
             colour,
             wet,
             water,
-            _wet_surface: wet_surface,
+            wet_surface,
+            final_wet,
+            life,
             final_,
             depth,
             surface,
@@ -1140,7 +1377,6 @@ impl RenderCore {
             srgb,
             list,
             primary_group,
-            water_group,
             refine_group,
             flag_group,
             resolve_group,
@@ -1160,9 +1396,9 @@ impl RenderCore {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
             colour: &t.final_.view,
-            centre: &t.wet.view,
+            centre: if self.drew_water { &t.wet.view } else { &t.colour.view },
             dry: &t.colour.view,
-            water: Some(&t.water.view),
+            water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
@@ -1199,6 +1435,8 @@ impl RenderCore {
         };
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
+            #[cfg(feature = "rtx")]
+            self.hardware_sun_frame(gpu, look.sun)?;
         }
         // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {
@@ -1248,15 +1486,15 @@ impl RenderCore {
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
             _ => (1.0, 0.0),
         };
-        // On the mesh, the flag pass keeps the mesh's antialiased colour where the centre ray
-        // met no water.
-        let keep_mesh = if mesh_samples.is_some() { 1.0f32 } else { 0.0 };
-        let post: Vec<u8> = [threshold, adaptive, keep_mesh, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        // The flag pass copies the colour into the final colour (the ray primary's; the mesh's
+        // samples write their own).
+        let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
         if sky.on {
             let t = self.targets.as_ref().unwrap();
@@ -1276,6 +1514,7 @@ impl RenderCore {
             Some(o) => (&o.primary, &o.refine, Some(&o.group)),
             None => (&self.primary, &self.refine, None),
         };
+        self.sky_cut.ensure(gpu, encoder, world, top as u32, look.skip);
         stamp(encoder, 0);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -1292,7 +1531,8 @@ impl RenderCore {
                 _ => {}
             };
             mesh.set_shade_cap(self.shade_cap);
-            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, &inner)?;
+            let glyphs = look.stamped.then_some(passed);
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
@@ -1310,19 +1550,8 @@ impl RenderCore {
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 1);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("core water"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.water);
-            pass.set_bind_group(0, world, &[0]);
-            pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.water_group, &[]);
-            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
-        }
-        stamp(encoder, 2);
-        {
+        // The mesh's samples antialias the dry pixels: no flag and no ray refine.
+        if mesh_samples.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core flag"),
                 timestamp_writes: None,
@@ -1331,8 +1560,7 @@ impl RenderCore {
             pass.set_bind_group(0, &t.flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
-        stamp(encoder, 3);
-        // The mesh's samples antialias the dry pixels: no ray refine.
+        stamp(encoder, 2);
         if mesh_samples.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core refine"),
@@ -1347,31 +1575,93 @@ impl RenderCore {
             }
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 4);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("core refine water"),
-                timestamp_writes: None,
+        stamp(encoder, 3);
+        // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
+        // then the sky. With the water on, the life passes draw into a layer of their own (it
+        // starts clear) that the water composes: under the surface where they are behind it.
+        if look.water && look.life {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("core life layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.life.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
             });
-            pass.set_pipeline(&self.refine_water);
-            pass.set_bind_group(0, world, &[0]);
-            pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.refine_group, &[]);
-            pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 5);
         if look.life {
             let core = life::CoreTargets {
-                colour: &t.final_.view,
+                colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 6 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+        } else {
+            stamp(encoder, 4);
+            stamp(encoder, 5);
+        }
+        if look.water {
+            let samples = match mesh_samples {
+                Some(n) => n,
+                None => self.water_layer.ray_samples(!matches!(look.aa, Antialias::None)),
+            };
+            let io = super::mesh_core::water::WaterIo {
+                colour: &t.colour.texture,
+                final_: &t.final_.texture,
+                life: &t.life.texture,
+                life_drawn: look.life,
+                surface: &t.surface.texture,
+                depth: &t.depth.view,
+                out_final: &t.final_wet.view,
+                out_centre: &t.wet.view,
+                out_water: &t.water.view,
+                out_surface: &t.wet_surface.view,
+                sky: &self.sky.sky_buffer,
+            };
+            let frame = super::mesh_core::water::WaterFrame {
+                view,
+                size,
+                samples,
+                look: look.stream.code(),
+                s: renderer.params().s,
+                sky_on: sky.on,
+                rebuilt,
+            };
+            let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
+            ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
+            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13][i as usize]))?;
+            // Back into the core's own outputs, which the sky passes and the readback read.
+            encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
+            encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
         } else {
             stamp(encoder, 6);
-            stamp(encoder, 7);
+            stamp(encoder, 13);
+            if rebuilt || !self.water_none {
+                // No water met anywhere.
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core no water"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &t.water.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 1e30, g: 0.0, b: 0.0, a: 0.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
         }
+        stamp(encoder, 7);
+        self.drew_water = look.water;
+        self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
         let resolve_group = if sky.on {
             let params = renderer.params();
@@ -1447,25 +1737,9 @@ impl RenderCore {
             self.head_read.unmap();
             n
         };
+        let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
-        let times = self.timing.stamps().map(|t| {
-            let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
-            CoreTimes {
-                primary: ms(0, 1),
-                raster: if mesh { ms(0, 11) } else { 0.0 },
-                shade: if mesh { ms(11, 12) } else { 0.0 },
-                water: ms(1, 2),
-                flag: ms(2, 3),
-                refine: ms(3, 4),
-                refine_water: ms(4, 5),
-                plants: ms(5, 6),
-                figures: ms(6, 7),
-                atmos: ms(7, 8),
-                bloom: ms(8, 9),
-                resolve: ms(9, 10),
-                refined,
-            }
-        });
+        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed));
         let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
         Ok((rgba, times))
     }
@@ -1575,6 +1849,72 @@ impl RenderCore {
     }
 }
 
+/// APP-FRAME: a frame recorded for an asynchronous read-back (the app's free camera). The
+/// caller records the bricks' patch and the frame into its own encoder, copies
+/// [`RenderCore::resolved`] out with it and submits; nothing here waits on the GPU.
+impl RenderCore {
+    /// The sRGB picture (RGBA8, `COPY_SRC`) the last recorded frame resolves into.
+    pub fn resolved(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.srgb.texture)
+    }
+
+    /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into
+    /// `encoder`, after the cells they hold were uploaded (queue order carries it). Too many
+    /// tiles rebuild everything.
+    pub fn record_tiles(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>) {
+        let all = [((0, 0, 0), self.bricks.dims1)];
+        match tiles.and_then(|t| self.tile_regions(t)) {
+            Some(regions) => {
+                self.mesh_stale_under(tiles);
+                if !regions.is_empty() {
+                    self.water_layer.mark_stale();
+                }
+                self.encode_patch(gpu, encoder, &regions)
+            }
+            None => {
+                self.mesh_stale_under(None);
+                self.water_layer.mark_stale();
+                self.encode_patch(gpu, encoder, &all)
+            }
+        }
+    }
+
+    /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once
+    /// the frame has finished, frames in the order recorded.
+    pub fn record_timed(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+    ) -> Result<()> {
+        let frame = self.timing.begin(gpu, STAMPS);
+        match self.record(gpu, encoder, renderer, view, look, size, frame.as_ref()) {
+            Ok(()) => {
+                if let Some(f) = frame {
+                    self.timing.finish(encoder, f);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.timing.discard();
+                Err(e)
+            }
+        }
+    }
+
+    /// The oldest [`Self::record_timed`] frame (drawn with the mesh primary when `mesh`) has
+    /// finished: its passes' GPU times, when the device stamps them (`refined` is not read
+    /// back on this path: 0, nor `water_listed`).
+    pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
+        self.timing.retire();
+        let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, 0, 0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn validate(source: &str) {
@@ -1590,6 +1930,23 @@ mod tests {
         validate(super::POST);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
+    }
+
+    /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a
+    /// field added to `CoreCam` must grow it, or the bind fails at draw time.
+    #[test]
+    fn core_cam_matches_the_shader() {
+        let source = super::source().unwrap();
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).unwrap();
+        let (cam, _) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("CoreCam"))
+            .expect("rcore.wgsl declares CoreCam");
+        assert_eq!(u64::from(layouter[cam].size), super::CAM_BYTES);
     }
 }
 

@@ -31,10 +31,12 @@
 //                        (RC-SKY: the walk's emission attachment, its colour less the haze in
 //                        front, sRGB-encoded, pack4x8unorm, in the low three bytes), else 0;
 //                        its high byte 255 where the walk passed bricks holding water and the
-//                        water is drawn (RC-WATER: the water pass looks there)
-// The water pass (`rcore_water.wgsl`) then puts today's water over the colour, and writes
-// where the ray met water (r32float, view depth to the water's surface: today's walk's depth
-// there; SKY_DEPTH for none).
+//                        water is drawn, and (the water layer's, on either primary) where the
+//                        pixel met water, whose emitter light is then the light through it
+// The water layer (WATER-RASTER, `rcore_water_pass.wgsl`) then puts today's water over the
+// final colour from the water's rastered surfaces, after the life passes, and writes where
+// the ray met water (r32float, view depth to the water's surface: today's walk's depth there;
+// SKY_DEPTH for none).
 // The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
 // the colour after the refine pass, before the sky, premultiplied (so its alpha stays the
 // share that met something), and write their pixels' surface (their view depth and glow);
@@ -67,6 +69,9 @@ struct CoreCam {
 @group(1) @binding(0) var<uniform> cam: CoreCam;
 @group(1) @binding(1) var brick1: texture_3d<u32>;   // 4^3 cells a texel
 @group(1) @binding(2) var brick2: texture_3d<u32>;   // 16^3
+// SKY-CUT: the slicer's sky fan per cell (`rcore_skycut.wgsl`, `render_core/skycut.rs`).
+// A storage buffer, not an image: the passes are at the device's 21 sampled images a stage.
+@group(1) @binding(9) var<storage, read> skyCut: array<f32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
@@ -99,6 +104,9 @@ var<private> SKIP: bool;
 // bloom.
 var<private> RC_DEPTH: f32;
 var<private> RC_EMIT: vec3<f32>;
+// LOD-EDGES: the sun the first `rcLit` reached (the shaded texel's own) where it was set
+// below 0 before shading; the mesh primary's cap reads it (`mesh_shade.wgsl` `msSunBit`).
+var<private> RC_SUN: f32;
 
 fn rcSetup() {
     setWorld();
@@ -401,7 +409,16 @@ fn rcSky(o: vec3<i32>) -> f32 {
     if (o.y >= TOP || o.z >= D) { return 1.0; }
     let plane = skyOpen(o.x, o.y, o.z);
     if (TOP >= H || plane >= 1.0) { return plane; }
-    return min(plane + rcSkyCut(o) * (1.0 - u.clock.w), 1.0);
+    return min(plane + rcSkyCutAt(o) * (1.0 - u.clock.w), 1.0);
+}
+
+// `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
+// where the image holds a negative value (the per-pixel reference) or not this cell.
+fn rcSkyCutAt(o: vec3<i32>) -> f32 {
+    if (o.y < 0 || o.z < 0) { return rcSkyCut(o); }
+    let v = skyCut[(u32(o.z) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
+    if (v < 0.0) { return rcSkyCut(o); }
+    return v;
 }
 
 // One ray of the sky plane's fan from `p`: `VoxelView::sky_visibility`'s quarter-voxel march
@@ -456,6 +473,7 @@ fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) ->
     if (ndl > 0.0 && u.sunK.y > 0.0) {
         sun = rcSun(f.pc, o);
     }
+    if (RC_SUN < 0.0) { RC_SUN = sun; }
     let local = glowAt(f.pc + nf * 0.5);
     var ao = 1.0;
     if (AO) { ao = rcCrease(o, f.U, f.V, f.du, f.dv); }
@@ -939,9 +957,6 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
             let surface = textureLoad(centreSurface, q, 0);
-            // Water met near (`centreSurface` is the water pass's copy, its w where the ray
-            // met water): `refineWater` (`rcore_water.wgsl`) refines this pixel.
-            if (surface.w != 0u) { return; }
             let key = surface.xy;
             let c = textureLoad(centreColour, q, 0).rgb;
             if (i == 0 && j == 0) { sum = c; hits = select(1.0, 0.0, (key.y & 7u) == 7u); }

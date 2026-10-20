@@ -8,8 +8,13 @@
 //! ```text
 //! cargo run --release -p cubarium --example hosted_free_warm -- \
 //!     [--config config/desktop/terrarium-wide.toml] [--seed 1] [--no-warm] \
-//!     [--free-after 0] [--timeout 240] [--load DIR]
+//!     [--free-after 0] [--timeout 240] [--load DIR] [--rtx] [--hold 0]
 //! ```
+//!
+//! `--rtx` opens the app's device as the Godot app does (`wgpu_backend::allow_ray_queries`:
+//! ray queries where the adapter has them; RTX-APP): the free camera marches its sun until the
+//! hardware sun's pipelines are compiled, then traces it (the sink logs when). `--hold S` keeps
+//! taking free frames S seconds after the first, and prints their count and longest gap.
 //!
 //! `--load` runs a saved state (`cubarium_voxel_sim::saved`) instead of founding a candidate.
 //!
@@ -29,6 +34,7 @@ use cubarium_session::{Prepared, Session, SessionOptions, SimParams, WorldSpec};
 fn main() -> Result<()> {
     let (mut config, mut seed, mut warm, mut free_after, mut timeout, mut load) =
         (PathBuf::from("config/desktop/terrarium-wide.toml"), 1u64, true, 0.0f64, 240.0f64, None::<PathBuf>);
+    let (mut rtx, mut hold) = (false, 0.0f64);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().with_context(|| format!("{k} needs a value"));
@@ -39,6 +45,8 @@ fn main() -> Result<()> {
             "--free-after" => free_after = v()?.parse()?,
             "--timeout" => timeout = v()?.parse()?,
             "--load" => load = Some(PathBuf::from(v()?)),
+            "--rtx" => rtx = true,
+            "--hold" => hold = v()?.parse()?,
             _ => bail!("unexpected argument {k}"),
         }
     }
@@ -46,6 +54,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let ms = |t: Instant| (t - t0).as_secs_f64() * 1e3;
     let deadline = t0 + Duration::from_secs_f64(timeout);
+    cubarium_gpu::wgpu_backend::allow_ray_queries(rtx);
     let session = Session::new(SessionOptions::default());
     let hosted = Hosted::new(HostedOptions {
         config: root.join(&config),
@@ -82,6 +91,7 @@ fn main() -> Result<()> {
 
     let (mut first_live, mut asked, mut first_free) = (None::<Instant>, None::<Instant>, None::<Instant>);
     let (mut today_after_v, mut last_frame, mut max_gap) = (0u64, None::<Instant>, Duration::ZERO);
+    let (mut free_frames, mut last_free, mut free_gap) = (0u64, None::<Instant>, Duration::ZERO);
     loop {
         let now = Instant::now();
         if now > deadline {
@@ -102,12 +112,23 @@ fn main() -> Result<()> {
                 eprintln!("hosted_free_warm: first live frame at {:.0} ms", ms(now));
             }
             if asked.is_some() {
-                if f.free {
+                if f.free && first_free.is_none() {
                     first_free = Some(now);
+                    eprintln!("hosted_free_warm: first free frame at {:.0} ms", ms(now));
+                }
+                if f.free {
+                    free_frames += 1;
+                    if let Some(l) = last_free {
+                        free_gap = free_gap.max(now - l);
+                    }
+                    last_free = Some(now);
+                } else {
+                    today_after_v += 1;
+                }
+                if first_free.is_some_and(|t| now - t >= Duration::from_secs_f64(hold)) {
                     hosted.recycle(f);
                     break;
                 }
-                today_after_v += 1;
             }
             hosted.recycle(f);
         }
@@ -131,6 +152,12 @@ fn main() -> Result<()> {
             max_gap.as_secs_f64() * 1e3
         ),
         _ => println!("hosted_free_warm: no live frame before the timeout"),
+    }
+    if hold > 0.0 {
+        println!(
+            "hosted_free_warm: {free_frames} free frames in the {hold} s after the first; longest gap between them {:.0} ms",
+            free_gap.as_secs_f64() * 1e3
+        );
     }
     let stats = hosted.stats();
     println!("hosted_free_warm: stats {stats:?}");

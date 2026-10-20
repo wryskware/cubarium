@@ -9,6 +9,15 @@
 //! in z is open, so the strip's cut front and back are drawn; below the floor counts as
 //! solid, so the world's underside (which no camera above it sees) is not.
 //!
+//! MESH-GLYPHS: the volume's stamped plant and animal cells (logs, trunks, crowns, sprouts,
+//! interim animals: `rcore.wgsl`'s `drawnCell`) get faces of their own, on every side that
+//! does not meet terrain, after the chunk's terrain quads and marked [`GLYPH_FACE`]. Whether a
+//! sample of one is drawn (the glyph's holes, the plant pass's dry cells, a soft mark) is the
+//! raster's per-sample test (`mesh_raster.wgsl`, `rcGlyphOpaque`), so a ray through a hole
+//! meets what lies behind it as the core's walk does: the next stamped cell's face toward it,
+//! or terrain's. Each chunk also lists its stamped cells and the ones that may stop the sun
+//! (RTX-APP's stop geometry), from the same CPU-side cells.
+//!
 //! Layout, for the hardware ray-tracing follow-on: a chunk's mesh is `positions`
 //! (Float32x3, world voxels, ring lap 0) four a quad, with one face index (`k`, the core's
 //! numbering) a vertex beside them, and the shared quad index pattern (0 1 2 0 2 3 + 4q), so
@@ -22,8 +31,48 @@ pub const CHUNK: u32 = 16;
 /// 2 +z back, 3 -x, 4 +x, 5 -y bottom).
 pub const NORMALS: [[i32; 3]; 6] = [[0, 0, -1], [0, 1, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0]];
 
-/// Which cells are terrain: one byte a cell, x fastest, then y, then z.
-#[derive(Clone)]
+/// A face's `faces` entry carries this bit when it belongs to a stamped cell (the low three
+/// bits are the face k).
+pub const GLYPH_FACE: u32 = 8;
+
+/// A cell's class bits ([`Solid`]): terrain; a stamped plant or animal cell; one that may
+/// stop the sun (a stamped cell of a log, trunk, crown or interim animal).
+pub const TERRAIN: u8 = 1;
+pub const GLYPH: u8 = 2;
+pub const STOP: u8 = 4;
+
+// `crate::voxel`'s part classes, as `world.wgsl` reads them from a texel's r byte.
+const TRUNK: u8 = 1;
+const CROWN: u8 = 2;
+const CROWN_HEART: u8 = 3;
+const SPROUT: u8 = 4;
+const ANIMAL_INTERIM: u8 = 5;
+const LOG: u8 = 6;
+
+/// The class of a voxel texel (`rgba8uint`): terrain when its material bits (`r & 3`) are set
+/// (`world.wgsl`'s `solidV`); else stamped when its part (`r >> 2 & 7`) is one the core draws
+/// as a glyph (`drawnCell`: a block part or a sprout), and a sun stopper when the part is one
+/// `mesh_rtx.wgsl`'s `mrStops` looks at.
+pub fn class_of(texel: [u8; 4]) -> u8 {
+    let r = texel[0];
+    if r & 3 != 0 {
+        return TERRAIN;
+    }
+    match (r >> 2) & 7 {
+        SPROUT => GLYPH,
+        TRUNK | CROWN | CROWN_HEART | ANIMAL_INTERIM | LOG => GLYPH | STOP,
+        _ => 0,
+    }
+}
+
+/// A cell packed as the core's surface stores it: x | y << 12 | z << 21.
+pub fn pack_cell(x: u32, y: u32, z: u32) -> u32 {
+    x | (y << 12) | (z << 21)
+}
+
+/// Which cells are terrain, stamped or neither ([`class_of`]): one byte a cell, x fastest,
+/// then y, then z (the volume's texture order).
+#[derive(Clone, PartialEq)]
 pub struct Solid {
     dims: [u32; 3],
     cells: Vec<u8>,
@@ -39,8 +88,7 @@ impl Solid {
     }
 
     /// From the renderer's voxel volume read back (`rgba8uint` texels, `row_bytes` a row of x,
-    /// `dims[1]` rows an image of z): a cell is terrain when its material bits (`r & 3`) are
-    /// set (`world.wgsl`'s `solidV`).
+    /// `dims[1]` rows an image of z), classed by [`class_of`].
     pub fn from_volume(dims: [u32; 3], bytes: &[u8], row_bytes: usize) -> Self {
         let mut s = Self::new(dims);
         s.load_region([0, 0, 0], dims, bytes, row_bytes);
@@ -55,10 +103,94 @@ impl Solid {
                 let row = &bytes[(z * h + y) * row_bytes..][..w * 4];
                 let at = self.index(origin[0], origin[1] + y as u32, origin[2] + z as u32);
                 for x in 0..w {
-                    self.cells[at + x] = u8::from(row[4 * x] & 3 != 0);
+                    self.cells[at + x] = class_of([row[4 * x], 0, 0, 0]);
                 }
             }
         }
+    }
+
+    /// From the CPU-side cells the volume is uploaded from (`cells`: one texel a cell, the
+    /// volume's texture order; the sink's pack master), with no GPU read-back.
+    pub fn from_cells(dims: [u32; 3], cells: &[[u8; 4]]) -> Self {
+        let mut s = Self::new(dims);
+        s.reload(cells, None);
+        s
+    }
+
+    /// Class the cells of `boxes` (origin, extent; x may run past the ring's seam and wraps),
+    /// or of the whole world (`None`), afresh from `cells` (as [`Solid::from_cells`]), and
+    /// return the chunks whose meshes that can change: each changed cell's own, and the
+    /// neighbours across any chunk border it lies on ([`touching`]), sorted, once each.
+    pub fn reload(&mut self, cells: &[[u8; 4]], boxes: Option<&[([u32; 3], [u32; 3])]>) -> Vec<[u32; 3]> {
+        let [w, h, d] = self.dims;
+        assert_eq!(cells.len(), self.cells.len(), "one texel a cell");
+        let c = self.chunk_dims();
+        let dims = self.dims;
+        // Rows of x (one y and z) to class, and the chunk bits they set.
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let mark = |hit: &mut [bool], x: u32, y: u32, z: u32| {
+            touching(dims, [x, y, z], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+        };
+        match boxes {
+            None => {
+                // The whole world, a z slab a thread.
+                let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+                let per = (d as usize).div_ceil(threads).max(1);
+                let plane = (w * h) as usize;
+                let parts: Vec<Vec<[u32; 3]>> = std::thread::scope(|s| {
+                    let jobs: Vec<_> = self
+                        .cells
+                        .chunks_mut(per * plane)
+                        .zip(cells.chunks(per * plane))
+                        .enumerate()
+                        .map(|(j, (mine, src))| {
+                            s.spawn(move || {
+                                let mut changed = Vec::new();
+                                for (i, (m, t)) in mine.iter_mut().zip(src).enumerate() {
+                                    let v = class_of(*t);
+                                    if *m != v {
+                                        *m = v;
+                                        let i = (j * per * plane + i) as u32;
+                                        changed.push([i % w, (i / w) % h, i / (w * h)]);
+                                    }
+                                }
+                                changed
+                            })
+                        })
+                        .collect();
+                    jobs.into_iter().map(|j| j.join().expect("class thread")).collect()
+                });
+                for [x, y, z] in parts.into_iter().flatten() {
+                    mark(&mut hit, x, y, z);
+                }
+            }
+            Some(boxes) => {
+                for &(o, e) in boxes {
+                    let (z0, z1) = (o[2].min(d), (o[2] + e[2]).min(d));
+                    let (y0, y1) = (o[1].min(h), (o[1] + e[1]).min(h));
+                    let len = e[0].min(w);
+                    for z in z0..z1 {
+                        for y in y0..y1 {
+                            for dx in 0..len {
+                                let x = (o[0] + dx) % w;
+                                let i = self.index(x, y, z);
+                                let v = class_of(cells[i]);
+                                if self.cells[i] != v {
+                                    self.cells[i] = v;
+                                    mark(&mut hit, x, y, z);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (i, _) in hit.iter().enumerate().filter(|(_, h)| **h) {
+            let i = i as u32;
+            out.push([i % c[0], (i / c[0]) % c[1], i / (c[0] * c[1])]);
+        }
+        out
     }
 
     pub fn dims(&self) -> [u32; 3] {
@@ -69,24 +201,40 @@ impl Solid {
         ((z * self.dims[1] + y) * self.dims[0] + x) as usize
     }
 
-    /// Terrain at cell (x round the ring).
-    pub fn get(&self, x: i32, y: i32, z: i32) -> bool {
+    /// The class bits at cell (x round the ring): below the floor terrain, above the world
+    /// and outside it in z nothing.
+    pub fn class(&self, x: i32, y: i32, z: i32) -> u8 {
         let [w, h, d] = self.dims.map(|v| v as i32);
         if y < 0 {
-            return true;
+            return TERRAIN;
         }
         if y >= h || z < 0 || z >= d {
-            return false;
+            return 0;
         }
-        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z as u32)] != 0
+        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z as u32)]
     }
 
+    /// Terrain at cell (x round the ring).
+    pub fn get(&self, x: i32, y: i32, z: i32) -> bool {
+        self.class(x, y, z) & TERRAIN != 0
+    }
+
+    /// A stamped cell.
+    pub fn glyph(&self, x: i32, y: i32, z: i32) -> bool {
+        self.class(x, y, z) & GLYPH != 0
+    }
+
+    /// Make a cell terrain or open.
     pub fn set(&mut self, x: u32, y: u32, z: u32, solid: bool) {
-        let i = self.index(x % self.dims[0], y, z);
-        self.cells[i] = u8::from(solid);
+        self.set_class(x, y, z, if solid { TERRAIN } else { 0 });
     }
 
-    /// Cells set.
+    pub fn set_class(&mut self, x: u32, y: u32, z: u32, class: u8) {
+        let i = self.index(x % self.dims[0], y, z);
+        self.cells[i] = class;
+    }
+
+    /// Cells set (terrain or stamped).
     pub fn count(&self) -> usize {
         self.cells.iter().filter(|&&c| c != 0).count()
     }
@@ -121,23 +269,36 @@ impl Solid {
     }
 }
 
-/// One chunk's faces: four corners a quad (world voxels, lap 0) and each corner's face k.
+/// One chunk's faces: four corners a quad (world voxels, lap 0) and each corner's face k
+/// (| [`GLYPH_FACE`] for a stamped cell's): the terrain's quads first, then the stamped
+/// cells' ([`ChunkMesh::glyphs`] of them). And the chunk's stamped cells and sun stoppers
+/// ([`pack_cell`]), x fastest, then y, then z.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChunkMesh {
     pub positions: Vec<[f32; 3]>,
     pub faces: Vec<u32>,
+    pub glyphs: usize,
+    pub glyph_cells: Vec<u32>,
+    pub stop_cells: Vec<u32>,
 }
 
 impl ChunkMesh {
+    /// Every quad, terrain and stamped.
     pub fn quads(&self) -> usize {
         self.positions.len() / 4
+    }
+
+    /// The terrain's quads (the first ones).
+    pub fn terrain_quads(&self) -> usize {
+        self.quads() - self.glyphs
     }
 
     /// A rectangle of faces of direction `k` on the plane `plane` of axis `a`, spanning
     /// `u0..u1` on axis (a+1)%3 and `v0..v1` on axis (a+2)%3, its corners wound counter-
     /// clockwise seen from outside (right-handed: the corner order's cross product is the
     /// outward normal).
-    fn quad(&mut self, k: usize, plane: u32, (u0, u1): (u32, u32), (v0, v1): (u32, u32)) {
+    /// `face` is what its corners store: k, or k | [`GLYPH_FACE`].
+    fn quad(&mut self, k: usize, face: u32, plane: u32, (u0, u1): (u32, u32), (v0, v1): (u32, u32)) {
         let n = NORMALS[k];
         let a = n.iter().position(|&c| c != 0).unwrap();
         let (ua, va) = ((a + 1) % 3, (a + 2) % 3);
@@ -154,7 +315,7 @@ impl ChunkMesh {
             corners = [corners[0], corners[3], corners[2], corners[1]];
         }
         self.positions.extend_from_slice(&corners);
-        self.faces.extend_from_slice(&[k as u32; 4]);
+        self.faces.extend_from_slice(&[face; 4]);
     }
 }
 
@@ -191,63 +352,150 @@ pub fn greedy(mask: &mut [bool], stride: usize, nu: usize, nv: usize, mut emit: 
     }
 }
 
-/// The faces of chunk `at` (in chunks).
+/// The chunks (in chunks) whose meshes a change to `cell` can alter: its own, and the one
+/// across each chunk face it lies on (x round the ring), as the faces it can show or hide
+/// are its own and its six neighbours'.
+pub fn touching(dims: [u32; 3], cell: [u32; 3], mut f: impl FnMut([u32; 3])) {
+    let c = dims.map(|v| v.div_ceil(CHUNK));
+    let own = cell.map(|v| v / CHUNK);
+    f(own);
+    for i in 0..3 {
+        let (v, k, n) = (cell[i], own[i], c[i]);
+        let mut other = own;
+        if v % CHUNK == 0 && (k > 0 || i == 0) && n > 1 {
+            other[i] = if k > 0 { k - 1 } else { n - 1 };
+            f(other);
+        }
+        if (v % CHUNK == CHUNK - 1 || v + 1 == dims[i]) && (k + 1 < n || i == 0) && n > 1 {
+            other[i] = if k + 1 < n { k + 1 } else { 0 };
+            f(other);
+        }
+    }
+}
+
+/// The faces of chunk `at` (in chunks): the terrain's where a terrain cell meets a cell that
+/// is not, then the stamped cells' where a stamped cell meets one that is not terrain.
 pub fn mesh_chunk(solid: &Solid, at: [u32; 3]) -> ChunkMesh {
     let dims = solid.dims();
     let o = [at[0] * CHUNK, at[1] * CHUNK, at[2] * CHUNK];
     let size = [0, 1, 2].map(|i| CHUNK.min(dims[i] - o[i]));
     let mut out = ChunkMesh::default();
-    // A chunk with no terrain has no faces; one all terrain has faces only on its outer layers.
-    let mut count = 0usize;
+    // A chunk with no terrain and nothing stamped has no faces; one all terrain has faces
+    // only on its outer layers.
+    let (mut terrain, mut stamped) = (0usize, 0usize);
     for z in o[2]..o[2] + size[2] {
         for y in o[1]..o[1] + size[1] {
             for x in o[0]..o[0] + size[0] {
-                count += usize::from(solid.cells[solid.index(x, y, z)]);
+                let c = solid.cells[solid.index(x, y, z)];
+                terrain += usize::from(c & TERRAIN != 0);
+                if c & GLYPH != 0 {
+                    stamped += 1;
+                    out.glyph_cells.push(pack_cell(x, y, z));
+                    if c & STOP != 0 {
+                        out.stop_cells.push(pack_cell(x, y, z));
+                    }
+                }
             }
         }
     }
-    if count == 0 {
+    if terrain == 0 && stamped == 0 {
         return out;
     }
-    let full = count == (size[0] * size[1] * size[2]) as usize;
+    let full = terrain == (size[0] * size[1] * size[2]) as usize;
     let mut mask = [false; (CHUNK * CHUNK) as usize];
     let s = CHUNK as usize;
-    for (k, n) in NORMALS.iter().enumerate() {
-        let a = n.iter().position(|&c| c != 0).unwrap();
-        let (ua, va) = ((a + 1) % 3, (a + 2) % 3);
-        let layers: Vec<u32> = if full {
-            vec![if n[a] > 0 { size[a] - 1 } else { 0 }]
-        } else {
-            (0..size[a]).collect()
-        };
-        for l in layers {
-            let mut any = false;
-            for v in 0..size[va] {
-                for u in 0..size[ua] {
-                    let mut c = [0i32; 3];
-                    c[a] = (o[a] + l) as i32;
-                    c[ua] = (o[ua] + u) as i32;
-                    c[va] = (o[va] + v) as i32;
-                    let face = solid.get(c[0], c[1], c[2]) && !solid.get(c[0] + n[0], c[1] + n[1], c[2] + n[2]);
-                    mask[v as usize * s + u as usize] = face;
-                    any |= face;
+    for glyph in [false, true] {
+        if (glyph && stamped == 0) || (!glyph && terrain == 0) {
+            continue;
+        }
+        let before = out.quads();
+        for (k, n) in NORMALS.iter().enumerate() {
+            let a = n.iter().position(|&c| c != 0).unwrap();
+            let (ua, va) = ((a + 1) % 3, (a + 2) % 3);
+            let layers: Vec<u32> = if full && !glyph {
+                vec![if n[a] > 0 { size[a] - 1 } else { 0 }]
+            } else {
+                (0..size[a]).collect()
+            };
+            for l in layers {
+                let mut any = false;
+                for v in 0..size[va] {
+                    for u in 0..size[ua] {
+                        let mut c = [0i32; 3];
+                        c[a] = (o[a] + l) as i32;
+                        c[ua] = (o[ua] + u) as i32;
+                        c[va] = (o[va] + v) as i32;
+                        let own = if glyph { solid.glyph(c[0], c[1], c[2]) } else { solid.get(c[0], c[1], c[2]) };
+                        let face = own && !solid.get(c[0] + n[0], c[1] + n[1], c[2] + n[2]);
+                        mask[v as usize * s + u as usize] = face;
+                        any |= face;
+                    }
                 }
+                if !any {
+                    continue;
+                }
+                let plane = o[a] + l + u32::from(n[a] > 0);
+                let face = k as u32 | if glyph { GLYPH_FACE } else { 0 };
+                greedy(&mut mask, s, size[ua] as usize, size[va] as usize, |u0, u1, v0, v1| {
+                    out.quad(k, face, plane, (o[ua] + u0 as u32, o[ua] + u1 as u32), (o[va] + v0 as u32, o[va] + v1 as u32));
+                });
             }
-            if !any {
-                continue;
-            }
-            let plane = o[a] + l + u32::from(n[a] > 0);
-            greedy(&mut mask, s, size[ua] as usize, size[va] as usize, |u0, u1, v0, v1| {
-                out.quad(k, plane, (o[ua] + u0 as u32, o[ua] + u1 as u32), (o[va] + v0 as u32, o[va] + v1 as u32));
-            });
+        }
+        if glyph {
+            out.glyphs = out.quads() - before;
         }
     }
     out
 }
 
+/// RTX-APP: the faces round chunk `at`'s sun stoppers (`cells`, its [`ChunkMesh::stop_cells`]):
+/// every side of a stopper that does not meet another stopper, greedy-merged, four corners a
+/// quad (world voxels, lap 0, wound as [`mesh_chunk`]'s). The hardware sun's second geometry:
+/// a ray enters a run of stopping cells through one of these, and the shader walks the run
+/// (`mesh_rtx.wgsl`'s `mrRun`), so no face lies between two stoppers. Built from the CPU-side
+/// classes alone, a chunk at a time (no GPU classify, no read-back).
+pub fn stop_faces(solid: &Solid, at: [u32; 3], cells: &[u32]) -> Vec<[f32; 3]> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let dims = solid.dims();
+    let o = [at[0] * CHUNK, at[1] * CHUNK, at[2] * CHUNK];
+    let size = [0, 1, 2].map(|i| CHUNK.min(dims[i] - o[i]));
+    let stop = |c: [i32; 3]| solid.class(c[0], c[1], c[2]) & STOP != 0;
+    let s = CHUNK as usize;
+    let mut out = ChunkMesh::default();
+    let mut layers = vec![[false; (CHUNK * CHUNK) as usize]; CHUNK as usize];
+    let mut used = [false; CHUNK as usize];
+    for (k, n) in NORMALS.iter().enumerate() {
+        let a = n.iter().position(|&c| c != 0).unwrap();
+        let (ua, va) = ((a + 1) % 3, (a + 2) % 3);
+        for &packed in cells {
+            let c = [packed & 0xFFF, (packed >> 12) & 0x1FF, packed >> 21];
+            let ci = c.map(|v| v as i32);
+            if stop([ci[0] + n[0], ci[1] + n[1], ci[2] + n[2]]) {
+                continue;
+            }
+            let l = (c[a] - o[a]) as usize;
+            layers[l][(c[va] - o[va]) as usize * s + (c[ua] - o[ua]) as usize] = true;
+            used[l] = true;
+        }
+        for l in 0..size[a] as usize {
+            if !std::mem::take(&mut used[l]) {
+                continue;
+            }
+            let plane = o[a] + l as u32 + u32::from(n[a] > 0);
+            greedy(&mut layers[l], s, size[ua] as usize, size[va] as usize, |u0, u1, v0, v1| {
+                out.quad(k, k as u32, plane, (o[ua] + u0 as u32, o[ua] + u1 as u32), (o[va] + v0 as u32, o[va] + v1 as u32));
+            });
+        }
+    }
+    out.positions
+}
+
 /// The slicer's cut tops at visible top `top` (levels `top` and up hidden): a +y face on
-/// every terrain cell of level `top - 1` that has terrain above it, which no chunk mesh
-/// holds. Merged over the whole layer.
+/// every terrain or stamped cell of level `top - 1` that has terrain above it, which no chunk
+/// mesh holds (the terrain's first, then the stamped cells', as a chunk's). Merged over the
+/// whole layer.
 pub fn cut_tops(solid: &Solid, top: u32) -> ChunkMesh {
     let [w, h, d] = solid.dims();
     let mut out = ChunkMesh::default();
@@ -255,22 +503,30 @@ pub fn cut_tops(solid: &Solid, top: u32) -> ChunkMesh {
         return out;
     }
     let (y, w_, d_) = (top as i32 - 1, w as usize, d as usize);
-    let mut mask = vec![false; w_ * d_];
-    for z in 0..d_ {
-        for x in 0..w_ {
-            mask[z * w_ + x] = solid.get(x as i32, y, z as i32) && solid.get(x as i32, y + 1, z as i32);
+    for glyph in [false, true] {
+        let before = out.quads();
+        // Faces +y: axis 1, u along z ((1+1)%3 = 2), v along x: the mask transposed.
+        let mut t = vec![false; w_ * d_];
+        let mut any = false;
+        for z in 0..d_ {
+            for x in 0..w_ {
+                let own = if glyph { solid.glyph(x as i32, y, z as i32) } else { solid.get(x as i32, y, z as i32) };
+                let f = own && solid.get(x as i32, y + 1, z as i32);
+                t[x * d_ + z] = f;
+                any |= f;
+            }
+        }
+        if !any {
+            continue;
+        }
+        let face = 1 | if glyph { GLYPH_FACE } else { 0 };
+        greedy(&mut t, d_, d_, w_, |u0, u1, v0, v1| {
+            out.quad(1, face, top, (u0 as u32, u1 as u32), (v0 as u32, v1 as u32));
+        });
+        if glyph {
+            out.glyphs = out.quads() - before;
         }
     }
-    // Faces +y: axis 1, u along z ((1+1)%3 = 2), v along x. Walk the mask transposed.
-    let mut t = vec![false; w_ * d_];
-    for z in 0..d_ {
-        for x in 0..w_ {
-            t[x * d_ + z] = mask[z * w_ + x];
-        }
-    }
-    greedy(&mut t, d_, d_, w_, |u0, u1, v0, v1| {
-        out.quad(1, top, (u0 as u32, u1 as u32), (v0 as u32, v1 as u32));
-    });
     out
 }
 
@@ -397,5 +653,207 @@ mod tests {
         for (g, w) in got.iter().zip(&want) {
             assert_eq!(*g, u8::from(*w));
         }
+    }
+
+    fn texel(material: u8, part: u8) -> [u8; 4] {
+        [material | (part << 2), 0, 0, 0]
+    }
+
+    #[test]
+    fn texels_class_as_the_core_draws_them() {
+        assert_eq!(class_of(texel(2, 0)), TERRAIN);
+        assert_eq!(class_of(texel(1, LOG)), TERRAIN, "terrain wins over a part");
+        assert_eq!(class_of(texel(0, 0)), 0);
+        assert_eq!(class_of(texel(0, SPROUT)), GLYPH);
+        for part in [TRUNK, CROWN, CROWN_HEART, ANIMAL_INTERIM, LOG] {
+            assert_eq!(class_of(texel(0, part)), GLYPH | STOP, "part {part}");
+        }
+        assert_eq!(class_of(texel(0, 7)), 0, "a floor mark is not drawn");
+    }
+
+    #[test]
+    fn a_stamped_cell_on_the_ground_has_its_own_faces_after_the_terrains() {
+        let mut s = Solid::new([16, 16, 16]);
+        for z in 0..16 {
+            for x in 0..16 {
+                s.set(x, 0, z, true);
+            }
+        }
+        s.set_class(5, 1, 5, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        // Terrain: the floor's top (whole: the stamped cell is not terrain), front and back.
+        assert_eq!(m.terrain_quads(), 3);
+        assert_eq!(area(&m, 1), 256.0);
+        // Stamped: five faces (none down onto the floor), each marked and after the terrain's.
+        assert_eq!(m.glyphs, 5);
+        let (t, g) = m.faces.split_at(m.terrain_quads() * 4);
+        assert!(t.iter().all(|f| f & GLYPH_FACE == 0));
+        assert!(g.iter().all(|f| f & GLYPH_FACE != 0));
+        let ks: Vec<u32> = g.chunks_exact(4).map(|f| f[0] & 7).collect();
+        assert!(!ks.contains(&5), "no bottom onto terrain");
+        assert_eq!(m.glyph_cells, vec![pack_cell(5, 1, 5)]);
+        assert_eq!(m.stop_cells, vec![pack_cell(5, 1, 5)]);
+    }
+
+    #[test]
+    fn stamped_neighbours_face_each_other_both_ways() {
+        let mut s = Solid::new([16, 16, 16]);
+        s.set_class(3, 4, 3, GLYPH);
+        s.set_class(4, 4, 3, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        // A ray through one's hole meets the other's face: the shared plane x = 4 carries a -x
+        // and a +x face; every other side of the pair is open.
+        let at_seam = |k: u32| {
+            m.positions
+                .chunks_exact(4)
+                .zip(m.faces.chunks_exact(4))
+                .filter(|(p, f)| f[0] == (k | GLYPH_FACE) && p.iter().all(|c| c[0] == 4.0))
+                .count()
+        };
+        assert_eq!(at_seam(3), 1);
+        assert_eq!(at_seam(4), 1);
+        // The pair's outside merges per side (top, bottom, front, back, two ends): 6, and 2 inside.
+        assert_eq!(m.glyphs, 8);
+        assert_eq!(m.terrain_quads(), 0);
+        assert_eq!(m.stop_cells, vec![pack_cell(4, 4, 3)]);
+    }
+
+    #[test]
+    fn cut_tops_cover_stamped_cells_under_terrain() {
+        let mut s = Solid::new([8, 8, 8]);
+        s.set_class(2, 2, 2, GLYPH);
+        s.set(2, 3, 2, true);
+        s.set_class(5, 2, 5, GLYPH);
+        let m = cut_tops(&s, 3);
+        assert_eq!((m.terrain_quads(), m.glyphs), (0, 1));
+        assert!(m.positions.iter().all(|p| p[1] == 3.0));
+        assert_eq!(m.faces[0], 1 | GLYPH_FACE);
+    }
+
+    #[test]
+    fn touching_names_the_neighbours_across_borders_and_the_seam() {
+        // A one-chunk ring is its own neighbour: named once.
+        let mut one = Vec::new();
+        touching([16, 16, 16], [0, 0, 0], |c| one.push(c));
+        assert_eq!(one, vec![[0, 0, 0]]);
+        let all = |dims, cell| {
+            let mut v = Vec::new();
+            touching(dims, cell, |c| v.push(c));
+            v.sort();
+            v
+        };
+        assert_eq!(all([64, 32, 32], [5, 5, 5]), vec![[0, 0, 0]]);
+        // x = 0 wraps to the last chunk; y = 15 also needs the chunk above (no corner chunk:
+        // no face of a neighbour of the cell lies there).
+        assert_eq!(all([64, 32, 32], [0, 15, 3]), vec![[0, 0, 0], [0, 1, 0], [3, 0, 0]]);
+        // A ring whose width is not a whole number of chunks: its last cell meets cell 0.
+        assert_eq!(all([40, 16, 16], [39, 3, 3]), vec![[0, 0, 0], [2, 0, 0]]);
+    }
+
+    /// Quads of `positions` (four corners a quad) and their total area.
+    fn quads_area(positions: &[[f32; 3]]) -> (usize, f32) {
+        let area: f32 = positions
+            .chunks_exact(4)
+            .map(|p| {
+                let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+                let e2 = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]];
+                let c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+            })
+            .sum();
+        (positions.len() / 4, area)
+    }
+
+    #[test]
+    fn stop_faces_wrap_each_run_of_stoppers_once() {
+        let mut s = Solid::new([32, 32, 32]);
+        // A lone stopper: its six sides.
+        s.set_class(3, 3, 3, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)), (6, 6.0));
+        // Two stoppers side by side: no face between them, the rest merged.
+        s.set_class(4, 3, 3, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)), (6, 10.0));
+        // A sprout (stamped, not a stopper) and terrain beside: the stopper's sides toward
+        // them are faces still.
+        s.set_class(5, 3, 3, GLYPH);
+        s.set_class(3, 2, 3, TERRAIN);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)).1, 10.0);
+        // Across a chunk border: each chunk faces its own stoppers only, and not the side
+        // toward the other's.
+        let mut s = Solid::new([32, 32, 32]);
+        s.set_class(15, 3, 3, GLYPH | STOP);
+        s.set_class(16, 3, 3, GLYPH | STOP);
+        let (a, b) = (mesh_chunk(&s, [0, 0, 0]), mesh_chunk(&s, [1, 0, 0]));
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &a.stop_cells)), (5, 5.0));
+        assert_eq!(quads_area(&stop_faces(&s, [1, 0, 0], &b.stop_cells)), (5, 5.0));
+        // Round the ring's seam: cell 31 meets cell 0.
+        let mut s = Solid::new([32, 32, 32]);
+        s.set_class(0, 3, 3, GLYPH | STOP);
+        s.set_class(31, 3, 3, GLYPH | STOP);
+        let a = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &a.stop_cells)), (5, 5.0));
+        assert!(stop_faces(&s, [0, 1, 0], &[]).is_empty());
+    }
+
+    /// Every chunk's mesh.
+    fn meshes(s: &Solid) -> Vec<ChunkMesh> {
+        let c = s.chunk_dims();
+        let mut out = Vec::new();
+        for z in 0..c[2] {
+            for y in 0..c[1] {
+                for x in 0..c[0] {
+                    out.push(mesh_chunk(s, [x, y, z]));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_reload_names_every_chunk_whose_mesh_changed_and_matches_a_fresh_class() {
+        let dims = [40u32, 20, 33];
+        let n = (dims[0] * dims[1] * dims[2]) as usize;
+        // A floor two cells deep with a few stamped cells on it.
+        let mut cells = vec![[0u8; 4]; n];
+        let idx = |x: u32, y: u32, z: u32| ((z * dims[1] + y) * dims[0] + x) as usize;
+        for z in 0..dims[2] {
+            for x in 0..dims[0] {
+                cells[idx(x, 0, z)] = texel(1, 0);
+                cells[idx(x, 1, z)] = texel(3, 0);
+            }
+        }
+        cells[idx(16, 2, 16)] = texel(0, LOG);
+        let mut s = Solid::from_cells(dims, &cells);
+        let before = meshes(&s);
+        // Edits on chunk borders, across the seam, and a part change that keeps the class.
+        let edits = [
+            ((0, 1, 15), texel(0, 0)),
+            ((39, 2, 0), texel(0, SPROUT)),
+            ((16, 2, 16), texel(0, TRUNK)),
+            ((15, 2, 16), texel(0, CROWN)),
+            ((20, 1, 32), texel(0, 0)),
+        ];
+        for ((x, y, z), t) in edits {
+            cells[idx(x, y, z)] = t;
+        }
+        let mut whole = s.clone();
+        let named = s.reload(&cells, Some(&[([39, 0, 0], [2, 20, 33]), ([15, 0, 15], [2, 20, 2]), ([20, 0, 32], [1, 20, 1])]));
+        assert!(s == Solid::from_cells(dims, &cells), "the boxes reload what changed");
+        assert_eq!(whole.reload(&cells, None), named, "the whole world's reload names the same chunks");
+        let after = meshes(&s);
+        let c = s.chunk_dims();
+        for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+            let i = i as u32;
+            let at = [i % c[0], (i / c[0]) % c[1], i / (c[0] * c[1])];
+            if a != b {
+                assert!(named.contains(&at), "chunk {at:?} changed but was not named");
+            }
+        }
+        // A part change that keeps the class (the shader reads the part) names nothing.
+        cells[idx(16, 2, 16)] = texel(0, LOG);
+        assert!(s.reload(&cells, Some(&[([16, 2, 16], [1, 1, 1])])).is_empty());
     }
 }

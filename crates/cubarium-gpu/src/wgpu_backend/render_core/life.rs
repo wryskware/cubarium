@@ -400,7 +400,13 @@ impl LifePipelines {
             },
             count: None,
         };
-        let cam_layout = layout(gpu, "core life camera", &[uniform_entry(0), brick_entry(1), brick_entry(2), uniform_entry(3)]);
+        let cam_layout = layout(gpu, "core life camera", &[
+            uniform_entry(0),
+            brick_entry(1),
+            brick_entry(2),
+            uniform_entry(3),
+            super::skycut::layout_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+        ]);
         let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fullscreen"),
             source: wgpu::ShaderSource::Wgsl(shader::Shader::Fullscreen.runtime_source().into()),
@@ -544,6 +550,7 @@ impl Life {
         pipes: &LifePipelines,
         core_cam: &wgpu::Buffer,
         bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &super::skycut::SkyCut,
     ) -> Result<Self> {
         let p = renderer.params();
         let (_, figure_pass, plant_pass) = renderer.life_inputs();
@@ -563,6 +570,7 @@ impl Life {
             (1, wgpu::BindingResource::TextureView(bricks.0)),
             (2, wgpu::BindingResource::TextureView(bricks.1)),
             (3, life_buffer.as_entire_binding()),
+            (super::skycut::BINDING, sky_cut.binding()),
         ]);
         let sizes = [
             figures::MAX_TILES * 144,
