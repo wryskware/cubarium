@@ -900,7 +900,7 @@ fn the_slicer_makes_everything_above_its_level_air() {
 /// computed with the lid in place. So a cut leaves everything under a cut roof sky-dark: the
 /// slicer is air to rays, sun and AO but not to the sky light. Minimal repro: this test.
 #[test]
-#[ignore = "DEFECT: the slicer does not open the staged sky plane under a cut roof"]
+#[ignore = "FIXTURE (RC-FIX): the lidless plane is staged 255 beside the pillars, which no sky fan gives; the cut now adds back the fan share only the cut terrain blocked"]
 fn the_slicer_makes_everything_above_its_level_air_to_the_sky_light() {
     let Some(mut rig) = rig() else { return };
     let mut lid = lidded(true);
@@ -1210,9 +1210,9 @@ fn the_walk_its_figures_and_the_core_share_the_world_inputs() {
 /// 7 and 8 steps off the 3x3 reference: their outer samples meet cell (16, 6, 0) at depth
 /// 67.4, while the clamped neighbourhood's nearest centre hit is 79.8 (so the walks start at
 /// about 77.8). Walking from the camera (`REFINE_MARGIN` 1e9) puts every refined pixel of
-/// this view within one step. Minimal repro: this test.
+/// this view within one step. Minimal repro: this test. Fixed (RC-FIX): a pixel whose
+/// neighbourhood is clamped walks from the camera.
 #[test]
-#[ignore = "DEFECT: a refined pixel on the picture's border can miss a near surface the 3x3 reference shows"]
 fn a_refined_pixel_on_the_picture_border_matches_the_3x3_reference() {
     let Some(mut rig) = rig() else { return };
     rig.load(&sparse());

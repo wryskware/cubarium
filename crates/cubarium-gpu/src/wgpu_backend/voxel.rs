@@ -1132,6 +1132,17 @@ impl VoxelRenderer {
     pub fn volume_view(&self) -> &wgpu::TextureView {
         &self.world[0].view
     }
+    /// RC-LIFE: what the render core's animal and plant passes draw from: the figures this
+    /// frame draws, the figure pass (its model cells), and the plant pass, if any.
+    pub(crate) fn life_inputs(
+        &self,
+    ) -> (
+        &crate::figures::FigureFrame,
+        &Figures,
+        Option<&super::geometry::Plants>,
+    ) {
+        (&self.figure_frame, &self.figures, self.plants.as_ref())
+    }
     pub fn params(&self) -> VoxelParams {
         self.params
     }

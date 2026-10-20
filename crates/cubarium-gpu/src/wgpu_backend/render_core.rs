@@ -13,7 +13,9 @@
 //!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
 //! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
 //!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
-//! 4. **resolve**: the final colour into an sRGB image (captures, readback).
+//! 4. **life** (RC-LIFE, [`life`]): the plant pass and the animals, rastered from the camera
+//!    over the final colour, depth-tested against the core's depth ([`CoreLook::life`]).
+//! 5. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
 //! Between the refine and the resolve, RC-SKY's passes ([`sky`]): the whole sky, the
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
@@ -23,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod life;
 pub mod sky;
 
 use anyhow::{Context, Result, ensure};
@@ -75,8 +78,12 @@ impl Default for Antialias {
 pub struct CoreLook {
     pub edges: EdgeRules,
     /// The volume's stamped plant and animal cells, drawn as the study drew them (their
-    /// glyph's front rows on every side): an interim until the plant and animal passes.
+    /// glyph's front rows on every side): the interim for whatever the plant and animal
+    /// passes do not draw.
     pub stamped: bool,
+    /// The animal and plant passes (RC-LIFE): today's figures, and today's plant pass where
+    /// the renderer draws plants as models (whose dry cells the walk then leaves out).
+    pub life: bool,
     /// Today's haze by world z.
     pub haze: bool,
     pub aa: Antialias,
@@ -89,6 +96,7 @@ impl Default for CoreLook {
         Self {
             edges: EdgeRules::Fixed,
             stamped: true,
+            life: true,
             haze: true,
             aa: Antialias::default(),
             skip: true,
@@ -110,6 +118,10 @@ pub struct CoreTimes {
     pub primary: f64,
     pub flag: f64,
     pub refine: f64,
+    /// The plant pass (RC-LIFE): visibility and shade.
+    pub plants: f64,
+    /// The animals (RC-LIFE): their layers and the composite.
+    pub figures: f64,
     /// RC-SKY: the sky and weather pass, and the bloom.
     pub atmos: f64,
     pub bloom: f64,
@@ -120,7 +132,7 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.flag + self.refine
+        self.primary + self.flag + self.refine + self.plants + self.figures
     }
 
     /// The core and the sky passes: the frame but the readback resolve.
@@ -130,7 +142,7 @@ impl CoreTimes {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 7;
+pub const STAMPS: u32 = 9;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -197,6 +209,7 @@ pub struct RenderCore {
     region_group: wgpu::BindGroup,
     cam_group: wgpu::BindGroup,
     bricks: Bricks,
+    life: life::Life,
     targets: Option<Targets>,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
@@ -501,6 +514,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let life = life::Life::new(gpu, renderer, world_layout, spec, &cam_buffer, (&l1.view, &l2.view))?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
@@ -526,6 +540,7 @@ impl RenderCore {
                 build1,
                 build2,
             },
+            life,
             targets: None,
             head_read,
             timing: super::timing::Timing::default(),
@@ -661,9 +676,10 @@ impl RenderCore {
         }
     }
 
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) {
+    /// Whether the targets were made anew.
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
-            return;
+            return false;
         }
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
@@ -671,7 +687,8 @@ impl RenderCore {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
-        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw);
+        // The life passes draw over the final colour.
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
@@ -718,6 +735,7 @@ impl RenderCore {
             flag_group,
             resolve_group,
         });
+        true
     }
 
     /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
@@ -759,7 +777,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        self.ensure_targets(gpu, size);
+        let rebuilt = self.ensure_targets(gpu, size);
         let samples = match look.aa {
             Antialias::Everywhere { samples } => samples.max(1) | 1,
             _ => 1,
@@ -790,7 +808,8 @@ impl RenderCore {
             EdgeRules::Fixed => 1,
             EdgeRules::Facing => 2,
         };
-        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
+        let passed = look.life && self.life.draws_plants();
+        for x in [edges, look.stamped as u32 | (passed as u32) << 1, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
@@ -859,13 +878,25 @@ impl RenderCore {
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
         stamp(encoder, 3);
-        let resolve_group = if sky.on {
-            let params = renderer.params();
-            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 4 + i));
-            &self.sky.targets.as_ref().unwrap().resolve_group
+        if look.life {
+            let core = life::CoreTargets {
+                colour: &t.final_.view,
+                depth: &t.depth.view,
+                surface: &t.surface.view,
+            };
+            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
         } else {
             stamp(encoder, 4);
             stamp(encoder, 5);
+        }
+        let t = self.targets.as_ref().unwrap();
+        let resolve_group = if sky.on {
+            let params = renderer.params();
+            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 6 + i));
+            &self.sky.targets.as_ref().unwrap().resolve_group
+        } else {
+            stamp(encoder, 6);
+            stamp(encoder, 7);
             &t.resolve_group
         };
         {
@@ -889,7 +920,7 @@ impl RenderCore {
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 6);
+        stamp(encoder, 8);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok(())
     }
@@ -939,9 +970,11 @@ impl RenderCore {
                 primary: ms(0, 1),
                 flag: ms(1, 2),
                 refine: ms(2, 3),
-                atmos: ms(3, 4),
-                bloom: ms(4, 5),
-                resolve: ms(5, 6),
+                plants: ms(3, 4),
+                figures: ms(4, 5),
+                atmos: ms(5, 6),
+                bloom: ms(6, 7),
+                resolve: ms(7, 8),
                 refined,
             }
         });
