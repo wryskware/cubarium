@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (387 rows)
+**`world.*`** (405 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -357,6 +357,24 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.pool_depth_m` | (absent) | m | [0, inf) | 0.125–0.75 | - | placeholder | a pool's depth |
 | `world.landform.terrarium.stream_width_m` | (absent) | m | (0, inf) | 0.25–1.5 | - | placeholder | the stream's bed: how wide its trough is bank to bank |
 | `world.landform.terrarium.stream_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the stream runs |
+| `world.landform.terrarium.creek_flood_share` | (absent) | share of the downpour swell | [0, inf) | 0–1 | - | placeholder | how much of the stream's downpour swell the creek's flood bed is sized to carry (the rest is the overflow's) |
+| `world.landform.terrarium.creek_slope_window_m` | (absent) | m | (0, inf) | 1–8 | - | placeholder | the stretch of course the creek's sizing reads its flattest slope over |
+| `world.landform.terrarium.creek_slope_floor` | (absent) | voxels per column | (0, inf) | 0.02–0.2 | - | placeholder | the least slope the creek's sizing assumes |
+| `world.landform.terrarium.creek_width_max_m` | (absent) | m | (0, inf) | 0.5–2 | - | placeholder | the widest flood bed the creek's sizing may cut |
+| `world.landform.terrarium.creek_thalweg_m` | (absent) | m | [0, inf) | 0–0.25 | - | placeholder | how far the low-water thalweg sits under the edge of the creek's flood bed |
+| `world.landform.terrarium.creek_bank_m` | (absent) | m | (0, inf) | 0.125–0.75 | - | placeholder | how far across the creek's bank climbs from the flood bed to its top |
+| `world.landform.terrarium.creek_freeboard_m` | (absent) | m | [0, inf) | 0.25–0.75 | - | placeholder | how far both of the creek's banks stand over its bed at least |
+| `world.landform.terrarium.levee_run` | (absent) | columns per voxel | (0, inf) | 0.5–3 | - | placeholder | how many columns a levee's outer face spreads per voxel it stands |
+| `world.landform.terrarium.levee_max_m` | (absent) | m | [0, inf) | 0–0.75 | - | placeholder | the most a levee stands over the ground beside the creek |
+| `world.landform.terrarium.plunge_fall_m` | (absent) | m | (0, inf) | 0.5–3 | - | placeholder | the least fall that gets a plunge pool at its foot |
+| `world.landform.terrarium.plunge_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | a plunge pool's radius around the ring |
+| `world.landform.terrarium.plunge_depth_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | a plunge pool's depth |
+| `world.landform.terrarium.overflow_sill_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | how far over the creek's bed the overflow's sill stands |
+| `world.landform.terrarium.overflow_inlet_share.*` | (absent) | share of the course | [0, 1] | 0–1 | - | placeholder | where along the creek the overflow may leave it, when no plunge pool is its inlet |
+| `world.landform.terrarium.overflow_width_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | the overflow's trough, bank to bank |
+| `world.landform.terrarium.overflow_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the overflow runs |
+| `world.landform.terrarium.overflow_clear_m` | (absent) | m | [0, inf) | 0.5–3 | - | placeholder | how far the overflow's route keeps from the creek |
+| `world.landform.terrarium.overflow_near_cost` | (absent) | cost per column | [0, inf) | 0–20 | - | placeholder | what the overflow's route pays per column nearer the creek than its clearance |
 | `world.landform.terrarium.ground_relief_wavelength_m` | (absent) | m | (0, inf) | 1.5–8 | - | placeholder | wavelength of the ground's gentle relief |
 | `world.landform.terrarium.crest_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the crest field (1: plain; above 1 pushes it toward its ends) |
 | `world.landform.terrarium.riser_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the riser field |
