@@ -430,6 +430,11 @@ Asked one at a time; recommendations are provisional.
   The ECS (bevy, already running the tick) holds the colony layer: colonists' colony data, jobs,
   claims, items, stores, buildings. Plants and animals stay in their stores, referred to by their
   stable ids, with a lifecycle feed (born, died, removed, eaten) and a spatial index for job search.
+- **Lore, the Core (2026-10-19):** asked whether the high spring's pumped groundwater is natural or a
+  progenitor machine that also explains the gravity and atmosphere; suggested the machine, revealed
+  slowly (reads as natural until colonists dig deep). Wrysk: "yeah that works", calling it the Core.
+  Game hooks: find it, study it, damage it (the stream fails: a crash pathway); in a bare-asteroid
+  terraforming mode, waking it could be the first goal. He then asked to rethink the water cycle.
 
 ## 9. Risks, and what not to build
 
