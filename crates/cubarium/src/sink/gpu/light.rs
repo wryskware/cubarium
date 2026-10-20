@@ -950,6 +950,21 @@ impl Glow {
         self.terrain += 1;
     }
 
+    /// DIG-PATH: the terrain moved at these voxels only, each `(x, y, z, now air)` a cell
+    /// whose solidity flipped: their cells' air counts move by one each, as a whole
+    /// [`Self::set_terrain`] of the new terrain would count them.
+    pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
+        for &(x, y, z, air) in flips {
+            let c = self.cell_of(x, y, z) as usize;
+            if air {
+                self.air[c] += 1;
+            } else {
+                self.air[c] -= 1;
+            }
+        }
+        self.terrain += 1;
+    }
+
     /// Rebuild from this frame's emitters, each a voxel and its emissive colour in linear
     /// light, if they or the terrain moved since the last build. `gain` is one emitting
     /// voxel's light at its own cell, in units of full ambient light; `reach` the steps
@@ -1096,6 +1111,22 @@ pub(crate) struct GlowSet {
     anim_prev: Vec<u32>,
 }
 
+/// DIG-PATH-TESTS' hook: each glow cell's voxels and air, as the terrain last left them
+/// (the patch's air-count moves are checked against a count from scratch).
+#[cfg(test)]
+impl Glow {
+    pub(crate) fn air_counts(&self) -> (&[u16], &[u16]) {
+        (&self.total, &self.air)
+    }
+}
+
+#[cfg(test)]
+impl GlowSet {
+    pub(crate) fn grid_air_counts(&self) -> Vec<(&[u16], &[u16])> {
+        self.grids.iter().map(Glow::air_counts).collect()
+    }
+}
+
 impl GlowSet {
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> GlowSet {
         let n = usize::from(crate::voxel::candle::CLASSES) + 1;
@@ -1123,6 +1154,15 @@ impl GlowSet {
             anim_cells: Vec::new(),
             anim_prev: Vec::new(),
         }
+    }
+
+    /// DIG-PATH: [`Glow::edit_terrain`] on every grid; every grid spreads again at its next
+    /// update, as after [`Self::set_terrain`].
+    pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
+        for g in &mut self.grids {
+            g.edit_terrain(flips);
+        }
+        self.stale = true;
     }
 
     /// The terrain moved: every grid spreads again at its next update.
