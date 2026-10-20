@@ -1399,5 +1399,8 @@ mod mesh_glyphs;
 // SKY-CUT's cached fan (RENDER-TESTS-A).
 mod sky_cut;
 
+// DIG-PATH's partial sky-fan rebuild (DIG-PATH-TESTS).
+mod dig_path;
+
 // RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
 mod hw_sun;
