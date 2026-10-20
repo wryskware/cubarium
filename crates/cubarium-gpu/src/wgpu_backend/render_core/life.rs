@@ -28,8 +28,8 @@ pub const FIG_SAMPLES: u32 = 4;
 /// How far behind the occluder (voxels) an animal's or a plant's fragment still counts: a
 /// body's feet stand on the ground they are level with (`figures::DEPTH_BIAS`).
 pub const BIAS: f32 = figures::DEPTH_BIAS;
-const LIFE_BYTES: u64 = 64 + 4 * 16;
-const MAX_LAPS: i32 = 8;
+/// The block: the view's (`life_block`, 128 bytes), then RC-LOD's row (`LifeCam::lod`).
+const LIFE_BYTES: u64 = 64 + 5 * 16;
 
 const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
@@ -77,46 +77,12 @@ pub fn plant_source() -> Result<String> {
 }
 
 /// The laps of the ring (`k`: x in `k W .. (k + 1) W`) whose cells the view's rays can meet
-/// within `margin` voxels in x, for a world `w x h x d`: the x range every ray of a grid over
-/// the picture covers inside the world's slab (y in 0..h, z in 0..d), widened by `margin`.
-/// The visible part of the slab is convex and its x extremes lie on rays through the
-/// picture's border; the grid's inside covers views that see the strip's whole width.
-pub fn laps(view: &CoreView, size: (u32, u32), (w, h, d): (u32, u32, u32), margin: f32) -> std::ops::Range<i32> {
-    const N: u32 = 32;
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for j in 0..=N {
-        for i in 0..=N {
-            let q = [size.0 as f32 * i as f32 / N as f32, size.1 as f32 * j as f32 / N as f32];
-            let (o, dir) = view.rays.at(q);
-            let (mut t0, mut t1) = (0.0f32, view.rays.reach);
-            for (a, (oa, da)) in [(h as f32, (o[1], dir[1])), (d as f32, (o[2], dir[2]))] {
-                if da.abs() < 1e-7 {
-                    if oa < 0.0 || oa > a {
-                        t1 = -1.0;
-                    }
-                } else {
-                    let (p, q) = ((0.0 - oa) / da, (a - oa) / da);
-                    t0 = t0.max(p.min(q));
-                    t1 = t1.min(p.max(q));
-                }
-            }
-            if t0 > t1 {
-                continue;
-            }
-            for t in [t0, t1] {
-                let x = o[0] + dir[0] * t;
-                lo = lo.min(x);
-                hi = hi.max(x);
-            }
-        }
-    }
-    if lo > hi {
-        return 0..0;
-    }
-    let w = w as f32;
-    let first = ((lo - margin) / w).floor() as i32;
-    let last = ((hi + margin) / w).floor() as i32;
-    first..(last + 1).min(first + MAX_LAPS)
+/// within `margin` voxels, for a world `w x h x d`: the mesh raster's own lap law
+/// ([`super::super::mesh_core::laps`], exact over the view's frustum and the world's slab), so
+/// the animals and plants are drawn on every lap the terrain is (RC-LOD). `_size` is kept for
+/// the callers'; the frustum does not depend on it.
+pub fn laps(view: &CoreView, _size: (u32, u32), (w, h, d): (u32, u32, u32), margin: f32) -> std::ops::Range<i32> {
+    super::super::mesh_core::laps(view, [w as f32, h as f32, d as f32], margin)
 }
 
 /// The view's camera block for the passes (`rcore_life.wgsl`'s `LifeCam`).
@@ -294,6 +260,9 @@ pub(super) struct Life {
     fig_buffers: [wgpu::Buffer; 4],
     plant: Option<PlantPipelines>,
     targets: Option<Targets>,
+    /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
+    /// box (one texel a face); 0 shades every texel.
+    plant_lod: f32,
 }
 
 #[derive(Clone)]
@@ -635,6 +604,7 @@ impl Life {
             fig_buffers,
             plant: pipes.plant.clone(),
             targets: None,
+            plant_lod: 0.0,
         })
     }
 
@@ -695,6 +665,11 @@ impl Life {
         });
     }
 
+    /// RC-LOD: plant cells under `under_px` pixels a texel are shaded as one box (0: off).
+    pub(super) fn set_plant_lod(&mut self, under_px: f32) {
+        self.plant_lod = under_px;
+    }
+
     /// Record the plants, then the animals, over the core's colour; `mark(encoder, 0)` after
     /// the plants and `mark(encoder, 1)` after the animals.
     #[allow(clippy::too_many_arguments)]
@@ -713,6 +688,8 @@ impl Life {
         self.ensure_targets(gpu, size, &core, rebuilt);
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
+        let lod: Vec<u8> = [self.plant_lod, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let t = self.targets.as_ref().unwrap();
         let (frame, _, plant_pass) = renderer.life_inputs();
 
