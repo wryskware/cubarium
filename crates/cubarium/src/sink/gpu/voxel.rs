@@ -3311,6 +3311,19 @@ fn roof_into(view: &VoxelView<'_>, w: u32, h: u32, d: u32, out: &mut [u8]) {
     }
 }
 
+/// `[light]`'s thin-water millimetres ([`crate::voxel::LightConfig::water_film_wet_from_mm`]
+/// on) as the cell fractions the shader compares a cell's free water with.
+fn water_film(light: &crate::voxel::LightConfig, voxel_m: f64) -> cubarium_gpu::voxel::WaterFilm {
+    let cells = |mm: f32| (f64::from(mm.max(0.0)) / 1000.0 / voxel_m.max(1e-6)) as f32;
+    cubarium_gpu::voxel::WaterFilm {
+        wet_from: cells(light.water_film_wet_from_mm),
+        wet_full: cells(light.water_film_wet_full_mm),
+        skin_from: cells(light.water_film_skin_from_mm),
+        full: cells(light.water_film_full_mm),
+        darken: light.water_film_darken.clamp(0.0, 1.0),
+    }
+}
+
 /// [`VoxelParams`] from the presenter's own projection and constants.
 ///
 /// Every colour and every coefficient is read out of [`crate::voxel::present`]. That
@@ -3420,6 +3433,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         plants: (cfg.figures.plants == PlantDraw::Models).then(|| cfg.plants.motion()),
         drape_cords: cfg.drape.renderer(),
+        film: water_film(&cfg.light, cfg.sim.world.voxel_m),
     }
 }
 

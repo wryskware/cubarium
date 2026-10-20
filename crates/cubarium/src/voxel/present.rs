@@ -1197,10 +1197,10 @@ mod tests {
                 0.0,
                 0,
             );
-            let q = (texel.free() * 255.0).round() as i32;
-            assert!(q >= 1, "any wet cell packs to at least one: {free}");
-            // `voxel.frag`'s `fillPxQ`: floor(q/255 · S + 0.5), clamped to 1..=S.
-            let gpu = (q as f32 / 255.0 * s as f32 + 0.5).floor() as i32;
+            assert!(!texel.dry(), "any wet cell packs to at least one: {free}");
+            // `voxel.frag`'s `fillPxQ`: floor(freeOfQ(q) · S + 0.5), clamped to 1..=S, where
+            // freeOfQ is the fraction the byte decodes to (`VoxelTexel::free`).
+            let gpu = (texel.free() * s as f32 + 0.5).floor() as i32;
             let gpu = gpu.clamp(1, s as i32);
             assert_eq!(
                 gpu, cpu,

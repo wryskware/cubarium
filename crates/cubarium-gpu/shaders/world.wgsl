@@ -25,7 +25,7 @@ struct VoxelScene {
     shadeA: vec4<f32>,        // TOP_GAIN, TOP_TINT, TOP_BACK, RIM
     shadeB: vec4<f32>,        // EDGE_DARK, TOP_EDGE, RISER_LEAN, WET
     roofK: vec4<f32>,         // ROOF_LIGHT, ROOF_FALLOFF_VOXELS, -, -
-    waterK: vec4<f32>,        // SKIN_ALPHA_GAIN, WATER_TOP_ALPHA, -, -
+    waterK: vec4<f32>,        // SKIN_ALPHA_GAIN, WATER_TOP_ALPHA, a film's wet darkening (WATER-FADE), -
     plantA: vec4<f32>,        // PLANT_TOP_GAIN, PLANT_TOP_TINT, PLANT_RIM, CROWN_EDGE
     plantB: vec4<f32>,        // CROWN_UNDER, TRUNK_SHADE[0], TRUNK_SHADE[1], TRUNK_LIGHT_AT
     tex: vec4<i32>,           // the face textures present, one bit per slot; vine tiles present;
@@ -94,6 +94,9 @@ struct VoxelScene {
     // far slower than `rainK`, so the veil gathers and thins rather than switching).
     rainH: vec4<f32>,
     camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2), -
+    // Thin water (WATER-FADE, `cubarium_gpu::voxel::WaterFilm`), in cells of depth: the wet
+    // darkening's ramp (from, full), the surface's ramp (from, full).
+    waterF: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: VoxelScene;
@@ -256,10 +259,16 @@ fn freeQ(x: i32, y: i32, z: i32) -> i32 {
     return i32(at(x, y, z).g);
 }
 
+// The fraction a free-water byte holds: the byte is its square root (`VoxelTexel::free`).
+fn freeOfQ(q: i32) -> f32 {
+    let r = f32(q) / 255.0;
+    return r * r;
+}
+
 // `present::fill_px`: rows of a front rectangle a fraction fills, at least one.
 fn fillPxQ(q: i32) -> i32 {
     if (q == 0) { return 0; }
-    return clamp(i32(floor(f32(q) / 255.0 * f32(S) + 0.5)), 1, S);
+    return clamp(i32(floor(freeOfQ(q) * f32(S) + 0.5)), 1, S);
 }
 fn fillPxAt(x: i32, y: i32, z: i32) -> i32 { return fillPxQ(freeQ(x, y, z)); }
 
@@ -270,6 +279,36 @@ fn waterOpenUp(x: i32, y: i32, z: i32) -> bool {
 }
 
 fn frontRow(y: i32, z: i32) -> i32 { return BASE - (y + 1) * S - z * RISE; }
+
+// --- thin water (WATER-FADE) ----------------------------------------------------------
+//
+// A water cell standing on solid ground is a film as deep as its own water; it darkens the
+// top face under it (water in the pores and over the grains cuts the diffuse scatter) and
+// its surface (skin colour, mirror, foam, glints, rings) grows in with depth, since a film
+// reflects little until it is smooth and unbroken over the grains. Every other water cell
+// is deep. `WaterFilm::OFF` (both ramps a step at zero, no darkening) is the old picture.
+
+// `WaterFilm`'s ramp: a smoothstep from a to b, a step at a where they meet.
+fn filmRamp(d: f32, a: f32, b: f32) -> f32 {
+    if (b <= a) { return select(0.0, 1.0, d >= a); }
+    return smoothstep(a, b, d);
+}
+
+// The surface's weight on water cell (x, y, z) holding byte q: a film's ramp on solid
+// ground, 1 for any other (part of a body, or falling: a falling cell's fraction says little
+// about how much water passes, and the spring's stream is a thin fast column).
+fn filmSurface(x: i32, y: i32, z: i32, q: i32) -> f32 {
+    if (u.waterF.w <= 0.0 || (y > 0 && !solidAt(x, y - 1, z))) { return 1.0; }
+    return filmRamp(freeOfQ(q), u.waterF.z, u.waterF.w);
+}
+
+// What the water over solid (x, y, z) multiplies its top face by.
+fn filmDarken(x: i32, y: i32, z: i32) -> f32 {
+    if (u.waterK.z <= 0.0 || solidAt(x, y + 1, z)) { return 1.0; }
+    let q = freeQ(x, y + 1, z);
+    if (q == 0) { return 1.0; }
+    return 1.0 - u.waterK.z * filmRamp(freeOfQ(q), u.waterF.x, u.waterF.y);
+}
 
 // --- face textures --------------------------------------------------------------------
 

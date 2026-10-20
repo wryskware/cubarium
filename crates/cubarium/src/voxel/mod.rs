@@ -507,6 +507,11 @@ pub enum CordShapeConfig {
 /// water_glint = 0.6    # sun-coloured highlight on sunlit ripple lines tilted sunward (0: none)
 /// water_rain_rings = 0.5 # rings on open-sky water while it rains (0: none)
 /// water_highlight = 0.5  # glints and rain rings: 0 palette colour .. 1 white
+/// water_film_wet_from_mm = 0.0   # thin water on ground: its wet darkening starts at this depth
+/// water_film_wet_full_mm = 0.5   # ... and is full by this depth
+/// water_film_darken = 0.3        # how much a fully wet film darkens the ground under it (0: none)
+/// water_film_skin_from_mm = 2.0  # its surface (skin, mirror, foam, glints, rings) starts here
+/// water_film_full_mm = 30.0      # ... and is the lake's by this depth (0 with skin_from 0: old look)
 /// shadows = true       # the sun march (false: every face turned to the sun is sunlit)
 /// reflections = true   # the water's reflection march (false: no reflection)
 /// volumetric = false   # light shafts: sunlit and glowing air scatters light (package V)
@@ -624,6 +629,33 @@ pub struct LightConfig {
     /// surface; both near the lake's own cyan) toward white, 0 to 1. 0.5 by default
     /// (Wrysk, 2026-09-24, after 0 / 0.7 / 0.7-stronger clips: "just under middle. maybe 50%?").
     pub water_highlight: f32,
+    /// **Thin water** (WATER-FADE, Wrysk 2026-10-19: "thin water fades in with depth"). A
+    /// water cell standing on solid ground is a film as deep as its water; falling water and
+    /// water over water keep their full surface (the GPU tiers only; the CPU renderer draws
+    /// every water cell's surface). Its **wet darkening**: the
+    /// top face under it darkens by up to [`Self::water_film_darken`], ramping (smoothstep)
+    /// in from this depth, millimetres, to [`Self::water_film_wet_full_mm`]. Wet ground is
+    /// darker because water fills the surface pores and wraps the grains: light that would
+    /// scatter straight back out is refracted in and partly trapped by internal reflection
+    /// at the water's surface, so less diffuse light leaves. `0`: any water at all starts it.
+    pub water_film_wet_from_mm: f32,
+    /// The depth, millimetres, by which a film's wet darkening is full: about where a film
+    /// covers the grains' tops and the surface looks soaked through.
+    pub water_film_wet_full_mm: f32,
+    /// How much a fully wet film darkens the top face under it, `0..1` (it multiplies the
+    /// face by `1 − this`): wet soils keep roughly half to three quarters of their dry
+    /// albedo, and the ground here already darkens with its pore water (`present::WET`).
+    /// `0`: no darkening (the picture before WATER-FADE).
+    pub water_film_darken: f32,
+    /// The depth, millimetres, from which a film's **surface** grows in: its skin colour, its
+    /// Fresnel mirror, foam, glints and rain rings, ramping (smoothstep) to full at
+    /// [`Self::water_film_full_mm`]. Under it a film is broken by the grains and turf poking
+    /// through and has no continuous surface to reflect.
+    pub water_film_skin_from_mm: f32,
+    /// The depth, millimetres, by which a film's surface is the lake's: smooth and unbroken
+    /// enough to mirror like open water. With [`Self::water_film_skin_from_mm`] also `0`,
+    /// every water cell has its full surface (the picture before WATER-FADE).
+    pub water_film_full_mm: f32,
     /// The sun march (`voxel.frag`'s `sunReaches`). Off, its cost is gone: no cast
     /// shadows, and every face turned toward the sun takes the sunlit term.
     pub shadows: bool,
@@ -775,6 +807,11 @@ impl Default for LightConfig {
             water_glint: 0.6,
             water_rain_rings: 0.5,
             water_highlight: 0.5,
+            water_film_wet_from_mm: 0.0,
+            water_film_wet_full_mm: 0.5,
+            water_film_darken: 0.3,
+            water_film_skin_from_mm: 2.0,
+            water_film_full_mm: 30.0,
             shadows: true,
             reflections: true,
             volumetric: false,
