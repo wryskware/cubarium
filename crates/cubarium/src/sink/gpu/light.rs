@@ -1657,6 +1657,11 @@ impl GlowSet {
 #[path = "light_local_sky_tests.rs"]
 mod local_sky_tests;
 
+/// DIG-512-TESTS: the sky worker's reused terrain buffers.
+#[cfg(test)]
+#[path = "light_dig_512_tests.rs"]
+mod dig_512_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

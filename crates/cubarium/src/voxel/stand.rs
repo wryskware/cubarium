@@ -2939,3 +2939,8 @@ mod tests {
         }
     }
 }
+
+/// DIG-512-TESTS: the change-only rebuild told of terrain edits against the full rebuild.
+#[cfg(test)]
+#[path = "stand_dig_tests.rs"]
+mod dig_tests;

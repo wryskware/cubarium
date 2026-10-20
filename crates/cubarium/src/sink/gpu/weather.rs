@@ -429,3 +429,8 @@ mod tests {
         assert!((0..600).all(|k| WeatherPreview::Day.at(k as f64 * 0.1, 0, 20.0).mode == Clear));
     }
 }
+
+/// DIG-512-TESTS: the column tops whole and patched.
+#[cfg(test)]
+#[path = "weather_dig_tests.rs"]
+mod dig_tests;
