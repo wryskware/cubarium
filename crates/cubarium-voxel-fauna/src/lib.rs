@@ -126,6 +126,8 @@ mod registry;
 pub use registry::registry;
 mod senses;
 mod snapshot;
+pub mod ecs;
+pub use ecs::FaunaParam;
 mod nest_index;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
 #[cfg(feature = "profile")]
@@ -4441,9 +4443,193 @@ pub struct CensusReadout {
     pub predation: Vec<CensusPredation>,
 }
 
-/// The animal layer. Owns its animals; borrows the world and the plant layer per call.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// **The animal layer.** Owns its animals; borrows the world and the plant layer per call.
+///
+/// ECS-S1b (design/fauna-ecs-plan-2026-10-19.md §1): the owner of a bevy world that holds
+/// the animals — [`FaunaCore`] as a resource and one entity per body ([`ecs`]). A bare
+/// `Fauna` is still a complete animal layer for tests and tools, and a Sim (`cubarium_voxel_sim::Sim`)
+/// adopts its world as the Sim's own. Reads go through `Deref` to the core (the roster
+/// is current between ticks); a write through `DerefMut` marks the roster ahead of the
+/// components, so the next component-mode stage picks it up. `Clone`, `Debug` and serde go
+/// through the core.
 pub struct Fauna {
+    ecs: bevy_ecs::world::World,
+}
+
+impl Fauna {
+    /// An animal layer on a **valid** config. Panics with the offending field named if
+    /// [`FaunaConfig::validate`] refuses it, exactly as
+    /// [`cubarium_voxel_flora::Flora::new`] does and for the same reason: a preset that
+    /// cannot build a living animal is a programming error in the preset.
+    pub fn new(config: FaunaConfig) -> Fauna {
+        match Fauna::try_new(config) {
+            Ok(fauna) => fauna,
+            Err(e) => panic!("invalid FaunaConfig — {e}"),
+        }
+    }
+
+    /// [`Fauna::new`] without the panic.
+    pub fn try_new(config: FaunaConfig) -> Result<Fauna, String> {
+        FaunaCore::try_new(config).map(Fauna::from_core)
+    }
+
+    /// An owner around `core`: its world, one entity per roster row.
+    pub(crate) fn from_core(core: FaunaCore) -> Fauna {
+        Fauna { ecs: ecs::world_of(core) }
+    }
+
+    /// The core, read-only (what `Deref` gives).
+    pub fn core(&self) -> &FaunaCore {
+        let world = &self.ecs;
+        debug_assert_ne!(
+            *world.resource::<ecs::RosterSync>(),
+            ecs::RosterSync::ComponentsAhead,
+            "the roster read while the components are ahead of it (inside a tick)"
+        );
+        world.resource::<FaunaCore>()
+    }
+
+    /// The core, mutably (what `DerefMut` gives): the components gathered first if they are
+    /// ahead, and the roster marked ahead.
+    pub fn core_mut(&mut self) -> &mut FaunaCore {
+        let sync = *self.ecs.resource::<ecs::RosterSync>();
+        if sync == ecs::RosterSync::ComponentsAhead {
+            ecs::with_param(&mut self.ecs, |p| p.to_roster());
+        } else if sync != ecs::RosterSync::RosterAhead {
+            *self.ecs.resource_mut::<ecs::RosterSync>() = ecs::RosterSync::RosterAhead;
+        }
+        self.ecs.resource_mut::<FaunaCore>().into_inner()
+    }
+
+    /// Run `f` on this layer's own [`ecs::FaunaParam`]: the structural sync before
+    /// ([`ecs::reconcile`]), the barrier after ([`ecs::settle`]) when `barrier`.
+    fn driven<R>(&mut self, barrier: bool, f: impl FnOnce(&mut ecs::FaunaParam<'_, '_>) -> R) -> R {
+        ecs::reconcile(&mut self.ecs);
+        let out = ecs::with_param(&mut self.ecs, f);
+        if barrier {
+            ecs::settle(&mut self.ecs);
+        }
+        out
+    }
+
+    /// Advance one tick against the world and the plant layer as they stand. Call **after**
+    /// `World::step` and after `Flora::step`: the plant layer reads the water the core has
+    /// just moved and grows, and then the animals eat what is there. The order within the
+    /// tick is [`step`]'s module doc, and it is written down in exactly one place.
+    pub fn step(&mut self, world: &World, flora: &mut Flora) {
+        self.driven(true, |p| p.step_with(world, flora, 1));
+    }
+
+    /// [`Fauna::step`], taking the host's thread count: the controller stage's read side
+    /// (occupancy windows, observations, controllers) and the component-mode stages split
+    /// across the compute pool.
+    pub fn step_with(&mut self, world: &World, flora: &mut Flora, threads: usize) {
+        self.driven(true, |p| p.step_with(world, flora, threads));
+    }
+
+    /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
+    /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
+    /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
+    /// field settings"). The field updates itself inside the tick at its own cadence
+    /// ([`UPDATE_TICKS`]); a caller never calls this for the live world. [`Fauna::step`] and
+    /// [`Fauna::step_with`] keep the live signature and stay senses-free.
+    pub fn step_with_senses(
+        &mut self,
+        world: &World,
+        flora: &mut Flora,
+        threads: usize,
+        senses: &mut Senses,
+    ) {
+        self.driven(true, |p| p.step_with_senses(world, flora, threads, senses));
+    }
+
+    /// **One tick in three parts**, for a schedule that runs the read side beside the
+    /// plant layer's own reads: [`Fauna::begin_tick`], [`Fauna::read_tick`],
+    /// [`Fauna::finish_tick`], in that order and nothing of this layer's in between, are
+    /// [`Fauna::step_with_senses`] (or [`Fauna::step_with`] with no senses).
+    ///
+    /// The first part: the clock, the terrain and maintenance. Its voiding (dung, gut
+    /// seeds) writes the plant layer's ground. Its component-mode stages run on one thread
+    /// here; a schedule passes its own count through [`ecs::FaunaParam::begin_tick`].
+    pub fn begin_tick(&mut self, world: &World, flora: &mut Flora) -> FaunaTick {
+        self.driven(false, |p| p.begin_tick(world, flora, 1))
+    }
+
+    /// The read side: the litter field's due update and the controller stage. Reads the
+    /// plant layer and writes nothing of it.
+    pub fn read_tick(
+        &mut self,
+        tick: &FaunaTick,
+        world: &World,
+        flora: &Flora,
+        senses: Option<&mut Senses>,
+        threads: usize,
+    ) {
+        ecs::with_param(&mut self.ecs, |p| p.read_tick(tick, world, flora, senses, threads));
+    }
+
+    /// The writes: the act (feeding through the plant layer's `take_*`), births, deaths
+    /// and the burr pass; then the barrier.
+    pub fn finish_tick(&mut self, tick: FaunaTick, world: &World, flora: &mut Flora) {
+        ecs::with_param(&mut self.ecs, |p| p.finish_tick(tick, world, flora));
+        ecs::settle(&mut self.ecs);
+    }
+
+    /// Read a layer back. Refuses another schema tag, corrupt bytes, and a config no
+    /// animal could live under.
+    pub fn load(bytes: &[u8]) -> anyhow::Result<Fauna> {
+        snapshot::decode(bytes)
+    }
+}
+
+impl std::ops::Deref for Fauna {
+    type Target = FaunaCore;
+    fn deref(&self) -> &FaunaCore {
+        self.core()
+    }
+}
+
+impl std::ops::DerefMut for Fauna {
+    fn deref_mut(&mut self) -> &mut FaunaCore {
+        self.core_mut()
+    }
+}
+
+impl Clone for Fauna {
+    /// A new world from a copy of the core: the animal layer alone, whatever else the
+    /// world held (a Sim's resources stay with the Sim).
+    fn clone(&self) -> Fauna {
+        Fauna::from_core(self.core().clone())
+    }
+}
+
+impl std::fmt::Debug for Fauna {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.core().fmt(f)
+    }
+}
+
+impl Serialize for Fauna {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.core().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Fauna {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
+        FaunaCore::deserialize(d).map(Fauna::from_core)
+    }
+}
+
+/// **The animal layer's core** (ECS-S1b; design/fauna-ecs-plan-2026-10-19.md §1): what was
+/// the whole `Fauna` until the move into the ECS — the config, clock, roster, ledger,
+/// tallies, caches and packs — now a resource in the owner's bevy world ([`Fauna`]). Its
+/// `animals` is the **roster**: the id-ordered frozen copy of the bodies (the [`Body`]
+/// components), the view every reader reads, rebuilt from or scattered to the components at
+/// the stages' mode switches ([`RosterSync`]) and equal to them at the end of a tick.
+/// Internal stages take `&mut FaunaCore`; a `&mut Fauna` coerces to it.
+#[derive(Clone, Debug, Serialize, Deserialize, bevy_ecs::prelude::Resource)]
+pub struct FaunaCore {
     // ECS-S1a: the fields in blocks by the ECS plan slice that moves them
     // (design/fauna-ecs-plan-2026-10-19.md §5). The saved fields (no `serde(skip)`) keep
     // their order, which is the snapshot's positional layout, so a slice can own several blocks.
@@ -5422,7 +5608,7 @@ pub enum FeastEnd {
     Replaced,
 }
 
-impl Fauna {
+impl FaunaCore {
     /// Lineage `founder`'s walking route graph ([`Fauna::routes`]).
     pub(crate) fn pack_routes(
         &mut self,
@@ -5987,21 +6173,11 @@ impl Fauna {
         air
     }
 
-    /// An animal layer on a **valid** config. Panics with the offending field named if
-    /// [`FaunaConfig::validate`] refuses it, exactly as
-    /// [`cubarium_voxel_flora::Flora::new`] does and for the same reason: a preset that
-    /// cannot build a living animal is a programming error in the preset.
-    pub fn new(config: FaunaConfig) -> Fauna {
-        match Fauna::try_new(config) {
-            Ok(fauna) => fauna,
-            Err(e) => panic!("invalid FaunaConfig — {e}"),
-        }
-    }
-
-    /// [`Fauna::new`] without the panic.
-    pub fn try_new(config: FaunaConfig) -> Result<Fauna, String> {
+    /// ECS-S1b: the core of a new animal layer on a **valid** config ([`Fauna::try_new`]
+    /// wraps it in its owner).
+    pub(crate) fn try_new(config: FaunaConfig) -> Result<FaunaCore, String> {
         config.validate()?;
-        Ok(Fauna {
+        Ok(FaunaCore {
             config: Box::new(config),
             world_geometry: None,
             tick: 0,
@@ -6868,68 +7044,6 @@ impl Fauna {
         }
     }
 
-    /// Advance one tick against the world and the plant layer as they stand. Call **after**
-    /// `World::step` and after `Flora::step`: the plant layer reads the water the core has
-    /// just moved and grows, and then the animals eat what is there. The order within the
-    /// tick is [`step`]'s module doc, and it is written down in exactly one place.
-    pub fn step(&mut self, world: &World, flora: &mut Flora) {
-        step::step(self, world, flora, 1);
-    }
-
-    /// [`Fauna::step`], taking the host's thread count: the controller stage's read side
-    /// (occupancy windows, observations, controllers) splits across the compute pool.
-    pub fn step_with(&mut self, world: &World, flora: &mut Flora, threads: usize) {
-        step::step(self, world, flora, threads);
-    }
-
-    /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
-    /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
-    /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
-    /// field settings"). The field updates itself inside the tick at its own cadence
-    /// ([`UPDATE_TICKS`]); a caller never calls this for the live world. [`Fauna::step`] and
-    /// [`Fauna::step_with`] keep the live signature and stay senses-free.
-    pub fn step_with_senses(
-        &mut self,
-        world: &World,
-        flora: &mut Flora,
-        threads: usize,
-        senses: &mut Senses,
-    ) {
-        step::step_with_senses(self, world, flora, senses, threads);
-    }
-
-    /// **One tick in three parts**, for a schedule that runs the read side beside the
-    /// plant layer's own reads: [`Fauna::begin_tick`], [`Fauna::read_tick`],
-    /// [`Fauna::finish_tick`], in that order and nothing of this layer's in between, are
-    /// [`Fauna::step_with_senses`] (or [`Fauna::step_with`] with no senses).
-    ///
-    /// The first part: the clock, the terrain and maintenance. Its voiding (dung, gut
-    /// seeds) writes the plant layer's ground.
-    pub fn begin_tick(&mut self, world: &World, flora: &mut Flora) -> FaunaTick {
-        cubarium_voxel::voxel_phase!(FaunaStep, { FaunaTick(step::begin(self, world, flora)) })
-    }
-
-    /// The read side: the litter field's due update and the controller stage. Reads the
-    /// plant layer and writes nothing of it.
-    pub fn read_tick(
-        &mut self,
-        tick: &FaunaTick,
-        world: &World,
-        flora: &Flora,
-        senses: Option<&mut Senses>,
-        threads: usize,
-    ) {
-        cubarium_voxel::voxel_phase!(FaunaStep, {
-            step::read(self, world, flora, senses, &tick.0, threads)
-        });
-    }
-
-    /// The writes: the act (feeding through the plant layer's `take_*`), births, deaths
-    /// and the burr pass.
-    pub fn finish_tick(&mut self, tick: FaunaTick, world: &World, flora: &mut Flora) {
-        cubarium_voxel::voxel_phase!(FaunaStep, { step::finish(self, world, flora, tick.0) });
-    }
-
     /// Apply a command now, between ticks, the way the plant layer's are applied. Returns
     /// whether it was accepted.
     pub fn apply(&mut self, world: &World, command: Command) -> bool {
@@ -7313,11 +7427,6 @@ impl Fauna {
         snapshot::encode(self)
     }
 
-    /// Read a layer back. Refuses another schema tag, corrupt bytes, and a config no
-    /// animal could live under.
-    pub fn load(bytes: &[u8]) -> anyhow::Result<Fauna> {
-        snapshot::decode(bytes)
-    }
 
     /// Insert keeping the id order. An id is never reused, so this is always an insert.
     fn insert(&mut self, animal: Animal) {

@@ -59,7 +59,7 @@ use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
-use crate::{Animal, Fauna, FaunaConfig, Founder, SenseTable};
+use crate::{Animal, FaunaCore, FaunaConfig, Founder, SenseTable};
 
 /// The modality bits of a [`Track::modes`].
 pub const SIGHT: u8 = 1;
@@ -553,7 +553,7 @@ struct Bins {
 }
 
 impl Bins {
-    fn build(fauna: &Fauna, view: &VoxelView<'_>) -> Bins {
+    fn build(fauna: &FaunaCore, view: &VoxelView<'_>) -> Bins {
         let v = view.config.voxel_m;
         let ring = f64::from(view.config.width) * v;
         let depth = f64::from(view.config.depth) * v;
@@ -601,7 +601,7 @@ impl Bins {
 
 /// **One remote sensing** of the body at `i` (live), from scratch: its candidates, one ray
 /// each, its tracks nearest first.
-fn sense_one(fauna: &Fauna, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usize, cost: &mut Cost, scratch: &mut Vec<u32>) -> Vec<Track> {
+fn sense_one(fauna: &FaunaCore, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usize, cost: &mut Cost, scratch: &mut Vec<u32>) -> Vec<Track> {
     let b = &fauna.animals[i];
     let Some(f) = b.founder else { return Vec::new() };
     // RHYTHMS-CADENCE: a body that has stood still senses farther (`SenseTable::still_gain`).
@@ -672,7 +672,7 @@ fn sense_one(fauna: &Fauna, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usi
 
 /// A body's emission factor (S2): its lineage's [`crate::Vigilance::run_noise`] while it runs
 /// (flees or bolts), else 1.
-pub(crate) fn run_noise(fauna: &Fauna, o: &Animal, now: u64) -> f64 {
+pub(crate) fn run_noise(fauna: &FaunaCore, o: &Animal, now: u64) -> f64 {
     let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
     match o.founder {
         Some(f) if running => fauna.config.founder(f).vigilance.run_noise,
@@ -735,7 +735,7 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
 /// **The core's remote pass** for the tick (module note): every awake, free body of a live
 /// lineage whose id falls on this tick of the stagger senses; the records are written in
 /// body order. Records of the dead are dropped.
-pub(crate) fn sense_pass(fauna: &mut Fauna, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
+pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaRemote);
     if fauna.tick % 64 == 0 {
@@ -770,7 +770,7 @@ pub(crate) fn sense_pass(fauna: &mut Fauna, view: &VoxelView<'_>, clock_on: bool
     let day = is_day(&fauna.config, clock_on, daylight);
     let bins = Bins::build(fauna, view);
     let results: Vec<(usize, Vec<Track>, Cost)> = {
-        let fauna: &Fauna = fauna;
+        let fauna: &FaunaCore = fauna;
         let bins = &bins;
         let one = move |i: usize| {
             let mut cost = Cost::default();
@@ -882,7 +882,7 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
 /// The live tremor reading: footfall `mass × speed / d²` of every moving body on the ground
 /// within its `tremor_m`, split left and right of its heading (no ray: the reading runs at
 /// tick rate).
-pub(crate) fn tremor_reading(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
+pub(crate) fn tremor_reading(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
     let mut out = [0.0, 0.0];
     if !(table.tremor_m > 0.0) {
         return out;
@@ -915,7 +915,7 @@ pub(crate) fn tremor_reading(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, ta
 }
 
 /// A track of `o` by the interim rules: position now, 2D distance in `d_m`.
-fn interim_track(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, o: &Animal, class: u8, modes: u8, felt: f64) -> Track {
+fn interim_track(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, o: &Animal, class: u8, modes: u8, felt: f64) -> Track {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
@@ -954,7 +954,7 @@ fn interim_track(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, o: &Animal, cl
 /// The flee rule's threat (predation §2.7), unchanged: the nearest body within
 /// `flee_sight_m` that is a threat by [`crate::kind_of`], ahead of it, on a ray of the
 /// predation occupancy that meets the body.
-fn interim_threat(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Option<Track> {
+fn interim_threat(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Option<Track> {
     let occupancy = occupancy?;
     let config = &fauna.config;
     let geometry = crate::body_of(config, a)?;
@@ -1000,7 +1000,7 @@ fn interim_threat(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Op
 
 /// Whether the hunter at `a` sees `o` by the patrol's rule: ahead of it and not hidden, by
 /// the flee rule's ray against the predation occupancy (every body seen without one).
-fn interim_sees(fauna: &Fauna, view: &VoxelView<'_>, occupancy: Option<crate::senses::Occ<'_>>, a: &Animal, o: &Animal, (dx, dz): (f64, f64)) -> bool {
+fn interim_sees(fauna: &FaunaCore, view: &VoxelView<'_>, occupancy: Option<crate::senses::Occ<'_>>, a: &Animal, o: &Animal, (dx, dz): (f64, f64)) -> bool {
     let (fx, fz) = a.pose.forward();
     if dx * fx + dz * fz < 0.0 {
         return false;
@@ -1030,7 +1030,7 @@ fn interim_sees(fauna: &Fauna, view: &VoxelView<'_>, occupancy: Option<crate::se
 /// The patrol's prey (the detritus web D2), unchanged: every body it takes
 /// ([`crate::is_prey_of`]) within `max(hunt.sight_m, tremor_radius_m)` that it sees within
 /// `hunt.sight_m` or whose tremor reaches it within `tremor_radius_m`; in body order.
-fn interim_prey(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Vec<Track> {
+fn interim_prey(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Vec<Track> {
     let cfg = fauna.config.hunt;
     let pc = fauna.config.predation;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
@@ -1063,7 +1063,7 @@ fn interim_prey(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Opti
 
 /// **The funnel's approached stage**: hunter `a` sets out after prey `prey` (a pack target,
 /// a draw, a patrol's engage); counted once per episode ([`Percept::first`]).
-pub(crate) fn approach(fauna: &mut Fauna, hunter: u64, prey: u64) {
+pub(crate) fn approach(fauna: &mut FaunaCore, hunter: u64, prey: u64) {
     let Some(hf) = fauna.view().animal(hunter).and_then(|a| a.founder) else { return };
     let Some(pf) = fauna.view().animal(prey).and_then(|a| a.founder) else { return };
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
@@ -1079,7 +1079,7 @@ pub(crate) fn funnel_window(config: &FaunaConfig) -> u64 {
 
 /// **The funnel's eaten stage**: hunter `hunter` bites the carcass of a `prey` on `face`;
 /// counted once per carcass and hunter.
-pub(crate) fn eaten(fauna: &mut Fauna, hunter: u64, hf: Founder, prey: usize, face: cubarium_voxel_flora::Site) {
+pub(crate) fn eaten(fauna: &mut FaunaCore, hunter: u64, hf: Founder, prey: usize, face: cubarium_voxel_flora::Site) {
     if prey >= Founder::COUNT {
         return;
     }

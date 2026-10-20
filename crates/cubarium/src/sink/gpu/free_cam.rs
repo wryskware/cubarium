@@ -306,7 +306,8 @@ pub const FREE_RING: usize = 2;
 /// work of the last upload-only walk frame.
 pub struct FreeFlight<M> {
     ring: Option<(cubarium_gpu::wgpu_backend::ReadbackRing, (u32, u32))>,
-    flight: VecDeque<(u64, Instant, M)>,
+    /// Each frame's tag, submit time, whether it drew the mesh primary, and its `M`.
+    flight: VecDeque<(u64, Instant, bool, M)>,
     next: u64,
     /// Set when the last upload-only walk frame's work has finished on the GPU: its
     /// upload slot is free again for the next one.
@@ -420,9 +421,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // A new size: the frames of the old one are dropped (their timings retired).
             let (mut ring, _) = flight.ring.take().unwrap();
             let mut core = self.core.as_mut().map(|(c, _)| c);
+            let mut old = flight.flight.iter().map(|f| f.2).collect::<VecDeque<_>>();
             ring.drain_rows(&self.gpu, |_, _| {
                 if let Some(c) = core.as_deref_mut() {
-                    c.timed_retired(&self.gpu);
+                    c.timed_retired(&self.gpu, old.pop_front().unwrap_or(false));
                 }
             })?;
             flight.flight.clear();
@@ -507,7 +509,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
         flight.next += 1;
-        flight.flight.push_back((tag, at, meta));
+        let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
+        flight.flight.push_back((tag, at, mesh, meta));
         out.submitted = true;
         out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
         Ok(out)
@@ -526,8 +529,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut core = self.core.as_mut().map(|(c, _)| c);
         let pending = &mut flight.flight;
         let mut each = |tag: u64, rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>| {
-            let times = core.as_deref_mut().and_then(|c| c.timed_retired(&gpu));
-            while let Some((t, at, meta)) = pending.pop_front() {
+            let mesh = pending.front().is_some_and(|f| f.2);
+            let times = core.as_deref_mut().and_then(|c| c.timed_retired(&gpu, mesh));
+            while let Some((t, at, _, meta)) = pending.pop_front() {
                 if t == tag {
                     done(meta, rows, times, at.elapsed().as_secs_f64() * 1e3);
                     break;

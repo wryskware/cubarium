@@ -62,7 +62,7 @@
 //! no stand poorer than the ones it remembers.
 
 use crate::controller::Actions;
-use crate::{Fauna, Food, Founder, FounderPhysiology};
+use crate::{FaunaCore, Food, Founder, FounderPhysiology};
 use cubarium_voxel::DT;
 
 /// One body's patch record (session state, not saved).
@@ -131,7 +131,7 @@ pub(crate) fn offer(a: &crate::Animal, phys: &FounderPhysiology, food: Food, per
 /// A bite taken by body `i` (or tried: `stock` may be zero): its offer joins the interval's,
 /// when the body has a patch record. `key` is the stand it came from, if any.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn note_bite(fauna: &mut Fauna, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
+pub(crate) fn note_bite(fauna: &mut FaunaCore, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
     let a = &fauna.animals[i];
     if !a.eating {
         return;
@@ -150,7 +150,7 @@ pub(crate) fn note_bite(fauna: &mut Fauna, i: usize, phys: &FounderPhysiology, f
 /// heuristic (and the reflexes before this one) asked. `Some` replaces them: the walk off
 /// a patch given up. `ring` is the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+pub(crate) fn leave(fauna: &mut FaunaCore, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
     crate::own::Own::run(fauna, i, |o| leave_own(o, actions, ring))
 }
 
@@ -296,7 +296,7 @@ pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring:
     out
 }
 
-impl Fauna {
+impl FaunaCore {
     /// FORAGE-LEAVE's readout per lineage ([`ForageTally`]), indexed by [`Founder::index`].
     pub fn forage_tally(&self) -> [ForageTally; Founder::COUNT] {
         self.forage_tally

@@ -51,7 +51,9 @@ use crate::{
     Animal, Attachment, BirthMode, Clutch, Controller, Founder, MobilityMode, PackMember, PackRecord,
     Percept, Pose, Season, Species,
 };
-use crate::{Fauna, flight};
+use crate::{FaunaCore, flight};
+#[cfg(test)]
+use crate::Fauna;
 
 /// The life stage a placed animal arrives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,7 +194,7 @@ struct Stance {
     perch: Option<crate::Perch>,
 }
 
-impl Fauna {
+impl FaunaCore {
     fn index_of(&self, id: u64) -> Option<usize> {
         self.animals.binary_search_by_key(&id, |a| a.id).ok()
     }
@@ -785,7 +787,7 @@ impl Fauna {
 /// host's centre: a placement reach for the drop-off's picture, not an ecological rate.
 pub(crate) const DROP_OFF_REACH_M: f64 = 1.0;
 
-impl Fauna {
+impl FaunaCore {
     /// **A freed rider steps off beside its host** (Wrysk, 2026-10-09): the nearest face
     /// beside the host where the rider could stand by the edit API's own rule
     /// ([`Fauna::check_spot`]), keeping the host's heading, so the drop-off happens in view

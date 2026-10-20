@@ -63,7 +63,7 @@
 //! - `lead_give_up_bl` 0 turns it off.
 
 use crate::controller::{Actions, Seek};
-use crate::Fauna;
+use crate::FaunaCore;
 use crate::own::{claim, side, Own};
 use cubarium_voxel::DT;
 
@@ -151,7 +151,7 @@ pub(crate) fn lead_spent(fauna: &mut Own<'_>, period_s: f64) -> bool {
         return false;
     }
     r.lead_s = 0.0;
-    claim!(fauna, move |f: &mut Fauna| f.lead_give_ups[founder.index()] += 1);
+    claim!(fauna, move |f: &mut FaunaCore| f.lead_give_ups[founder.index()] += 1);
     true
 }
 
@@ -260,7 +260,7 @@ impl Rove {
 /// the actions: the leg's heading at the heuristic's own pace. `period_s` is the body's
 /// controller period, `ring` the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn search(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
+pub(crate) fn search(fauna: &mut FaunaCore, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
     Own::run(fauna, i, |o| search_own(o, actions, seek, period_s, ring))
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
     let here = (a.pose.x, a.pose.z);
     let half_ticks = tc.search_memory_half_life_s.max(0.0) / DT;
     let leg_m = tc.search_leg_bl * length;
-    let fz: &Fauna = fauna.base.get();
+    let fz: &FaunaCore = fauna.base.get();
     let r = side!(fauna, rove).entry();
     let cell_m = tc.search_cell_bl.max(0.0) * length;
     r.mark(here, cell_m, period_s, 0.0, now, half_ticks, ring);
@@ -327,7 +327,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
             r.leg = Some(Leg { heading, from: here, until: leg_until(now, tc.search_leg_bl, cruise), dropped: true });
             r.blocked = None;
             let leg = r.leg;
-            claim!(fauna, move |f: &mut Fauna| f.lead_give_ups[founder.index()] += 1);
+            claim!(fauna, move |f: &mut FaunaCore| f.lead_give_ups[founder.index()] += 1);
             Some(along(&a, leg, actions))
         }
         Seek::Obstacle => {
@@ -363,7 +363,7 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
 /// Its heuristic, now facing away with nothing ahead, answered with its own search, and the
 /// leg turned it back into the face: a ripple snail in a dead end under an overhang walked
 /// into the face, was turned round and turned back to it for minutes (seed 4, body 322).
-pub(crate) fn turned_back(fauna: &mut Fauna, i: usize, period_s: f64, ring: f64) {
+pub(crate) fn turned_back(fauna: &mut FaunaCore, i: usize, period_s: f64, ring: f64) {
     let tc = fauna.config.teachers;
     let a = fauna.animals[i];
     let length = crate::body_of(&fauna.config, &a).map_or(0.0, |b| b.length_m);
@@ -380,7 +380,7 @@ pub(crate) fn turned_back(fauna: &mut Fauna, i: usize, period_s: f64, ring: f64)
 /// next one turns at least square to it — so a leg never tugs against the layer that
 /// overrode it.
 #[cfg(test)]
-pub(crate) fn overridden(fauna: &mut Fauna, id: u64) {
+pub(crate) fn overridden(fauna: &mut FaunaCore, id: u64) {
     let _ = Own::run_id(fauna, id, overridden_own);
 }
 
@@ -393,7 +393,7 @@ pub(crate) fn overridden_own(fauna: &mut Own<'_>) {
     }
 }
 
-impl Fauna {
+impl FaunaCore {
     /// HUNGRY-SEARCH's readout: what a body's controller said its last answer was for
     /// ([`crate::Controller::seek`]).
     pub fn seek_of(&self, id: u64) -> Seek {

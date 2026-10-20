@@ -12,7 +12,7 @@ use crate::intent::{Fits, Menu, Need, PlaceKind, Subject};
 use crate::manifest::Founder;
 use crate::observe_v3::{Frame, level, proximity};
 use crate::perception::{self, Track, class, posture};
-use crate::{Animal, Fauna};
+use crate::{Animal, FaunaCore};
 
 /// One candidate row's channels, in order. Bearing and proximity are the v3 slot's
 /// ([`crate::V3_ENCODING_RULE`]); `elevation` is the height difference over
@@ -191,7 +191,7 @@ fn mother_of(a: &Animal) -> Option<u64> {
 
 /// The relation of body `o` (id) to `a`: 0 mother, 1 calf (its recorded mother is `a`), 2 kin
 /// of its lineage, 3 other. Recognition of one's own mother and young (§3.5).
-fn relation(fauna: &Fauna, a: &Animal, t: &Track) -> usize {
+fn relation(fauna: &FaunaCore, a: &Animal, t: &Track) -> usize {
     if mother_of(a) == Some(t.id) {
         return 0;
     }
@@ -207,7 +207,7 @@ fn relation(fauna: &Fauna, a: &Animal, t: &Track) -> usize {
 
 /// A body row from its track (`remembered`: kept for the held subject, not in the latest
 /// sensing).
-fn body_row(fauna: &Fauna, a: &Animal, frame: &Frame, t: &Track, range_m: f64, lost_s: f64, own_length: f64, remembered: bool) -> Candidate {
+fn body_row(fauna: &FaunaCore, a: &Animal, frame: &Frame, t: &Track, range_m: f64, lost_s: f64, own_length: f64, remembered: bool) -> Candidate {
     let mut r = [0.0; ROW_WIDTH];
     let age_s = t.age(frame.tick) as f64 * cubarium_voxel::DT;
     let (s, c, d) = frame.toward(t.x, t.z);
@@ -280,14 +280,14 @@ pub(crate) fn place_row(frame: &Frame, a: &Animal, kind: PlaceKind, x: f64, z: f
 
 /// **Body `i`'s candidates** (module note) with its held `subject`: `K` rows from its own
 /// record and its lineage's slots ([`crate::IntentKnobs`]). A plain lineage has none.
-pub fn candidates(fauna: &Fauna, i: usize, founder: Founder, held: Subject) -> Candidates {
+pub fn candidates(fauna: &FaunaCore, i: usize, founder: Founder, held: Subject) -> Candidates {
     let a = &fauna.animals[i];
     candidates_of(fauna, a, fauna.percepts.get(&a.id), founder, held)
 }
 
 /// [`candidates`] for body `a` with its record `rec` as it now stands (FAUNA-PAR: a
 /// decision's own body, [`crate::own`]).
-pub(crate) fn candidates_of(fauna: &Fauna, a: &Animal, rec: Option<&crate::Percept>, founder: Founder, held: Subject) -> Candidates {
+pub(crate) fn candidates_of(fauna: &FaunaCore, a: &Animal, rec: Option<&crate::Percept>, founder: Founder, held: Subject) -> Candidates {
     let manifest = fauna.config.manifest(founder);
     let knobs = fauna.config.founder(founder).intent;
     let (nk, nt, np, nplace) = (manifest.kin_slots, manifest.threat_slots, manifest.prey_slots, manifest.place_slots);
@@ -401,7 +401,7 @@ impl DecisionPrep {
 }
 
 /// Body `i`'s [`DecisionPrep`] (read only).
-pub fn decision_prep(fauna: &Fauna, i: usize, founder: Founder) -> DecisionPrep {
+pub fn decision_prep(fauna: &FaunaCore, i: usize, founder: Founder) -> DecisionPrep {
     let a = &fauna.animals[i];
     let menu = crate::intent::menu_of(founder);
     let knobs = fauna.config.founder(founder).intent;

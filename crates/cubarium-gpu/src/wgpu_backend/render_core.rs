@@ -80,9 +80,30 @@ impl Default for Antialias {
     }
 }
 
+/// What finds the surface each pixel sees (MESH-PRIMARY, `design/render-architecture-2026-10-20.md`
+/// §1.1). Both shade it with the same functions and write the same outputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Primary {
+    /// One DDA ray a pixel, refined 3x3 where the flag pass lists ([`Antialias`]): the
+    /// reference.
+    #[default]
+    Ray,
+    /// The terrain's chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8)
+    /// a pixel, each distinct face texel shaded once and the pixel their coverage-weighted
+    /// mean. Draws terrain alone: the volume's stamped cells are not meshed yet
+    /// (MESH-GLYPHS). Water is the interim: the water pass walks each centre ray to the
+    /// raster's depth, and its 3x3 refine runs over the flag list as on `Ray`.
+    Mesh { samples: u32 },
+}
+
+/// The mesh primary at 4x, the architecture's pick (§1.1).
+pub const MESH_4X: Primary = Primary::Mesh { samples: 4 };
+
 /// What the core draws and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreLook {
+    /// What finds each pixel's surface; `Ray` by default.
+    pub primary: Primary,
     pub edges: EdgeRules,
     /// The volume's stamped plant and animal cells, drawn as the study drew them (their
     /// glyph's front rows on every side): the interim for whatever the plant and animal
@@ -103,11 +124,44 @@ pub struct CoreLook {
     /// entry point rather than at the centre of the face texel it came in through (today's,
     /// where a pixel is a texel): a study switch, off by default.
     pub water_smooth: bool,
+    /// RC-STREAM study: how falling water is drawn (RC-WATER's flat rule by default).
+    pub stream: StreamLook,
+}
+
+/// RC-STREAM (2026-10-20): softer falling-water candidates for Wrysk to pick from, each
+/// keeping today's water colours and streak motion (`shaders/rcore_water.wgsl`, `rcStream*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamLook {
+    /// RC-WATER's carry-over of today's flat rule: each falling cell a box with its own
+    /// opacity, a bright top and skin line, terms by face texel.
+    #[default]
+    Flat,
+    /// A: no box edges. Per cell still, but a run of falling cells along the ray takes one
+    /// cell's opacity (shared faces suppressed); no skin line or bright top; terms per sample.
+    NoEdges,
+    /// B: the falling water as a smooth field (trilinear over the cells' fills, iso 0.5):
+    /// rounded ribbon, opacity by path length, light and Fresnel mirror from its normal.
+    Smooth,
+    /// C: a soft translucent sheet: opacity and tint from the thickness through falling
+    /// water (lighter where thin), streaks only, no face terms.
+    Sheet,
+}
+
+impl StreamLook {
+    fn code(self) -> u32 {
+        match self {
+            Self::Flat => 0,
+            Self::NoEdges => 1,
+            Self::Smooth => 2,
+            Self::Sheet => 3,
+        }
+    }
 }
 
 impl Default for CoreLook {
     fn default() -> Self {
         Self {
+            primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
             life: true,
@@ -116,6 +170,7 @@ impl Default for CoreLook {
             skip: true,
             water: true,
             water_smooth: false,
+            stream: StreamLook::Flat,
         }
     }
 }
@@ -131,7 +186,12 @@ pub struct TileBox {
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
+    /// The primary pass: the ray core's, or the mesh's raster, shade, extra and motion.
     pub primary: f64,
+    /// On [`Primary::Mesh`]: the raster and the main-texel shade inside `primary` (the rest
+    /// is the extra texels and the motion); 0 on `Ray`.
+    pub raster: f64,
+    pub shade: f64,
     /// RC-WATER: the water pass, and the refine of listed pixels whose neighbourhood met water.
     pub water: f64,
     pub flag: f64,
@@ -161,7 +221,7 @@ impl CoreTimes {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 11;
+pub const STAMPS: u32 = 13;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -263,6 +323,21 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
+    /// and what changed in the volume since they were last brought up to date.
+    mesh_pipes: super::mesh_core::MeshPipelines,
+    mesh: Option<super::mesh_core::MeshCore>,
+    mesh_stale: MeshStale,
+}
+
+/// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
+/// brought up to date at the next mesh frame, so the ray primary pays nothing for them.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum MeshStale {
+    #[default]
+    Fresh,
+    Tiles(Vec<TileBox>),
+    All,
 }
 
 const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
@@ -408,6 +483,8 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// drawing ([`Self::fits`]). The life passes' compile with them (WARM-LIFE).
 #[derive(Clone)]
 pub struct CorePipelines {
+    /// The device they were compiled on ([`Gpu::id`]).
+    device: u64,
     world_layout: wgpu::BindGroupLayout,
     spec: [bool; 12],
     primary: wgpu::ComputePipeline,
@@ -429,6 +506,8 @@ pub struct CorePipelines {
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     life: life::LifePipelines,
+    /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`].
+    mesh: super::mesh_core::MeshPipelines,
 }
 
 impl CorePipelines {
@@ -460,12 +539,14 @@ impl CorePipelines {
         self.life.plant_models()
     }
 
-    /// Whether these pipelines draw `renderer`'s world: the same world layout (layouts are
-    /// shared by their entries on a device), the same effect switches, and plants drawn as
-    /// models or not alike.
+    /// Whether these pipelines draw `renderer`'s world: the same device (wgpu numbers
+    /// layouts per instance, so another device's can compare equal), the same world layout
+    /// (layouts are shared by their entries on a device), the same effect switches, and
+    /// plants drawn as models or not alike.
     pub fn fits(&self, renderer: &VoxelRenderer) -> bool {
         let p = renderer.params();
-        self.world_layout == *renderer.world_layout()
+        self.device == renderer.device_id()
+            && self.world_layout == *renderer.world_layout()
             && self.spec == Self::spec_of(&p)
             && self.plant_models() == Self::plant_models_of(&p)
     }
@@ -532,6 +613,7 @@ impl CorePipelines {
             entry(1, storage(F::Rgba16Float, V::D2), CS),
             entry(2, storage_buffer(false), CS),
             entry(3, uniform(false), CS),
+            entry(4, float2d(), CS),
         ]);
         let resolve_layout = layout(gpu, "core resolve", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
         let build1_layout = layout(gpu, "core bricks 1", &[
@@ -547,9 +629,12 @@ impl CorePipelines {
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
         // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        let (primary, refine, life) = std::thread::scope(|s| {
+        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own).
+        let (primary, refine, life, mesh) = std::thread::scope(|s| {
             let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), plant_models);
             let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
+            let mesh_build = || super::mesh_core::MeshPipelines::build(gpu, world_layout, &cam_layout, spec_bits, true);
+            let mesh = std::thread::Builder::new().name("cubarium-core-mesh".into()).spawn_scoped(s, mesh_build);
             let refine = std::thread::Builder::new()
                 .name("cubarium-core-refine".into())
                 .spawn_scoped(s, || {
@@ -574,9 +659,13 @@ impl CorePipelines {
                 Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core life compile panicked")).and_then(|r| r),
                 Err(_) => life_build(),
             };
-            (primary, refine, life)
+            let mesh = match mesh {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core mesh compile panicked")).and_then(|r| r),
+                Err(_) => mesh_build(),
+            };
+            (primary, refine, life, mesh)
         });
-        let (primary, refine, life) = (primary?, refine?, life?);
+        let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
         // RC-WATER's two, side by side as well.
         let (water, refine_water) = std::thread::scope(|s| {
             let refine_water = std::thread::Builder::new()
@@ -642,6 +731,7 @@ impl CorePipelines {
             cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
         });
         Ok(Self {
+            device: gpu.id(),
             world_layout: world_layout.clone(),
             spec: spec_bits,
             primary,
@@ -663,6 +753,7 @@ impl CorePipelines {
             region_layout,
             sky,
             life,
+            mesh,
         })
     }
 }
@@ -679,7 +770,10 @@ impl RenderCore {
     /// need and off the frame path): only the bricks and buffers are made here.
     pub fn with_pipelines(gpu: &Gpu, renderer: &VoxelRenderer, pipes: &CorePipelines) -> Result<Self> {
         let p = renderer.params();
-        ensure!(pipes.fits(renderer), "these render core pipelines were built for another world layout, effect set or plant drawing");
+        ensure!(
+            pipes.device == gpu.id() && pipes.fits(renderer),
+            "these render core pipelines were built for another device, world layout, effect set or plant drawing"
+        );
         renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
@@ -704,6 +798,7 @@ impl RenderCore {
             build2_layout,
             region_layout,
             sky: sky_pipes,
+            mesh: mesh_pipes,
             ..
         } = pipes.clone();
         let sky = sky::CoreSky::new(gpu, &sky_pipes);
@@ -799,6 +894,9 @@ impl RenderCore {
             prev_view_proj: None,
             sky,
             sky_look: SkyLook::default(),
+            mesh_pipes,
+            mesh: None,
+            mesh_stale: MeshStale::Fresh,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -806,6 +904,7 @@ impl RenderCore {
 
     /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
     pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
+        self.mesh_stale_under(None);
         let all = self.bricks.dims1;
         self.patch(gpu, &[((0, 0, 0), all)])
     }
@@ -815,8 +914,24 @@ impl RenderCore {
     /// rebuild everything.
     pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
         match self.tile_regions(tiles) {
-            Some(regions) => self.patch(gpu, &regions),
+            Some(regions) => {
+                self.mesh_stale_under(Some(tiles));
+                self.patch(gpu, &regions)
+            }
             None => self.rebuild_bricks(gpu),
+        }
+    }
+
+    /// The mesh primary's chunks under `tiles` (`None`: all) are behind the cells.
+    fn mesh_stale_under(&mut self, tiles: Option<&[TileBox]>) {
+        if self.mesh.is_none() {
+            return;
+        }
+        match (tiles, &mut self.mesh_stale) {
+            (None, stale) => *stale = MeshStale::All,
+            (Some(_), MeshStale::All) => {}
+            (Some(tiles), MeshStale::Tiles(t)) => t.extend_from_slice(tiles),
+            (Some(tiles), stale) => *stale = MeshStale::Tiles(tiles.to_vec()),
         }
     }
 
@@ -918,6 +1033,33 @@ impl RenderCore {
         }
     }
 
+    /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
+    /// up to what the volume holds since the bricks last changed.
+    fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
+        if self.mesh.is_none() {
+            let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+            self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, self.mesh_pipes.clone())?);
+            self.mesh_stale = MeshStale::Fresh;
+            return Ok(());
+        }
+        let mesh = self.mesh.as_mut().unwrap();
+        match std::mem::take(&mut self.mesh_stale) {
+            MeshStale::Fresh => {}
+            MeshStale::Tiles(tiles) => {
+                mesh.update_tiles_here(gpu, &tiles)?;
+            }
+            MeshStale::All => {
+                mesh.refresh(gpu)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
+    pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
+        self.mesh.as_ref()
+    }
+
     /// What the sky passes draw from the next frame on ([`sky`]).
     pub fn set_sky(&mut self, look: SkyLook) {
         self.sky_look = look;
@@ -993,6 +1135,7 @@ impl RenderCore {
             (1, tv(&final_)),
             (2, list.as_entire_binding()),
             (3, self.post_buffer.as_entire_binding()),
+            (4, tv(&water)),
         ]);
         let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
         self.targets = Some(Targets {
@@ -1058,8 +1201,19 @@ impl RenderCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         let rebuilt = self.ensure_targets(gpu, size);
+        let mesh_samples = match look.primary {
+            Primary::Ray => None,
+            Primary::Mesh { samples } => {
+                ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+                Some(samples)
+            }
+        };
+        if mesh_samples.is_some() {
+            self.bring_meshes_up(gpu, renderer)?;
+        }
+        // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {
-            Antialias::Everywhere { samples } => samples.max(1) | 1,
+            Antialias::Everywhere { samples } if mesh_samples.is_none() => samples.max(1) | 1,
             _ => 1,
         };
         let top = view.visible_top(self.world_size.1);
@@ -1102,7 +1256,7 @@ impl RenderCore {
         for x in [haze_start, by_distance, 0.0, 0.0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [look.water as u32, look.water_smooth as u32, 0, 0] {
+        for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
@@ -1110,7 +1264,10 @@ impl RenderCore {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
             _ => (1.0, 0.0),
         };
-        let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        // On the mesh, the flag pass keeps the mesh's antialiased colour where the centre ray
+        // met no water.
+        let keep_mesh = if mesh_samples.is_some() { 1.0f32 } else { 0.0 };
+        let post: Vec<u8> = [threshold, adaptive, keep_mesh, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
         if sky.on {
             let t = self.targets.as_ref().unwrap();
@@ -1131,7 +1288,24 @@ impl RenderCore {
             None => (&self.primary, &self.refine, None),
         };
         stamp(encoder, 0);
-        {
+        if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
+            // MESH-PRIMARY: the meshes rastered into the core's own targets.
+            let out = super::mesh_core::CoreTargets {
+                centre: &t.colour.view,
+                depth: &t.depth.view,
+                surface: &t.surface.view,
+                motion: &t.motion.view,
+                final_: &t.final_.view,
+            };
+            let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
+                1 => stamp(e, 11),
+                2 => stamp(e, 12),
+                _ => {}
+            };
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, &inner)?;
+        } else {
+            stamp(encoder, 11);
+            stamp(encoder, 12);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core primary"),
                 timestamp_writes: None,
@@ -1168,7 +1342,8 @@ impl RenderCore {
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 3);
-        {
+        // The mesh's samples antialias the dry pixels: no ray refine.
+        if mesh_samples.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core refine"),
                 timestamp_writes: None,
@@ -1251,6 +1426,7 @@ impl RenderCore {
         look: CoreLook,
         size: (u32, u32),
     ) -> Result<(Vec<u8>, Option<CoreTimes>)> {
+        let mesh = matches!(look.primary, Primary::Mesh { .. });
         let mut encoder = gpu.encoder("render core");
         let frame = self.timing.begin(gpu, STAMPS);
         self.record(gpu, &mut encoder, renderer, view, look, size, frame.as_ref())?;
@@ -1285,6 +1461,8 @@ impl RenderCore {
             let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
             CoreTimes {
                 primary: ms(0, 1),
+                raster: if mesh { ms(0, 11) } else { 0.0 },
+                shade: if mesh { ms(11, 12) } else { 0.0 },
                 water: ms(1, 2),
                 flag: ms(2, 3),
                 refine: ms(3, 4),
@@ -1421,8 +1599,14 @@ impl RenderCore {
     pub fn record_tiles(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
         match tiles.and_then(|t| self.tile_regions(t)) {
-            Some(regions) => self.encode_patch(gpu, encoder, &regions),
-            None => self.encode_patch(gpu, encoder, &all),
+            Some(regions) => {
+                self.mesh_stale_under(tiles);
+                self.encode_patch(gpu, encoder, &regions)
+            }
+            None => {
+                self.mesh_stale_under(None);
+                self.encode_patch(gpu, encoder, &all)
+            }
         }
     }
 
@@ -1452,15 +1636,18 @@ impl RenderCore {
         }
     }
 
-    /// The oldest [`Self::record_timed`] frame has finished: its passes' GPU times, when the
-    /// device stamps them (`refined` is not read back on this path: 0).
-    pub fn timed_retired(&mut self, gpu: &Gpu) -> Option<CoreTimes> {
+    /// The oldest [`Self::record_timed`] frame (drawn with the mesh primary when `mesh`) has
+    /// finished: its passes' GPU times, when the device stamps them (`refined` is not read
+    /// back on this path: 0).
+    pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
         self.timing.retire();
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         self.timing.stamps().map(|t| {
             let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
             CoreTimes {
                 primary: ms(0, 1),
+                raster: if mesh { ms(0, 11) } else { 0.0 },
+                shade: if mesh { ms(11, 12) } else { 0.0 },
                 water: ms(1, 2),
                 flag: ms(2, 3),
                 refine: ms(3, 4),

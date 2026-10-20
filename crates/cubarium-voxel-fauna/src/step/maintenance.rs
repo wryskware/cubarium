@@ -10,32 +10,12 @@ use super::*;
 /// of it came out of the body — the body's share is the structural loss a founder's
 /// `Self` channel reports, and it is internal tissue loss, not a fictitious injury
 /// model.
-pub(super) fn respire(fauna: &mut Fauna, i: usize, want: f64, kind: Respiration) -> (f64, f64) {
-    if !(want > 0.0) {
+pub(super) fn respire(fauna: &mut FaunaCore, i: usize, want: f64, kind: Respiration) -> (f64, f64) {
+    let Some((out, from_body)) = respire_body(&fauna.config, &mut fauna.animals[i], want) else {
         return (0.0, 0.0);
-    }
-    let brood_share = if fauna.animals[i].reproduction.brood > 0.0 {
-        body::effective_config(&fauna.config, &fauna.animals[i]).reproduction.brood_share
-    } else {
-        0.0
     };
-    let a = &mut fauna.animals[i];
-    let reserve_before = a.reserve;
-    let (out, from_body) = withdraw(a, want);
     let paid = out.organic;
-    if !(paid > 0.0) {
-        return (0.0, 0.0);
-    }
-    // The brood pays its share of what the reserve respired (D1b): the κ-rule splits net
-    // income, so the soma's share of upkeep is not charged to the eggs.
-    if brood_share > 0.0 {
-        a.reproduction.brood =
-            (a.reproduction.brood - brood_share * (reserve_before - a.reserve)).max(0.0);
-    }
-    // The mineral that organic matter held is shed to the gut, so a body's mineral stays
-    // in proportion to its tissue instead of banking for life; the energy leaves as heat.
-    a.gut.mineral += out.mineral;
-    let founder = a.founder;
+    let founder = fauna.animals[i].founder;
     book_respired(fauna, paid, kind);
     fauna.ledger.heat_out += out.energy;
     // The balance measures' spend by lineage (counters only).
@@ -47,6 +27,37 @@ pub(super) fn respire(fauna: &mut Fauna, i: usize, want: f64, kind: Respiration)
         }
     }
     (paid, from_body)
+}
+
+/// ECS-S1b: [`respire`]'s **body side**, on the body alone (so a component-mode stage can
+/// run it in parallel and book the rest in id order): what left and the structure's share of
+/// it, `None` when nothing was paid. The ledger side (the respiration and its split, the
+/// heat, the lineage's spend) is the caller's.
+pub(super) fn respire_body(config: &crate::FaunaConfig, a: &mut Animal, want: f64) -> Option<(Taken, f64)> {
+    if !(want > 0.0) {
+        return None;
+    }
+    let brood_share = if a.reproduction.brood > 0.0 {
+        body::effective_config(config, a).reproduction.brood_share
+    } else {
+        0.0
+    };
+    let reserve_before = a.reserve;
+    let (out, from_body) = withdraw(a, want);
+    let paid = out.organic;
+    if !(paid > 0.0) {
+        return None;
+    }
+    // The brood pays its share of what the reserve respired (D1b): the κ-rule splits net
+    // income, so the soma's share of upkeep is not charged to the eggs.
+    if brood_share > 0.0 {
+        a.reproduction.brood =
+            (a.reproduction.brood - brood_share * (reserve_before - a.reserve)).max(0.0);
+    }
+    // The mineral that organic matter held is shed to the gut, so a body's mineral stays
+    // in proportion to its tissue instead of banking for life; the energy leaves as heat.
+    a.gut.mineral += out.mineral;
+    Some((out, from_body))
 }
 
 /// **Organic matter out of a body**, the one pro-rata rule respiration and a parasite's
@@ -126,7 +137,7 @@ pub(super) fn take_fuel(a: &mut Animal, want: f64) -> Taken {
 }
 
 /// A reduced config cap returns excess fuel as digestion heat, conserving all stocks.
-pub(crate) fn cap_fuel(fauna: &mut Fauna, i: usize) {
+pub(crate) fn cap_fuel(fauna: &mut FaunaCore, i: usize) {
     let cap =
         body::effective_config(&fauna.config, &fauna.animals[i]).fuel_cap * fauna.animals[i].body;
     let excess = (fauna.animals[i].fuel - cap).max(0.0);
@@ -166,7 +177,7 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
 /// upkeep's is. Nothing protects the host: one drained below `body_min` starves as any other.
-pub(super) fn drain_riders(fauna: &mut Fauna) {
+pub(super) fn drain_riders(fauna: &mut FaunaCore) {
     let day = fauna.config.life.ecological_day_s;
     if !(day > 0.0) || !(fauna.config.parasite_take_body_per_day > 0.0) {
         return;
@@ -219,7 +230,7 @@ pub(super) fn drain_riders(fauna: &mut Fauna) {
 /// ([`crate::host_bears`]), whatever its size. One that outgrew its host below its detach
 /// size then looks for a host that bears it (LJ-HOSTSWITCH, [`seek_hosts`]) while
 /// `parasite_switch` is on.
-pub(super) fn drop_off_grown(fauna: &mut Fauna, view: &VoxelView<'_>) {
+pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     let fraction = fauna.config.parasite_detach_body_fraction;
     let give_up = cubarium_voxel::ticks_at_least_one(fauna.config.parasite_switch_give_up_s);
     for r in 0..fauna.animals.len() {
@@ -252,7 +263,7 @@ pub(super) fn drop_off_grown(fauna: &mut Fauna, view: &VoxelView<'_>) {
 /// rule, [`bearing_host`] — onto its back as a hatchling does. One at or past its detach
 /// size needs none and stops looking; one past its give-up tick goes on free. The walk to a
 /// host farther off is its heuristic's ([`host_seek`]).
-pub(super) fn seek_hosts(fauna: &mut Fauna, view: &VoxelView<'_>) {
+pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     if fauna.host_quests.is_empty() {
         return;
     }
@@ -311,7 +322,7 @@ pub(super) fn seek_hosts(fauna: &mut Fauna, view: &VoxelView<'_>) {
 /// `parasite_switch_radius_m` ([`bearing_host`]); `None` when it is not looking or none is
 /// in reach, and its heuristic goes on (a lanternjaw is fast: it runs a host down rather
 /// than waiting for one to pass, and hunts meanwhile when none is near).
-pub(super) fn host_seek(fauna: &Fauna, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+pub(super) fn host_seek(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
     let a = &fauna.animals[i];
     if a.attached.is_some() || !fauna.host_quests.contains_key(&a.id) {
         return None;
@@ -326,7 +337,7 @@ pub(super) fn host_seek(fauna: &Fauna, i: usize, view: &VoxelView<'_>) -> Option
 /// After the act: **every rider is carried** to its host's place (§2) — the host's face,
 /// and the host's pose as its anchor on the host's back — so a rider crosses a seam, a
 /// ledge or a wall exactly as its host did.
-pub(super) fn carry_riders(fauna: &mut Fauna) {
+pub(super) fn carry_riders(fauna: &mut FaunaCore) {
     for r in 0..fauna.animals.len() {
         let Some(hold) = fauna.animals[r].attached else {
             continue;
@@ -343,7 +354,7 @@ pub(super) fn carry_riders(fauna: &mut Fauna) {
 
 /// One respiration on the boundary: the total and its one split, the same addend at the
 /// same point, so the three splits sum to the total to the bit.
-pub(super) fn book_respired(fauna: &mut Fauna, paid: f64, kind: Respiration) {
+pub(super) fn book_respired(fauna: &mut FaunaCore, paid: f64, kind: Respiration) {
     fauna.ledger.respired_out += paid;
     match kind {
         Respiration::Maintenance => fauna.ledger.respired_maintenance_out += paid,
@@ -358,7 +369,7 @@ pub(super) fn book_respired(fauna: &mut Fauna, paid: f64, kind: Respiration) {
 
 /// The provisioning loss (roster R3, [`crate::pack`]): `organic` respired and `energy`
 /// out as heat.
-pub(crate) fn book_provision_loss(fauna: &mut Fauna, organic: f64, energy: f64) {
+pub(crate) fn book_provision_loss(fauna: &mut FaunaCore, organic: f64, energy: f64) {
     if organic > 0.0 {
         book_respired(fauna, organic, Respiration::Provision);
     }
@@ -369,7 +380,7 @@ pub(crate) fn book_provision_loss(fauna: &mut Fauna, organic: f64, energy: f64) 
 /// (30 s) empties its gut
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
-pub(super) fn void_guts(fauna: &mut Fauna, flora: &mut Flora) {
+pub(super) fn void_guts(fauna: &mut FaunaCore, flora: &mut Flora) {
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.life.gut_void_s);
     for i in 0..fauna.animals.len() {
         let a = &mut fauna.animals[i];
@@ -387,7 +398,7 @@ pub(super) fn void_guts(fauna: &mut Fauna, flora: &mut Flora) {
 /// world's rain rate (`rain`, m/s; the weather's one rate, what the plants read too) at or
 /// over its [`crate::Flight::rain_ground_m_per_s`], and off once the rain is under that
 /// less [`crate::Flight::rain_ground_hysteresis_m_per_s`] or has stopped.
-pub(super) fn rain_latch(fauna: &mut Fauna, rain: f64) {
+pub(super) fn rain_latch(fauna: &mut FaunaCore, rain: f64) {
     for k in 0..fauna.animals.len() {
         let Some(founder) = fauna.animals[k].founder else {
             continue;
@@ -424,7 +435,7 @@ pub(super) fn rain_latch(fauna: &mut Fauna, rain: f64) {
 /// only at a full event, where the intake is. A body that falls asleep drops its held
 /// actions, so waking does not replay a stale stride; heuristic bodies carry no lineage
 /// and never sleep. A recovery is dropped by a sleep that outlasts it.
-pub(super) fn circadian(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, clock_on: bool, daylight: f64) {
+pub(super) fn circadian(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, clock_on: bool, daylight: f64) {
     let downpour = view.weather.mode == cubarium_voxel::weather::RainMode::Downpour;
     let life = fauna.config.life;
     let v = view.config.voxel_m;
@@ -674,7 +685,7 @@ pub(super) fn circadian(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_v
 /// **A heuristic's rest request** when its rhythm would put it to rest (CONTRACTS): stay up
 /// while a pack adult must walk home to its den, or a glider under its own heuristic has a
 /// better roost in reach (unless in a downpour or already asleep); else no request.
-pub(super) fn heuristic_rest_ask(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, downpour: bool) -> crate::RestAsk {
+pub(super) fn heuristic_rest_ask(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, downpour: bool) -> crate::RestAsk {
     let founder = fauna.animals[i].founder.expect("a founder");
     let phys = *fauna.config.founder(founder);
     // CALLS-REST step 5: a heuristic body looks for a bed with no hunter scent first.
@@ -699,7 +710,7 @@ pub(super) fn heuristic_rest_ask(fauna: &mut Fauna, i: usize, view: &VoxelView<'
 /// not its hour, or, a leaning ([`crate::Activity::Leaning`]), it is in a rest bout. The
 /// circadian stage settles the bout first each tick; the reflexes that send a body to its
 /// rest (the roost, the den, a flyer's descent) read this.
-pub(crate) fn off_phase(fauna: &Fauna, i: usize, clock_on: bool, daylight: f64) -> bool {
+pub(crate) fn off_phase(fauna: &FaunaCore, i: usize, clock_on: bool, daylight: f64) -> bool {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else {
         return false;
@@ -730,7 +741,7 @@ pub(super) fn bout_kind_now(a: &Animal, phys: &crate::FounderPhysiology, nursing
 /// **The full event** (repair 2 item 3): an eating body whose stomach has reached
 /// `full_tolerance · K` stops wanting food, and its bout is booked as a meal of its kind
 /// with its duration. Called wherever food enters a stomach.
-pub(crate) fn settle_full(fauna: &mut Fauna, i: usize) {
+pub(crate) fn settle_full(fauna: &mut FaunaCore, i: usize) {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else {
         return;
@@ -753,7 +764,7 @@ pub(crate) fn settle_full(fauna: &mut Fauna, i: usize) {
 }
 
 /// Raw food into a body's stomach, booked swallowed, then the full event.
-pub(crate) fn swallow(fauna: &mut Fauna, i: usize, food: Food, t: Taken) {
+pub(crate) fn swallow(fauna: &mut FaunaCore, i: usize, food: Food, t: Taken) {
     let p = &mut fauna.animals[i].stomach.pools[food.index()];
     p.organic += t.organic;
     p.mineral += t.mineral;
@@ -824,7 +835,7 @@ pub(super) fn gut_bite(a: &Animal, phys: &crate::FounderPhysiology, food: Food, 
 /// into the reserve as far as its mineral funds it, the undigested share to egesta, the
 /// unfunded share to fuel and its overflow respired; what is not digested stays in the stomach. No mineral is
 /// invented.
-pub(super) fn digest(fauna: &mut Fauna) {
+pub(super) fn digest(fauna: &mut FaunaCore) {
     for i in 0..fauna.animals.len() {
         let a = &fauna.animals[i];
         let Some(f) = a.founder else {
@@ -891,7 +902,7 @@ pub(super) fn digest(fauna: &mut Fauna) {
     }
 }
 
-pub(super) fn maintenance(fauna: &mut Fauna) {
+pub(super) fn maintenance(fauna: &mut FaunaCore) {
     for i in 0..fauna.animals.len() {
         // A founder body pays upkeep under its own physiology's rate.
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
@@ -930,12 +941,24 @@ pub(super) fn maintenance(fauna: &mut Fauna) {
 /// Step 2: **healing** (predation §2.4). A wound heals at [`crate::PredationConfig::wound_heal_per_s`],
 /// each unit costing [`crate::PredationConfig::heal_cost`] × its body out of the **reserve** alone: a body
 /// whose reserve cannot pay heals only as far as it can, and a starving one not at all.
-pub(super) fn heal(fauna: &mut Fauna) {
-    let cfg = fauna.config.predation;
-    for i in 0..fauna.animals.len() {
-        let a = &fauna.animals[i];
+///
+/// **ECS-S1b's template port, in component mode** (design/fauna-ecs-plan-2026-10-19.md §2):
+/// 1. enter component mode (`to_components`: the roster scattered into the bodies if it is
+///    ahead);
+/// 2. one pass over the bodies ([`Bodies::each_body`], `par_iter_mut` with `threads > 1`):
+///    each body heals itself from its own state and the frozen config, and hands what the
+///    shared ledger needs to the apply ([`Healed`]);
+/// 3. the serial apply, in id order: the respiration, its heat and the lineage's healing
+///    booked in the order the roster loop booked them, so the folds are today's to the bit.
+///
+/// The driver goes back to roster mode after it (`to_roster`, in `begin`).
+pub(super) fn heal(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    let cfg = config.predation;
+    let healed = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Healed>| {
         if !(a.wound > 0.0) || !(a.reserve > 0.0) || !(a.body > 0.0) {
-            continue;
+            return;
         }
         let unit = cfg.heal_cost * a.body;
         let mut healed = a.wound.min(cfg.wound_heal_per_s * DT);
@@ -943,24 +966,38 @@ pub(super) fn heal(fauna: &mut Fauna) {
             healed = a.reserve / unit;
         }
         if !(healed > 0.0) {
-            continue;
+            return;
         }
-        let (paid, _) = respire(fauna, i, healed * unit, Respiration::Heal);
-        if !(paid > 0.0) && unit > 0.0 {
-            continue;
+        let paid = respire_body(config, a, healed * unit);
+        if paid.is_none() && unit > 0.0 {
+            return;
         }
-        let a = &mut fauna.animals[i];
         a.wound = (a.wound - healed).max(0.0);
-        if let Some(f) = a.founder {
-            fauna.ledger.healed_by_founder[f.index()] += healed;
+        out.push(Healed { paid, healed, founder: a.founder });
+    });
+    for (_, h) in healed {
+        if let Some((out, _)) = h.paid {
+            book_respired(fauna, out.organic, Respiration::Heal);
+            fauna.ledger.heat_out += out.energy;
+        }
+        if let Some(f) = h.founder {
+            fauna.ledger.healed_by_founder[f.index()] += h.healed;
         }
     }
+}
+
+/// One body's healing, for [`heal`]'s serial apply: what its respiration paid (none when the
+/// cost was nothing), how much wound it healed, and its lineage.
+pub(super) struct Healed {
+    paid: Option<(Taken, f64)>,
+    healed: f64,
+    founder: Option<crate::Founder>,
 }
 
 /// Step 2: a **dormant egg's upkeep** (predation §2.13): [`crate::PredationConfig::egg_upkeep_per_s`] of
 /// its own organic matter, respired with the energy at its own density; its mineral stays
 /// in the egg.
-pub(super) fn egg_upkeep(fauna: &mut Fauna) {
+pub(super) fn egg_upkeep(fauna: &mut FaunaCore) {
     let upkeep = fauna.config.predation.egg_upkeep_per_s;
     for k in 0..fauna.clutches.len() {
         let c = &mut fauna.clutches[k];
@@ -986,7 +1023,7 @@ pub(super) fn egg_upkeep(fauna: &mut Fauna) {
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
 /// directly any more: it goes to the reserve ([`assimilate`]), and this is the only way
 /// in to the body.
-pub(super) fn grow(fauna: &mut Fauna) -> Vec<u64> {
+pub(super) fn grow(fauna: &mut FaunaCore) -> Vec<u64> {
     let mut matured = Vec::new();
     for i in 0..fauna.animals.len() {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
@@ -1036,7 +1073,7 @@ pub(super) fn grow(fauna: &mut Fauna) -> Vec<u64> {
 /// Candidates still to be judged are not established yet; one that stays counts for the
 /// candidates after it, so the order of a tick's arrivals cannot overfill a group.
 pub(super) fn disperse(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     candidates: &[u64],
@@ -1155,7 +1192,7 @@ pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
 /// [`SpeciesConfig::n_pool_half_life_s`] and is held to [`SpeciesConfig::n_pool_cap`] ×
 /// `n_tissue` × body; the decayed and overflowing N (deaminated: its N leaves as urea) goes
 /// to the gut and out with the next void as dung. Mineral only moves.
-pub(super) fn n_pool_step(fauna: &mut Fauna) {
+pub(super) fn n_pool_step(fauna: &mut FaunaCore) {
     for i in 0..fauna.animals.len() {
         if !(fauna.animals[i].n_pool > 0.0) {
             continue;

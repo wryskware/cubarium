@@ -263,7 +263,8 @@ fn switch_scene(seed: u64, stall_s: f64) -> (World, Flora, Fauna, u64, u64) {
     let stall = cubarium_voxel::ticks_at_least_one(stall_s);
     fauna.tick += stall + 1;
     let now = fauna.tick;
-    let p = fauna.pack_mut(fauna.packs()[0].id).unwrap();
+    let pack = fauna.packs()[0].id;
+    let p = fauna.pack_mut(pack).unwrap();
     p.chase_progress_tick = now - stall - 1;
     (world, flora, fauna, m, a)
 }

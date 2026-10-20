@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use super::camera::{CoreCamera, CoreView, PITCH_MAX, PITCH_MIN, Vec3, ZOOM_MAX, ZOOM_MIN};
-use super::{Antialias, CoreLook, HazeRule, RenderCore, SkyLook, TileBox};
+use super::{Antialias, CoreLook, HazeRule, RenderCore, SkyLook, StreamLook, TileBox};
 use crate::target::Headless;
 use crate::voxel::{
     PART_ANIMAL_INTERIM, PART_CROWN, PART_CROWN_HEART, PART_FLOOR_MARK, PART_LOG, PART_SPROUT,
@@ -1331,6 +1331,57 @@ mod sky_tests;
 
 // RC-LIFE's animal and plant passes (LIFE-TESTS).
 mod life;
+
+// --- RC-STREAM: the falling-water looks ------------------------------------------------------
+
+fn water(s: &mut Scene, x: u32, y: u32, z: u32, free: f32) {
+    s.cells[idx(x, y, z)] = VoxelTexel::pack(0, 0, free, false, 0.0, 0);
+}
+
+/// The falling-water looks change falling water and nothing else: a deep pool (a full layer
+/// under a quarter one, so no cell of it falls and none lies on the ground) draws the same
+/// under every look; a falls (quarter-fill cells stacked over open air) draws differently
+/// under each candidate than under RC-WATER's flat rule.
+#[test]
+fn stream_looks_change_only_falling_water() {
+    let Some(mut rig) = rig() else { return };
+    let mut pool = Scene::empty().floor();
+    for z in 8..16 {
+        for x in 8..20 {
+            water(&mut pool, x, 2, z, 1.0);
+            water(&mut pool, x, 3, z, 0.25);
+        }
+    }
+    let mut falls = Scene::empty().floor();
+    for z in 10..13 {
+        for x in 18..21 {
+            for y in 3..14 {
+                water(&mut falls, x, y, z, 0.25);
+            }
+        }
+    }
+    let views = [
+        CoreCamera::perspective([19.5, 8.0, 11.5], 30.0, 10.0, 40.0, 30.0).view(PIC),
+        CoreCamera::perspective([14.0, 3.0, 12.0], 200.0, 35.0, 40.0, 40.0).view(PIC),
+    ];
+    let candidates = [StreamLook::NoEdges, StreamLook::Smooth, StreamLook::Sheet];
+    for (name, scene, same) in [("pool", &pool, true), ("falls", &falls, false)] {
+        rig.load(scene);
+        let mut core = rig.core();
+        for (i, view) in views.iter().enumerate() {
+            let flat = rig.shot(&mut core, view, plain()).rgba;
+            for stream in candidates {
+                let shot = rig.shot(&mut core, view, CoreLook { stream, ..plain() }).rgba;
+                if same {
+                    assert_eq!(shot, flat, "{name} view {i}: {stream:?} changed water that does not fall");
+                } else {
+                    assert_ne!(shot, flat, "{name} view {i}: {stream:?} drew the falls as the flat rule does");
+                }
+            }
+        }
+    }
+    rig.no_errors();
+}
 
 // RC-WATER's water (WATER-TESTS).
 mod water;

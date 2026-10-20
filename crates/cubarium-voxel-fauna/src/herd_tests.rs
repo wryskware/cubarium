@@ -684,10 +684,11 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         });
         members.push(id);
     }
+    let den = animal(&f, grazer).site;
     f.packs.push(crate::PackRecord {
         id: pack_id,
         lineage: VH,
-        den: animal(&f, grazer).site,
+        den,
         breeder: Some(members[0]),
         den_choice: None,
         last_litter_tick: None,

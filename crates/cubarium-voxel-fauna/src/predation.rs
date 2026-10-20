@@ -311,7 +311,7 @@ pub fn hatch_draw(chance: f64, seed: u64, egg_serial: u64, dusk_tick: u64) -> bo
 /// carcass record. A prey already gone — killed by an earlier hit this tick — is left
 /// alone, so it dies once.
 pub fn apply_hit(
-    fauna: &mut crate::Fauna,
+    fauna: &mut crate::FaunaCore,
     flora: &mut cubarium_voxel_flora::Flora,
     prey: u64,
     damage: f64,

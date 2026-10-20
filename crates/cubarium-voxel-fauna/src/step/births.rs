@@ -42,7 +42,7 @@ use super::*;
 /// its lineage from that lineage's registered [`crate::ControllerFactory`] — never the
 /// parent's instance, which would mean two bodies sharing one memory. A lineage with no
 /// factory registered breeds resting bodies, which is the pre-existing behaviour.
-pub(super) fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
+pub(super) fn reproduce(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
     if !fauna.births_enabled {
         // COLONY C2: the anchored bodies return for their own phase and the deaths. A colony
         // is a living body, so its phase (takes, brood, top-up, turnover, defence, abscond)
@@ -136,7 +136,7 @@ pub(super) fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flo
 /// back to zero on any tick that is not. A body already gestating is not accumulating a
 /// *second* offspring's hold, so its counter stands still.
 pub(super) fn advance_eligibility(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
@@ -164,7 +164,7 @@ pub(super) fn advance_eligibility(
 /// One gestating body's tick: open an escrow when the hold has elapsed, pay this tick's
 /// instalment, and hand back the newborn at term. `None` on every other tick.
 pub(super) fn gestate(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
@@ -318,7 +318,7 @@ pub(super) fn gestate(
 
 /// [`Fauna::whelp`] (PUP's scenario control): a litter of `young` born now at pack `pack`'s den,
 /// paid out of its breeder's reserve at the lineage's package per pup.
-pub(crate) fn whelp(fauna: &mut Fauna, view: &VoxelView<'_>, pack: u64, young: u32) -> Result<Vec<u64>, String> {
+pub(crate) fn whelp(fauna: &mut FaunaCore, view: &VoxelView<'_>, pack: u64, young: u32) -> Result<Vec<u64>, String> {
     let rec = fauna.pack(pack).ok_or_else(|| format!("no pack {pack}"))?;
     let (den, breeder) = (rec.den, rec.breeder.ok_or("the pack has no breeder")?);
     let i = fauna.animals.iter().position(|a| a.id == breeder).ok_or("the breeder is gone")?;
@@ -377,7 +377,7 @@ pub(crate) fn whelp(fauna: &mut Fauna, view: &VoxelView<'_>, pack: u64, young: u
 
 /// The breeding season a body's conceptions count against (LIFE-HISTORY): its pack's for a
 /// pack member, its own otherwise.
-pub(super) fn season_of(fauna: &Fauna, i: usize) -> crate::Season {
+pub(super) fn season_of(fauna: &FaunaCore, i: usize) -> crate::Season {
     let a = &fauna.animals[i];
     match a.pack.and_then(|m| fauna.pack(m.pack)) {
         Some(p) => p.season,
@@ -386,7 +386,7 @@ pub(super) fn season_of(fauna: &Fauna, i: usize) -> crate::Season {
 }
 
 /// Count one conception in `year` against [`season_of`]'s season.
-pub(super) fn count_season(fauna: &mut Fauna, i: usize, year: i64) {
+pub(super) fn count_season(fauna: &mut FaunaCore, i: usize, year: i64) {
     match fauna.animals[i].pack.map(|m| m.pack) {
         Some(pack) if fauna.pack(pack).is_some() => {
             if let Some(p) = fauna.pack_mut(pack) {
@@ -421,7 +421,7 @@ pub(super) const DOMAIN_LITTER: u64 = 0x11_77E2;
 /// its cap or more, and with `litter_by_condition` the litter is not drawn but follows that
 /// condition, 1 to `litter_size_max` ([`Pack::litter_by_condition`]); with funds for none,
 /// it waits.
-pub(super) fn litter_size(fauna: &Fauna, i: usize, sc: &SpeciesConfig, rule: &crate::Reproduction, seed: u64) -> Litter {
+pub(super) fn litter_size(fauna: &FaunaCore, i: usize, sc: &SpeciesConfig, rule: &crate::Reproduction, seed: u64) -> Litter {
     let a = &fauna.animals[i];
     let Some(t) = a.founder.and_then(|f| fauna.config.founder(f).pack) else {
         return if rule.young_per_birth > 1 {
@@ -476,7 +476,7 @@ pub(super) fn litter_size(fauna: &Fauna, i: usize, sc: &SpeciesConfig, rule: &cr
 /// organic matter as its reserve and all of its mineral and energy, booked born. The one
 /// construction a gestation's term and an egg's hatching share.
 pub(crate) fn newborn(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     (species, founder): (crate::Species, Option<crate::Founder>),
     (site, pose): (Site, crate::Pose),
     body_min: f64,
@@ -581,7 +581,7 @@ mod birth_accounting_tests {
 /// respired with the energy that was in it, the mineral it held is shed to the parent's
 /// gut by the same fraction, and everything else — organic matter, mineral, the rest of
 /// the energy — goes back to the parent.
-pub(super) fn fail_gestation(fauna: &mut Fauna, i: usize, rule: &crate::Reproduction) {
+pub(super) fn fail_gestation(fauna: &mut FaunaCore, i: usize, rule: &crate::Reproduction) {
     let Some(e) = fauna.animals[i].reproduction.escrow.take() else {
         return;
     };
@@ -613,7 +613,7 @@ pub(super) fn fail_gestation(fauna: &mut Fauna, i: usize, rule: &crate::Reproduc
 /// face and the face no longer holds its egg-site rule (the litter eaten or washed off). The
 /// body then waits out its retry, as a refused layer does; at its next laying the crowd
 /// refuses it again and it looks again.
-pub(super) fn end_nest_trip(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction) {
+pub(super) fn end_nest_trip(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction) {
     let a = &fauna.animals[i];
     let Some(trip) = fauna.nest_trips.get(&a.id).copied() else { return };
     let Some(lineage) = a.founder else { return };
@@ -626,7 +626,7 @@ pub(super) fn end_nest_trip(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, f
 
 /// A walk off a crowded nest given up: the trip ends without a clutch, booked as given up,
 /// and body `i` of `lineage` waits out its retry, as a refused layer does.
-pub(super) fn give_up_nest_trip(fauna: &mut Fauna, i: usize, lineage: Founder, rule: &crate::Reproduction) {
+pub(super) fn give_up_nest_trip(fauna: &mut FaunaCore, i: usize, lineage: Founder, rule: &crate::Reproduction) {
     let id = fauna.animals[i].id;
     fauna.nest_trips.remove(&id);
     fauna.nest_seek_tally[lineage.index()].give_ups += 1;
@@ -636,7 +636,7 @@ pub(super) fn give_up_nest_trip(fauna: &mut Fauna, i: usize, lineage: Founder, r
 /// Whether `site` holds lineage `lineage`'s egg-site rule for a clutch on the ground
 /// ([`crate::EggSite`]): litter over `litter_min`, film under standing water, a fungus within
 /// `egg_fungus_radius_m`, a shore egg face. A vine nester's clutch never goes on the ground.
-pub(super) fn egg_site_fits(fauna: &Fauna, lineage: Founder, view: &VoxelView<'_>, flora: &Flora, site: Site, rule: &crate::Reproduction) -> bool {
+pub(super) fn egg_site_fits(fauna: &FaunaCore, lineage: Founder, view: &VoxelView<'_>, flora: &Flora, site: Site, rule: &crate::Reproduction) -> bool {
     let ground = flora.view().ground_at(site);
     match fauna.config.founder(lineage).egg_site {
         crate::EggSite::Litter => ground.is_some_and(|g| g.litter > rule.litter_min),
@@ -666,7 +666,7 @@ pub(super) fn egg_site_fits(fauna: &Fauna, lineage: Founder, view: &VoxelView<'_
 ///
 /// SHRED-NEST: up to `limit` such faces, nearest first; the layer sets out for the first it
 /// can walk to ([`nest_seek_target`]).
-pub(super) fn nest_seek_faces(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction, limit: usize) -> Vec<Site> {
+pub(super) fn nest_seek_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction, limit: usize) -> Vec<Site> {
     let a = &fauna.animals[i];
     let Some(founder) = a.founder else { return Vec::new() };
     let phys = fauna.config.founder(founder);
@@ -725,9 +725,9 @@ pub(super) fn nest_seek_faces(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flo
 /// face. It took the nearest free face before, wherever it was, and steered straight at it:
 /// a face over a wall it could not climb or across a trench held it pressing at the barrier,
 /// turning on the spot, until its give-up time.
-pub(super) fn nest_seek_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction) -> Option<Site> {
+pub(super) fn nest_seek_target(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction) -> Option<Site> {
     let faces = nest_seek_faces(fauna, i, view, flora, rule, FACE_TRIES);
-    let cands: Vec<(f64, u64, Site)> = faces.iter().map(|&s| (0.0, Fauna::walk_key_face(s), s)).collect();
+    let cands: Vec<(f64, u64, Site)> = faces.iter().map(|&s| (0.0, FaunaCore::walk_key_face(s), s)).collect();
     let fv = flora.view();
     let (_, k) = glider::walk_target(fauna, i, view, &fv, &cands, rule.nest_seek_m, 0.0)?;
     Some(cands[k].2)
@@ -757,7 +757,7 @@ pub(super) fn nest_seek_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: 
     if (a.site.x, a.site.z) == (trip.target.x, trip.target.z) {
         return Some(Actions { forward: 0.0, turn: 0.0, feed: 0.0 });
     }
-    let key = Fauna::walk_key_face(trip.target);
+    let key = FaunaCore::walk_key_face(trip.target);
     let cands = [(0.0, key, trip.target)];
     match glider::walk_target(fauna, i, view, fv, &cands, sc.reproduction.nest_seek_m, 0.0) {
         Some((go, _)) => {
@@ -788,7 +788,7 @@ pub(super) const LAY_SEEKING: usize = 6;
 
 /// ROLES5: one body-tick held at `gate`, for a founder body of breeding size (a juvenile
 /// is not yet held by any gate). Instrumentation only.
-pub(super) fn lay_held(fauna: &mut Fauna, i: usize, sc: &SpeciesConfig, gate: usize) {
+pub(super) fn lay_held(fauna: &mut FaunaCore, i: usize, sc: &SpeciesConfig, gate: usize) {
     let a = &fauna.animals[i];
     if let Some(f) = a.founder
         && a.body >= sc.birth_body
@@ -810,7 +810,7 @@ pub(super) enum LaySite {
 /// The query [`lay`] would make for parent `i`, on the layer as it stands; `None` for a
 /// parent that does not make one (or would not reach it: a retry, a hold not met, a wall),
 /// and for a query a cold cache refused (it is made in [`lay`] then).
-pub(super) fn lay_query(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
+pub(super) fn lay_query(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
     let a = &fauna.animals[i];
     let lineage = a.founder?;
     let sc = body::effective_config(&fauna.config, a);
@@ -834,7 +834,7 @@ pub(super) fn lay_query(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &F
 pub(super) const PARENTS_PER_JOB: usize = 16;
 
 /// [`lay_query`] for parents `0..parents`, side by side on the compute pool; in body order.
-pub(super) fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
+pub(super) fn lay_queries(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
     // The open air the vine and larva queries read, current before they run.
     let mut seen = [false; Founder::COUNT];
     for a in &fauna.animals[..parents] {
@@ -851,7 +851,7 @@ pub(super) fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora
         }
     }
     let threads = fauna.pool_threads.max(1);
-    let fz: &Fauna = fauna;
+    let fz: &FaunaCore = fauna;
     // Most parents answer at once (no query): a job takes many of them.
     let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, PARENTS_PER_JOB);
     if ranges.len() <= 1 {
@@ -866,7 +866,7 @@ pub(super) fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lay(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -1122,7 +1122,7 @@ pub(super) fn lay(
 /// to it at. With none, `None`: its own steering goes on and it keeps its clutch. Never a
 /// bloomcrown. `(actions, lift)`.
 #[cfg(test)]
-pub(crate) fn nest_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
+pub(crate) fn nest_reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<(Actions, f64)> {
     crate::own::Own::run(fauna, i, |o| nest_reflex_own(o, view, flora))
 }
 
@@ -1146,21 +1146,21 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     let t = if phys.larva.is_some() {
         match larva_goal(fauna, i, view, flora)? {
             LarvaGoal::Here(_) => {
-                claim!(fauna, move |f: &mut Fauna| f.ledger.nest_holds_by_founder[founder.index()] += 1);
+                claim!(fauna, move |f: &mut FaunaCore| f.ledger.nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
             LarvaGoal::Fly(t) => t,
         }
     } else {
         if vine_egg_site(fauna, i, view, flora, sc.body_min).is_some() && !nest_crowded(fauna, i, view, &rule) {
-            claim!(fauna, move |f: &mut Fauna| f.ledger.nest_holds_by_founder[founder.index()] += 1);
+            claim!(fauna, move |f: &mut FaunaCore| f.ledger.nest_holds_by_founder[founder.index()] += 1);
             return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
         }
         nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
     };
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
-    claim!(fauna, move |f: &mut Fauna| f.ledger.nest_searches_by_founder[founder.index()] += 1);
+    claim!(fauna, move |f: &mut FaunaCore| f.ledger.nest_searches_by_founder[founder.index()] += 1);
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
     let cfg = fauna.config.light;
     let lift = (cfg.lift_per_m * (t.y_m - a.pose.y_m)).clamp(-1.0, 1.0);
@@ -1312,7 +1312,7 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn larva_stand_goal(
-    _fauna: &Fauna,
+    _fauna: &FaunaCore,
     a: &Animal,
     view: &VoxelView<'_>,
     flora: &Flora,
@@ -1476,7 +1476,7 @@ pub fn shore_egg_site(view: &VoxelView<'_>, am: &crate::Amphibious, site: Site) 
 /// standing water and on ground drier than `egg_dry_moisture`; past `egg_drown_s` or
 /// `egg_dry_s` the clutch dies, its material to the litter of its face, booked drowned or
 /// dried.
-pub(super) fn shore_eggs(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(super) fn shore_eggs(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
     let mut k = 0;
     while k < fauna.clutches.len() {
         let c = fauna.clutches[k];
@@ -1560,7 +1560,7 @@ pub(crate) fn fungus_near(view: &VoxelView<'_>, flora: &Flora, site: Site, radiu
 /// **Replacement** (the detritus web's readout): a body born in the world laying its first
 /// clutch or bearing its first young is booked with its age then. Call before the
 /// package is booked as given.
-pub(super) fn book_first_young(fauna: &mut Fauna, i: usize) {
+pub(super) fn book_first_young(fauna: &mut FaunaCore, i: usize) {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else { return };
     if a.reproduction.native && !(a.reproduction.given > 0.0) {
@@ -1573,7 +1573,7 @@ pub(super) fn book_first_young(fauna: &mut Fauna, i: usize) {
 /// not ecology: true when body `i`'s lineage already holds the ceiling's living bodies, in
 /// which case the refusal is booked and logged, and the body waits
 /// [`crate::Reproduction::nest_retry_s`] before it tries again.
-pub(super) fn at_body_ceiling(fauna: &mut Fauna, i: usize, rule: &crate::Reproduction) -> bool {
+pub(super) fn at_body_ceiling(fauna: &mut FaunaCore, i: usize, rule: &crate::Reproduction) -> bool {
     let ceiling = fauna.config.lineage_body_ceiling;
     let Some(f) = fauna.animals[i].founder else {
         return false;
@@ -1599,7 +1599,7 @@ pub(super) fn at_body_ceiling(fauna: &mut Fauna, i: usize, rule: &crate::Reprodu
 /// [`crate::Reproduction::nest_crowd_max`] — living bodies of any age, itself not counted,
 /// and eggs waiting to hatch — stand within [`crate::Reproduction::nest_radius_m`] of it.
 /// Off (false) at a radius of 0.
-pub(super) fn nest_crowded(fauna: &Fauna, i: usize, view: &VoxelView<'_>, rule: &crate::Reproduction) -> bool {
+pub(super) fn nest_crowded(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, rule: &crate::Reproduction) -> bool {
     let me = &fauna.animals[i];
     let Some(f) = me.founder else { return false };
     nest_crowded_at(fauna, me.id, f, me.pose.x, me.pose.z, view, rule)
@@ -1608,7 +1608,7 @@ pub(super) fn nest_crowded(fauna: &Fauna, i: usize, view: &VoxelView<'_>, rule: 
 /// [`nest_crowded`] for a body `me` of lineage `f` at the point `(px, pz)`, metres: the
 /// lineage's other living bodies and waiting eggs within `nest_radius_m` of it, more than
 /// `nest_crowd_max` (SNAIL-LAND-2: the trip asks it of a target face before walking there).
-pub(super) fn nest_crowded_at(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f64, view: &VoxelView<'_>, rule: &crate::Reproduction) -> bool {
+pub(super) fn nest_crowded_at(fauna: &FaunaCore, me: u64, f: Founder, px: f64, pz: f64, view: &VoxelView<'_>, rule: &crate::Reproduction) -> bool {
     let r = rule.nest_radius_m;
     if !(r > 0.0) {
         return false;
@@ -1621,7 +1621,7 @@ pub(super) fn nest_crowded_at(fauna: &Fauna, me: u64, f: Founder, px: f64, pz: f
 /// than its lineage drowns in, is **lost to carrion where it lies** — the same deposit
 /// path a death uses, so the material goes back to the plant layer's pools and the
 /// ledger books it.
-pub(super) fn clutch_fate(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(super) fn clutch_fate(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
     if fauna.clutches.is_empty() {
         return;
     }
@@ -1660,7 +1660,7 @@ pub(super) fn clutch_fate(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut F
 /// A clutch in the vines (VINE-C) is on its wall face, not the ground: it holds while the
 /// face's cell stays solid and the air in front of it under no deeper water than its lineage
 /// drowns in, the support face below playing no part.
-pub(super) fn clutch_holds(fauna: &Fauna, view: &VoxelView<'_>, c: &crate::Clutch) -> bool {
+pub(super) fn clutch_holds(fauna: &FaunaCore, view: &VoxelView<'_>, c: &crate::Clutch) -> bool {
     let phys = fauna.config.founder(c.lineage);
     if let Some(face) = c.face {
         if !view.is_solid(i64::from(face.x), face.y, face.z) {
@@ -1683,12 +1683,12 @@ pub(super) fn clutch_holds(fauna: &Fauna, view: &VoxelView<'_>, c: &crate::Clutc
 /// Clutches at term hatch together: `count` `body_min` juveniles at the clutch's site,
 /// each holding one egg's share of what the clutch was paid, and each carrying the
 /// lineage that laid it.
-pub(super) fn hatch(fauna: &mut Fauna, view: &VoxelView<'_>, newborns: &mut Vec<Animal>) {
+pub(super) fn hatch(fauna: &mut FaunaCore, view: &VoxelView<'_>, newborns: &mut Vec<Animal>) {
     if fauna.clutches.is_empty() {
         return;
     }
     let tick = fauna.tick;
-    let at_term = |fauna: &Fauna, c: &crate::Clutch| {
+    let at_term = |fauna: &FaunaCore, c: &crate::Clutch| {
         let rule = fauna.config.founder(c.lineage).core.reproduction;
         c.dormancy.is_none() && tick.saturating_sub(c.laid_tick) >= rule.incubation_ticks()
     };
@@ -1732,7 +1732,7 @@ pub(super) fn hatch(fauna: &mut Fauna, view: &VoxelView<'_>, newborns: &mut Vec<
 /// One hatchling out of an egg holding `(o, m, e)`: a `body_min` juvenile of the clutch's
 /// lineage with the rest as its reserve, booked born and hatched.
 pub(super) fn hatchling(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     c: &crate::Clutch,
     body_min: f64,
     o: f64,
@@ -1785,7 +1785,7 @@ pub(super) fn hatchling(
 /// the last clock-day has reached its threshold hatches, unless an adult of its lineage
 /// is within `hatch_suppress_m` ([`crate::egg_hatches`]).
 pub(super) fn dormant_eggs(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     dusk: bool,
@@ -1878,7 +1878,7 @@ pub(super) fn dormant_eggs(
 /// **A hatching egg's host** (parasite §1): [`bearing_host`] for a `body_min` hatchling of
 /// the egg's lineage within `parasite_attach_radius_m` of the egg's column centre.
 pub(super) fn host_for(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     newborns: &[Animal],
     c: &crate::Clutch,
     at: (f64, f64),
@@ -1896,7 +1896,7 @@ pub(super) fn host_for(
 /// `rider_body` on its current body ([`crate::host_bears`], LANTERNJAW-LIFE). A tie goes
 /// to the lower id.
 pub(crate) fn bearing_host(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     newborns: &[Animal],
     lineage: crate::Founder,
     rider_body: f64,
