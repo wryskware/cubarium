@@ -72,6 +72,9 @@ use free_cam::{FreeRig, SurfaceHit};
 #[cfg(test)]
 #[path = "hosted_free_tests.rs"]
 mod free_tests;
+#[cfg(test)]
+#[path = "hosted_warm_tests.rs"]
+mod hosted_warm_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;

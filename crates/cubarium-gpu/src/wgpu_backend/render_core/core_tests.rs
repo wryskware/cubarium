@@ -1334,3 +1334,6 @@ mod life;
 
 // RC-WATER's water (WATER-TESTS).
 mod water;
+
+// The core's pipelines compiled ahead of need (WARM-TESTS).
+mod warm;
