@@ -24,8 +24,13 @@
 //!
 //! **Structural changes only at the barrier.** Spawn and despawn need the whole world, and
 //! inside the Sim's bio leg any sync point would stall the water overlap. So a body that
-//! leaves the roster mid-tick keeps its entity, marked [`Listed`]`(false)` by the next
-//! scatter, until the barrier despawns it; a row added mid-tick gets its entity there.
+//! leaves the roster mid-tick (a death, a kill, the terrain) is a **pending despawn**: it
+//! keeps its entity, marked [`Listed`]`(false)` by the next scatter, until the barrier
+//! despawns it. A row added mid-tick (a newborn, a hatchling, an emerged adult, a colony
+//! bud) is a **pending spawn**: it has no entity, so the component-mode stages after the
+//! births pass it by, until the barrier spawns it. Ids only rise, so the pending spawns are
+//! exactly the roster's tail past [`IdIndex`]'s last id ([`Bodies::pending_from`]), and the
+//! barrier appends them to the index.
 
 use bevy_ecs::prelude::{Component, Entity, Mut, Resource};
 use bevy_ecs::system::{Query, Res, ResMut, SystemParam, SystemState};
@@ -123,6 +128,14 @@ impl Bodies<'_, '_> {
         *self.sync
     }
 
+    /// **The first id of the pending spawns**: one past the last id with an entity. Every
+    /// roster row from this id on was added since the last barrier and has no entity until
+    /// the next ([`settle`]); every row below it has one (the drivers reconcile before a
+    /// tick). Ids only rise, so this splits the roster in two.
+    pub(crate) fn pending_from(&self) -> u64 {
+        self.index.0.last().map_or(0, |&(id, _)| id + 1)
+    }
+
     /// **Enter roster mode**: gather the components into the roster if they are ahead. The
     /// roster is ahead after it (a roster-mode stage writes rows).
     pub(crate) fn to_roster(&mut self, core: &mut FaunaCore) {
@@ -180,9 +193,11 @@ impl Bodies<'_, '_> {
     }
 
     /// The roster rows into the components, in id order: each entity whose id has a row takes
-    /// it and is listed; one whose id has none is unlisted. Returns the rows that have no
-    /// entity (none mid-tick; the barrier spawns them).
-    fn scatter(&mut self, core: &FaunaCore) -> usize {
+    /// it and is listed; one whose id has none is unlisted (a pending despawn). The rows past
+    /// the last entity's id are the pending spawns ([`Bodies::pending_from`]): they stay rows
+    /// until the barrier. A row without an entity below that id cannot happen (the drivers
+    /// reconcile before a tick, and ids only rise).
+    fn scatter(&mut self, core: &FaunaCore) {
         let rows = &core.animals;
         let mut r = 0;
         let mut orphans = 0;
@@ -204,9 +219,8 @@ impl Bodies<'_, '_> {
                 listed.0 = false;
             }
         }
-        orphans += rows.len() - r;
-        debug_assert_eq!(orphans, 0, "a roster row without an entity at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
-        orphans
+        debug_assert_eq!(orphans, 0, "a roster row without an entity below the pending spawns at a scatter: rows get entities at the barrier, and the drivers reconcile before a tick");
+        debug_assert!(rows[r..].iter().all(|a| a.id >= self.pending_from()), "the pending spawns are the roster's tail");
     }
 
     /// ECS-S2: body `id`'s component set to `a`, in component mode: a serial lane's write on
