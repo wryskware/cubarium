@@ -1749,6 +1749,8 @@ impl Hosted {
                     c.free = Some(FreeState {
                         rig: None,
                         size: self.shared.options.screen,
+                        // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
+                        // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
                         look: free_cam::app_look(),
                         perspective: true,
                         pointer: None,
@@ -1889,6 +1891,12 @@ impl Hosted {
     /// (`false`, the default).
     pub fn free_set_sync(&self, sync: bool) {
         self.with_free(|fs| fs.sync = sync);
+    }
+
+    /// Change part of how the core draws, keeping the rest (the primary, say:
+    /// `|l| l.primary = Primary::Ray`).
+    pub fn free_edit_look(&self, f: impl FnOnce(&mut CoreLook)) {
+        self.with_free(|fs| f(&mut fs.look));
     }
 
     /// Keep animal `id` at the focus, easing (`None`: stop).

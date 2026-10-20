@@ -17,8 +17,14 @@
 //! - **Slicer**: faces of cells at or above the visible top are dropped in the fragment
 //!   shader, and the cut tops are a mesh of their own, rebuilt when the level changes.
 //!
-//! The core's stamped plant and animal cells are not meshed (the plant and animal passes
-//! replace them); compare against the core with `CoreLook::stamped` off.
+//! MESH-GLYPHS: the core's stamped plant and animal cells are meshed too (their faces after
+//! each chunk's terrain quads), and drawn by a raster pipeline of their own whose fragment
+//! keeps a sample only where the glyph is opaque (`rcGlyphOpaque`), so they draw as the ray
+//! core's walk draws them. The meshes come from the CPU-side cells the volume is uploaded
+//! from ([`MeshCore::with_cells`], [`MeshCore::sync`], [`MeshCore::sync_bricks`]): no GPU
+//! read-back on the edit path (the read-back stays for a core given no cells). Each chunk
+//! lists its stamped cells and its sun stoppers ([`MeshCore::chunk_cells`]), for RTX-APP's
+//! stop geometry.
 #![forbid(unsafe_code)]
 
 pub mod mesher;
@@ -47,6 +53,10 @@ use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
+/// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
+const GLYPH_PASS: &str = "// GLYPH_PASS";
+/// The raster's camera block: view-projection, info, opts.
+const RASTER_CAM_BYTES: u64 = 96;
 const SHADE: &str = include_str!("../../shaders/mesh_shade.wgsl");
 const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
 
@@ -56,7 +66,9 @@ struct Slot {
     base: u32,
     /// Quads the slot holds.
     cap: u32,
+    /// The terrain's quads, from `base`; then the stamped cells' (MESH-GLYPHS).
     quads: u32,
+    glyphs: u32,
 }
 
 /// GPU time of each pass, ms, and what was drawn.
@@ -89,6 +101,9 @@ pub struct MeshStats {
     pub chunks: usize,
     pub nonempty: usize,
     pub quads: u64,
+    /// The stamped cells' quads (MESH-GLYPHS), beside `quads` (the terrain's), and cells.
+    pub glyph_quads: u64,
+    pub glyph_cells: u64,
     /// Bytes of vertices in use, and the pool's size.
     pub vertex_bytes: u64,
     pub pool_bytes: u64,
@@ -146,6 +161,9 @@ struct Attached {
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
     laps: Vec<(i32, u32, u32)>,
+    /// The stamped cells' draws (their first index after the terrain's), when drawn.
+    glyph_laps: Vec<(i32, u32, u32)>,
+    glyphs: bool,
     draws: u32,
     quads: u64,
     cull_ms: f64,
@@ -220,13 +238,39 @@ struct Cap {
     top: u32,
     positions: Option<wgpu::Buffer>,
     faces: Option<wgpu::Buffer>,
+    /// The terrain's cut tops, then the stamped cells'.
     quads: u32,
+    glyphs: u32,
+}
+
+/// One frame's draws for a view ([`MeshCore::draws`]).
+struct Draws {
+    laps: Vec<(i32, u32, u32)>,
+    glyph_laps: Vec<(i32, u32, u32)>,
+    args: Vec<[u32; 5]>,
+    quads: u64,
+}
+
+/// Add a draw of `quads` quads from vertex `base` to `args`, merged into the last one when it
+/// runs on and it was pushed since `first`.
+fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
+    if args.len() > first {
+        let last = args.last_mut().unwrap();
+        let n = last[0] / 6;
+        if last[3] + n * 4 == base && n + quads <= MAX_QUADS {
+            last[0] += quads * 6;
+            return;
+        }
+    }
+    args.push([quads * 6, 1, 0, base, 0]);
 }
 
 pub struct MeshCore {
     world: [u32; 3],
     solid: Solid,
     slots: Vec<Slot>,
+    /// Each chunk's stamped cells and sun stoppers (MESH-GLYPHS, [`MeshCore::chunk_cells`]).
+    cells: Vec<(Vec<u32>, Vec<u32>)>,
     positions: wgpu::Buffer,
     faces: wgpu::Buffer,
     /// Vertices the pool holds, and the first free one.
@@ -238,6 +282,8 @@ pub struct MeshCore {
     laps_group: wgpu::BindGroup,
     raster_cam: wgpu::Buffer,
     raster_group: wgpu::BindGroup,
+    /// The stamped cells' raster's group 3: the raster camera and the laps.
+    glyph_group: wgpu::BindGroup,
     pipes: MeshPipelines,
     head_read: wgpu::Buffer,
     /// The render core's targets this draws into (MESH-PRIMARY), and the mesh's own beside
@@ -337,7 +383,7 @@ fn vertex_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.max(16),
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -536,6 +582,11 @@ pub struct MeshPipelines {
     lap_layout: wgpu::BindGroupLayout,
     raster_layout: wgpu::PipelineLayout,
     raster_module: wgpu::ShaderModule,
+    /// MESH-GLYPHS: the stamped cells' raster (the core's library, then the raster with its
+    /// groups in group 3, `fsGlyph`), its group 3 and pipeline layout (the world in group 0).
+    glyph_layout: wgpu::BindGroupLayout,
+    glyph_raster_layout: wgpu::PipelineLayout,
+    glyph_module: wgpu::ShaderModule,
     shade_modules: [wgpu::ShaderModule; 2],
     constants: Vec<(String, f64)>,
     /// The shade passes' group 1: the render core's camera layout.
@@ -545,7 +596,22 @@ pub struct MeshPipelines {
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
+    glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     shades: HashMap<(bool, bool, bool), wgpu::ComputePipeline>,
+}
+
+/// The stamped cells' raster source: the core's library, then the raster with its two groups
+/// moved to group 3 (the world is group 0 there).
+fn glyph_raster_source(core: &str) -> String {
+    let raster = RASTER
+        .replace("@group(0) @binding(0) var<uniform> rc:", "@group(3) @binding(0) var<uniform> rc:")
+        .replace("@group(1) @binding(0) var<uniform> lapU:", "@group(3) @binding(1) var<uniform> lapU:");
+    format!("{core}\n{raster}")
+}
+
+/// The terrain's raster source: [`RASTER`] up to the stamped cells' fragment.
+fn terrain_raster_source() -> &'static str {
+    RASTER.split(GLYPH_PASS).next().unwrap()
 }
 
 impl MeshPipelines {
@@ -570,11 +636,24 @@ impl MeshPipelines {
         });
         let raster_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh raster"),
-            source: wgpu::ShaderSource::Wgsl(RASTER.into()),
+            source: wgpu::ShaderSource::Wgsl(terrain_raster_source().into()),
+        });
+        let core = super::render_core::source()?;
+        let glyph_layout = layout(gpu, "mesh glyph raster", &[
+            entry(0, uniform(false), St::VERTEX_FRAGMENT),
+            entry(1, uniform(true), St::VERTEX_FRAGMENT),
+        ]);
+        let glyph_raster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh glyph raster"),
+            bind_group_layouts: &[Some(world_layout), None, None, Some(&glyph_layout)],
+            immediate_size: 0,
+        });
+        let glyph_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh glyph raster"),
+            source: wgpu::ShaderSource::Wgsl(glyph_raster_source(&core).into()),
         });
         // The shade pass: the core's source with this pass appended, once multisampled and
         // once not (a one-sample visibility image is a plain texture).
-        let core = super::render_core::source()?;
         let ms_source = format!("{core}\n{SHADE}");
         let one_source = ms_source
             .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
@@ -646,6 +725,9 @@ impl MeshPipelines {
             lap_layout,
             raster_layout,
             raster_module,
+            glyph_layout,
+            glyph_raster_layout,
+            glyph_module,
             shade_modules,
             constants,
             cam_layout: cam_layout.clone(),
@@ -654,6 +736,7 @@ impl MeshPipelines {
             motion_layout,
             motion,
             rasters: HashMap::new(),
+            glyph_rasters: HashMap::new(),
             shades: HashMap::new(),
         };
         if warm {
@@ -675,21 +758,32 @@ impl MeshPipelines {
             pipes.shades.insert((ms, true, true), extra);
             for ccw in [false, true] {
                 for sliced in [false, true] {
-                    let r = gpu.validated("mesh raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced)))?;
+                    let r = gpu.validated("mesh raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, false)))?;
                     pipes.rasters.insert((Self::WARM_SAMPLES, ccw, sliced), r);
+                    let g = gpu.validated("mesh glyph raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, true)))?;
+                    pipes.glyph_rasters.insert((Self::WARM_SAMPLES, ccw, sliced), g);
                 }
             }
         }
         Ok(pipes)
     }
 
-    fn make_raster(&self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool) -> wgpu::RenderPipeline {
-        let constants = [("SLICED", if sliced { 1.0 } else { 0.0 })];
+    /// The terrain's raster, or (`glyph`) the stamped cells'.
+    fn make_raster(&self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool, glyph: bool) -> wgpu::RenderPipeline {
+        let mut constants: Vec<(&str, f64)> = vec![("SLICED", if sliced { 1.0 } else { 0.0 })];
+        if glyph {
+            constants.extend(self.constants.iter().map(|(k, v)| (k.as_str(), *v)));
+        }
+        let (module, layout, label, fs) = if glyph {
+            (&self.glyph_module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
+        } else {
+            (&self.raster_module, &self.raster_layout, "mesh raster", "fs")
+        };
         gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh raster"),
-            layout: Some(&self.raster_layout),
+            label: Some(label),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &self.raster_module,
+                module,
                 entry_point: Some("vs"),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &constants,
@@ -717,8 +811,8 @@ impl MeshPipelines {
                 ],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &self.raster_module,
-                entry_point: Some("fs"),
+                module,
+                entry_point: Some(fs),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &constants,
                     ..Default::default()
@@ -776,10 +870,14 @@ impl MeshPipelines {
         })
     }
 
-    fn raster(&mut self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool) {
+    fn raster(&mut self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool, glyphs: bool) {
         if !self.rasters.contains_key(&(samples, ccw, sliced)) {
-            let r = self.make_raster(gpu, samples, ccw, sliced);
+            let r = self.make_raster(gpu, samples, ccw, sliced, false);
             self.rasters.insert((samples, ccw, sliced), r);
+        }
+        if glyphs && !self.glyph_rasters.contains_key(&(samples, ccw, sliced)) {
+            let r = self.make_raster(gpu, samples, ccw, sliced, true);
+            self.glyph_rasters.insert((samples, ccw, sliced), r);
         }
     }
 
@@ -790,11 +888,12 @@ impl MeshPipelines {
         }
     }
 
-    /// The raster's camera block and group, the laps' group, and the shared quad index.
-    fn draw_buffers(&self, gpu: &Gpu) -> (wgpu::Buffer, wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer) {
+    /// The raster's camera block and group, the laps' group, the stamped cells' raster's group
+    /// (both), and the shared quad index.
+    fn draw_buffers(&self, gpu: &Gpu) -> (wgpu::Buffer, wgpu::BindGroup, wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer) {
         let raster_cam = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh raster camera"),
-            size: 80,
+            size: RASTER_CAM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -811,14 +910,15 @@ impl MeshPipelines {
             lap_bytes[i as usize * LAP_STRIDE as usize..][..4].copy_from_slice(&v.to_le_bytes());
         }
         gpu.queue.write_buffer(&laps, 0, &lap_bytes);
-        let laps_group = group(gpu, "mesh lap", &self.lap_layout, &[(
-            0,
+        let lap = || {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &laps,
                 offset: 0,
                 size: wgpu::BufferSize::new(16),
-            }),
-        )]);
+            })
+        };
+        let laps_group = group(gpu, "mesh lap", &self.lap_layout, &[(0, lap())]);
+        let glyph_group = group(gpu, "mesh glyph raster", &self.glyph_layout, &[(0, raster_cam.as_entire_binding()), (1, lap())]);
         let quads: Vec<u16> = (0..MAX_QUADS)
             .flat_map(|q| {
                 let b = (q * 4) as u16;
@@ -832,7 +932,7 @@ impl MeshPipelines {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&quad_index, 0, bytemuck::cast_slice(&quads));
-        (raster_cam, raster_group, laps_group, quad_index)
+        (raster_cam, raster_group, laps_group, glyph_group, quad_index)
     }
 }
 
@@ -860,6 +960,20 @@ impl MeshCore {
         sky_cut: &SkyCut,
         pipes: MeshPipelines,
     ) -> Result<Self> {
+        Self::with_cells(gpu, renderer, bricks, sky_cut, pipes, None)
+    }
+
+    /// [`Self::with_pipelines`], meshed from `cells` (the CPU-side cells the volume was
+    /// uploaded from, its texture order: the sink's pack master) when given, with no GPU
+    /// read-back; from the volume read back otherwise.
+    pub fn with_cells(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &SkyCut,
+        pipes: MeshPipelines,
+        cells: Option<&[[u8; 4]]>,
+    ) -> Result<Self> {
         let started = Instant::now();
         let p = renderer.params();
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
@@ -872,13 +986,20 @@ impl MeshCore {
             let ok = |f: wgpu::TextureFormat| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(samples);
             ensure!(ok(VIS) && ok(DEPTH), "{samples}x multisampling of {VIS:?} / {DEPTH:?} is not supported here");
         }
-        let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
-        let solid = Solid::from_volume(world, &bytes, row);
-        drop(bytes);
+        let solid = match cells {
+            Some(cells) => {
+                ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
+                Solid::from_cells(world, cells)
+            }
+            None => {
+                let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
+                Solid::from_volume(world, &bytes, row)
+            }
+        };
 
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
-        let (raster_cam, raster_group, laps_group, quad_index) = pipes.draw_buffers(gpu);
+        let (raster_cam, raster_group, laps_group, glyph_group, quad_index) = pipes.draw_buffers(gpu);
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh shade camera"),
             size: CAM_BYTES,
@@ -948,6 +1069,7 @@ impl MeshCore {
             world,
             solid,
             slots: vec![Slot::default(); n],
+            cells: vec![Default::default(); n],
             positions: vertex_buffer(gpu, "mesh positions", 16),
             faces: vertex_buffer(gpu, "mesh faces", 16),
             capacity: 0,
@@ -958,6 +1080,7 @@ impl MeshCore {
             laps_group,
             raster_cam,
             raster_group,
+            glyph_group,
             pipes,
             attached: None,
             volume: renderer.volume_view().texture().clone(),
@@ -1030,7 +1153,7 @@ impl MeshCore {
         self.positions = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh positions"),
             size: (u64::from(capacity) * 12).max(16),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | blas_input(gpu),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | blas_input(gpu),
             mapped_at_creation: false,
         });
         #[cfg(feature = "rtx-trial")]
@@ -1040,18 +1163,26 @@ impl MeshCore {
         self.faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
         self.capacity = capacity;
         self.used = 0;
-        for (i, m) in meshes.iter().enumerate() {
-            let quads = m.quads() as u32;
-            ensure!(quads <= MAX_QUADS, "chunk {i} has {quads} quads, over {MAX_QUADS}");
+        for (i, m) in meshes.into_iter().enumerate() {
+            let (quads, glyphs) = Self::counts(i, &m)?;
             self.slots[i] = Slot {
                 base: self.used,
-                cap: quads,
+                cap: quads + glyphs,
                 quads,
+                glyphs,
             };
-            self.write(gpu, self.used, m);
-            self.used += quads * 4;
+            self.write(gpu, self.used, &m);
+            self.used += (quads + glyphs) * 4;
+            self.cells[i] = (m.glyph_cells, m.stop_cells);
         }
         Ok(())
+    }
+
+    /// A chunk mesh's terrain and stamped quads, each a draw of its own (at most [`MAX_QUADS`]).
+    fn counts(i: usize, m: &ChunkMesh) -> Result<(u32, u32)> {
+        let (quads, glyphs) = (m.terrain_quads() as u32, m.glyphs as u32);
+        ensure!(quads <= MAX_QUADS && glyphs <= MAX_QUADS, "chunk {i} has {quads} + {glyphs} quads, over {MAX_QUADS}");
+        Ok((quads, glyphs))
     }
 
     fn write(&self, gpu: &Gpu, base: u32, m: &ChunkMesh) {
@@ -1074,21 +1205,24 @@ impl MeshCore {
             mesh_ms,
             ..Default::default()
         };
-        for (&i, m) in chunks.iter().zip(&meshes) {
-            let quads = m.quads() as u32;
-            ensure!(quads <= MAX_QUADS, "chunk {i} has {quads} quads, over {MAX_QUADS}");
-            out.quads += u64::from(quads);
+        for (&i, m) in chunks.iter().zip(meshes) {
+            let (quads, glyphs) = Self::counts(i, &m)?;
+            let total = quads + glyphs;
+            out.quads += u64::from(total);
             #[cfg(feature = "rtx-trial")]
             self.rt_dirty.push(i);
             let slot = &mut self.slots[i];
-            if quads <= slot.cap {
+            if total <= slot.cap {
                 slot.quads = quads;
+                slot.glyphs = glyphs;
                 let base = slot.base;
-                self.write(gpu, base, m);
+                self.write(gpu, base, &m);
+                self.cells[i] = (m.glyph_cells, m.stop_cells);
                 continue;
             }
-            let cap = quads + quads / 4 + 16;
+            let cap = total + total / 4 + 16;
             if self.used + cap * 4 > self.capacity {
+                // The pool is full: everything meshed afresh (this chunk's new mesh with it).
                 self.repack(gpu)?;
                 out.moved = chunks.len();
                 break;
@@ -1097,11 +1231,13 @@ impl MeshCore {
                 base: self.used,
                 cap,
                 quads,
+                glyphs,
             };
             self.used += cap * 4;
             out.moved += 1;
             let base = slot.base;
-            self.write(gpu, base, m);
+            self.write(gpu, base, &m);
+            self.cells[i] = (m.glyph_cells, m.stop_cells);
         }
         let submission = gpu.queue.submit([]);
         wait(gpu, submission)?;
@@ -1110,40 +1246,15 @@ impl MeshCore {
         Ok(out)
     }
 
-    /// The chunks a change to `cell` can alter: its own, and the neighbours whose faces it
-    /// borders.
+    /// The chunks a change to `cell` can alter ([`mesher::touching`]).
     pub fn chunks_touching(&self, cell: [u32; 3]) -> Vec<usize> {
-        let c = self.solid.chunk_dims();
         let mut out = Vec::new();
-        let span = |v: u32, n: u32, wrap: bool| -> Vec<u32> {
-            let k = v / CHUNK;
-            let mut s = vec![k];
-            if v % CHUNK == 0 {
-                if k > 0 {
-                    s.push(k - 1);
-                } else if wrap {
-                    s.push(n - 1);
-                }
+        mesher::touching(self.world, cell, |c| {
+            let i = self.chunk_index(c);
+            if !out.contains(&i) {
+                out.push(i);
             }
-            if v % CHUNK == CHUNK - 1 || v + 1 == n * CHUNK {
-                if k + 1 < n {
-                    s.push(k + 1);
-                } else if wrap {
-                    s.push(0);
-                }
-            }
-            s
-        };
-        for x in span(cell[0], c[0], true) {
-            for y in span(cell[1], c[1], false) {
-                for z in span(cell[2], c[2], false) {
-                    let i = self.chunk_index([x, y, z]);
-                    if !out.contains(&i) {
-                        out.push(i);
-                    }
-                }
-            }
-        }
+        });
         out
     }
 
@@ -1199,6 +1310,110 @@ impl MeshCore {
         self.remesh(gpu, &chunks)
     }
 
+    /// MESH-GLYPHS: the meshes brought up to `cells` (the CPU-side cells the volume was
+    /// uploaded from, as [`Self::with_cells`]) over `tiles` (every level), or over the whole
+    /// world (`None`): the cells there classed afresh, and the chunks whose meshes that can
+    /// change remeshed. No GPU read-back.
+    pub fn sync(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>) -> Result<Remesh> {
+        let [w, h, d] = self.world;
+        let boxes: Option<Vec<([u32; 3], [u32; 3])>> = tiles.map(|tiles| {
+            tiles
+                .iter()
+                .filter(|t| t.x.start < t.x.end && t.z.start < t.z.end.min(d))
+                .map(|t| ([t.x.start % w, 0, t.z.start], [(t.x.end - t.x.start).min(w), h, t.z.end.min(d) - t.z.start]))
+                .collect()
+        });
+        self.sync_boxes(gpu, cells, boxes.as_deref())
+    }
+
+    /// [`Self::sync`] over dirty 8^3 bricks (`cubarium_gpu::voxel::BRICK`; the snapshot's
+    /// dirty-brick numbering, x fastest, then y, then z).
+    pub fn sync_bricks(&mut self, gpu: &Gpu, cells: &[[u8; 4]], bricks: &[u32]) -> Result<Remesh> {
+        use crate::voxel::BRICK;
+        let [w, h, _] = self.world;
+        let (bw, bh) = (w.div_ceil(BRICK), h.div_ceil(BRICK));
+        let boxes: Vec<([u32; 3], [u32; 3])> = bricks
+            .iter()
+            .map(|&b| ([(b % bw) * BRICK, ((b / bw) % bh) * BRICK, (b / (bw * bh)) * BRICK], [BRICK; 3]))
+            .collect();
+        self.sync_boxes(gpu, cells, Some(&boxes))
+    }
+
+    fn sync_boxes(&mut self, gpu: &Gpu, cells: &[[u8; 4]], boxes: Option<&[([u32; 3], [u32; 3])]>) -> Result<Remesh> {
+        ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
+        let t = Instant::now();
+        let changed = self.solid.reload(cells, boxes);
+        let class_ms = ms(t);
+        let chunks: Vec<usize> = changed.into_iter().map(|c| self.chunk_index(c)).collect();
+        let mut out = if chunks.is_empty() { Remesh::default() } else { self.remesh(gpu, &chunks)? };
+        out.mesh_ms += class_ms;
+        Ok(out)
+    }
+
+    /// Chunk `i`'s stamped cells and its sun stoppers (`mesher::pack_cell`: x | y << 12 |
+    /// z << 21), from the CPU-side cells: RTX-APP's stop geometry is built from these.
+    pub fn chunk_cells(&self, i: usize) -> (&[u32], &[u32]) {
+        let (g, s) = &self.cells[i];
+        (g, s)
+    }
+
+    /// How many chunks there are.
+    pub fn chunk_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The meshes as the pool holds them, read back (a check, never on a frame or edit path):
+    /// each chunk's quads in pool order, as [`mesher::mesh_chunk`] gives them, with the lists.
+    pub fn read_meshes(&self, gpu: &Gpu) -> Result<Vec<ChunkMesh>> {
+        let read = |buffer: &wgpu::Buffer, bytes: u64| -> Result<Vec<u8>> {
+            let staging = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh pool readback"),
+                size: bytes.max(4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = gpu.encoder("mesh pool readback");
+            encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes.max(4));
+            let submission = gpu.queue.submit([encoder.finish()]);
+            let slice = staging.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            wait(gpu, submission)?;
+            let out = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("pool readback: {e:?}"))?.to_vec();
+            staging.unmap();
+            Ok(out)
+        };
+        let used = u64::from(self.used);
+        let positions: Vec<[f32; 3]> = bytemuck::cast_slice(&read(&self.positions, used * 12)?[..(used * 12) as usize]).to_vec();
+        let faces: Vec<u32> = bytemuck::cast_slice(&read(&self.faces, used * 4)?[..(used * 4) as usize]).to_vec();
+        Ok(self
+            .slots
+            .iter()
+            .zip(&self.cells)
+            .map(|(s, (g, st))| {
+                let range = s.base as usize..(s.base + 4 * (s.quads + s.glyphs)) as usize;
+                ChunkMesh {
+                    positions: positions[range.clone()].to_vec(),
+                    faces: faces[range].to_vec(),
+                    glyphs: s.glyphs as usize,
+                    glyph_cells: g.clone(),
+                    stop_cells: st.clone(),
+                }
+            })
+            .collect())
+    }
+
+    /// Every chunk meshed afresh from this core's CPU-side cells, in chunk order: what a new
+    /// core over the same cells would hold.
+    pub fn fresh_meshes(&self) -> Vec<ChunkMesh> {
+        let all: Vec<usize> = (0..self.slots.len()).collect();
+        self.mesh(&all)
+    }
+
+    /// Whether this core's CPU-side classes equal those of `cells` (a check).
+    pub fn classes_match(&self, cells: &[[u8; 4]]) -> bool {
+        self.solid == Solid::from_cells(self.world, cells)
+    }
+
     /// [`Self::update_tiles`] from the volume this was built from.
     pub fn update_tiles_here(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Remesh> {
         let [w, h, d] = self.world;
@@ -1238,11 +1453,14 @@ impl MeshCore {
 
     pub fn stats(&self) -> MeshStats {
         let quads: u64 = self.slots.iter().map(|s| u64::from(s.quads)).sum();
+        let glyph_quads: u64 = self.slots.iter().map(|s| u64::from(s.glyphs)).sum();
         MeshStats {
             chunks: self.slots.len(),
-            nonempty: self.slots.iter().filter(|s| s.quads > 0).count(),
+            nonempty: self.slots.iter().filter(|s| s.quads + s.glyphs > 0).count(),
             quads,
-            vertex_bytes: quads * 4 * 16,
+            glyph_quads,
+            glyph_cells: self.cells.iter().map(|c| c.0.len() as u64).sum(),
+            vertex_bytes: (quads + glyph_quads) * 4 * 16,
             pool_bytes: u64::from(self.capacity) * 16,
             index_bytes: u64::from(MAX_QUADS) * 12,
             cpu_bytes: u64::from(self.world[0]) * u64::from(self.world[1]) * u64::from(self.world[2]),
@@ -1346,23 +1564,29 @@ impl MeshCore {
             top,
             positions,
             faces,
-            quads: m.quads() as u32,
+            quads: m.terrain_quads() as u32,
+            glyphs: m.glyphs as u32,
         });
     }
 
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
-    /// their slots run on. Returns (lap, first draw, draws) and the draw arguments.
-    fn draws(&self, view: &CoreView, top: u32) -> (Vec<(i32, u32, u32)>, Vec<[u32; 5]>, u64) {
+    /// their slots run on; the terrain's, then (`glyphs`) the stamped cells', whose laps'
+    /// first draws count on from the terrain's.
+    fn draws(&self, view: &CoreView, top: u32, glyphs: bool) -> Draws {
         let [w, _, d] = self.world;
         let c = self.solid.chunk_dims();
         let wf = w as f32;
         let levels = top.div_ceil(CHUNK).min(c[1]);
-        let mut drawn = Vec::new();
-        let mut args: Vec<[u32; 5]> = Vec::new();
-        let mut quads = 0u64;
+        let mut out = Draws {
+            laps: Vec::new(),
+            glyph_laps: Vec::new(),
+            args: Vec::new(),
+            quads: 0,
+        };
+        let mut gargs: Vec<[u32; 5]> = Vec::new();
         for lap in laps(view, [wf, top as f32, d as f32], 0.0) {
             let dx = lap as f32 * wf;
-            let first = args.len() as u32;
+            let (first, gfirst) = (out.args.len(), gargs.len());
             for cz in 0..c[2] {
                 let z0 = (cz * CHUNK) as f32;
                 let z1 = ((cz + 1) * CHUNK).min(d) as f32;
@@ -1374,33 +1598,37 @@ impl MeshCore {
                     }
                     for cy in 0..levels {
                         let s = self.slots[self.chunk_index([cx, cy, cz])];
-                        if s.quads == 0 {
-                            continue;
+                        if s.quads > 0 {
+                            out.quads += u64::from(s.quads);
+                            push_draw(&mut out.args, first, s.base, s.quads);
                         }
-                        quads += u64::from(s.quads);
-                        let open = args.len() as u32 > first;
-                        if let Some(last) = args.last_mut().filter(|_| open) {
-                            let n = last[0] / 6;
-                            if last[3] + n * 4 == s.base && n + s.quads <= MAX_QUADS {
-                                last[0] += s.quads * 6;
-                                continue;
-                            }
+                        if glyphs && s.glyphs > 0 {
+                            out.quads += u64::from(s.glyphs);
+                            push_draw(&mut gargs, gfirst, s.base + 4 * s.quads, s.glyphs);
                         }
-                        args.push([s.quads * 6, 1, 0, s.base, 0]);
                     }
                 }
             }
-            let n = args.len() as u32 - first;
-            if n > 0 {
-                drawn.push((lap, first, n));
+            if out.args.len() > first {
+                out.laps.push((lap, first as u32, (out.args.len() - first) as u32));
+            }
+            if gargs.len() > gfirst {
+                out.glyph_laps.push((lap, gfirst as u32, (gargs.len() - gfirst) as u32));
             }
         }
-        (drawn, args, quads)
+        let n = out.args.len() as u32;
+        for l in &mut out.glyph_laps {
+            l.1 += n;
+        }
+        out.args.extend(gargs);
+        out
     }
 
     /// The raster's camera block and the draws for `view`, uploaded, and the pipelines a
     /// frame at `samples` uses built.
-    fn prepare(&mut self, gpu: &Gpu, view: &CoreView, samples: u32, shadows: bool) -> Result<Prepared> {
+    /// `glyphs`: the stamped cells drawn, and whether the plant pass draws the dry plant cells
+    /// (`None`: stamped cells off).
+    fn prepare(&mut self, gpu: &Gpu, view: &CoreView, samples: u32, shadows: bool, glyphs: Option<bool>) -> Result<Prepared> {
         ensure!(matches!(samples, 1 | 4 | 8), "1, 4 or 8 samples, not {samples}");
         let [w, h, d] = self.world;
         let top = view.visible_top(h) as u32;
@@ -1408,7 +1636,7 @@ impl MeshCore {
         if sliced {
             self.ensure_cap(gpu, top);
         }
-        let mut rc = Vec::with_capacity(80);
+        let mut rc = Vec::with_capacity(RASTER_CAM_BYTES as usize);
         for col in view.view_proj {
             for x in col {
                 rc.extend_from_slice(&x.to_le_bytes());
@@ -1417,9 +1645,12 @@ impl MeshCore {
         for x in [w as f32, top as f32, h as f32, d as f32] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
+        for x in [u32::from(glyphs == Some(true)), 0, 0, 0] {
+            rc.extend_from_slice(&x.to_le_bytes());
+        }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
         let t = Instant::now();
-        let (laps, args, quads) = self.draws(view, top);
+        let Draws { laps, glyph_laps, args, quads } = self.draws(view, top, glyphs.is_some());
         let cull_ms = ms(t);
         if args.len() as u64 > self.indirect_cap {
             self.indirect_cap = (args.len() as u64).next_power_of_two();
@@ -1434,11 +1665,13 @@ impl MeshCore {
             gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
         }
         let ccw = ccw(view);
-        self.pipes.raster(gpu, samples, ccw, sliced);
+        self.pipes.raster(gpu, samples, ccw, sliced, glyphs.is_some());
         self.pipes.shade(gpu, samples > 1, shadows, false);
         self.pipes.shade(gpu, samples > 1, shadows, true);
         Ok(Prepared {
             laps,
+            glyph_laps,
+            glyphs: glyphs.is_some(),
             draws: args.len() as u32,
             quads,
             cull_ms,
@@ -1507,23 +1740,41 @@ impl MeshCore {
                 pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
                 pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
             }
-            if let Some(Cap {
-                positions: Some(p),
-                faces: Some(f),
-                quads,
-                ..
-            }) = &self.cap.as_ref().filter(|_| prep.sliced)
-            {
-                pass.set_vertex_buffer(0, p.slice(..));
-                pass.set_vertex_buffer(1, f.slice(..));
-                for &(lap, _, _) in &prep.laps {
-                    pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
-                    let mut q = 0;
-                    while q < *quads {
-                        let n = (*quads - q).min(MAX_QUADS);
-                        pass.draw_indexed(0..n * 6, (q * 4) as i32, 0..1);
-                        q += n;
+            // The cut tops' quads `from..to` (a group over each lap bound by `bind`).
+            let cap = self.cap.as_ref().filter(|_| prep.sliced);
+            let draw_cap = |pass: &mut wgpu::RenderPass<'_>, from: u32, to: u32, bind: &dyn Fn(&mut wgpu::RenderPass<'_>, i32)| {
+                if let Some(Cap { positions: Some(p), faces: Some(f), .. }) = cap {
+                    pass.set_vertex_buffer(0, p.slice(..));
+                    pass.set_vertex_buffer(1, f.slice(..));
+                    for &(lap, _, _) in &prep.laps {
+                        bind(pass, lap);
+                        let mut q = from;
+                        while q < to {
+                            let n = (to - q).min(MAX_QUADS);
+                            pass.draw_indexed(0..n * 6, (q * 4) as i32, 0..1);
+                            q += n;
+                        }
                     }
+                }
+            };
+            let lap_offset = |lap: i32| ((lap + LAPS) as u64 * LAP_STRIDE) as u32;
+            if let Some(c) = cap {
+                draw_cap(&mut pass, 0, c.quads, &|pass, lap| pass.set_bind_group(1, &self.laps_group, &[lap_offset(lap)]));
+            }
+            // MESH-GLYPHS: the stamped cells' faces, after the terrain's (so the terrain's depth
+            // rejects what it hides before the glyph test runs).
+            if prep.glyphs {
+                let glyph = &self.pipes.glyph_rasters[&(samples, prep.ccw, prep.sliced)];
+                pass.set_pipeline(glyph);
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_vertex_buffer(0, self.positions.slice(..));
+                pass.set_vertex_buffer(1, self.faces.slice(..));
+                for &(lap, first, n) in &prep.glyph_laps {
+                    pass.set_bind_group(3, &self.glyph_group, &[lap_offset(lap)]);
+                    pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
+                }
+                if let Some(c) = cap.filter(|c| c.glyphs > 0) {
+                    draw_cap(&mut pass, c.quads, c.quads + c.glyphs, &|pass, lap| pass.set_bind_group(3, &self.glyph_group, &[lap_offset(lap)]));
                 }
             }
         }
@@ -1615,7 +1866,8 @@ impl MeshCore {
             EdgeRules::Fixed => 1,
             EdgeRules::Facing => 2,
         };
-        for x in [edges, 0, look.haze as u32, (!look.skip) as u32] {
+        // Stamped cells as the look says (no plant pass on the mesh drawn alone).
+        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY's haze block: today's haze by world z (the mesh study draws no sky passes),
@@ -1624,7 +1876,7 @@ impl MeshCore {
         block.resize(CAM_BYTES as usize, 0);
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         self.prev_view_proj = Some(view.view_proj);
-        let prep = self.prepare(gpu, view, samples, shadows)?;
+        let prep = self.prepare(gpu, view, samples, shadows, look.stamped.then_some(false))?;
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
@@ -1672,6 +1924,8 @@ impl MeshCore {
     /// MESH-PRIMARY: the render core's primary pass drawn from the meshes, into the core's
     /// own targets (`out`, which `rebuilt` says were made anew), shading through the core's
     /// camera group (`cam_group`, its block written by the core for one sample a pixel).
+    /// `glyphs`: the stamped cells drawn, and whether the plant pass draws the dry plant
+    /// cells (`None`: stamped cells off; the core's `CoreLook::stamped`).
     /// Stamps 0 before the raster and 3 after the motion pass; 1 and 2 after the raster and
     /// the main-texel shade. Returns the draws issued.
     #[allow(clippy::too_many_arguments)]
@@ -1686,9 +1940,10 @@ impl MeshCore {
         size: (u32, u32),
         out: CoreTargets<'_>,
         rebuilt: bool,
+        glyphs: Option<bool>,
         stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<u32> {
-        let prep = self.prepare(gpu, view, samples, true)?;
+        let prep = self.prepare(gpu, view, samples, true, glyphs)?;
         if rebuilt || self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples) {
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
@@ -1902,7 +2157,8 @@ mod tests {
 
     #[test]
     fn mesh_shaders_validate() {
-        validate(RASTER);
+        validate(terrain_raster_source());
+        validate(&glyph_raster_source(&super::super::render_core::source().unwrap()));
         let shade = format!("{}\n{SHADE}", super::super::render_core::source().unwrap());
         validate(&shade);
         validate(&shade.replace("texture_multisampled_2d<u32>", "texture_2d<u32>").replace("i32(textureNumSamples(visTex))", "1"));

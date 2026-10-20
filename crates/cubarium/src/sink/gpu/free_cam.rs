@@ -30,9 +30,10 @@ pub const EASE_S: f32 = 0.10;
 /// The app's free-camera look: today's edge rules, and the falling water as RC-STREAM's
 /// soft translucent sheet (C; Wrysk, 2026-10-20: "i guess C is okay. i dont love it though.
 /// might wanna keep the RC-WATER still and put it under a toggle or revisit later"), with
-/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away.
+/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away; on
+/// the app's primary and sun ([`CoreLook::app`]: MESH-GLYPHS' mesh at 4x).
 pub fn app_look() -> CoreLook {
-    CoreLook { stream: StreamLook::Sheet, ..CoreLook::default() }
+    CoreLook { stream: StreamLook::Sheet, ..CoreLook::app() }
 }
 
 /// **Study choice (APP-FRAME)**: how the drawn camera keeps its eye above the terrain under
@@ -501,6 +502,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
         } else {
             out.tiles = Some(0);
+        }
+        // MESH-GLYPHS: the mesh primary's meshes from the pack's own cells (what the volume was
+        // uploaded from), after the patch marked them stale, so the async frame reads nothing
+        // back (the core's own bring-up would read the volume back and wait).
+        if matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
+            core.sync_meshes(&self.gpu, &self.renderer, &self.packer.delta.master)?;
         }
         core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
         let texture = core.resolved().context("the render core resolved nothing")?;
