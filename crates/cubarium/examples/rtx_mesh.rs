@@ -37,6 +37,9 @@ const LOOK: CoreLook = CoreLook {
     aa: Antialias::Adaptive { threshold: cubarium_gpu::wgpu_backend::render_core::DEFAULT_THRESHOLD },
     skip: true,
     life: false,
+    // Dry, as MESH-BAKEOFF (RC-WATER's water is the core's alone).
+    water: false,
+    water_smooth: false,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
