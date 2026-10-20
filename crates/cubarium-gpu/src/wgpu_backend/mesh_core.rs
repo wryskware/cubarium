@@ -2238,3 +2238,6 @@ mod tests {
         assert!(!in_view(&view.view_proj, [behind[0] - 1.0, behind[1] - 1.0, behind[2] - 1.0], [behind[0] + 1.0, behind[1] + 1.0, behind[2] + 1.0]));
     }
 }
+
+#[cfg(test)]
+mod class_tests;
