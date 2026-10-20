@@ -21,9 +21,15 @@
 // `waterPrep` (counts to 0), `waterCount` (each chunk's faces counted), `waterAlloc` (a chunk
 // whose faces outgrow its range takes a new one, half as big again, from the pool's tail; the
 // draw is what is stored) and `waterEmit` (the faces written). A pool too small adds what no
-// range held to `mwAlloc.overflow`; the host reads that back and grows the pool.
+// range held to `mwAlloc.overflow`; the host reads that back and grows the pool. Until it has,
+// a chunk whose faces found no room keeps its range, its draw and the quads in it (the last
+// build that fit) whole (`mwAlloc.hold`; WATER-SPEED-FIX: water never pops), unless the host
+// says no growth can come (the device's limit) or the pool was just laid out afresh (nothing
+// to keep): then its draw is what its range holds.
 
 const MW_CHUNK = 16;
+// A held chunk's write cursor (`waterAlloc`): past every range, with room for any count.
+const MW_HELD = 0x80000000u;
 struct MwChunk {
     offset: u32,             // its range of the pool
     cap: u32,
@@ -35,6 +41,7 @@ struct MwAlloc {
     pool: u32,               // the pool's size, quads
     overflow: atomic<u32>,   // faces no range held since the pool was last laid out
     chunks: u32,             // chunks listed for this build
+    hold: u32,               // 1: a chunk without room keeps its last whole build
 }
 @group(2) @binding(29) var<storage, read_write> mwQuads: array<vec2<u32>>;
 @group(2) @binding(32) var<storage, read_write> mwChunks: array<MwChunk>;
@@ -166,6 +173,13 @@ fn waterAlloc(@builtin(global_invocation_id) gid: vec3<u32>) {
             cap = want;
         } else {
             atomicAdd(&mwAlloc.overflow, need - cap);
+            if (mwAlloc.hold != 0u) {
+                // Its last build stays drawn: the cursor starts past any range, so
+                // `waterEmit` writes none of its quads, and its draw is left as it was.
+                mwChunks[ch].needed = need;
+                atomicStore(&mwChunks[ch].count, MW_HELD);
+                return;
+            }
         }
     }
     mwChunks[ch].offset = off;

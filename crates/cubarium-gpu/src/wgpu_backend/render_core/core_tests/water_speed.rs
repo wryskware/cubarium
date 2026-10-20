@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::wgpu_backend::render_core::camera::RayMap;
-use crate::wgpu_backend::render_core::SunPath;
+use crate::wgpu_backend::render_core::{SunPath, TerrainChange};
 
 // --- Astra's fixture (D3) ---------------------------------------------------------------------
 
@@ -83,10 +83,11 @@ fn astras_column_fixture_is_drawn_whole_on_its_first_frame() {
 
 // --- the pool outgrown mid-session ------------------------------------------------------------
 
-/// A puddle far from chunk (0, 0); then Astra's fixture three layers tall (y 1, 9, 17: 4,992
-/// faces, more than the first room of 3,840) added in chunk (0, 0) by one edit.
-fn before_growth() -> Scene {
-    let mut s = Scene::empty();
+/// A puddle far from chunk (0, 0) (and Astra's fixture at `bases` in chunk (0, 0)); then the
+/// fixture three layers tall (y 1, 9, 17: 4,992 faces, more than the first room of 3,840)
+/// there, by one edit.
+fn before_growth(bases: &[u32]) -> Scene {
+    let mut s = columns(bases);
     s.solid(30, 1, 20, PALE);
     wet(&mut s, 30, 2, 20, 255);
     s
@@ -99,26 +100,33 @@ fn after_growth() -> Scene {
 }
 
 /// One frame of the grown scene: the boundary's faces it does not store, and the pixels a
-/// fresh core's settled frame shows water at that this frame does not.
+/// fresh core's settled frame shows water at that this frame does not; and against the frame
+/// before the edit: whether it stores exactly what that frame did, and the pixels whose water
+/// depth differs from it.
 struct Lost {
     faces: usize,
     pixels: usize,
+    as_before: bool,
+    changed: usize,
 }
 
 /// Settle on [`before_growth`], add the layers by one `update_tiles`, and draw `frames` frames;
 /// what each lost against the CPU boundary and against a fresh core settled on the new world.
-fn grow_mid_session(frames: usize) -> Option<Vec<Lost>> {
+fn grow_mid_session(bases: &[u32], frames: usize) -> Option<Vec<Lost>> {
     let mut rig = wrig(wparams(false))?;
     let look = wlook(true);
     let view = column_view();
-    let a = before_growth();
+    let a = before_growth(bases);
     rig.stage_wet(&a, &[grey()]);
     let mut core = rig.core();
     rig.load_wet(&mut core, &a, &[grey()]);
+    let mut before = None;
     for _ in 0..3 {
-        frame(&rig, &mut core, &view, look, PIC);
+        before = Some(frame(&rig, &mut core, &view, look, PIC));
     }
-    assert_eq!(stored_set(&rig, &core, "before").len(), boundary(&a, H, look.stream).len(), "the puddle alone");
+    let before = before.unwrap();
+    let before_set = stored_set(&rig, &core, "before");
+    assert_eq!(before_set, boundary(&a, H, look.stream), "before the edit");
     let room = core.water_stored(&rig.gpu).unwrap().pool;
 
     let b = after_growth();
@@ -130,7 +138,7 @@ fn grow_mid_session(frames: usize) -> Option<Vec<Lost>> {
     for _ in 0..frames {
         let shot = frame(&rig, &mut core, &view, look, PIC);
         let got = stored_set(&rig, &core, "after the edit");
-        shots.push((want.difference(&got).count(), shot.depth));
+        shots.push((want.difference(&got).count(), got == before_set, shot.depth));
     }
 
     // A fresh core on the grown world, settled (its own first frame may grow its pool too).
@@ -148,9 +156,11 @@ fn grow_mid_session(frames: usize) -> Option<Vec<Lost>> {
     Some(
         shots
             .into_iter()
-            .map(|(faces, depth)| Lost {
+            .map(|(faces, as_before, depth)| Lost {
                 faces,
                 pixels: (0..depth.len()).filter(|&p| settled.depth[p] < NONE && (depth[p] - settled.depth[p]).abs() > 1e-3).count(),
+                as_before,
+                changed: (0..depth.len()).filter(|&p| (depth[p] - before.depth[p]).abs() > 1e-3).count(),
             })
             .collect(),
     )
@@ -163,7 +173,7 @@ fn grow_mid_session(frames: usize) -> Option<Vec<Lost>> {
 /// chunks the edit did not touch.
 #[test]
 fn a_pool_outgrown_mid_session_is_whole_within_two_frames_and_a_fresh_cores() {
-    let Some(lost) = grow_mid_session(3) else { return };
+    let Some(lost) = grow_mid_session(&[], 3) else { return };
     let last = &lost[2];
     assert!(
         last.faces == 0 && last.pixels == 0,
@@ -174,22 +184,26 @@ fn a_pool_outgrown_mid_session_is_whole_within_two_frames_and_a_fresh_cores() {
     );
 }
 
-/// **DEFECT (WATER-SPEED residual, D3): water goes missing on the frame an edit outgrows the
-/// pool.** The intent: water never pops. The edit's own frame (the counts read back show the
-/// overflow only after it) draws what the old ranges held: hundreds of the new faces and the
-/// pixels behind them are missing next to a fresh core's frame, then pop in a frame later (in
-/// the app, whenever the read-back lands: 1-2 frames). Kept ignored as the repro; run by name.
+/// **(D3) No water pops while an edit outgrows the pool** (was the DEFECT
+/// `defect_no_water_goes_missing_on_the_frame_an_edit_outgrows_the_pool`). The edit's own
+/// frames, before the read-back of its counts has grown the pool, cannot hold its new faces
+/// (the pool is too small, and sizing it then would need the frame to wait on the GPU); what
+/// they draw is the last whole build: exactly the quads the frame before the edit stored (here
+/// one layer of the fixture, which the edit makes three, so the chunk had a range to clamp to)
+/// and, the edit adding water over air, its water depth pixel for pixel. Every frame after the edit
+/// is either that or the fresh core's whole picture, never a part of one (water that goes
+/// missing, then pops in), and the third is the fresh core's. Rejects draws clamped to the old
+/// ranges (a subset of the new faces, in whatever order they were appended).
 #[test]
-#[ignore = "DEFECT: water missing on the frame an edit outgrows the pool (run by name)"]
-fn defect_no_water_goes_missing_on_the_frame_an_edit_outgrows_the_pool() {
-    let Some(lost) = grow_mid_session(1) else { return };
-    let first = &lost[0];
-    assert!(
-        first.faces == 0 && first.pixels == 0,
-        "the edit's frame: {} of the boundary's faces not stored, {} water pixels missing beside a fresh core",
-        first.faces,
-        first.pixels
-    );
+fn no_water_goes_missing_while_an_edit_outgrows_the_pool() {
+    let Some(lost) = grow_mid_session(&[1], 3) else { return };
+    let per_frame: Vec<_> = lost.iter().map(|l| (l.faces, l.pixels, l.as_before, l.changed)).collect();
+    for (i, l) in lost.iter().enumerate() {
+        let whole_new = l.faces == 0 && l.pixels == 0;
+        let whole_old = l.as_before && l.changed == 0;
+        assert!(whole_new || whole_old, "frame {i} after the edit is neither the last whole build nor the new one (faces missing, pixels missing, stores as before, pixels changed): {per_frame:?}");
+    }
+    assert!(lost[2].faces == 0 && lost[2].pixels == 0, "not whole two frames after the growth: {per_frame:?}");
 }
 
 // --- edits at chunk corners and across the seam (R2) -----------------------------------------
@@ -283,6 +297,68 @@ fn an_edit_at_the_ring_seam_rebuilds_both_sides() {
         TileBox { x: 39..41, z: 9..10 },
         2,
     );
+}
+
+
+// --- a water-only change (DIG-PATH's TerrainChange::None, merged with WATER-SPEED) ------------
+
+/// **A water-only change rebuilds the water chunks it touches and never the terrain's sky fan**:
+/// water added at (5, 2, 7) beside the puddle in chunk (0, 0), the view cut at level 4, handed over as
+/// `TerrainChange::None` through `record_tiles_with` (the app's async path) and through
+/// `update_tiles_with`. After each: the stored faces are the CPU boundary, more than none and
+/// fewer than all of the six chunks were rebuilt, and the sky cut made no rebuild; the same
+/// change as `TerrainChange::Unknown` does make one (so the count would show a refired fan).
+/// Rejects a water-only change that rebuilds the whole water layer (`mark_stale`) or the fan.
+#[test]
+fn a_water_only_change_rebuilds_its_water_chunks_and_not_the_sky_fan() {
+    let Some(mut rig) = wrig(wparams(false)) else { return };
+    let look = wlook(true);
+    // Cut at level 4 (the fan is cast only under the slicer's cut), above the water at y 2.
+    let view = CoreView { slice: Some(4), ..CoreCamera::perspective([20.0, 3.0, 12.0], 30.0, 50.0, 40.0, 50.0).view(PIC) };
+    let tile = TileBox { x: 5..6, z: 7..8 };
+    let all = 3 * 2;
+    for how in ["record_tiles_with", "update_tiles_with", "unknown"] {
+        let mut scene = puddles();
+        rig.stage_wet(&scene, &[grey()]);
+        let mut core = rig.core();
+        rig.load_wet(&mut core, &scene, &[grey()]);
+        frame(&rig, &mut core, &view, look, PIC);
+        frame(&rig, &mut core, &view, look, PIC);
+        let fans = core.sky_cut().rebuilds();
+        assert!(fans > 0, "{how}: the sky fan was never cast, so a refire could not show");
+        frame(&rig, &mut core, &view, look, PIC);
+        assert_eq!(core.sky_cut().rebuilds(), fans, "{how}: a frame with no change recast the fan");
+
+        wet(&mut scene, 5, 2, 7, 255);
+        rig.stage_wet(&scene, &[grey()]);
+        match how {
+            "record_tiles_with" => {
+                let mut encoder = rig.gpu.encoder("test water-only tiles");
+                core.record_tiles_with(&rig.gpu, &mut encoder, Some(&[tile.clone()]), TerrainChange::None);
+                rig.gpu.queue.submit([encoder.finish()]);
+            }
+            "update_tiles_with" => {
+                core.update_tiles_with(&rig.gpu, &[tile.clone()], TerrainChange::None).unwrap();
+            }
+            _ => {
+                let mut encoder = rig.gpu.encoder("test unknown tiles");
+                core.record_tiles_with(&rig.gpu, &mut encoder, Some(&[tile.clone()]), TerrainChange::Unknown);
+                rig.gpu.queue.submit([encoder.finish()]);
+            }
+        }
+        frame(&rig, &mut core, &view, look, PIC);
+        let built = core.water_built_chunks();
+        let got = stored_set(&rig, &core, how);
+        assert_eq!(got, boundary(&scene, H, look.stream), "{how}: the stored faces after the change are not the boundary");
+        assert!(built >= 1 && built < all, "{how}: {built} of {all} water chunks rebuilt");
+        let refired = core.sky_cut().rebuilds() - fans;
+        if how == "unknown" {
+            assert!(refired > 0, "the control: a change of unknown terrain did not recast the fan");
+        } else {
+            assert_eq!(refired, 0, "{how}: a water-only change recast the sky fan");
+        }
+    }
+    rig.no_errors();
 }
 
 // --- the shade's sharing ---------------------------------------------------------------------

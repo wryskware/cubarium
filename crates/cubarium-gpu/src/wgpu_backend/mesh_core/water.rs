@@ -7,7 +7,9 @@
 //!    open to air, one quad a cell face, over the 4^3 bricks holding water. Each chunk's quads
 //!    are a range of one pool and a draw of its own (one multi-draw); a chunk that outgrows its
 //!    range takes a bigger one from the pool's tail, and a pool too small for the faces grows
-//!    from a read-back of the counts that never waits (WATER-SPEED: Astra's D3 and R2).
+//!    from a read-back of the counts that never waits (WATER-SPEED: Astra's D3 and R2). Until
+//!    it has, a chunk whose faces found no room keeps drawing its last whole build, so no
+//!    water goes missing and pops back (WATER-SPEED-FIX).
 //! 2. **Raster** (`mesh_water.wgsl`): the quads into a visibility layer at the primary's
 //!    samples (the mesh's own count, or 4 on the ray primary, 1 with its antialiasing off),
 //!    depth-tested against the terrain: the mesh primary's depth buffer, or a fresh one whose
@@ -475,6 +477,11 @@ fn row_texels(width: u32, bpp: u32) -> u32 {
     (width * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) / bpp
 }
 
+/// The most quads the pool can grow to (the device's storage binding).
+fn pool_limit(gpu: &Gpu) -> u64 {
+    (gpu.device.limits().max_storage_buffer_binding_size as u64 / 8).min(u64::from(u32::MAX / 2))
+}
+
 /// The pool the chunks' surfaces live in, and its layout's generation.
 struct Pool {
     quads: wgpu::Buffer,
@@ -490,6 +497,9 @@ struct Counts {
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     got: std::sync::Arc<std::sync::Mutex<Option<[u32; 4]>>>,
     waited: u32,
+    /// A build ran whose counts no read-back has taken yet (one is queued at the next frame,
+    /// with or without a build: a held chunk waits on it).
+    owed: bool,
 }
 
 impl Counts {
@@ -504,6 +514,7 @@ impl Counts {
             ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             got: Default::default(),
             waited: 0,
+            owed: false,
         }
     }
 }
@@ -554,7 +565,7 @@ impl WaterLayer {
         };
         let chunk_meta = storage_buffer("water chunks", 16 * n, wgpu::BufferUsages::empty());
         let chunk_args = storage_buffer("water chunk draws", 16 * n, wgpu::BufferUsages::INDIRECT);
-        let alloc = storage_buffer("water pool head", 16, wgpu::BufferUsages::empty());
+        let alloc = storage_buffer("water pool head", 32, wgpu::BufferUsages::empty());
         let build_list = storage_buffer("water build list", 4 * n, wgpu::BufferUsages::empty());
         let size = (QUADS_PER_COLUMN * u64::from(world[0]) * u64::from(world[2])).max(1024) as u32;
         let pool = Self::pool(gpu, pipes, size, 0, [&chunk_meta, &chunk_args, &alloc, &build_list]);
@@ -687,6 +698,7 @@ impl WaterLayer {
             self.counts.waited += 1;
             if self.counts.waited > READ_PATIENCE {
                 self.counts = Counts::new(gpu);
+                self.counts.owed = true;
             }
             return;
         }
@@ -698,7 +710,7 @@ impl WaterLayer {
         if overflow == 0 && 4 * u64::from(tail) <= 3 * u64::from(pool) {
             return;
         }
-        let limit = (gpu.device.limits().max_storage_buffer_binding_size as u64 / 8).min(u64::from(u32::MAX / 2));
+        let limit = pool_limit(gpu);
         let size = (2 * used).next_power_of_two().max(u64::from(pool)).min(limit) as u32;
         if overflow > 0 && size == pool {
             // At the device's limit: the draws hold what the ranges do.
@@ -839,13 +851,17 @@ impl WaterLayer {
             let n = list.len() as u32;
             let bytes: Vec<u8> = list.iter().flat_map(|x| x.to_le_bytes()).collect();
             gpu.queue.write_buffer(&self.build_list, 0, &bytes);
+            // A chunk without room keeps its last whole build until the pool grows
+            // (WATER-SPEED-FIX), unless the pool is laid out afresh (nothing kept to draw) or
+            // already at the device's limit (no growth comes): then it draws what fits.
+            let hold = u32::from(!self.relayout && u64::from(self.pool.size) < pool_limit(gpu));
             if self.relayout {
                 encoder.clear_buffer(&self.chunk_meta, 0, None);
                 encoder.clear_buffer(&self.chunk_args, 0, None);
-                gpu.queue.write_buffer(&self.alloc, 0, &[0u32, self.pool.size, 0, n].map(u32::to_le_bytes).concat());
+                gpu.queue.write_buffer(&self.alloc, 0, &[0u32, self.pool.size, 0, n, hold].map(u32::to_le_bytes).concat());
                 self.relayout = false;
             } else {
-                gpu.queue.write_buffer(&self.alloc, 12, &n.to_le_bytes());
+                gpu.queue.write_buffer(&self.alloc, 12, &[n, hold].map(u32::to_le_bytes).concat());
             }
             let kernels = pipes.water.build.as_ref().unwrap();
             let per = CHUNK / 4;
@@ -866,9 +882,13 @@ impl WaterLayer {
             }
             drop(pass);
             self.dirty.fill(false);
-            // The counts back as the frame is submitted (the pool grows on them later).
+            self.counts.owed = true;
+        }
+        // The counts back as the frame is submitted (the pool grows on them later).
+        {
             use std::sync::atomic::Ordering;
-            if self.counts.ready.load(Ordering::Acquire) {
+            if self.counts.owed && self.counts.ready.load(Ordering::Acquire) {
+                self.counts.owed = false;
                 self.counts.ready.store(false, Ordering::Release);
                 self.counts.waited = 0;
                 encoder.copy_buffer_to_buffer(&self.alloc, 0, &self.counts.read, 0, 16);
