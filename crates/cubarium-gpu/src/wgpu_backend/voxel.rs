@@ -1127,6 +1127,11 @@ impl VoxelRenderer {
         let slot = self.last_done?;
         Some((&self.world_layout, &self.world_groups[slot][0]))
     }
+    /// The world inputs' layout, from construction on (no frame needed): what the render
+    /// core's pipelines are compiled against ahead of its first frame.
+    pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.world_layout
+    }
     /// The voxel cells (`rgba8uint`, one texel a voxel, x round the ring), which the render
     /// core's brick hierarchy is built from.
     pub fn volume_view(&self) -> &wgpu::TextureView {
