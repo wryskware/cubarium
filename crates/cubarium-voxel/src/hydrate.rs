@@ -16,8 +16,80 @@
 //! Nothing here is a claim of hydrological equilibrium. [`crate::World::settle`] runs
 //! the world's own solver afterwards and measures what it did.
 
+use serde::{Deserialize, Serialize};
+
 use crate::World;
 use crate::recipe::Water;
+
+/// **The founding's rock moisture** (`[world.rock_founding]`, ROCK-FOUNDING 2026-10-19;
+/// Wrysk's call on `design/groundcover-field-plan-2026-10-18.md` §6.3 V3: "found rock drier
+/// first"). A fresh world's rock is not wetted to its field capacity everywhere: it holds
+/// what the water table and the rain would leave in it, so wet cliffs and dry ones differ
+/// from tick 0.
+///
+/// Every rock voxel above the water table is founded at the largest of
+/// - **the dry residual**, [`RockFounding::residual_fill`];
+/// - **the capillary fringe** over the table: `residual + (1 - residual) · e^(-h / fringe_m)`,
+///   `h` the voxel centre's height above the table (saturated at the table, back to the
+///   residual a few `fringe_m` up);
+/// - **the rain's reach**: field capacity for a voxel within [`RockFounding::rain_depth_m`]
+///   of its column's sky surface through porous ground only (the rows rain soaks into: a
+///   roofed or overhung run is out of reach);
+/// - **the spring's halo**: `residual + (fc - residual) · e^(-d / spring_reach_m)`, `d` the
+///   distance to the spring cell, metres;
+///
+/// capped at saturation. Soil keeps its field capacity, and everything under the table is
+/// saturated as before. The soil buckets ([`crate::soil`]) hold one fill per layer, so a
+/// deep layer reads the mean of its rows' targets. Off, rock founds at field capacity like
+/// soil (the rule before).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockFounding {
+    /// Switch: found rock by the rules above (true) or at its field capacity (false).
+    pub enabled: bool,
+    /// The fill (fraction of pore capacity) rock holds far from every water source. The
+    /// default is rock's wilting point: dried as far as roots can dry it.
+    pub residual_fill: f64,
+    /// The capillary fringe's e-folding height over the water table, metres.
+    pub fringe_m: f64,
+    /// How deep the rain soaks rock to field capacity below its column's sky surface,
+    /// metres.
+    pub rain_depth_m: f64,
+    /// The spring's wet halo's e-folding distance, metres (0: none).
+    pub spring_reach_m: f64,
+}
+
+impl Default for RockFounding {
+    fn default() -> RockFounding {
+        RockFounding {
+            enabled: true,
+            residual_fill: 0.2,
+            fringe_m: 0.5,
+            rain_depth_m: 0.5,
+            spring_reach_m: 1.5,
+        }
+    }
+}
+
+impl RockFounding {
+    /// The founding fill of a rock voxel `h` metres above the table (centre), `depth_m`
+    /// below its column's sky surface through porous ground (`None`: rain cannot reach it)
+    /// and `spring_m` from the spring (`None`: no spring), with rock's field capacity `fc`.
+    pub fn fill(&self, fc: f64, h: f64, depth_m: Option<f64>, spring_m: Option<f64>) -> f64 {
+        let residual = self.residual_fill.min(1.0);
+        let mut f = residual;
+        if self.fringe_m > 0.0 {
+            f = f.max(residual + (1.0 - residual) * (-h.max(0.0) / self.fringe_m).exp());
+        }
+        if depth_m.is_some_and(|d| d <= self.rain_depth_m) {
+            f = f.max(fc);
+        }
+        if let (Some(d), true) = (spring_m, self.spring_reach_m > 0.0) {
+            f = f.max(residual + (fc - residual).max(0.0) * (-d / self.spring_reach_m).exp());
+        }
+        f.clamp(0.0, 1.0)
+    }
+}
 
 /// One place water collects: a connected void region with a floor it cannot leave, and
 /// the level it fills to before it spills somewhere lower.
@@ -417,6 +489,9 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     // **Pore, then the other pools.** Water wets the ground before it stands on it: soil
     // that has been rained on and has drained holds its field capacity, which is the
     // retention rule the solver itself uses, and soil under the water table is saturated.
+    // Rock holds what the table, the rain and the spring leave in it ([`RockFounding`]):
+    // the water a drier rock does not take is not poured anywhere else — a pool's share is
+    // its geometry's, and under the closed budget a surplus is never created (below).
     let pore = wet_soil(world, head_used, after_lake - bed - charged);
     let others: Vec<Basin> = list
         .iter()
@@ -783,34 +858,89 @@ fn fill_basins(world: &mut World, list: &[Basin], budget: f64) -> f64 {
     placed
 }
 
-/// Wet the ground: every porous voxel to its material's **field capacity**, and every one
-/// under the water table to saturation. Returns the volume it took.
+/// Wet the ground: the saturated zone under the water table first, then every porous
+/// voxel above it to its founding fill. Returns the volume it took.
 ///
-/// The retention rule is the material's own ([`crate::Materials::field_capacity`], the same
-/// number the solver's drainage stops at), so this is the state a soil that has been
-/// rained on and has drained is already in — not a moisture model of this module's own
-/// invention. When the inventory cannot pay for all of it the whole field is scaled down
-/// by one factor, so the ground comes out uniformly drier rather than half wet and half
-/// bone dry in index order.
+/// - **Under the table** the rows are raised into the soil buckets' saturated zone by rule
+///   ([`crate::soil::Soil::raise_sat_row`], the water table's own step), out of this
+///   budget: a layer straddling the table would otherwise average its saturated rows into
+///   the rows above them, which then founded over field capacity and drained for hours.
+/// - **Soil** above it to its material's **field capacity** ([`crate::Materials::field_capacity`],
+///   the number the solver's drainage stops at): the state a soil that has been rained on
+///   and has drained is already in.
+/// - **Rock** above it to [`RockFounding::fill`] (or field capacity with
+///   [`RockFounding::enabled`] off): wet by the table, the rain and the spring, dry
+///   elsewhere.
+///
+/// When the inventory cannot pay for all of it the whole field above the table is scaled
+/// down by one factor, so the ground comes out uniformly drier rather than half wet and
+/// half bone dry in index order.
 fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
     let c = world.config().clone();
     if !(budget > 0.0) {
         return 0.0;
     }
+    world.soil.ensure(&world.config, &world.material);
+    let mats = c.materials;
+    let band = cubarium_rules::water::column::Table::new(head_m, c.voxel_m, c.height as usize).band as u32;
+    let mut sat = 0.0;
+    while world.soil.sat_rows < band {
+        let (got, whole) = world.soil.raise_sat_row(&mats, budget - sat);
+        sat += got;
+        if !whole {
+            return budget;
+        }
+    }
+    let budget = budget - sat;
     let unit = c.voxel_volume();
+    let plane = c.width as usize * c.depth as usize;
+    let rf = c.rock_founding;
+    // Per column, the sky surface (the first solid row from the top) and how far down the
+    // porous ground runs unbroken from it: the rows rain soaks into.
+    let mut surface: Vec<Option<(u32, u32)>> = vec![None; plane];
+    if rf.enabled {
+        for (col, s) in surface.iter_mut().enumerate() {
+            let Some(top) = (0..c.height).rev().find(|&y| world.material[y as usize * plane + col].is_solid())
+            else {
+                continue;
+            };
+            let mut low = top;
+            while low > 0 && mats.pore_capacity(world.material[(low - 1) as usize * plane + col]) > 0.0 {
+                low -= 1;
+            }
+            if mats.pore_capacity(world.material[top as usize * plane + col]) > 0.0 {
+                *s = Some((top, low));
+            }
+        }
+    }
+    let spring = world.spring_cell;
     let target = |world: &World, i: usize| -> f64 {
         let m = world.material[i];
-        if c.materials.pore_capacity(m) <= 0.0 {
+        if mats.pore_capacity(m) <= 0.0 {
             return 0.0;
         }
-        let top = f64::from(c.coords(i).1 + 1) * c.voxel_m;
+        let (x, y, z) = c.coords(i);
+        let top = f64::from(y + 1) * c.voxel_m;
         if top <= head_m {
-            1.0
-        } else {
-            c.materials.field_capacity(m)
+            return 1.0;
         }
+        let fc = mats.field_capacity(m);
+        if m != crate::Material::Rock || !rf.enabled {
+            return fc;
+        }
+        let h = (f64::from(y) + 0.5) * c.voxel_m - head_m;
+        let depth = surface[i % plane]
+            .filter(|&(t, low)| y <= t && y >= low)
+            .map(|(t, _)| (f64::from(t - y) + 0.5) * c.voxel_m);
+        let near = spring.map(|(sx, sy, sz)| {
+            let d = (i64::from(x) - i64::from(sx)).rem_euclid(i64::from(c.width));
+            let dx = d.min(i64::from(c.width) - d) as f64;
+            let dy = f64::from(y) - f64::from(sy);
+            let dz = f64::from(z) - f64::from(sz);
+            (dx * dx + dy * dy + dz * dz).sqrt() * c.voxel_m
+        });
+        rf.fill(fc, h, depth, near)
     };
-    world.soil.ensure(&world.config, &world.material);
     // Every cell's want, read before any is placed: the soil buckets share a layer between
     // rows, so a row placed first would change what the next one reads.
     let wants: Vec<(usize, f64)> = {
@@ -818,7 +948,7 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
         (0..c.cells())
             .filter_map(|i| {
                 let want = (target(world, i) - view.pore(i)).max(0.0)
-                    * c.materials.pore_capacity(world.material[i])
+                    * mats.pore_capacity(world.material[i])
                     * unit;
                 (want > 0.0).then_some((i, want))
             })
@@ -826,7 +956,7 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
     };
     let demand: f64 = wants.iter().map(|w| w.1).sum();
     if demand <= 0.0 {
-        return 0.0;
+        return sat;
     }
     let scale = (budget / demand).min(1.0);
     let mut used = 0.0;
@@ -835,7 +965,7 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
     }
     // A scaled-down field took the whole budget. The sum can come back a few 1e-15 short
     // of it, and that rounding is not water left over for a pond.
-    if scale < 1.0 { budget } else { used }
+    sat + if scale < 1.0 { budget } else { used }
 }
 
 #[cfg(test)]
@@ -2150,5 +2280,286 @@ mod tests {
         assert!((aq1 / aq0 - 1.0).abs() < 0.03, "the aquifer holds: {aq0} -> {aq1}");
         let v = w.view();
         assert!(v.total_residual().abs() <= 1e-9 * v.total_water_m3().max(1.0));
+    }
+
+    // ---------------------------------------------------------------- ROCK-FOUNDING
+    // Independent tests (test-author pass, 2026-10-19). Expectations come from the rule as
+    // the brief and `RockFounding`'s doc state it, worked by hand on explicit knobs; no
+    // tuned default is read except the materials' own field capacities.
+
+    /// The rule's knobs for the unit cases: residual 0.2, fringe 0.5 m, rain 0.5 m,
+    /// spring 1.5 m.
+    fn rf(fringe_m: f64, rain_depth_m: f64, spring_reach_m: f64) -> RockFounding {
+        RockFounding { enabled: true, residual_fill: 0.2, fringe_m, rain_depth_m, spring_reach_m }
+    }
+
+    /// Each source on its own, against hand-worked values (fc = 0.5, residual = 0.2).
+    #[test]
+    fn rock_fill_is_each_source_on_its_own() {
+        let r = rf(0.5, 0.5, 1.5);
+        let fc = 0.5;
+        let e1 = (-1.0f64).exp();
+        // Far from every source: the residual (the fringe term e^-200 is below 1e-12).
+        assert!((r.fill(fc, 100.0, None, None) - 0.2).abs() < 1e-12);
+        assert!((r.fill(fc, 100.0, Some(5.0), Some(100.0)) - 0.2).abs() < 1e-12);
+        // At the table the fringe is saturated, and below it too (h clamped at 0).
+        assert!((r.fill(fc, 0.0, None, None) - 1.0).abs() < 1e-12);
+        assert!((r.fill(fc, -0.3, None, None) - 1.0).abs() < 1e-12);
+        // One e-folding up: residual + (1 - residual)/e.
+        assert!((r.fill(fc, 0.5, None, None) - (0.2 + 0.8 * e1)).abs() < 1e-12);
+        // Inside the rain depth: field capacity; just past it: back to the residual.
+        assert!((r.fill(fc, 100.0, Some(0.49), None) - fc).abs() < 1e-12);
+        assert!((r.fill(fc, 100.0, Some(0.51), None) - 0.2).abs() < 1e-12);
+        // At the spring: field capacity; one reach away: residual + (fc - residual)/e.
+        assert!((r.fill(fc, 100.0, None, Some(0.0)) - fc).abs() < 1e-12);
+        assert!((r.fill(fc, 100.0, None, Some(1.5)) - (0.2 + 0.3 * e1)).abs() < 1e-12);
+    }
+
+    /// A source with zero reach is off, not an infinitely steep one that still fires at
+    /// its own origin.
+    #[test]
+    fn rock_fill_zero_reach_turns_a_source_off() {
+        let fc = 0.5;
+        assert!((rf(0.0, 0.5, 1.5).fill(fc, 0.0, None, None) - 0.2).abs() < 1e-12, "no fringe");
+        assert!((rf(0.5, 0.0, 1.5).fill(fc, 100.0, Some(0.125), None) - 0.2).abs() < 1e-12, "no rain");
+        assert!((rf(0.5, 0.5, 0.0).fill(fc, 100.0, None, Some(0.0)) - 0.2).abs() < 1e-12, "no spring");
+    }
+
+    /// The highest term wins whatever order the terms are tried in, and nothing passes
+    /// saturation.
+    #[test]
+    fn rock_fill_is_the_max_of_its_terms_capped_at_saturation() {
+        let r = rf(0.5, 0.5, 1.5);
+        let fc = 0.5;
+        // h = 0.5 ln 4 puts the fringe at exactly 0.2 + 0.8/4 = 0.4; a spring one reach
+        // away gives 0.2 + 0.3/e ≈ 0.31. The fringe wins over the later spring term.
+        let h = 0.5 * 4.0f64.ln();
+        assert!((r.fill(fc, h, None, Some(1.5)) - 0.4).abs() < 1e-12);
+        // A saturated fringe beats rain at field capacity and a near spring.
+        assert!((r.fill(fc, 0.0, Some(0.1), Some(0.0)) - 1.0).abs() < 1e-12);
+        // Rain at fc beats a fringe of 0.4 and a far spring.
+        assert!((r.fill(fc, h, Some(0.1), Some(50.0)) - fc).abs() < 1e-12);
+        // Never over saturation, even with an out-of-range residual or field capacity.
+        let wet = RockFounding { residual_fill: 1.4, ..r };
+        assert!(wet.fill(fc, 100.0, None, None) <= 1.0);
+        assert!(r.fill(1.3, 100.0, Some(0.1), Some(0.0)) <= 1.0);
+    }
+
+    /// Bounded sweep: drier with height above the table and with distance from the spring,
+    /// always finite and between the residual and saturation.
+    #[test]
+    fn rock_fill_is_monotone_in_height_and_spring_distance() {
+        let r = rf(0.5, 0.5, 1.5);
+        let fc = 0.5;
+        for &depth in &[None, Some(0.1), Some(2.0)] {
+            for &spring in &[None, Some(0.0), Some(0.7), Some(3.0)] {
+                let mut last = f64::INFINITY;
+                for k in 0..=80 {
+                    let f = r.fill(fc, f64::from(k) * 0.05, depth, spring);
+                    assert!(f.is_finite() && (0.2..=1.0).contains(&f), "{f}");
+                    assert!(f <= last + 1e-15, "wetter higher up at h = {}", f64::from(k) * 0.05);
+                    last = f;
+                }
+            }
+            for &h in &[0.0, 0.3, 5.0] {
+                let mut last = f64::INFINITY;
+                for k in 0..=80 {
+                    let f = r.fill(fc, h, depth, Some(f64::from(k) * 0.05));
+                    assert!(f.is_finite() && (0.2..=1.0).contains(&f), "{f}");
+                    assert!(f <= last + 1e-15, "wetter farther from the spring at d = {}", f64::from(k) * 0.05);
+                    last = f;
+                }
+            }
+        }
+    }
+
+    /// The staged fixture (24 × 14 × 2 at 0.25 m, closed budget, layers 1, 1, 2, 4, …):
+    /// - x 0..=1: soil, rows 1..=10;
+    /// - x 2..=5: open rock, rows 1..=10, sky over row 10;
+    /// - x 6..=23: roofed rock, rows 1..=10, an air gallery at row 11 under a bedrock roof
+    ///   at row 12; the spring in the gallery at (18, 11, 0).
+    ///
+    /// A 0.6 m table puts rows 0 and 1 under it (centres 0.125 and 0.375 m; row 2's is
+    /// 0.625 m).
+    fn cliffs(rock: RockFounding) -> (World, Hydrated) {
+        let config = Config {
+            width: 24,
+            height: 14,
+            depth: 2,
+            voxel_m: 0.25,
+            closed_water_budget: true,
+            soil_layer_first_rows: 1,
+            soil_layer_growth: 2.0,
+            soil_layer_max: 6,
+            rock_founding: rock,
+            ..Config::default()
+        };
+        let mut world = World::empty(config.clone());
+        for z in 0..config.depth {
+            for x in 0..config.width as i64 {
+                let m = if x < 2 { Material::Soil } else { Material::Rock };
+                for y in 1..=10 {
+                    world.material[config.index(x, y, z)] = m;
+                }
+                if x >= 6 {
+                    world.material[config.index(x, 12, z)] = Material::Bedrock;
+                }
+            }
+        }
+        world.rebuild_active_sets();
+        world.set_spring_cell(Some((18, 11, 0)));
+        let out = hydrate(&mut world, &Water { inventory_m: 0.6, aquifer_head_m: 0.6, ..Water::DRY });
+        (world, out)
+    }
+
+    /// Residual 0.15, fringe 0.1 m, rain 0.3 m, spring 0.25 m: every source is short, so
+    /// the fixture's cells each sit near exactly one of them.
+    const CLIFF_RF: RockFounding = RockFounding {
+        enabled: true,
+        residual_fill: 0.15,
+        fringe_m: 0.1,
+        rain_depth_m: 0.3,
+        spring_reach_m: 0.25,
+    };
+
+    #[test]
+    fn founding_raises_the_saturated_zone_and_wets_rock_by_its_sources() {
+        let (world, out) = cliffs(CLIFF_RF);
+        let c = world.config().clone();
+        let fc_rock = c.materials.field_capacity(Material::Rock);
+        let fc_soil = c.materials.field_capacity(Material::Soil);
+        assert!(fc_rock > 0.35, "the fixture needs rock fc well over the 0.15 residual");
+        assert!((out.aquifer_head_m - 0.6).abs() < 1e-9, "the inventory paid the head: {out:?}");
+        assert_eq!(world.soil.sat_rows, 2, "rows 0 and 1 lie under a 0.6 m table");
+        let v = world.view();
+        let pore = |x: i64, y: u32, z: u32| v.pore(c.index(x, y, z));
+        // Soil: saturated under the table, at field capacity in every row above it —
+        // including row 2, whose layer used to straddle the table (rows 1–2).
+        for x in 0..2 {
+            for z in 0..2 {
+                assert!((pore(x, 1, z) - 1.0).abs() < 1e-12);
+                for y in 2..=10 {
+                    assert!((pore(x, y, z) - fc_soil).abs() < 1e-9, "soil ({x},{y},{z}) {}", pore(x, y, z));
+                }
+            }
+        }
+        // Open rock: the top row is inside the rain's 0.3 m (centre 0.125 m down); the one
+        // under it (0.375 m) is not, and is far from the table and the spring.
+        for x in 2..6 {
+            assert!((pore(x, 10, 0) - fc_rock).abs() < 1e-9, "rained-on top row at x {x}");
+            assert!((pore(x, 9, 0) - 0.15).abs() < 1e-3, "dry second row at x {x}: {}", pore(x, 9, 0));
+        }
+        // Roofed rock far from the spring (x 8: 2.5 m round the ring): the residual.
+        assert!((pore(8, 10, 0) - 0.15).abs() < 1e-3, "roofed rock {}", pore(8, 10, 0));
+        assert!((pore(8, 9, 1) - 0.15).abs() < 1e-3);
+        // Roofed rock right under the spring, 0.25 m (one reach) from it.
+        let near = 0.15 + (fc_rock - 0.15) * (-1.0f64).exp();
+        assert!((pore(18, 10, 0) - near).abs() < 1e-6, "{} vs {near}", pore(18, 10, 0));
+        // A deep layer (rows 3..=6 of a far roofed column) holds the mean of its rows'
+        // targets: the fringe at h = 0.275, 0.525, 0.775, 1.025 m.
+        let mean = [0.275f64, 0.525, 0.775, 1.025]
+            .iter()
+            .map(|h| 0.15 + 0.85 * (-h / 0.1).exp())
+            .sum::<f64>()
+            / 4.0;
+        for y in 3..=6 {
+            assert!((pore(8, y, 0) - mean).abs() < 1e-6, "row {y}: {} vs {mean}", pore(8, y, 0));
+        }
+    }
+
+    #[test]
+    fn founding_switched_off_puts_rock_at_field_capacity() {
+        let (world, _) = cliffs(RockFounding { enabled: false, ..CLIFF_RF });
+        let c = world.config().clone();
+        let fc_rock = c.materials.field_capacity(Material::Rock);
+        let v = world.view();
+        for x in 2..24 {
+            for z in 0..2 {
+                for y in 2..=10 {
+                    let p = v.pore(c.index(x, y, z));
+                    assert!((p - fc_rock).abs() < 1e-9, "rock ({x},{y},{z}) at {p}, not fc {fc_rock}");
+                }
+            }
+        }
+    }
+
+    /// The founding is booked to the drop: the ledger explains every store at tick 0, and
+    /// the closed cycle keeps it so.
+    #[test]
+    fn rock_founding_conserves_water_from_tick_zero() {
+        let (mut world, out) = cliffs(CLIFF_RF);
+        let v = world.view();
+        let total = v.total_water_m3();
+        assert!(
+            (total - out.total_m3()).abs() <= 1e-12 * total,
+            "what hydrate reports is what the world holds: {total} vs {out:?}"
+        );
+        assert!(v.total_residual().abs() <= 1e-12 * total, "residual {:e} at tick 0", v.total_residual());
+        for _ in 0..120 {
+            world.step();
+        }
+        let v = world.view();
+        assert!(
+            v.total_residual().abs() <= 1e-9 * v.total_water_m3(),
+            "residual {:e} after 120 ticks",
+            v.total_residual()
+        );
+    }
+
+    /// A lake held at its outlet's level, and a rock cliff that founds drier with the
+    /// switch on: the water dry rock does not take appears nowhere else — not in the lake,
+    /// not in the aquifer, not standing anywhere — under the closed budget.
+    #[test]
+    fn drier_rock_puts_its_unused_water_nowhere_else() {
+        let found = |enabled: bool| {
+            let config = Config {
+                width: 16,
+                height: 12,
+                depth: 2,
+                voxel_m: 0.25,
+                closed_water_budget: true,
+                rock_founding: RockFounding { enabled, ..CLIFF_RF },
+                ..Config::default()
+            };
+            let mut w = World::empty(config.clone());
+            for z in 0..config.depth {
+                for x in 0..config.width as i64 {
+                    let top = if x >= 8 { 10 } else { 7 };
+                    for y in 1..=top {
+                        w.material[config.index(x, y, z)] = Material::Rock;
+                    }
+                }
+                for x in 2..=5i64 {
+                    for y in 6..=7 {
+                        w.material[config.index(x, y, z)] = Material::Air;
+                    }
+                }
+            }
+            w.rebuild_active_sets();
+            w.set_outlet_cell(Some((6, 8, 0)));
+            let out = hydrate(
+                &mut w,
+                &Water { inventory_m: 1.0, aquifer_head_m: 0.3, lake_table_share: 0.0, ..Water::DRY },
+            );
+            let unit = config.voxel_volume();
+            let standing: f64 = (0..config.cells())
+                .filter(|&i| !w.material[i].is_solid())
+                .map(|i| w.free[i] * unit)
+                .sum();
+            (out, w.view().stored_m3(), w.aquifer_m3, standing)
+        };
+        let (on, stored_on, aq_on, standing_on) = found(true);
+        let (off, stored_off, aq_off, standing_off) = found(false);
+        assert!(on.lake_m3 > 0.0, "the fixture has its lake: {on:?}");
+        assert!(on.pore_m3 < off.pore_m3, "drier rock holds less: {on:?} vs {off:?}");
+        assert_eq!(on.spare_m3, 0.0);
+        assert!((on.lake_m3 - off.lake_m3).abs() < 1e-12, "the lake is its level's");
+        assert!((on.pooled_m3 - off.pooled_m3).abs() < 1e-12, "no extra pool: {on:?} vs {off:?}");
+        assert!((aq_on - aq_off).abs() < 1e-12, "no extra aquifer: {aq_on} vs {aq_off}");
+        assert!((standing_on - standing_off).abs() < 1e-12, "no extra standing water");
+        assert!(
+            ((stored_off - stored_on) - (off.pore_m3 - on.pore_m3)).abs() < 1e-12,
+            "the ground differs by the pore difference alone"
+        );
     }
 }

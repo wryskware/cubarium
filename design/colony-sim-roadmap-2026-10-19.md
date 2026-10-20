@@ -202,7 +202,7 @@ under lighter harvesting. If none does, fix the world through roles first, never
 ### P1: Vertical slice on the wide world (L)
 
 **In:**
-- A colony growing to 1–2 dozen colonists (Wrysk's first target; §8 Q1), plus a placeholder look
+- As many colonists as the wide world comfortably carries, "enough to get a sense" (§8 Q1, Q3), plus a placeholder look
   Wrysk approves. Needs come from gut, sleep and flight.
 - Jobs: fell, gather, hunt, dig, haul, build, craft, eat and sleep. A claim flag stops two colonists
   taking the same target.
@@ -386,6 +386,59 @@ Asked one at a time; recommendations are provisional.
   dozen colonists; the count should scale toward ~100 (scale lane SC5). Option A as put to him:
   colonists eat from the same web as the wildlife, can be taken by the pack, sleep and die like
   everything else; a job system per colonist.
+- **Lore (Wrysk, 2026-10-19, "fyi for lore"):** "this is gonna be like a weird astroid belt around a
+  red dwarf so we can think of each asteroid as its own micro world. and somehow theres gravity and
+  atmosphere.. lol". Each map is one asteroid, a world of its own.
+- **Q2, size (2026-10-19): about 1 m, 8 voxels tall.** He'd pictured humans, but sees that smaller fits
+  this world and keeps the animals dangerous: "like if frondgraders are kinda cow sized.. and veilhounds
+  liek saberteeth... loftstriders as mammoths. where would 1m, or 8 vox tall land them?" Then, on the
+  drawn models: "seedporter models are more than 2 voxels high? liek their heads alone are 2 voxels. 1m
+  seems about right to me then." Drawn model heights (0.125 m voxels): frondgrazer 4, Veilhound 6,
+  lanternjaw 5, perched seedporter 9 (incl. tail), loftstrider 28; the sim's body boxes are smaller
+  (seedporter 0.2 m). Colonists are humanoid settlers by his picture; the look is his (a rough model and
+  lineup were requested, COLONIST-ROUGH). At ~13 kg, 100 colonists eat roughly what 30 people would.
+- **Q3, where the first slice runs (2026-10-19): today's wide world and camera.** Wrysk: "sure that
+  works. we dont need to fit all 2 dozen on the wide map but enough to get a sense." So P1 holds as
+  many colonists as the strip comfortably carries, not the full 1–2 dozen.
+- **Resources (Wrysk, same message):** "plant food isnt the only resource they need tho. also like
+  wood and stone, and meat.. then maybe others depending on how the tech tree shapes out. we dont
+  currently have anything for ore deposits on the map for example, which would be a later thing."
+  P1's items (fruit, wood, stone, meat, a meal; water as a volume) match. Ore deposits are a later
+  map feature (a generator-placed rock material), shaped by the tech tree (P3).
+- **Q4, harshness (2026-10-19): readable local damage with costly recovery; a lost species stays lost.**
+  Put to him as option A: damage stays near where the colony harvested and shows over tens of minutes;
+  easing off lets it recover (plants from seed, animals from survivors); a species that dies out
+  entirely is gone unless a later tech (costed reintroduction, P5) brings it back. Plus a switch, built
+  but off by default, that lets a lost species slowly return by itself (in the lore, eggs or seeds
+  drifting over from neighbouring asteroids). Wrysk: "yup sounds about right".
+- **Q5, what drives progress (2026-10-19): study.** Colonists study a species or place, which fills its
+  field-guide entry and reveals a project that then costs labour and material (P3 as written). Wrysk:
+  "yes on A. C works if we end up having a mode where its like a bare ateroid and the colonists are
+  terraforming it". So ecological milestones (C) are kept for a possible bare-asteroid terraforming
+  mode; that bears on Q8 (terraforming's place) but doesn't settle it.
+- **Q6, dig/build unit (2026-10-19): single 0.125 m voxels if the engine can take it.** Wrysk: "block
+  size id prefer stay .125 if possible but we'll see what our engine is able to handle. 25cm stair is
+  kinda tall for a 1m person.." So P0's edit and speed readout measures a dig order's cost at 0.125 m
+  (batched, below); 0.25 m blocks are the fallback only if that fails.
+- **Engine lessons (2026-10-19, from design/7_Research/voxel-engines-2026-10-19.md, Minecraft and
+  Veloren):** Wrysk agreed to the first three ("agree with 1,2, 3 probably unless you disagree"):
+  1. one terrain change record (old→new material diffs, grouped by chunk) read by every system built
+     from terrain, with a whole dig order applied as one batch (SC1);
+  2. chunked terrain storage before 512² maps, and free water stored sparsely (only where water is);
+  3. built walls, floors and doors as new terrain materials (each declaring its water behaviour);
+     workstations and stores as entities pinned to a cell, with a per-chunk points-of-interest index.
+  The ECS (bevy, already running the tick) holds the colony layer: colonists' colony data, jobs,
+  claims, items, stores, buildings. Plants and animals stay in their stores, referred to by their
+  stable ids, with a lifecycle feed (born, died, removed, eaten) and a spatial index for job search.
+- **Lore, the Core (2026-10-19):** asked whether the high spring's pumped groundwater is natural or a
+  progenitor machine that also explains the gravity and atmosphere; suggested the machine, revealed
+  slowly (reads as natural until colonists dig deep). Wrysk: "yeah that works", calling it the Core.
+  Game hooks: find it, study it, damage it (the stream fails: a crash pathway); in a bare-asteroid
+  terraforming mode, waking it could be the first goal. He then asked to rethink the water cycle.
+- **Water on big maps (2026-10-19):** the spring stays as a correction to a rain-led cycle (flows tuned
+  later; design/backlog.md §17). Wrysk: "the new large colony maps might want to have more than one
+  spring and with different or smaller volumes that trickle into a larger river/ lake system." A
+  leaning for the 512²+ generator.
 
 ## 9. Risks, and what not to build
 

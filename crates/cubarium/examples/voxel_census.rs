@@ -2260,6 +2260,16 @@ fn print_header() {
     // ledgers' agreement, 0 when they close).
     header.push_str(",vines_dormant,vine_faces_wet,vine_faces_dry,vine_faces_sat,vine_wall_water");
     header.push_str(",vine_root_m3,vine_seep_m3,film_sites,film_organic,transpired_gap_m3");
+    // ROCK-FOUNDING (2026-10-19): the wet-cliff map. Rock wall cells (rock with open air on
+    // a side) above the water table, by the height of their centre above it (bands
+    // 0-0.5, 0.5-1, 1-2, 2-4 and 4+ m), within 3 m of the spring, and roofed (open air
+    // somewhere above them in their column): each class's mean available water (capped at
+    // 1, as a vine reads it), and the covered vine faces clinging to that class. Then all
+    // such walls' shares wet (>= the vine's wet_water) and dry (< its dry_water).
+    for b in WALL_BANDS {
+        header.push_str(&format!(",wall_aw_{b},vine_on_{b}"));
+    }
+    header.push_str(",wall_aw_spring,vine_on_spring,wall_aw_roofed,vine_on_roofed,wall_cells,wall_wet,wall_dry");
     header.push_str(",seed");
     println!("{header}");
 }
@@ -2858,10 +2868,145 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(f.ground.iter().filter(|g| g.film > 0.0).count().to_string());
         row.push(format!("{:.4}", f.ground.iter().map(|g| g.film).sum::<f64>()));
         row.push(format!("{:.3e}", view.ledger.transpiration_out - f.ledger.transpired_m3));
+        wall_map(&view, f.cover, vc, &mut row);
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
     println!("{}", row.join(","));
+}
+
+/// The wet-cliff map's height bands over the water table, by their low edge in metres.
+const WALL_BANDS: [&str; 5] = ["h0", "h05", "h1", "h2", "h4"];
+const WALL_BAND_LO: [f64; 5] = [0.0, 0.5, 1.0, 2.0, 4.0];
+/// The spring's neighbourhood for the map, metres.
+const WALL_SPRING_M: f64 = 3.0;
+
+/// One rock wall cell of the map: its index, height band, near the spring, roofed.
+#[derive(Clone, Copy)]
+struct WallCell {
+    i: u32,
+    band: u8,
+    spring: bool,
+    roofed: bool,
+}
+
+thread_local! {
+    /// The wall cells, for the terrain version and table row they were read at.
+    static WALLS: std::cell::RefCell<(Option<(u64, u32)>, Vec<WallCell>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// The census's wet-cliff columns ([`print_header`]): rock wall cells above the water table
+/// by class, their mean available water and the vine faces on them.
+fn wall_map(
+    view: &cubarium_voxel::VoxelView<'_>,
+    cover: &cubarium_voxel_flora::Cover,
+    vc: &cubarium_voxel_flora::VineConfig,
+    row: &mut Vec<String>,
+) {
+    let c = view.config;
+    let head = c.aquifer_head_m(view.aquifer_m3);
+    let head_row = (head / c.voxel_m).floor() as u32;
+    let plane = c.width as usize * c.depth as usize;
+    // The available water a seep-drinking face reads (`Cover::wall_water`): 0 at rock's
+    // wilting point, 1 at its field capacity; capped at 1 here.
+    let (wp, fc) = (
+        c.materials.wilting_point(cubarium_voxel::Material::Rock),
+        c.materials.field_capacity(cubarium_voxel::Material::Rock),
+    );
+    let aw_of = |i: usize| {
+        if fc <= wp { 0.0 } else { ((view.pore(i) - wp) / (fc - wp)).clamp(0.0, 1.0) }
+    };
+    WALLS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let key = (view.terrain_version, head_row);
+        if cell.0 != Some(key) {
+            let mut walls = Vec::new();
+            for i in 0..view.material.len() {
+                if view.material[i] != cubarium_voxel::Material::Rock {
+                    continue;
+                }
+                let (x, y, z) = c.coords(i);
+                let h = (f64::from(y) + 0.5) * c.voxel_m - head;
+                if h < 0.0 {
+                    continue;
+                }
+                let open = |j: usize| !view.material[j].is_solid();
+                let wall = open(c.index(i64::from(x) - 1, y, z))
+                    || open(c.index(i64::from(x) + 1, y, z))
+                    || (z > 0 && open(c.index(i64::from(x), y, z - 1)))
+                    || (z + 1 < c.depth && open(c.index(i64::from(x), y, z + 1)));
+                if !wall {
+                    continue;
+                }
+                let band = WALL_BAND_LO.iter().rposition(|&lo| h >= lo).unwrap_or(0) as u8;
+                let spring = view.spring.is_some_and(|(sx, sy, sz)| {
+                    let d = (i64::from(x) - i64::from(sx)).rem_euclid(i64::from(c.width));
+                    let dx = d.min(i64::from(c.width) - d) as f64;
+                    let (dy, dz) = (f64::from(y) - f64::from(sy), f64::from(z) - f64::from(sz));
+                    (dx * dx + dy * dy + dz * dz).sqrt() * c.voxel_m <= WALL_SPRING_M
+                });
+                let col = i % plane;
+                let mut roofed = false;
+                let mut gap = false;
+                for yy in y + 1..c.height {
+                    let solid = view.material[yy as usize * plane + col].is_solid();
+                    if !solid {
+                        gap = true;
+                    } else if gap {
+                        roofed = true;
+                        break;
+                    }
+                }
+                walls.push(WallCell { i: i as u32, band, spring, roofed });
+            }
+            *cell = (Some(key), walls);
+        }
+        let walls = &cell.1;
+        // Per class: (sum of aw, cells, vine faces); classes 0..5 bands, 5 spring, 6 roofed.
+        let mut acc = [(0.0f64, 0usize, 0usize); 7];
+        let (mut wet, mut dry) = (0usize, 0usize);
+        let mut class_of: rustc_hash::FxHashMap<u32, (u8, bool, bool)> = rustc_hash::FxHashMap::default();
+        class_of.reserve(walls.len());
+        for w in walls {
+            let aw = aw_of(w.i as usize);
+            wet += usize::from(aw >= vc.wet_water);
+            dry += usize::from(aw < vc.dry_water);
+            let mut add = |k: usize| {
+                acc[k].0 += aw;
+                acc[k].1 += 1;
+            };
+            add(w.band as usize);
+            if w.spring {
+                add(5);
+            }
+            if w.roofed {
+                add(6);
+            }
+            class_of.insert(w.i, (w.band, w.spring, w.roofed));
+        }
+        for cf in cover.iter() {
+            let (x, y, z) = (cf.face.x, cf.face.y, cf.face.z);
+            if x >= c.width || y >= c.height || z >= c.depth {
+                continue;
+            }
+            if let Some(&(band, spring, roofed)) = class_of.get(&(c.index(i64::from(x), y, z) as u32)) {
+                acc[band as usize].2 += 1;
+                if spring {
+                    acc[5].2 += 1;
+                }
+                if roofed {
+                    acc[6].2 += 1;
+                }
+            }
+        }
+        for (sum, n, faces) in acc {
+            row.push(if n > 0 { format!("{:.4}", sum / n as f64) } else { String::new() });
+            row.push(faces.to_string());
+        }
+        row.push(walls.len().to_string());
+        row.push(wet.to_string());
+        row.push(dry.to_string());
+    });
 }
 
 /// `DEATHLOG=path` / `STANDLOG=path` (env): diagnosis of plant deaths. Every stand that

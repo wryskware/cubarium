@@ -104,6 +104,16 @@ pub struct Config {
     /// may apply, so a filling region can be watched travelling. Zero (the default)
     /// disables the cap and a region settles to its level in one substep.
     pub free_transfer_cap: f64,
+    /// **The exchange's deadband** (SLEEPING-WATER-R2), cells of head: a horizontal offer
+    /// moves water only across a head difference larger than this. It makes level water an
+    /// exact fixed point (without it a lake relaxes forever, trading slivers of 1e-6 cells
+    /// across every face), so settled water can sleep without changing anything; a lake
+    /// stays level to within this per column. Zero is the old rule. Applied the same with
+    /// sleeping on or off.
+    pub free_flow_deadband: f64,
+    /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
+    /// skipped by the fall and the exchange until something changes it.
+    pub water_sleep: WaterSleep,
     /// The fill a cell must hold for the water above it to count as **standing** on it:
     /// [`crate::VoxelView::standing_depth_m`]'s one threshold, a fraction of a cell. Half a
     /// cell: a pool's cells sit 0.87–0.96 full, a shower's falling column a third or less.
@@ -123,12 +133,51 @@ pub struct Config {
     pub spring_depth_fraction: f64,
     /// What rock and soil hold and how fast they pass water: `[world.materials]`.
     pub materials: crate::material::Materials,
+    /// How a fresh world's rock is wetted: `[world.rock_founding]`
+    /// ([`crate::hydrate::RockFounding`], ROCK-FOUNDING).
+    pub rock_founding: crate::hydrate::RockFounding,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
     /// [`crate::Landform::Ridge`], the default, is the original generator, byte for
     /// byte: a config that never mentions a landform gets the world it always had.
     pub landform: Landform,
+}
+
+/// **Sleeping water columns** (SLEEPING-WATER, Wrysk 2026-10-18: "camera decides drawing
+/// only"; `cubarium_rules::water::sleep`). A wet column at rest — the exchange moved nothing
+/// out of it or into it and the fall has nothing left in it — for `rest_substeps` in a row is
+/// skipped by the fall and the exchange until something changes it: water proposed into it,
+/// a neighbour moving so that it would propose, rain, infiltration, a seep, a drink, a terrain
+/// edit. Moving water runs at full rate everywhere; nothing here depends on the camera.
+/// Numerics, not ecology: with nothing outside the exchange and the fall touching a sleeper the
+/// water moves exactly as awake; what does touch one moves it at most `eps` before it wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterSleep {
+    /// The switch. Off, every column runs every substep, as before SLEEPING-WATER. **Off by
+    /// default** (SLEEPING-WATER-R2, 2026-10-19): once only roofed water carries head through
+    /// submerged cells, water at rest is already cheap to step (its offers stop at the drop
+    /// test), the terrarium lakes carry a real through-flow (the stream in, the floor drain
+    /// and seeps out), and on the wide and 512 worlds sleeping saved nothing (it cost up to a
+    /// tenth more).
+    pub enabled: bool,
+    /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
+    /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
+    /// level lake excepted) may move a sleeper's total before it wakes.
+    pub eps: f64,
+    /// Substeps in a row a column must stay at rest before it sleeps.
+    pub rest_substeps: u32,
+}
+
+impl Default for WaterSleep {
+    fn default() -> WaterSleep {
+        WaterSleep {
+            enabled: false,
+            eps: 1e-6,
+            rest_substeps: 8,
+        }
+    }
 }
 
 impl Default for Config {
@@ -159,12 +208,15 @@ impl Default for Config {
             reentry_floor_head_m: 0.0,
             lake_drain_m2_per_s: 0.0,
             free_transfer_cap: 0.0,
+            free_flow_deadband: 1e-6,
+            water_sleep: WaterSleep::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
             ridge: crate::recipe::RidgeShape::default(),
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,
             materials: crate::material::Materials::DEFAULT,
+            rock_founding: crate::hydrate::RockFounding::default(),
             landform: Landform::Ridge,
         }
     }

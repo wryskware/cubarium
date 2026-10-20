@@ -32,6 +32,15 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_transfer_cap", "fraction of a cell per substep", nonneg, "cap on one cell's free-water change per substep (0: none)")
             .grade("N")
             .prov("numerics"),
+        p("free_flow_deadband", "cells of head", nonneg, "the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.eps", "cells of water", nonneg, "sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")
+            .grade("N")
+            .prov("numerics"),
         p("soil_layer_first_rows", "voxel rows", Range::at_least(1.0), "rows in a soil run's top bucket layer (the second has as many again)")
             .grade("N")
             .prov("numerics"),
@@ -209,6 +218,22 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.cloud_floor_downpour", "fraction of the sky", Range::fraction(), "least cloud cover a downpour falls from (visual only)").prov("visual"),
         p("climate.opening_min_s", "s", nonneg_inf, "the host's opening rain falls at least this long").grade("N").prov("preset"),
     ];
+    // ROCK-FOUNDING (2026-10-19): a fresh world's rock moisture (`hydrate::RockFounding`;
+    // its `enabled` switch is a bool, which like the world's other switches has no row).
+    rows.extend([
+        p("rock_founding.residual_fill", "fraction of pore capacity", Range::fraction(), "the fill rock is founded at far from the table, the rain and the spring (default rock's wilting point)")
+            .search(0.2, 0.5)
+            .prov("placeholder"),
+        p("rock_founding.fringe_m", "m", nonneg, "e-folding height of the founding's capillary fringe over the water table (0: none)")
+            .search(0.125, 2.0)
+            .prov("placeholder"),
+        p("rock_founding.rain_depth_m", "m", nonneg, "depth below the sky surface (through porous ground) the founding wets rock to field capacity")
+            .search(0.0, 2.0)
+            .prov("placeholder"),
+        p("rock_founding.spring_reach_m", "m", nonneg, "e-folding distance of the founding's wet halo round the spring (0: none)")
+            .search(0.0, 4.0)
+            .prov("placeholder"),
+    ]);
     for (mat, pore, perm, fc, wp, grade, prov) in [
         ("rock", 0.02, 0.001, 0.5, 0.2, "-", "placeholder ('provisional crevice number')"),
         ("soil", 0.35, 0.2, 0.65, 0.28, "-", "derived: a loam (voxel-plant-viability W)"),

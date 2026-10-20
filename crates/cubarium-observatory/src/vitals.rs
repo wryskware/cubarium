@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 
 use cubarium_voxel_fauna::{
-    Animal, DT, Fauna, Food, Founder, MobilityMode, State, Steer,
+    Animal, DT, Fauna, Food, Founder, MobilityMode, State, Steer, Temperament,
 };
 use cubarium_voxel_flora::{Flora, Species as Plant};
 
@@ -113,6 +113,8 @@ pub struct LifeRow {
     pub segment: u32,
     /// Structural body mass at predation death, in organic units; otherwise absent.
     pub prey_body: Option<f64>,
+    /// The body's temperament scores (fixed for life), on the −1..+1 scale.
+    pub temperament: Temperament,
 }
 
 #[derive(Clone, Debug)]
@@ -421,6 +423,7 @@ impl Recorder {
                         activity: Activity::default(),
                         segment: self.segment,
                         prey_body: None,
+                        temperament: a.temperament,
                     },
                     open_intake: [0.0; Food::COUNT],
                     position: pos,
@@ -1200,7 +1203,7 @@ impl LifeRow {
     pub fn write_header(out: &mut impl Write) -> io::Result<()> {
         let mut c: Vec<String> = "id,lineage,native,origin,parent_id,generation,observed_minute,born_minute,matured_minute,independent_minute,died_minute,last_seen_minute,alive,cause,killer_lineage,adult,meals".split(',').map(str::to_string).collect();
         c.extend(Food::ALL.map(|f| format!("intake_{}", f.name())));
-        c.extend("kills,offspring,organic_given,peak_size,min_fullness,path_m,awake_body_s,moving_share,feeding_share,segment,prey_body".split(',').map(str::to_string));
+        c.extend("kills,offspring,organic_given,peak_size,min_fullness,path_m,awake_body_s,moving_share,feeding_share,resting_share,fleeing_share,hunting_share,bold,social,restless,segment,prey_body".split(',').map(str::to_string));
         csv(out, c)
     }
     pub fn write_csv(&self, out: &mut impl Write) -> io::Result<()> {
@@ -1235,9 +1238,11 @@ impl LifeRow {
             r.activity.awake_body_s.to_string(),
         ]);
         c.extend(
-            [r.activity.moving_s, r.activity.feeding_s]
+            [r.activity.moving_s, r.activity.feeding_s, r.activity.resting_s, r.activity.fleeing_s, r.activity.hunting_s]
                 .map(|n| val((r.activity.awake_body_s > 0.0).then(|| n / r.activity.awake_body_s))),
         );
+        let t = r.temperament;
+        c.extend([t.bold, t.social, t.restless].map(|n| n.to_string()));
         c.push(r.segment.to_string());
         c.push(val(r.prey_body));
         csv(out, c)

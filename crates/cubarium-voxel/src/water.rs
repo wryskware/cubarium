@@ -567,16 +567,61 @@ pub fn evaporate(w: &mut World) {
         }
         let top = sky_tops(w);
         let mut debited = 0.0;
+        // Sleeping columns (SLEEPING-WATER): what each column's draw took off its surface
+        // cell, in cells, and whether it was the whole draw (the cell kept water).
+        let sleeping = w.config.water_sleep.enabled && w.water_sleep.state.any_asleep();
+        let mut drawn: Vec<(f64, bool)> = if sleeping { vec![(0.0, false); top.len()] } else { Vec::new() };
         for col in 0..top.len() {
             if let Some(i) = open_water_at(w, col, top[col]) {
+                let before = w.free[i];
                 debited += take_free(w, i, per_column);
+                if sleeping {
+                    drawn[col] = (before - w.free[i], w.free[i] > 0.0);
+                }
             }
+        }
+        if sleeping {
+            uniform_draw(w, &drawn);
         }
         w.ledger.evaporation_out += debited;
         release(w, debited);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// **Uniform evaporation keeps a sleeping lake asleep** (SLEEPING-WATER): a level surface
+/// drawn down by the same amount everywhere stays level, so an asleep column's rest is not
+/// broken by its own draw when it and every wet neighbour column took the whole draw this
+/// tick. Its sleep anchor moves by what it lost and it sleeps on. Anywhere else — a
+/// neighbour under a roof, a draw that emptied a cell — the loss counts against the anchor
+/// like any other change and wakes the column once it passes `eps`. `drawn` is per column
+/// `(cells taken off the surface cell, whether that was the whole draw)`.
+fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let words = grid.mask_words();
+    let Some(masks) = w.wet.columns() else {
+        return;
+    };
+    let wet = |col: usize| masks[col * words..(col + 1) * words].iter().any(|&m| m != 0);
+    let state = &mut w.water_sleep.state;
+    for col in 0..drawn.len() {
+        let (taken, whole) = drawn[col];
+        if !whole || taken <= 0.0 || !state.is_asleep(col) {
+            continue;
+        }
+        let level = grid
+            .neighbours(col)
+            .iter()
+            .all(|&n| n == cubarium_rules::water::NONE || !wet(n) || drawn[n].1);
+        if level {
+            state.discount(col, taken);
+        }
+    }
 }
 
 /// One tick of the closed budget's rain at `rate_m_per_s`, out of the atmosphere store:
@@ -736,6 +781,7 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 /// contiguous words for every column at every height: free water and its wet set alone.
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
+    let sleeping = sleep_begin(w);
     let grid = cubarium_rules::water::Grid {
         width: w.config.width as usize,
         depth: w.config.depth as usize,
@@ -744,10 +790,18 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     let plane = grid.plane();
     let table = grounds(&w.config, dt);
     let voxel = w.config.voxel_volume();
-    let World { material, free, wet, .. } = w;
+    let sp = sleep_params(&w.config);
+    let World {
+        material,
+        free,
+        wet,
+        water_sleep,
+        ..
+    } = w;
     let material: &[Material] = material;
     let ground = |i: usize| table[material[i] as usize];
-    let delta = with_exec(plane, threads, |exec| {
+    let view = if sleeping { water_sleep.state.fall_view(&sp) } else { None };
+    let (delta, woken, drifted) = with_exec(plane, threads, |exec| {
         host::fall_free(
             exec,
             grid,
@@ -755,9 +809,107 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
             free,
             wet.columns_mut().expect("water sets use column masks"),
             &ground,
+            view,
         )
     });
     wet.adjust(delta);
+    if sleeping {
+        let masks = w.wet.columns().expect("water sets use column masks");
+        let state = &mut w.water_sleep.state;
+        with_exec(plane, threads, |exec| {
+            if grid.mask_words() == 1 {
+                state.after_fall(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted);
+            } else {
+                let layout = cubarium_rules::water::Stride(grid.mask_words());
+                state.after_fall(&exec, grid, layout, masks, &woken, &drifted);
+            }
+        });
+        w.water_sleep.checked = true;
+        w.water_sleep.threads = threads;
+    }
+}
+
+/// **A cache, not state:** the world's sleeping water columns (SLEEPING-WATER,
+/// [`cubarium_rules::water::sleep`]), the solid version they last saw the terrain at, and
+/// whether a check has run since the last exchange. Never serialized: a decoded world starts
+/// with every column awake. A clone keeps all of it (a few bytes a column), `checked`
+/// included, so a clone taken anywhere — between a substep's fall and its exchange too —
+/// steps exactly as its original would. The exchange's buffers, which a clone does not keep,
+/// know they are new and recompute every column's heads once.
+#[derive(Clone, Default)]
+pub(crate) struct SleepCache {
+    pub(crate) state: cubarium_rules::water::sleep::Sleep,
+    seen: Option<u64>,
+    checked: bool,
+    /// The fall's thread count, which the exchange's bookkeeping after it runs on.
+    threads: usize,
+}
+
+impl PartialEq for SleepCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for SleepCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SleepCache({:?})", self.state.stats)
+    }
+}
+
+fn sleep_params(c: &Config) -> cubarium_rules::water::sleep::SleepParams {
+    cubarium_rules::water::sleep::SleepParams {
+        eps: c.water_sleep.eps,
+        rest_substeps: c.water_sleep.rest_substeps.max(1),
+    }
+}
+
+/// **The sleeping columns' start of a substep, before its fall** (SLEEPING-WATER): wake the
+/// columns of any solidity flip since the last substep and their neighbours (every column when
+/// the edit log cannot say which), and whatever else the host asked. Returns whether the fall
+/// and the next exchange sleep; with the switch off it wakes everything and returns `false`.
+fn sleep_begin(w: &mut World) -> bool {
+    let cache = &mut w.water_sleep;
+    cache.checked = false;
+    if !w.config.water_sleep.enabled {
+        if cache.state.any_asleep() {
+            cache.state.reset();
+        }
+        return false;
+    }
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let plane = grid.plane();
+    cache.state.ensure(plane);
+    let version = w.solid_log.version();
+    if cache.seen != Some(version) {
+        match cache.seen.and_then(|seen| w.solid_log.since(seen)) {
+            // The edited column and its neighbours: an edit changes the room a neighbour's
+            // proposal could find, and what a dry neighbour's floor offers.
+            Some(cells) => {
+                for i in cells {
+                    let col = i % plane;
+                    cache.state.wake(col);
+                    for n in grid.neighbours(col) {
+                        if n != cubarium_rules::water::NONE {
+                            cache.state.wake(n);
+                        }
+                    }
+                }
+            }
+            None => cache.state.reset(),
+        }
+        cache.seen = Some(version);
+    }
+    if w.wet.columns().is_none() {
+        cache.state.reset();
+        return false;
+    }
+    cache.state.begin(plane);
+    true
 }
 
 /// The water table: the aquifer and the world exchanging water according to head.
@@ -942,6 +1094,17 @@ impl std::fmt::Debug for SeepSites {
 /// rows full by rule, and the row stays full; only what the aquifer cannot pay comes out of
 /// the soil, and then the zone falls to that row first. Returns what moved.
 pub(crate) fn take_root_water(w: &mut World, i: usize, volume: f64) -> f64 {
+    let mut drawn = 0.0;
+    let got = take_root_water_held(w, i, volume, &mut drawn);
+    w.aquifer_m3 -= drawn;
+    got
+}
+
+/// [`take_root_water`] with the aquifer's part held back: what this cell draws from the
+/// aquifer is added to `drawn` (what the caller has drawn so far and will debit once,
+/// [`withdraw_pores`]) instead of coming off [`World::aquifer_m3`], and the aquifer reads
+/// as `aquifer_m3 - drawn` for the cap.
+fn take_root_water_held(w: &mut World, i: usize, volume: f64, drawn: &mut f64) -> f64 {
     if !(volume > 0.0) {
         return 0.0;
     }
@@ -956,8 +1119,8 @@ pub(crate) fn take_root_water(w: &mut World, i: usize, volume: f64) -> f64 {
     let mut want = volume;
     if w.soil.row_slot(&mats, r, y) == crate::soil::RowSlot::Saturated {
         let cap = volume.min(unit);
-        from_aquifer = cap.min(w.aquifer_m3);
-        w.aquifer_m3 -= from_aquifer;
+        from_aquifer = cap.min((w.aquifer_m3 - *drawn).max(0.0));
+        *drawn += from_aquifer;
         want = cap - from_aquifer;
         if want <= 0.0 {
             return from_aquifer;
@@ -1368,12 +1531,34 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
     let p = cubarium_rules::water::Params {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
+        deadband: w.config.free_flow_deadband,
     };
     #[cfg(feature = "profile")]
     census_substep(w);
+    // Sleeping columns, when this substep's fall checked them; otherwise every column runs.
+    let sleeping = w.config.water_sleep.enabled && std::mem::take(&mut w.water_sleep.checked);
     let wet = w.wet.columns_mut().expect("water sets use column masks");
-    let delta = backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p);
+    let sp = sleep_params(&w.config);
+    let delta = if sleeping {
+        let mut pass = w.water_sleep.state.pass();
+        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, wet, &p, Some(&mut pass))
+    } else {
+        backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p)
+    };
     w.wet.adjust(delta);
+    if sleeping {
+        let masks = w.wet.columns().expect("water sets use column masks");
+        let threads = w.water_sleep.threads;
+        let (free, void, state) = (&w.free, &w.void_runs.mask, &mut w.water_sleep.state);
+        with_exec(grid.plane(), threads, |exec| {
+            if grid.mask_words() == 1 {
+                state.update(&exec, grid, cubarium_rules::water::One, free, masks, void, &sp);
+            } else {
+                let layout = cubarium_rules::water::Stride(grid.mask_words());
+                state.update(&exec, grid, layout, free, masks, void, &sp);
+            }
+        });
+    }
 }
 
 /// The census's view of one substep of the per-column exchange (profile builds only,
@@ -1459,6 +1644,7 @@ fn exchange_dense(w: &mut World) {
     let plane = width * depth;
     let n = plane * height;
     let transfer_cap = w.config.free_transfer_cap;
+    let deadband = w.config.free_flow_deadband;
     // The spreading depth in this world's cell units (package C).
     let min_spread = MIN_SPREAD_DEPTH_M / w.config.voxel_m;
     // The void-run geometry the scan needs is terrain-only, so it is built once per
@@ -1522,12 +1708,22 @@ fn exchange_dense(w: &mut World) {
         //
         // `max` only raises, so the passes converge; two buffers keep the answer off the
         // walk order, and the loop stops as soon as a pass raises nothing.
+        // Only a **confined** full cell carries it (SLEEPING-WATER-R2,
+        // `cubarium_rules::water::confined_words`): one whose run of full cells is roofed by
+        // solid or the world top. A full cell under its own column's surface has that surface
+        // as its pressure.
         sc.full.clear();
         for k in 0..sc.active.len() {
             let i = sc.active[k];
             sc.drive[i] = sc.head[i];
             if w.free[i] >= 1.0 - ROOM_EPS {
-                sc.full.push(k as u32);
+                let mut up = i + plane;
+                while up < n && !w.material[up].is_solid() && w.free[up] >= 1.0 - ROOM_EPS {
+                    up += plane;
+                }
+                if up >= n || w.material[up].is_solid() {
+                    sc.full.push(k as u32);
+                }
             }
         }
         #[cfg(feature = "profile")]
@@ -1646,7 +1842,7 @@ fn exchange_dense(w: &mut World) {
                     y as f64
                 };
                 let drop = here - there;
-                if drop <= 0.0 {
+                if drop <= deadband {
                     continue;
                 }
                 let q = cap_flux(transfer_cap, FLOW_PER_SUBSTEP * drop);
@@ -2658,25 +2854,40 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
 }
 
 /// **Many [`Command::WithdrawPore`]s in one call** ([`World::withdraw_pores`]): each
-/// `(cell, volume)` in order, exactly as `apply` takes one — refused whole when the
-/// volume is malformed or the cell is outside the world, capped by the pore water in the
-/// cell, booked as `transpiration_out` and handed to the closed budget's atmosphere —
-/// with what each cell gave pushed onto `gave` (positive, one per entry). The same
-/// arithmetic in the same order as the per-cell calls, without a command per cell.
+/// `(cell, volume)` in order, as `apply` takes one — refused whole when the volume is
+/// malformed or the cell is outside the world, capped by the pore water in the cell —
+/// with what each cell gave pushed onto `gave` (positive, one per entry).
+///
+/// **The big stores are touched once per batch** (SEEP-LEDGER, 2026-10-19). What the
+/// batch drew from the aquifer, and what it gave in all, are summed first (from zero, in
+/// entry order) and then debited from the aquifer, booked as `transpiration_out` and
+/// handed to the closed budget's atmosphere in one addition each. Adding each cell's
+/// receipt to those running totals rounded every one against the total's own ulp: the
+/// seep-drinking latticevine's faces make ~10⁴ draws a drink, many of them under half an
+/// ulp of a store of tens to hundreds of cubic metres, and every such draw was dropped from
+/// whichever total it was too small for (`atmosphere_in` most, being the largest), a
+/// one-signed drift in the closed cycle's residual. A plant layer that books the receipts
+/// itself sums them the same way to stay bit-identical with `transpiration_out`.
 pub(crate) fn withdraw_pores(w: &mut World, cells: &[(usize, f64)], gave: &mut Vec<f64>) {
     gave.clear();
     gave.reserve(cells.len());
     let n = w.config.cells();
+    let mut drawn = 0.0;
+    let mut total = 0.0;
     for &(i, volume_m3) in cells {
         if !volume_m3.is_finite() || volume_m3 < 0.0 || i >= n {
             gave.push(0.0);
             continue;
         }
-        let got = take_root_water(w, i, volume_m3);
-        w.ledger.transpiration_out += got;
-        release(w, got);
+        let got = take_root_water_held(w, i, volume_m3, &mut drawn);
+        total += got;
         gave.push(got);
     }
+    if drawn > 0.0 {
+        w.aquifer_m3 = (w.aquifer_m3 - drawn).max(0.0);
+    }
+    w.ledger.transpiration_out += total;
+    release(w, total);
 }
 
 /// Spread one pulse over the sky-exposed cells, sharing it evenly and handing what a
@@ -2878,12 +3089,23 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
             |i, h| head[i] = h,
         );
     }
+    let mut confined = vec![0u128; plane * words];
+    for col in 0..plane {
+        let r = col * words..(col + 1) * words;
+        cubarium_rules::water::confined_words(
+            grid,
+            layout,
+            grid.column(&w.void_runs.mask, col),
+            &full[r.clone()],
+            &mut confined[r],
+        );
+    }
     let mut drive = head.clone();
     for _ in 0..HEAD_PASSES {
         let src = drive.clone();
         for col in 0..plane {
-            if grid.column(&full, col).iter().any(|&m| m != 0) {
-                column_drive_pass(grid, layout, col, &wet, &full, &src, |i, h| drive[i] = h);
+            if grid.column(&confined, col).iter().any(|&m| m != 0) {
+                column_drive_pass(grid, layout, col, &wet, &confined, &src, |i, h| drive[i] = h);
             }
         }
     }
@@ -2900,6 +3122,7 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
     let p = Params {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
+        deadband: w.config.free_flow_deadband,
     };
     let mut out = Vec::new();
     for col in 0..plane {
@@ -4016,6 +4239,15 @@ mod settle_tests {
             depth: 1,
             voxel_m: 1.0,
             seed: 7,
+            // These pin the exchange's own relaxation to the last bit, below what sleeping
+            // columns (SLEEPING-WATER) resolve; sleeping has tests of its own. And below the
+            // deadband (SLEEPING-WATER-R2), which stops a pool within a millionth of a cell a
+            // face of level instead of letting it relax to the last bit.
+            water_sleep: crate::WaterSleep {
+                enabled: false,
+                ..crate::WaterSleep::default()
+            },
+            free_flow_deadband: 0.0,
             ..Config::default()
         }
     }
@@ -4166,6 +4398,9 @@ mod spread_tests {
             depth: 1,
             voxel_m: 1.0,
             seed: 7,
+            // Package C alone: the deadband (SLEEPING-WATER-R2, a millionth of a cell) would
+            // hold back films just above this 1 m fixture's spreading depth by itself.
+            free_flow_deadband: 0.0,
             ..Config::default()
         }
     }

@@ -977,6 +977,11 @@ pub struct World {
     /// without any.
     #[serde(skip)]
     pub(crate) water_scratch: crate::water::ExchangeScratch,
+    /// **A cache, not state:** which water columns are asleep (SLEEPING-WATER,
+    /// [`crate::water::SleepCache`]). Not serialized: a decoded world starts with every column
+    /// awake; a clone keeps it.
+    #[serde(skip)]
+    pub(crate) water_sleep: crate::water::SleepCache,
     /// **A cache, not state:** the cells the water table can seep into — void cells over
     /// permeable porous ground — in index order, for the terrain version they were read at
     /// ([`crate::water::SeepSites`]).
@@ -1299,6 +1304,7 @@ impl World {
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
+            water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
@@ -1369,6 +1375,7 @@ impl World {
             solid: SolidColumns::default(),
             sky_memo: SkyMemo::default(),
             water_scratch: crate::water::ExchangeScratch::default(),
+            water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             material,
@@ -1583,6 +1590,13 @@ impl World {
         self.water_scratch.bytes()
     }
 
+    /// The sleeping water columns' running totals since this world's sleep state was built
+    /// (SLEEPING-WATER): wet-column substeps checked, how many of them slept, wakes and sleeps.
+    /// A diagnostic; a decoded world starts from zero, a clone from its original's.
+    pub fn water_sleep_stats(&self) -> cubarium_rules::water::sleep::SleepStats {
+        self.water_sleep.state.stats
+    }
+
     /// A hash of the terrain alone: every cell's material, in index order, with the
     /// world's dimensions. Two worlds with the same terrain hash the same whatever their
     /// water, weather or tick; what a founding that must keep the picked terrain checks.
@@ -1640,6 +1654,22 @@ impl World {
         self.water_every = every.max(1);
     }
 
+    /// Set the sleeping water columns' knobs (`Config::water_sleep`, SLEEPING-WATER) on a
+    /// built world, and wake every column. A numerics switch like the others: what a paired
+    /// probe or a side-by-side capture flips on one of two clones.
+    pub fn set_water_sleep(&mut self, sleep: crate::WaterSleep) {
+        self.config.water_sleep = sleep;
+        self.water_sleep.state.reset();
+    }
+
+    /// Set the exchange's deadband (`Config::free_flow_deadband`, SLEEPING-WATER-R2) on a
+    /// built world, and wake every water column. A numerics switch: what a paired probe
+    /// flips on one of two clones.
+    pub fn set_free_flow_deadband(&mut self, cells: f64) {
+        self.config.free_flow_deadband = cells;
+        self.water_sleep.state.reset();
+    }
+
     /// How many ticks one water step stands for: `1` except in a training world.
     pub fn water_every(&self) -> u32 {
         self.water_every
@@ -1673,7 +1703,10 @@ impl World {
     /// the cap at the cell's pore water, `transpiration_out`, the closed budget's
     /// atmosphere, the cell's damp and drainable marks — with what each cell gave
     /// (positive) pushed onto `gave`, one per entry. A plant layer's drink, which touches
-    /// tens of thousands of cells a step, without a command per cell.
+    /// tens of thousands of cells a step, without a command per cell. The aquifer,
+    /// `transpiration_out` and the atmosphere each take the batch's sum in one step, not
+    /// each cell's receipt ([`crate::water`]'s `withdraw_pores`); a caller booking the
+    /// receipts itself sums `gave` in order and adds the sum once, to agree to the bit.
     pub fn withdraw_pores(&mut self, cells: &[(usize, f64)], gave: &mut Vec<f64>) {
         crate::water::withdraw_pores(self, cells, gave);
     }
@@ -1704,6 +1737,8 @@ impl World {
     /// It rebuilds the support-face lookup ([`SolidColumns`]) too: every path that writes
     /// `material` directly ends here, and so does a decoded world.
     pub(crate) fn rebuild_active_sets(&mut self) {
+        // Every column awake: whatever wrote the arrays directly, nothing slept through it.
+        self.water_sleep.state.reset();
         self.solid.rebuild(&self.config, &self.material);
         self.seep_sites = crate::water::SeepSites::default();
         let n = self.config.cells();
