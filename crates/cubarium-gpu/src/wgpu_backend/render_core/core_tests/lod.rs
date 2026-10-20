@@ -179,9 +179,10 @@ fn differing(a: &Shot, b: &Shot) -> Vec<usize> {
     (0..a.surface.len()).filter(|&p| a.rgba[4 * p..4 * p + 4] != b.rgba[4 * p..4 * p + 4]).collect()
 }
 
-/// A cap that always holds once `texels` are shaded (the span test passes everywhere).
+/// A cap that always holds once `texels` are shaded (the span test passes everywhere), its
+/// samples borrowing from any coloured texel (class matching off).
 fn hard(texels: u32) -> ShadeCap {
-    ShadeCap { texels, under_px: 1.0e9, any_face: true, plants_under_px: 0.0 }
+    ShadeCap { texels, under_px: 1.0e9, any_face: true, plants_under_px: 0.0, classes: false }
 }
 
 /// Where every face texel spans more pixels than `under_px`, the cap changes no pixel; just
@@ -316,11 +317,14 @@ fn the_default_cap_stays_within_the_bound_on_plain_far_terrain() {
 /// pixel: 30/255 is a 120/255 texel swapped); the as-built parity (p99 <= 2) was measured
 /// on 1080p views of generated terrain, where few pixels have four distinct texels. Either
 /// the bound is meant per typical picture (then this test should go) or the cap needs to keep
-/// band/shadow texels. Minimal repro: this test.
+/// band/shadow texels. Minimal repro: this test. FIXED (LOD-EDGES): a capped sample borrows
+/// only a texel of its own class (material, edge bands, sun reached), else it is shaded.
 #[test]
-#[ignore = "DEFECT: the default cap misses the 1.5 bound on edge-dense far terrain (see the doc comment)"]
 fn the_default_cap_stays_within_the_bound_on_edge_dense_far_terrain() {
     let Some(rows) = default_cap_parity(&sparse(), &far_views()) else { return };
+    for (what, changed, mean, p99) in &rows {
+        eprintln!("{what}: {changed} pixels changed, mean {mean:.3}/255, p99 {p99}");
+    }
     let over: Vec<_> = rows.iter().filter(|r| r.2 > 0.5 || r.3 > 4).collect();
     assert!(over.is_empty(), "capped vs uncapped past the bound (view, changed, mean, p99): {over:?}");
 }

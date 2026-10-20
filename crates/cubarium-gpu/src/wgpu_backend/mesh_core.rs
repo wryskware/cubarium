@@ -209,14 +209,18 @@ pub struct ShadeCap {
     /// pixels, the cell is shaded as one box, one texel a face (the texel its first sample in
     /// the pixel met), instead of each texel its samples met. 0 is off.
     pub plants_under_px: f32,
+    /// LOD-EDGES: a capped sample borrows only a texel of its own class (material, today's
+    /// edge bands, whether the sun reached it), else it is shaded: far zoom neither thins nor
+    /// smears an edge line or a shadow's edge. Off borrows from any coloured texel (RC-LOD).
+    pub classes: bool,
 }
 
 impl ShadeCap {
     /// No cap: every distinct texel shaded (MESH-PRIMARY's picture).
-    pub const OFF: Self = Self { texels: 0, under_px: 0.0, any_face: false, plants_under_px: 0.0 };
+    pub const OFF: Self = Self { texels: 0, under_px: 0.0, any_face: false, plants_under_px: 0.0, classes: false };
 
     fn immediates(self) -> [f32; 4] {
-        [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), 0.0]
+        [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(u8::from(self.classes))]
     }
 }
 
@@ -225,9 +229,10 @@ impl Default for ShadeCap {
     /// texel; the plants' one box off. RC-LOD's measure (1080p, life, water and sky on, against
     /// uncapped): mean 0.06/255, p99 1 at e-far and 0.10, p99 2 at 512^2 far. §1.5's two
     /// texels give p99 5 at 512^2 far (terrain alone), and the plants' one box under one pixel
-    /// p99 8 there: both past its bound (mean 0.5, p99 4).
+    /// p99 8 there: both past its bound (mean 0.5, p99 4). Borrowing by class (LOD-EDGES)
+    /// keeps that bound on edge-dense far terrain too.
     fn default() -> Self {
-        Self { texels: 3, under_px: 1.0, any_face: true, plants_under_px: 0.0 }
+        Self { texels: 3, under_px: 1.0, any_face: true, plants_under_px: 0.0, classes: true }
     }
 }
 
