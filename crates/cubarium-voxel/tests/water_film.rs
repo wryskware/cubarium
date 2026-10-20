@@ -278,11 +278,11 @@ fn soil_shelf(height: u32, floor: u32, sleep: WaterSleep) -> World {
 /// edited to rock it gives its excess over 1/4 to the dry cell in one substep (the offer,
 /// 1/2 × 3/8, is more than the excess, so it ends at 1/4 and the neighbour at 1/8) and is
 /// still from then on; edited back to soil and topped up to 3/8 again, it holds. Also at the
-/// 128-row word boundary (soil floor in row 127, the film in row 128), where the floor's
-/// soil bit is in the word below the film's.
+/// 128-row word boundary: a soil floor in row 127 under a film in row 128 (the floor's bit
+/// in the word below the film's), and one in row 128 (the soil bit in the second word).
 #[test]
 fn a_rock_soil_floor_edit_changes_which_retention_depth_holds_the_film() {
-    for (height, floor) in [(6u32, 1u32), (136, 127)] {
+    for (height, floor) in [(6u32, 1u32), (136, 127), (136, 128)] {
         let y = floor + 1;
         let mut w = soil_shelf(height, floor, awake_only());
         let held = bits(&w);
@@ -620,7 +620,14 @@ fn serial_and_pooled_drivers_agree_to_the_bit_with_films() {
                         } else {
                             1 + (x % 2) as u32
                         };
-                        water(&mut w, x, floor + 1, 0, 0.25);
+                        // What a cell takes depends only on its water, the same for
+                        // both drivers; no fixture assertion on it.
+                        w.apply(Command::AddWater {
+                            x,
+                            y: floor + 1,
+                            z: 0,
+                            volume_m3: 0.25,
+                        });
                     }
                 }
                 if s == 70 {
