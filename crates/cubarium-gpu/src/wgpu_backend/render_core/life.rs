@@ -251,6 +251,7 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, 
 struct Layer {
     colour: Image,
     fig: Image,
+    emit: Image,
     depth: Image,
 }
 
@@ -466,6 +467,8 @@ impl Life {
             texture_entry(24, T::Uint, true),
             texture_entry(25, T::Depth, true),
             surface_entry(26),
+            texture_entry(27, T::Float { filterable: false }, true),
+            texture_entry(28, T::Float { filterable: false }, true),
         ]);
         let fig_layer = render_pipeline(
             gpu,
@@ -474,7 +477,7 @@ impl Life {
             32,
             (&module, "rcFigVert", &constants),
             (&module, "rcFigFrag", &constants),
-            &[plain(F::Rgba16Float), plain(F::R32Uint)],
+            &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
             true,
             FIG_SAMPLES,
         );
@@ -594,6 +597,7 @@ impl Life {
         let layer = |name: &str| Layer {
             colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
             fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
+            emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
             depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
         };
         let (a, b) = (layer("A"), layer("B"));
@@ -613,6 +617,8 @@ impl Life {
             (24, tv(&b.fig.view)),
             (25, tv(&b.depth.view)),
             (26, tv(core.surface)),
+            (27, tv(&a.emit.view)),
+            (28, tv(&b.emit.view)),
         ]);
         let plant_images = self.plant.as_ref().map(|pl| {
             group(gpu, "core plant images", &pl.images_layout, &[
@@ -736,6 +742,7 @@ impl Life {
                     color_attachments: &[
                         Some(attachment(&layer.colour.view, Some(wgpu::Color::TRANSPARENT))),
                         Some(attachment(&layer.fig.view, Some(wgpu::Color::TRANSPARENT))),
+                        Some(attachment(&layer.emit.view, Some(wgpu::Color::TRANSPARENT))),
                     ],
                     depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
                     ..Default::default()

@@ -67,23 +67,23 @@ fn crop(rgba: &[u8], w: u32, h: u32, x0: i32, y0: i32, cw: u32, ch: u32) -> Vec<
     out
 }
 
-/// Today's picture round world point `focus`, 960x540 blown up twice.
+/// Today's picture round world point `focus`, 480x270 blown up four times.
 fn today_window(sink: &VoxelGpuSink, focus: [f32; 3]) -> Result<Vec<u8>> {
     let p = sink.params();
     let todays = sink.read_raster()?;
-    let (cw, ch) = (OUT_W / 2, OUT_H / 2);
+    let (cw, ch) = (OUT_W / 4, OUT_H / 4);
     let fx = (focus[0] * p.s as f32) as i32 - sink.renderer_parts().1.view_x();
     let fy = p.base - (focus[1] * p.s as f32) as i32 - (focus[2] * p.rise as f32) as i32;
     let x0 = fx - cw as i32 / 2;
     let y0 = (fy - ch as i32 / 2).clamp(0, (p.raster_h as i32 - ch as i32).max(0));
-    Ok(upscale(&crop(&todays, p.raster_w, p.raster_h, x0, y0, cw, ch), cw, ch, 2))
+    Ok(upscale(&crop(&todays, p.raster_w, p.raster_h, x0, y0, cw, ch), cw, ch, 4))
 }
 
 fn times_line(t: &Option<CoreTimes>) -> String {
     match t {
         Some(t) => format!(
-            "frame {:.2} ms: primary {:.2}, flag {:.2}, refine {:.2} ({:.1}% px), plants {:.2}, animals {:.2}; resolve {:.2}",
-            t.core(), t.primary, t.flag, t.refine, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H), t.plants, t.figures, t.resolve
+            "frame {:.2} ms: primary {:.2}, flag {:.2}, refine {:.2} ({:.1}% px), plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2}; resolve {:.2}",
+            t.frame(), t.primary, t.flag, t.refine, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H), t.plants, t.figures, t.atmos, t.bloom, t.resolve
         ),
         None => "no timestamps".to_owned(),
     }
@@ -113,6 +113,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, cam: &CoreCamera, look: Co
         refine: med(&|t| t.refine),
         plants: med(&|t| t.plants),
         figures: med(&|t| t.figures),
+        atmos: med(&|t| t.atmos),
+        bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
     })
@@ -296,12 +298,19 @@ fn orbit(out: &Path, sink: &mut VoxelGpuSink, sim: &mut Sim, core: &mut RenderCo
     let started = Instant::now();
     let per_tick = (60 / cubarium_voxel::TICK_HZ).max(1);
     let mut focus = start;
+    let mut dist = f32::MAX;
     let (mut worst, mut sum, mut plants, mut animals) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for i in 0..frames {
-        if i > 0 && i % per_tick == 0 {
-            sim.step();
+        // A tick's pack on the tick, the clock (sway, glides) every frame, as the app does.
+        if i % per_tick == 0 {
+            if i > 0 {
+                sim.step();
+            }
+            stage(sink, sim, 0.0)?;
+        } else {
+            sink.set_clock(sim.world().tick(), f64::from(i % per_tick) / f64::from(per_tick));
+            sink.render()?;
         }
-        stage(sink, sim, f64::from(i % per_tick) / f64::from(per_tick))?;
         if let Some(f) = sink.figure_pick().figures.iter().find(|f| f.id == id) {
             let want = [f.pos[0], f.pos[1] + 2.0, f.pos[2]];
             let w = sink.params().width as f32;
@@ -310,12 +319,31 @@ fn orbit(out: &Path, sink: &mut VoxelGpuSink, sim: &mut Sim, core: &mut RenderCo
             focus = [focus[0] + dx * k, focus[1] + (want[1] - focus[1]) * k, focus[2] + (want[2] - focus[2]) * k];
         }
         let yaw = 25.0 + 360.0 * i as f32 / frames as f32;
-        let cam = CoreCamera::framing(focus, yaw, 25.0, FOV, 36.0, SIZE);
+        let mut cam = CoreCamera::framing(focus, yaw, 40.0, FOV, 36.0, SIZE);
+        // Keep the eye out of the rock: pulled in short of the first solid cell on the way
+        // back from the focus, easing back out (the capture's camera, not the app's).
+        let (f, _, _) = cam.basis();
+        let (h, d) = (sink.params().height, sink.params().depth);
+        let wv = sim.world().view();
+        let mut room = cam.zoom;
+        let mut t = 3.0f32;
+        while t < cam.zoom {
+            let q = [focus[0] - f[0] * t, focus[1] - f[1] * t, focus[2] - f[2] * t];
+            if q[1] >= 0.0 && q[1] < h as f32 && q[2] >= 0.0 && q[2] < d as f32
+                && wv.is_solid(q[0].floor() as i64, q[1] as u32, q[2] as u32)
+            {
+                room = (t - 2.0).max(3.0);
+                break;
+            }
+            t += 0.5;
+        }
+        dist = if room < dist || i == 0 { room } else { dist + (room - dist) * 0.05 };
+        cam.zoom = dist;
         let (gpu, renderer) = sink.renderer_parts();
         let (rgba, t) = core.render(gpu, renderer, &cam.view(SIZE), CoreLook::default(), SIZE)?;
         if let Some(t) = t {
-            worst = worst.max(t.core());
-            sum += t.core();
+            worst = worst.max(t.frame());
+            sum += t.frame();
             plants += t.plants;
             animals += t.figures;
         }

@@ -172,6 +172,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         refine: med(&|t| t.refine),
         plants: med(&|t| t.plants),
         figures: med(&|t| t.figures),
+        atmos: med(&|t| t.atmos),
+        bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
     })

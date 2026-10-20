@@ -17,8 +17,9 @@
 // **Composite.** Per sample: where both tiles of one figure cover it, their colours mixed by
 // tile B's weight; where one covers it, that one by its weight (the cross-fade); then the
 // birth/death fade and the highlight toward white. The samples' mean goes over the core's
-// colour, premultiplied; a pixel at least half covered names its figure in the surface
-// output (kind 3, x its frame index).
+// colour, premultiplied (its alpha, the share that met something, rises by the cover); a
+// pixel at least half covered names its figure in the surface output (kind 3, x its frame
+// index, its view depth, and its emitters' glow for the bloom).
 
 struct Pal {
     base: vec4<f32>,
@@ -143,6 +144,8 @@ fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
 struct FigOut {
     @location(0) colour: vec4<f32>,
     @location(1) fig: u32,
+    // The light an emitter texel sends the bloom (`rcEmitted`), else 0.
+    @location(2) emit: vec4<f32>,
 }
 
 @fragment
@@ -175,12 +178,16 @@ fn rcFigFrag(f: FigV) -> FigOut {
     let entry = f.vInfo.x;
     let pe = pal[entry + pigment];
     var base = pe.base.rgb;
+    RC_DEPTH = lifeDepth(p);
     let hz = rcHaze(p.z);
     var out: FigOut;
     out.fig = f.vFig + 1u;
+    out.emit = vec4(0.0);
     if (pe.base.w > 0.5 || tone == TONE_EMIT) {
         if (any(pe.emit.rgb > vec3(0.0))) {
-            out.colour = vec4(hazed(pe.emit.rgb, hz), 1.0);
+            let drawn = hazed(pe.emit.rgb, hz);
+            out.colour = vec4(drawn, 1.0);
+            out.emit = vec4(rcEmitted(drawn, hz), 1.0);
             return out;
         }
     }
@@ -225,6 +232,8 @@ const FIG_SAMPLES = 4;
 @group(3) @binding(24) var layerBFig: texture_multisampled_2d<u32>;
 @group(3) @binding(25) var layerBDepth: texture_depth_multisampled_2d;
 @group(3) @binding(26) var figSurface: texture_storage_2d<rgba32uint, write>;
+@group(3) @binding(27) var layerAEmit: texture_multisampled_2d<f32>;
+@group(3) @binding(28) var layerBEmit: texture_multisampled_2d<f32>;
 
 // `pc.k.x`: whether any figure drew tile B this frame.
 @fragment
@@ -232,6 +241,7 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
     let px = vec2<i32>(fragCoord.xy);
     let useB = pc.k.x != 0;
     var sum = vec4(0.0);
+    var emit = vec3(0.0);
     var nearest = 2.0;
     var nearFig = 0u;
     for (var s = 0; s < FIG_SAMPLES; s++) {
@@ -244,24 +254,28 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
         if (ia != 0u) { za = textureLoad(layerADepth, px, s); }
         if (ib != 0u) { zb = textureLoad(layerBDepth, px, s); }
         var col: vec3<f32>;
+        var em: vec3<f32>;
         var a: f32;
         var id: u32;
         var z: f32;
         if (ia != 0u && ia == ib) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
             col = mix(textureLoad(layerAColour, px, s).rgb, textureLoad(layerBColour, px, s).rgb, wb);
+            em = mix(textureLoad(layerAEmit, px, s).rgb, textureLoad(layerBEmit, px, s).rgb, wb);
             a = 1.0;
             id = ia;
             z = min(za, zb);
         } else if (ia != 0u && za <= zb) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
             col = textureLoad(layerAColour, px, s).rgb * (1.0 - wb);
+            em = textureLoad(layerAEmit, px, s).rgb * (1.0 - wb);
             a = 1.0 - wb;
             id = ia;
             z = za;
         } else {
             let wb = clamp(figs[ib - 1u].anchor.z, 0.0, 1.0);
             col = textureLoad(layerBColour, px, s).rgb * wb;
+            em = textureLoad(layerBEmit, px, s).rgb * wb;
             a = wb;
             id = ib;
             z = zb;
@@ -269,9 +283,11 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
         let g = figs[id - 1u];
         let fade = clamp(g.anchor.w, 0.0, 1.0);
         col *= fade;
+        em *= fade;
         a *= fade;
         col = mix(col, vec3(a), clamp(g.k.x, 0.0, 1.0));
         sum += vec4(col, a);
+        emit += em;
         if (a > 0.0 && z < nearest) {
             nearest = z;
             nearFig = id;
@@ -281,7 +297,8 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
     if (out.a <= 0.0) { discard; }
     if (out.a >= 0.5 && nearFig != 0u) {
         let frame = u32(figs[nearFig - 1u].tiles.z);
-        textureStore(figSurface, px, vec4(frame, 3u << 11u, bitcast<u32>(lifeLinear(nearest)), 0u));
+        textureStore(figSurface, px, vec4(frame, 3u << 11u, bitcast<u32>(lifeLinear(nearest)),
+            pack4x8unorm(vec4(rcSrgb(emit / f32(FIG_SAMPLES)), 0.0))));
     }
     return out;
 }

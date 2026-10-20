@@ -15,7 +15,9 @@
 // texel lit once at the cell's resting place by the core's own face rule (`rcGlyphFace`), so
 // a plant cell shows the stamped cell's colours, light and shadow; their mean goes over the
 // core's colour by coverage. It writes the occluder for every pixel: the core's depth, or
-// the nearest plant sample in front of it, which the animals test against.
+// the nearest plant sample in front of it, which the animals test against; and, where a pixel
+// is at least half plant, its surface (the cell at rest, its view depth and the glow it sends
+// the bloom).
 
 @group(3) @binding(16) var plantLayer: texture_2d<u32>;
 @group(3) @binding(17) var plantCoreDepth: texture_2d<f32>;
@@ -174,6 +176,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     }
     if (m == 0) { return out; }
     var col = vec3(0.0);
+    var em = vec3(0.0);
     var cover = 0.0;
     var zNear = 3.0e38;
     var best = -1;
@@ -186,8 +189,11 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         let n = lifeFaceN(k);
         let f = rcFrameAt(p, n, i32((keys[e].y >> 3u) & 15u), i32((keys[e].y >> 7u) & 15u));
         var rgb = vec3(0.0);
+        RC_EMIT = vec3(0.0);
+        RC_DEPTH = depths[e];
         if (!rcGlyphFace(p, n, v, f, &rgb)) { continue; }
         col += counts[e] * rgb;
+        em += counts[e] * RC_EMIT;
         cover += counts[e];
         zNear = min(zNear, depths[e]);
         if (best < 0 || counts[e] > counts[best]) { best = e; }
@@ -198,7 +204,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.occluder = min(wz, zNear);
     if (cover * inv >= 0.5) {
         let p = plantCellAt(cells[i32(keys[best].x) - 1]);
-        textureStore(plantSurface, px, vec4(lifeCellKey(p), keys[best].y | (2u << 11u), bitcast<u32>(depths[best]), 0u));
+        textureStore(plantSurface, px, vec4(lifeCellKey(p), keys[best].y | (2u << 11u), bitcast<u32>(depths[best]),
+            pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
     }
     return out;
 }

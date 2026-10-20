@@ -75,6 +75,9 @@ pub struct VoxelRenderer {
     frame_uploads: Vec<(u64, u64)>,
     dirty: bool,
     raster_current: bool,
+    /// RC-GODOT: record the world's uploads and nothing else (the free camera's render core
+    /// reads the volume, never the walk's raster). Off by default: the walk is unchanged.
+    upload_only: bool,
     staged: bool,
     pose_tables: Vec<PoseTable>,
     drawn_poses: PoseTable,
@@ -375,6 +378,16 @@ impl VoxelRenderer {
     /// packs it next tick rather than doing the work and throwing it away.
     pub fn can_stage(&self) -> bool {
         self.ring.for_pack().is_some()
+    }
+
+    /// RC-GODOT: while on, a recorded frame carries the world's uploads and draws nothing
+    /// (no sky, walk, plants, figures, weather or bloom): what the free camera's render core
+    /// needs to stay current. Turning it off redraws the walk's raster on the next frame.
+    pub fn set_upload_only(&mut self, on: bool) {
+        if self.upload_only != on {
+            self.upload_only = on;
+            self.raster_current = false;
+        }
     }
 
     pub fn retire_frame(&mut self) {
@@ -973,6 +986,7 @@ impl VoxelRenderer {
             frame_uploads: vec![(0, 0); STAGING_RING],
             dirty: false,
             raster_current: false,
+            upload_only: false,
             staged: false,
             pose_tables: vec![PoseTable::EMPTY; STAGING_RING],
             drawn_poses: PoseTable::EMPTY,
@@ -1323,8 +1337,10 @@ impl VoxelRenderer {
         // The raster already holds this picture unless something changed it, and the
         // upload only ever comes with a change.
         let redraw = !self.raster_current || self.sunvis.owed();
-        self.raster_current = true;
-        self.redrew = redraw;
+        self.raster_current = !self.upload_only;
+        // Upload-only frames (RC-GODOT) keep every upload `redraw` gates and skip the draws.
+        let draw = redraw && !self.upload_only;
+        self.redrew = draw;
         // This frame's own uniform block, written now and read by the GPU when it runs:
         // `set_params` and `update_weather` only moved `self.params`.
         if upload && let Some(i) = frame.staging {
@@ -1530,7 +1546,7 @@ impl VoxelRenderer {
             plant_world,
             figure_world,
         ] = &self.world_groups[frame.slot];
-        if redraw {
+        if draw {
             if let Some(pipeline) = &self.sky_pipeline {
                 draw_fullscreen(
                     encoder,
@@ -1623,7 +1639,7 @@ impl VoxelRenderer {
             }
         }
         if let Some(t) = &timing {
-            if !redraw {
+            if !draw {
                 for i in 4..12 {
                     t.stamp(encoder, i);
                 }
