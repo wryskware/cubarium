@@ -2072,3 +2072,7 @@ mod tests;
 #[cfg(test)]
 #[path = "dry_season_testpass_tests.rs"]
 mod dry_season_testpass_tests;
+
+#[cfg(test)]
+#[path = "core_season_testpass_tests.rs"]
+mod core_season_testpass_tests;
