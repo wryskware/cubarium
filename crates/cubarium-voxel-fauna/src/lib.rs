@@ -216,6 +216,9 @@ mod side_s7b_tests;
 // ECS-C-TESTS-3: independent tests for ECS-S8a (the serial applies in lanes) and ASTRA-FIX-1 R1.
 mod lane_s8a_tests;
 #[cfg(test)]
+// ECS-C-TESTS-4: independent tests for ECS-S8b (read-only roster, core split).
+mod roster_s8b_tests;
+#[cfg(test)]
 // ASTRA-FIX-2: a lift keeps the side state (D2); raw insertion keeps the id allocator (D3).
 mod lifecycle_fix_tests;
 
