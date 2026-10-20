@@ -41,6 +41,8 @@ const LOOK: CoreLook = CoreLook {
         threshold: cubarium_gpu::wgpu_backend::render_core::DEFAULT_THRESHOLD,
     },
     skip: true,
+    // Terrain alone on both arms (RC-LIFE's passes would draw on the core's arm only).
+    life: false,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
@@ -153,6 +155,7 @@ fn core_steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look
         refine: median(all.iter().map(|t| t.refine).collect()),
         resolve: median(all.iter().map(|t| t.resolve).collect()),
         refined: all.first().map_or(0, |t| t.refined),
+        ..CoreTimes::default()
     })
 }
 
