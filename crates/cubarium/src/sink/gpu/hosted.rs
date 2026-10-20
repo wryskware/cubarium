@@ -61,6 +61,12 @@ use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+
+/// RC-GODOT: the free camera, drawn through the render core.
+#[path = "free_cam.rs"]
+pub mod free_cam;
+use free_cam::{FreeRig, SurfaceHit};
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
@@ -509,6 +515,24 @@ impl PickMap {
     }
 }
 
+/// The highest level holding a solid voxel (0 for none).
+fn top_solid(m: &PickMap) -> i32 {
+    let layer = (m.width * m.depth) as usize;
+    (0..m.height as usize)
+        .rev()
+        .find(|&y| {
+            let (a, b) = (y * layer, (y + 1) * layer);
+            (a / 64..b.div_ceil(64)).any(|w| {
+                let word = m.solid.get(w).copied().unwrap_or(0);
+                let lo = if w == a / 64 { a % 64 } else { 0 };
+                let hi = if w == b / 64 { b % 64 } else { 64 };
+                let mask = if hi - lo == 64 { u64::MAX } else { ((1u64 << (hi - lo)) - 1) << lo };
+                word & mask != 0
+            })
+        })
+        .map_or(0, |y| y as i32)
+}
+
 // --- the shared state ---------------------------------------------------------------------
 
 /// How the app wants the world shown.
@@ -555,6 +579,10 @@ pub struct HostedFrame {
     /// The world's tick it shows, and which world (counts installs).
     pub tick: u64,
     pub generation: u64,
+    /// Drawn by the free camera (the render core, [`Hosted::set_free`]): `width x height`
+    /// is the picture the app asked for, shown one to one; the raster fields above are the
+    /// overview's.
+    pub free: bool,
 }
 
 /// What the presenter has spent, cumulatively.
@@ -585,6 +613,24 @@ pub struct HostedStats {
     pub displaced: u64,
     /// The picture is visible while its sky shading is still being baked or eased in.
     pub unlit: bool,
+    /// Free-camera frames drawn; their GPU ms (the core's passes and resolve), their wall
+    /// ms on the presenter (an upload-only walk frame when the world changed, the core, the
+    /// read-back), and how many carried that upload frame.
+    pub free_frames: u64,
+    pub free_gpu_ms: f64,
+    pub free_wall_ms: f64,
+    pub free_uploads: u64,
+}
+
+/// What the free camera's cursor is over ([`Hosted::free_pick`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreePick {
+    /// The cursor, picture pixels.
+    pub at: (u32, u32),
+    /// The surface under it (`None`: sky).
+    pub hit: Option<SurfaceHit>,
+    /// The animal under it, or the nearest within the pick radius in front of the surface.
+    pub animal: Option<u64>,
 }
 
 /// **How a still world (a new-world preview) is lit**: a renderer option a lighting
@@ -668,6 +714,21 @@ struct Controls {
     /// The settings the newest frame's animals were drawn with; `None` before one, or with
     /// stamped animals.
     drawn: Option<FigureMotion>,
+    /// The free camera, while it is on.
+    free: Option<FreeState>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FreeState {
+    /// `None` until the presenter frames it from today's view.
+    rig: Option<FreeRig>,
+    size: (u32, u32),
+    look: CoreLook,
+    perspective: bool,
+    /// The cursor, picture pixels, and the pick radius round it, pixels.
+    pointer: Option<(u32, u32, f32)>,
+    follow: Option<u64>,
+    last: Option<Instant>,
 }
 
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
@@ -681,6 +742,11 @@ struct SinkState {
     ready: bool,
     /// The content version last submitted.
     drawn_version: Option<u64>,
+    /// The free camera's last frame (camera, size, look, content version), the content
+    /// version last uploaded for it, and the cursor last picked.
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64)>,
+    free_uploaded: Option<u64>,
+    free_picked: Option<(u32, u32, f32)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
@@ -749,6 +815,9 @@ struct Shared {
     /// The presenter, the pack thread, the still-world stagers and renderers being
     /// released: joined by [`Shared::shutdown`].
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// The free camera's cursor pick, and the camera and size of its newest frame.
+    free_pick: Mutex<Option<FreePick>>,
+    free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
@@ -812,12 +881,22 @@ impl Shared {
             generation,
             ready,
             drawn_version: None,
+            free_drawn: None,
+            free_uploaded: None,
+            free_picked: None,
             flight: VecDeque::new(),
             highlight_drawn: None,
             proj,
             overview: proj,
             factor: 1,
         };
+        // A new world is framed afresh by the free camera.
+        if let Ok(mut c) = self.controls.lock()
+            && let Some(fs) = c.free.as_mut()
+        {
+            fs.rig = None;
+            fs.follow = None;
+        }
         // The old renderer goes outside the lock: dropping it waits for its GPU. A renderer
         // shut down ([`Shared::shutdown`]) takes no new one: checked under the lock its
         // release takes, so none is left behind.
@@ -949,6 +1028,34 @@ impl Shared {
                 }
             })?;
         }
+        if self.controls.lock().is_ok_and(|c| c.free.is_some()) {
+            // A walk frame finishing now would only flash the old view; the walk's in flight
+            // retire before the volume is uploaded by the free camera's own frames.
+            drop(out);
+            if st.ring.in_flight() > 0 {
+                st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+                st.flight.clear();
+            }
+            st.drawn_version = None;
+            st.highlight_drawn = None;
+            let frame = if due && st.ready { self.present_free(st)? } else { None };
+            drop(guard);
+            if let Some(f) = frame
+                && let Some(old) = self.mailbox.post(f)
+                && let Ok(mut s) = self.spare.lock()
+                && s.len() < 4
+            {
+                s.push(old.rgba);
+            }
+            return Ok(false);
+        }
+        if st.free_drawn.take().is_some() {
+            st.free_uploaded = None;
+            st.free_picked = None;
+            if let Ok(mut p) = self.free_pick.lock() {
+                *p = None;
+            }
+        }
         let gpu_ms = (!out.is_empty()).then(|| st.sink.renderer.gpu_split(&gpu)).flatten();
         let camera = self.controls.lock().ok().and_then(|c| c.camera);
         let factor = camera.map_or(1, |c| detail_factor(st.overview.s, c.zoom));
@@ -1061,6 +1168,189 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// One pass of the free camera (RC-GODOT): ease it, and draw a frame through the render
+    /// core when the camera, the picture's size, the look or the world changed; then pick
+    /// under the cursor when it moved or the picture changed.
+    fn present_free(&self, st: &mut SinkState) -> Result<Option<HostedFrame>> {
+        let now = Instant::now();
+        let width = st.sink.renderer.params().width;
+        let follow = self.controls.lock().ok().and_then(|c| c.free.and_then(|f| f.follow));
+        let followed = follow.map(|id| self.animal_world(id));
+        let today = self.controls.lock().ok().and_then(|c| c.camera);
+        let fresh = self.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_none()));
+        let framing = fresh.then(|| self.today_camera(st, today));
+        let fs = {
+            let Ok(mut c) = self.controls.lock() else { return Ok(None) };
+            let Some(fs) = c.free.as_mut() else { return Ok(None) };
+            if fs.rig.is_none() {
+                let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
+                    CoreCamera::framing([0.0; 3], 0.0, 30.0, free_cam::FOV_Y_DEG, 100.0, fs.size)
+                }));
+                rig.set_perspective(fs.perspective);
+                fs.rig = Some(rig);
+            }
+            let dt = fs.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.25);
+            fs.last = Some(now);
+            let rig = fs.rig.as_mut().unwrap();
+            match followed {
+                Some(Some(p)) => rig.look_at(p, width),
+                Some(None) => fs.follow = None,
+                None => {}
+            }
+            rig.advance(dt, width);
+            *fs
+        };
+        let cam = fs.rig.unwrap().camera();
+        let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
+        st.sink.set_clock(t.floor() as u64, t.fract());
+        if st.sink.figures_on()
+            && let Ok(mut f) = self.figures.lock()
+        {
+            *f = Some(st.sink.figure_pick());
+        }
+        let version = st.sink.renderer.content_version();
+        let key = (cam, fs.size, fs.look, version);
+        let mut frame = None;
+        if st.free_drawn != Some(key) {
+            let upload = st.free_uploaded != Some(version);
+            let f = st.sink.free_frame(&cam.view(fs.size), fs.look, fs.size, upload)?;
+            st.free_uploaded = Some(version);
+            st.free_drawn = Some(key);
+            st.free_picked = None;
+            st.sink.frames += 1;
+            if let Ok(mut s) = self.stats.lock() {
+                s.free_frames += 1;
+                s.frames += 1;
+                s.free_wall_ms += f.wall_ms;
+                s.free_uploads += u64::from(f.uploaded);
+                if let Some(t) = f.times {
+                    s.free_gpu_ms += t.core() + t.resolve;
+                    s.gpu_ms += t.core() + t.resolve;
+                }
+            }
+            if let Ok(mut s) = self.free_shown.lock() {
+                *s = Some((cam, fs.size));
+            }
+            let lit = !st.sink.light_pending() && !st.sink.light_fading();
+            if lit && self.unlit.load(Ordering::Relaxed) {
+                self.unlit.store(false, Ordering::SeqCst);
+            }
+            frame = Some(HostedFrame {
+                rgba: f.rgba,
+                width: fs.size.0,
+                height: fs.size.1,
+                s: st.overview.s,
+                rise: st.overview.rise,
+                base_s: st.overview.s,
+                base_rise: st.overview.rise,
+                ring_width: u32::from(st.overview.raster_w),
+                full_height: u32::from(st.overview.raster_h),
+                lighting_ready: lit,
+                settled: lit || st.gave_up,
+                tick: t.floor() as u64,
+                generation: st.generation,
+                free: true,
+                ..Default::default()
+            });
+        }
+        if fs.pointer != st.free_picked {
+            st.free_picked = fs.pointer;
+            let pick = match fs.pointer {
+                Some((x, y, radius)) => {
+                    let hit = st.sink.free_surface_at(x, y)?;
+                    let animal = self.free_animal(hit, &cam, fs.size, (x, y), radius, width);
+                    Some(FreePick { at: (x, y), hit, animal })
+                }
+                None => None,
+            };
+            if let Ok(mut p) = self.free_pick.lock() {
+                *p = pick;
+            }
+        }
+        Ok(frame)
+    }
+
+    /// The free camera that starts where today's view looks (`today`: the app's camera).
+    fn today_camera(&self, st: &SinkState, today: Option<Camera>) -> Option<CoreCamera> {
+        let ov = st.overview;
+        let (rw, rh) = (f32::from(ov.raster_w), f32::from(ov.raster_h));
+        let screen = today.map_or(self.options.screen, |c| c.screen);
+        let size = self.controls.lock().ok()?.free?.size;
+        let cam = today.unwrap_or(Camera { zoom: 1.0, center: [rw * 0.5, rh * 0.5], screen });
+        let step = (rw / screen.0.max(1) as f32).max(rh / screen.1.max(1) as f32);
+        let across = screen.0 as f32 * step / cam.zoom / ov.s.max(1) as f32;
+        let map = self.pick.lock().ok().and_then(|p| p.clone());
+        let ground = map.and_then(|m| {
+            let mf = m.s as f32 / ov.s.max(1) as f32;
+            let z = m.terrain_z((cam.center[0] * mf) as i32, (cam.center[1] * mf) as i32);
+            (z < f32::MAX).then_some(z)
+        });
+        let p = st.sink.renderer.params();
+        // Today's view ray: down `rise` px for every `s` px across a voxel of depth.
+        let tilt = (ov.rise as f32).atan2(ov.s.max(1) as f32).to_degrees();
+        Some(free_cam::today_framing(ov.s, ov.rise, ov.base, cam.center, ground, p.depth, tilt, across, size))
+    }
+
+    /// Where animal `id` stands, voxels (its model's place, or the middle of its stamped
+    /// cells).
+    fn animal_world(&self, id: u64) -> Option<[f32; 3]> {
+        if let Some(f) = self.figures.lock().ok().and_then(|f| f.clone())
+            && let Some(p) = f.figures.iter().find(|p| p.id == id)
+        {
+            return Some(p.pos);
+        }
+        let map = self.pick.lock().ok().and_then(|p| p.clone())?;
+        let cells = map.cells_of(id);
+        let first = cells.first()?;
+        let w = map.width.max(1) as f32;
+        let mut sum = [0.0f32; 3];
+        for &(x, y, z) in cells {
+            let dx = x as f32 - first.0 as f32;
+            sum[0] += first.0 as f32 + dx - w * (dx / w).round();
+            sum[1] += y as f32;
+            sum[2] += z as f32;
+        }
+        let n = cells.len() as f32;
+        Some([sum[0] / n + 0.5, sum[1] / n, sum[2] / n + 0.5])
+    }
+
+    /// The animal under picture pixel `at`: a stamped animal's cell, or the model whose
+    /// place lands nearest within `radius` pixels (and 1.5 voxels) and not behind the
+    /// surface there.
+    fn free_animal(&self, hit: Option<SurfaceHit>, cam: &CoreCamera, size: (u32, u32), at: (u32, u32), radius: f32, width: u32) -> Option<u64> {
+        if let Some(h) = hit
+            && h.kind == 2
+            && let Some(id) = self.pick.lock().ok().and_then(|p| p.clone()).and_then(|m| m.animal(h.cell[0], h.cell[1], h.cell[2]))
+        {
+            return Some(id);
+        }
+        let figures = self.figures.lock().ok().and_then(|f| f.clone())?;
+        let view = cam.view(size);
+        let (eye, fwd) = (cam.eye(), view.forward);
+        let w = width.max(1) as f32;
+        let q = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+        let mut best: Option<(f32, u64)> = None;
+        for f in &figures.figures {
+            let dx = f.pos[0] - cam.focus[0];
+            let p = [cam.focus[0] + dx - w * (dx / w).round(), f.pos[1] + 0.5, f.pos[2]];
+            let Some(s) = view.project(p, size) else { continue };
+            let depth = (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+            // A voxel's size in pixels at that depth.
+            let voxel_px = size.1 as f32 / cam.picture_height() * match cam.projection {
+                cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. } => cam.zoom / depth.max(0.25),
+                cubarium_gpu::wgpu_backend::render_core::Projection::Orthographic => 1.0,
+            };
+            let d = ((s[0] - q.0).powi(2) + (s[1] - q.1).powi(2)).sqrt();
+            let in_front = hit.is_none_or(|h| depth <= h.depth + 2.0);
+            if in_front && d <= radius + 1.5 * voxel_px && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, f.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+}
+
 fn presenter_main(shared: Arc<Shared>) {
     let period = Duration::from_secs_f64(1.0 / shared.options.fps.clamp(1.0, 1000.0));
     let mut next = Instant::now();
@@ -1164,7 +1454,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None }),
+            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -1177,6 +1467,8 @@ impl Hosted {
             still_asked: AtomicU64::new(0),
             light_wait: Mutex::new(STATIC_LIGHT_WAIT),
             threads: Mutex::new(Vec::new()),
+            free_pick: Mutex::new(None),
+            free_shown: Mutex::new(None),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
         });
@@ -1303,6 +1595,171 @@ impl Hosted {
         if let Ok(mut c) = self.shared.controls.lock() {
             c.camera = Some(Camera { zoom: zoom.clamp(1.0, 4.0), center, screen });
         }
+    }
+
+    // --- the free camera (RC-GODOT) -------------------------------------------------------
+
+    /// Draw through the free camera (the render core) or today's view (the default). The
+    /// free camera starts where today's view is looking, and keeps its place while it is
+    /// off; [`Hosted::free_reset`] frames it from today's view again.
+    pub fn set_free(&self, on: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            match (on, &mut c.free) {
+                (true, None) => {
+                    c.free = Some(FreeState {
+                        rig: None,
+                        size: self.shared.options.screen,
+                        look: CoreLook::default(),
+                        perspective: true,
+                        pointer: None,
+                        follow: None,
+                        last: None,
+                    });
+                }
+                (false, Some(_)) => c.free = None,
+                _ => {}
+            }
+        }
+        if let Some(t) = self.shared.threads.lock().ok().and_then(|t| t.first().map(|t| t.thread().clone())) {
+            t.unpark();
+        }
+    }
+
+    pub fn free_on(&self) -> bool {
+        self.shared.controls.lock().is_ok_and(|c| c.free.is_some())
+    }
+
+    fn with_free(&self, f: impl FnOnce(&mut FreeState)) {
+        if let Ok(mut c) = self.shared.controls.lock()
+            && let Some(fs) = c.free.as_mut()
+        {
+            f(fs);
+        }
+    }
+
+    fn with_rig(&self, f: impl FnOnce(&mut FreeRig, (u32, u32))) {
+        self.with_free(|fs| {
+            let size = fs.size;
+            if let Some(r) = fs.rig.as_mut() {
+                f(r, size);
+            }
+        });
+    }
+
+    /// Frame the free camera from today's view again, on the next frame.
+    pub fn free_reset(&self) {
+        self.with_free(|fs| {
+            fs.rig = None;
+            fs.follow = None;
+        });
+    }
+
+    /// The picture's size, pixels (the app's view).
+    pub fn free_set_size(&self, size: (u32, u32)) {
+        self.with_free(|fs| fs.size = (size.0.max(1), size.1.max(1)));
+    }
+
+    /// Turn by `dyaw` and tilt by `dpitch` degrees.
+    pub fn free_orbit(&self, dyaw: f32, dpitch: f32) {
+        if dyaw.is_finite() && dpitch.is_finite() {
+            self.with_rig(|r, _| r.orbit(dyaw, dpitch));
+        }
+    }
+
+    /// Zoom by `factor` (under 1 moves in) toward the focus.
+    pub fn free_zoom(&self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.with_rig(|r, _| r.zoom_by(factor));
+        }
+    }
+
+    /// A drag of `(dx, dy)` picture pixels: the ground follows the cursor. Stops following.
+    pub fn free_pan_pixels(&self, dx: f32, dy: f32) {
+        if dx.is_finite() && dy.is_finite() {
+            self.with_free(|fs| {
+                fs.follow = None;
+                let size = fs.size;
+                if let Some(r) = fs.rig.as_mut() {
+                    r.pan_pixels(dx, dy, size);
+                }
+            });
+        }
+    }
+
+    /// Move `right` and `forward` picture heights over the ground. Stops following.
+    pub fn free_pan_views(&self, right: f32, forward: f32) {
+        if right.is_finite() && forward.is_finite() {
+            self.with_free(|fs| {
+                fs.follow = None;
+                if let Some(r) = fs.rig.as_mut() {
+                    r.pan_views(right, forward);
+                }
+            });
+        }
+    }
+
+    /// Step the max visible level by `steps` (positive shows more; the first step down cuts
+    /// the highest solid level). Returns the level now shown, `None` for all.
+    pub fn free_step_slice(&self, steps: i32) -> Option<i32> {
+        let top = self.shared.pick.lock().ok().and_then(|p| p.clone()).map_or(0, |m| top_solid(&m));
+        let mut out = None;
+        self.with_rig(|r, _| {
+            let next = free_cam::step_slice(r.target.slice, steps, top);
+            r.set_slice(next);
+            out = next;
+        });
+        out
+    }
+
+    /// Hide everything above `level`, or show all.
+    pub fn free_set_slice(&self, level: Option<i32>) {
+        self.with_rig(|r, _| r.set_slice(level));
+    }
+
+    /// Perspective (the default) or orthographic.
+    pub fn free_set_perspective(&self, perspective: bool) {
+        self.with_free(|fs| {
+            fs.perspective = perspective;
+            if let Some(r) = fs.rig.as_mut() {
+                r.set_perspective(perspective);
+            }
+        });
+    }
+
+    /// How the core draws (edge rules, antialiasing).
+    pub fn free_set_look(&self, look: CoreLook) {
+        self.with_free(|fs| fs.look = look);
+    }
+
+    /// Keep animal `id` at the focus, easing (`None`: stop).
+    pub fn free_follow(&self, id: Option<u64>) {
+        self.with_free(|fs| fs.follow = id);
+    }
+
+    /// The cursor, picture pixels (`None`: off the view), and the pick radius round it.
+    pub fn free_set_pointer(&self, at: Option<(u32, u32)>, radius: f32) {
+        self.with_free(|fs| fs.pointer = at.map(|(x, y)| (x, y, radius.max(0.0))));
+    }
+
+    /// What the cursor was over in the newest frame picked (a frame behind the cursor).
+    pub fn free_pick(&self) -> Option<FreePick> {
+        *self.shared.free_pick.lock().ok()?
+    }
+
+    /// The camera asked for (`None` while off or not framed yet).
+    pub fn free_camera(&self) -> Option<CoreCamera> {
+        self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
+    }
+
+    /// Where animal `id` is in the free camera's newest frame, picture pixels.
+    pub fn free_animal_screen(&self, id: u64) -> Option<(f32, f32)> {
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let p = self.shared.animal_world(id)?;
+        let w = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.width)).unwrap_or(1).max(1) as f32;
+        let dx = p[0] - cam.focus[0];
+        let p = [cam.focus[0] + dx - w * (dx / w).round(), p[1] + 0.5, p[2]];
+        let s = cam.view(size).project(p, size)?;
+        Some((s[0], s[1]))
     }
 
     /// Draw animal `id` highlighted, or none.
