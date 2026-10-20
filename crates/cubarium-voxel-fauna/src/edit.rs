@@ -878,6 +878,12 @@ impl crate::Fauna {
     /// **Lift body `id` off the world** (module note): it stops stepping, holding its whole
     /// state; a host carries its riders, a rider lets go of its host.
     pub fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
+        // Astra's Phase C follow-up F1: an extension still pending would miss the lift (module
+        // note in `ext`), so a bare load refuses it.
+        let pending = self.pending_exts();
+        if !pending.is_empty() {
+            return Err(format!("install the save extensions first (pending: {})", pending.join(", ")));
+        }
         // ASTRA-FIX-2 D2: the extensions' state of the body and its riders, taken while their
         // entities stand (the lane's sync point despawns them).
         self.reconcile();

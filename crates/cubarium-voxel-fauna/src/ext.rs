@@ -20,6 +20,13 @@
 //! death, a removal; never a lift) is shown to the codec once more while its entity still
 //! stands ([`SaveExt::leaving`]), so what it held can go to a stock that stays. Each runs
 //! serially, with the ids in rising order.
+//!
+//! **A bare load** (bytes pending, their codec not installed) knows nothing of that state, so it
+//! refuses a lift ([`Fauna::lift_body`]: a codec installed while the body is held would read it
+//! as gone, and its set-down would come back without it). A body that dies or is removed there
+//! leaves its record in the pending bytes, which its codec drops when it installs: what it held
+//! goes with it (a colonist's load too — carry is kept only where the colony codec is installed;
+//! Astra's Phase C follow-up F2, an accepted exception for tools that step a world bare).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -97,6 +104,12 @@ pub(crate) struct SaveExts {
 }
 
 impl Fauna {
+    /// The names whose saved bytes wait for their codec (a bare load of a world with their
+    /// state), in name order.
+    pub(crate) fn pending_exts(&self) -> Vec<&str> {
+        self.ecs().get_resource::<SaveExts>().map(|e| e.pending.keys().map(String::as_str).collect()).unwrap_or_default()
+    }
+
     /// Install `ext` on this layer, once per name (a second install of the same name does
     /// nothing). Bytes a load left pending under its name are read now; a refusal leaves them
     /// pending and returns the reason.

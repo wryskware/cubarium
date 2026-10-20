@@ -328,6 +328,25 @@ fn a_bare_tool_that_steps_past_a_colonists_death_saves_a_loadable_world() {
     assert!(cubarium_voxel_colony::install(&mut again).is_ok(), "the world the bare tool saved does not load with the colony layer");
 }
 
+/// **A bare load refuses to lift a body while colony bytes wait for their codec** (Astra's
+/// Phase C follow-up F1: a codec installed while the body was held read it as gone, and its
+/// restore came back with no colony state and no load). The refusal changes nothing; once the
+/// codec is installed the same lift and restore keep the colonist and its load.
+#[test]
+fn a_bare_load_refuses_a_lift_until_the_colony_codec_is_installed() {
+    let (_sim, ids, save, _) = saved_colony();
+    let mut bare = Fauna::load(&save).unwrap();
+    let refused = bare.lift_body(ids[1]).expect_err("a bare load lifted a body past pending colony bytes");
+    assert!(refused.contains(cubarium_voxel_colony::SAVE_NAME), "{refused}");
+    assert!(bare.save() == save, "the refused lift changed the layer");
+    cubarium_voxel_colony::install(&mut bare).unwrap();
+    let before = colonist(&bare, ids[1]).expect("fixture: a colonist after the install");
+    let held = bare.lift_body(ids[1]).unwrap();
+    bare.restore(held);
+    assert_eq!(colonist(&bare, ids[1]), Some(before), "the lift lost colony state");
+    assert_eq!(before.2.load, Some(Load { item: Item::Stone, kg: 2.5 }), "fixture: it carries its load");
+}
+
 // ------------------------------------------------------------------ threads
 
 /// **A colonist's world steps the same at one thread and four**, chained and overlapped: the
