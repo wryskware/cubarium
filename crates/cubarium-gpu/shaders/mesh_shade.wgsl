@@ -1,0 +1,260 @@
+// MESH-BAKEOFF shade passes, appended after `voxel.wgsl` and `rcore.wgsl`: the rasterised
+// samples (`mesh_raster.wgsl`) shaded with the core's own functions (`rcFrame`,
+// `rcSolidFace`: today's colours, face tones, sun march, AO, sky light, edge rules and grain).
+// A pixel's final colour is the coverage-weighted mean of the distinct face texels its
+// samples met, and the sky. `shade` shades every pixel's main texel (the one most samples
+// met) and lists the pixels that met another; `extra` (indirect, the listed pixels alone, so
+// a warp is not held up by its neighbours' edges) takes those texels from the neighbours
+// whose main texel they are, or shades them. The main texel stands for the pixel's centre
+// ray in the core's other outputs (centre colour, view depth,
+// surface; motion from the view depth in a pass of its own, as a compute stage may write
+// only four storage images), so the passes that attach to the core attach here unchanged.
+
+@group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
+
+struct MsHit {
+    c: vec3<i32>,    // the cell, x unwrapped (on its lap)
+    n: vec3<i32>,
+    p: vec3<f32>,    // the sample's point on the face
+}
+
+fn msNormalOf(k: i32) -> vec3<i32> {
+    switch k {
+        case 0: { return vec3(0, 0, -1); }
+        case 1: { return vec3(0, 1, 0); }
+        case 2: { return vec3(0, 0, 1); }
+        case 3: { return vec3(-1, 0, 0); }
+        case 4: { return vec3(1, 0, 0); }
+        default: { return vec3(0, -1, 0); }
+    }
+}
+
+fn msDecode(v: vec4<u32>) -> MsHit {
+    let cell = v.x | (v.y << 16u);
+    let lap = i32(v.w >> 8u) - 128;
+    var h: MsHit;
+    h.n = msNormalOf(i32((v.w >> 1u) & 7u));
+    h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+    let ua = (a + 1) % 3;
+    let va = (a + 2) % 3;
+    let fu = (f32(v.z & 0xFFu) + 0.5) / 256.0;
+    let fv = (f32(v.z >> 8u) + 0.5) / 256.0;
+    // A sample a rounding error past its quad's edge can name the open cell beside it: step
+    // back onto the terrain.
+    if (!solidV(at(h.c.x, h.c.y, h.c.z))) {
+        var e = vec3(0);
+        e[ua] = 1;
+        var f = vec3(0);
+        f[va] = 1;
+        if (fu < 0.05 && solidV(at(h.c.x - e.x, h.c.y - e.y, h.c.z - e.z))) { h.c -= e; }
+        else if (fu > 0.95 && solidV(at(h.c.x + e.x, h.c.y + e.y, h.c.z + e.z))) { h.c += e; }
+        else if (fv < 0.05 && solidV(at(h.c.x - f.x, h.c.y - f.y, h.c.z - f.z))) { h.c -= f; }
+        else if (fv > 0.95 && solidV(at(h.c.x + f.x, h.c.y + f.y, h.c.z + f.z))) { h.c += f; }
+    }
+    var p = vec3<f32>(h.c);
+    p[ua] += fu;
+    p[va] += fv;
+    p[a] += select(0.0, 1.0, h.n[a] > 0);
+    h.p = p;
+    return h;
+}
+
+fn msCell(c: vec3<i32>) -> u32 {
+    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+}
+
+const MS_MAX = 8;
+
+// The pixels whose samples met more than one terrain texel, for the `extra` pass (whose
+// indirect arguments are the head, as `rcore_post.wgsl`'s list).
+struct MsHead {
+    groups: atomic<u32>,
+    y: u32,
+    z: u32,
+    count: atomic<u32>,
+}
+struct MsList {
+    head: MsHead,
+    px: array<u32>,
+}
+@group(2) @binding(10) var<storage, read_write> msList: MsList;
+// Each pixel's main texel as the surface output keys it (cell; texel and kind), for `extra`
+// (a buffer, as the stage's sampled images are all in use).
+@group(2) @binding(11) var<storage, read_write> msKeys: array<vec2<u32>>;
+
+// A pixel's samples grouped by the texel they met: each texel's key and first sample and how
+// many samples met it, the sky's count, and the texel most samples met (-1: the sky).
+struct MsGroups {
+    keys: array<vec2<u32>, MS_MAX>,
+    first: array<i32, MS_MAX>,
+    count: array<i32, MS_MAX>,
+    known: i32,
+    sky: i32,
+    best: i32,
+    n: i32,
+}
+
+fn msGroups(p: vec2<i32>) -> MsGroups {
+    var g: MsGroups;
+    g.n = min(i32(textureNumSamples(visTex)), MS_MAX);
+    g.known = 0;
+    g.sky = 0;
+    for (var s = 0; s < g.n; s++) {
+        let v = textureLoad(visTex, p, s);
+        if ((v.w & 1u) == 0u) {
+            g.sky++;
+            continue;
+        }
+        let h = msDecode(v);
+        let f = rcFrame(h.c, h.n, h.p);
+        let key = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u));
+        var found = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (all(g.keys[i] == key)) { found = i; }
+        }
+        if (found >= 0) {
+            g.count[found] += 1;
+        } else {
+            g.keys[g.known] = key;
+            g.first[g.known] = s;
+            g.count[g.known] = 1;
+            g.known++;
+        }
+    }
+    g.best = -1;
+    var most = g.sky;
+    for (var i = 0; i < g.known; i++) {
+        if (g.count[i] > most || (g.best < 0 && g.count[i] == most)) {
+            g.best = i;
+            most = g.count[i];
+        }
+    }
+    return g;
+}
+
+fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
+    let px = vec2<f32>(p) + 0.5;
+    return normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
+}
+
+// Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
+// written, and the pixel listed when another terrain texel shares it.
+@compute @workgroup_size(8, 8)
+fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let size = rcSize();
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let p = vec2<i32>(gid.xy);
+    let d = msPixelRay(p);
+    let g = msGroups(p);
+    var rgb = vec3(0.0);
+    var key = vec2(0u, 7u);
+    var depth = SKY_DEPTH;
+    var sum = vec3(0.0);
+    if (g.best >= 0) {
+        let h = msDecode(textureLoad(visTex, p, g.first[g.best]));
+        let f = rcFrame(h.c, h.n, h.p);
+        let v = at(h.c.x, h.c.y, h.c.z);
+        let sh = rcSolidFace(h.c, h.n, v, f, d);
+        rgb = sh.rgb;
+        sum = rgb * f32(g.count[g.best]);
+        key = vec2(g.keys[g.best].x, g.keys[g.best].y | (KIND_TERRAIN << 11u) | (u32(matOf(v)) << 13u) | (sh.bands << 15u));
+        // Along the camera's axis from the eye, or from the ray plane (whose pixel origins
+        // need not lie square to the rays: today's oblique view).
+        let plane = cross(cam.originX.xyz, cam.originY.xyz);
+        if (dot(plane, plane) > 1e-12) {
+            let d0 = normalize(cam.dir.xyz);
+            let t = dot(plane, h.p - cam.origin.xyz) / dot(plane, d0);
+            depth = t * dot(d0, cam.fwd.xyz);
+        } else {
+            depth = dot(h.p - cam.origin.xyz, cam.fwd.xyz);
+        }
+    }
+    if (g.sky > 0) {
+        let sky = rcSkyDir(d);
+        sum += sky * f32(g.sky);
+        if (g.best < 0) { rgb = sky; }
+    }
+    textureStore(outColour, p, vec4(rgb, 1.0));
+    textureStore(refineOut, p, vec4(sum / f32(max(g.n, 1)), 1.0));
+    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), 0u));
+    msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y & KEY_TEXEL);
+    if (g.known > 1) {
+        let i = atomicAdd(&msList.head.count, 1u);
+        if (i % 64u == 0u) { atomicAdd(&msList.head.groups, 1u); }
+        msList.px[i] = u32(p.x) | (u32(p.y) << 16u);
+    }
+}
+
+// The listed pixels: their other texels, each taken from a neighbour whose main texel it is
+// (as the core's refine pass reuses its neighbours' centre rays) or else shaded, and the
+// final colour their coverage-weighted mean.
+@compute @workgroup_size(64)
+fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= refineList.args.w) { return; }
+    let packed = refineList.px[gid.x];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let size = vec2<i32>(rcSize());
+    let d = msPixelRay(p);
+    let g = msGroups(p);
+    var sum = vec3(0.0);
+    for (var i = 0; i < g.known; i++) {
+        var c = vec3(0.0);
+        var found = i == g.best;
+        if (found) {
+            c = textureLoad(centreColour, p, 0).rgb;
+        } else {
+            let want = vec2(g.keys[i].x, g.keys[i].y | (KIND_TERRAIN << 11u));
+            for (var j = -1; j <= 1 && !found; j++) {
+                for (var k = -1; k <= 1 && !found; k++) {
+                    let q = clamp(p + vec2(k, j), vec2(0), size - 1);
+                    if (all(msKeys[q.y * size.x + q.x] == want)) {
+                        c = textureLoad(centreColour, q, 0).rgb;
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            let h = msDecode(textureLoad(visTex, p, g.first[i]));
+            let f = rcFrame(h.c, h.n, h.p);
+            c = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
+        }
+        sum += c * f32(g.count[i]);
+    }
+    if (g.sky > 0) {
+        sum += rcSkyDir(d) * f32(g.sky);
+    }
+    textureStore(refineOut, p, vec4(sum / f32(max(g.n, 1)), 1.0));
+}
+
+// The motion output: where the centre texel was last frame, from the view depth along the
+// pixel's centre ray (within a sample's offset of the texel's own point).
+@group(2) @binding(9) var depthIn: texture_2d<f32>;
+
+@compute @workgroup_size(8, 8)
+fn motion(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = rcSize();
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let p = vec2<i32>(gid.xy);
+    let px = vec2<f32>(gid.xy) + 0.5;
+    let o = cam.origin.xyz + px.x * cam.originX.xyz + px.y * cam.originY.xyz;
+    let d = normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
+    let depth = textureLoad(depthIn, p, 0).r;
+    var prev: vec4<f32>;
+    if (depth < SKY_DEPTH * 0.5) {
+        prev = cam.prevVP * vec4(o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6)), 1.0);
+    } else {
+        prev = cam.prevVP * vec4(d, 0.0);
+    }
+    var m = vec2(0.0);
+    if (abs(prev.w) > 1e-6) {
+        let ndc = prev.xy / prev.w;
+        let was = vec2((ndc.x * 0.5 + 0.5) * f32(size.x), (0.5 - ndc.y * 0.5) * f32(size.y));
+        m = was - px;
+    }
+    textureStore(outMotion, p, vec4(m, 0.0, 0.0));
+}
