@@ -1458,64 +1458,69 @@ fn stow_seeds(a: &mut Animal, plant: SeedPlant, seeds: Taken, source: Site, now:
 /// Step 2, after the gut: **every due gut seed lot is voided** at the body's support face
 /// — a stand's seeds into its seed bank, a latticevine's into the vine seed bank
 /// ([`Flora::deposit_vine_seeds`]) — booked `deposited_*`.
-pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, flora: &mut Flora) {
+pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
+    bodies.to_components(fauna);
     let now = fauna.tick;
-    for i in 0..fauna.animals.len() {
-        if fauna.animals[i].gut_seeds.is_empty() {
-            continue;
+    // ECS-S2: each body empties its own due lots; they land in id order (a body's in slot
+    // order), as the roster loop landed them.
+    let due = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
+        if a.gut_seeds.is_empty() {
+            return;
         }
         for k in 0..crate::GutSeedLots::SLOTS {
-            let lot = fauna.animals[i].gut_seeds.lots[k];
-            let Some(plant) = lot.plant else {
-                continue;
-            };
-            if lot.due_tick > now {
+            let lot = a.gut_seeds.lots[k];
+            if lot.plant.is_none() || lot.due_tick > now {
                 continue;
             }
-            fauna.animals[i].gut_seeds.lots[k] = GutSeedLot::default();
-            let (site, id) = (fauna.animals[i].site, fauna.animals[i].id);
-            let seeds = Taken {
-                organic: lot.organic,
-                mineral: lot.mineral,
-                energy: lot.energy,
-            };
-            let banked = match plant {
-                SeedPlant::Stand(species) => {
-                    if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-                // Roster mechanics fix 3: the vine's own seed bank, by the same path.
-                SeedPlant::Latticevine => {
-                    if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-            };
-            fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
-            fauna.ledger.seed_voids += 1;
-            fauna.log_seed_void(SeedVoid {
-                tick: now,
-                animal: id,
-                plant,
-                organic: seeds.organic,
-                source: lot.source,
-                landed: site,
-                banked,
-            });
+            a.gut_seeds.lots[k] = GutSeedLot::default();
+            out.push((a.site, lot));
         }
+    });
+    for (id, (site, lot)) in due {
+        let Some(plant) = lot.plant else {
+            continue;
+        };
+        let seeds = Taken {
+            organic: lot.organic,
+            mineral: lot.mineral,
+            energy: lot.energy,
+        };
+        let banked = match plant {
+            SeedPlant::Stand(species) => {
+                if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger.deposited_organic_out += seeds.organic;
+                    fauna.ledger.deposited_mineral_out += seeds.mineral;
+                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+            // Roster mechanics fix 3: the vine's own seed bank, by the same path.
+            SeedPlant::Latticevine => {
+                if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger.deposited_organic_out += seeds.organic;
+                    fauna.ledger.deposited_mineral_out += seeds.mineral;
+                    fauna.ledger.deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+        };
+        fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
+        fauna.ledger.seed_voids += 1;
+        fauna.log_seed_void(SeedVoid {
+            tick: now,
+            animal: id,
+            plant,
+            organic: seeds.organic,
+            source: lot.source,
+            landed: site,
+            banked,
+        });
     }
 }
 

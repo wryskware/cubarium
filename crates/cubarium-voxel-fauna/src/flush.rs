@@ -150,32 +150,33 @@ fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64
     (theading + side * std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::TAU)
 }
 
-/// **The flush's tick** for the flyer at `i` (module note): `calm` when it cannot flush
-/// now (asleep, falling, grounded). `None` leaves the flyer to its controller.
-pub(crate) fn step(fauna: &mut FaunaCore, i: usize, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
-    let a = fauna.animals[i];
+/// **The flush's tick** for the acting flyer (`o`, [`crate::own`]; module note): `calm` when
+/// it cannot flush now (asleep, falling, grounded). `slot` is its entry of
+/// [`FaunaCore::flushes`], read and written here and written back by the caller (ECS-S4: the
+/// act's parallel motion pass reads the layer as the act began). `None` leaves the flyer to
+/// its controller.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
+    let a = o.me;
     let founder: Founder = a.founder?;
-    if calm || !(flight.flush_speed_factor > 0.0) || !fauna.config.founder(founder).senses.live || a.attached.is_some() {
-        fauna.flushes.remove(&a.id);
+    if calm || !(flight.flush_speed_factor > 0.0) || !o.config.founder(founder).senses.live || a.attached.is_some() {
+        *slot = None;
         return None;
     }
-    let now = fauna.tick;
-    if fauna.flushes.get(&a.id).is_some_and(|f| now >= f.until) {
-        fauna.flushes.remove(&a.id);
+    let now = o.tick;
+    if slot.is_some_and(|f| now >= f.until) {
+        *slot = None;
     }
-    if !fauna.flushes.contains_key(&a.id) {
-        let k = sensed_threat(fauna, &a, hunters, v, ring)?;
-        let o = fauna.animals[k];
+    if slot.is_none() {
+        let k = sensed_threat(o, &a, hunters, v, ring)?;
+        let t = o.animals[k];
         // TEMPERAMENT: a bold flyer reacts later.
-        let go = now + ticks(crate::temperament::Dials::of(&fauna.config, &a).flight(flight).flush_reaction_s);
+        let go = now + ticks(crate::temperament::Dials::of(&o.config, &a).flight(flight).flush_reaction_s);
         let burst_until = go + ticks(flight.flush_burst_s).max(1);
         let until = (go + ticks(flight.flush_s)).max(burst_until);
-        fauna.flushes.insert(
-            a.id,
-            Flush { from: o.id, from_x: o.pose.x, from_z: o.pose.z, from_heading: o.pose.heading_rad, go, burst_until, until, heading: None },
-        );
+        *slot = Some(Flush { from: t.id, from_x: t.pose.x, from_z: t.pose.z, from_heading: t.pose.heading_rad, go, burst_until, until, heading: None });
     }
-    let f = *fauna.flushes.get(&a.id)?;
+    let f = (*slot)?;
     if now < f.go {
         return None;
     }
@@ -183,17 +184,18 @@ pub(crate) fn step(fauna: &mut FaunaCore, i: usize, flight: &crate::Flight, hunt
         Some(h) => (h, false),
         None => {
             // The burst begins: off the threat's line as it is now (or as it was sensed).
-            let (tx, tz, th) = fauna
+            let (tx, tz, th) = o
                 .animals
-                .binary_search_by_key(&f.from, |o| o.id)
+                .binary_search_by_key(&f.from, |t| t.id)
                 .ok()
-                .map(|j| fauna.animals[j])
-                .map_or((f.from_x, f.from_z, f.from_heading), |o| (o.pose.x, o.pose.z, o.pose.heading_rad));
+                .map(|j| o.animals[j])
+                .map_or((f.from_x, f.from_z, f.from_heading), |t| (t.pose.x, t.pose.z, t.pose.heading_rad));
             let h = escape_heading(&a, tx, tz, th, ring);
-            if let Some(e) = fauna.flushes.get_mut(&a.id) {
+            if let Some(e) = slot.as_mut() {
                 e.heading = Some(h);
             }
-            fauna.ledger.flushes_by_founder[founder.index()] += 1;
+            let k = founder.index();
+            o.claim(move |fauna: &mut FaunaCore| fauna.ledger.flushes_by_founder[k] += 1);
             (h, true)
         }
     };

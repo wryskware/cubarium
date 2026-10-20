@@ -1,6 +1,7 @@
 //! Step 2, maintenance: upkeep, riders, the gut and digestion, healing, eggs, growth and dispersal, the circadian state.
 
 use super::*;
+use crate::ecs::Emit;
 
 /// Step 2: the upkeep, out of fuel, reserve and then body.
 ///
@@ -177,50 +178,105 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
 /// upkeep's is. Nothing protects the host: one drained below `body_min` starves as any other.
-pub(super) fn drain_riders(fauna: &mut FaunaCore) {
+pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
     let day = fauna.config.life.ecological_day_s;
     if !(day > 0.0) || !(fauna.config.parasite_take_body_per_day > 0.0) {
         return;
     }
-    let bear_per_s = fauna.config.parasite_host_bear_per_day / day;
-    for r in 0..fauna.animals.len() {
-        let Some(hold) = fauna.animals[r].attached else {
-            continue;
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    let bear_per_s = config.parasite_host_bear_per_day / day;
+    // ECS-S2, component mode in three passes, so each pass writes only the body it is on:
+    // 1. every rider, as it stands now (after its upkeep): its host and its body;
+    let mut riders: Vec<(u64, u64, f64)> = bodies
+        .each_body(threads, |a, out: &mut Emit<'_, (u64, f64)>| {
+            if let Some(hold) = a.attached {
+                out.push((hold.host, a.body));
+            }
+        })
+        .into_iter()
+        .map(|(rider, (host, body))| (host, rider, body))
+        .collect();
+    if riders.is_empty() {
+        return;
+    }
+    riders.sort_unstable_by_key(|&(host, rider, _)| (host, rider));
+    // 2. each host gives to its riders, in rider id order, the take of each read off the
+    //    host as the riders before it left it (the roster loop's order on one host: riders
+    //    on different hosts never meet, and a host is never itself a rider);
+    let riders = &riders;
+    let mut given: Vec<(u64, Drained)> = bodies
+        .each_body(threads, |host, out: &mut Emit<'_, Drained>| {
+            let id = host.id;
+            let start = riders.partition_point(|&(h, _, _)| h < id);
+            for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
+                let rate = crate::rider_take_per_s(config, rider_body).min(bear_per_s * host.body);
+                let want = rate * DT;
+                // RESERVE-DUST: the fuel and the tissue are taken as the host gave them. The
+                // reserve's share used to be `taken − (fuel before − fuel after)`, a difference
+                // of rounded totals: on a host holding far more fuel than the take, each tick's
+                // share was a hair off zero, the same way every tick, and a rider whose reserve
+                // its growth had spent to zero drifted below it.
+                let (fuel, tissue, from_body) = withdraw_parts(host, want);
+                if host.founder.is_some() && from_body > 0.0 {
+                    host.founder_state.feedback.structural_loss += from_body;
+                }
+                out.push(Drained { rider, fuel, tissue, host_founder: host.founder });
+            }
+        })
+        .into_iter()
+        .map(|(_, d)| (d.rider, d))
+        .collect();
+    given.sort_unstable_by_key(|&(rider, _)| rider);
+    // 3. each rider keeps what fits its fuel cap; the rest is respired.
+    let given = &given;
+    let kept = bodies.each_body(threads, |rider, out: &mut Emit<'_, Kept>| {
+        let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
+            return;
         };
-        let Ok(h) = fauna.animals.binary_search_by_key(&hold.host, |a| a.id) else {
-            continue;
-        };
-        let rate = crate::rider_take_per_s(&fauna.config, fauna.animals[r].body)
-            .min(bear_per_s * fauna.animals[h].body);
-        let want = rate * DT;
-        let host = &mut fauna.animals[h];
-        // RESERVE-DUST: the fuel and the tissue are taken as the host gave them. The
-        // reserve's share used to be `taken − (fuel before − fuel after)`, a difference of
-        // rounded totals: on a host holding far more fuel than the take, each tick's share
-        // was a hair off zero, the same way every tick, and a rider whose reserve its
-        // growth had spent to zero drifted below it.
-        let (fuel, tissue, from_body) = withdraw_parts(host, want);
-        let (fuel_taken, fuel_energy) = (fuel.organic, fuel.energy);
-        if host.founder.is_some() && from_body > 0.0 {
-            host.founder_state.feedback.structural_loss += from_body;
-        }
-        let taken_organic = fuel_taken + tissue.organic;
-        fauna.ledger.parasite_taken_organic += taken_organic;
-        if let Some(f) = fauna.animals[h].founder {
-            fauna.ledger.rider_take_lost_by_founder[f.index()] += taken_organic;
-        }
-        let fuel_cap = body::effective_config(&fauna.config, &fauna.animals[r]).fuel_cap;
-        let rider = &mut fauna.animals[r];
+        let d = &given[k].1;
+        let (fuel_taken, fuel_energy) = (d.fuel.organic, d.fuel.energy);
+        let taken_organic = fuel_taken + d.tissue.organic;
+        let fuel_cap = body::effective_config(config, rider).fuel_cap;
         let fuel_kept = fuel_taken.min((fuel_cap * rider.body - rider.fuel).max(0.0));
         let kept_energy = pro_rata(fuel_energy, fuel_kept, fuel_taken);
         rider.fuel += fuel_kept;
         rider.fuel_energy += kept_energy;
-        rider.reserve += tissue.organic;
-        rider.mineral += tissue.mineral;
-        rider.energy += tissue.energy;
-        book_respired(fauna, fuel_taken - fuel_kept, Respiration::Digestion);
-        fauna.ledger.heat_out += fuel_energy - kept_energy;
+        rider.reserve += d.tissue.organic;
+        rider.mineral += d.tissue.mineral;
+        rider.energy += d.tissue.energy;
+        out.push(Kept {
+            taken_organic,
+            host_founder: d.host_founder,
+            respired: fuel_taken - fuel_kept,
+            heat: fuel_energy - kept_energy,
+        });
+    });
+    // The serial apply, in rider id order: the roster loop's bookings in its order.
+    for (_, k) in kept {
+        fauna.ledger.parasite_taken_organic += k.taken_organic;
+        if let Some(f) = k.host_founder {
+            fauna.ledger.rider_take_lost_by_founder[f.index()] += k.taken_organic;
+        }
+        book_respired(fauna, k.respired, Respiration::Digestion);
+        fauna.ledger.heat_out += k.heat;
     }
+}
+
+/// What a host gave one rider ([`drain_riders`], pass 2).
+pub(super) struct Drained {
+    rider: u64,
+    fuel: Taken,
+    tissue: Taken,
+    host_founder: Option<crate::Founder>,
+}
+
+/// What a rider kept and what the ledger books for it ([`drain_riders`], pass 3).
+pub(super) struct Kept {
+    taken_organic: f64,
+    host_founder: Option<crate::Founder>,
+    respired: f64,
+    heat: f64,
 }
 
 /// Step 2, after growth: **a rider drops off** (§4) where its host stands, a free juvenile
@@ -380,15 +436,17 @@ pub(crate) fn book_provision_loss(fauna: &mut FaunaCore, organic: f64, energy: f
 /// (30 s) empties its gut
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
-pub(super) fn void_guts(fauna: &mut FaunaCore, flora: &mut Flora) {
+pub(super) fn void_guts(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
+    bodies.to_components(fauna);
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.life.gut_void_s);
-    for i in 0..fauna.animals.len() {
-        let a = &mut fauna.animals[i];
+    // ECS-S2: each body empties its own gut; the deposits land in id order.
+    let dung = bodies.each_body(threads, |a, out: &mut Emit<'_, (Site, Taken)>| {
         if a.age_ticks % period != 0 {
-            continue;
+            return;
         }
-        let dung = std::mem::take(&mut a.gut);
-        let site = a.site;
+        out.push((a.site, std::mem::take(&mut a.gut)));
+    });
+    for (_, (site, dung)) in dung {
         fauna.book_deposit(flora, site, DepositKind::Litter, dung);
     }
 }
@@ -398,22 +456,25 @@ pub(super) fn void_guts(fauna: &mut FaunaCore, flora: &mut Flora) {
 /// world's rain rate (`rain`, m/s; the weather's one rate, what the plants read too) at or
 /// over its [`crate::Flight::rain_ground_m_per_s`], and off once the rain is under that
 /// less [`crate::Flight::rain_ground_hysteresis_m_per_s`] or has stopped.
-pub(super) fn rain_latch(fauna: &mut FaunaCore, rain: f64) {
-    for k in 0..fauna.animals.len() {
-        let Some(founder) = fauna.animals[k].founder else {
-            continue;
+pub(super) fn rain_latch(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, rain: f64, threads: usize) {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2: each body's own latch, from its own state and the config.
+    bodies.each_body(threads, |a, _: &mut Emit<'_, ()>| {
+        let Some(founder) = a.founder else {
+            return;
         };
-        let Some(flight) = fauna.config.founder(founder).flight else {
-            continue;
+        let Some(flight) = config.founder(founder).flight else {
+            return;
         };
-        let m = &mut fauna.animals[k].mobility;
+        let m = &mut a.mobility;
         m.rain_grounded = rain > 0.0
             && if m.rain_grounded {
                 rain >= flight.rain_ground_m_per_s - flight.rain_ground_hysteresis_m_per_s
             } else {
                 rain >= flight.rain_ground_m_per_s
             };
-    }
+    });
 }
 
 /// Step 1b: who sleeps this tick, and the two latches — **one precedence**
@@ -435,21 +496,26 @@ pub(super) fn rain_latch(fauna: &mut FaunaCore, rain: f64) {
 /// only at a full event, where the intake is. A body that falls asleep drops its held
 /// actions, so waking does not replay a stale stride; heuristic bodies carry no lineage
 /// and never sleep. A recovery is dropped by a sleep that outlasts it.
-pub(super) fn circadian(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, clock_on: bool, daylight: f64) {
-    let downpour = view.weather.mode == cubarium_voxel::weather::RainMode::Downpour;
-    let life = fauna.config.life;
-    let v = view.config.voxel_m;
+pub(super) fn circadian(
+    fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    clock_on: bool,
+    daylight: f64,
+    threads: usize,
+) {
+    bodies.to_components(fauna);
+    // The roster is the bodies as they stand here (a scatter, or nothing written since the
+    // barrier): the frozen view the pass reads the others from.
     let tick = fauna.tick;
-    // RHYTHMS-CADENCE: the tick on the day's 24-hour clock, and the running bodies a sleeper
-    // may hear (none to read while nobody sleeps).
-    let hours = crate::rhythm::hours_per_tick(&view.config.day);
-    let seed = view.config.seed;
+    // RHYTHMS-CADENCE: the running bodies a sleeper may hear (none to read while nobody
+    // sleeps).
     let loud = if fauna.animals.iter().any(|a| a.state == State::Asleep) {
         crate::rhythm::loud_bodies(fauna)
     } else {
         Vec::new()
     };
-    let alert_ticks = u32::try_from(cubarium_voxel::ticks_at_least_one(fauna.config.predation.alert_s)).unwrap_or(u32::MAX);
     // The packs raising pups: an adult's bout there is a provisioning one.
     let mut nurseries: Vec<u64> = fauna
         .animals
@@ -464,222 +530,407 @@ pub(super) fn circadian(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &cubari
         fauna.rest_asks.retain(|id, _| alive.contains(id));
         fauna.brain_bouts.retain(|id, _| alive.contains(id));
     }
-    for i in 0..fauna.animals.len() {
-        let Some(founder) = fauna.animals[i].founder else {
+    let c = Clock {
+        view,
+        clock_on,
+        daylight,
+        downpour: view.weather.mode == cubarium_voxel::weather::RainMode::Downpour,
+        hours: crate::rhythm::hours_per_tick(&view.config.day),
+        seed: view.config.seed,
+        alert_ticks: u32::try_from(cubarium_voxel::ticks_at_least_one(fauna.config.predation.alert_s)).unwrap_or(u32::MAX),
+        loud: &loud,
+        nurseries: &nurseries,
+    };
+    // ECS-S2, component mode: each body settles its own rest from its own state and the
+    // frozen layer. A body whose heuristic would ask the route caches (a pack adult's walk
+    // home, a glider's better roost) bails, untouched, to the serial lane below.
+    let core: &FaunaCore = fauna;
+    let settled = bodies.each_body(threads, |a, out: &mut Emit<'_, Option<Settled>>| {
+        let mut me = *a;
+        let mut s = Settled::default();
+        let Some(before) = circadian_before(core, &c, &mut me, &mut s) else {
+            return;
+        };
+        let ask = match before.rest {
+            Some(_) => match frozen_rest_ask(core, &c, &mut me) {
+                Some(ask) => ask,
+                None => {
+                    out.push(None);
+                    return;
+                }
+            },
+            None => core.rest_asks.get(&me.id).copied().unwrap_or_default(),
+        };
+        circadian_after(core, &c, &mut me, &before, ask, &mut s);
+        *a = me;
+        out.push(Some(s));
+    });
+    // The serial apply, in id order; then the bailed bodies, in id order, each on its roster
+    // row with the caches live (the roster loop's rule), and back into its component.
+    let mut bailed = Vec::new();
+    for (id, s) in settled {
+        match s {
+            Some(s) => s.apply(fauna, view, id),
+            None => bailed.push(id),
+        }
+    }
+    for id in bailed {
+        let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             continue;
         };
-        let phys = *fauna.config.founder(founder);
-        let leaning = clock_on && phys.active == crate::Activity::Leaning;
-        let shade = leaning && phys.rhythm.shade_is_night;
-        // A dark-active body reads the light at its own face (§3.1B): the face's
-        // terrain sky, cached per face. So does a leaning that takes shade for night.
-        let sky = if clock_on && (phys.active.reads_face_light() || shade) {
-            let a = &fauna.animals[i];
-            match a.pose.column(v, view.config.depth) {
-                Some((cx, cz)) => {
-                    let wx = cx.rem_euclid(i64::from(view.config.width));
-                    let y = a.sense_layer(v);
-                    fauna.face_sky(view, wx, y, cz)
-                }
-                None => 1.0,
-            }
-        } else {
-            1.0
+        let mut me = fauna.animals[i];
+        let mut s = Settled::default();
+        let Some(before) = circadian_before(fauna, &c, &mut me, &mut s) else {
+            continue;
         };
-        // RHYTHMS-CADENCE: a leaning's rest bouts, drawn from its chance now.
-        let dark_face = sky.clamp(0.0, 1.0) * daylight < life.day_line;
-        {
-            let a = &mut fauna.animals[i];
-            if leaning {
-                // TEMPERAMENT: a restless body's bouts are shorter.
-                let rhythm = crate::temperament::Dials::of(&fauna.config, a).rhythm(&phys.rhythm);
-                let p = rhythm.chance(fauna.horizon, dark_face);
-                let left = crate::rhythm::advance(&rhythm, a.rest_ticks, p, hours, seed, a.id, tick);
-                if a.rest_ticks == 0 && left > 0 {
-                    fauna.ledger.rest_bouts_by_founder[founder.index()] += 1;
-                }
-                a.rest_ticks = left;
-            } else {
-                a.rest_ticks = 0;
+        let ask = match before.rest {
+            Some(_) => {
+                fauna.animals[i] = me;
+                let ask = heuristic_rest_ask(fauna, i, view, fv, c.downpour);
+                me = fauna.animals[i];
+                ask
             }
-        }
-        // CALLS-REST: the one wake rule (`rhythm::wakes`): a footfall it hears (a run, or a
-        // rush where its lineage hears one), a heeded call, or in light rest a pressing threat.
-        // It stays up for `alert_s`.
-        if fauna.animals[i].state == State::Asleep {
-            if let Some(why) = crate::rhythm::wakes(fauna, view, i, &loud) {
-                fauna.animals[i].alert_ticks = fauna.animals[i].alert_ticks.max(alert_ticks);
-                let k = founder.index();
-                match why {
-                    crate::rhythm::Wake::Footfall => fauna.ledger.alarm_wakes_by_founder[k] += 1,
-                    crate::rhythm::Wake::Call => fauna.ledger.call_wakes_by_founder[k] += 1,
-                    crate::rhythm::Wake::Sight => fauna.ledger.sight_wakes_by_founder[k] += 1,
-                }
-            }
-        }
-        let a = &fauna.animals[i];
-        let hungry = hunger(a, &phys.core);
-        let emergency = if a.emergency {
-            hungry >= phys.emergency_clear_hunger
-        } else {
-            hungry >= phys.wake_hunger
+            None => fauna.rest_asks.get(&me.id).copied().unwrap_or_default(),
         };
-        let on_phase = phys.lure_daylight
-            || if leaning {
-                a.rest_ticks == 0
-            } else {
-                phys.active.awake_in(clock_on, daylight, sky, fauna.night, phys.active_window, &life)
-            };
-        let dark_awake = on_phase
-            && clock_on
-            && daylight >= life.day_line
-            && (phys.active.reads_face_light() || (shade && dark_face));
-        let free = a.alert_ticks == 0
-            && a.mobility.climb.is_none()
-            && a.mobility.mode != crate::MobilityMode::Fly
-            // A glider (F3) sleeps only perched.
-            && (phys.glider.is_none() || a.mobility.mode == crate::MobilityMode::Perched)
-            && a.mobility.submerged_ticks == 0
-            // AMPHIBIOUS-SNAIL: an amphibious body out of water stays up to get back.
-            && !a.mobility.ashore
-            // Repair 3 item 4: attached (a rider) and falling bodies are awake.
-            && a.attached.is_none()
-            && !a.mobility.falling
-            && !a
-                .strike
-                .is_some_and(|s| s.phase != StrikePhase::Recovery);
-        let rest = if free && !on_phase && !emergency {
-            Some(Rest::Sleep)
+        circadian_after(fauna, &c, &mut me, &before, ask, &mut s);
+        fauna.animals[i] = me;
+        s.apply(fauna, view, id);
+        bodies.set_body(id, &me);
+    }
+}
+
+/// The circadian stage's shared inputs for the tick.
+struct Clock<'a> {
+    view: &'a VoxelView<'a>,
+    clock_on: bool,
+    daylight: f64,
+    downpour: bool,
+    hours: f64,
+    seed: u64,
+    alert_ticks: u32,
+    /// The roster indices of the bodies a sleeper may hear ([`crate::rhythm::loud_bodies`]).
+    loud: &'a [usize],
+    nurseries: &'a [u64],
+}
+
+/// One body's circadian outcome for the layer ([`circadian`]'s serial apply): its lineage's
+/// counters, its own entries of the rest maps, and a face sky to cache.
+#[derive(Default)]
+struct Settled {
+    founder: Option<crate::Founder>,
+    rest_bout: bool,
+    wake: Option<crate::rhythm::Wake>,
+    emergency_wake: bool,
+    sleep_flip: bool,
+    dark_awake: bool,
+    light_rest: bool,
+    deep_sleep: bool,
+    deep_bout: bool,
+    /// Its BRAIN-REST bout's end, when changed: `Some(None)` removes it.
+    brain_bout: Option<Option<u64>>,
+    rest_ask_removed: bool,
+    /// The terrain sky of its face, read on a cache miss.
+    sky: Option<((i64, u32, u32), f64)>,
+}
+
+impl Settled {
+    fn apply(self, fauna: &mut FaunaCore, view: &VoxelView<'_>, id: u64) {
+        if let Some((key, sky)) = self.sky {
+            let version = view.terrain_version;
+            if fauna.face_sky.0 != Some(version) {
+                cubarium_voxel::voxel_reader!(FaceSky, whole);
+                fauna.face_sky.0 = Some(version);
+                fauna.face_sky.1.clear();
+            }
+            fauna.face_sky.1.entry(key).or_insert(sky);
+        }
+        match self.brain_bout {
+            Some(Some(until)) => {
+                fauna.brain_bouts.insert(id, until);
+            }
+            Some(None) => {
+                fauna.brain_bouts.remove(&id);
+            }
+            None => {}
+        }
+        if self.rest_ask_removed {
+            fauna.rest_asks.remove(&id);
+        }
+        let Some(founder) = self.founder else {
+            return;
+        };
+        let k = founder.index();
+        let l = &mut fauna.ledger;
+        if self.rest_bout {
+            l.rest_bouts_by_founder[k] += 1;
+        }
+        match self.wake {
+            Some(crate::rhythm::Wake::Footfall) => l.alarm_wakes_by_founder[k] += 1,
+            Some(crate::rhythm::Wake::Call) => l.call_wakes_by_founder[k] += 1,
+            Some(crate::rhythm::Wake::Sight) => l.sight_wakes_by_founder[k] += 1,
+            None => {}
+        }
+        if self.emergency_wake {
+            l.emergency_wakes_by_founder[k] += 1;
+        }
+        if self.sleep_flip {
+            l.sleep_flips_by_founder[k] += 1;
+        }
+        if self.dark_awake {
+            l.dark_awake_ticks_by_founder[k] += 1;
+        }
+        if self.light_rest {
+            l.light_rest_ticks_by_founder[k] += 1;
+        }
+        if self.deep_sleep {
+            l.deep_sleep_ticks_by_founder[k] += 1;
+        }
+        if self.deep_bout {
+            l.deep_bouts_by_founder[k] += 1;
+        }
+    }
+}
+
+/// What [`circadian_before`] settled for [`circadian_after`].
+struct Before {
+    founder: crate::Founder,
+    phys: crate::FounderPhysiology,
+    hungry: f64,
+    emergency: bool,
+    on_phase: bool,
+    dark_awake: bool,
+    free: bool,
+    rest: Option<Rest>,
+}
+
+/// The circadian rule's first half on body `a` (a lineage body; `None` for the rest): its
+/// rest bout, a wake, its emergency latch and whether its rhythm puts it to rest.
+fn circadian_before(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, s: &mut Settled) -> Option<Before> {
+    let founder = a.founder?;
+    let view = c.view;
+    let life = core.config.life;
+    let v = view.config.voxel_m;
+    let tick = core.tick;
+    s.founder = Some(founder);
+    let phys = *core.config.founder(founder);
+    let leaning = c.clock_on && phys.active == crate::Activity::Leaning;
+    let shade = leaning && phys.rhythm.shade_is_night;
+    // A dark-active body reads the light at its own face (§3.1B): the face's terrain sky,
+    // cached per face. So does a leaning that takes shade for night.
+    let sky = if c.clock_on && (phys.active.reads_face_light() || shade) {
+        match a.pose.column(v, view.config.depth) {
+            Some((cx, cz)) => {
+                let wx = cx.rem_euclid(i64::from(view.config.width));
+                let y = a.sense_layer(v);
+                let key = (wx, y, cz);
+                let cached = (core.face_sky.0 == Some(view.terrain_version)).then(|| core.face_sky.1.get(&key).copied()).flatten();
+                cached.unwrap_or_else(|| {
+                    let sky = view.sky_visibility(wx, y, cz);
+                    s.sky = Some((key, sky));
+                    sky
+                })
+            }
+            None => 1.0,
+        }
+    } else {
+        1.0
+    };
+    // RHYTHMS-CADENCE: a leaning's rest bouts, drawn from its chance now.
+    let dark_face = sky.clamp(0.0, 1.0) * c.daylight < life.day_line;
+    if leaning {
+        // TEMPERAMENT: a restless body's bouts are shorter.
+        let rhythm = crate::temperament::Dials::of(&core.config, a).rhythm(&phys.rhythm);
+        let p = rhythm.chance(core.horizon, dark_face);
+        let left = crate::rhythm::advance(&rhythm, a.rest_ticks, p, c.hours, c.seed, a.id, tick);
+        if a.rest_ticks == 0 && left > 0 {
+            s.rest_bout = true;
+        }
+        a.rest_ticks = left;
+    } else {
+        a.rest_ticks = 0;
+    }
+    // CALLS-REST: the one wake rule (`rhythm::wakes`): a footfall it hears (a run, or a
+    // rush where its lineage hears one), a heeded call, or in light rest a pressing threat.
+    // It stays up for `alert_s`.
+    if a.state == State::Asleep {
+        if let Some(why) = crate::rhythm::wakes_body(core, view, a, c.loud) {
+            a.alert_ticks = a.alert_ticks.max(c.alert_ticks);
+            s.wake = Some(why);
+        }
+    }
+    let hungry = hunger(a, &phys.core);
+    let emergency = if a.emergency {
+        hungry >= phys.emergency_clear_hunger
+    } else {
+        hungry >= phys.wake_hunger
+    };
+    let on_phase = phys.lure_daylight
+        || if leaning {
+            a.rest_ticks == 0
         } else {
+            phys.active.awake_in(c.clock_on, c.daylight, sky, core.night, phys.active_window, &life)
+        };
+    let dark_awake = on_phase
+        && c.clock_on
+        && c.daylight >= life.day_line
+        && (phys.active.reads_face_light() || (shade && dark_face));
+    let free = a.alert_ticks == 0
+        && a.mobility.climb.is_none()
+        && a.mobility.mode != crate::MobilityMode::Fly
+        // A glider (F3) sleeps only perched.
+        && (phys.glider.is_none() || a.mobility.mode == crate::MobilityMode::Perched)
+        && a.mobility.submerged_ticks == 0
+        // AMPHIBIOUS-SNAIL: an amphibious body out of water stays up to get back.
+        && !a.mobility.ashore
+        // Repair 3 item 4: attached (a rider) and falling bodies are awake.
+        && a.attached.is_none()
+        && !a.mobility.falling
+        && !a
+            .strike
+            .is_some_and(|s| s.phase != StrikePhase::Recovery);
+    let rest = if free && !on_phase && !emergency {
+        Some(Rest::Sleep)
+    } else {
+        None
+    };
+    if rest.is_none() {
+        // CALLS-REST step 5: a bed search lasts one rest onset.
+        a.doze.bed_until = 0;
+    }
+    Some(Before { founder, phys, hungry, emergency, on_phase, dark_awake, free, rest })
+}
+
+/// [`heuristic_rest_ask`] on the frozen layer, for body `a` whose rhythm would put it to rest;
+/// `None` where the heuristic would read the route caches ([`crate::pack::must_walk_home`]
+/// past its first checks: a heuristic pack adult; [`glider::better_roost`]: an awake glider
+/// under its own heuristic out of a downpour), which the serial lane asks live.
+fn frozen_rest_ask(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal) -> Option<crate::RestAsk> {
+    let founder = a.founder?;
+    let phys = core.config.founder(founder);
+    // CALLS-REST step 5: a heuristic body looks for a bed with no hunter scent first.
+    let heuristic = core.controllers.layer(a.id) == crate::Layer::Heuristic;
+    if heuristic && crate::sleep::bed_ask_body(core, a, c.view) {
+        return Some(crate::RestAsk::Stay);
+    }
+    let walks_home = heuristic && a.pack.is_some_and(|m| !m.pup);
+    let roosts = phys.glider.is_some() && !c.downpour && a.state != State::Asleep && heuristic;
+    if walks_home || roosts {
+        return None;
+    }
+    Some(crate::RestAsk::Default)
+}
+
+/// The circadian rule's second half on body `a`, with its rest request `ask`: a BRAIN-REST
+/// bout, the sleep itself, the eating latch and the light-or-deep choice.
+fn circadian_after(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, b: &Before, ask: crate::RestAsk, s: &mut Settled) {
+    let tick = core.tick;
+    let (founder, phys) = (b.founder, b.phys);
+    a.intent.executed.rest = ask;
+    // BRAIN-REST: a granted brain rest lasts one bout (`rest.brain_bout_s` from its first
+    // granted tick), then the ask clears and the body is awake for its brain's next
+    // sample; not inside a deep bout. Any other outcome (the rhythm's sleep, a wake, an
+    // emergency, no ask) ends the bout record.
+    let id = a.id;
+    let was_bout = core.brain_bouts.get(&id).copied();
+    let mut bout = was_bout;
+    let rest = match (b.rest, ask) {
+        (Some(_), crate::RestAsk::Stay) => {
+            bout = None;
             None
-        };
-        // R3: a pack adult under its pack heuristic rests and sleeps at its den; away from
-        // it, it stays awake while a reachable trip fits its reserve budget.
-        // ROOSTS (backlog §12): a glider under its own heuristic, about to fall asleep on a
-        // perch, stays up while a better roost (a vaulttree crown, a vine-climbed ledge top)
-        // is in reach of its budget and reserve — den rest's rule. One already asleep stays.
-        // CONTRACTS: rest through the action interface. A heuristic's rest decisions are its
-        // requests to stay up (the walk home, the better roost), unchanged; a brain's request
-        // to rest is granted when the body is free and not in an emergency. The rhythm stays
-        // the backstop.
-        if rest.is_none() {
-            // CALLS-REST step 5: a bed search lasts one rest onset.
-            fauna.animals[i].doze.bed_until = 0;
         }
-        let ask = match rest {
-            Some(_) => heuristic_rest_ask(fauna, i, view, fv, downpour),
-            None => fauna.rest_asks.get(&fauna.animals[i].id).copied().unwrap_or_default(),
-        };
-        fauna.animals[i].intent.executed.rest = ask;
-        // BRAIN-REST: a granted brain rest lasts one bout (`rest.brain_bout_s` from its first
-        // granted tick), then the ask clears and the body is awake for its brain's next
-        // sample; not inside a deep bout. Any other outcome (the rhythm's sleep, a wake, an
-        // emergency, no ask) ends the bout record.
-        let id = fauna.animals[i].id;
-        let rest = match (rest, ask) {
-            (Some(_), crate::RestAsk::Stay) => {
-                fauna.brain_bouts.remove(&id);
-                None
-            }
-            (Some(r), _) => {
-                fauna.brain_bouts.remove(&id);
-                Some(r)
-            }
-            (None, crate::RestAsk::Rest) if free && !emergency => {
-                let bout = phys.rest.brain_bout_s;
-                if bout.is_finite() && bout > 0.0 {
-                    let until = *fauna
-                        .brain_bouts
-                        .entry(id)
-                        .or_insert_with(|| tick + cubarium_voxel::ticks_at_least_one(bout));
-                    if tick >= until && !crate::sleep::deep_asleep(&fauna.animals[i]) {
-                        fauna.brain_bouts.remove(&id);
-                        fauna.rest_asks.remove(&id);
-                        fauna.animals[i].intent.executed.rest = crate::RestAsk::Default;
-                        fauna.animals[i].homing_ticks = 0;
-                        None
-                    } else {
-                        Some(Rest::Sleep)
-                    }
+        (Some(r), _) => {
+            bout = None;
+            Some(r)
+        }
+        (None, crate::RestAsk::Rest) if b.free && !b.emergency => {
+            let length = phys.rest.brain_bout_s;
+            if length.is_finite() && length > 0.0 {
+                let until = *bout.get_or_insert_with(|| tick + cubarium_voxel::ticks_at_least_one(length));
+                if tick >= until && !crate::sleep::deep_asleep(a) {
+                    bout = None;
+                    s.rest_ask_removed = true;
+                    a.intent.executed.rest = crate::RestAsk::Default;
+                    a.homing_ticks = 0;
+                    None
                 } else {
                     Some(Rest::Sleep)
                 }
-            }
-            (None, _) => {
-                fauna.brain_bouts.remove(&id);
-                fauna.animals[i].homing_ticks = 0;
-                None
-            }
-        };
-        let a = &mut fauna.animals[i];
-        a.alert_ticks = a.alert_ticks.saturating_sub(1);
-        let was_asleep = a.state == State::Asleep;
-        if emergency && !a.emergency && was_asleep {
-            fauna.ledger.emergency_wakes_by_founder[founder.index()] += 1;
-        }
-        a.emergency = emergency;
-        match rest {
-            Some(reason) => {
-                if a.state != State::Asleep {
-                    a.state = State::Asleep;
-                    a.founder_state.held = Actions::REST;
-                    a.founder_state.lure = 0.0;
-                    a.founder_state.lift = 0.0;
-                }
-                a.rest = Some(reason);
-                if a.strike.is_some_and(|s| s.phase == StrikePhase::Recovery) {
-                    a.strike = None;
-                }
-            }
-            None => {
-                if a.state == State::Asleep {
-                    a.state = State::Resting;
-                }
-                a.rest = None;
-            }
-        }
-        if was_asleep != (a.state == State::Asleep) {
-            fauna.ledger.sleep_flips_by_founder[founder.index()] += 1;
-        }
-        if dark_awake && a.state != State::Asleep {
-            fauna.ledger.dark_awake_ticks_by_founder[founder.index()] += 1;
-        }
-        // The eating latch goes on (rule 7: on-phase, or in an emergency; awake; not
-        // riding a host).
-        let nursing = a
-            .pack
-            .is_some_and(|m| !m.pup && nurseries.binary_search(&m.pack).is_ok());
-        let kind = bout_kind_now(a, &phys, nursing);
-        if !a.eating
-            && a.state != State::Asleep
-            && (on_phase || emergency)
-            && a.attached.is_none()
-            && a.stomach.organic() <= phys.gut.s_start(hungry) * phys.gut.capacity(a.body)
-        {
-            a.eating = true;
-            a.bout = Some(crate::Bout {
-                start_tick: tick,
-                kind,
-            });
-        }
-        if let Some(b) = a.bout.as_mut() {
-            b.kind = b.kind.max(kind);
-        }
-        // CALLS-REST: the body's light-or-deep choice inside its rest ([`crate::sleep`]).
-        let began = crate::sleep::step(fauna, i, founder, was_asleep, seed);
-        let a = &fauna.animals[i];
-        let k = founder.index();
-        if a.state == State::Asleep {
-            if a.doze.light {
-                fauna.ledger.light_rest_ticks_by_founder[k] += 1;
             } else {
-                fauna.ledger.deep_sleep_ticks_by_founder[k] += 1;
+                Some(Rest::Sleep)
             }
         }
-        if began {
-            fauna.ledger.deep_bouts_by_founder[k] += 1;
+        (None, _) => {
+            bout = None;
+            a.homing_ticks = 0;
+            None
+        }
+    };
+    if bout != was_bout {
+        s.brain_bout = Some(bout);
+    }
+    a.alert_ticks = a.alert_ticks.saturating_sub(1);
+    let was_asleep = a.state == State::Asleep;
+    if b.emergency && !a.emergency && was_asleep {
+        s.emergency_wake = true;
+    }
+    a.emergency = b.emergency;
+    match rest {
+        Some(reason) => {
+            if a.state != State::Asleep {
+                a.state = State::Asleep;
+                a.founder_state.held = Actions::REST;
+                a.founder_state.lure = 0.0;
+                a.founder_state.lift = 0.0;
+            }
+            a.rest = Some(reason);
+            if a.strike.is_some_and(|s| s.phase == StrikePhase::Recovery) {
+                a.strike = None;
+            }
+        }
+        None => {
+            if a.state == State::Asleep {
+                a.state = State::Resting;
+            }
+            a.rest = None;
         }
     }
+    if was_asleep != (a.state == State::Asleep) {
+        s.sleep_flip = true;
+    }
+    if b.dark_awake && a.state != State::Asleep {
+        s.dark_awake = true;
+    }
+    // The eating latch goes on (rule 7: on-phase, or in an emergency; awake; not
+    // riding a host).
+    let nursing = a
+        .pack
+        .is_some_and(|m| !m.pup && c.nurseries.binary_search(&m.pack).is_ok());
+    let kind = bout_kind_now(a, &phys, nursing);
+    if !a.eating
+        && a.state != State::Asleep
+        && (b.on_phase || b.emergency)
+        && a.attached.is_none()
+        && a.stomach.organic() <= phys.gut.s_start(b.hungry) * phys.gut.capacity(a.body)
+    {
+        a.eating = true;
+        a.bout = Some(crate::Bout {
+            start_tick: tick,
+            kind,
+        });
+    }
+    if let Some(bt) = a.bout.as_mut() {
+        bt.kind = bt.kind.max(kind);
+    }
+    // CALLS-REST: the body's light-or-deep choice inside its rest ([`crate::sleep`]).
+    let began = crate::sleep::step_body(core, a, founder, was_asleep, c.seed);
+    if a.state == State::Asleep {
+        if a.doze.light {
+            s.light_rest = true;
+        } else {
+            s.deep_sleep = true;
+        }
+    }
+    s.deep_bout = began;
 }
 
 /// **A heuristic's rest request** when its rhythm would put it to rest (CONTRACTS): stay up
@@ -835,16 +1086,19 @@ pub(super) fn gut_bite(a: &Animal, phys: &crate::FounderPhysiology, food: Food, 
 /// into the reserve as far as its mineral funds it, the undigested share to egesta, the
 /// unfunded share to fuel and its overflow respired; what is not digested stays in the stomach. No mineral is
 /// invented.
-pub(super) fn digest(fauna: &mut FaunaCore) {
-    for i in 0..fauna.animals.len() {
-        let a = &fauna.animals[i];
+pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2: each body digests its own stomach; the ledger is booked in id order after, food
+    // class by food class as the roster loop booked it.
+    let digested = bodies.each_body(threads, |a, out: &mut Emit<'_, Digested>| {
         let Some(f) = a.founder else {
-            continue;
+            return;
         };
         if a.stomach.is_empty() {
-            continue;
+            return;
         }
-        let phys = *fauna.config.founder(f);
+        let phys = *config.founder(f);
         let sc = phys.core;
         let room = (sc.reserve_of(a.body) - a.reserve).max(0.0);
         // A small body digests faster per unit of itself (the gut's mass exponent, D1b).
@@ -883,42 +1137,56 @@ pub(super) fn digest(fauna: &mut FaunaCore) {
             if !(d > 0.0) {
                 continue;
             }
-            let t = take_from_pool(&mut fauna.animals[i].stomach.pools[food.index()], d);
-            let l = &mut fauna.ledger;
-            l.digested.organic += t.organic;
-            l.digested.mineral += t.mineral;
-            l.digested.energy += t.energy;
-            l.digested_by_founder[f.index()] += t.organic;
-            let fuel_before = fauna.animals[i].fuel;
-            let placed = assimilate_food(fauna, i, &sc, t, phys.yield_for(food), phys.digestibility_for(food))
-                + fauna.animals[i].fuel
-                - fuel_before;
-            fauna.ledger.assimilated_by_founder[f.index()] += placed;
-            if fauna.animals[i].mobility.ashore {
-                fauna.ledger.ashore_assimilated += placed;
-            }
-            fauna.animals[i].founder_state.feedback.intake += placed;
+            let t = take_from_pool(&mut a.stomach.pools[food.index()], d);
+            let fuel_before = a.fuel;
+            let (from_bite, assimilated) = assimilate_body(a, &sc, t, phys.yield_for(food), phys.digestibility_for(food));
+            let placed = from_bite + a.fuel - fuel_before;
+            a.founder_state.feedback.intake += placed;
+            out.push(Digested { founder: f, taken: t, assimilated, placed, ashore: a.mobility.ashore });
+        }
+    });
+    for (_, d) in digested {
+        let k = d.founder.index();
+        let l = &mut fauna.ledger;
+        l.digested.organic += d.taken.organic;
+        l.digested.mineral += d.taken.mineral;
+        l.digested.energy += d.taken.energy;
+        l.digested_by_founder[k] += d.taken.organic;
+        book_assimilated(fauna, Some(d.founder), &d.assimilated);
+        fauna.ledger.assimilated_by_founder[k] += d.placed;
+        if d.ashore {
+            fauna.ledger.ashore_assimilated += d.placed;
         }
     }
 }
 
-pub(super) fn maintenance(fauna: &mut FaunaCore) {
-    for i in 0..fauna.animals.len() {
+/// One food class digested in one body, for [`digest`]'s serial apply.
+pub(super) struct Digested {
+    founder: crate::Founder,
+    taken: Taken,
+    assimilated: Assimilated,
+    placed: f64,
+    ashore: bool,
+}
+
+pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2: each body pays its own upkeep ([`respire_body`]); the respiration, its heat and
+    // the lineage's spend are booked in id order after, as [`respire`] booked them.
+    let paid = bodies.each_body(threads, |a, out: &mut Emit<'_, Upkept>| {
         // A founder body pays upkeep under its own physiology's rate.
-        let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
-        let is_founder = fauna.animals[i].founder.is_some();
+        let sc = body::effective_config(config, a);
+        let is_founder = a.founder.is_some();
         // Asleep it pays its lineage's sleep factor of it; so does a flyer sitting out the
         // rain on a perch (backlog §12, Wrysk 2026-10-08: "should basically be like
         // sleeping while it rains").
-        let m = fauna.animals[i].mobility;
+        let m = a.mobility;
         let rain_rest = m.rain_grounded && m.mode == crate::MobilityMode::Perched;
-        let rest = match fauna.animals[i].founder {
-            Some(founder) if fauna.animals[i].state == State::Asleep || rain_rest => {
-                fauna.config.founder(founder).sleep_upkeep
-            }
+        let rest = match a.founder {
+            Some(founder) if a.state == State::Asleep || rain_rest => config.founder(founder).sleep_upkeep,
             _ => 1.0,
         };
-        let a = &mut fauna.animals[i];
         a.age_ticks = a.age_ticks.saturating_add(1);
         // LIFE-HISTORY: a gestating body pays its lineage's pregnancy upkeep factor.
         let pregnant = if a.reproduction.escrow.is_some() {
@@ -928,14 +1196,33 @@ pub(super) fn maintenance(fauna: &mut FaunaCore) {
         };
         let pup = a.pack.is_some_and(|m| m.pup);
         let want = sc.maintenance_per_s * rest * pregnant * a.body * DT;
-        let (paid, from_body) = respire(fauna, i, want, Respiration::Maintenance);
-        if pup {
+        let Some((taken, from_body)) = respire_body(config, a, want) else {
+            return;
+        };
+        if is_founder && from_body > 0.0 {
+            a.founder_state.feedback.structural_loss += from_body;
+        }
+        out.push(Upkept { taken, founder: a.founder, pup });
+    });
+    for (_, u) in paid {
+        let paid = u.taken.organic;
+        book_respired(fauna, paid, Respiration::Maintenance);
+        fauna.ledger.heat_out += u.taken.energy;
+        if let Some(f) = u.founder {
+            fauna.ledger.upkeep_by_founder[f.index()] += paid;
+        }
+        if u.pup {
             fauna.ledger.pup_upkeep_organic += paid;
         }
-        if is_founder && from_body > 0.0 {
-            fauna.animals[i].founder_state.feedback.structural_loss += from_body;
-        }
     }
+}
+
+/// One body's upkeep, for [`maintenance`]'s serial apply: what its respiration took, its
+/// lineage, and whether it is a pup.
+pub(super) struct Upkept {
+    taken: Taken,
+    founder: Option<crate::Founder>,
+    pup: bool,
 }
 
 /// Step 2: **healing** (predation §2.4). A wound heals at [`crate::PredationConfig::wound_heal_per_s`],
@@ -951,7 +1238,7 @@ pub(super) fn maintenance(fauna: &mut FaunaCore) {
 /// 3. the serial apply, in id order: the respiration, its heat and the lineage's healing
 ///    booked in the order the roster loop booked them, so the folds are today's to the bit.
 ///
-/// The driver goes back to roster mode after it (`to_roster`, in `begin`).
+/// ECS-S2: the stages around it run in component mode too (`begin`), so it costs no sync.
 pub(super) fn heal(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
     bodies.to_components(fauna);
     let config: &crate::FaunaConfig = &fauna.config;
@@ -1023,17 +1310,19 @@ pub(super) fn egg_upkeep(fauna: &mut FaunaCore) {
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
 /// directly any more: it goes to the reserve ([`assimilate`]), and this is the only way
 /// in to the body.
-pub(super) fn grow(fauna: &mut FaunaCore) -> Vec<u64> {
-    let mut matured = Vec::new();
-    for i in 0..fauna.animals.len() {
-        let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
-        let a = &mut fauna.animals[i];
+pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) -> Vec<u64> {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2: each body builds its own structure; the lineage readouts and the matured ids
+    // are booked in id order after.
+    let grown = bodies.each_body(threads, |a, out: &mut Emit<'_, Grown>| {
+        let sc = body::effective_config(config, a);
         // The brood is at most the reserve; structure is built only above it (D1b).
         a.reproduction.brood = a.reproduction.brood_held(a.reserve);
         let free = a.reserve - a.reproduction.brood;
         let room = (sc.body_max - a.body).max(0.0);
         if !(room > 0.0) || !(free > 0.0) {
-            continue;
+            return;
         }
         let cap = sc.reserve_of(a.body);
         let fullness = if cap > 0.0 {
@@ -1050,16 +1339,34 @@ pub(super) fn grow(fauna: &mut FaunaCore) -> Vec<u64> {
             1.0,
         );
         // The measured maturation: the tick it grows through its breeding size.
-        if let Some(f) = a.founder {
-            fauna.ledger.growth_by_founder[f.index()] += a.body - before;
-            if before < sc.birth_body && a.body >= sc.birth_body {
-                matured.push(a.id);
-                fauna.ledger.matured_by_founder[f.index()] += 1;
-                fauna.ledger.maturation_ticks_by_founder[f.index()] += a.age_ticks;
-            }
+        if let Some(founder) = a.founder {
+            out.push(Grown {
+                founder,
+                grew: a.body - before,
+                matured: before < sc.birth_body && a.body >= sc.birth_body,
+                age_ticks: a.age_ticks,
+            });
+        }
+    });
+    let mut matured = Vec::new();
+    for (id, g) in grown {
+        let k = g.founder.index();
+        fauna.ledger.growth_by_founder[k] += g.grew;
+        if g.matured {
+            matured.push(id);
+            fauna.ledger.matured_by_founder[k] += 1;
+            fauna.ledger.maturation_ticks_by_founder[k] += g.age_ticks;
         }
     }
     matured
+}
+
+/// One body's growth, for [`grow`]'s serial apply.
+pub(super) struct Grown {
+    founder: crate::Founder,
+    grew: f64,
+    matured: bool,
+    age_ticks: u64,
 }
 
 /// Only this tick's transition candidates can leave. A candidate leaves when its group's
@@ -1192,13 +1499,15 @@ pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
 /// [`SpeciesConfig::n_pool_half_life_s`] and is held to [`SpeciesConfig::n_pool_cap`] ×
 /// `n_tissue` × body; the decayed and overflowing N (deaminated: its N leaves as urea) goes
 /// to the gut and out with the next void as dung. Mineral only moves.
-pub(super) fn n_pool_step(fauna: &mut FaunaCore) {
-    for i in 0..fauna.animals.len() {
-        if !(fauna.animals[i].n_pool > 0.0) {
-            continue;
+pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
+    bodies.to_components(fauna);
+    let config: &crate::FaunaConfig = &fauna.config;
+    // ECS-S2: each body's own pool; the N-POOL readouts are booked in id order after.
+    let built = bodies.each_body(threads, |a, out: &mut Emit<'_, (Option<crate::Founder>, f64)>| {
+        if !(a.n_pool > 0.0) {
+            return;
         }
-        let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
-        let a = &mut fauna.animals[i];
+        let sc = body::effective_config(config, a);
         let tissue_n = a.mineral;
         pair_pool_with_fuel(a, &sc);
         let built = a.mineral - tissue_n;
@@ -1212,6 +1521,9 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore) {
         let lost = a.n_pool - after;
         a.n_pool = after;
         a.gut.mineral += lost;
-        book_pool(fauna, i, 0.0, built);
+        out.push((a.founder, built));
+    });
+    for (_, (founder, built)) in built {
+        book_assimilated_n(fauna, founder, 0.0, built);
     }
 }

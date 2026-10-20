@@ -558,7 +558,7 @@ impl MeshRtx {
             let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh rtx shade"),
                 bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(outs), Some(rt)],
-                immediate_size: 0,
+                immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
             });
             let mut c: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_SUN", match sun {

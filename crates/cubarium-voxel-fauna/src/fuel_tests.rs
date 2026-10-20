@@ -228,7 +228,7 @@ fn fuel_never_borrows_mineral_and_tissue_stays_within_the_food_mineral_budget() 
     for _ in 0..24 {
         feed(&mut fauna, 0, meal, y);
         eaten_mineral += meal.mineral;
-        grow(&mut fauna);
+        fauna.in_stage(|c, b| grow(c, b, 1));
         let a = fauna.animals[0];
         let built = a.body + a.reserve - before.body - before.reserve;
         assert!(built <= eaten_mineral / n + 1e-12 * before.body);
@@ -310,7 +310,7 @@ fn a_tick_of_maintenance_spends_fuel_before_reserve_and_sheds_no_mineral() {
         "the fixture can pay entirely from fuel"
     );
     let heat = fauna.ledger.heat_out;
-    maintenance(&mut fauna);
+    fauna.in_stage(|c, b| maintenance(c, b, 1));
     let a = fauna.animals[0];
     assert!(a.fuel < before.fuel);
     assert_eq!(a.reserve, before.reserve);
@@ -495,7 +495,7 @@ fn a_parasite_takes_fuel_as_fuel_and_respires_only_its_cap_overflow() {
             fauna.ledger.parasite_taken_organic,
         );
 
-        drain_riders(&mut fauna);
+        fauna.in_stage(|c, b| drain_riders(c, b, 1));
 
         let (h1, r1) = (fauna.animals[0], fauna.animals[1]);
         let stored = want.min(cap);
@@ -748,7 +748,7 @@ fn a_rider_on_a_fuel_rich_host_keeps_a_zero_reserve_at_zero() {
     let take = crate::rider_take_per_s(&fauna.config, r0.body) * crate::DT;
     assert!(fauna.animals[0].fuel > 1e3 * take, "the host's fuel {} dwarfs the take {take}", fauna.animals[0].fuel);
     for tick in 0..300 {
-        drain_riders(&mut fauna);
+        fauna.in_stage(|c, b| drain_riders(c, b, 1));
         let r = fauna.animals[1];
         assert_eq!(r.reserve, 0.0, "tick {tick}: a fuel-only drain builds no reserve");
         assert_eq!((r.energy, r.mineral), (r0.energy, r0.mineral), "tick {tick}");

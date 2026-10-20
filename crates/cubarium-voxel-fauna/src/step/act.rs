@@ -1,11 +1,59 @@
 //! Step 5, the act: motion, feeding, strikes, hits, kills and climbing.
+//!
+//! **ECS-S4: the act in component mode** (`design/fauna-ecs-plan-2026-10-19.md` §2 row 7).
+//! Two passes:
+//! 1. **Motion, in parallel** ([`act`]'s [`Bodies::each_body`] pass): every body's act up to
+//!    the point where it touches the plants or another body — a rider's stillness, a groomer
+//!    held in contact, a walker's sprint gate, motor cost, sweep, ledges, jump and wall climb,
+//!    a flyer's flush, takeoff, flight and landing — on its own body (`Own.me`, the body the
+//!    iterator hands out), its own side entries ([`crate::own::Side`]) and claims for the
+//!    ledger, the tap and its flush entry. It reads the layer **as the act began** (the
+//!    roster, the side maps) and the plants as they stood before anyone fed.
+//! 2. **The rest, serially in id order** (roster mode): each body's side entries and claims,
+//!    then its [`Tail`] — a walker's bite on its due tick (a strike's start or a mouthful
+//!    through the plant layer's `take_*`), a strike's windup or lunge ([`strike_tick`]), a
+//!    flyer's sip, a glider's whole act (not yet ported), the pollen brush and the speed
+//!    record. Two eaters on one stock keep the first-come order of their ids; strike
+//!    outcomes stay [`Hit`] events applied after the act (`step::finish`).
 
 use super::*;
+use crate::own::{Own, Side, Claim, claim};
 
-/// Step 5: resolve each founder's held actions, in id order. A body with no lineage
-/// rests.
+/// What one body's act leaves for the serial pass, after its parallel motion.
+pub(super) struct Acted {
+    side: Side,
+    claims: Vec<Claim>,
+    /// Its pose as the act began (the pollen brush and the speed record).
+    before: crate::Pose,
+    tail: Tail,
+}
+
+/// The serial part of one body's act (module note, pass 2).
+pub(super) enum Tail {
+    /// A rider, or a body held in grooming contact: nothing else this tick, and not a mover
+    /// (no pollen brush, no speed record).
+    Still,
+    /// The act is done.
+    Done,
+    /// A walker's strike windup or lunge ([`strike_tick`]).
+    Strike(crate::Hunter),
+    /// A walker's bite on its due tick, from the post-motion mouth: a strike's start, or a
+    /// mouthful ([`founder_feed`]); `walked` when its sweep delivered forward motion.
+    Feed { manifest: crate::Manifest, geometry: crate::Body, feed: f64, walked: bool },
+    /// A flyer's sip ([`flyer_sip`]), then its state: `Cropping`, or `otherwise`.
+    Sip { manifest: crate::Manifest, shape: crate::flight::Shape, feed: f64, otherwise: State },
+    /// A glider's whole act ([`glider::glider_act`]), on the live layer.
+    Glider(crate::Glider),
+}
+
+/// Step 5: resolve each founder's held actions. A body with no lineage rests.
+///
+/// Component mode (module note): the motion pass over the bodies, then the serial pass in id
+/// order on the roster, then every rider carried to its host.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn act(
     fauna: &mut FaunaCore,
+    bodies: &mut Bodies<'_, '_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     seed: u64,
@@ -13,74 +61,177 @@ pub(super) fn act(
     sky: &Sky,
     hits: &mut Vec<Hit>,
 ) {
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    // FLUSH: the bodies a flyer may sense coming at it, the hunters (indices: no body leaves
-    // during the act).
+    let threads = fauna.pool_threads.max(1);
+    // FLUSH: the bodies a flyer may sense coming at it, the hunters (indices into the roster
+    // the motion pass reads: no body leaves during the act).
     let hunters: Vec<usize> = (0..fauna.animals.len())
         .filter(|&k| {
             let o = &fauna.animals[k];
             o.attached.is_none() && o.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some())
         })
         .collect();
-    for i in 0..fauna.animals.len() {
-        // A rider has no motion, feeding or strike of its own (parasite §2): it is alive
-        // this tick and still, and is carried below.
-        if fauna.animals[i].attached.is_some() {
-            if let Some(founder) = fauna.animals[i].founder {
-                fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
-            }
-            let a = &mut fauna.animals[i];
-            a.speed_m_s = 0.0;
-            a.still_ticks = a.still_ticks.saturating_add(1);
+    bodies.to_components(fauna);
+    let acted = {
+        let core: &FaunaCore = fauna;
+        let plants: &Flora = flora;
+        let hunters = &hunters;
+        bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, Acted>| {
+            let Ok(i) = core.animals.binary_search_by_key(&a.id, |b| b.id) else {
+                return;
+            };
+            let mut o = Own::frozen(core, i);
+            let before = o.me.pose;
+            let tail = act_motion(&mut o, view, plants, sky, hunters);
+            *a = o.me;
+            out.push(Acted { side: std::mem::take(&mut o.side), claims: std::mem::take(&mut o.claims), before, tail });
+        })
+    };
+    bodies.to_roster(fauna);
+    for (id, acted) in acted {
+        let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             continue;
-        }
-        // Contact owns this body's act even between controller samples. The post-act
-        // grooming pass checks again after every host has moved and all strikes landed.
-        if crate::groom::holding(fauna, i, view) {
-            let a = &mut fauna.animals[i];
-            a.state = State::Resting;
-            a.speed_m_s = 0.0;
-            a.still_ticks = a.still_ticks.saturating_add(1);
-            if let Some(f) = a.founder {
-                fauna.ledger.founder_ticks_by_founder[f.index()] += 1;
-                crate::gait::rest(fauna, i, f);
-            }
-            continue;
-        }
-        let before = fauna.animals[i].pose;
-        let (flyer, glider) = fauna.animals[i]
-            .founder
-            .map_or((None, None), |f| (fauna.config.founder(f).flight, fauna.config.founder(f).glider));
-        match (flyer, glider) {
-            (Some(flight), _) => flyer_act(fauna, view, flora, sky, flight, i, &hunters),
-            (None, Some(g)) => glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i),
-            (None, None) => {
-                act_one(fauna, view, flora, seed, tick, hits, i);
-                // A walker's base is the top of its support face (F1).
-                let a = &mut fauna.animals[i];
-                a.pose.y_m = crate::surface_m(a.site.y, v);
-            }
-        }
-        // SEEDPORTER-POLLEN: pollen brushes off a body that carries it onto the vine flowers
-        // it moved into touch with.
-        if fauna.animals[i].founder.is_some_and(|f| fauna.config.founder(f).pollen_by_contact) {
-            brush_pollen(fauna, view, flora, &before, i);
-        }
-        // What the body did, for the senses of others (predation §2.2): its ground speed
-        // this tick, and how long it has been still.
-        let length = crate::body_of(&fauna.config, &fauna.animals[i]).map_or(v, |b| b.length_m);
-        let a = &mut fauna.animals[i];
-        let (dx, dz) = crate::pose::wrapped_delta(before.x, before.z, a.pose.x, a.pose.z, ring);
-        let speed = (dx * dx + dz * dz).sqrt() / DT;
-        a.speed_m_s = if speed.is_finite() { speed } else { 0.0 };
-        if a.speed_m_s > fauna.config.predation.still_speed_bl_per_s * length {
-            a.still_ticks = 0;
-        } else {
-            a.still_ticks = a.still_ticks.saturating_add(1);
-        }
+        };
+        act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted);
     }
     carry_riders(fauna);
+}
+
+/// One body's motion (pass 1), on its own body and the layer as the act began.
+pub(super) fn act_motion(o: &mut Own<'_>, view: &VoxelView<'_>, flora: &Flora, sky: &Sky, hunters: &[usize]) -> Tail {
+    let founder = o.me.founder;
+    // A rider has no motion, feeding or strike of its own (parasite §2): it is alive
+    // this tick and still, and is carried after the act.
+    if o.me.attached.is_some() {
+        if let Some(f) = founder {
+            founder_tick(o, f);
+        }
+        o.me.speed_m_s = 0.0;
+        o.me.still_ticks = o.me.still_ticks.saturating_add(1);
+        return Tail::Still;
+    }
+    // Contact owns this body's act even between controller samples. The post-act
+    // grooming pass checks again after every host has moved and all strikes landed.
+    // (`holding` reads the body's roster row: its own body is unchanged so far.)
+    if crate::groom::holding(o, o.i, view) {
+        o.me.state = State::Resting;
+        o.me.speed_m_s = 0.0;
+        o.me.still_ticks = o.me.still_ticks.saturating_add(1);
+        if let Some(f) = founder {
+            founder_tick(o, f);
+            crate::gait::rest_own(o, f);
+        }
+        return Tail::Still;
+    }
+    let (flyer, glider) = founder.map_or((None, None), |f| (o.config.founder(f).flight, o.config.founder(f).glider));
+    match (flyer, glider) {
+        (Some(flight), _) => flyer_motion(o, view, flora, sky, flight, hunters),
+        (None, Some(g)) => Tail::Glider(g),
+        (None, None) => {
+            if o.me.state == State::Asleep {
+                // No movement, no feeding; the founder's tick is still counted alive.
+                if let Some(f) = founder {
+                    founder_tick(o, f);
+                }
+                Tail::Done
+            } else if founder.is_some() {
+                founder_motion(o, view)
+            } else {
+                o.me.state = State::Resting;
+                Tail::Done
+            }
+        }
+    }
+}
+
+/// One body's serial pass (pass 2), on the live roster: its side entries and claims, its
+/// tail, a walker's base, the pollen brush and the speed record.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn act_serial(
+    fauna: &mut FaunaCore,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    seed: u64,
+    tick: u64,
+    sky: &Sky,
+    hits: &mut Vec<Hit>,
+    i: usize,
+    acted: Acted,
+) {
+    let Acted { side, claims, before, tail } = acted;
+    side.apply(fauna, fauna.animals[i].id);
+    for c in claims {
+        c(fauna);
+    }
+    let walker = fauna.animals[i].founder.is_none_or(|f| {
+        let phys = fauna.config.founder(f);
+        phys.flight.is_none() && phys.glider.is_none()
+    });
+    match tail {
+        Tail::Still => return,
+        Tail::Done => {}
+        Tail::Glider(g) => glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i),
+        Tail::Sip { manifest, shape, feed, otherwise } => {
+            let founder = fauna.animals[i].founder.expect("a founder body");
+            let phys = *fauna.config.founder(founder);
+            let fed = flyer_sip(fauna, i, view, flora, &manifest, &phys, shape, feed);
+            fauna.animals[i].state = if fed { State::Cropping } else { otherwise };
+        }
+        t => founder_tail(fauna, i, view, flora, seed, tick, hits, t),
+    }
+    let v = view.config.voxel_m;
+    if walker {
+        // A walker's base is the top of its support face (F1).
+        let a = &mut fauna.animals[i];
+        a.pose.y_m = crate::surface_m(a.site.y, v);
+    }
+    // SEEDPORTER-POLLEN: pollen brushes off a body that carries it onto the vine flowers
+    // it moved into touch with.
+    if fauna.animals[i].founder.is_some_and(|f| fauna.config.founder(f).pollen_by_contact) {
+        brush_pollen(fauna, view, flora, &before, i);
+    }
+    // What the body did, for the senses of others (predation §2.2): its ground speed
+    // this tick, and how long it has been still.
+    let ring = f64::from(view.config.width) * v;
+    let length = crate::body_of(&fauna.config, &fauna.animals[i]).map_or(v, |b| b.length_m);
+    let still_speed = fauna.config.predation.still_speed_bl_per_s * length;
+    let a = &mut fauna.animals[i];
+    let (dx, dz) = crate::pose::wrapped_delta(before.x, before.z, a.pose.x, a.pose.z, ring);
+    let speed = (dx * dx + dz * dz).sqrt() / DT;
+    a.speed_m_s = if speed.is_finite() { speed } else { 0.0 };
+    if a.speed_m_s > still_speed {
+        a.still_ticks = 0;
+    } else {
+        a.still_ticks = a.still_ticks.saturating_add(1);
+    }
+}
+
+/// The lineage's alive tick, as a claim.
+fn founder_tick(o: &mut Own<'_>, f: Founder) {
+    let k = f.index();
+    claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.founder_ticks_by_founder[k] += 1);
+}
+
+/// [`respire`] on the acting body: its body side now ([`respire_body`]), the ledger side
+/// (the respiration and its split, the heat, the lineage's spend) as a claim, booked as
+/// [`respire`] books it. What was paid, and the structure's share.
+pub(super) fn respire_own(o: &mut Own<'_>, want: f64, kind: Respiration) -> (f64, f64) {
+    let Some((out, from_body)) = respire_body(&o.base.get().config, &mut o.me, want) else {
+        return (0.0, 0.0);
+    };
+    let founder = o.me.founder;
+    claim!(o, move |fauna: &mut FaunaCore| {
+        let paid = out.organic;
+        book_respired(fauna, paid, kind);
+        fauna.ledger.heat_out += out.energy;
+        if let Some(f) = founder {
+            match kind {
+                Respiration::Maintenance => fauna.ledger.upkeep_by_founder[f.index()] += paid,
+                Respiration::Motor | Respiration::Hunt => fauna.ledger.motor_by_founder[f.index()] += paid,
+                _ => {}
+            }
+        }
+    });
+    (out.organic, from_body)
 }
 
 /// **Pollen by contact** (SEEDPORTER-POLLEN, Wrysk 2026-10-09: "seedporters should also
@@ -126,35 +277,8 @@ pub(super) fn brush_pollen(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &
     }
 }
 
-/// One body's act (step 5).
-pub(super) fn act_one(
-    fauna: &mut FaunaCore,
-    view: &VoxelView<'_>,
-    flora: &mut Flora,
-    seed: u64,
-    tick: u64,
-    hits: &mut Vec<Hit>,
-    i: usize,
-) {
-    if fauna.animals[i].state == State::Asleep {
-        // No movement, no feeding; the founder's tick is still counted alive.
-        if let Some(founder) = fauna.animals[i].founder {
-            fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
-        }
-        return;
-    }
-    if fauna.animals[i].founder.is_some() {
-        founder_act(fauna, i, view, flora, seed, tick, hits);
-    } else {
-        fauna.animals[i].state = State::Resting;
-    }
-}
-
-/// One founder tick: pay the motor budget on the **requested** equivalent
-/// displacement, resolve the held motion on the continuous pose, re-derive the support
-/// site from the pose, record the interval's motion feedback, and — on the due tick —
-/// attempt the one local bite. A founder with a zero held action set (no controller
-/// yet, or a controller at rest) pays no motor budget and eats nothing.
+/// One founder tick on the live layer (a glider on its feet walks this way): its motion
+/// ([`founder_motion`]), then its tail ([`founder_tail`]).
 pub(super) fn founder_act(
     fauna: &mut FaunaCore,
     i: usize,
@@ -164,8 +288,86 @@ pub(super) fn founder_act(
     tick: u64,
     hits: &mut Vec<Hit>,
 ) {
+    let tail = Own::run(fauna, i, |o| founder_motion(o, view));
+    founder_tail(fauna, i, view, flora, seed, tick, hits, tail);
+}
+
+/// A walker's serial tail, on the live layer: its strike's windup or lunge, or its bite.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn founder_tail(
+    fauna: &mut FaunaCore,
+    i: usize,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    seed: u64,
+    tick: u64,
+    hits: &mut Vec<Hit>,
+    tail: Tail,
+) {
+    match tail {
+        Tail::Strike(h) => {
+            let phys = *fauna.config.founder(fauna.animals[i].founder.expect("a founder body"));
+            strike_tick(fauna, i, view, &phys, h, seed, tick, hits);
+            if let Some(tap) = fauna.tap.as_mut() {
+                tap.gait(fauna.animals[i].id, fauna.tick, 0.0, 1.0);
+            }
+        }
+        Tail::Feed { manifest, geometry, feed, walked } => {
+            let phys = *fauna.config.founder(fauna.animals[i].founder.expect("a founder body"));
+            // A carnivore's `feed` is a strike when a prey is in its capsule (predation
+            // §2.3), and a mouthful of carrion otherwise.
+            // R3: a pup's strike is refused, whatever its controller asks; and a hunter strikes
+            // only while it wants food (repair 2 item 7).
+            let pup = fauna.animals[i].pack.is_some_and(|m| m.pup);
+            let wants = fauna.animals[i].eating;
+            let target = match phys.active_hunter() {
+                Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
+                    prey_in_capsule(fauna, i, view, &geometry, &h)
+                }
+                _ => None,
+            };
+            // HUNTER-MEAL: a hunter whose mouth is over a usable carcass eats it; it does not
+            // strike while that meal lies there.
+            let target = match target {
+                Some(_)
+                    if fauna.config.hunt.meal_first
+                        && crate::hunt::mouth_on_carcass(&flora.view(), view, &fauna.animals[i], &geometry) =>
+                {
+                    fauna.ledger.hunt_strikes_withheld += 1;
+                    None
+                }
+                t => t,
+            };
+            if let Some(prey) = target {
+                if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey)) {
+                    fauna.ledger.hound_substitutions += 1;
+                }
+                start_strike(fauna, i, prey);
+                return;
+            }
+            let fed = founder_feed(fauna, i, view, flora, &manifest, &geometry, &phys, feed);
+            fauna.animals[i].state = if fed {
+                State::Cropping
+            } else if walked {
+                State::Walking
+            } else {
+                State::Resting
+            };
+        }
+        _ => {}
+    }
+}
+
+/// One founder's motion: pay the motor budget on the **requested** equivalent
+/// displacement, resolve the held motion on the continuous pose, re-derive the support
+/// site from the pose and record the interval's motion feedback — on its own body (`o.me`),
+/// its own side entries and claims. On the due tick the one local bite is its tail
+/// ([`Tail::Feed`]), from the post-motion mouth; a strike's windup or lunge is its tail
+/// too ([`Tail::Strike`]). A founder with a zero held action set (no controller yet, or a
+/// controller at rest) pays no motor budget and eats nothing.
+pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     let (founder, mut held, due) = {
-        let a = &fauna.animals[i];
+        let a = &o.me;
         let founder = a.founder.expect("a founder body");
         (
             founder,
@@ -174,36 +376,30 @@ pub(super) fn founder_act(
         )
     };
     // YOUNG-ROAM: a young body walks and runs at its own length's pace.
-    let manifest = fauna.config.body_manifest(founder, fauna.animals[i].body);
-    let phys = *fauna.config.founder(founder);
+    let manifest = o.config.body_manifest(founder, o.me.body);
+    let phys = *o.config.founder(founder);
     let sc = phys.core;
-    if (fauna.controllers.layer(fauna.animals[i].id) == crate::Layer::Brain && fauna.animals[i].hunkered) || fauna.animals[i].mobility.retract_ticks > 0 {
+    if (o.controllers.layer(o.me.id) == crate::Layer::Brain && o.me.hunkered) || o.me.mobility.retract_ticks > 0 {
         held = Actions::REST;
     }
-    fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+    founder_tick(o, founder);
 
     // A carnivore's lit lure costs `lure_power` × its awake upkeep (predation §2.2). It
     // lures only while it wants food (repair 2 item 7): a fed hunter's lure is dark.
     if let Some(h) = phys.active_hunter() {
-        if !fauna.animals[i].eating {
-            fauna.animals[i].founder_state.lure = 0.0;
+        if !o.me.eating {
+            o.me.founder_state.lure = 0.0;
         }
-        if fauna.animals[i].founder_state.lure > 0.0 {
-            let cost = h.lure_power * sc.maintenance_per_s * fauna.animals[i].body * DT;
-            respire(fauna, i, cost, Respiration::Hunt);
+        if o.me.founder_state.lure > 0.0 {
+            let cost = h.lure_power * sc.maintenance_per_s * o.me.body * DT;
+            respire_own(o, cost, Respiration::Hunt);
         }
         // A strike's windup and lunge own the tick; a recovery counts down.
-        match fauna.animals[i].strike {
-            Some(s) if s.phase != StrikePhase::Recovery => {
-                strike_tick(fauna, i, view, &phys, h, seed, tick, hits);
-                if let Some(tap) = fauna.tap.as_mut() {
-                    tap.gait(fauna.animals[i].id, fauna.tick, 0.0, 1.0);
-                }
-                return;
-            }
+        match o.me.strike {
+            Some(s) if s.phase != StrikePhase::Recovery => return Tail::Strike(h),
             Some(mut s) => {
                 s.ticks_left = s.ticks_left.saturating_sub(1);
-                fauna.animals[i].strike = (s.ticks_left > 0).then_some(s);
+                o.me.strike = (s.ticks_left > 0).then_some(s);
             }
             None => {}
         }
@@ -211,8 +407,8 @@ pub(super) fn founder_act(
     // The speed cap (predation §2.4): × (1 − wound_slow·wound), and `recovery_speed`
     // (half) in a recovery.
     {
-        let pc = &fauna.config.predation;
-        let a = &fauna.animals[i];
+        let pc = &o.config.predation;
+        let a = &o.me;
         let mut slow = (1.0 - pc.wound_slow * a.wound).clamp(0.0, 1.0);
         if a.strike.is_some_and(|s| s.phase == StrikePhase::Recovery) {
             slow *= pc.recovery_speed;
@@ -220,14 +416,15 @@ pub(super) fn founder_act(
         held.forward *= slow;
     }
     // GAIT: a forward above cruise is a sprint, allowed on its feet while its stamina lasts.
-    let on_feet = fauna.animals[i].mobility.climb.is_none();
-    crate::gait::gate(fauna, i, founder, on_feet, &mut held);
+    let on_feet = o.me.mobility.climb.is_none();
+    crate::gait::gate_own(o, founder, on_feet, &mut held);
 
     // On a wall the tick is the climb's, and nothing else: no feeding, no sweep.
-    if fauna.animals[i].mobility.climb.is_some() {
-        fauna.ledger.wall_ticks_by_founder[founder.index()] += 1;
-        climb_tick(fauna, i, view, &manifest, &phys, held);
-        return;
+    if o.me.mobility.climb.is_some() {
+        let k = founder.index();
+        claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.wall_ticks_by_founder[k] += 1);
+        climb_tick(o, view, &manifest, &phys, held);
+        return Tail::Done;
     }
 
     // The motor budget: `motor_respiration_per_s` of organic matter per unit of body
@@ -237,16 +434,16 @@ pub(super) fn founder_act(
     // full; zero movement is rest and pays nothing here.
     // The body this animal has right now: its footprint, its clearance, its mouth band
     // and its receptors are all fractions of it (decisions §1).
-    let geometry = phys.body_at(fauna.animals[i].body);
+    let geometry = phys.body_at(o.me.body);
     let r = geometry.footprint_radius();
     let v_req = held.forward * manifest.cruise_m_per_s;
     let yaw_req = held.turn * manifest.yaw_cap_rad_per_s;
     let eq_rate = v_req.abs() + r * yaw_req.abs();
     let cost = phys.motor_respiration_per_s
-        * fauna.animals[i].body
+        * o.me.body
         * (eq_rate / manifest.cruise_m_per_s)
         * DT;
-    let (motor_paid, motor_body) = respire(fauna, i, cost, Respiration::Motor);
+    let (motor_paid, motor_body) = respire_own(o, cost, Respiration::Motor);
 
     // Paid heading motion on the continuous pose: turn, then a bounded sub-step sweep.
     // The sweep may put the body's feet on a support face within its lineage's step up
@@ -254,11 +451,12 @@ pub(super) fn founder_act(
     // (`design/handoffs/voxel-founder-step-2026-09-22.md`; split up/down and the water
     // read against the body's own height by package mobility).
     let step_limits = phys.step_limits(view.config.voxel_m);
-    let wall_friction = fauna.config.life.wall_friction;
-    // WADE-OUT: a body wading its way out admits the way's water (`jump::Wade`).
-    let wade_m = fauna.wade_limit(fauna.animals[i].id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
+    let wall_friction = o.config.life.wall_friction;
+    // WADE-OUT: a body wading its way out admits the way's water (`jump::Wade`). Its own
+    // wading entry: nothing in the act wrote it before this.
+    let wade_m = o.wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
     let (motion, standing_y) = {
-        let a = &mut fauna.animals[i];
+        let a = &mut o.me;
         let mut standing_y = a.site.y;
         let motion = body::resolve_motion_in(
             view,
@@ -282,12 +480,12 @@ pub(super) fn founder_act(
         (motion, standing_y)
     };
     {
-        let from = fauna.animals[i].site.y;
-        let l = &mut fauna.ledger;
+        let from = o.me.site.y;
+        let k = founder.index();
         if standing_y > from {
-            l.ledges_up_by_founder[founder.index()] += 1;
+            claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.ledges_up_by_founder[k] += 1);
         } else if standing_y < from {
-            l.ledges_down_by_founder[founder.index()] += 1;
+            claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.ledges_down_by_founder[k] += 1);
         }
     }
     // The pose is authoritative for a founder: the support site follows the centre
@@ -295,7 +493,7 @@ pub(super) fn founder_act(
     // constrained so this always stays a support face; a pose that cannot be resolved at
     // all leaves the site as it was.
     {
-        let a = &mut fauna.animals[i];
+        let a = &mut o.me;
         if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
             a.site = Site {
                 x: cx.rem_euclid(i64::from(view.config.width)) as u32,
@@ -305,12 +503,12 @@ pub(super) fn founder_act(
         }
     }
     // DROP: walked to the edge its jump leaves from, facing the landing, it jumps down.
-    jump::take_off(fauna, i, founder, view, held);
+    jump::take_off_own(o, founder, view, held);
     // The interval's motion feedback, attempted and delivered separately, plus the
     // motor respiration the interval paid — the per-interval counter the search driver's
     // score reads alongside the ledger's own split.
     {
-        let fb = &mut fauna.animals[i].founder_state.feedback;
+        let fb = &mut o.me.founder_state.feedback;
         fb.attempted_equivalent += motion.attempted_equivalent;
         fb.delivered_equivalent += motion.delivered_equivalent;
         fb.delivered_forward += motion.delivered_forward;
@@ -322,69 +520,36 @@ pub(super) fn founder_act(
     // A climber stopped by terrain it could go up or down attaches to the face instead;
     // one stopped under an overhang turns back (package mobility, decision 1).
     if motion.blocked && held.forward > 0.0 && phys.climbs_walls {
-        match attach(fauna, i, view, &phys, &geometry, step_limits) {
+        match attach(&mut o.me, view, &phys, &geometry, step_limits) {
             Attach::Climbing => {
-                fauna.animals[i].state = State::Climbing;
-                return;
+                o.me.state = State::Climbing;
+                return Tail::Done;
             }
             // SNAIL-STUCK: a face that turns it round is in its search leg's way.
             Attach::TurnedBack => {
                 let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-                rove::turned_back(fauna, i, period_s, f64::from(view.config.width) * view.config.voxel_m);
+                rove::turned_back_own(o, period_s, f64::from(view.config.width) * view.config.voxel_m);
             }
             Attach::Nothing => {}
         }
     }
 
     // Feeding: one attempt per controller interval, on the due tick, from the
-    // post-motion mouth, through the plant layer's real withdrawals. A failed or
-    // no-contact attempt transfers nothing.
-    let mut fed = false;
+    // post-motion mouth, through the plant layer's real withdrawals (the tail). A failed
+    // or no-contact attempt transfers nothing.
     if due && held.feed > 0.0 {
-        // A carnivore's `feed` is a strike when a prey is in its capsule (predation
-        // §2.3), and a mouthful of carrion otherwise.
-        // R3: a pup's strike is refused, whatever its controller asks; and a hunter strikes
-        // only while it wants food (repair 2 item 7).
-        let pup = fauna.animals[i].pack.is_some_and(|m| m.pup);
-        let wants = fauna.animals[i].eating;
-        let target = match phys.active_hunter() {
-            Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
-                prey_in_capsule(fauna, i, view, &geometry, &h)
-            }
-            _ => None,
-        };
-        // HUNTER-MEAL: a hunter whose mouth is over a usable carcass eats it; it does not
-        // strike while that meal lies there.
-        let target = match target {
-            Some(_)
-                if fauna.config.hunt.meal_first
-                    && crate::hunt::mouth_on_carcass(&flora.view(), view, &fauna.animals[i], &geometry) =>
-            {
-                fauna.ledger.hunt_strikes_withheld += 1;
-                None
-            }
-            t => t,
-        };
-        if let Some(prey) = target {
-            if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey)) {
-                fauna.ledger.hound_substitutions += 1;
-            }
-            start_strike(fauna, i, prey);
-            return;
-        }
-        fed = founder_feed(fauna, i, view, flora, &manifest, &geometry, &phys, held.feed);
+        return Tail::Feed { manifest, geometry, feed: held.feed, walked: motion.delivered_forward > 0.0 };
     }
-
-    fauna.animals[i].state = if fed {
-        State::Cropping
-    } else if motion.delivered_forward > 0.0 {
+    o.me.state = if motion.delivered_forward > 0.0 {
         State::Walking
     } else {
         State::Resting
     };
+    Tail::Done
 }
 
-/// **One flyer's tick** (F1, predation-and-flight §3.2–3.8), in place of a walker's act:
+/// **One flyer's motion** (F1, predation-and-flight §3.2–3.8), in place of a walker's, on its
+/// own body, its flush entry and claims; its sip is its tail ([`Tail::Sip`]):
 ///
 /// 1. **The perch**: a perched flyer whose perch is gone (a crown eaten, a face uncovered)
 ///    takes off when it is awake, the sky allows it and it can pay a takeoff (its reserve
@@ -404,26 +569,59 @@ pub(super) fn founder_act(
 ///    paid (`factor` the hover's at forward 0, the cruise's at full forward, linear
 ///    between; × `1 + rain / R₀` in rain), moves ([`crate::flight::move_through_air`]),
 ///    pays `climb_work_per_m × body ×` the height it gained, and lands on what it met.
-/// 5. **A sip** ([`flyer_sip`]): on the due tick, `feed` with a bloom in reach while
-///    hovering (forward 0) or perched.
-pub(super) fn flyer_act(
-    fauna: &mut FaunaCore,
+/// 5. **A sip** ([`flyer_sip`], the tail): on the due tick, `feed` with a bloom in reach
+///    while hovering (forward 0) or perched.
+///
+/// The perch, the cover and the foliage are read as the plants stood before this tick's
+/// feeding (the motion pass runs before any bite).
+pub(super) fn flyer_motion(
+    o: &mut Own<'_>,
     view: &VoxelView<'_>,
-    flora: &mut Flora,
+    flora: &Flora,
     sky: &Sky,
     flight: crate::Flight,
-    i: usize,
     hunters: &[usize],
-) {
+) -> Tail {
+    let id = o.id;
+    let start = o.flushes.get(&id).copied();
+    let mut flush = start;
+    let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
+    // Its flush entry, written back after its own act.
+    if flush != start {
+        claim!(o, move |fauna: &mut FaunaCore| {
+            match flush {
+                Some(f) => {
+                    fauna.flushes.insert(id, f);
+                }
+                None => {
+                    fauna.flushes.remove(&id);
+                }
+            }
+        });
+    }
+    tail
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flyer_motion_in(
+    o: &mut Own<'_>,
+    view: &VoxelView<'_>,
+    flora: &Flora,
+    sky: &Sky,
+    flight: crate::Flight,
+    hunters: &[usize],
+    flush: &mut Option<crate::flush::Flush>,
+) -> Tail {
     use crate::flight;
     use crate::{MobilityMode, PerchKind};
-    let founder = fauna.animals[i].founder.expect("a founder body");
-    let phys = *fauna.config.founder(founder);
-    let manifest = fauna.config.body_manifest(founder, fauna.animals[i].body);
+    let fv = flora.view();
+    let founder = o.me.founder.expect("a founder body");
+    let phys = *o.config.founder(founder);
+    let manifest = o.config.body_manifest(founder, o.me.body);
     let sc = phys.core;
-    fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+    founder_tick(o, founder);
     let (asleep, mut held, lift_held, due) = {
-        let a = &fauna.animals[i];
+        let a = &o.me;
         (
             a.state == State::Asleep,
             a.founder_state.held,
@@ -432,16 +630,17 @@ pub(super) fn flyer_act(
         )
     };
     {
-        let pc = &fauna.config.predation;
-        let a = &fauna.animals[i];
+        let pc = &o.config.predation;
+        let a = &o.me;
         held.forward *= (1.0 - pc.wound_slow * a.wound).clamp(0.0, 1.0);
     }
-    let shape = flight::Shape::of(&phys, &flight, fauna.animals[i].body);
-    let basal = sc.maintenance_per_s * fauna.animals[i].body;
+    let shape = flight::Shape::of(&phys, &flight, o.me.body);
+    let basal = sc.maintenance_per_s * o.me.body;
     let takeoff_cost = flight.takeoff_s * flight.flight_factor * basal;
-    let sleepy = off_phase(fauna, i, sky.clock_on, sky.daylight) && !fauna.animals[i].emergency;
+    // (`off_phase` reads the body's roster row: its rhythm fields are not written in the act.)
+    let sleepy = off_phase(o, o.i, sky.clock_on, sky.daylight) && !o.me.emergency;
     // Backlog §12: a downpour, or rain over its threshold (the latch), grounds it.
-    let weather = sky.downpour || fauna.animals[i].mobility.rain_grounded;
+    let weather = sky.downpour || o.me.mobility.rain_grounded;
     let grounded = weather || sleepy;
     // JUVENILE-FOOD: a takeoff is paid like every other motor cost — out of the reserve,
     // then out of the body above its death line (`body_min`). Gated on the reserve alone, a
@@ -450,19 +649,19 @@ pub(super) fn flyer_act(
     // blooms until it starved (s1 minute 120: 3045 of ~3200 juvenile samples perched,
     // eating latch and emergency on, stomach empty, lift up, never airborne).
     let can_pay = |a: &Animal| a.fuel + a.reserve + (a.body - sc.body_min).max(0.0) >= takeoff_cost;
-    let puddle = phys.drown_depth_m(&phys.body_at(fauna.animals[i].body));
+    let puddle = phys.drown_depth_m(&phys.body_at(o.me.body));
     // FLUSH (HUNT-ESCAPE, `crate::flush`): a hunter sensed coming sends it off in a burst.
     let escape = {
         let v = view.config.voxel_m;
         let ring = f64::from(view.config.width) * v;
-        let calm = asleep || grounded || fauna.animals[i].mobility.falling;
-        let mut escape = crate::flush::step(fauna, i, &flight, hunters, calm, v, ring);
-        if escape.is_some_and(|e| e.takeoff) && fauna.animals[i].mobility.mode == crate::MobilityMode::Perched {
-            if can_pay(&fauna.animals[i]) {
-                flyer_takeoff(fauna, i, takeoff_cost);
+        let calm = asleep || grounded || o.me.mobility.falling;
+        let mut escape = crate::flush::step_own(o, flush, &flight, hunters, calm, v, ring);
+        if escape.is_some_and(|e| e.takeoff) && o.me.mobility.mode == crate::MobilityMode::Perched {
+            if can_pay(&o.me) {
+                flyer_takeoff(o, takeoff_cost);
             } else {
                 // Too spent to take off: it stays where the strike finds it.
-                fauna.flushes.remove(&fauna.animals[i].id);
+                *flush = None;
                 escape = None;
             }
         }
@@ -470,26 +669,26 @@ pub(super) fn flyer_act(
     };
 
     // 1. The perch.
-    if fauna.animals[i].mobility.mode == MobilityMode::Perched {
-        let holds = flight::perch_holds(view, &flora.view(), &fauna.animals[i], shape, puddle);
+    if o.me.mobility.mode == MobilityMode::Perched {
+        let holds = flight::perch_holds(view, &fv, &o.me, shape, puddle);
         if !holds {
-            if !asleep && !grounded && can_pay(&fauna.animals[i]) {
-                flyer_takeoff(fauna, i, takeoff_cost);
+            if !asleep && !grounded && can_pay(&o.me) {
+                flyer_takeoff(o, takeoff_cost);
             } else {
-                let m = &mut fauna.animals[i].mobility;
+                let m = &mut o.me.mobility;
                 m.mode = MobilityMode::Fly;
                 m.perch = None;
                 m.falling = true;
-                fauna.ledger.drops += 1;
+                claim!(o, |fauna: &mut FaunaCore| fauna.ledger.drops += 1);
             }
         }
     }
     let (mode, falling) = {
-        let m = &fauna.animals[i].mobility;
+        let m = &o.me.mobility;
         (m.mode, m.falling)
     };
     if asleep && !falling {
-        return;
+        return Tail::Done;
     }
 
     // 2. The controls, and what the sky and the hour force.
@@ -500,18 +699,18 @@ pub(super) fn flyer_act(
         (forward, turn, lift) = (1.0, 0.0, 1.0);
         (speed, climb) = (e.speed, e.climb);
         held.feed = 0.0;
-        fauna.animals[i].pose.heading_rad = e.heading;
+        o.me.pose.heading_rad = e.heading;
     }
     if falling {
         (forward, turn, lift) = (0.0, 0.0, -1.0);
     } else if grounded {
         // Grounded by the weather (awake), it rises to hang under cover it can reach
         // overhead; anything else brings it down onto what is below.
-        let a = &fauna.animals[i];
+        let a = &o.me;
         lift = if weather
             && !sleepy
             && mode == MobilityMode::Fly
-            && flight::cover_overhead(view, &flora.view(), shape, flight.band_max_m, &a.pose)
+            && flight::cover_overhead(view, &fv, shape, flight.band_max_m, &a.pose)
         {
             1.0
         } else {
@@ -521,15 +720,15 @@ pub(super) fn flyer_act(
 
     // 3. Perched.
     if mode == MobilityMode::Perched {
-        let kind = fauna.animals[i].mobility.perch.map_or(PerchKind::Face, |p| p.kind);
+        let kind = o.me.mobility.perch.map_or(PerchKind::Face, |p| p.kind);
         let wants = match kind {
             PerchKind::Underside => lift < 0.0 || forward > 0.0,
             _ => lift > 0.0 || forward > 0.0,
         };
-        if wants && !grounded && can_pay(&fauna.animals[i]) {
-            flyer_takeoff(fauna, i, takeoff_cost);
+        if wants && !grounded && can_pay(&o.me) {
+            flyer_takeoff(o, takeoff_cost);
         } else {
-            let a = &mut fauna.animals[i];
+            let a = &mut o.me;
             a.pose.heading_rad = (a.pose.heading_rad + turn * manifest.yaw_cap_rad_per_s * DT)
                 .rem_euclid(std::f64::consts::TAU);
             // On a face it stands on the top of whatever puddle is there.
@@ -542,12 +741,11 @@ pub(super) fn flyer_act(
                     + view.standing_depth_m(i64::from(site.x), site.y, site.z);
             }
             // Grounded by the weather it does not sip (backlog §12).
-            let fed = due
-                && held.feed > 0.0
-                && !weather
-                && flyer_sip(fauna, i, view, flora, &manifest, &phys, shape, held.feed);
-            fauna.animals[i].state = if fed { State::Cropping } else { State::Resting };
-            return;
+            if due && held.feed > 0.0 && !weather {
+                return Tail::Sip { manifest, shape, feed: held.feed, otherwise: State::Resting };
+            }
+            o.me.state = State::Resting;
+            return Tail::Done;
         }
     }
 
@@ -561,15 +759,14 @@ pub(super) fn flyer_act(
             1.0
         };
         let cost = (factor - 1.0).max(0.0) * basal * DT * shower * speed;
-        let (paid, body) = respire(fauna, i, cost, Respiration::Motor);
-        fauna.ledger.respired_flight_out += paid;
+        let (paid, body) = respire_own(o, cost, Respiration::Motor);
+        claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.respired_flight_out += paid);
         motor_paid += paid;
         motor_body += body;
     }
     let cruise = manifest.cruise_m_per_s;
     let moved = {
-        let fv = flora.view();
-        let a = &mut fauna.animals[i];
+        let a = &mut o.me;
         a.pose.heading_rad = (a.pose.heading_rad + turn * manifest.yaw_cap_rad_per_s * DT)
             .rem_euclid(std::f64::consts::TAU);
         let slow = if flight::inside_foliage(view, &fv, shape, a.pose.x, a.pose.z, a.pose.y_m) {
@@ -600,49 +797,49 @@ pub(super) fn flyer_act(
         moved
     };
     if let Some(p) = moved.landed {
-        fauna.ledger.landings_by_perch[p.kind.index()] += 1;
+        let k = p.kind.index();
+        claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.landings_by_perch[k] += 1);
         // A flush that runs into a face ends there.
         if escape.is_some() {
-            fauna.flushes.remove(&fauna.animals[i].id);
+            *flush = None;
         }
     }
     if !falling && moved.rise_m > 0.0 {
-        let work = flight.climb_work_per_m * fauna.animals[i].body * moved.rise_m;
-        let (paid, body) = respire(fauna, i, work, Respiration::Motor);
-        fauna.ledger.respired_flight_out += paid;
+        let work = flight.climb_work_per_m * o.me.body * moved.rise_m;
+        let (paid, body) = respire_own(o, work, Respiration::Motor);
+        claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.respired_flight_out += paid);
         motor_paid += paid;
         motor_body += body;
     }
     {
-        let fb = &mut fauna.animals[i].founder_state.feedback;
+        let fb = &mut o.me.founder_state.feedback;
         fb.structural_loss += motor_body;
         fb.motor_respiration += motor_paid;
     }
 
-    // 5. A sip, hovering or perched.
-    let hovering = forward <= 0.0 || fauna.animals[i].mobility.mode == MobilityMode::Perched;
-    let fed = due
-        && !falling
-        && held.feed > 0.0
-        && hovering
-        && !weather
-        && flyer_sip(fauna, i, view, flora, &manifest, &phys, shape, held.feed);
-    fauna.animals[i].state = if fed {
-        State::Cropping
-    } else if moved.distance_m > 0.0 || moved.rise_m != 0.0 {
+    // 5. A sip, hovering or perched (the tail).
+    let hovering = forward <= 0.0 || o.me.mobility.mode == MobilityMode::Perched;
+    let otherwise = if moved.distance_m > 0.0 || moved.rise_m != 0.0 {
         State::Walking
     } else {
         State::Resting
     };
+    if due && !falling && held.feed > 0.0 && hovering && !weather {
+        return Tail::Sip { manifest, shape, feed: held.feed, otherwise };
+    }
+    o.me.state = otherwise;
+    Tail::Done
 }
 
 /// A paid takeoff: `takeoff_s` of flight out of the reserve (the caller checked it holds
 /// it), and the body is aloft where it was.
-pub(super) fn flyer_takeoff(fauna: &mut FaunaCore, i: usize, cost: f64) {
-    let (paid, body) = respire(fauna, i, cost, Respiration::Motor);
-    fauna.ledger.respired_flight_out += paid;
-    fauna.ledger.takeoffs += 1;
-    let a = &mut fauna.animals[i];
+pub(super) fn flyer_takeoff(o: &mut Own<'_>, cost: f64) {
+    let (paid, body) = respire_own(o, cost, Respiration::Motor);
+    claim!(o, move |fauna: &mut FaunaCore| {
+        fauna.ledger.respired_flight_out += paid;
+        fauna.ledger.takeoffs += 1;
+    });
+    let a = &mut o.me;
     a.founder_state.feedback.motor_respiration += paid;
     a.founder_state.feedback.structural_loss += body;
     a.mobility.mode = crate::MobilityMode::Fly;
@@ -1486,8 +1683,7 @@ pub(super) fn beside_plane(col: i64, dir: i64, voxel_m: f64, r: f64, side: f64) 
 /// wades refuses the face the way it refuses a step, without a turn. An open way is
 /// climbed on the following ticks by [`climb_tick`].
 pub(super) fn attach(
-    fauna: &mut FaunaCore,
-    i: usize,
+    me: &mut Animal,
     view: &VoxelView<'_>,
     phys: &crate::FounderPhysiology,
     geometry: &crate::Body,
@@ -1495,7 +1691,7 @@ pub(super) fn attach(
 ) -> Attach {
     let c = view.config;
     let v = c.voxel_m;
-    let a = fauna.animals[i];
+    let a = *me;
     let r = geometry.footprint_radius();
     let headroom = geometry.headroom_voxels(v);
     let Some((cx, cz)) = a.pose.column(v, c.depth) else {
@@ -1530,15 +1726,14 @@ pub(super) fn attach(
         ),
         other => (other, true),
     };
-    let turn_back = |fauna: &mut FaunaCore| {
-        let a = &mut fauna.animals[i];
+    let turn_back = |a: &mut Animal| {
         a.pose.heading_rad =
             (a.pose.heading_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
         Attach::TurnedBack
     };
     let to_y = match face {
         body::Face::Not => return Attach::Nothing,
-        body::Face::Blocked => return turn_back(fauna),
+        body::Face::Blocked => return turn_back(me),
         body::Face::Climb(to_y) => to_y,
     };
     let ax = (cx + dir.0).rem_euclid(i64::from(c.width));
@@ -1567,7 +1762,7 @@ pub(super) fn attach(
     let end_layers = to_y + 1..=(to_y + headroom).min(c.height - 1);
     if !body::disc_clear(view, px, pz, r, lo..=hi) || !body::disc_clear(view, ex, ez, r, end_layers)
     {
-        return turn_back(fauna);
+        return turn_back(me);
     }
     // Water at the far end deeper than it wades is refused the way a step into it is:
     // the body stays where it is and does not turn on its own.
@@ -1586,7 +1781,7 @@ pub(super) fn attach(
     {
         return Attach::Nothing;
     }
-    let a = &mut fauna.animals[i];
+    let a = me;
     a.pose.x = px;
     a.pose.z = pz;
     a.pose.heading_rad = if ascending {
@@ -1617,32 +1812,31 @@ pub(super) fn attach(
 /// or a cliff's foot. If the far face is gone by then (terrain moved) it slides back to
 /// where it started and turns round.
 pub(super) fn climb_tick(
-    fauna: &mut FaunaCore,
-    i: usize,
+    o: &mut Own<'_>,
     view: &VoxelView<'_>,
     manifest: &crate::Manifest,
     phys: &crate::FounderPhysiology,
     held: Actions,
 ) {
-    let founder = fauna.animals[i].founder.expect("a founder body");
+    let founder = o.me.founder.expect("a founder body");
     let climb_speed_fraction = phys.climb_speed_fraction;
     // TRAPS: a turn asked with no forward is a wish to turn round, which a face does not
     // allow: the body goes back the way it came, at the climbing pace of the turn's effort,
     // and stands on the face it started from, facing away. (Every reflex walk turns in place
     // toward a target behind it; on a face that held it there for good.)
     if !(held.forward > 0.0) && held.turn != 0.0 && held.turn.is_finite() {
-        back_off_face(fauna, i, view, manifest, phys, held.turn.abs().min(1.0));
+        back_off_face(o, view, manifest, phys, held.turn.abs().min(1.0));
         return;
     }
     let effort = held.forward.clamp(0.0, 1.0);
     let cost = phys.motor_respiration_per_s
-        * fauna.animals[i].body
+        * o.me.body
         * effort
         * phys.wall_climb_cost_factor
         * DT;
-    let (motor_paid, motor_body) = respire(fauna, i, cost, Respiration::Motor);
+    let (motor_paid, motor_body) = respire_own(o, cost, Respiration::Motor);
     let rate = climb_speed_fraction * effort * manifest.cruise_m_per_s;
-    let a = &mut fauna.animals[i];
+    let a = &mut o.me;
     let mut climb = a.mobility.climb.expect("a body on a face");
     let before = climb.progress_m;
     climb.progress_m = (climb.progress_m + rate * DT).min(climb.rise_m);
@@ -1694,10 +1888,11 @@ pub(super) fn climb_tick(
         a.pose.z = ez;
         a.pose.heading_rad = travel;
         a.site = to;
+        let k = founder.index();
         if climb.ascending {
-            fauna.ledger.wall_ascents_by_founder[founder.index()] += 1;
+            claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.wall_ascents_by_founder[k] += 1);
         } else {
-            fauna.ledger.wall_descents_by_founder[founder.index()] += 1;
+            claim!(o, move |fauna: &mut FaunaCore| fauna.ledger.wall_descents_by_founder[k] += 1);
         }
     } else {
         // Back where it started, facing away from the face.
@@ -1717,17 +1912,16 @@ pub(super) fn climb_tick(
 /// side, facing away from the face. The interval's feedback books the move as delivered
 /// (it is not forward progress).
 pub(super) fn back_off_face(
-    fauna: &mut FaunaCore,
-    i: usize,
+    o: &mut Own<'_>,
     view: &VoxelView<'_>,
     manifest: &crate::Manifest,
     phys: &crate::FounderPhysiology,
     effort: f64,
 ) {
-    let cost = phys.motor_respiration_per_s * fauna.animals[i].body * effort * phys.wall_climb_cost_factor * DT;
-    let (motor_paid, motor_body) = respire(fauna, i, cost, Respiration::Motor);
+    let cost = phys.motor_respiration_per_s * o.me.body * effort * phys.wall_climb_cost_factor * DT;
+    let (motor_paid, motor_body) = respire_own(o, cost, Respiration::Motor);
     let rate = phys.climb_speed_fraction * effort * manifest.cruise_m_per_s;
-    let a = &mut fauna.animals[i];
+    let a = &mut o.me;
     let mut climb = a.mobility.climb.expect("a body on a face");
     let before = climb.progress_m;
     climb.progress_m = (climb.progress_m - rate * DT).max(0.0);
@@ -2101,6 +2295,7 @@ pub(crate) fn browse_factors(
 /// Returns the organic matter placed into the reserve (from the bite and from fuel). The
 /// caller adds the fuel change when recording total assimilation and prior-interval intake
 /// feedback, so fuel moved into the reserve is not counted twice.
+#[cfg(test)]
 pub(super) fn assimilate_food(
     fauna: &mut FaunaCore,
     i: usize,
@@ -2109,7 +2304,31 @@ pub(super) fn assimilate_food(
     yield_fraction: f64,
     digestibility: f64,
 ) -> f64 {
-    let a = &mut fauna.animals[i];
+    let (placed, booked) = assimilate_body(&mut fauna.animals[i], sc, t, yield_fraction, digestibility);
+    let founder = fauna.animals[i].founder;
+    book_assimilated(fauna, founder, &booked);
+    placed
+}
+
+/// What [`assimilate_body`] leaves the ledger to book ([`book_assimilated`]): the N into the
+/// pool and the N it built, the respired overflow and the heat.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Assimilated {
+    n_in: f64,
+    built: f64,
+    respired: f64,
+    heat: f64,
+}
+
+/// ECS-S2: [`assimilate_food`]'s **body side**, on the body alone (digestion runs it in a
+/// component-mode pass): returns what it returns, and what the ledger books.
+pub(super) fn assimilate_body(
+    a: &mut Animal,
+    sc: &SpeciesConfig,
+    t: Taken,
+    yield_fraction: f64,
+    digestibility: f64,
+) -> (f64, Assimilated) {
     let tissue_n = a.mineral;
     // Protein N: the digestible share joins the pool, the rest leaves with the dung.
     let n_in = (digestibility.clamp(0.0, 1.0) * t.mineral).max(0.0);
@@ -2157,10 +2376,15 @@ pub(super) fn assimilate_food(
     let from_fuel = pair_pool_with_fuel(a, sc);
     let built = a.mineral - tissue_n;
 
-    book_pool(fauna, i, n_in, built);
-    book_respired(fauna, respired, Respiration::Digestion);
-    fauna.ledger.heat_out += heat;
-    placed + from_fuel
+    (placed + from_fuel, Assimilated { n_in, built, respired, heat })
+}
+
+/// [`assimilate_body`]'s ledger side, for a body of lineage `founder`: the N-POOL readouts,
+/// the respiration and the heat, in that order.
+pub(super) fn book_assimilated(fauna: &mut FaunaCore, founder: Option<crate::Founder>, s: &Assimilated) {
+    book_assimilated_n(fauna, founder, s.n_in, s.built);
+    book_respired(fauna, s.respired, Respiration::Digestion);
+    fauna.ledger.heat_out += s.heat;
 }
 
 /// [`assimilate_food`] for a bite whose protein is wholly digestible: the per-bite cases'
@@ -2178,8 +2402,8 @@ pub(super) fn take_pool_n(a: &mut Animal, sc: &SpeciesConfig, placed: f64) {
 }
 
 /// The N-POOL diagnostics: N into the pool and N it built, by lineage.
-pub(super) fn book_pool(fauna: &mut FaunaCore, i: usize, absorbed: f64, built: f64) {
-    if let Some(f) = fauna.animals[i].founder {
+pub(super) fn book_assimilated_n(fauna: &mut FaunaCore, founder: Option<crate::Founder>, absorbed: f64, built: f64) {
+    if let Some(f) = founder {
         fauna.ledger.n_absorbed_by_founder[f.index()] += absorbed;
         fauna.ledger.n_built_by_founder[f.index()] += built;
     }

@@ -7,7 +7,14 @@ use super::*;
 /// ground), eggs, growth and the packs. Writes the animals and, through the voiding, the
 /// plant layer's `ground`.
 ///
-/// ECS-S1b: roster mode, except [`heal`] (component mode over `bodies`, split over `threads`).
+/// ECS-S2: the per-body stages run in **component mode**, each over `bodies` (split over
+/// `threads`) with its shared writes applied in id order after: the circadian state, the rain
+/// latch, upkeep, the riders' take, digestion, the N pool, healing, growth, the gut's and the
+/// gut seeds' voids and nursing. The stages that add or remove bodies or reach across a pack
+/// stay in **roster mode**: the terrain, the dens, dispersal, the drop-offs and host seeks and
+/// the pack upkeep. The voids and nursing run before dispersal and the drop-offs (they ran
+/// after), so the component-mode stages are one run: two syncs a tick, a scatter before the
+/// circadian state and a gather after nursing, as before ECS-S2 (heal's).
 pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &World, flora: &mut Flora, threads: usize) -> TickStart {
     bodies.to_roster(fauna);
     // The tick counter moves first, so `fauna.tick` is the tick this step produces — the
@@ -47,23 +54,29 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         // WX4: who is asleep this tick is settled before anything is paid, so the
         // upkeep, the controller stage and the act all read the same answer.
         crate::pack::renew_dens(fauna, &view, flora.config().species(cubarium_voxel_flora::Species::Glowcap));
-        circadian(fauna, &view, &flora.view(), clock_on, daylight);
-        rain_latch(fauna, sky.rain_m_per_s);
-        maintenance(fauna);
-        drain_riders(fauna);
+        // Component mode from here to growth.
+        circadian(fauna, bodies, &view, &flora.view(), clock_on, daylight, threads);
+        rain_latch(fauna, bodies, sky.rain_m_per_s, threads);
+        maintenance(fauna, bodies, threads);
+        drain_riders(fauna, bodies, threads);
         // The minimal gut: the stomach digests into the room upkeep and the rider's
         // take just made.
-        digest(fauna);
-        n_pool_step(fauna);
-        // ECS-S1b's template port: component mode, then back to the roster.
+        digest(fauna, bodies, threads);
+        n_pool_step(fauna, bodies, threads);
         heal(fauna, bodies, threads);
-        bodies.to_roster(fauna);
+        // The dormant eggs are the clutches', not bodies: either mode.
         egg_upkeep(fauna);
-        let matured = grow(fauna);
+        let matured = grow(fauna, bodies, threads);
+        // ECS-S2: the voids and nursing before dispersal and the drop-offs (they were after
+        // them), so they share the component-mode run.
+        void_guts(fauna, bodies, flora, threads);
+        glider::void_gut_seeds(fauna, bodies, flora, threads);
+        // SP-NURSE: mothers nurse their dependent young.
+        crate::nurse::nurse(fauna, bodies, &view, threads);
+        // Roster mode from here: bodies leave, riders step off, packs change.
+        bodies.to_roster(fauna);
         disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);
         drop_off_grown(fauna, &view);
-        void_guts(fauna, flora);
-        glider::void_gut_seeds(fauna, flora);
         // R3: calls, pups' independence, succession and provisioning.
         let pups: Vec<u64> = fauna
             .animals
@@ -78,8 +91,6 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
             .map(|a| a.id)
             .collect();
         crate::pack::upkeep(fauna, &view);
-        // SP-NURSE: mothers nurse their dependent young.
-        crate::nurse::nurse(fauna, &view);
         let independent: Vec<u64> = pups
             .into_iter()
             .filter(|id| {
