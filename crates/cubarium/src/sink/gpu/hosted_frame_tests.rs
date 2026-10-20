@@ -21,6 +21,10 @@ use free_cam::FREE_RING;
 
 const SIZE: (u32, u32) = (96, 64);
 
+/// DIG-PATH-TESTS: frames after digs and pours on the patch path.
+#[path = "hosted_frame_dig_path_tests.rs"]
+mod dig_path;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }

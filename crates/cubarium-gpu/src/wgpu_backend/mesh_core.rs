@@ -425,7 +425,22 @@ fn blas_input(gpu: &Gpu) -> wgpu::BufferUsages {
     let _ = gpu;
     wgpu::BufferUsages::empty()
 }
+// DIG-PATH-TESTS' hook: the blocking waits through [`wait`] on this thread (a test counts the
+// frame path's remesh waiting on none).
+#[cfg(test)]
+thread_local! {
+    static WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The blocking waits [`wait`] made on this thread (tests).
+#[cfg(test)]
+fn waits_here() -> u64 {
+    WAITS.with(std::cell::Cell::get)
+}
+
 fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
+    #[cfg(test)]
+    WAITS.with(|w| w.set(w.get() + 1));
     gpu.device.poll(wgpu::PollType::Wait {
         submission_index: Some(submission),
         timeout: Some(std::time::Duration::from_secs(60)),
@@ -2298,3 +2313,7 @@ mod tests {
 
 #[cfg(test)]
 mod class_tests;
+
+// DIG-PATH's slot reuse and the frame path's unwaited remesh (DIG-PATH-TESTS).
+#[cfg(test)]
+mod dig_path_tests;
