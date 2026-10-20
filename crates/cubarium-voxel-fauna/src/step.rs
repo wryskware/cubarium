@@ -130,6 +130,11 @@ impl Took for () {
         false
     }
 }
+impl<T> Took for Vec<T> {
+    fn took(&self) -> bool {
+        false
+    }
+}
 impl<A, B> Took for (A, B) {
     fn took(&self) -> bool {
         false
@@ -362,6 +367,7 @@ pub(crate) fn read(
         let before = crate::dry::before(fauna);
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
+        fauna.pool_threads = threads.max(1);
         controllers(fauna, &view, flora, senses, &start.sky, threads, None);
         fauna.nest.close();
         if let Some(copy) = before {
@@ -5814,13 +5820,20 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
     fauna.nest.open();
+    // FAUNA-PAR: every parent's eligibility clock first (each reads and writes its own body
+    // only, so this is the interleaved loop's result), then the layers' site queries side by
+    // side on the pool ([`lay_queries`]), then the gestations and layings in body order.
     for i in 0..parents {
-        let (sc, rule) = timed!(BirthEligibility, {
+        timed!(BirthEligibility, {
             let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
             let rule = sc.reproduction;
             advance_eligibility(fauna, i, &sc, &rule);
-            (sc, rule)
         });
+    }
+    let pre = timed!(BirthQuery, lay_queries(fauna, view, flora, parents));
+    for i in 0..parents {
+        let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
+        let rule = sc.reproduction;
         match rule.mode {
             crate::BirthMode::Gestation => {
                 #[cfg(feature = "profile")]
@@ -5829,7 +5842,7 @@ fn reproduce(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, dusk: b
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
-            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule)),
+            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i])),
         }
     }
     fauna.nest.close();
@@ -6537,6 +6550,70 @@ fn lay_held(fauna: &mut Fauna, i: usize, sc: &SpeciesConfig, gate: usize) {
     }
 }
 
+/// FAUNA-PAR: what [`lay`] asks of the plants and the layer about where a clutch goes, before
+/// it writes anything: a larva lineage's goal ([`larva_goal`]), a vine nester's egg site
+/// ([`vine_egg_site`]). Neither reads anything another parent's laying writes (a larva
+/// clutch goes into the larva field, not the clutches a crowd counts).
+#[derive(Clone, Copy, Debug)]
+enum LaySite {
+    Larva(Option<LarvaGoal>),
+    Vine(Option<(cubarium_voxel_flora::Face, Site)>),
+}
+
+/// The query [`lay`] would make for parent `i`, on the layer as it stands; `None` for a
+/// parent that does not make one (or would not reach it: a retry, a hold not met, a wall),
+/// and for a query a cold cache refused (it is made in [`lay`] then).
+fn lay_query(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
+    let a = &fauna.animals[i];
+    let lineage = a.founder?;
+    let sc = body::effective_config(&fauna.config, a);
+    let rule = sc.reproduction;
+    if rule.mode != crate::BirthMode::Eggs || rule.dormant || a.reproduction.retry_ticks > 0 || !rule.hold_met(&a.reproduction) || a.mobility.climb.is_some() {
+        return None;
+    }
+    let phys = fauna.config.founder(lineage);
+    let mut o = crate::own::Own::frozen(fauna, i);
+    let got = if phys.larva.is_some() {
+        LaySite::Larva(larva_goal(&mut o, i, view, flora))
+    } else if phys.egg_site == crate::EggSite::Vine {
+        LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
+    } else {
+        return None;
+    };
+    (!o.bailed()).then_some(got)
+}
+
+/// [`lay_query`] for parents `0..parents`, side by side on the compute pool; in body order.
+fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
+    // The open air the vine and larva queries read, current before they run.
+    let mut seen = [false; Founder::COUNT];
+    for a in &fauna.animals[..parents] {
+        if let Some(f) = a.founder {
+            seen[f.index()] = true;
+        }
+    }
+    for f in Founder::ALL {
+        let phys = *fauna.config.founder(f);
+        if seen[f.index()] && (phys.larva.is_some() || phys.egg_site == crate::EggSite::Vine) {
+            if let Some(flight) = phys.flight {
+                let _ = fauna.open_air(view, &flight);
+            }
+        }
+    }
+    let threads = fauna.pool_threads.max(1);
+    let fz: &Fauna = fauna;
+    let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, BODIES_PER_JOB);
+    if ranges.len() <= 1 {
+        return (0..parents).map(|i| lay_query(fz, i, view, flora)).collect();
+    }
+    let jobs: Vec<crate::par::Job<'_, Vec<Option<LaySite>>>> = ranges
+        .into_iter()
+        .map(|r| -> crate::par::Job<'_, _> { Box::new(move || r.map(|i| lay_query(fz, i, view, flora)).collect()) })
+        .collect();
+    crate::par::run(threads, jobs).into_iter().flatten().collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lay(
     fauna: &mut Fauna,
     i: usize,
@@ -6544,6 +6621,7 @@ fn lay(
     flora: &mut Flora,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
+    pre: Option<LaySite>,
 ) {
     let seed = view.config.seed;
     end_nest_trip(fauna, i, view, flora, rule);
@@ -6590,7 +6668,11 @@ fn lay(
     // LARVA: a larva lineage's clutch goes into the larva field, on the host it is at (the
     // vine face it touches or the vaulttree crown it is in); with none here it keeps it.
     let larva_at = if fauna.config.founder(lineage).larva.is_some() && !rule.dormant {
-        match larva_goal(fauna, i, view, flora) {
+        let goal = match pre {
+            Some(LaySite::Larva(g)) => g,
+            _ => larva_goal(fauna, i, view, flora),
+        };
+        match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
             _ => {
                 lay_held(fauna, i, sc, LAY_SITE);
@@ -6604,7 +6686,10 @@ fn lay(
     // for its hatchling to cling there; `site` becomes the support face below it.
     let egg_site = fauna.config.founder(lineage).egg_site;
     let vine = if egg_site == crate::EggSite::Vine && !rule.dormant && larva_at.is_none() {
-        let found = vine_egg_site(fauna, i, view, flora, sc.body_min);
+        let found = match pre {
+            Some(LaySite::Vine(found)) => found,
+            _ => vine_egg_site(fauna, i, view, flora, sc.body_min),
+        };
         if found.is_none() {
             lay_held(fauna, i, sc, LAY_SITE);
             return;

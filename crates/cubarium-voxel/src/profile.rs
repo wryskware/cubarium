@@ -543,6 +543,7 @@ pub mod rules {
         BirthClutch => "clutch_fate",
         BirthShore => "shore_eggs",
         BirthEligibility => "eligibility",
+        BirthQuery => "lay_query",
         BirthGestate => "gestate",
         BirthLay => "lay",
         BirthHatch => "hatch",

@@ -4746,6 +4746,10 @@ pub struct Fauna {
     /// Session state: not saved.
     #[serde(skip)]
     pub(crate) pressed: FxHashMap<u64, u64>,
+    /// FAUNA-PAR: the compute pool's thread count the tick's read side was given, for the
+    /// births' site queries in its writes ([`step::finish`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) pool_threads: usize,
     /// EDGE: per body, the targets it gave up for pressing and the tick it may try each
     /// again, at most [`WALK_SHUN_SLOTS`]. Session state: not saved.
     #[serde(skip)]
@@ -6042,6 +6046,7 @@ impl Fauna {
             walk_targets: FxHashMap::default(),
             walk_pending: FxHashMap::default(),
             pressed: FxHashMap::default(),
+            pool_threads: 1,
             trapped: FxHashMap::default(),
             drop_plans: FxHashMap::default(),
             wading: FxHashMap::default(),
