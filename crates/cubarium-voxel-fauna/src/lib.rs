@@ -198,6 +198,8 @@ pub(crate) mod flush;
 mod slide_tests;
 #[cfg(test)]
 mod fauna_par_tests;
+#[cfg(test)]
+mod ecs_rules_tests;
 
 use cubarium_voxel::{VoxelView, World};
 use rustc_hash::FxHashMap;
