@@ -5600,3 +5600,116 @@ mod scratch_tests {
         );
     }
 }
+
+/// WATER-FILM (independent tests): the dense reference exchange and the per-column rules
+/// exchange apply the same film retention — films just under, at and just over the rock
+/// and soil depths, on bedrock, rock and soil floors — to rounding.
+#[cfg(test)]
+mod film_tests {
+    use super::{exchange, exchange_dense};
+    use crate::{Command, Config, Material, World};
+
+    /// Rock 1/16, soil 1/8: films around both depths are a few 1/128 steps apart.
+    fn cfg(height: u32) -> Config {
+        Config {
+            width: 24,
+            depth: 2,
+            height,
+            voxel_m: 1.0,
+            seed: 7,
+            free_flow_deadband: 1.0 / (1u64 << 20) as f64,
+            free_transfer_cap: 0.0,
+            film_retention_rock_m: 0.0625,
+            film_retention_soil_m: 0.125,
+            water_sleep: crate::WaterSleep {
+                enabled: false,
+                ..crate::WaterSleep::default()
+            },
+            ..Config::default()
+        }
+    }
+
+    /// Floors at `base + (x % 3)` (bedrock when that is row 0), soil on even columns and
+    /// rock on odd ones; films from 1/128 under rock's depth to 1/128 over soil's, and a
+    /// deep column every 8 that feeds the films beside it.
+    fn films(height: u32, base: u32) -> World {
+        let mut w = World::empty(cfg(height));
+        let step = 1.0 / 128.0;
+        let amounts: [f64; 8] = [
+            0.0625 - step,
+            0.0625,
+            0.0625 + step,
+            0.125 - step,
+            0.125,
+            0.125 + step,
+            0.0,
+            2.5,
+        ];
+        for z in 0..2u32 {
+            for x in 0..24i64 {
+                let floor = base + (x % 3) as u32;
+                for y in 1..=floor {
+                    let m = if y == floor && x % 2 == 0 {
+                        Material::Soil
+                    } else {
+                        Material::Rock
+                    };
+                    w.apply(Command::SetMaterial {
+                        x,
+                        y,
+                        z,
+                        material: m,
+                    });
+                }
+                let mut left = amounts[(x as usize + 3 * z as usize) % 8];
+                let mut y = floor + 1;
+                while left > 0.0 {
+                    let got = w.apply(Command::AddWater {
+                        x,
+                        y,
+                        z,
+                        volume_m3: left.min(1.0),
+                    });
+                    left -= got;
+                    y += 1;
+                }
+            }
+        }
+        w
+    }
+
+    /// The two exchanges stay within 1e-9 of each other for 150 substeps (the precedent's
+    /// rounding bound, `the_rules_exchange_follows_the_dense_path_within_rounding`), in a
+    /// one-word world and in one 136 rows tall with the floors at rows 126–128, so films and
+    /// their floors straddle the word boundary; and the films really traded (the comparison
+    /// is not between two still worlds).
+    #[test]
+    fn the_dense_and_rules_exchanges_retain_films_alike() {
+        for (height, base) in [(8u32, 0u32), (136, 126)] {
+            let mut rules = films(height, base);
+            let mut reference = rules.clone();
+            let start = rules.free.clone();
+            for step in 0..150 {
+                exchange(&mut rules, 1);
+                exchange_dense(&mut reference);
+                let worst = rules
+                    .free
+                    .iter()
+                    .zip(&reference.free)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst <= 1e-9,
+                    "height {height} step {step}: the paths differ by {worst}"
+                );
+            }
+            let moved = rules
+                .free
+                .iter()
+                .zip(&start)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(moved > 20, "height {height}: only {moved} cells changed");
+        }
+    }
+}
