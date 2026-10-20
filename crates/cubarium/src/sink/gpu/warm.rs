@@ -108,15 +108,68 @@ thread_local! {
 /// [`stop`] was called: no further phase starts.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+/// The fallback warm-ups' threads (ASTRA R1: the hardware sun's, started by
+/// [`hardware_sun_for`] for a core no warm-up covered), for [`stop`] to join. Admission
+/// ([`spawn_fallback`]) holds this lock while it looks at [`STOPPING`] and starts the thread,
+/// so none starts after stop has taken the list.
+static FALLBACKS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static FAIL_FALLBACK_SPAWN: AtomicBool = AtomicBool::new(false);
+
+/// Start `build` on a fallback warm-up thread named `name` that [`stop`] joins. False, and
+/// nothing runs, once stop has begun; false after calling `spawn_failed` when the thread
+/// could not be started (the caller gives up what it claimed for the build there).
+#[cfg_attr(not(any(feature = "rtx", test)), allow(dead_code))]
+fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_failed: impl FnOnce(&std::io::Error)) -> bool {
+    let mut threads = FALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    if STOPPING.load(Ordering::SeqCst) {
+        return false;
+    }
+    threads.retain(|t| !t.is_finished());
+    #[cfg(test)]
+    let spawned = if FAIL_FALLBACK_SPAWN.load(Ordering::SeqCst) {
+        Err(std::io::Error::other("injected spawn failure"))
+    } else {
+        std::thread::Builder::new().name(name.into()).spawn(build)
+    };
+    #[cfg(not(test))]
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(build);
+    match spawned {
+        Ok(t) => {
+            threads.push(t);
+            true
+        }
+        Err(e) => {
+            spawn_failed(&e);
+            false
+        }
+    }
+}
+
 /// Stop the warm-up and join its thread: a phase being compiled is finished first (a
 /// pipeline compile cannot be interrupted, and a process that exits with one in the driver
-/// can crash on the way out), none is started after. For the app's unload.
+/// can crash on the way out), none is started after. The fallback warm-ups are joined too
+/// (ASTRA R1), all before the stores are cleared, so none fills them again afterwards. For
+/// the app's unload.
 pub fn stop() {
+    stop_then(clear_stores);
+}
+
+/// [`stop`], with `clear` run once every warm-up thread has been joined.
+fn stop_then(clear: impl FnOnce()) {
     STOPPING.store(true, Ordering::SeqCst);
     let thread = THREAD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(t) = thread {
         let _ = t.join();
     }
+    let fallbacks = std::mem::take(&mut *FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()));
+    for t in fallbacks {
+        let _ = t.join();
+    }
+    clear();
+}
+
+fn clear_stores() {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
     core.ready.clear();
@@ -458,13 +511,21 @@ pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines) -> Option<R
         }
     }
     if claim_hardware_sun(gpu, mesh) {
-        let (gpu, mesh) = (gpu.clone(), mesh.clone());
-        let spawned = std::thread::Builder::new().name("cubarium-rtx-warm".into()).spawn(move || {
-            lower_priority();
-            build_hardware_sun(&gpu, &mesh);
-        });
-        if let Err(e) = spawned {
-            eprintln!("cubarium free camera: no hardware sun warm-up thread ({e}); the sun stays marched");
+        let (theirs, built) = ((gpu.clone(), mesh.clone()), mesh.clone());
+        let started = spawn_fallback(
+            "cubarium-rtx-warm",
+            move || {
+                lower_priority();
+                build_hardware_sun(&theirs.0, &theirs.1);
+            },
+            |e| eprintln!("cubarium free camera: no hardware sun warm-up thread ({e}); the sun stays marched"),
+        );
+        if !started {
+            // Not started (stopping, or no thread): the claim is given up as failed, so the
+            // key is never left `building` and the sun stays marched.
+            let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+            store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(&built)));
+            store.failed.push((gpu.id(), built));
         }
     }
     None
@@ -527,6 +588,45 @@ pub(crate) mod warm_tests;
 #[cfg(test)]
 mod completion_tests {
     use super::*;
+
+    /// ASTRA R1: **stop joins a fallback warm-up before it clears the stores, and admits none
+    /// after**; a fallback whose thread cannot start hands its claim back through the caller
+    /// and leaves no thread. A fallback held mid-build by a channel: stop's clearing does not
+    /// run while it is held, and when it runs it sees the build finished. Rejects a fallback
+    /// thread nobody joins (the clearing would run at once and a late build refill the stores)
+    /// and one admitted after stop.
+    #[test]
+    fn stop_joins_a_fallback_warm_up_before_clearing_and_admits_none_after() {
+        use std::sync::mpsc;
+        FAIL_FALLBACK_SPAWN.store(true, Ordering::SeqCst);
+        let mut gave_up = false;
+        assert!(!spawn_fallback("fallback-unstarted", || panic!("an unstarted fallback ran"), |_| gave_up = true));
+        FAIL_FALLBACK_SPAWN.store(false, Ordering::SeqCst);
+        assert!(gave_up, "a failed spawn did not hand its claim back");
+        assert!(FALLBACKS.lock().unwrap().is_empty(), "a failed spawn left a thread");
+
+        let (release, held) = mpsc::channel::<()>();
+        let built = Arc::new(AtomicBool::new(false));
+        let b = built.clone();
+        assert!(spawn_fallback(
+            "fallback-held",
+            move || {
+                held.recv().unwrap();
+                b.store(true, Ordering::SeqCst);
+            },
+            |e| panic!("{e}")
+        ));
+        let (cleared, clearing) = mpsc::channel::<bool>();
+        let seen = built.clone();
+        let stopper = std::thread::spawn(move || stop_then(|| cleared.send(seen.load(Ordering::SeqCst)).unwrap()));
+        assert!(clearing.recv_timeout(Duration::from_millis(200)).is_err(), "the stores were cleared with the fallback mid-build");
+        release.send(()).unwrap();
+        assert_eq!(clearing.recv_timeout(Duration::from_secs(10)), Ok(true), "the stores were cleared before the fallback's build ended");
+        stopper.join().unwrap();
+        assert!(!spawn_fallback("fallback-late", || panic!("a fallback started after stop"), |e| panic!("{e}")), "admitted after stop");
+        assert!(FALLBACKS.lock().unwrap().is_empty());
+        STOPPING.store(false, Ordering::SeqCst);
+    }
     #[test]
     fn failed_warmup_releases_the_first_live_world_waiter() {
         FAIL_WORKER.with(|flag| flag.set(true));

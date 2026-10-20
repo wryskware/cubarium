@@ -426,3 +426,107 @@ fn release_core_frees_only_its_own_claim_and_the_core_is_built_afresh() {
     assert_eq!(stage_of(&layout, &twin), "missing");
     drop(guard);
 }
+
+// --- ASTRA D4: the pick under the cursor read with its frame ------------------------------------
+
+/// **A free frame's pick is read in the frame's own submission and handed over with it,
+/// waiting on nothing.** Two views drawn by the synchronous path give the reference texels at
+/// the cursor (`free_surface_at`, the tools' read). Then through one flight, each frame
+/// submitted with a probe at the cursor: the submits issue no blocking wait, no pick is handed
+/// over before its frame, and after the frames are handed over the picks come in order, each
+/// with its own frame's tag and camera and the reference texel of its own view. A pick read
+/// between frames (`free_probe`, the pointer moved, nothing redrawn) issues no wait either and
+/// reads the last frame's surface there. Rejects a pick of another frame's view, picks ahead
+/// of their frames, and a pick that waits for the GPU.
+#[test]
+fn a_free_frames_pick_is_read_with_it_and_handed_over_with_it_without_waiting() {
+    use free_cam::ProbeAt;
+    let _queues = preview_queues();
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let world = terrain(&c);
+    stage(&mut sink, &world);
+    let cams: Vec<CoreCamera> = [20.0f32, 160.0].iter().map(|&yaw| CoreCamera::perspective([16.0, 3.0, 8.0], yaw, 35.0, free_cam::FOV_Y_DEG, 30.0)).collect();
+    let (at, other) = ((48u32, 32u32), (20u32, 50u32));
+    let refs: Vec<_> = cams
+        .iter()
+        .enumerate()
+        .map(|(i, cam)| {
+            sink.free_frame(&cam.view(SIZE), look(), SIZE, i == 0).unwrap();
+            (sink.free_surface_at(at.0, at.1).unwrap(), sink.free_surface_at(other.0, other.1).unwrap())
+        })
+        .collect();
+    assert!(refs[0].0.is_some() && refs[1].0.is_some() && refs[0].0 != refs[1].0, "the fixture: both views meet different terrain at the cursor ({refs:?})");
+
+    let mut flight = FreeFlight::<usize>::default();
+    let waits = sink.gpu.waits();
+    for (i, cam) in cams.iter().enumerate() {
+        flight.set_probe(Some(ProbeAt { at, radius: 0.0, cam: *cam, size: SIZE }));
+        let sub = sink.free_submit(&mut flight, &cam.view(SIZE), look(), SIZE, false, i).unwrap();
+        assert!(sub.submitted && sub.probed, "frame {i}: {sub:?}");
+    }
+    let mut picks = Vec::new();
+    sink.free_picks(&mut flight, |tag, p, hit| picks.push((tag, p, hit))).unwrap();
+    assert!(picks.is_empty(), "picks handed over before their frames: {picks:?}");
+    assert_eq!(sink.gpu.waits(), waits, "submitting frames with their picks waited for the GPU");
+    sink.free_poll(&mut flight, true, |_, _, _, _| {}).unwrap();
+    sink.free_picks(&mut flight, |tag, p, hit| picks.push((tag, p, hit))).unwrap();
+    assert_eq!(picks.len(), 2, "one pick a frame: {picks:?}");
+    for (i, (tag, p, hit)) in picks.iter().enumerate() {
+        assert_eq!((*tag, p.cam, p.at), (i as u64, cams[i], at), "pick {i} names another frame");
+        assert_eq!(*hit, refs[i].0, "pick {i} is not its own view's texel");
+    }
+
+    let waits = sink.gpu.waits();
+    assert!(sink.free_probe(&mut flight, ProbeAt { at: other, radius: 0.0, cam: cams[1], size: SIZE }).unwrap());
+    assert_eq!(sink.gpu.waits(), waits, "a pick between frames waited for the GPU");
+    sink.gpu.wait(None, Duration::from_secs(10)).unwrap();
+    let mut between = Vec::new();
+    sink.free_picks(&mut flight, |tag, p, hit| between.push((tag, p.at, hit))).unwrap();
+    assert_eq!(between, vec![(1, other, refs[1].1)], "the pick between frames reads the last frame's surface");
+}
+
+/// **Hovering over the world while the free camera turns waits on no GPU work** through the
+/// hosted presenter: after the first pick arrives, ten turns of the camera with the pointer
+/// held draw new frames, the pick keeps arriving at the pointer, and the device's blocking
+/// waits do not grow. Rejects a presenter that picks synchronously after each frame (ASTRA D4).
+#[test]
+fn hovering_while_the_free_camera_turns_waits_on_no_gpu_work() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let world = terrain(&c);
+    let host = host("hover");
+    let (flora, fauna) = bare();
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = SunPath::March);
+    let at = (48u32, 32u32);
+    host.free_set_pointer(Some(at), 2.0);
+    until(&host, Duration::from_secs(90), "the first pick", || {
+        while host.take_frame().is_some() {}
+        host.free_pick().filter(|p| p.hit.is_some())
+    });
+    let waits = || host.shared.sink.lock().unwrap().as_ref().map(|st| st.sink.gpu.waits()).unwrap();
+    let before = waits();
+    let mut frames = 0;
+    for _ in 0..10 {
+        host.free_orbit(9.0, 0.0);
+        until(&host, Duration::from_secs(10), "a frame of the turned camera", || host.take_frame());
+        frames += 1;
+    }
+    let after = waits();
+    let pick = host.free_pick().expect("the pick under the held pointer");
+    assert_eq!(pick.at, at);
+    assert_eq!(after - before, 0, "{} blocking GPU waits over {frames} hovered frames", after - before);
+    host.set_free(false);
+}
+
+// ASTRA-RENDER-TESTS-1: D4 picks paired with their frames (independent pass).
+#[path = "hosted_pick_tests.rs"]
+mod pick_tests;

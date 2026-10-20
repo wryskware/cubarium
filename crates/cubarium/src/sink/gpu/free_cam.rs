@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use cubarium_gpu::wgpu_backend::TexelProbe;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, StreamLook, TileBox};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
@@ -302,6 +303,20 @@ pub struct FreeFrame {
 /// frame of latency.
 pub const FREE_RING: usize = 2;
 
+/// Picks read back at once (ASTRA D4): one with each frame in flight and two between frames.
+const PROBE_SLOTS: usize = FREE_RING + 2;
+
+/// What a free frame's pick reads (ASTRA D4): the picture pixel under the cursor, the pick
+/// radius, and the camera and picture size the frame is drawn with, handed back with the
+/// surface texel ([`VoxelGpuSink::free_picks`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProbeAt {
+    pub at: (u32, u32),
+    pub radius: f32,
+    pub cam: CoreCamera,
+    pub size: (u32, u32),
+}
+
 /// The free camera's frames in flight (APP-FRAME): an asynchronous read-back ring at the
 /// picture's size, each frame's `M` (what the caller hands over with it), and the GPU
 /// work of the last upload-only walk frame.
@@ -316,11 +331,34 @@ pub struct FreeFlight<M> {
     /// The content version the render core's bricks were brought to by this flight's
     /// uploads (`None`: unknown, the next upload rebuilds them whole).
     bricks_at: Option<u64>,
+    /// ASTRA D4: where each frame submitted from now on reads its surface texel (the pick
+    /// under the cursor), in the frame's own submission; the probes in flight (each with its
+    /// frame's tag), those read back whose frame is not handed over yet, and the newest tag
+    /// handed over. Each probe also carries its serial: those below `pick_floor` were
+    /// forgotten ([`FreeFlight::forget_picks`]) and hand nothing back.
+    probe: Option<ProbeAt>,
+    probes: Option<TexelProbe<(u64, u64, ProbeAt)>>,
+    picked: VecDeque<(u64, ProbeAt, Option<SurfaceHit>)>,
+    delivered: Option<u64>,
+    probe_serial: u64,
+    pick_floor: u64,
 }
 
 impl<M> Default for FreeFlight<M> {
     fn default() -> Self {
-        Self { ring: None, flight: VecDeque::new(), next: 0, upload_done: None, bricks_at: None }
+        Self {
+            ring: None,
+            flight: VecDeque::new(),
+            next: 0,
+            upload_done: None,
+            bricks_at: None,
+            probe: None,
+            probes: None,
+            picked: VecDeque::new(),
+            delivered: None,
+            probe_serial: 0,
+            pick_floor: 0,
+        }
     }
 }
 
@@ -340,6 +378,18 @@ impl<M> FreeFlight<M> {
     pub fn forget_uploads(&mut self) {
         self.bricks_at = None;
     }
+
+    /// Where the frames submitted from now on read their pick (`None`: no pick).
+    pub fn set_probe(&mut self, probe: Option<ProbeAt>) {
+        self.probe = probe;
+    }
+
+    /// Forget every pick taken so far, in flight or read back: none of them is handed back
+    /// (the pointer left the picture or was cleared, so their positions are stale).
+    pub fn forget_picks(&mut self) {
+        self.pick_floor = self.probe_serial;
+        self.picked.clear();
+    }
 }
 
 /// What [`VoxelGpuSink::free_submit`] did.
@@ -355,6 +405,8 @@ pub struct FreeSubmit {
     /// The bricks the core rebuilt: `Some(tiles)` patched, `None` the whole world, or no
     /// rebuild (`Some(0)`).
     pub tiles: Option<usize>,
+    /// The frame carries the pick at [`FreeFlight::set_probe`]'s pixel (ASTRA D4).
+    pub probed: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
 }
@@ -512,9 +564,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
         let texture = core.resolved().context("the render core resolved nothing")?;
         let tag = flight.next;
-        if !flight.ring.as_mut().unwrap().0.submit(&self.gpu, encoder, texture, tag)? {
+        // ASTRA D4: the pick under the cursor read in this frame's own submission.
+        let probed = match flight.probe {
+            Some(p) if p.size == size => {
+                let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
+                flight.probe_serial += 1;
+                core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+            }
+            _ => false,
+        };
+        let sent = flight.ring.as_mut().unwrap().0.submit(&self.gpu, encoder, texture, tag);
+        if let Some(probes) = &mut flight.probes {
+            if matches!(sent, Ok(true)) { probes.arm() } else { probes.discard_recorded() }
+        }
+        if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
+        out.probed = probed;
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
@@ -535,7 +601,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let gpu = self.gpu.clone();
         let mut core = self.core.as_mut().map(|(c, _)| c);
         let pending = &mut flight.flight;
+        let delivered = &mut flight.delivered;
         let mut each = |tag: u64, rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>| {
+            *delivered = Some(tag);
             let mesh = pending.front().is_some_and(|f| f.2);
             let times = core.as_deref_mut().and_then(|c| c.timed_retired(&gpu, mesh));
             while let Some((t, at, _, meta)) = pending.pop_front() {
@@ -555,11 +623,60 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         flight.flight.clear();
         flight.ring = None;
         flight.bricks_at = None;
+        if let Some(p) = &mut flight.probes {
+            p.clear();
+        }
+        flight.picked.clear();
         Ok(())
     }
 
+    /// ASTRA D4: read the pick at `p` from the last free frame submitted (its camera and size
+    /// must be `p`'s), between frames, waiting on nothing; [`Self::free_picks`] hands it back
+    /// once that frame is handed over. False when nothing was read (no frame of `p.size`
+    /// submitted yet, or every probe slot in flight).
+    pub fn free_probe<M>(&mut self, flight: &mut FreeFlight<M>, p: ProbeAt) -> Result<bool> {
+        let Some(tag) = flight.next.checked_sub(1) else { return Ok(false) };
+        if flight.ring.as_ref().is_none_or(|(_, s)| *s != p.size) {
+            return Ok(false);
+        }
+        let Some(surface) = self.core.as_ref().and_then(|(c, _)| c.surface_texture()) else { return Ok(false) };
+        let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
+        let mut encoder = self.gpu.encoder("free camera pick");
+        flight.probe_serial += 1;
+        if !probes.record(&mut encoder, surface, p.at, (tag, flight.probe_serial - 1, p)) {
+            return Ok(false);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        probes.arm();
+        Ok(true)
+    }
+
+    /// ASTRA D4: hand back the picks read whose frame has been handed over by
+    /// [`Self::free_poll`], oldest first: the frame's tag, what was read, the surface there
+    /// (`None`: sky). Never waits.
+    pub fn free_picks<M>(&mut self, flight: &mut FreeFlight<M>, mut done: impl FnMut(u64, ProbeAt, Option<SurfaceHit>)) -> Result<usize> {
+        if let Some(probes) = &mut flight.probes {
+            let (picked, floor) = (&mut flight.picked, flight.pick_floor);
+            probes.poll(&self.gpu, |(tag, serial, p), b| {
+                if serial < floor {
+                    return;
+                }
+                let word = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
+                picked.push_back((tag, p, SurfaceHit::decode([word(0), word(1), word(2), word(3)])));
+            })?;
+        }
+        let mut n = 0;
+        while flight.picked.front().is_some_and(|f| flight.delivered.is_some_and(|d| f.0 <= d)) {
+            let (tag, p, hit) = flight.picked.pop_front().unwrap();
+            done(tag, p, hit);
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// The render core's surface texel at picture pixel `(x, y)` of the last free frame
-    /// submitted, decoded (`None`: sky, off the picture, or no free frame drawn yet).
+    /// submitted, decoded (`None`: sky, off the picture, or no free frame drawn yet). Waits
+    /// for the GPU: the tools' path; the app picks through [`FreeFlight::set_probe`] (ASTRA D4).
     pub fn free_surface_at(&self, x: u32, y: u32) -> Result<Option<SurfaceHit>> {
         let Some((core, _)) = &self.core else { return Ok(None) };
         Ok(core.read_surface_at(&self.gpu, x, y)?.and_then(SurfaceHit::decode))
