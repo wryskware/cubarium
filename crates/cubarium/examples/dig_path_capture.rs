@@ -86,15 +86,18 @@ fn stage_snap(sink: &mut VoxelGpuSink, copier: &mut SnapshotCopier, snap: &mut P
 const PACK_WAIT: Duration = Duration::from_secs(20);
 const SKY_WAIT: Duration = Duration::from_secs(180);
 
+/// A fresh renderer staged until its sky plane is current: baked whole (SKY-BAKE-LOCAL keeps
+/// only whole bakes for a terrain that comes back, never the live renderer's local re-bakes), so
+/// it gets [`SKY_WAIT`].
 fn stage_live(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + SKY_WAIT;
     loop {
         let ok = sink.stage_world(sim.world(), sim.flora(), sim.fauna());
         if ok && !sink.light_pending() {
             break;
         }
         if Instant::now() > deadline {
-            bail!("the fresh renderer's pack did not land in 20 s");
+            bail!("the fresh renderer's pack and sky plane did not land in {} s", SKY_WAIT.as_secs());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
