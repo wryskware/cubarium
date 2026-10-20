@@ -194,8 +194,9 @@ fn main() -> Result<()> {
         }
         // The picture after the dig, four ways, against a fresh renderer of the same world.
         let mut mine = Vec::new();
-        for (v, l) in [(&uncut, mesh), (&uncut, ray), (&cut, mesh), (&cut, ray)] {
-            mine.push(live.free_frame(v, l, size, false)?.rgba);
+        for (i, (v, l)) in [(&uncut, mesh), (&uncut, ray), (&cut, mesh), (&cut, ray)].into_iter().enumerate() {
+            // The first carries any pack staged since the dig frame (the sky plane's).
+            mine.push(live.free_frame(v, l, size, i == 0)?.rgba);
         }
         let sky = live.free_core_state().map_or((0, 0), |s| s.1);
         let mut fresh = sink(&cfg, proj)?;
