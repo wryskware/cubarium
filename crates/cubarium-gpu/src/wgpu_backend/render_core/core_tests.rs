@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use super::camera::{CoreCamera, CoreView, PITCH_MAX, PITCH_MIN, Vec3, ZOOM_MAX, ZOOM_MIN};
-use super::{Antialias, CoreLook, RenderCore, TileBox};
+use super::{Antialias, CoreLook, HazeRule, RenderCore, SkyLook, TileBox};
 use crate::target::Headless;
 use crate::voxel::{
     PART_ANIMAL_INTERIM, PART_CROWN, PART_CROWN_HEART, PART_FLOOR_MARK, PART_LOG, PART_SPROUT,
@@ -314,8 +314,13 @@ impl Rig {
         self.r.force_look_for_test(crate::weather::noon(&p));
         self.target.draw(&self.gpu, &mut self.r, ()).expect("walk frame");
     }
+    /// The core alone: these tests read the core's own picture, so the sky passes (on by
+    /// default since RC-SKY, with their own tests) stay off, and haze keeps the rule the
+    /// fixtures were built on (today's, by world z; RC-SKY's by-distance rule thins the grain).
     fn core(&self) -> RenderCore {
-        RenderCore::new(&self.gpu, &self.r).expect("render core")
+        let mut core = RenderCore::new(&self.gpu, &self.r).expect("render core");
+        core.set_sky(SkyLook { on: false, haze: HazeRule::WorldZ, ..SkyLook::default() });
+        core
     }
     fn shot(&self, core: &mut RenderCore, view: &CoreView, look: CoreLook) -> Shot {
         let (rgba, _) = core.render(&self.gpu, &self.r, view, look, PIC).expect("core frame");
