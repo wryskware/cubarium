@@ -77,6 +77,7 @@ use bevy_ecs::system::{NonSendMarker, ScheduleSystem};
 use bevy_tasks::{ComputeTaskPool, TaskPoolBuilder};
 
 use cubarium_voxel::water;
+use cubarium_voxel_colony::ColonyParam;
 use cubarium_voxel_fauna::{Fauna, FaunaParam, Senses};
 use cubarium_voxel_flora::Flora;
 
@@ -349,6 +350,12 @@ pub enum TickPhase {
     /// [`Flora::step`]. On the overlapped tick: the plant step's and the animal tick's
     /// starts and their reads, side by side — not the whole plant step.
     Flora,
+    /// ECS-S9: the colony pass ([`cubarium_voxel_colony`]), after the animals' reads (the
+    /// controllers' decisions) and before their act, so a colonist's job can set its held
+    /// actions. On the overlapped tick it sits between [`TickPhase::Flora`] and
+    /// [`TickPhase::Fauna`] (inline at the same point at one thread); on the other schedules
+    /// it is inside [`TickPhase::Fauna`], between the animals' reads and their writes.
+    Colony,
     /// [`Fauna::step`]. On the overlapped tick: the rest of the plant step, then the
     /// animals' writes.
     Fauna,
@@ -363,6 +370,13 @@ pub enum TickPhase {
     /// before the next one, which is the only point at which the three layers agree.
     Sample,
 }
+
+/// The overlapped tick's water leg itself, inside [`TickPhase::Water`]: a host's hook in that
+/// phase that must see the live world's water as the leg left it orders `.after(WaterLeg)`
+/// (left unordered, it may run before the leg puts the lent water back). ECS-S9: adding the
+/// colony pass changed which way the executor broke that tie, and a test relied on it.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WaterLeg;
 
 /// The label of the tick schedule.
 #[derive(ScheduleLabel, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -464,7 +478,12 @@ impl Sim {
         }
         // ECS-S1b: the animal layer's world is the Sim's world.
         let mut fauna = fauna;
+        // ECS-S9: the colony layer's resources and save codec (reading a load's colony state).
+        cubarium_voxel_colony::install(&mut fauna)
+            .unwrap_or_else(|e| panic!("the animal layer's colony state does not read: {e:#}"));
         let ecs = fauna.ecs_mut();
+        // The animal tick between its parts (every schedule splits it round the colony pass).
+        ecs.init_resource::<BioStage>();
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);
@@ -510,7 +529,7 @@ impl Sim {
                 .in_set(TickPhase::Water),
         );
         tick.add_systems(sys_flora.in_set(TickPhase::Flora));
-        tick.add_systems(sys_fauna.in_set(TickPhase::Fauna));
+        add_fauna_split(&mut tick);
         tick.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
         tick.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(tick);
@@ -539,18 +558,24 @@ impl Sim {
             (
                 TickPhase::Begin,
                 TickPhase::Flora,
+                TickPhase::Colony,
                 TickPhase::Fauna,
                 TickPhase::Settle,
             )
                 .chain(),
         );
         overlap.add_systems((sys_begin, sys_read_copy).chain().in_set(TickPhase::Begin));
-        overlap.add_systems(sys_water_leg.in_set(TickPhase::Water));
+        overlap.add_systems(sys_water_leg.in_set(TickPhase::Water).in_set(WaterLeg));
         overlap.add_systems(
             (sys_bio_begin, sys_bio_reads)
                 .chain()
                 .run_if(copied_overlap)
                 .in_set(TickPhase::Flora),
+        );
+        overlap.add_systems(
+            cubarium_voxel_colony::sys_colony
+                .run_if(copied_overlap)
+                .in_set(TickPhase::Colony),
         );
         overlap.add_systems(
             sys_bio_finish
@@ -567,14 +592,14 @@ impl Sim {
         overlap.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(overlap);
 
-        // The static arena: the same `sys_fauna` and `sys_advance`, with no `Begin`, no
+        // The static arena: the same split fauna tick and `sys_advance`, with no `Begin`, no
         // `Water` and no `Flora`. Nothing in the skipped legs is a rule of the fauna tick,
         // so an animal cannot tell which schedule stepped it except that the world around
         // it never moved.
         let mut stat = Schedule::new(StaticTick);
         stat.set_executor(SingleThreadedExecutor::new());
         stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Advance, TickPhase::Sample).chain());
-        stat.add_systems(sys_fauna_static.in_set(TickPhase::Fauna));
+        add_fauna_split(&mut stat);
         stat.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
         stat.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(stat);
@@ -593,7 +618,7 @@ impl Sim {
                 .chain(),
         );
         frozen.add_systems(sys_flora.in_set(TickPhase::Flora));
-        frozen.add_systems(sys_fauna_static.in_set(TickPhase::Fauna));
+        add_fauna_split(&mut frozen);
         frozen.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
         frozen.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(frozen);
@@ -747,12 +772,19 @@ impl Sim {
 
     /// Force one **static arena** tick whatever the mode: no `Begin`, `Water` or `Flora`
     /// leg, just the fauna leg and the clock. This is the static schedule's own system
-    /// ([`sys_fauna_static`], the live [`sys_fauna`] with the arena's [`SenseField`]
+    /// (the split fauna tick, `add_fauna_split`, with the arena's [`SenseField`]
     /// threaded through), so a static episode uses the production fauna path with the
     /// field its construction settled.
     pub fn step_static(&mut self) {
         self.fauna.reconcile();
         self.fauna.ecs_mut().run_schedule(StaticTick);
+    }
+
+    /// **Dev op (ECS-S9): make body `id` a colonist** of the placeholder colony
+    /// ([`cubarium_voxel_colony::make_colonist`]): a standing founder body, which keeps its
+    /// lineage's body and rules. Between ticks only.
+    pub fn make_colonist(&mut self, id: u64) -> Result<(), String> {
+        cubarium_voxel_colony::make_colonist(&mut self.fauna, id)
     }
 
     /// Which schedule [`Sim::step`] runs.
@@ -1040,41 +1072,44 @@ fn sys_flora(mut w: ResMut<VoxelWorld>, mut flora: ResMut<FloraLayer>, config: R
 /// [`Fauna::step_with_senses`], so the field updates at its own cadence from the living
 /// flora before any controller samples it. Without one it is
 /// [`Fauna::step_with`], byte for byte the senses-free path this system always was.
-fn sys_fauna(
+/// ECS-S9: the animal tick on the chained, static and frozen-water schedules, split round the
+/// colony pass: [`sys_fauna_reads`] (the start and the read side), [`TickPhase::Colony`], then
+/// [`sys_fauna_finish`] (the writes). The three parts in that order are the whole
+/// `Fauna::step_with_senses` (`step_with` with no senses), so nothing moves.
+fn add_fauna_split(schedule: &mut Schedule) {
+    schedule.configure_sets(
+        TickPhase::Colony
+            .in_set(TickPhase::Fauna)
+            .after(sys_fauna_reads)
+            .before(sys_fauna_finish),
+    );
+    schedule.add_systems((sys_fauna_reads, sys_fauna_finish).chain().in_set(TickPhase::Fauna));
+    schedule.add_systems(cubarium_voxel_colony::sys_colony.in_set(TickPhase::Colony));
+}
+
+fn sys_fauna_reads(
     w: Res<VoxelWorld>,
     mut flora: ResMut<FloraLayer>,
     mut fauna: FaunaParam,
+    mut stage: ResMut<BioStage>,
     config: Res<SimConfig>,
     mut senses: Option<ResMut<SenseField>>,
 ) {
-    match senses.as_deref_mut() {
-        Some(s) => fauna.step_with_senses(&w.0, &mut flora.0, config.threads, &mut s.0),
-        None => fauna.step_with(&w.0, &mut flora.0, config.threads),
-    }
+    let tick = fauna.begin_tick(&w.0, &mut flora.0, config.threads);
+    fauna.read_tick(&tick, &w.0, &flora.0, senses.as_deref_mut().map(|s| &mut s.0), config.threads);
+    stage.animal = Some(tick);
 }
 
-/// The **static arena's** fauna leg: [`Fauna::step_with_senses`] with the arena's own
-/// [`SenseField`], so the controller stage samples the settled litter field its builder
-/// prepared. The live schedule's [`sys_fauna`] is unchanged and senses-free — the field
-/// is per-arena state, and this one system is the documented mechanism that passes it
-/// into the tick (`design/voxel-senses-phase1-plan.md`, "Frozen arena contract"). A
-/// static schedule without a field runs senses-free, exactly like the live path.
-fn sys_fauna_static(
+fn sys_fauna_finish(
     w: Res<VoxelWorld>,
     mut flora: ResMut<FloraLayer>,
     mut fauna: FaunaParam,
-    config: Res<SimConfig>,
-    mut senses: Option<ResMut<SenseField>>,
+    mut stage: ResMut<BioStage>,
 ) {
-    match senses.as_deref_mut() {
-        Some(s) => fauna.step_with_senses(&w.0, &mut flora.0, config.threads, &mut s.0),
-        None => fauna.step_with(&w.0, &mut flora.0, config.threads),
-    }
+    let tick = stage.animal.take().expect("the animal tick's reads ran this tick");
+    fauna.finish_tick(tick, &w.0, &mut flora.0);
 }
 
-/// ECS-S1b: **the animals' barrier**, after the fauna leg: spawn and despawn the bodies'
-/// entities to match the roster and leave the roster and the components equal
-/// (`cubarium_voxel_fauna::ecs::settle`). Exclusive, at a point nothing runs beside.
 fn sys_fauna_settle(world: &mut World) {
     cubarium_voxel_fauna::ecs::settle(world);
 }
@@ -1102,6 +1137,7 @@ fn serial_bio(
     fauna: &mut FaunaParam,
     pending: &mut PendingDrink,
     mut senses: Option<ResMut<SenseField>>,
+    colony: &mut ColonyParam,
 ) {
     let mut plant = flora.0.begin_planned_clocked(world, 1);
     let animal = fauna.begin_tick(world, &mut flora.0, 1);
@@ -1115,6 +1151,8 @@ fn serial_bio(
         senses.as_deref_mut().map(|s| &mut s.0),
         1,
     );
+    // ECS-S9: the colony pass, where `TickPhase::Colony` puts it on the other schedules.
+    colony.step();
     if let Some(step) = plant.as_mut() {
         flora.0.plan_drink(step, world, 1);
     }
@@ -1136,9 +1174,10 @@ fn sys_read_copy(
     mut pending: ResMut<PendingDrink>,
     senses: Option<ResMut<SenseField>>,
     config: Res<SimConfig>,
+    mut colony: ColonyParam,
 ) {
     if serial_overlap(&config) {
-        serial_bio(&w.0, &mut flora, &mut fauna, &mut pending, senses);
+        serial_bio(&w.0, &mut flora, &mut fauna, &mut pending, senses, &mut colony);
         return;
     }
     lagged.0.take_readable_from(&mut w.0, &mut lend.0);

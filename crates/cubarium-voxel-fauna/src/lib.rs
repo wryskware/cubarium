@@ -127,6 +127,9 @@ pub use registry::registry;
 mod senses;
 mod snapshot;
 pub mod ecs;
+// ECS-S9: another crate's state saved with the bodies (the colony's).
+pub mod ext;
+pub use ext::SaveExt;
 pub use ecs::FaunaParam;
 mod nest_index;
 mod near;
@@ -4583,6 +4586,13 @@ impl Fauna {
     pub fn load(bytes: &[u8]) -> anyhow::Result<Fauna> {
         snapshot::decode(bytes)
     }
+
+    /// Save as postcard bytes behind this layer's own schema tag ([`FaunaCore::save`]), with
+    /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
+    /// extensions hold nothing saves exactly the core's bytes.
+    pub fn save(&self) -> Vec<u8> {
+        snapshot::encode_with_exts(self.core(), &self.save_exts())
+    }
 }
 
 impl std::ops::Deref for Fauna {
@@ -4602,7 +4612,10 @@ impl Clone for Fauna {
     /// A new world from a copy of the core: the animal layer alone, whatever else the
     /// world held (a Sim's resources stay with the Sim).
     fn clone(&self) -> Fauna {
-        Fauna::from_core(self.core().clone())
+        let mut copy = Fauna::from_core(self.core().clone());
+        // ECS-S9: the save extensions' state (a colonist's components) comes along.
+        self.clone_exts_into(&mut copy);
+        copy
     }
 }
 
