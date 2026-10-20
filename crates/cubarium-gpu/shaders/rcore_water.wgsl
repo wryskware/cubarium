@@ -99,7 +99,7 @@ fn rcWater(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32, behind: vec3<f32>)
     let w = rcWaterWalk(o, d, tFrom, tEnd);
     res.t = w.t;
     res.rgb = behind;
-    if (w.t >= 0.0) { res.rgb = rcWaterCompose(w, rcWaterTerms(o, d, w), behind); }
+    if (w.t >= 0.0) { res.rgb = rcWaterCompose(w, rcWaterTerms(o, d, w, true), behind); }
     return res;
 }
 
@@ -168,6 +168,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
             }
             if (b > a) {
                 let film = rcThin(c).x;
+                RC_DEPTH = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
                 let hz = rcHaze(f32(c.z) + 0.5);
                 var first = false;
                 if (res.t < 0.0) {
@@ -264,7 +265,8 @@ fn rcWaterKey(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> vec2<u32> {
     return vec2(cell, u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u));
 }
 
-fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
+// `mirror` false leaves the mirror's image out (the refine traces it once a pixel).
+fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms {
     var tr: RcTerms;
     tr.ratio = vec3(u.dayL.x);
     tr.refl = vec3(0.0);
@@ -281,6 +283,7 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
         let fr = rcFrame(ec, en, pe);
         p = select(fr.pc, vec3(fr.pc.x, pe.y, fr.pc.z), en.y > 0);
     }
+    RC_DEPTH = w.t * dot(d, cam.fwd.xyz);
     tr.hz = rcHaze(f32(ec.z) + 0.5);
     if (w.mode != WM_LIT) {
         tr.hz = rcHaze(f32(ec.z));
@@ -319,7 +322,7 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
         tr.f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
         var r = reflect(d, n);
         r.y = max(r.y, 0.05);
-        tr.refl = rcReflect(p, normalize(r));
+        if (mirror) { tr.refl = rcReflect(p, normalize(r), w.t * dot(d, cam.fwd.xyz)); }
     }
     if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
         let ring = max(rcRainRing(p.xz, 0), rcRainRing(p.xz, 1));
@@ -352,44 +355,6 @@ fn rcWaterCompose(w: RcWalk, tr: RcTerms, behind: vec3<f32>) -> vec3<f32> {
         colour = mix(colour, hazed(mix(u.sunLean.rgb, vec3(1.0), u.waterM.w), tr.hz), tr.glint);
     }
     return colour;
-}
-
-// The refine pass's water: `rcWater` with the entry's terms shared between the samples of
-// one pixel that came in through the same face texel (the texel rule; not with the smooth
-// switch), up to WCACHE of them.
-const WCACHE = 4;
-struct RcWaterCache {
-    keys: array<vec2<u32>, WCACHE>,
-    terms: array<RcTerms, WCACHE>,
-    n: i32,
-}
-
-fn rcWaterCached(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32, behind: vec3<f32>,
-                 cache: ptr<function, RcWaterCache>) -> RcWater {
-    var res: RcWater;
-    let w = rcWaterWalk(o, d, tFrom, tEnd);
-    res.t = w.t;
-    res.rgb = behind;
-    if (w.t < 0.0) { return res; }
-    if (cam.opts2.y != 0u) {
-        res.rgb = rcWaterCompose(w, rcWaterTerms(o, d, w), behind);
-        return res;
-    }
-    let key = rcWaterKey(o, d, w);
-    for (var k = 0; k < (*cache).n; k++) {
-        if (all((*cache).keys[k] == key)) {
-            res.rgb = rcWaterCompose(w, (*cache).terms[k], behind);
-            return res;
-        }
-    }
-    let tr = rcWaterTerms(o, d, w);
-    if ((*cache).n < WCACHE) {
-        (*cache).keys[(*cache).n] = key;
-        (*cache).terms[(*cache).n] = tr;
-        (*cache).n++;
-    }
-    res.rgb = rcWaterCompose(w, tr, behind);
-    return res;
 }
 
 // `rainRing` with the ring's width in face texels (0.8 of 1/S voxel) both ways: today's
@@ -436,7 +401,9 @@ fn rcReflectStops(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
 // core's walk over its bricks, at most the reflection's cap of cell crossings, to the
 // first face that stops it, shaded as the core shades it without the edge treatments
 // (rims, bevels, grain); the sky where it leaves the world or runs out.
-fn rcReflect(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+// `depth0` is the surface's view depth: the haze by distance takes the mirrored thing as that
+// far plus the reflected path.
+fn rcReflect(p: vec3<f32>, r: vec3<f32>, depth0: f32) -> vec3<f32> {
     let st = vec3<i32>(select(-1, 1, r.x >= 0.0), select(-1, 1, r.y >= 0.0), select(-1, 1, r.z >= 0.0));
     let rcp = rcRcp(r);
     let tCap = u.waterL.w / (abs(r.x) + abs(r.y) + abs(r.z));
@@ -476,6 +443,12 @@ fn rcReflect(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
             else { cur.axis = 2; cur.t = tb.z; cur.c.z += st.z; }
         }
     }
+    if (pr.kind != KIND_SKY) {
+        // `rcShade` takes the view depth as t along the ray times the ray's share of the view
+        // axis; the probe's t only feeds that.
+        let k = dot(r, cam.fwd.xyz);
+        pr.t = (depth0 + pr.t) / select(k, select(-1e-3, 1e-3, k >= 0.0), abs(k) < 1e-3);
+    }
     let edges = EDGE_MODE;
     EDGE_MODE = 0u;
     let s = rcShade(pr);
@@ -485,15 +458,26 @@ fn rcReflect(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
 
 // --- the water pass: after the primary, before the flag ------------------------------------
 //
-// Each pixel whose walk passed bricks holding water (the surface output's w) walks its
-// centre ray's water from the eye to what it met, over the primary's colour; every other
-// pixel's colour is copied. Writes the colour the flag and refine passes read, and where
-// the ray met water.
+// Each pixel whose walk passed a 4^3 brick holding water (the surface output's high byte)
+// walks its centre ray's water from the eye to what it met, over the primary's colour; every
+// other pixel's colour is copied. Writes the colour the flag pass reads (a: 1 where the ray
+// met water, which is something met), where the ray met water, and the surface again with
+// that in its w (the view depth's bits, 0 for none) for the refine passes.
 
-@group(2) @binding(10) var wetOut: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(11) var waterOut: texture_storage_2d<r32float, write>;
-@group(2) @binding(12) var dryIn: texture_2d<f32>;
-@group(2) @binding(13) var surfaceIn: texture_2d<u32>;
+@group(2) @binding(16) var wetOut: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(17) var waterOut: texture_storage_2d<r32float, write>;
+@group(2) @binding(18) var dryIn: texture_2d<f32>;
+@group(2) @binding(19) var surfaceIn: texture_2d<u32>;
+@group(2) @binding(20) var wetSurfaceOut: texture_storage_2d<rgba32uint, write>;
+
+fn rcWaterNear(s: vec4<u32>) -> bool { return (s.w >> 24u) != 0u; }
+
+// The pixel ray at picture point q, and the t along it of view depth `depth`.
+fn rcRayO(q: vec2<f32>) -> vec3<f32> { return cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz; }
+fn rcRayD(q: vec2<f32>) -> vec3<f32> { return normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz); }
+fn rcTOf(depth: f32, d: vec3<f32>) -> f32 {
+    return select(depth / max(dot(d, cam.fwd.xyz), 1e-6), SKY_DEPTH, depth >= SKY_DEPTH);
+}
 
 @compute @workgroup_size(8, 8)
 fn water(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -501,21 +485,157 @@ fn water(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = rcSize();
     if (gid.x >= size.x || gid.y >= size.y) { return; }
     let p = vec2<i32>(gid.xy);
-    var rgb = textureLoad(dryIn, p, 0).rgb;
+    var c = textureLoad(dryIn, p, 0);
     var wd = SKY_DEPTH;
     let s = textureLoad(surfaceIn, p, 0);
-    if (s.w != 0u) {
+    if (rcWaterNear(s)) {
         let q = vec2<f32>(gid.xy) + 0.5;
-        let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
-        let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
-        let along = max(dot(d, cam.fwd.xyz), 1e-6);
-        let depth = bitcast<f32>(s.z);
-        let tEnd = select(depth / along, SKY_DEPTH, depth >= SKY_DEPTH);
+        let d = rcRayD(q);
         RC_SEEN = BIT_WATER;
-        let w = rcWater(o, d, 0.0, tEnd, rgb);
-        rgb = w.rgb;
-        if (w.t >= 0.0) { wd = w.t * along; }
+        let w = rcWater(rcRayO(q), d, 0.0, rcTOf(bitcast<f32>(s.z), d), c.rgb);
+        if (w.t >= 0.0) {
+            c = vec4(w.rgb, 1.0);
+            wd = w.t * dot(d, cam.fwd.xyz);
+        }
     }
-    textureStore(wetOut, p, vec4(rgb, 1.0));
+    textureStore(wetOut, p, c);
     textureStore(waterOut, p, vec4(wd, 0.0, 0.0, 0.0));
+    textureStore(wetSurfaceOut, p, vec4(s.xyz, select(0u, bitcast<u32>(wd), wd < SKY_DEPTH)));
+}
+
+// --- the refine where water is near (`rcore.wgsl`'s `refine` leaves these pixels) ----------
+//
+// Its own kernel, so the water's code costs the dry refine nothing. For the listed pixels
+// whose neighbourhood's centre rays met water (`centreSurface` is the water pass's copy, w
+// where the ray met water). As `refine`: the neighbourhood's centre texels and their colours
+// before the water (`centreColour` is the primary's) are reused, and each of the nine
+// samples walks its own water over its colour from a margin before the nearest water there,
+// the entry's surface terms shared between samples through one face texel.
+
+@compute @workgroup_size(64)
+fn refineWater(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= refineList.args.w) { return; }
+    let packed = refineList.px[gid.x];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let size = vec2<i32>(rcSize());
+    let px = vec2<f32>(p);
+    var keys: array<vec2<u32>, 13>;
+    var cols: array<vec3<f32>, 13>;
+    var known = 0;
+    var nearest = SKY_DEPTH;
+    var near = false;
+    var waterNearest = SKY_DEPTH;
+    var centreC = vec3(0.0);
+    var centreS = vec4(0u);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let q = clamp(p + vec2(i, j), vec2(0), size - 1);
+            let surface = textureLoad(centreSurface, q, 0);
+            if (surface.w != 0u) {
+                near = true;
+                waterNearest = min(waterNearest, bitcast<f32>(surface.w));
+            }
+            let key = surface.xy;
+            let c = textureLoad(centreColour, q, 0).rgb;
+            if (i == 0 && j == 0) { centreC = c; centreS = surface; }
+            if ((key.y & 7u) != 7u) {
+                keys[known] = vec2(key.x, key.y & KEY_TEXEL);
+                cols[known] = c;
+                known++;
+                nearest = min(nearest, bitcast<f32>(surface.z));
+            }
+        }
+    }
+    if (!near) { return; }
+    // The last two entry texels' surface terms, shared by the next samples through them; and the
+    // mirror's image, traced once a pixel (the first sample on a surface's), the rest of the
+    // terms by texel.
+    var lastKey = vec2(0xFFFFFFFFu);
+    var lastTerms: RcTerms;
+    var prevKey = vec2(0xFFFFFFFFu);
+    var prevTerms: RcTerms;
+    var mirrored = false;
+    var image = vec3(0.0);
+    var sum = vec3(0.0);
+    var hits = 0.0;
+    // The centre first (its colour and depth are the primary's), then the other eight.
+    for (var s = 0; s < 10; s++) {
+        let ij = select(vec2((s - 1) / 3, (s - 1) % 3), vec2(1, 1), s == 0);
+        if (s == 5) { continue; }   // the centre's place in the grid
+        let q = px + (vec2(f32(ij.y), f32(ij.x)) + 0.5) / 3.0;
+        var o: vec3<f32>;
+        var d: vec3<f32>;
+        var tEnd: f32;
+        var c: vec3<f32>;
+        var met: bool;
+        let tFrom = max(waterNearest / max(dot(rcRayD(q), cam.fwd.xyz), 1e-3) - REFINE_MARGIN, 0.0);
+        if (s == 0) {
+            o = rcRayO(q);
+            d = rcRayD(q);
+            tEnd = rcTOf(bitcast<f32>(centreS.z), d);
+            c = centreC;
+            met = (centreS.y & 7u) != 7u;
+        } else {
+            var tStart = 0.0;
+            if (nearest < SKY_DEPTH) {
+                tStart = max(nearest / max(dot(rcRayD(q), cam.fwd.xyz), 1e-3) - REFINE_MARGIN, 0.0);
+            }
+            let pr = rcProbeFrom(q, tStart);
+            let key = rcKey(pr);
+            var found = -1;
+            if (pr.kind != KIND_SKY) {
+                for (var k = 0; k < known; k++) {
+                    if (all(keys[k] == key)) { found = k; }
+                }
+            }
+            if (found >= 0) {
+                c = cols[found];
+            } else {
+                c = rcShade(pr).rgb;
+                if (known < 13 && pr.kind != KIND_SKY) {
+                    keys[known] = key;
+                    cols[known] = c;
+                    known++;
+                }
+            }
+            o = pr.o;
+            d = pr.d;
+            tEnd = pr.t;
+            met = pr.kind != KIND_SKY;
+        }
+        RC_SEEN = BIT_WATER;
+        let w = rcWaterWalk(o, d, tFrom, tEnd);
+        if (w.t >= 0.0) {
+            met = true;
+            if (cam.opts2.y != 0u) {
+                c = rcWaterCompose(w, rcWaterTerms(o, d, w, true), c);
+            } else {
+                let wk = rcWaterKey(o, d, w);
+                if (all(wk == prevKey)) {
+                    // The texel before last: swap the two.
+                    let k = lastKey;
+                    let t = lastTerms;
+                    lastKey = prevKey;
+                    lastTerms = prevTerms;
+                    prevKey = k;
+                    prevTerms = t;
+                } else if (any(wk != lastKey)) {
+                    prevKey = lastKey;
+                    prevTerms = lastTerms;
+                    lastTerms = rcWaterTerms(o, d, w, !mirrored);
+                    lastKey = wk;
+                    if (!mirrored && lastTerms.f > 0.0) {
+                        mirrored = true;
+                        image = lastTerms.refl;
+                    }
+                    lastTerms.refl = image;
+                }
+                c = rcWaterCompose(w, lastTerms, c);
+            }
+        }
+        sum += c;
+        hits += select(0.0, 1.0, met);
+    }
+    textureStore(refineOut, p, vec4(sum / 9.0, hits / 9.0));
 }

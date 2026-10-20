@@ -111,8 +111,8 @@ impl Angle {
 
 fn times_line(t: &CoreTimes) -> String {
     format!(
-        "core {:.2} ms (primary {:.2}, water {:.2}, refine {:.2} + wet {:.2} for {:.1}% px)",
-        t.core(), t.primary, t.water, t.refine, t.refine_water, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H)
+        "frame {:.2} ms, core {:.2} (primary {:.2}, water {:.2}, refine {:.2} + wet {:.2} for {:.1}% px)",
+        t.frame(), t.core(), t.primary, t.water, t.refine, t.refine_water, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H)
     )
 }
 
@@ -137,9 +137,11 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
     Ok(CoreTimes {
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
+        refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
-        refine_water: med(&|t| t.refine_water),
+        atmos: med(&|t| t.atmos),
+        bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
     })
@@ -294,7 +296,7 @@ fn main() -> Result<()> {
     let off = CoreLook { water: false, ..on };
     // A quick probe at a small size (a slow kernel stays short): RCW_PROBE=1.
     if std::env::var_os("RCW_PROBE").is_some() {
-        let small = (480, 270);
+        let small = (160, 90);
         let view = CoreCamera::framing(angles[0].focus, angles[0].yaw, angles[0].pitch, FOV, angles[0].across, small).view(small);
         let (gpu, renderer) = vol.renderer_parts();
         for look in [off, on] {
@@ -352,7 +354,7 @@ fn main() -> Result<()> {
         let td = steady(&mut core, &vol, &view, off, 5)?;
         note(&mut log, format!(
             "timing {}: water {} | dry {} | water adds {:.2} ms",
-            angle.name, times_line(&tw), times_line(&td), tw.core() - td.core()
+            angle.name, times_line(&tw), times_line(&td), tw.frame() - td.frame()
         ));
     }
     std::fs::write(out.join("water.txt"), &log)?;

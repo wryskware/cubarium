@@ -135,6 +135,7 @@ const FIXED: CoreLook = CoreLook {
     },
     skip: true,
     water: true,
+    water_smooth: false,
 };
 
 fn times_line(t: &Option<CoreTimes>) -> String {
@@ -168,9 +169,11 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
     Ok(CoreTimes {
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
+        refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
-        refine_water: med(&|t| t.refine_water),
+        atmos: med(&|t| t.atmos),
+        bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
     })
