@@ -1,0 +1,60 @@
+// RENDER-CORE's flag and resolve passes (`rcore.wgsl` traces).
+//
+// flag: copies the primary colour to the final colour, and lists every pixel whose colour
+// differs from one of its eight neighbours by more than `post.x` (in 8-bit sRGB steps over
+// 255, the largest channel): silhouettes, face and voxel boundaries, the edge rules' bands,
+// AO creases and shadow edges, but not the grain between two texels of one face. The
+// refine pass traces the listed pixels' other eight samples. The list's head is the refine
+// dispatch's indirect arguments: a workgroup of 64 is added as the 1st, 65th, ... pixel is.
+//
+// resolve: the final colour, linear, into an sRGB target (for readback and captures).
+
+struct Head {
+    groups: atomic<u32>,
+    y: u32,
+    z: u32,
+    count: atomic<u32>,
+}
+struct List {
+    head: Head,
+    px: array<u32>,
+}
+
+@group(0) @binding(0) var colourIn: texture_2d<f32>;
+@group(0) @binding(1) var colourOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var<storage, read_write> list: List;
+@group(0) @binding(3) var<uniform> post: vec4<f32>;   // threshold; adaptive (1) or not (0)
+
+fn toSrgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3(0.0), vec3(1.0));
+    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+
+@compute @workgroup_size(8, 8)
+fn flag(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = vec2<i32>(textureDimensions(colourIn));
+    let p = vec2<i32>(gid.xy);
+    if (p.x >= size.x || p.y >= size.y) { return; }
+    let c = textureLoad(colourIn, p, 0);
+    textureStore(colourOut, p, c);
+    if (post.y < 0.5) { return; }
+    let mine = toSrgb(c.rgb);
+    var m = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(p + vec2(dx, dy), vec2(0), size - 1);
+            let e = abs(toSrgb(textureLoad(colourIn, q, 0).rgb) - mine);
+            m = max(m, max(e.x, max(e.y, e.z)));
+        }
+    }
+    if (m > post.x) {
+        let i = atomicAdd(&list.head.count, 1u);
+        if (i % 64u == 0u) { atomicAdd(&list.head.groups, 1u); }
+        list.px[i] = u32(p.x) | (u32(p.y) << 16u);
+    }
+}
+
+@fragment
+fn resolve(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4(textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb, 1.0);
+}

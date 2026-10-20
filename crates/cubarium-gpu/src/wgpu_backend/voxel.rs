@@ -11,6 +11,12 @@ use super::{
 use crate::voxel::*;
 use anyhow::{Result, bail, ensure};
 use std::collections::HashMap;
+
+/// The stages that read the world inputs: the walk's and the figures' render passes, and the
+/// render core's compute passes (`super::render_core`). Visibility only: the walk's picture
+/// does not depend on it.
+const WORLD_STAGES: wgpu::ShaderStages =
+    wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
 struct Plane {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -670,7 +676,7 @@ impl VoxelRenderer {
         let sunvis = SunVisVolume::new(gpu, p.effects.volume_on(p.lit), p.width, p.height, p.depth);
         let mut entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: WORLD_STAGES,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,
@@ -682,7 +688,7 @@ impl VoxelRenderer {
             if binding == 14 {
                 entries.push(wgpu::BindGroupLayoutEntry {
                     binding,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: WORLD_STAGES,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -700,7 +706,7 @@ impl VoxelRenderer {
             };
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: WORLD_STAGES,
                 ty: wgpu::BindingType::Texture {
                     sample_type,
                     view_dimension: if matches!(binding, 1 | 2 | 7 | 9 | 10) {
@@ -719,7 +725,7 @@ impl VoxelRenderer {
         ] {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: WORLD_STAGES,
                 ty: wgpu::BindingType::Sampler(kind),
                 count: None,
             });
@@ -1099,6 +1105,18 @@ impl VoxelRenderer {
     #[cfg(test)]
     pub(super) fn plant_tips(&self) -> &[f32] {
         self.plants.as_ref().unwrap().drawn_tips()
+    }
+    /// The world inputs of the newest finished frame (its uniform block and every world
+    /// texture) and their layout, for a pass of its own: the render core
+    /// (`super::render_core`) draws the same world from a free camera.
+    pub fn world_inputs(&self) -> Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)> {
+        let slot = self.last_done?;
+        Some((&self.world_layout, &self.world_groups[slot][0]))
+    }
+    /// The voxel cells (`rgba8uint`, one texel a voxel, x round the ring), which the render
+    /// core's brick hierarchy is built from.
+    pub fn volume_view(&self) -> &wgpu::TextureView {
+        &self.world[0].view
     }
     pub fn params(&self) -> VoxelParams {
         self.params

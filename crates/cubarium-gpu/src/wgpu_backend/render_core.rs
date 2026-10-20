@@ -1,0 +1,957 @@
+//! RENDER-CORE: the colony game's free-camera render path, beside the slab walk (Wrysk,
+//! 2026-10-19, `design/colony-sim-roadmap-2026-10-19.md` §8 Q9). Smooth and antialiased,
+//! today's colour and edge rules, no low-res pixel path.
+//!
+//! It draws the walk's own world inputs ([`VoxelRenderer::world_inputs`]) from a
+//! [`camera::CoreCamera`], so a renderer that has drawn a frame can be looked at from
+//! anywhere; the walk itself is untouched. Four compute passes (`shaders/rcore*.wgsl`):
+//!
+//! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
+//!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
+//!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
+//! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
+//!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
+//! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
+//!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
+//! 4. **resolve**: the final colour into an sRGB image (captures, readback).
+//!
+//! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
+//! final colour are its hook.
+#![forbid(unsafe_code)]
+
+pub mod camera;
+
+use anyhow::{Context, Result, ensure};
+
+use super::Gpu;
+use super::shader::Specialization;
+use super::voxel::VoxelRenderer;
+pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
+
+/// How the edge rules are drawn ([`CoreLook::edges`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeRules {
+    /// None, and no grain: the plain lit faces.
+    Off,
+    /// Today's rules on every face and edge alike, wherever the camera is.
+    #[default]
+    Fixed,
+    /// The FREE-CAM study's weighting: a bevel or contour as far as the face beyond its
+    /// edge is turned away from the ray (today's picture at today's view).
+    Facing,
+}
+
+/// The antialiasing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Antialias {
+    /// One ray a pixel.
+    None,
+    /// One ray a pixel, and a 3x3 supersample where a pixel's colour differs from a
+    /// neighbour's by more than `threshold` (8-bit sRGB steps over 255, largest channel).
+    Adaptive { threshold: f32 },
+    /// `samples` x `samples` rays at every pixel (odd; the study's reference).
+    Everywhere { samples: u32 },
+}
+
+/// The adaptive threshold: 4 sRGB steps, over the grain between two texels of a face and
+/// under the edge bands, creases and shadow edges.
+pub const DEFAULT_THRESHOLD: f32 = 4.0 / 255.0;
+
+impl Default for Antialias {
+    fn default() -> Self {
+        Self::Adaptive {
+            threshold: DEFAULT_THRESHOLD,
+        }
+    }
+}
+
+/// What the core draws and how.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoreLook {
+    pub edges: EdgeRules,
+    /// The volume's stamped plant and animal cells, drawn as the study drew them (their
+    /// glyph's front rows on every side): an interim until the plant and animal passes.
+    pub stamped: bool,
+    /// Today's haze by world z.
+    pub haze: bool,
+    pub aa: Antialias,
+    /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
+    pub skip: bool,
+}
+
+impl Default for CoreLook {
+    fn default() -> Self {
+        Self {
+            edges: EdgeRules::Fixed,
+            stamped: true,
+            haze: true,
+            aa: Antialias::default(),
+            skip: true,
+        }
+    }
+}
+
+/// A box of dirty cells, every level: x round the ring (`x.end` may pass the width and
+/// wraps), z across the strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileBox {
+    pub x: std::ops::Range<u32>,
+    pub z: std::ops::Range<u32>,
+}
+
+/// GPU time of each pass, ms, and how many pixels the refine pass traced.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoreTimes {
+    pub primary: f64,
+    pub flag: f64,
+    pub refine: f64,
+    pub resolve: f64,
+    pub refined: u32,
+}
+
+impl CoreTimes {
+    /// The core: everything but the readback resolve.
+    pub fn core(&self) -> f64 {
+        self.primary + self.flag + self.refine
+    }
+}
+
+/// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
+/// texel). All are the picture's size, one texel a pixel, from the centre ray, but
+/// `colour`, which is the antialiased final colour.
+pub struct CoreOutputs<'a> {
+    /// rgba16float, linear light: the antialiased picture.
+    pub colour: &'a wgpu::TextureView,
+    /// rgba16float, linear light: the centre ray's colour alone.
+    pub centre: &'a wgpu::TextureView,
+    /// r32float: view depth along the camera's axis, voxels (1e30: sky).
+    pub depth: &'a wgpu::TextureView,
+    /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits.
+    pub surface: &'a wgpu::TextureView,
+    /// rg32float: where the surface was last frame minus where it is, pixels.
+    pub motion: &'a wgpu::TextureView,
+}
+
+struct Image {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+struct Targets {
+    size: (u32, u32),
+    colour: Image,
+    final_: Image,
+    depth: Image,
+    surface: Image,
+    motion: Image,
+    srgb: Image,
+    list: wgpu::Buffer,
+    primary_group: wgpu::BindGroup,
+    refine_group: wgpu::BindGroup,
+    flag_group: wgpu::BindGroup,
+    resolve_group: wgpu::BindGroup,
+}
+
+struct Bricks {
+    l1: Image,
+    l2: Image,
+    dims1: (u32, u32, u32),
+    build1: wgpu::BindGroup,
+    build2: wgpu::BindGroup,
+}
+
+pub struct RenderCore {
+    world_size: (u32, u32, u32),
+    primary: wgpu::ComputePipeline,
+    refine: wgpu::ComputePipeline,
+    flag: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+    level1: wgpu::ComputePipeline,
+    level2: wgpu::ComputePipeline,
+    primary_layout: wgpu::BindGroupLayout,
+    refine_layout: wgpu::BindGroupLayout,
+    flag_layout: wgpu::BindGroupLayout,
+    resolve_layout: wgpu::BindGroupLayout,
+    cam_buffer: wgpu::Buffer,
+    post_buffer: wgpu::Buffer,
+    region_buffer: wgpu::Buffer,
+    region_group: wgpu::BindGroup,
+    cam_group: wgpu::BindGroup,
+    bricks: Bricks,
+    targets: Option<Targets>,
+    head_read: wgpu::Buffer,
+    timing: super::timing::Timing,
+    brick_timing: super::timing::Timing,
+    prev_view_proj: Option<Mat4>,
+}
+
+const CAM_BYTES: u64 = 7 * 16 + 64 + 16;
+const REGION_STRIDE: u64 = 256;
+const MAX_REGIONS: usize = 64;
+
+/// The primary and refine passes' WGSL: `voxel.wgsl` and its imports, then `rcore.wgsl`.
+pub fn source() -> Result<String> {
+    Ok(format!(
+        "{}\n{}",
+        super::shader::compose("voxel.wgsl")?,
+        strip_imports(include_str!("../../shaders/rcore.wgsl"))
+    ))
+}
+const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
+const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
+
+fn strip_imports(s: &str) -> String {
+    s.lines()
+        .filter(|l| !l.trim().starts_with("// #import"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn entry(binding: u32, ty: wgpu::BindingType, stages: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: stages,
+        ty,
+        count: None,
+    }
+}
+const CS: wgpu::ShaderStages = wgpu::ShaderStages::COMPUTE;
+fn sampled(sample_type: wgpu::TextureSampleType, dim: wgpu::TextureViewDimension) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type,
+        view_dimension: dim,
+        multisampled: false,
+    }
+}
+fn uint3d() -> wgpu::BindingType {
+    sampled(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D3)
+}
+fn float2d() -> wgpu::BindingType {
+    sampled(wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2)
+}
+fn storage(format: wgpu::TextureFormat, dim: wgpu::TextureViewDimension) -> wgpu::BindingType {
+    wgpu::BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format,
+        view_dimension: dim,
+    }
+}
+fn uniform(dynamic: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: dynamic,
+        min_binding_size: None,
+    }
+}
+fn storage_buffer(read_only: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }
+}
+
+fn layout(gpu: &Gpu, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
+    gpu.device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+}
+
+fn group(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, resources: &[(u32, wgpu::BindingResource<'_>)]) -> wgpu::BindGroup {
+    let entries: Vec<_> = resources
+        .iter()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    gpu.bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &entries,
+    })
+}
+
+fn image(gpu: &Gpu, label: &str, size: (u32, u32, u32), dim: wgpu::TextureDimension, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Image {
+    let texture = gpu.texture(
+        label,
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: size.2,
+        },
+        dim,
+        format,
+        usage,
+    );
+    let view = texture.create_view(&Default::default());
+    Image { texture, view }
+}
+
+fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &str, layouts: &[Option<&wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+    let layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: layouts,
+            immediate_size: 0,
+        });
+    gpu.device
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            module,
+            entry_point: Some(entry_point),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+            cache: None,
+        })
+}
+
+fn ceil_div(a: u32, b: u32) -> u32 {
+    a.div_ceil(b)
+}
+
+impl RenderCore {
+    /// The core for `renderer`'s world, which must have finished a frame (the world
+    /// inputs' layout and its effect switches). Builds the bricks.
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
+        let p = renderer.params();
+        ensure!(p.lit, "the render core draws the lit tier");
+        let (world_layout, _) = renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        let world_size = (p.width, p.height, p.depth);
+        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "the surface output packs cells in 12/9/11 bits");
+
+        let source = source()?;
+        let module = naga::front::wgsl::parse_str(&source)
+            .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
+        let mut spec = Specialization([false; 12]);
+        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
+            spec.0[i] = v != 0;
+        }
+        spec.0[11] = true;
+        let constants = super::shader::constants(&module, spec);
+        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("render core"),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+        });
+        let post_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("render core post"),
+            source: wgpu::ShaderSource::Wgsl(POST.into()),
+        });
+        let bricks_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("render core bricks"),
+            source: wgpu::ShaderSource::Wgsl(BRICKS.into()),
+        });
+        use wgpu::TextureFormat as F;
+        use wgpu::TextureViewDimension as V;
+        let cam_layout = layout(gpu, "core camera", &[
+            entry(0, uniform(false), CS),
+            entry(1, uint3d(), CS),
+            entry(2, uint3d(), CS),
+        ]);
+        let primary_layout = layout(gpu, "core primary outputs", &[
+            entry(0, storage(F::Rgba16Float, V::D2), CS),
+            entry(1, storage(F::R32Float, V::D2), CS),
+            entry(2, storage(F::Rgba32Uint, V::D2), CS),
+            entry(3, storage(F::Rg32Float, V::D2), CS),
+        ]);
+        let refine_layout = layout(gpu, "core refine", &[
+            entry(4, storage_buffer(true), CS),
+            entry(5, storage(F::Rgba16Float, V::D2), CS),
+            entry(6, float2d(), CS),
+            entry(7, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+        ]);
+        let flag_layout = layout(gpu, "core flag", &[
+            entry(0, float2d(), CS),
+            entry(1, storage(F::Rgba16Float, V::D2), CS),
+            entry(2, storage_buffer(false), CS),
+            entry(3, uniform(false), CS),
+        ]);
+        let resolve_layout = layout(gpu, "core resolve", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
+        let build1_layout = layout(gpu, "core bricks 1", &[
+            entry(0, uint3d(), CS),
+            entry(1, storage(F::R32Uint, V::D3), CS),
+        ]);
+        let build2_layout = layout(gpu, "core bricks 2", &[
+            entry(0, uint3d(), CS),
+            entry(1, storage(F::R32Uint, V::D3), CS),
+        ]);
+        let region_layout = layout(gpu, "core brick region", &[entry(0, uniform(true), CS)]);
+
+        let primary = compute(gpu, "core primary", &core_module, "primary",
+            &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants);
+        let refine = compute(gpu, "core refine", &core_module, "refine",
+            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
+        let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
+        let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
+            &[Some(&build1_layout), None, Some(&region_layout)], &[]);
+        let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
+            &[None, Some(&build2_layout), Some(&region_layout)], &[]);
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let resolve_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("core resolve"),
+            bind_group_layouts: &[Some(&resolve_layout)],
+            immediate_size: 0,
+        });
+        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("core resolve"),
+            layout: Some(&resolve_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post_module,
+                entry_point: Some("resolve"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: F::Rgba8UnormSrgb,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let dims1 = (ceil_div(p.width, 4), ceil_div(p.height, 4), ceil_div(p.depth, 4));
+        let dims2 = (ceil_div(dims1.0, 4), ceil_div(dims1.1, 4), ceil_div(dims1.2, 4));
+        let brick_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
+        let l2 = image(gpu, "core bricks 16", dims2, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
+        let build1 = group(gpu, "core bricks 1", &build1_layout, &[
+            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (1, wgpu::BindingResource::TextureView(&l1.view)),
+        ]);
+        let build2 = group(gpu, "core bricks 2", &build2_layout, &[
+            (0, wgpu::BindingResource::TextureView(&l1.view)),
+            (1, wgpu::BindingResource::TextureView(&l2.view)),
+        ]);
+        let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core camera"),
+            size: CAM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core flag"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let region_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core brick regions"),
+            size: REGION_STRIDE * 2 * MAX_REGIONS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let region_group = group(gpu, "core brick region", &region_layout, &[(
+            0,
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &region_buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(48),
+            }),
+        )]);
+        let cam_group = group(gpu, "core camera", &cam_layout, &[
+            (0, cam_buffer.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(&l1.view)),
+            (2, wgpu::BindingResource::TextureView(&l2.view)),
+        ]);
+        let head_read = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core refine count"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        gpu.check_alive()?;
+        let mut core = Self {
+            world_size,
+            primary,
+            refine,
+            flag,
+            resolve,
+            level1,
+            level2,
+            primary_layout,
+            refine_layout,
+            flag_layout,
+            resolve_layout,
+            cam_buffer,
+            post_buffer,
+            region_buffer,
+            region_group,
+            cam_group,
+            bricks: Bricks {
+                l1,
+                l2,
+                dims1,
+                build1,
+                build2,
+            },
+            targets: None,
+            head_read,
+            timing: super::timing::Timing::default(),
+            brick_timing: super::timing::Timing::default(),
+            prev_view_proj: None,
+        };
+        core.rebuild_bricks(gpu)?;
+        Ok(core)
+    }
+
+    /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
+    pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
+        let all = self.bricks.dims1;
+        self.patch(gpu, &[((0, 0, 0), all)])
+    }
+
+    /// Rebuild the bricks under `tiles` (dirty boxes of cells, every level), after the cells
+    /// they hold were uploaded; its GPU time, ms. More boxes than the region table holds
+    /// rebuild everything.
+    pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
+        let (w, _, d) = self.world_size;
+        let mut regions = Vec::new();
+        for tile in tiles {
+            let (z0, z1) = (tile.z.start.min(d), tile.z.end.min(d));
+            if z0 >= z1 || tile.x.start >= tile.x.end {
+                continue;
+            }
+            let mut spans = Vec::new();
+            let (x0, x1) = (tile.x.start % w, tile.x.start % w + (tile.x.end - tile.x.start).min(w));
+            if x1 <= w {
+                spans.push((x0, x1));
+            } else {
+                spans.push((x0, w));
+                spans.push((0, x1 - w));
+            }
+            for (a, b) in spans {
+                let lo = (a / 4, 0, z0 / 4);
+                let hi = (b.div_ceil(4), self.bricks.dims1.1, z1.div_ceil(4));
+                regions.push((lo, (hi.0 - lo.0, hi.1 - lo.1, hi.2 - lo.2)));
+            }
+        }
+        if regions.len() > MAX_REGIONS {
+            return self.rebuild_bricks(gpu);
+        }
+        self.patch(gpu, &regions)
+    }
+
+    /// Rebuild the level-1 bricks of each region (origin, count in 4^3 bricks), then the
+    /// level-2 bricks over them.
+    fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))]) -> Result<Option<f64>> {
+        if regions.is_empty() {
+            return Ok(Some(0.0));
+        }
+        let (w, h, d) = self.world_size;
+        let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
+        let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
+            let at = slot * REGION_STRIDE as usize;
+            for (i, v) in [origin.0, origin.1, origin.2, 0, count.0, count.1, count.2, 0, w, h, d, 0].iter().enumerate() {
+                bytes[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        let n = regions.len();
+        let mut level2 = Vec::with_capacity(n);
+        for (i, &(o, c)) in regions.iter().enumerate() {
+            put(&mut bytes, i, o, c);
+            let o2 = (o.0 / 4, o.1 / 4, o.2 / 4);
+            let e2 = ((o.0 + c.0).div_ceil(4), (o.1 + c.1).div_ceil(4), (o.2 + c.2).div_ceil(4));
+            let c2 = (e2.0 - o2.0, e2.1 - o2.1, e2.2 - o2.2);
+            put(&mut bytes, n + i, o2, c2);
+            level2.push(c2);
+        }
+        gpu.queue.write_buffer(&self.region_buffer, 0, &bytes);
+        let mut encoder = gpu.encoder("core bricks");
+        let timing = self.brick_timing.begin(gpu, 2);
+        if let Some(t) = &timing {
+            t.stamp(&mut encoder, 0);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core bricks"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.level1);
+            pass.set_bind_group(0, &self.bricks.build1, &[]);
+            for (i, &(_, c)) in regions.iter().enumerate() {
+                pass.set_bind_group(2, &self.region_group, &[(i as u64 * REGION_STRIDE) as u32]);
+                pass.dispatch_workgroups(c.0.div_ceil(4), c.1.div_ceil(4), c.2.div_ceil(4));
+            }
+            pass.set_pipeline(&self.level2);
+            pass.set_bind_group(1, &self.bricks.build2, &[]);
+            for (i, c) in level2.iter().enumerate() {
+                pass.set_bind_group(2, &self.region_group, &[((n + i) as u64 * REGION_STRIDE) as u32]);
+                pass.dispatch_workgroups(c.0.div_ceil(4), c.1.div_ceil(4), c.2.div_ceil(4));
+            }
+        }
+        if let Some(t) = timing {
+            t.stamp(&mut encoder, 1);
+            self.brick_timing.finish(&mut encoder, t);
+        }
+        let submission = gpu.queue.submit([encoder.finish()]);
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(60)),
+        })?;
+        self.brick_timing.retire();
+        gpu.check_alive()?;
+        Ok(self.brick_timing.stamps().map(|t| {
+            t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
+        }))
+    }
+
+    /// Forget last frame's view: the next frame's motion is zero.
+    pub fn reset_history(&mut self) {
+        self.prev_view_proj = None;
+    }
+
+    /// The camera's focus moved by `-shift` voxels in x (`CoreCamera::wrap`): carry last
+    /// frame's view across, so the motion stays right.
+    pub fn shift_history(&mut self, shift: f32) {
+        if let Some(m) = &mut self.prev_view_proj {
+            *m = camera::shifted_x(m, shift);
+        }
+    }
+
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        use wgpu::TextureFormat as F;
+        use wgpu::TextureUsages as U;
+        let s = (size.0, size.1, 1);
+        let d2 = wgpu::TextureDimension::D2;
+        let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
+        let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw);
+        let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
+        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
+        let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
+        let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        let list = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core refine list"),
+            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        fn tv(i: &Image) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::TextureView(&i.view)
+        }
+        let primary_group = group(gpu, "core primary outputs", &self.primary_layout, &[
+            (0, wgpu::BindingResource::TextureView(&colour.view)),
+            (1, wgpu::BindingResource::TextureView(&depth.view)),
+            (2, wgpu::BindingResource::TextureView(&surface.view)),
+            (3, wgpu::BindingResource::TextureView(&motion.view)),
+        ]);
+        let refine_group = group(gpu, "core refine", &self.refine_layout, &[
+            (4, list.as_entire_binding()),
+            (5, tv(&final_)),
+            (6, tv(&colour)),
+            (7, tv(&surface)),
+        ]);
+        let flag_group = group(gpu, "core flag", &self.flag_layout, &[
+            (0, tv(&colour)),
+            (1, tv(&final_)),
+            (2, list.as_entire_binding()),
+            (3, self.post_buffer.as_entire_binding()),
+        ]);
+        let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        self.targets = Some(Targets {
+            size,
+            colour,
+            final_,
+            depth,
+            surface,
+            motion,
+            srgb,
+            list,
+            primary_group,
+            refine_group,
+            flag_group,
+            resolve_group,
+        });
+    }
+
+    /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
+    /// plant or animal cell, 4 a cell that may stop a sun ray), for passes that march the
+    /// volume too (figure shadows, fog).
+    pub fn bricks(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
+        (&self.bricks.l1.view, &self.bricks.l2.view)
+    }
+
+    /// The outputs at the last drawn size.
+    pub fn outputs(&self) -> Option<CoreOutputs<'_>> {
+        let t = self.targets.as_ref()?;
+        Some(CoreOutputs {
+            colour: &t.final_.view,
+            centre: &t.colour.view,
+            depth: &t.depth.view,
+            surface: &t.surface.view,
+            motion: &t.motion.view,
+        })
+    }
+
+    /// Record a frame of `renderer`'s newest world through `view` at `size` into `encoder`,
+    /// its passes stamped into `timing` (5 stamps) when given.
+    pub fn record(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+        timing: Option<&super::timing::Frame>,
+    ) -> Result<()> {
+        let (_, world) = renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        self.ensure_targets(gpu, size);
+        let samples = match look.aa {
+            Antialias::Everywhere { samples } => samples.max(1) | 1,
+            _ => 1,
+        };
+        let top = view.visible_top(self.world_size.1);
+        let r = &view.rays;
+        let mut block = Vec::with_capacity(CAM_BYTES as usize);
+        let mut put = |v: [f32; 3], w: f32| {
+            for x in [v[0], v[1], v[2], w] {
+                block.extend_from_slice(&x.to_le_bytes());
+            }
+        };
+        put(r.origin, size.0 as f32);
+        put(r.origin_x, size.1 as f32);
+        put(r.origin_y, r.reach);
+        put(r.dir, top as f32);
+        put(r.dir_x, samples as f32);
+        put(r.dir_y, 0.0);
+        put(view.forward, 0.0);
+        let prev = self.prev_view_proj.unwrap_or(view.view_proj);
+        for col in prev {
+            for x in col {
+                block.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let edges = match look.edges {
+            EdgeRules::Off => 0u32,
+            EdgeRules::Fixed => 1,
+            EdgeRules::Facing => 2,
+        };
+        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
+        gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
+        let (threshold, adaptive) = match look.aa {
+            Antialias::Adaptive { threshold } => (threshold, 1.0f32),
+            _ => (1.0, 0.0),
+        };
+        let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&self.post_buffer, 0, &post);
+        let t = self.targets.as_ref().unwrap();
+        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&t.list, 0, &head);
+        self.prev_view_proj = Some(view.view_proj);
+
+        let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
+            if let Some(f) = timing {
+                f.stamp(encoder, i);
+            }
+        };
+        stamp(encoder, 0);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core primary"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.primary);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.primary_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 1);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core flag"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.flag);
+            pass.set_bind_group(0, &t.flag_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 2);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core refine"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.refine);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.refine_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.list, 0);
+        }
+        stamp(encoder, 3);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("core resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.srgb.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.resolve);
+            pass.set_bind_group(0, &t.resolve_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        stamp(encoder, 4);
+        encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
+        Ok(())
+    }
+
+    /// Draw a frame and wait for it: the sRGB picture (RGBA8) and each pass's GPU time.
+    pub fn render(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+    ) -> Result<(Vec<u8>, Option<CoreTimes>)> {
+        let mut encoder = gpu.encoder("render core");
+        let frame = self.timing.begin(gpu, 5);
+        self.record(gpu, &mut encoder, renderer, view, look, size, frame.as_ref())?;
+        if let Some(f) = frame {
+            self.timing.finish(&mut encoder, f);
+        }
+        let submission = gpu.queue.submit([encoder.finish()]);
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(60)),
+        })?;
+        self.timing.retire();
+        gpu.check_alive()?;
+        let refined = {
+            let slice = self.head_read.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })?;
+            let n = {
+                let bytes = slice
+                    .get_mapped_range()
+                    .map_err(|e| anyhow::anyhow!("refine count: {e:?}"))?;
+                u32::from_le_bytes(bytes[12..16].try_into().unwrap())
+            };
+            self.head_read.unmap();
+            n
+        };
+        let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        let times = self.timing.stamps().map(|t| {
+            let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
+            CoreTimes {
+                primary: ms(0, 1),
+                flag: ms(1, 2),
+                refine: ms(2, 3),
+                resolve: ms(3, 4),
+                refined,
+            }
+        });
+        let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
+        Ok((rgba, times))
+    }
+}
+
+impl RenderCore {
+    /// The surface output read back (`[cell, info, depth bits, 0]` a pixel, rows top to
+    /// bottom): what a picking tool asks for the cell under the cursor.
+    pub fn read_surface(&self, gpu: &Gpu) -> Result<Vec<[u32; 4]>> {
+        let t = self.targets.as_ref().context("nothing drawn yet")?;
+        let (w, h) = t.size;
+        let row = (u64::from(w) * 16).next_multiple_of(256);
+        let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core surface readback"),
+            size: row * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.encoder("core surface readback");
+        encoder.copy_texture_to_buffer(
+            t.surface.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = gpu.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })?;
+        let bytes = slice
+            .get_mapped_range()
+            .map_err(|e| anyhow::anyhow!("surface readback: {e:?}"))?;
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for y in 0..h as usize {
+            let r = &bytes[y * row as usize..y * row as usize + w as usize * 16];
+            for px in r.chunks_exact(16) {
+                let word = |i: usize| u32::from_le_bytes(px[4 * i..4 * i + 4].try_into().unwrap());
+                out.push([word(0), word(1), word(2), word(3)]);
+            }
+        }
+        drop(bytes);
+        buffer.unmap();
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn render_core_shaders_validate() {
+        validate(&super::source().unwrap());
+        validate(super::POST);
+        validate(super::BRICKS);
+    }
+}

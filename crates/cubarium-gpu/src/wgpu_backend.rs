@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod headless;
 #[cfg(test)]
 mod perf_tests;
+pub mod render_core;
 pub mod shader;
 pub mod sunvis;
 pub mod timing;
