@@ -36,6 +36,9 @@ const FIXED: CoreLook = CoreLook {
     skip: true,
     // The trial times the core's terrain with its interim stamped cells (as when it ran).
     life: false,
+    // Dry, as when the trial ran (RC-WATER's water is the core's alone).
+    water: false,
+    water_smooth: false,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
