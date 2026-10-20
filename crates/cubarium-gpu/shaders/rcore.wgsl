@@ -31,10 +31,12 @@
 //                        (RC-SKY: the walk's emission attachment, its colour less the haze in
 //                        front, sRGB-encoded, pack4x8unorm, in the low three bytes), else 0;
 //                        its high byte 255 where the walk passed bricks holding water and the
-//                        water is drawn (RC-WATER: the water pass looks there)
-// The water pass (`rcore_water.wgsl`) then puts today's water over the colour, and writes
-// where the ray met water (r32float, view depth to the water's surface: today's walk's depth
-// there; SKY_DEPTH for none).
+//                        water is drawn, and (the water layer's, on either primary) where the
+//                        pixel met water, whose emitter light is then the light through it
+// The water layer (WATER-RASTER, `rcore_water_pass.wgsl`) then puts today's water over the
+// final colour from the water's rastered surfaces, after the life passes, and writes where
+// the ray met water (r32float, view depth to the water's surface: today's walk's depth there;
+// SKY_DEPTH for none).
 // The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
 // the colour after the refine pass, before the sky, premultiplied (so its alpha stays the
 // share that met something), and write their pixels' surface (their view depth and glow);
@@ -955,9 +957,6 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
             let surface = textureLoad(centreSurface, q, 0);
-            // Water met near (`centreSurface` is the water pass's copy, its w where the ray
-            // met water): `refineWater` (`rcore_water.wgsl`) refines this pixel.
-            if (surface.w != 0u) { return; }
             let key = surface.xy;
             let c = textureLoad(centreColour, q, 0).rgb;
             if (i == 0 && j == 0) { sum = c; hits = select(1.0, 0.0, (key.y & 7u) == 7u); }

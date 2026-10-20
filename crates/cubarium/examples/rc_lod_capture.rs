@@ -120,7 +120,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         water: med(&|t| t.water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
-        refine_water: med(&|t| t.refine_water),
+        water_raster: med(&|t| t.water_raster),
         plants: med(&|t| t.plants),
         figures: med(&|t| t.figures),
         atmos: med(&|t| t.atmos),
@@ -134,14 +134,14 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 
 fn times(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}, extra+motion {:.2}], water {:.2}, refine water {:.2}, plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
+        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}, extra+motion {:.2}], water {:.2} [build+raster {:.2}], plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
         t.frame(),
         t.primary,
         t.raster,
         t.shade,
         t.primary - t.raster - t.shade,
         t.water,
-        t.refine_water,
+        t.water_raster,
         t.plants,
         t.figures,
         t.atmos,

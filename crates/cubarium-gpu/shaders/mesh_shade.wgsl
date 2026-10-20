@@ -10,16 +10,16 @@
 // surface; motion from the view depth in a pass of its own, as a compute stage may write
 // only four storage images), so the passes that attach to the core attach here unchanged.
 //
-// MESH-PRIMARY: as the render core's primary these write into the core's own targets, and set
-// the surface's wet flag (its w's high byte) as the ray primary's walk does, where the centre
-// ray passes a 4^3 brick holding water before the main texel (`msWaterNear`), so the core's
-// water pass walks that pixel's centre ray to the raster's depth. The alphas are the ray's:
-// the centre's 1 where it met terrain, the final colour's the share of samples that did.
+// MESH-PRIMARY: as the render core's primary these write into the core's own targets. The
+// alphas are the ray's: the centre's 1 where it met terrain, the final colour's the share of
+// samples that did. (WATER-RASTER: the water layer sets the surface's wet flag where its
+// raster met water; the brick walk that flagged it here is gone.)
 //
 // MESH-GLYPHS: a sample the raster marked stamped (its w's bit 4) is a stamped plant or
 // animal cell's face texel, shaded as the ray primary shades one (`rcGlyphFace`, kind
 // KIND_STAMPED in the surface); the surface's w carries the light an emitter texel sends the
-// bloom (RC_EMIT) beside the wet flag, as the ray primary's does.
+// bloom (RC_EMIT) in its low bytes, as the ray primary's does (the water layer scales it by
+// the water's transmission and sets the wet flag in the high byte).
 
 @group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
 
@@ -158,26 +158,6 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
     return g;
 }
 
-// Whether the centre ray from `o` along `d` passes a 4^3 brick holding water before `tEnd`:
-// the ray primary's `RC_SEEN` (its walk ORs every 4^3 brick it visits in a 16^3 brick holding
-// water), from a brick-only walk (`rcFirst` with nothing to stop at, MAX_STEPS bounded).
-fn msWaterNear(o: vec3<f32>, d: vec3<f32>, tEnd: f32) -> bool {
-    if (!WATER_ON) { return false; }
-    if (!SKIP) { return true; }
-    let span = rcSpan(o, d, 0.0, min(tEnd, cam.originY.w));
-    if (span.x >= span.y) { return false; }
-    let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
-    var cur: Cursor;
-    cur.c = vec3<i32>(floor(o + d * (span.x + 1e-4)));
-    cur.c.y = clamp(cur.c.y, 0, TOP - 1);
-    cur.c.z = clamp(cur.c.z, 0, D - 1);
-    cur.t = span.x;
-    cur.axis = i32(span.z);
-    RC_SEEN = 0u;
-    let h = rcFirst(o, d, rcRcp(d), st, cur, span.y, 0u);
-    return (RC_SEEN & BIT_WATER) != 0u;
-}
-
 // The view depth of a point on a face: along the camera's axis from the eye, or from the ray
 // plane (whose pixel origins need not lie square to the rays: today's oblique view).
 fn msDepth(p: vec3<f32>) -> f32 {
@@ -234,11 +214,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
     textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
-    // The wet flag: the centre ray's walk to the main texel (a little past it, as the ray's walk
-    // visits the brick it stops in), or to the sky's reach.
-    let q = vec2<f32>(gid.xy) + 0.5;
-    let wet = msWaterNear(rcRayO(q), d, rcTOf(depth, d) + 0.05);
-    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), select(0.0, 1.0, wet)));
+    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     // LOD-EDGES: the key's material and bands, the sun bit at 24; MESH-GLYPHS: a stamped
     // texel's class bit at 25 (its key holds no material or bands).

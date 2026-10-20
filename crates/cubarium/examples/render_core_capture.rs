@@ -178,7 +178,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         shade: 0.0,
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
-        refine_water: med(&|t| t.refine_water),
+        water_raster: med(&|t| t.water_raster),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
         plants: med(&|t| t.plants),
@@ -187,6 +187,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
+        ..CoreTimes::default()
     })
 }
 

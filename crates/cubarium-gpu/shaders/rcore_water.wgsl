@@ -19,8 +19,10 @@
 //   rule (palette colours and opacities, off the ladder); falls get their streaks.
 // - Pore water darkening wet ground is the solid face's own (`blockBody`).
 // Thin water: `rcThin` is the one place the water-fade branch's film rule drops in.
-// The functions are here (no bindings: the life passes compose them with `rcore.wgsl`); the
-// water pass and the wet refine, with their bindings, are `rcore_water_pass.wgsl`.
+// The functions are here (no bindings: the life passes compose them with `rcore.wgsl`). The
+// water layer that draws them (WATER-RASTER, `mesh_core/water.rs`): the water's surfaces
+// built on the GPU and rastered (`mesh_water.wgsl`), then each pixel's entries walked from
+// where the raster met them (`rcore_water_pass.wgsl`, with its bindings).
 
 const BIT_WATER = 8u;
 
@@ -28,6 +30,9 @@ const BIT_WATER = 8u;
 // water in front of what it met. Every bit when the bricks are not used.
 var<private> RC_SEEN: u32;
 var<private> WATER_ON: bool;
+// Where the last mirror (`rcReflect`) ran out (xyz), and whether it met the sky there (w 1):
+// the water layer puts the sky passes' sky in for the placeholder there.
+var<private> RC_MIRROR_END: vec4<f32>;
 
 fn rcWaterSetup() {
     WATER_ON = cam.opts2.x != 0u;
@@ -71,11 +76,6 @@ fn rcSpan(o: vec3<f32>, d: vec3<f32>, tStart: f32, reach: f32) -> vec3<f32> {
         t1 = min(t1, max(a, b));
     }
     return vec3(t0, t1, axis);
-}
-
-struct RcWater {
-    rgb: vec3<f32>,
-    t: f32,          // where the ray first met water, along it; -1 for none
 }
 
 // What a ray's walk through the water gathered.
@@ -175,18 +175,8 @@ fn rcStreamField(p: vec3<f32>) -> vec4<f32> {
     return vec4(gx, gy, gz, val);
 }
 
-// The water along the ray from `tFrom` to `tEnd` (what it met; the sky's reach for none)
-// over `behind`, the colour there.
-fn rcWater(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32, behind: vec3<f32>) -> RcWater {
-    var res: RcWater;
-    let w = rcWaterWalk(o, d, tFrom, tEnd);
-    res.t = w.t;
-    res.rgb = behind;
-    if (w.t >= 0.0) { res.rgb = rcWaterCompose(w, rcWaterTerms(o, d, w, true), behind); }
-    return res;
-}
-
-// The walk: the water's absorption and in-scatter along the ray, and its entry.
+// The walk: the water's absorption and in-scatter along the ray from `tFrom` to `tEnd` (or the
+// first terrain cell, whichever is nearer), and its entry.
 fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     var res: RcWalk;
     res.t = -1.0;
@@ -228,14 +218,15 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
         if (SKIP) {
+            // Bricks with neither water nor terrain are skipped (terrain ends the walk).
             let b1 = rcB1(c);
             if (any(b1 != known)) {
-                if ((textureLoad(brick2, rcB2(c), 0).r & BIT_WATER) == 0u) {
+                if ((textureLoad(brick2, rcB2(c), 0).r & (BIT_WATER | BIT_SOLID)) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
-                if ((textureLoad(brick1, b1, 0).r & BIT_WATER) == 0u) {
+                if ((textureLoad(brick1, b1, 0).r & (BIT_WATER | BIT_SOLID)) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
@@ -245,6 +236,9 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
         }
         let tOut = min(min(tMax.x, min(tMax.y, tMax.z)), t1);
         let v = at(c.x, c.y, c.z);
+        // Terrain ends the walk: what lies behind it is hidden (WATER-RASTER walks from the
+        // raster's entry to as far as the sample's own terrain).
+        if (solidV(v)) { break; }
         let h = rcFill(v);
         var fall = false;        // falling water, drawn by the candidate's rule
         var free = false;        // and in free fall (A, C): its whole cell
@@ -462,6 +456,22 @@ struct RcTerms {
     glint: f32,
     hz: f32,             // the surface's haze
     streak: f32,         // falling water: 1 on a streak
+    // Where the mirror starts and its normal (`rcMirrorRay`: any ray's reflection off the
+    // entry), whether its rays keep today's floor of 0.05 up, and the surface's view depth.
+    mo: vec3<f32>,
+    mn: vec3<f32>,
+    mclamp: f32,
+    mdepth: f32,
+    film: f32,           // a lit top's film (`rcThin`; 0 elsewhere): the mirror's share's factor
+}
+
+// The mirror's share for view ray `d` off a lit top whose other terms are `tr` (Schlick's
+// Fresnel off its normal, as `rcWaterTerms`): what a ray of its own takes, the rest of the
+// texel's terms shared.
+fn rcWaterFresnel(tr: RcTerms, d: vec3<f32>) -> f32 {
+    if (!REFLECTIONS || tr.film <= 0.0) { return 0.0; }
+    let cosi = clamp(-dot(d, tr.mn), 0.0, 1.0);
+    return tr.film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
 }
 
 // The texel key of a walk's entry (`rcKey`'s packing): what its terms depend on.
@@ -523,6 +533,7 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     if (!top) { return tr; }
     let film = rcThin(ec).x;
     if (film <= 0.0) { return tr; }
+    tr.film = film;
     let fl = flowAt(ec);
     var glint = 0.0;
     var n = rippleNormal(p.xz, fl.xy, &glint);
@@ -537,9 +548,11 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     let cosi = clamp(-dot(d, n), 0.0, 1.0);
     if (REFLECTIONS) {
         tr.f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
-        var r = reflect(d, n);
-        r.y = max(r.y, 0.05);
-        if (mirror) { tr.refl = rcReflect(p, normalize(r), w.t * dot(d, cam.fwd.xyz)); }
+        tr.mo = p;
+        tr.mn = n;
+        tr.mclamp = 1.0;
+        tr.mdepth = w.t * dot(d, cam.fwd.xyz);
+        if (mirror) { tr.refl = rcReflect(p, rcMirrorRay(tr, d), tr.mdepth); }
     }
     if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
         let ring = max(rcRainRing(p.xz, 0), rcRainRing(p.xz, 1));
@@ -585,7 +598,11 @@ fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTe
         let cosi = clamp(-dot(d, n), 0.0, 1.0);
         // On the ribbon's upper side only (today's falls mirror nothing; a pool's top does).
         tr.f = clamp(n.y, 0.0, 1.0) * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
-        if (mirror && tr.f > 0.0) { tr.refl = rcReflect(pe + n * 0.02, normalize(reflect(d, n)), w.t * dot(d, cam.fwd.xyz)); }
+        tr.mo = pe + n * 0.02;
+        tr.mn = n;
+        tr.mclamp = 0.0;
+        tr.mdepth = w.t * dot(d, cam.fwd.xyz);
+        if (mirror && tr.f > 0.0) { tr.refl = rcReflect(tr.mo, rcMirrorRay(tr, d), tr.mdepth); }
     }
     // Across the view (the camera's level right), so the streak columns stay columns round
     // the ribbon; along x from straight overhead.
@@ -658,17 +675,29 @@ fn rcReflectStops(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
         && glyphFilled(base, f.du, f.dv - 1) && glyphFilled(base, f.du, f.dv + 1);
 }
 
+// The mirror's ray for view ray `d` off the entry whose terms are `tr`.
+fn rcMirrorRay(tr: RcTerms, d: vec3<f32>) -> vec3<f32> {
+    var r = reflect(d, tr.mn);
+    if (tr.mclamp > 0.5) { r.y = max(r.y, 0.05); }
+    return normalize(r);
+}
+
 // What the surface at `p` mirrors along `r` (`reflectMarch` + `reflectionShade`): the
 // core's walk over its bricks, at most the reflection's cap of cell crossings, to the
-// first face that stops it, shaded as the core shades it without the edge treatments
-// (rims, bevels, grain); the sky where it leaves the world or runs out.
-// `depth0` is the surface's view depth: the haze by distance takes the mirrored thing as that
-// far plus the reflected path.
+// first face that stops it (`rcReflectHit`), shaded as the core shades it without the edge
+// treatments (rims, bevels, grain; `rcReflectShade`); the sky where it leaves the world or
+// runs out. `depth0` is the surface's view depth: the haze by distance takes the mirrored
+// thing as that far plus the reflected path.
 fn rcReflect(p: vec3<f32>, r: vec3<f32>, depth0: f32) -> vec3<f32> {
+    return rcReflectShade(rcReflectHit(p, r), depth0);
+}
+
+fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     let st = vec3<i32>(select(-1, 1, r.x >= 0.0), select(-1, 1, r.y >= 0.0), select(-1, 1, r.z >= 0.0));
     let rcp = rcRcp(r);
     let tCap = u.waterL.w / (abs(r.x) + abs(r.y) + abs(r.z));
     let span = rcSpan(p, r, 0.0, tCap);
+    RC_MIRROR_END = vec4(p + r * select(tCap, span.y, span.x < span.y), 0.0);
     // Today's mirror stops at block parts whatever draws them (`reflectMarch`): the plant
     // pass's plants and the stamped cells are met as their glyphs here.
     let stamped = STAMPED;
@@ -710,12 +739,24 @@ fn rcReflect(p: vec3<f32>, r: vec3<f32>, depth0: f32) -> vec3<f32> {
             else { cur.axis = 2; cur.t = tb.z; cur.c.z += st.z; }
         }
     }
+    RC_MIRROR_END.w = select(0.0, 1.0, pr.kind == KIND_SKY);
+    STAMPED = stamped;
+    PLANTS_PASSED = passed;
+    return pr;
+}
+
+fn rcReflectShade(hit: Probe, depth0: f32) -> vec3<f32> {
+    var pr = hit;
     if (pr.kind != KIND_SKY) {
         // `rcShade` takes the view depth as t along the ray times the ray's share of the view
         // axis; the probe's t only feeds that.
-        let k = dot(r, cam.fwd.xyz);
+        let k = dot(pr.d, cam.fwd.xyz);
         pr.t = (depth0 + pr.t) / select(k, select(-1e-3, 1e-3, k >= 0.0), abs(k) < 1e-3);
     }
+    let stamped = STAMPED;
+    let passed = PLANTS_PASSED;
+    STAMPED = true;
+    PLANTS_PASSED = false;
     let edges = EDGE_MODE;
     EDGE_MODE = 0u;
     let s = rcShade(pr);
@@ -724,8 +765,6 @@ fn rcReflect(p: vec3<f32>, r: vec3<f32>, depth0: f32) -> vec3<f32> {
     PLANTS_PASSED = passed;
     return s.rgb;
 }
-
-fn rcWaterNear(s: vec4<u32>) -> bool { return (s.w >> 24u) != 0u; }
 
 // The pixel ray at picture point q, and the t along it of view depth `depth`.
 fn rcRayO(q: vec2<f32>) -> vec3<f32> { return cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz; }

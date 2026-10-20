@@ -1,6 +1,8 @@
 //! WATER-TESTS: independent checks of RC-WATER, today's lit water in the render core
-//! (`shaders/rcore_water.wgsl`, `shaders/rcore_water_pass.wgsl`, the water brick bit in
-//! `rcore_bricks.wgsl`, the hooks in `rcore.wgsl` and `render_core.rs`). Expectations come
+//! (`shaders/rcore_water.wgsl`, drawn by WATER-RASTER's water layer: `shaders/mesh_water.wgsl`,
+//! `shaders/rcore_water_pass.wgsl`; the water brick bit in `rcore_bricks.wgsl`, the hooks in
+//! `rcore.wgsl` and `render_core.rs`). With one ray a pixel the layer rasters one sample a
+//! pixel, the centre ray's, so these per-pixel expectations hold unchanged. Expectations come
 //! from the documented rules worked by hand: Beer-Lambert over the path a CPU box model of the
 //! water gives (each wet open cell a box up to its fill rows), the flat tier's per-cell
 //! opacity, Schlick's Fresnel on a flat surface and the reflection's cap in cell crossings,
@@ -12,6 +14,7 @@
 
 use super::*;
 use crate::voxel::VoxelStyle;
+use crate::wgpu_backend::render_core::StreamLook;
 
 // --- the tests' water and palette ---------------------------------------------------------------
 
@@ -301,13 +304,12 @@ fn r32(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
 }
 
 /// One frame's outputs: the surface, the colour before the water (`dry`), after it (`wet`),
-/// the final colour, and the water's view depth.
+/// and the water's view depth.
 struct Wet {
     rgba: Vec<u8>,
     surface: Vec<[u32; 4]>,
     dry: Vec<[f32; 4]>,
     wet: Vec<[f32; 4]>,
-    final_: Vec<[f32; 4]>,
     depth: Vec<f32>,
 }
 
@@ -320,15 +322,8 @@ fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView, look: CoreLook, size
         surface,
         dry: rgba16(&rig.gpu, &t.colour.texture),
         wet: rgba16(&rig.gpu, &t.wet.texture),
-        final_: rgba16(&rig.gpu, &t.final_.texture),
         depth: r32(&rig.gpu, &t.water.texture),
     }
-}
-
-fn srgb8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0).round() as u8
 }
 
 /// Two surface words name the same hit: cell, face, texel, kind, bands and depth, the material
@@ -452,7 +447,9 @@ fn lit_views(size: (u32, u32)) -> Vec<CoreView> {
 /// pixel whose ray passes water before what it met (so the water pass looks there); every
 /// pixel whose ray met no water is exactly the dry picture; and some emitter pixels carry both
 /// the light and the flag. Rejects the flag spilling into the emitter bytes, a pass that
-/// touches dry pixels, and water missed because the primary did not flag it.
+/// touches dry pixels, and water missed because the primary did not flag it. (WATER-RASTER: an
+/// emitter seen through water sends the bloom its light through the water, so its low bytes
+/// are compared only where no water was met.)
 #[test]
 fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
@@ -481,7 +478,7 @@ fn water_on_changes_only_pixels_whose_ray_met_water_and_keeps_the_emitter_bytes(
         let mut wet_pixels = 0;
         for p in 0..on.surface.len() {
             let (a, b) = (on.surface[p], off.surface[p]);
-            if a[..3] != b[..3] || a[3] & 0xFF_FFFF != b[3] & 0xFF_FFFF {
+            if a[..3] != b[..3] || (on.depth[p] >= NONE && a[3] & 0xFF_FFFF != b[3] & 0xFF_FFFF) {
                 wrong.push((p, "surface differs", a, b));
             }
             if b[3] >> 24 != 0 || !matches!(a[3] >> 24, 0 | 255) {
@@ -653,6 +650,8 @@ fn edges(m: u8) -> Scene {
 #[test]
 fn the_cut_face_and_falling_water_take_the_flat_rule() {
     let Some(mut rig) = wrig(wparams(false)) else { return };
+    // RC-WATER's flat rule is the falling-water look's toggle (the soft sheet is the default).
+    let wlook = |water: bool| CoreLook { stream: StreamLook::Flat, ..wlook(water) };
     rig.stage_wet(&ground(DARK), &[grey()]);
     let mut core = rig.core();
     let unlit = unlit(&rig.r.params());
@@ -801,66 +800,5 @@ fn the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap() {
 
 // --- the refine where water is near -----------------------------------------------------------------
 
-/// A pixel the adaptive refine lists, whose neighbourhood met water, is the 3x3 supersample
-/// of the picture with its water: equal (within one sRGB step, coverage within half a
-/// sample) to the 3x3 block of the same view drawn at three times the size, one ray a pixel,
-/// which puts sample (i, j) of pixel (x, y) at big pixel (3x + i, 3y + j). (The core's own
-/// 3x3 reference, `Antialias::Everywhere`, draws no water, so it cannot be this reference.)
-/// An unlisted pixel is its centre ray with its water. Mirror off: the refine traces it once a
-/// pixel by design. Rejects a wet refine that keeps the centre, drops the water from its
-/// samples, or misplaces or misweights them.
-#[test]
-fn a_refined_pixel_near_water_is_the_3x3_supersample_with_the_water() {
-    let Some(mut rig) = wrig(wparams(false)) else { return };
-    rig.stage_wet(&ground(DARK), &[grey()]);
-    let mut core = rig.core();
-    rig.load_wet(&mut core, &pool(DARK), &[grey()]);
-    let small = (48u32, 30u32);
-    let big = (small.0 * 3, small.1 * 3);
-    let cam = CoreCamera::perspective([20.0, 4.0, 12.0], 20.0, 40.0, 40.0, 40.0);
-    let (vs, vb) = (cam.view(small), cam.view(big));
-    for (x, y, i, j) in [(0u32, 0u32, 0u32, 0u32), (47, 29, 2, 2), (20, 11, 1, 2)] {
-        let (a, b) = (
-            vs.rays.at([x as f32 + (i as f32 + 0.5) / 3.0, y as f32 + (j as f32 + 0.5) / 3.0]),
-            vb.rays.at([(3 * x + i) as f32 + 0.5, (3 * y + j) as f32 + 0.5]),
-        );
-        assert!((0..3).all(|c| (a.0[c] - b.0[c]).abs() < 1e-4 && (a.1[c] - b.1[c]).abs() < 1e-5), "the two views' rays differ");
-    }
-    let reference = frame(&rig, &mut core, &vb, wlook(true), big);
-    let look = CoreLook { aa: Antialias::Adaptive { threshold: 4.0 / 255.0 }, ..wlook(true) };
-    let adaptive = frame(&rig, &mut core, &vs, look, small);
-    let listed = refined_pixels(&rig.gpu, &core);
-    let wet_surface = read_raw(&rig.gpu, &core.targets.as_ref().unwrap()._wet_surface.texture, 16);
-    let met = |q: usize| u32::from_le_bytes(wet_surface[16 * q + 12..16 * q + 16].try_into().unwrap()) != 0;
-    let (w, h) = (small.0 as i32, small.1 as i32);
-    let mut is_listed = vec![false; (w * h) as usize];
-    let (mut near, mut wrong) = (0, Vec::new());
-    for &(x, y) in &listed {
-        let (x, y) = (x as i32, y as i32);
-        is_listed[(y * w + x) as usize] = true;
-        let wet = (-1..=1).any(|j| (-1..=1).any(|i| met(((y + j).clamp(0, h - 1) * w + (x + i).clamp(0, w - 1)) as usize)));
-        let mut want = [0.0f32; 4];
-        for j in 0..3 {
-            for i in 0..3 {
-                let q = ((3 * y + j) * big.0 as i32 + 3 * x + i) as usize;
-                for c in 0..4 {
-                    want[c] += reference.final_[q][c] / 9.0;
-                }
-            }
-        }
-        let got = adaptive.final_[(y * w + x) as usize];
-        near += usize::from(wet);
-        let steps = (0..3).map(|c| srgb8(got[c]).abs_diff(srgb8(want[c]))).max().unwrap();
-        if steps > 1 || (got[3] - want[3]).abs() > 0.06 {
-            wrong.push((x, y, wet, steps, got, want));
-        }
-    }
-    assert!(near >= 30, "only {near} refined pixels have water near");
-    assert!(wrong.is_empty(), "{} of {} refined pixels are off the 3x3 reference (x, y, water near, steps, got, want): {:?}", wrong.len(), listed.len(), &wrong[..wrong.len().min(6)]);
-    for p in 0..(w * h) as usize {
-        if !is_listed[p] {
-            assert_eq!(adaptive.final_[p], adaptive.wet[p], "unrefined pixel {p} is not its centre ray with its water");
-        }
-    }
-    rig.no_errors();
-}
+// RC-WATER's 3x3 refine of pixels near water (`refineWater`) is gone with WATER-RASTER: water
+// edges take the raster's coverage (WATER-TESTS-2: coverage antialiasing at a water edge).
