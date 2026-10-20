@@ -659,10 +659,13 @@ fn skipping_empty_bricks_draws_what_walking_every_cell_draws() {
 
 fn cell_bits(v: VoxelTexel) -> u32 {
     // `RenderCore::bricks`: 1 terrain, 2 a stamped plant or animal cell the core draws (the
-    // block parts and sprouts), 4 a cell that may stop a sun ray (the block parts).
+    // block parts and sprouts), 4 a cell that may stop a sun ray (the block parts), 8 free
+    // water in an open cell.
     let p = v.part();
     let block = matches!(p, PART_TRUNK | PART_CROWN | PART_CROWN_HEART | PART_ANIMAL_INTERIM | PART_LOG);
+    let water = v.material() == 0 && v.0[1] != 0;
     u32::from(v.material() != 0) | if block || p == PART_SPROUT { 2 } else { 0 } | if block { 4 } else { 0 }
+        | if water { 8 } else { 0 }
 }
 
 const B1: (u32, u32, u32) = (W.div_ceil(4), H.div_ceil(4), D.div_ceil(4));

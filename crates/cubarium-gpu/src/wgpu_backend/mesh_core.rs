@@ -1348,6 +1348,9 @@ impl MeshCore {
         Some(super::render_core::CoreOutputs {
             colour: &t.final_.view,
             centre: &t.colour.view,
+            // No water in the mesh study (RC-WATER's outputs).
+            dry: &t.colour.view,
+            water: None,
             depth: &t.depth_out.view,
             surface: &t.surface.view,
             motion: &t.motion.view,

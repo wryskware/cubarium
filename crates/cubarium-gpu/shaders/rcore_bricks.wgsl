@@ -3,6 +3,7 @@
 //   1 terrain (a solid cell)
 //   2 a cell the core draws when stamped plants and animals are on (block parts, sprouts)
 //   4 a cell that may stop a sun ray (trunk, crown, heart, animal, log)
+//   8 free water in an open cell (RC-WATER)
 // A region (`region`, in bricks of the pass's level) is rebuilt: the whole world, or the
 // bricks under a list of dirty tiles. Cells past the world's edge are empty.
 
@@ -25,6 +26,7 @@ fn bits(v: vec4<u32>) -> u32 {
     let part = (v.r >> 2u) & 7u;
     if (part >= 1u && part <= 6u) { b |= 2u; }
     if (part == 1u || part == 2u || part == 3u || part == 5u || part == 6u) { b |= 4u; }
+    if ((v.r & 3u) == 0u && v.g != 0u) { b |= 8u; }
     return b;
 }
 

@@ -9,10 +9,14 @@
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
 //!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
+//! 2. **water** (RC-WATER, `shaders/rcore_water.wgsl`): today's lit water over the colour,
+//!    walked along the centre ray where the primary's walk passed a 4^3 brick holding water.
 //! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
 //!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
 //! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
 //!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
+//!    Listed pixels whose neighbourhood met water are refined by their own kernel
+//!    (`refineWater`), each sample walking its own water over the colour before it.
 //! 4. **life** (RC-LIFE, [`life`]): the plant pass and the animals, rastered from the camera
 //!    over the final colour, depth-tested against the core's depth ([`CoreLook::life`]).
 //! 5. **resolve**: the final colour into an sRGB image (captures, readback).
@@ -92,6 +96,13 @@ pub struct CoreLook {
     pub aa: Antialias,
     /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
     pub skip: bool,
+    /// Today's lit water (`shaders/rcore_water.wgsl`): the volume's free water, its depth,
+    /// surface, mirror and details. Off draws the ground under it dry.
+    pub water: bool,
+    /// The water's surface terms (light, mirror, rings, foam, glints) at each sample's own
+    /// entry point rather than at the centre of the face texel it came in through (today's,
+    /// where a pixel is a texel): a study switch, off by default.
+    pub water_smooth: bool,
 }
 
 impl Default for CoreLook {
@@ -103,6 +114,8 @@ impl Default for CoreLook {
             haze: true,
             aa: Antialias::default(),
             skip: true,
+            water: true,
+            water_smooth: false,
         }
     }
 }
@@ -119,8 +132,11 @@ pub struct TileBox {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
     pub primary: f64,
+    /// RC-WATER: the water pass, and the refine of listed pixels whose neighbourhood met water.
+    pub water: f64,
     pub flag: f64,
     pub refine: f64,
+    pub refine_water: f64,
     /// The plant pass (RC-LIFE): visibility and shade.
     pub plants: f64,
     /// The animals (RC-LIFE): their layers and the composite.
@@ -135,7 +151,7 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.flag + self.refine + self.plants + self.figures
+        self.primary + self.water + self.flag + self.refine + self.refine_water + self.plants + self.figures
     }
 
     /// The core and the sky passes: the frame but the readback resolve.
@@ -145,7 +161,7 @@ impl CoreTimes {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 9;
+pub const STAMPS: u32 = 11;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -155,6 +171,13 @@ pub struct CoreOutputs<'a> {
     pub colour: &'a wgpu::TextureView,
     /// rgba16float, linear light: the centre ray's colour alone.
     pub centre: &'a wgpu::TextureView,
+    /// rgba16float, linear light: the centre ray's colour before the water (RC-WATER), for a
+    /// pass that draws something under it.
+    pub dry: &'a wgpu::TextureView,
+    /// r32float: view depth to the water's surface where the centre ray met water first
+    /// (today's walk's depth there), voxels; 1e30 for none. `None` from a producer that draws
+    /// no water.
+    pub water: Option<&'a wgpu::TextureView>,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
@@ -174,6 +197,10 @@ struct Image {
 struct Targets {
     size: (u32, u32),
     colour: Image,
+    wet: Image,
+    water: Image,
+    /// The surface with where the ray met water in its w (the water pass's; the refines read it).
+    _wet_surface: Image,
     final_: Image,
     depth: Image,
     surface: Image,
@@ -181,6 +208,7 @@ struct Targets {
     srgb: Image,
     list: wgpu::Buffer,
     primary_group: wgpu::BindGroup,
+    water_group: wgpu::BindGroup,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
@@ -207,12 +235,15 @@ pub struct RenderCore {
     world_size: (u32, u32, u32),
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    refine_water: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
+    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     #[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
@@ -234,17 +265,20 @@ pub struct RenderCore {
     sky_look: SkyLook,
 }
 
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16;
+const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
 /// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
-/// `rcore.wgsl`, then `rcore_sky.wgsl`.
+/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl` and `rcore_water_pass.wgsl`, then
+/// `rcore_sky.wgsl`.
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
         strip_imports(include_str!("../../shaders/rcore.wgsl")),
+        strip_imports(include_str!("../../shaders/rcore_water.wgsl")),
+        strip_imports(include_str!("../../shaders/rcore_water_pass.wgsl")),
         sky::SKY
     ))
 }
@@ -378,6 +412,8 @@ pub struct CorePipelines {
     spec: [bool; 12],
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    refine_water: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
@@ -385,6 +421,7 @@ pub struct CorePipelines {
     cam_layout: wgpu::BindGroupLayout,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
+    water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
@@ -469,6 +506,13 @@ impl CorePipelines {
             entry(6, float2d(), CS),
             entry(7, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
         ]);
+        let water_layout = layout(gpu, "core water", &[
+            entry(16, storage(F::Rgba16Float, V::D2), CS),
+            entry(17, storage(F::R32Float, V::D2), CS),
+            entry(18, float2d(), CS),
+            entry(19, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(20, storage(F::Rgba32Uint, V::D2), CS),
+        ]);
         let flag_layout = layout(gpu, "core flag", &[
             entry(0, float2d(), CS),
             entry(1, storage(F::Rgba16Float, V::D2), CS),
@@ -512,6 +556,30 @@ impl CorePipelines {
             (primary, refine)
         });
         let (primary, refine) = (primary?, refine?);
+        // RC-WATER's two, side by side as well.
+        let (water, refine_water) = std::thread::scope(|s| {
+            let refine_water = std::thread::Builder::new()
+                .name("cubarium-core-refine-water".into())
+                .spawn_scoped(s, || {
+                    gpu.validated("core refine water", || {
+                        Ok(compute(gpu, "core refine water", &core_module, "refineWater",
+                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                    })
+                });
+            let water = gpu.validated("core water", || {
+                Ok(compute(gpu, "core water", &core_module, "water",
+                    &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants))
+            });
+            let refine_water = match refine_water {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine water compile panicked")).and_then(|r| r),
+                Err(_) => gpu.validated("core refine water", || {
+                    Ok(compute(gpu, "core refine water", &core_module, "refineWater",
+                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                }),
+            };
+            (water, refine_water)
+        });
+        let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
@@ -557,6 +625,8 @@ impl CorePipelines {
             spec: spec_bits,
             primary,
             refine,
+            refine_water,
+            water,
             flag,
             resolve,
             level1,
@@ -564,6 +634,7 @@ impl CorePipelines {
             cam_layout,
             primary_layout,
             refine_layout,
+            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -595,6 +666,8 @@ impl RenderCore {
         let CorePipelines {
             primary,
             refine,
+            refine_water,
+            water,
             flag,
             resolve,
             level1,
@@ -602,6 +675,7 @@ impl RenderCore {
             cam_layout,
             primary_layout,
             refine_layout,
+            water_layout,
             flag_layout,
             resolve_layout,
             build1_layout,
@@ -670,12 +744,15 @@ impl RenderCore {
             world_size,
             primary,
             refine,
+            refine_water,
+            water,
             flag,
             resolve,
             level1,
             level2,
             primary_layout,
             refine_layout,
+            water_layout,
             flag_layout,
             resolve_layout,
             cam_layout,
@@ -841,6 +918,9 @@ impl RenderCore {
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
         // The life passes draw over the final colour.
         let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
+        let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
+        let water = image(gpu, "core water depth", s, d2, F::R32Float, rw);
+        let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
@@ -864,10 +944,17 @@ impl RenderCore {
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
-            (7, tv(&surface)),
+            (7, tv(&wet_surface)),
+        ]);
+        let water_group = group(gpu, "core water", &self.water_layout, &[
+            (16, tv(&wet)),
+            (17, tv(&water)),
+            (18, tv(&colour)),
+            (19, tv(&surface)),
+            (20, tv(&wet_surface)),
         ]);
         let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&colour)),
+            (0, tv(&wet)),
             (1, tv(&final_)),
             (2, list.as_entire_binding()),
             (3, self.post_buffer.as_entire_binding()),
@@ -876,6 +963,9 @@ impl RenderCore {
         self.targets = Some(Targets {
             size,
             colour,
+            wet,
+            water,
+            _wet_surface: wet_surface,
             final_,
             depth,
             surface,
@@ -883,6 +973,7 @@ impl RenderCore {
             srgb,
             list,
             primary_group,
+            water_group,
             refine_group,
             flag_group,
             resolve_group,
@@ -902,7 +993,9 @@ impl RenderCore {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
             colour: &t.final_.view,
-            centre: &t.colour.view,
+            centre: &t.wet.view,
+            dry: &t.colour.view,
+            water: Some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,
@@ -974,6 +1067,9 @@ impl RenderCore {
         for x in [haze_start, by_distance, 0.0, 0.0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        for x in [look.water as u32, look.water_smooth as u32, 0, 0] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
@@ -1017,6 +1113,18 @@ impl RenderCore {
         stamp(encoder, 1);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core water"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.water);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.water_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 2);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core flag"),
                 timestamp_writes: None,
             });
@@ -1024,7 +1132,7 @@ impl RenderCore {
             pass.set_bind_group(0, &t.flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
-        stamp(encoder, 2);
+        stamp(encoder, 3);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core refine"),
@@ -1039,26 +1147,38 @@ impl RenderCore {
             }
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
-        stamp(encoder, 3);
+        stamp(encoder, 4);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core refine water"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.refine_water);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.refine_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.list, 0);
+        }
+        stamp(encoder, 5);
         if look.life {
             let core = life::CoreTargets {
                 colour: &t.final_.view,
                 depth: &t.depth.view,
                 surface: &t.surface.view,
             };
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 6 + i));
         } else {
-            stamp(encoder, 4);
-            stamp(encoder, 5);
+            stamp(encoder, 6);
+            stamp(encoder, 7);
         }
         let t = self.targets.as_ref().unwrap();
         let resolve_group = if sky.on {
             let params = renderer.params();
-            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 6 + i));
+            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 8 + i));
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {
-            stamp(encoder, 6);
-            stamp(encoder, 7);
+            stamp(encoder, 8);
+            stamp(encoder, 9);
             &t.resolve_group
         };
         {
@@ -1082,7 +1202,7 @@ impl RenderCore {
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 8);
+        stamp(encoder, 10);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok(())
     }
@@ -1130,13 +1250,15 @@ impl RenderCore {
             let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
             CoreTimes {
                 primary: ms(0, 1),
-                flag: ms(1, 2),
-                refine: ms(2, 3),
-                plants: ms(3, 4),
-                figures: ms(4, 5),
-                atmos: ms(5, 6),
-                bloom: ms(6, 7),
-                resolve: ms(7, 8),
+                water: ms(1, 2),
+                flag: ms(2, 3),
+                refine: ms(3, 4),
+                refine_water: ms(4, 5),
+                plants: ms(5, 6),
+                figures: ms(6, 7),
+                atmos: ms(7, 8),
+                bloom: ms(8, 9),
+                resolve: ms(9, 10),
                 refined,
             }
         });

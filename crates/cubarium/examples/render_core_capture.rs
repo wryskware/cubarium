@@ -136,6 +136,8 @@ const FIXED: CoreLook = CoreLook {
         threshold: cubarium_gpu::wgpu_backend::render_core::DEFAULT_THRESHOLD,
     },
     skip: true,
+    water: true,
+    water_smooth: false,
 };
 
 fn times_line(t: &Option<CoreTimes>) -> String {
@@ -168,6 +170,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
     };
     Ok(CoreTimes {
         primary: med(&|t| t.primary),
+        water: med(&|t| t.water),
+        refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
         plants: med(&|t| t.plants),

@@ -43,6 +43,9 @@ const LOOK: CoreLook = CoreLook {
     skip: true,
     // Terrain alone on both arms (RC-LIFE's passes would draw on the core's arm only).
     life: false,
+    // And dry (RC-WATER's water is the core's alone).
+    water: false,
+    water_smooth: false,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {

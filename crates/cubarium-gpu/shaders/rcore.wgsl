@@ -29,7 +29,12 @@
 //                        side bevel, 4 riser, 8 contour, 16 drop)
 //                        z: the depth's bits; w: the light an emitter texel sends the bloom
 //                        (RC-SKY: the walk's emission attachment, its colour less the haze in
-//                        front, sRGB-encoded, pack4x8unorm), else 0
+//                        front, sRGB-encoded, pack4x8unorm, in the low three bytes), else 0;
+//                        its high byte 255 where the walk passed bricks holding water and the
+//                        water is drawn (RC-WATER: the water pass looks there)
+// The water pass (`rcore_water.wgsl`) then puts today's water over the colour, and writes
+// where the ray met water (r32float, view depth to the water's surface: today's walk's depth
+// there; SKY_DEPTH for none).
 // The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
 // the colour after the refine pass, before the sky, premultiplied (so its alpha stays the
 // share that met something), and write their pixels' surface (their view depth and glow);
@@ -56,6 +61,7 @@ struct CoreCam {
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
                          // (0 today's by world z, 1 by view distance)
+    opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); -, -
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -102,6 +108,7 @@ fn rcSetup() {
     PLANTS_PASSED = (cam.opts.y & 2u) != 0u;
     HAZE_ON = cam.opts.z != 0u;
     SKIP = cam.opts.w == 0u;
+    rcWaterSetup();
 }
 
 // --- the volume, cut at the slicer ---------------------------------------------------------
@@ -197,12 +204,17 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
-                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u) {
+                // A 16^3 brick holding water is walked in 4^3 bricks, so the water a ray
+                // passes is known to a 4^3 brick (RC_SEEN, for the water passes).
+                let k2 = textureLoad(brick2, rcB2(c), 0).r;
+                if ((k2 & (mask | select(0u, BIT_WATER, WATER_ON))) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
-                if ((textureLoad(brick1, b1, 0).r & mask) == 0u) {
+                let k1 = textureLoad(brick1, b1, 0).r;
+                RC_SEEN |= k1;
+                if ((k1 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
@@ -500,6 +512,7 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
     var body = blockBody(v, faceBase(m, slot, xw, c.y, c.z, select(0, 1, !side), f.du, tdv));
+    if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, c.z, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
@@ -754,6 +767,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     pr.d = d;
     pr.t = SKY_DEPTH;
     pr.c = vec3(0);
+    RC_SEEN = select(0u, 0xFFFFFFFFu, !SKIP);
     // The world is a slab in y (cut at the slicer) and z and a ring in x.
     var t0 = tStart;
     var t1 = cam.originY.w;
@@ -845,8 +859,11 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<f32>(gid.xy);
     let n = max(i32(cam.dirX.w), 1);
     let pr = rcProbe(px + 0.5);
+    // The water pass looks where the walk passed water (not for the n x n reference, which
+    // is the terrain's).
+    let wet = WATER_ON && n == 1 && (RC_SEEN & BIT_WATER) != 0u;
     let sh = rcShade(pr);
-    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
+    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), select(0.0, 1.0, wet)));
     var rgb = sh.rgb;
     var cover = select(1.0, 0.0, pr.kind == KIND_SKY);
     if (n > 1) {
@@ -922,6 +939,9 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var i = -1; i <= 1; i++) {
             let q = clamp(p + vec2(i, j), vec2(0), size - 1);
             let surface = textureLoad(centreSurface, q, 0);
+            // Water met near (`centreSurface` is the water pass's copy, its w where the ray
+            // met water): `refineWater` (`rcore_water.wgsl`) refines this pixel.
+            if (surface.w != 0u) { return; }
             let key = surface.xy;
             let c = textureLoad(centreColour, q, 0).rgb;
             if (i == 0 && j == 0) { sum = c; hits = select(1.0, 0.0, (key.y & 7u) == 7u); }

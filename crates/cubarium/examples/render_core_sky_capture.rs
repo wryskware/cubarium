@@ -164,6 +164,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, cam: &CoreCamera, look: Sk
     };
     Ok(CoreTimes {
         primary: med(&|t| t.primary),
+        water: med(&|t| t.water),
+        refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
         plants: med(&|t| t.plants),
