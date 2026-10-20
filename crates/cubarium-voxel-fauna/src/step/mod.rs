@@ -83,6 +83,11 @@ mod groom_tests;
 #[path = "../snail_stuck_tests.rs"]
 mod snail_stuck_tests;
 
+// ECS-B-TESTS-1: to_frozen, first_feedback and the parents' fused pass (ECS-S5, S6).
+#[cfg(test)]
+#[path = "../ecs_life_tests.rs"]
+mod ecs_life_tests;
+
 /// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. The four
 /// split counters sum to `respired_out` to the bit — every booking adds the same addend
 /// to the total and to one split at the same point — so a driver can read the episode's
