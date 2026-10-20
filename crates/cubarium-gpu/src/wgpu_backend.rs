@@ -13,6 +13,8 @@ pub mod render_core;
 pub mod shader;
 pub mod sunvis;
 pub mod timing;
+mod texel_probe;
+pub use texel_probe::TexelProbe;
 pub(crate) mod upload;
 pub mod voxel;
 pub mod window;
@@ -108,6 +110,8 @@ pub struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
+    /// Blocking waits through [`Gpu::wait`] ([`Gpu::waits`]).
+    waits: std::sync::atomic::AtomicU64,
     /// This device's number in the process ([`Gpu::id`]).
     id: u64,
 }
@@ -422,6 +426,7 @@ impl Gpu {
             errors,
             lost,
             creations: Default::default(),
+            waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             instance,
             adapter,
@@ -487,6 +492,18 @@ impl Gpu {
             anyhow::bail!("{error}");
         }
         Ok(())
+    }
+    /// Block until `submission` (`None`: everything submitted) finishes on the GPU, or
+    /// `timeout`; counted ([`Self::waits`]). ASTRA D4: the free camera's asynchronous frames
+    /// and picks wait through none of these.
+    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> std::result::Result<wgpu::PollStatus, wgpu::PollError> {
+        self.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) })
+    }
+    /// How many blocking waits went through [`Self::wait`] on this device (the readback
+    /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
+    pub fn waits(&self) -> u64 {
+        self.waits.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn creation_counts(&self) -> CreationCounts {
         use std::sync::atomic::Ordering::Relaxed;
@@ -1122,10 +1139,7 @@ impl ReadbackRing {
     ) -> Result<usize> {
         let mut count = 0;
         while let Some(&i) = self.flight.front() {
-            if let Err(error) = gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: self.slots[i].submission.clone(),
-                timeout: Some(Duration::from_secs(30)),
-            }) {
+            if let Err(error) = gpu.wait(self.slots[i].submission.clone(), Duration::from_secs(30)) {
                 self.cancel();
                 return Err(error.into());
             }

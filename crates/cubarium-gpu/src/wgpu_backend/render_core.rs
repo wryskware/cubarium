@@ -221,6 +221,18 @@ pub struct TileBox {
     pub z: std::ops::Range<u32>,
 }
 
+/// What the cells under a brick patch changed in, for what follows the terrain alone (the
+/// slicer's sky fan, [`skycut`]): DIG-PATH (Astra's review R2).
+#[derive(Clone, Copy, Debug)]
+pub enum TerrainChange<'a> {
+    /// Not known: the terrain may have moved anywhere under the patch (everything is recast).
+    Unknown,
+    /// Only water or life moved: nothing that follows the terrain is recast.
+    None,
+    /// The terrain moved in these boxes alone.
+    Cells(&'a [skycut::CellBox]),
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -324,6 +336,9 @@ struct Image {
 
 struct Targets {
     size: (u32, u32),
+    /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
+    /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
+    generation: u64,
     colour: Image,
     /// The water layer's: the centre colour with its water, the water's view depth, the
     /// surface and final colour it writes (copied back into the core's), and the life layer
@@ -385,6 +400,8 @@ pub struct RenderCore {
     bricks: Bricks,
     life: life::Life,
     targets: Option<Targets>,
+    /// The last [`Targets::generation`] handed out; it only grows.
+    target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
@@ -395,6 +412,8 @@ pub struct RenderCore {
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
+    /// The mesh primary's sample counts taken as offered ([`Self::set_sample_offer`]).
+    sample_offer: Option<u32>,
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
@@ -954,6 +973,7 @@ impl RenderCore {
             },
             life,
             targets: None,
+            target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
@@ -962,6 +982,7 @@ impl RenderCore {
             sky_look: SkyLook::default(),
             mesh_pipes,
             mesh: None,
+            sample_offer: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
             sky_cut,
@@ -980,13 +1001,19 @@ impl RenderCore {
         self.mesh_stale_under(None);
         self.water_layer.mark_stale();
         let all = self.bricks.dims1;
-        self.patch(gpu, &[((0, 0, 0), all)])
+        self.patch(gpu, &[((0, 0, 0), all)], TerrainChange::Unknown)
     }
 
     /// Rebuild the bricks under `tiles` (dirty boxes of cells, every level), after the cells
     /// they hold were uploaded; its GPU time, ms. More boxes than the region table holds
     /// rebuild everything.
     pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
+        self.update_tiles_with(gpu, tiles, TerrainChange::Unknown)
+    }
+
+    /// [`Self::update_tiles`], told what the terrain did under the tiles
+    /// ([`Self::record_tiles_with`]).
+    pub fn update_tiles_with(&mut self, gpu: &Gpu, tiles: &[TileBox], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
         match self.tile_regions(tiles) {
             Some(regions) => {
                 self.mesh_stale_under(Some(tiles));
@@ -995,7 +1022,7 @@ impl RenderCore {
                 if !regions.is_empty() {
                     self.water_layer.mark_tiles(tiles);
                 }
-                self.patch(gpu, &regions)
+                self.patch(gpu, &regions, terrain)
             }
             None => self.rebuild_bricks(gpu),
         }
@@ -1043,7 +1070,7 @@ impl RenderCore {
 
     /// Rebuild the level-1 bricks of each region (origin, count in 4^3 bricks), then the
     /// level-2 bricks over them.
-    fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))]) -> Result<Option<f64>> {
+    fn patch(&mut self, gpu: &Gpu, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
@@ -1052,16 +1079,13 @@ impl RenderCore {
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        self.encode_patch(gpu, &mut encoder, regions);
+        self.encode_patch(gpu, &mut encoder, regions, terrain);
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.brick_timing.finish(&mut encoder, t);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.brick_timing.retire();
         gpu.check_alive()?;
         Ok(self.brick_timing.stamps().map(|t| {
@@ -1072,11 +1096,16 @@ impl RenderCore {
     /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
     /// into `encoder` (the region table is written on the queue, so it lands before the
     /// encoder's next submission).
-    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) {
         // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
-        // frame's own record_tiles both mark it).
+        // frame's own record_tiles both mark it): all of it for a change of unknown extent,
+        // the cones over the changed boxes alone when the caller knows them (DIG-PATH).
         if !regions.is_empty() {
-            self.sky_cut.invalidate();
+            match terrain {
+                TerrainChange::Unknown => self.sky_cut.invalidate(),
+                TerrainChange::None => {}
+                TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+            }
         }
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
@@ -1117,12 +1146,28 @@ impl RenderCore {
         }
     }
 
+    /// ASTRA D1 seam: the mesh primary's sample counts the record path takes as the adapter's
+    /// offer (`None`: ask the adapter, the default), so a test can run a count this adapter
+    /// offers as one it does not. Only narrows what is checked; the device still makes the
+    /// attachments, so name only counts the adapter really offers.
+    pub fn set_sample_offer(&mut self, counts: Option<&[u32]>) {
+        self.set_sample_offer_mask(counts.map(|c| c.iter().filter(|&&n| n < 32).fold(0u32, |m, &n| m | 1 << n)));
+    }
+
+    fn set_sample_offer_mask(&mut self, mask: Option<u32>) {
+        self.sample_offer = mask;
+        if let Some(m) = self.mesh.as_mut() {
+            m.sample_offer = mask;
+        }
+    }
+
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1149,10 +1194,23 @@ impl RenderCore {
     /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
     /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
     pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        self.sync_meshes_with(gpu, renderer, cells, true)
+    }
+
+    /// [`Self::sync_meshes`] on a frame's path (DIG-PATH, Astra's review D5): the remeshed
+    /// chunks' vertex writes are queued, never waited on; the frame's own submission carries
+    /// them ahead of the raster and the acceleration structure builds that read them. (A
+    /// first build still waits: it allocates and fills the whole pool.)
+    pub fn sync_meshes_queued(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        self.sync_meshes_with(gpu, renderer, cells, false)
+    }
+
+    fn sync_meshes_with(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel], wait: bool) -> Result<Option<super::mesh_core::Remesh>> {
         let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1163,8 +1221,10 @@ impl RenderCore {
         let mesh = self.mesh.as_mut().unwrap();
         let remesh = match std::mem::take(&mut self.mesh_stale) {
             MeshStale::Fresh => super::mesh_core::Remesh::default(),
-            MeshStale::Tiles(tiles) => mesh.sync(gpu, cells, Some(&tiles))?,
-            MeshStale::All => mesh.sync(gpu, cells, None)?,
+            MeshStale::Tiles(tiles) if wait => mesh.sync(gpu, cells, Some(&tiles))?,
+            MeshStale::Tiles(tiles) => mesh.sync_queued(gpu, cells, Some(&tiles))?,
+            MeshStale::All if wait => mesh.sync(gpu, cells, None)?,
+            MeshStale::All => mesh.sync_queued(gpu, cells, None)?,
         };
         Ok(Some(remesh))
     }
@@ -1374,8 +1434,10 @@ impl RenderCore {
             (4, tv(&water)),
         ]);
         let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        self.target_generation += 1;
         self.targets = Some(Targets {
             size,
+            generation: self.target_generation,
             colour,
             wet,
             water,
@@ -1441,7 +1503,8 @@ impl RenderCore {
         let mesh_samples = match look.primary {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
-                ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+                // ASTRA D1: only the count asked for has to be offered.
+                super::mesh_core::samples_offered(gpu, samples, self.sample_offer)?;
                 Some(samples)
             }
         };
@@ -1536,6 +1599,7 @@ impl RenderCore {
                 surface: &t.surface.view,
                 motion: &t.motion.view,
                 final_: &t.final_.view,
+                generation: t.generation,
             };
             let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
                 1 => stamp(e, 11),
@@ -1544,7 +1608,7 @@ impl RenderCore {
             };
             mesh.set_shade_cap(self.shade_cap);
             let glyphs = look.stamped.then_some(passed);
-            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, glyphs, &inner)?;
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
@@ -1611,9 +1675,10 @@ impl RenderCore {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
+                generation: t.generation,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, 4 + i));
         } else {
             stamp(encoder, 4);
             stamp(encoder, 5);
@@ -1643,7 +1708,7 @@ impl RenderCore {
                 look: look.stream.code(),
                 s: renderer.params().s,
                 sky_on: sky.on,
-                rebuilt,
+                generation: t.generation,
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
@@ -1727,19 +1792,13 @@ impl RenderCore {
             self.timing.finish(&mut encoder, f);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.timing.retire();
         gpu.check_alive()?;
         let refined = {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
+            gpu.wait(None, std::time::Duration::from_secs(10))?;
             let n = {
                 let bytes = slice
                     .get_mapped_range()
@@ -1790,10 +1849,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let bytes = slice
             .get_mapped_range()
             .map_err(|e| anyhow::anyhow!("surface readback: {e:?}"))?;
@@ -1845,10 +1901,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let px = {
             let bytes = slice
                 .get_mapped_range()
@@ -1870,10 +1923,24 @@ impl RenderCore {
         self.targets.as_ref().map(|t| &t.srgb.texture)
     }
 
+    /// The surface output's texture (rgba32u, the last drawn size), for a pick read back
+    /// asynchronously in a frame's own submission (ASTRA D4: [`super::TexelProbe`]).
+    pub fn surface_texture(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.surface.texture)
+    }
+
     /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into
     /// `encoder`, after the cells they hold were uploaded (queue order carries it). Too many
     /// tiles rebuild everything.
     pub fn record_tiles(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>) {
+        self.record_tiles_with(gpu, encoder, tiles, TerrainChange::Unknown);
+    }
+
+    /// [`Self::record_tiles`], told what the terrain did under the tiles (DIG-PATH): the
+    /// slicer's sky fan is recast only over the cones of `terrain`'s boxes, or not at all
+    /// when only water or life moved. A whole rebuild (`tiles` `None`, or too many) still
+    /// takes `terrain` at its word.
+    pub fn record_tiles_with(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
         match tiles.and_then(|t| self.tile_regions(t)) {
             Some(regions) => {
@@ -1883,12 +1950,12 @@ impl RenderCore {
                         self.water_layer.mark_tiles(t);
                     }
                 }
-                self.encode_patch(gpu, encoder, &regions)
+                self.encode_patch(gpu, encoder, &regions, terrain)
             }
             None => {
                 self.mesh_stale_under(None);
                 self.water_layer.mark_stale();
-                self.encode_patch(gpu, encoder, &all)
+                self.encode_patch(gpu, encoder, &all, terrain)
             }
         }
     }

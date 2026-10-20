@@ -91,7 +91,7 @@ fn perched_bellwing_with(fauna: &mut Fauna, world: &World, (x, z): (f64, f64), s
 /// One strike by `by` on `prey`, stepped until the striker is out of its windup and lunge.
 fn strike(fauna: &mut Fauna, world: &World, flora: &mut Flora, by: u64, prey: u64) {
     let i = index(fauna, by);
-    super::start_strike(fauna, i, prey);
+    fauna.lane(|cx| super::start_strike(cx, i, prey));
     let done = step_until(fauna, world, flora, 60, |f| {
         f.animals.iter().find(|a| a.id == by).is_none_or(|a| a.strike.is_none_or(|s| s.phase == crate::StrikePhase::Recovery))
     });

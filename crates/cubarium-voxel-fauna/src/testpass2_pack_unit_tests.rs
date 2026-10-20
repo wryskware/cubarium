@@ -106,7 +106,7 @@ fn drop_target(fauna: &mut Fauna, world: &World, own: u64, target: u64) {
     let ring = f64::from(world.config().width) * V;
     shun(fauna, own, target, t.shun_s);
     let o = body(fauna, target);
-    leave_herd(fauna, own, &o, &t, ring);
+    fauna.lane(|cx| leave_herd(cx, own, &o, &t, ring));
 }
 
 fn shunned(fauna: &Fauna, own: u64, id: u64) -> bool {
@@ -272,7 +272,7 @@ fn the_way_out_is_off_at_pit_search_m_zero() {
         assert!(graph.node_near(a.site, (a.pose.x, a.pose.z), own_r).is_none(), "fixture: the trench is off the graph");
         let i = fauna.animals.iter().position(|b| b.id == id).unwrap();
         let walk = Actions { forward: 1.0, turn: 0.0, feed: 1.0 };
-        let out = out_of_pit(&mut fauna, i, &view, walk);
+        let out = fauna.lane(|cx| out_of_pit(cx, i, &view, walk));
         if pit > 0.0 {
             let o = out.expect("a way out in reach");
             assert_eq!(o.feed, 0.0, "the way out holds no feed");

@@ -166,3 +166,7 @@ fn warm_ready_pipelines_go_only_to_the_renderers_they_fit() {
     let errors = gpu.take_errors();
     assert!(errors.is_empty(), "GPU validation errors: {errors:?}");
 }
+
+// ASTRA-RENDER-TESTS-1: R1, the fallback warm-ups owned by stop (independent pass).
+#[path = "warm_astra_tests.rs"]
+mod astra_tests;

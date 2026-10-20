@@ -226,7 +226,7 @@ fn sample(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, events: &mut
     let view = world.view();
     crate::perception::sense_pass(fauna, &view, false, 1.0, 1);
     let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
-    let _ = crate::pack::steer(fauna, i, &view, &flora.view(), false, 1.0, crate::controller::Actions::REST, None);
+    let _ = fauna.lane(|cx| crate::pack::steer(cx, i, &view, &flora.view(), false, 1.0, crate::controller::Actions::REST, None));
     events.extend(fauna.take_pack_events());
 }
 

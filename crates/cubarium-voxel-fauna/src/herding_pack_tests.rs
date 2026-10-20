@@ -98,7 +98,7 @@ fn choice(world: &World, fauna: &mut Fauna, own: u64, i: usize) -> Option<u64> {
     let geometry = phys.body_at(fauna.animals[i].body);
     let n = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
     let cruise = fauna.config.manifest(CH).cruise_m_per_s;
-    choose(fauna, i, &view, own, CH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice).0.map(|c| c.id)
+    fauna.lane(|cx| choose(cx, i, &view, own, CH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice)).0.map(|c| c.id)
 }
 
 fn knows(fauna: &Fauna, i: usize, id: u64, ring: f64) -> bool {

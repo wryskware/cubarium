@@ -809,7 +809,7 @@ fn a_seedporter_above_ground_carrion_requests_descent_instead_of_feeding_through
         "fixture: old horizontal check would report a meal at the mouth"
     );
     let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-    let act = crate::hunt::meal_step(&mut fauna, i, &world.view(), &flora.view())
+    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()))
         .expect("it knows the carrion underneath and requests a descent");
     assert!(
         act.forward > 0.0,
@@ -971,14 +971,14 @@ fn foray_scene(count: usize, lift: f64) -> (World, Flora, Fauna, u64) {
 fn a_seedporter_forays_toward_a_sensed_low_bellwing_cluster_then_gives_up() {
     let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
     let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-    let go = crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).expect("a nearby cluster invites a foray beyond strike reach");
+    let go = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).expect("a nearby cluster invites a foray beyond strike reach");
     assert!(go.forward > 0.0 && go.turn.abs() < 1e-9, "walks toward the flowers' low visitors");
     let cadence_s = SP.manifest().cadence_ticks() as f64 / f64::from(crate::TICK_HZ);
     let budget = (fauna.config.founder(SP).catch_foray_s / cadence_s).ceil() as usize;
     for _ in 0..budget {
-        let _ = crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view());
+        let _ = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view()));
     }
-    assert!(crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).is_none(), "a foray without a catch returns to fruit search");
+    assert!(fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none(), "a foray without a catch returns to fruit search");
 }
 
 #[test]
@@ -996,7 +996,7 @@ fn seedporter_forays_require_dense_seen_profitable_low_visitors() {
         fauna.config.founders[SP.index()].catch_gain_min = gain;
         if !seen { fauna.side.percepts.get_mut(&sp).unwrap().n = 0; }
         let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-        assert!(crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).is_none());
+        assert!(fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none());
     }
 }
 
@@ -1005,7 +1005,7 @@ fn a_seedporter_foray_uses_a_reachable_ground_route() {
     let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
     fauna.config.hunt.reachable_only = true;
     let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-    let go = crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).expect("the low cluster has a reachable catch face");
+    let go = fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).expect("the low cluster has a reachable catch face");
     assert!(go.forward > 0.0);
 }
 

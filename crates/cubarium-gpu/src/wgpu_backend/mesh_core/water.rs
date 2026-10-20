@@ -434,6 +434,9 @@ pub(crate) struct MeshInputs<'a> {
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
     /// structures (one sample, multisampled: shade, extra) and their group 3.
     pub rt: Option<(&'a [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2], &'a wgpu::BindGroup)>,
+    /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
+    /// groups that bind them.
+    pub epoch: u64,
 }
 
 /// What one frame of the water layer draws.
@@ -446,14 +449,15 @@ pub(crate) struct WaterFrame<'a> {
     /// Texels a voxel.
     pub s: u32,
     pub sky_on: bool,
-    /// The core's targets were made anew.
-    pub rebuilt: bool,
+    /// Which allocation of the core's targets these are (ASTRA D2: part of the key, so the
+    /// groups rebind however many frames the water sat out while they were replaced).
+    pub generation: u64,
 }
 
 struct Targets {
-    /// The picture's size, samples, primary and the pool's generation (its raster group binds
-    /// the pool). D2's seam: a generation of the core's own targets belongs in this key too.
-    key: ((u32, u32), u32, bool, u32),
+    /// The picture's size, samples, the mesh's attach epoch (none: the core is the primary),
+    /// the core targets' generation, and the pool's generation (its raster group binds the pool).
+    key: ((u32, u32), u32, Option<u64>, u64, u32),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
@@ -727,8 +731,8 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.is_some(), self.pool.generation);
-        if !f.rebuilt && self.targets.as_ref().is_some_and(|t| t.key == key) {
+        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation);
+        if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
         use wgpu::TextureUsages as U;
@@ -1032,10 +1036,7 @@ impl WaterLayer {
     pub(crate) fn listed(&self, gpu: &Gpu) -> Result<u32> {
         let slice = self.head_read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(None, std::time::Duration::from_secs(10))?;
         let n = {
             let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water extra count: {e:?}"))?;
             u32::from_le_bytes(bytes[12..16].try_into().unwrap())
@@ -1121,10 +1122,7 @@ fn map_words(gpu: &Gpu, encoder: wgpu::CommandEncoder, read: &wgpu::Buffer) -> R
     let submission = gpu.queue.submit([encoder.finish()]);
     let slice = read.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
-    gpu.device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(std::time::Duration::from_secs(10)),
-    })?;
+    gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
     let words = {
         let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("water read-back: {e:?}"))?;
         bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()

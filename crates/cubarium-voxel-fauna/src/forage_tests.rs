@@ -164,7 +164,7 @@ fn a_big_bite_gives_up_an_almost_empty_patch_but_keeps_a_rich_one() {
             stay: Some(Stay { at: (a.pose.x, a.pose.z, a.pose.y_m), since: 0, rate: None, key: None }),
             ..Patch::default()
         });
-        note_bite(&mut fauna, i, &phys, Food::Litter, period, 1.0, stock, None);
+        fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period, 1.0, stock, None));
         let ring = f64::from(world.config().width) * world.config().voxel_m;
         let leave = leave(&mut fauna, i, stop, ring);
         assert_eq!(leave.is_some(), !rich);

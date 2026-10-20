@@ -185,7 +185,7 @@ fn renew(fauna: &mut Fauna, world: &World, pack: u64, what: &str) -> Site {
     let anchor = adult_of(fauna, pack);
     let want = old_den_pick(fauna, world, glowcap, pack, &anchor);
     let before = fauna.pack(pack).unwrap().den;
-    renew_dens(fauna, &view, glowcap);
+    fauna.lane(|cx| renew_dens(cx, &view, glowcap));
     let den = fauna.pack(pack).unwrap().den;
     match want {
         Some(w) => assert_eq!(den, w, "{what}: renew_dens picked {den:?}, the scan of every face {w:?}"),
@@ -567,7 +567,7 @@ impl ChoiceCase {
         let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
         let view = self.world.view();
         let ring = self.ring();
-        let (best, _) = choose(&mut self.fauna, self.member, &view, self.pack, VH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice);
+        let (best, _) = self.fauna.lane(|cx| choose(cx, self.member, &view, self.pack, VH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice));
         best.map(|c| c.id)
     }
 }

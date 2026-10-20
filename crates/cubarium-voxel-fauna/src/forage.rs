@@ -131,8 +131,8 @@ pub(crate) fn offer(a: &crate::Animal, phys: &FounderPhysiology, food: Food, per
 /// A bite taken by body `i` (or tried: `stock` may be zero): its offer joins the interval's,
 /// when the body has a patch record. `key` is the stand it came from, if any.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn note_bite(fauna: &mut FaunaCore, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
-    let a = &fauna.animals[i];
+pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
+    let a = &fauna.animals[i].clone();
     if !a.eating {
         return;
     }
@@ -151,7 +151,7 @@ pub(crate) fn note_bite(fauna: &mut FaunaCore, i: usize, phys: &FounderPhysiolog
 /// a patch given up. `ring` is the world's x circumference, metres.
 #[cfg(test)]
 pub(crate) fn leave(fauna: &mut FaunaCore, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
-    crate::own::Own::run(fauna, i, |o| leave_own(o, actions, ring))
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| leave_own(o, actions, ring)))
 }
 
 /// [`leave`] for the deciding body ([`crate::own`]).

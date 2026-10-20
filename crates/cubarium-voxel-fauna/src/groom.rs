@@ -1,7 +1,7 @@
 //! SP-GROOM: picking a troop-mate's ectoparasite pays in prey and stops its drain.
 //! No reward or score. A lost contact or any interruption discards the whole timer.
 
-use crate::{Actions, Animal, FaunaCore, Founder, State};
+use crate::{Actions, Animal, Founder, State};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{Flora, FloraView};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ pub(crate) struct Contact {
 }
 
 fn eligible<L: crate::own::Layer + ?Sized>(fauna: &L, a: &Animal) -> Option<Grooming> {
-    let g = fauna.layer().config.founder(a.founder?).grooming;
+    let g = fauna.layer().core().config.founder(a.founder?).grooming;
     if !(g.groom_radius_m > 0.0 && g.groom_s > 0.0)
         || a.state == State::Asleep
         || a.attached.is_some()
@@ -61,7 +61,8 @@ fn distance(a: &Animal, b: &Animal, ring: f64) -> f64 {
     dx.hypot(dz).hypot(a.pose.y_m - b.pose.y_m)
 }
 
-fn contact(fauna: &FaunaCore, a: &Animal, ring: f64, radius: f64) -> Option<(u64, u64)> {
+fn contact(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, ring: f64, radius: f64) -> Option<(u64, u64)> {
+    let fauna = &fauna.see();
     fauna
         .animals
         .iter()
@@ -69,7 +70,7 @@ fn contact(fauna: &FaunaCore, a: &Animal, ring: f64, radius: f64) -> Option<(u64
             if r.founder != Some(Founder::Lanternjaw) {
                 return None;
             }
-            let host = fauna.view().animal(r.attached?.host)?;
+            let host = fauna.animal_by_id(r.attached?.host)?;
             if host.id == a.id || host.founder != a.founder {
                 return None;
             }
@@ -81,7 +82,8 @@ fn contact(fauna: &FaunaCore, a: &Animal, ring: f64, radius: f64) -> Option<(u64
 }
 
 /// Contact is an act every tick, including between controller samples.
-pub(crate) fn holding(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> bool {
+pub(crate) fn holding(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> bool {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let Some(g) = eligible(fauna, a) else {
         return false;
@@ -101,7 +103,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
     let a = fauna.animal(i);
     let g = eligible(fauna, &a)?;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
-    if contact(fauna.layer(), &a, ring, g.groom_radius_m).is_some() {
+    if contact(&fauna.layer(), &a, ring, g.groom_radius_m).is_some() {
         return Some(Actions::REST);
     }
     if a.emergency
@@ -110,7 +112,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
     {
         return None;
     }
-    let phys = fauna.layer().config.founder(a.founder?);
+    let phys = fauna.layer().core().config.founder(a.founder?);
     let seek = g.groom_seek_m.min(phys.senses.sight_range_m(day));
     let p = fauna.percept_now(a.id)?;
     let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
@@ -124,7 +126,8 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
                 && fauna.layer().tick.saturating_sub(t.tick) <= fresh
         })
         .filter_map(|t| {
-            let host = fauna.layer().view().animal(t.id)?;
+            let l = fauna.layer();
+            let host = l.animals.get(l.animals.index_of(t.id)?)?;
             if host.founder != a.founder {
                 return None;
             }
@@ -144,7 +147,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
 
 /// After all hosts have moved and strikes landed, validate contact and book each removal.
 /// Stable groomer id order means two groomers cannot eat the same rider.
-pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let ids: Vec<_> = fauna
         .animals
@@ -161,7 +164,7 @@ pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flor
         .side.groom_contacts
         .retain(|id, _| ids.binary_search(id).is_ok());
     for id in ids {
-        let Some(a) = fauna.view().animal(id).copied() else {
+        let Some(a) = fauna.animal_by_id(id).copied() else {
             continue;
         };
         let target = eligible(fauna, &a)

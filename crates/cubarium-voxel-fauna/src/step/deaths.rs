@@ -22,7 +22,8 @@ pub(crate) fn grounded(a: &Animal) -> bool {
 /// One body as the plant layer's burr pass sees it ([`cubarium_voxel_flora::Carrier`]):
 /// its face, its place, whether it is on the ground, and its lineage's coat factor (0 for a
 /// body with no lineage).
-pub(crate) fn burr_carrier(fauna: &FaunaCore, a: &Animal) -> cubarium_voxel_flora::Carrier {
+pub(crate) fn burr_carrier(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> cubarium_voxel_flora::Carrier {
+    let fauna = &fauna.see();
     let coat = a.founder.map_or(0.0, |f| fauna.config.founder(f).burr_coat);
     cubarium_voxel_flora::Carrier {
         id: a.id,
@@ -38,9 +39,9 @@ pub(crate) fn burr_carrier(fauna: &FaunaCore, a: &Animal) -> cubarium_voxel_flor
 ///
 /// ECS-S5: the bodies are the ones with an entity — a newborn of this tick is a pending
 /// spawn (`pending_from`, [`crate::ecs::Bodies::pending_from`]) and carries nothing until
-/// the barrier has made it a body. Read from the roster, which is the bodies as the deaths
-/// left them.
-pub(super) fn burrs(fauna: &FaunaCore, world: &World, flora: &mut Flora, pending_from: u64) {
+/// the barrier has made it a body. Read from a lane (ECS-S8a): the bodies as the deaths left
+/// them.
+pub(super) fn burrs(fauna: &Cx<'_>, world: &World, flora: &mut Flora, pending_from: u64) {
     let carriers: Vec<cubarium_voxel_flora::Carrier> = fauna
         .animals
         .iter()
@@ -146,27 +147,28 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: b
 /// grooming — so none of them sees it or moves it, and none of their per-body loops needs a
 /// guard of its own. [`restore_anchored`] puts them back for the colony phase and the deaths.
 /// A no-op with no anchored body.
-pub(crate) fn set_anchored_aside(fauna: &mut FaunaCore) {
+pub(crate) fn set_anchored_aside(fauna: &mut crate::live::Cx<'_>) {
     // A tick begun and never finished left them out: back first, unaged.
     merge_anchored(fauna, false);
     if !fauna.animals.iter().any(crate::anchored) {
         return;
     }
-    let (aside, rest): (Vec<Animal>, Vec<Animal>) = std::mem::take(&mut fauna.animals).into_iter().partition(crate::anchored);
-    fauna.animals = rest;
+    // ECS-S8a: out of the lane's bodies (unlisted, so no pass or lane sees them), their copies
+    // here until they are put back.
+    let aside = fauna.animals.set_aside(&crate::anchored);
     fauna.anchored_aside = aside;
 }
 
 /// **Put the anchored bodies back** (COLONY C1), in id order, each a tick older (the age
 /// `maintenance` gives every other body): their own phase follows, then the deaths, where
 /// a colony departs `Aged` past its drawn lifespan or `Starved` under its floor.
-pub(crate) fn restore_anchored(fauna: &mut FaunaCore) {
+pub(crate) fn restore_anchored(fauna: &mut crate::live::Cx<'_>) {
     merge_anchored(fauna, true);
 }
 
-/// The set-aside anchored bodies back into [`Fauna::animals`] in id order, a tick older when
-/// `age`.
-pub(super) fn merge_anchored(fauna: &mut FaunaCore, age: bool) {
+/// The set-aside anchored bodies back into the lane's bodies in id order (ECS-S8a: their
+/// copies written into their components, listed again), a tick older when `age`.
+pub(super) fn merge_anchored(fauna: &mut crate::live::Cx<'_>, age: bool) {
     if fauna.anchored_aside.is_empty() {
         return;
     }
@@ -176,19 +178,7 @@ pub(super) fn merge_anchored(fauna: &mut FaunaCore, age: bool) {
             a.age_ticks = a.age_ticks.saturating_add(1);
         }
     }
-    let rest = std::mem::take(&mut fauna.animals);
-    let mut merged = Vec::with_capacity(rest.len() + aside.len());
-    let (mut r, mut s) = (rest.into_iter().peekable(), aside.into_iter().peekable());
-    loop {
-        let next = match (r.peek(), s.peek()) {
-            (Some(x), Some(y)) => if x.id < y.id { r.next() } else { s.next() },
-            (Some(_), None) => r.next(),
-            (None, Some(_)) => s.next(),
-            (None, None) => break,
-        };
-        merged.extend(next);
-    }
-    fauna.animals = merged;
+    fauna.animals.put_back(aside);
 }
 
 /// Whether `a`'s drying clock has reached its lineage's `lethal_fraction`.
@@ -213,10 +203,10 @@ pub(super) enum Fate {
 /// **ECS-S5, component mode.** Every body's drying clock ([`dry_tick`]), drown count and
 /// death check ([`death_check`]) read and write its own body only, so they are one parallel
 /// pass over the body components; the readout ticks and the deaths come back sorted by id.
-/// The departures — the failed gestations, the roster rows and side tables, the corpses to
-/// the plant layer, the riders freed — are a serial apply in id order on the roster, in the
-/// order the old loop made them ([`depart`]). The dead keep their entities, out of the
-/// roster, until the barrier despawns them ([`crate::ecs::settle`]).
+/// The departures — the failed gestations, the bodies and side tables, the corpses to the
+/// plant layer, the riders freed — are a serial apply in id order in a lane over the
+/// components (ECS-S8a), in the order the old loop made them ([`depart`]). The dead keep their
+/// entities, unlisted, until the barrier despawns them ([`crate::ecs::settle`]).
 ///
 /// A newborn of this tick is a pending spawn with no entity yet, so this pass does not see
 /// it: its drying clock, drown count and death check start on its first full tick.
@@ -233,22 +223,24 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
             out.push(Fate::Dies(cause));
         }
     });
-    bodies.to_roster(fauna);
-    let mut dying: Vec<(usize, Departure)> = Vec::new();
-    let mut i = 0;
-    for (id, fate) in fates {
-        match fate {
-            Fate::Dried(night, ashore) => fauna.ledger.amphibious_ticks[night][ashore] += 1,
-            Fate::Dies(cause) => {
-                while fauna.animals[i].id < id {
-                    i += 1;
+    // ECS-S8a: the departures in a lane, on the components.
+    bodies.lane(fauna, |fauna| {
+        let mut dying: Vec<(usize, Departure)> = Vec::new();
+        let mut i = 0;
+        for (id, fate) in fates {
+            match fate {
+                Fate::Dried(night, ashore) => fauna.ledger.amphibious_ticks[night][ashore] += 1,
+                Fate::Dies(cause) => {
+                    while fauna.animals[i].id < id {
+                        i += 1;
+                    }
+                    debug_assert_eq!(fauna.animals[i].id, id);
+                    dying.push((i, cause));
                 }
-                debug_assert_eq!(fauna.animals[i].id, id);
-                dying.push((i, cause));
             }
         }
-    }
-    depart(fauna, view, flora, dying);
+        depart(fauna, view, flora, dying);
+    });
 }
 
 /// One body's drown count and death check (its own record only): the cause it dies of
@@ -310,7 +302,7 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
 /// **The departures** of `dying` (roster index and cause, in id order), serially, on the
 /// roster: the escrows lost, the rows and their side tables gone, the corpses to the plant
 /// layer in id order, then each host's riders freed where it fell.
-pub(super) fn depart(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, dying: Vec<(usize, Departure)>) {
+pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dying: Vec<(usize, Departure)>) {
     if dying.is_empty() {
         return;
     }

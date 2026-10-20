@@ -248,7 +248,7 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
         "prey also physically reachable"
     );
     assert!(
-        crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).is_none(),
+        fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none(),
         "catch steering leaves reachable fruit to normal feeding"
     );
     for _ in 0..40 {

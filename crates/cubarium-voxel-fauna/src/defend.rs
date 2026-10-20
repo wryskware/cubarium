@@ -297,7 +297,7 @@ pub(crate) struct Scene {
 pub(crate) fn scene<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, view: &VoxelView<'_>) -> Option<Scene> {
     let a = fauna.animal(i);
     let f = a.founder?;
-    let phys = fauna.layer().config.founder(f);
+    let phys = fauna.layer().core().config.founder(f);
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let now = fauna.layer().tick;
     let p = fauna.percept_now(a.id).copied().unwrap_or_default();
@@ -314,7 +314,7 @@ pub(crate) fn scene<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, view: &V
         .copied()
         .collect();
     let (calves, adults): (Vec<Track>, Vec<Track>) = kin.into_iter().partition(|t| looks_young(&fauna.layer().config, t));
-    let (call, _) = crate::calls::heeded(fauna.layer(), i, p.vigil.heard_from);
+    let (call, _) = crate::calls::heeded(&fauna.layer(), i, p.vigil.heard_from);
     let body = phys.body_at(a.body);
     let mother = crate::nurse::mother_track(fauna, i).map(|t| t.id);
     let own = calves
@@ -322,7 +322,7 @@ pub(crate) fn scene<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, view: &V
         .filter(|c| fauna.layer().animals.binary_search_by_key(&c.id, |o| o.id).ok().is_some_and(|j| crate::mother_body(&fauna.layer().animals[j]) == Some(a.id)))
         .map(|c| c.id)
         .collect();
-    Some(Scene { me: a, young: crate::intent::young(fauna.layer(), &a, f), radius: body.footprint_radius(), length: body.length_m, threats, adults, calves, call, mother, own, meet_young })
+    Some(Scene { me: a, young: crate::intent::young(&fauna.layer(), &a, f), radius: body.footprint_radius(), length: body.length_m, threats, adults, calves, call, mother, own, meet_young })
 }
 
 /// Whether lineage `f`'s body `a` knows a grown kin (a fresh kin track that looks grown):
@@ -519,7 +519,7 @@ fn guard<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Def
     let (_, _, off) = gap(me.pose.x, me.pose.z, gx, gz, ring);
     // Charge and return (§3.1): with its kick ready, a hound that comes within `charge_m` of
     // its post but out of the kick's reach is charged, at most `leash_m` out; then back.
-    let ready = me.kick.phase == crate::kick::Phase::Ready && me.founder.is_some_and(|f| fauna.layer().config.founder(f).kick.is_some());
+    let ready = me.kick.phase == crate::kick::Phase::Ready && me.founder.is_some_and(|f| fauna.layer().core().config.founder(f).kick.is_some());
     let charge = ready && d.charge_m > 0.0 && gap(gx, gz, h.x, h.z, ring).2 <= d.charge_m && off <= d.leash_m && !in_kick_reach(fauna, s, h, ring);
     let act = if charge {
         walk(me, h.x, h.z, 1.0, ring)
@@ -623,7 +623,7 @@ fn calm(k: usize) -> bool {
 /// teacher labels go to [`Fauna::ls_teach`] for its intent record.
 #[cfg(test)]
 pub(crate) fn steer(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
-    crate::own::Own::run(fauna, i, |o| steer_own(o, view))
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| steer_own(o, view)))
 }
 
 /// [`steer`] for the deciding body ([`crate::own`]).
@@ -751,7 +751,7 @@ fn closing(s: &Scene, t: &Track, ring: f64) -> bool {
 /// Whether body `s.me`'s kick would reach threat `h` now, from what it sees (the charge
 /// stops there; [`kick_target`]'s test).
 fn in_kick_reach<L: crate::own::Layer + ?Sized>(fauna: &L, s: &Scene, h: &Threat, ring: f64) -> bool {
-    let Some(k) = s.me.founder.and_then(|f| fauna.layer().config.founder(f).kick) else { return false };
+    let Some(k) = s.me.founder.and_then(|f| fauna.layer().core().config.founder(f).kick) else { return false };
     let Some(t) = fauna.percept_now(s.me.id).and_then(|p| p.track(h.id)) else { return false };
     let (ox, oz) = crate::step::jaw_of(s.me.pose.x, s.me.pose.z, s.me.pose.heading_rad, s.length, k.origin_forward_fraction);
     gap(ox, oz, t.x, t.z, ring).2 <= k.reach_m + radius_est(&fauna.layer().config, t)
@@ -775,7 +775,7 @@ fn faces(t: &Track, x: f64, z: f64, deg: f64, ring: f64) -> bool {
 /// motor's rule (footprint, steps, headroom, water) from where it stands.
 fn reachable<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: &Animal, (x, z): (f64, f64), ring: f64) -> bool {
     let (dx, dz, dd) = gap(a.pose.x, a.pose.z, x, z, ring);
-    dd <= 1e-6 || crate::vigil::walk_clear(fauna.layer(), view, a, (dx, dz))
+    dd <= 1e-6 || crate::vigil::walk_clear(&fauna.layer(), view, a, (dx, dz))
 }
 
 /// **A way checked as safe** (§3.5, §11.5): the walk from `a` to `b` passes no pressing threat
