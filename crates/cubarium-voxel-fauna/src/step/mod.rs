@@ -335,7 +335,8 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
                 }
             }
         }
-        act(fauna, &view, flora, seed, tick, &sky, &mut hits);
+        // ECS-S4: the act's motion pass runs in component mode; it returns in roster mode.
+        act(fauna, bodies, &view, flora, seed, tick, &sky, &mut hits);
         // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
         let kicks = crate::kick::advance(fauna, &view, seed);
         let ring = f64::from(view.config.width) * view.config.voxel_m;

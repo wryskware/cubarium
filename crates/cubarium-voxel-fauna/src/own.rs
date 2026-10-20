@@ -188,7 +188,8 @@ macro_rules! side_maps {
             $(pub(crate) $m: Slot<$v>,)*
         }
         impl Side {
-            fn apply(self, fauna: &mut FaunaCore, id: u64) {
+            /// These entries onto the live layer (`id` is the deciding body's).
+            pub(crate) fn apply(self, fauna: &mut FaunaCore, id: u64) {
                 $(self.$m.apply(&mut fauna.$m, id);)*
             }
         }
