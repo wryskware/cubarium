@@ -997,7 +997,9 @@ pub struct VineConfig {
     /// its site's bank check falls to the litter. A stand seed's `seed_max_age_s`; 8 h.
     pub seed_max_age_s: f64,
     /// **The rock-seep drinker** (VINE-SEEP, `design/groundcover-field-plan-2026-10-18.md`
-    /// §6.3 V3; off by default until the paired runs are read). On, every covered face also
+    /// §6.3 V3; on by default since ROCK-FOUNDING, Wrysk 2026-10-19: "found rock drier
+    /// first, then switch it on", so walls start wet only where the table, the rain or the
+    /// spring wet them: `cubarium_voxel::hydrate::RockFounding`). On, every covered face also
     /// drinks from the pore water of the solid cell it clings to (its column's soil/rock
     /// bucket at that row, the aquifer where the row is under the water table), beside the
     /// root box, which stays one source. A face's demand is `transpiration_m3_per_s ·
@@ -1088,7 +1090,7 @@ impl Default for VineConfig {
             founder_spacing: 8,
             founder_spread_m: 3.0,
             seed_max_age_s: 28_800.0,
-            seep_drinker: false,
+            seep_drinker: true,
         }
     }
 }

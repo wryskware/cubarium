@@ -876,3 +876,11 @@ fn a_planned_shortfall_is_debited_from_the_seep_and_root_counters_that_asked() {
     );
     assert!(close(flora_t, root + seep, 1e-9));
 }
+
+/// ROCK-FOUNDING (Wrysk, 2026-10-19: "found rock drier first, then switch it on"): the
+/// seep drinker is on in a default flora. A decided switch, not a tuned number.
+#[test]
+fn the_seep_drinker_is_on_by_default() {
+    assert!(FloraConfig::default().latticevine.seep_drinker);
+    assert!(VineConfig::default().seep_drinker);
+}
