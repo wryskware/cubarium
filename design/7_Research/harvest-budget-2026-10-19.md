@@ -164,3 +164,20 @@ crashes only on the grazer scale, the colonist lineage's mass scale is the desig
   each with load and start, ≈ 3.2 thread-h; ≈ 64 thread-h in all.
 - Read: `art/gen/runs/harvest-probe-2026-10-19/read.py` (each arm against its seed's control at m408 and m438,
   the pathway's stock and the consumer's intake, the crash and recovery calls of §3).
+
+## 6. Result (2026-10-20, read `art/gen/runs/harvest-probe-2026-10-19/read.txt`)
+
+Seeds 1 and 3 at 45 sim-min of harvest (m363–m408), then 30 min at a quarter of the rate; every arm against its
+seed's control. Residuals stayed ≤ 3e-9.
+- **Fruit** crashed as predicted at ≥ 9/h. At 9/h the stock fell to about a third of control (r 0.33–0.34), and at
+  20/h to 2.5–3 % with a shortfall of 3.7–4.3 org. Both recovered to 0.6–0.85 of control within the light phase.
+  3/h held at 0.73–0.78. Seedporter numbers fell (seed 1: 23 → 17 at 9/h and 14 at 20/h, against 22 in control),
+  and none starved inside the window.
+- **Felling** crashed on the sparse-crown seed only, as predicted. Seed 1 at 15/h halved the vaulttree stock
+  (17 → 9, r 0.48–0.53) and foliage (69 → 18.5) and had not recovered by m438. Seed 3 at 15/h dipped to r 0.84.
+  2 and 6/h held on both seeds.
+- **Hunting** did not crash at 4/h. 10/h cut frondgrazers by about 15 % against control (52 vs 59–62) and was
+  recovering (seed 3) or not yet recovering (seed 1). The Veilhounds' numbers and kills were unaffected.
+So the predicted exit holds: fruit and sparse felling crash within 3–8 colonists' takes and recover when eased,
+and hunting at need rates does not. Which pathway a colony crashes first is set by the colonist lineage's mass
+scale (§2), an open design call.
