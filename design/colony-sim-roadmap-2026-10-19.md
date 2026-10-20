@@ -416,6 +416,20 @@ Asked one at a time; recommendations are provisional.
   "yes on A. C works if we end up having a mode where its like a bare ateroid and the colonists are
   terraforming it". So ecological milestones (C) are kept for a possible bare-asteroid terraforming
   mode; that bears on Q8 (terraforming's place) but doesn't settle it.
+- **Q6, dig/build unit (2026-10-19): single 0.125 m voxels if the engine can take it.** Wrysk: "block
+  size id prefer stay .125 if possible but we'll see what our engine is able to handle. 25cm stair is
+  kinda tall for a 1m person.." So P0's edit and speed readout measures a dig order's cost at 0.125 m
+  (batched, below); 0.25 m blocks are the fallback only if that fails.
+- **Engine lessons (2026-10-19, from design/7_Research/voxel-engines-2026-10-19.md, Minecraft and
+  Veloren):** Wrysk agreed to the first three ("agree with 1,2, 3 probably unless you disagree"):
+  1. one terrain change record (old→new material diffs, grouped by chunk) read by every system built
+     from terrain, with a whole dig order applied as one batch (SC1);
+  2. chunked terrain storage before 512² maps, and free water stored sparsely (only where water is);
+  3. built walls, floors and doors as new terrain materials (each declaring its water behaviour);
+     workstations and stores as entities pinned to a cell, with a per-chunk points-of-interest index.
+  The ECS (bevy, already running the tick) holds the colony layer: colonists' colony data, jobs,
+  claims, items, stores, buildings. Plants and animals stay in their stores, referred to by their
+  stable ids, with a lifecycle feed (born, died, removed, eaten) and a spatial index for job search.
 
 ## 9. Risks, and what not to build
 
