@@ -2058,7 +2058,7 @@ pub(crate) fn controllers(
     // stands now (`crate::own`), its writes applied in body order; a body whose decision
     // reached a rule or a cache that needs the live layer is decided again after, serially,
     // in body order.
-    warm(fauna, view, &fv, &due);
+    timed!(Warm, warm(fauna, view, &fv, &due));
     let stage = Stage {
         view,
         fv: &fv,
@@ -2128,7 +2128,10 @@ struct Stage<'s, 'v> {
 }
 
 /// FAUNA-PAR: the shared caches a frozen decision reads warmed for this stage, so it finds
-/// them current instead of bailing: the route graph of every lineage with a due body.
+/// them current instead of bailing: the route graph of every walking lineage with a due body
+/// (a flyer's rules read none; one that does bails to the serial lane), the beacons, a vine
+/// nester's open air, a glider's roost ledges. Each is what the first reader would have
+/// brought up this tick.
 fn warm(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
     let mut seen = [false; Founder::COUNT];
     for &i in due {
@@ -2137,7 +2140,7 @@ fn warm(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::Flor
         }
     }
     for f in Founder::ALL {
-        if seen[f.index()] {
+        if seen[f.index()] && fauna.config.founder(f).flight.is_none() {
             let _ = fauna.routes(view, f);
         }
     }
@@ -6583,6 +6586,9 @@ fn lay_query(fauna: &Fauna, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Op
     (!o.bailed()).then_some(got)
 }
 
+/// The fewest parents one site-query job takes (a cost bound, not a knob).
+const PARENTS_PER_JOB: usize = 16;
+
 /// [`lay_query`] for parents `0..parents`, side by side on the compute pool; in body order.
 fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
     // The open air the vine and larva queries read, current before they run.
@@ -6602,7 +6608,8 @@ fn lay_queries(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, parents: 
     }
     let threads = fauna.pool_threads.max(1);
     let fz: &Fauna = fauna;
-    let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, BODIES_PER_JOB);
+    // Most parents answer at once (no query): a job takes many of them.
+    let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, PARENTS_PER_JOB);
     if ranges.len() <= 1 {
         return (0..parents).map(|i| lay_query(fz, i, view, flora)).collect();
     }

@@ -535,6 +535,8 @@ pub mod rules {
         Steer => "steer_commit",
         Intent => "intent",
         Hold => "hold_tap",
+        // The shared caches warmed before the parallel pass (route graphs, beacons, ...).
+        Warm => "warm",
         // The serial apply pass of the bodies' claims and own writes.
         Apply => "apply",
         // The serial lane: bodies whose frozen decision bailed, decided on the live layer.
