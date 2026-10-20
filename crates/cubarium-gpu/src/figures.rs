@@ -709,6 +709,116 @@ fn pack_at(
     out.used_h = shelf.used_height();
     out
 }
+
+/// A frame packed for the render core's figure pass (RC-LIFE,
+/// `wgpu_backend::render_core::life`): every figure's tiles in world space, no atlas. Tile
+/// fields as [`pack`] writes them but the atlas's (`rect`, the screen offset); figure `i`
+/// is frame figure `i`'s: `anchor` (-, -, tile B's weight, the fade), `tiles` (A, B or -1,
+/// the frame index, -), `k` (the highlight). A figure whose tile the buffers cannot hold is
+/// left out (`dropped`).
+pub fn pack_core(frame: &FigureFrame, s: u32) -> Packed {
+    let mut out = Packed {
+        palette: frame
+            .palette
+            .iter()
+            .take(MAX_PALETTE)
+            .map(|p| p.gpu())
+            .collect(),
+        supersample: 1,
+        requested_supersample: 1,
+        ..Packed::default()
+    };
+    let tile = |t: &FigureTile, out: &mut Packed| -> Option<i32> {
+        if out.tiles.len() >= MAX_TILES
+            || t.palette as usize >= out.palette.len()
+            || t.first
+                .checked_add(t.count)
+                .is_none_or(|end| end as usize > MAX_VOXELS)
+        {
+            return None;
+        }
+        let rig = match t.bones {
+            Some((first, n))
+                if out.bones.len() + n as usize <= MAX_BONES
+                    && (first as usize)
+                        .checked_add(n as usize)
+                        .is_some_and(|e| e <= frame.bones.len()) =>
+            {
+                let at = out.bones.len() as i32;
+                out.bones
+                    .extend_from_slice(&frame.bones[first as usize..(first + n) as usize]);
+                [at, 0, 0, 0]
+            }
+            _ => [-1, 0, 0, 0],
+        };
+        let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+        let span = 2.0 * t.radius + 6.0;
+        let s = s as i32;
+        out.tiles.push(TileGpu {
+            pos: v(t.pos, 0.0),
+            ax: v(t.axes[0], t.pose[0]),
+            ay: v(t.axes[1], t.pose[1]),
+            az: v(t.axes[2], t.pose[2]),
+            rect: [0; 4],
+            orig: [0, 0, t.palette as i32, t.first as i32],
+            depth: [t.pos[2], 1.0 / span, t.pose[3], 0.0],
+            face_size: [s, s, s, 1],
+            rig,
+        });
+        out.counts.push(t.count);
+        out.casts.push(false);
+        Some(out.tiles.len() as i32 - 1)
+    };
+    for (index, f) in frame.figures.iter().enumerate() {
+        if out.figs.len() >= MAX_FIGS {
+            out.dropped += 1;
+            continue;
+        }
+        let Some(a) = tile(&f.a, &mut out) else {
+            out.dropped += 1;
+            continue;
+        };
+        let b = f.b.and_then(|b| tile(&b, &mut out)).unwrap_or(-1);
+        out.omitted_extras += usize::from(f.b.is_some() && b < 0);
+        out.figs.push(FigGpu {
+            anchor: [0.0, 0.0, if b >= 0 { f.weight_b } else { 0.0 }, f.alpha],
+            tiles: [a, b, index as i32, 0],
+            k: [f.highlight, 0.0, 0.0, 0.0],
+        });
+    }
+    out
+}
+
+impl Packed {
+    /// The core pass's draws ([`pack_core`]): each tile's index, first cell, cell count, its
+    /// figure, and whether it is tile B (`true`) or A.
+    pub(crate) fn core_draws(&self) -> impl Iterator<Item = (u32, u32, u32, u32, bool)> + '_ {
+        self.figs.iter().enumerate().flat_map(move |(fi, f)| {
+            [(f.tiles[0], false), (f.tiles[1], true)]
+                .into_iter()
+                .filter(|(t, _)| *t >= 0)
+                .map(move |(t, b)| {
+                    let tile = &self.tiles[t as usize];
+                    (t as u32, tile.orig[3] as u32, self.counts[t as usize], fi as u32, b)
+                })
+        })
+    }
+
+    /// Whether any figure cross-fades into a tile B.
+    pub(crate) fn core_has_b(&self) -> bool {
+        self.figs.iter().any(|f| f.tiles[1] >= 0)
+    }
+
+    /// The bytes [`pack_core`]'s buffers take: tiles, figures, palette, bones.
+    pub(crate) fn core_bytes(&self) -> [&[u8]; 4] {
+        [
+            bytemuck::cast_slice(&self.tiles),
+            bytemuck::cast_slice(&self.figs),
+            bytemuck::cast_slice(&self.palette),
+            bytemuck::cast_slice(&self.bones),
+        ]
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
