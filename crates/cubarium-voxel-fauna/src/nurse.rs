@@ -218,12 +218,8 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     }
     bodies.to_components(fauna);
     let ring = f64::from(view.config.width) * view.config.voxel_m;
-    // SP-FOLLOW: the memories of the departed go (a young's own is checked as it reads it).
-    // The roster's ids are the bodies' (only roster-mode stages add or remove a body).
-    if fauna.tick % 64 == 0 && !fauna.mother_seen.is_empty() {
-        let animals = &fauna.animals;
-        fauna.mother_seen.retain(|id, _| animals.binary_search_by_key(id, |a| a.id).is_ok());
-    }
+    // SP-FOLLOW: the memories of the departed go at the barrier, with their entities (ECS-S7a;
+    // a young's own is checked as it reads it).
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2, component mode in three passes, so each writes only the body it is on:
     // 1. every dependent young as it stands now: (mother id, young id, its pose, its room),

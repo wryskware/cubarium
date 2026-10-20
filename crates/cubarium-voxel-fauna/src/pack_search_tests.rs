@@ -506,7 +506,7 @@ fn grazer(fauna: &mut Fauna, world: &World, x: f64, z: f64, fraction: f64, hunke
     drive(fauna, id, 0.0, false);
     if hunkered {
         animal_mut(fauna, id).hunkered = true;
-        fauna.percepts.entry(id).or_default().vigil.hunkered = true;
+        fauna.side.percepts.entry(id).or_default().vigil.hunkered = true;
     }
     id
 }
@@ -555,7 +555,7 @@ fn a_pack_breaks_off_a_test_on_a_defended_target() {
     grazer(&mut fauna, &world, x + 0.4, LANE_Z - 0.8, 1.0, true);
     grazer(&mut fauna, &world, x + 0.4, LANE_Z + 0.8, 1.0, true);
     animal_mut(&mut fauna, prey).hunkered = true;
-    fauna.percepts.entry(prey).or_default().vigil.hunkered = true;
+    fauna.side.percepts.entry(prey).or_default().vigil.hunkered = true;
     let before = fauna.ledger.pack_break_offs;
     let dropped = step_until(&mut fauna, &world, &mut flora, give_up, |f| f.packs()[0].target != Some(prey));
     assert!(dropped.is_some_and(|t| t < give_up / 2), "dropped in {dropped:?} ticks (give-up {give_up})");

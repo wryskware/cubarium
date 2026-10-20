@@ -1005,7 +1005,7 @@ fn a_seedporter_eating_near_several_hosts_makes_no_check_walk_and_shuns_nothing(
     let t = fauna.check_tally();
     assert_eq!((t.walks, t.switches), (0, 0), "no check walk, no switch: {t:?}");
     assert!(fauna.tree_checks_of(id).is_none_or(|m| m.aim.is_none()), "no aim");
-    assert!(!fauna.pressed.get(&id).is_some_and(|&p| p > 0), "its meal is no pressed walk");
+    assert!(!fauna.side.pressed.get(&id).is_some_and(|&p| p > 0), "its meal is no pressed walk");
     assert!(fauna.walk_shunned(id, SP).is_empty(), "it shuns nothing");
 
     let (_, _, fauna, _) = seedporter_among_hosts(false, ticks);

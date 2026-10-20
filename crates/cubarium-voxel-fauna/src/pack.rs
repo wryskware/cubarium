@@ -1816,7 +1816,7 @@ fn commit(fauna: &mut FaunaCore, i: usize, own: u64, c: Choice, was_drawn: bool,
         fauna.ledger.pack_draw_chases += 1;
     }
     crate::perception::approach(fauna, a.id, c.id);
-    fauna.percepts.entry(a.id).or_default().set_focus(c.id, now);
+    fauna.side.percepts.entry(a.id).or_default().set_focus(c.id, now);
     fauna.log_pack_event(crate::PackEvent::ChaseStart {
         tick: now,
         pack: own,
@@ -2269,7 +2269,7 @@ fn tactic(
                 // hearing know of the target; the pack gives it up when no awake adult has
                 // sensed it within the pursuit's memory.
                 if let Some(k) = knows_of(fauna, i, tid, ring) {
-                    let p = fauna.percepts.entry(a.id).or_default();
+                    let p = fauna.side.percepts.entry(a.id).or_default();
                     if !(p.focus.known && p.focus.id == tid && p.focus.tick >= k.tick) {
                         p.focus = k;
                     }

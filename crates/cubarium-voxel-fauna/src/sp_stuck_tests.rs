@@ -272,7 +272,7 @@ fn a_brief_cling_keeps_the_trapped_clock_and_a_long_climb_restarts_it() {
     let at = |s: f64| (s / DT).round() as u64;
     fauna.tick = at(10.0);
     assert!(reflex(&mut fauna, i, &view, &fv).is_none(), "fixture: not yet due");
-    let since = |f: &Fauna| f.trapped.get(&id).map(|t: &Trapped| (t.since, t.cornered));
+    let since = |f: &Fauna| f.side.trapped.get(&id).map(|t: &Trapped| (t.since, t.cornered));
     let t0 = fauna.tick;
     assert_eq!(since(&fauna), Some((t0, true)), "fixture: cornered, its clock started");
     let hop = |fauna: &mut Fauna, from_s: f64, for_s: f64| {

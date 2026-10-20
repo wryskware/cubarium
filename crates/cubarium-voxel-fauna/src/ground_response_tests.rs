@@ -125,7 +125,7 @@ fn a_grazer_that_hears_a_bolting_neighbour_bolts_and_one_out_of_hearing_does_not
         let speed = cruise(&fauna, GRAZER);
         let runner = body(&mut fauna, &world, GRAZER, 2.0 + d, 0.0, speed);
         if running {
-            fauna.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+            fauna.side.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
         }
         sense(&mut fauna, &world);
         let got = respond(&mut fauna, &world, &flora, listener, CROP);
@@ -156,7 +156,7 @@ fn an_alarm_bolt_is_refractory() {
     let listener = body(&mut fauna, &world, GRAZER, 2.0, EAST, 0.0);
     let speed = cruise(&fauna, GRAZER);
     let runner = body(&mut fauna, &world, GRAZER, 3.5, EAST, speed);
-    fauna.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+    fauna.side.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
     let refractory = cubarium_voxel::ticks_at_least_one(10.0);
     for _ in 0..refractory / 2 {
         sense(&mut fauna, &world);
@@ -334,10 +334,10 @@ fn the_stalker_freezes_while_its_prey_looks_up() {
     let d = pk.commit_m + 1.0;
     let g = body(&mut fauna, &world, GRAZER, 1.0 + d, EAST, 0.0);
     let t = Track { known: true, id: g, x: 1.0 + d, z: LANE_Z, modes: SIGHT, ..Track::default() };
-    fauna.percepts.entry(g).or_default().vigil.scan_until = fauna.tick + 10;
+    fauna.side.percepts.entry(g).or_default().vigil.scan_until = fauna.tick + 10;
     let a = animal(&fauna, vh);
     assert_eq!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0), Some(0.0), "still while it looks up");
-    fauna.percepts.entry(g).or_default().vigil.scan_until = 0;
+    fauna.side.percepts.entry(g).or_default().vigil.scan_until = 0;
     assert!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0).is_some_and(|f| f > 0.0), "moving again once it crops");
 }
 

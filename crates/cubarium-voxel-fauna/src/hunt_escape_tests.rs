@@ -271,7 +271,7 @@ fn lure_case(drawn: bool) -> (bool, u64) {
     let bw = perched_bellwing(&mut fauna, &world, at);
     if drawn {
         let tick = fauna.tick;
-        fauna.percepts.entry(bw).or_default().visit =
+        fauna.side.percepts.entry(bw).or_default().visit =
             Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: at.0, z: at.1, since: tick };
         assert!(crate::light::drawn_to_lure(&fauna, bw), "fixture: it is drawn to the lure");
     }

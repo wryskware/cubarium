@@ -71,8 +71,8 @@ fn arm(f: &mut Fauna) -> DropPlan {
         at: 0,
     };
     f.animals[0].pose.x = 20.0 * V + 1e-4;
-    f.drop_plans.insert(a.id, plan);
-    f.trapped.insert(
+    f.side.drop_plans.insert(a.id, plan);
+    f.side.trapped.insert(
         a.id,
         Trapped {
             since: 0,
@@ -99,7 +99,7 @@ fn trapped_delay_is_inclusive_on_the_exact_controller_sample() {
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
     let id = f.animals[0].id;
     assert!(
-        f.trapped[&id].cornered,
+        f.side.trapped[&id].cornered,
         "fixture is truly trapped, no glide or walking exit"
     );
     let due = (f.config.founder(SP).drop.after_s / DT).round() as u64;
@@ -107,7 +107,7 @@ fn trapped_delay_is_inclusive_on_the_exact_controller_sample() {
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
     f.tick = due;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_some());
-    assert!(f.drop_plans.contains_key(&id));
+    assert!(f.side.drop_plans.contains_key(&id));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn disabling_drop_reach_clears_clock_and_pending_landing() {
     let id = f.animals[0].id;
     f.config.founders[SP.index()].drop.max_m = 0.0;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    assert!(!f.drop_plans.contains_key(&id) && !f.trapped.contains_key(&id));
+    assert!(!f.side.drop_plans.contains_key(&id) && !f.side.trapped.contains_key(&id));
     take_off(&mut f, 0, SP, &w.view(), go());
     assert_eq!(f.ledger.drops_by_founder[SP.index()], 0);
 }
@@ -131,8 +131,8 @@ fn leaving_ground_clears_a_pending_drop() {
     let id = f.animals[0].id;
     f.animals[0].mobility.mode = MobilityMode::Perched;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    assert!(!f.drop_plans.contains_key(&id), "the jump is off");
-    assert!(f.trapped.contains_key(&id), "the clock keeps running a moment off its feet");
+    assert!(!f.side.drop_plans.contains_key(&id), "the jump is off");
+    assert!(f.side.trapped.contains_key(&id), "the clock keeps running a moment off its feet");
 }
 
 #[test]
@@ -254,9 +254,9 @@ fn calm_watch_does_not_block_a_trapped_preys_due_drop() {
         y_m: a.pose.y_m,
         ..Default::default()
     };
-    f.percepts.insert(id, p);
+    f.side.percepts.insert(id, p);
     assert!(crate::vigil::respond(&mut f, 0, &w.view(), &flora.view(), go()).is_none());
-    assert!(!f.percepts[&id].vigil.fleeing);
+    assert!(!f.side.percepts[&id].vigil.fleeing);
     reflex(&mut f, 0, &w.view(), &flora.view());
     f.tick = (f.config.founder(SP).drop.after_s / DT).round() as u64;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_some());

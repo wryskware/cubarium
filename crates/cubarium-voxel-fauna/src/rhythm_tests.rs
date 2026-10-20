@@ -221,7 +221,7 @@ fn alarm_scene(bolting: bool, keep: f64) -> bool {
     }
     if bolting {
         let now = fauna.tick;
-        fauna.percepts.entry(runner).or_default().vigil.bolt_until = now + 100;
+        fauna.side.percepts.entry(runner).or_default().vigil.bolt_until = now + 100;
     }
     fauna.in_stage(|c, b| super::circadian(c, b, &view, &flora.view(), true, daylight, 1));
     animal(&fauna, sleeper).state != State::Asleep

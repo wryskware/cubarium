@@ -590,7 +590,7 @@ pub(crate) fn sense_alarms(fauna: &mut FaunaCore, id: u64, f: Founder) {
         return;
     }
     let now = fauna.tick;
-    let Some(p) = fauna.percepts.get(&id) else { return };
+    let Some(p) = fauna.side.percepts.get(&id) else { return };
     let found = p.tracks().iter().find(|tr| bolting_kin(&fauna.config, f, tr, now)).copied();
     for k in (0..n).filter(|&k| t.sensed_kind(k)) {
         let kind = k as u8;

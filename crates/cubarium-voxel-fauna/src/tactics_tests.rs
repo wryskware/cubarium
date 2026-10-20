@@ -146,7 +146,7 @@ fn set_percept(f: &mut Fauna, me: u64, tracks: &[Track]) {
     p.tracks[..tracks.len()].copy_from_slice(tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.percepts.insert(me, p);
+    f.side.percepts.insert(me, p);
 }
 
 /// Hound `me` sees exactly `bodies` now (`(id, class)`), as they stand.
@@ -596,7 +596,7 @@ fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     for sample in 0..8 {
         for x in [&mut f, &mut b] {
             set_percept(x, h, &tracks.map(|t| Track { tick: x.tick, ..t }));
-            x.percepts.entry(mate).or_default();
+            x.side.percepts.entry(mate).or_default();
         }
         let (aa, ab) = (decide(&mut f, &w, &flora, h), decide(&mut b, &w, &flora, h));
         assert_eq!(decision(&f, aa, h), decision(&b, ab, h), "sample {sample}: the same decision");
@@ -1006,7 +1006,7 @@ fn a_calf_behind_rock_is_not_taken_by_a_hound_that_cannot_sense_it() {
 fn a_prey_is_seen_running_only_from_the_hounds_track() {
     let (_, _, mut f, [h, _], calf) = lone_calf_scene();
     let mut t = seen(&f, h, calf, class::PREY);
-    f.percepts.entry(calf).or_default().vigil.fleeing = true;
+    f.side.percepts.entry(calf).or_default().vigil.fleeing = true;
     let a = animal(&f, h);
     assert_eq!(seen_running(&f, &a, &t), Some(false), "a still track is not running, whatever its flight state");
     t.moving = true;
@@ -1421,7 +1421,7 @@ fn penned(seed: u64) -> World {
 /// Hound `me`'s record with `t` on its Prey slot.
 fn on_prey_slot(f: &mut Fauna, me: u64, t: Track) {
     set_percept(f, me, &[t]);
-    f.percepts.get_mut(&me).expect("its record").best[usize::from(class::PREY)] = t;
+    f.side.percepts.get_mut(&me).expect("its record").best[usize::from(class::PREY)] = t;
 }
 
 /// **VH-TEACH, the Reach block reads what the rules read**: `prey` is the choice's own reach
@@ -1592,7 +1592,7 @@ fn kicker_scene(ls_at: (f64, f64), ls_heading: f64) -> (World, Flora, Fauna, u64
 
 /// The loftstrider `ls` in hound `h`'s record shown in guard stance.
 fn shows_guard(f: &mut Fauna, h: u64, ls: u64) {
-    let p = f.percepts.get_mut(&h).expect("a record");
+    let p = f.side.percepts.get_mut(&h).expect("a record");
     let k = p.tracks[..usize::from(p.n)].iter_mut().find(|t| t.id == ls).expect("its track");
     k.stance = crate::perception::stance::GUARD;
 }

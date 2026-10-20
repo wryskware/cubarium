@@ -1458,7 +1458,7 @@ fn remember_vine(fauna: &mut Fauna, id: u64, world: &World, face: Face) {
     let key = (1 << 63) | (1 << 62) | ((world.config().index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir;
     let food = crate::perception::class::FOOD;
     let tick = fauna.tick;
-    fauna.percepts.entry(id).or_default().best[food as usize] = crate::Track {
+    fauna.side.percepts.entry(id).or_default().best[food as usize] = crate::Track {
         known: true,
         id: key,
         class: food,
@@ -1544,7 +1544,7 @@ fn juvenile_fruit_wall_press_replans_within_the_configured_bound() {
             || (a.pose.y_m - start.y_m).abs() > 0.1 * r
             || !fauna.walk_shunned(id, SP).is_empty();
     }
-    assert!(escaped, "pressed {pressed}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.steer.get(&id));
+    assert!(escaped, "pressed {pressed}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
 }
 
 /// Standing on a ledge above remembered fruit, the old wall-centre target is exactly
@@ -1571,7 +1571,7 @@ fn juvenile_beside_unreachable_vine_replans_instead_of_holding_zero_actions() {
             || (a.pose.y_m - start.y_m).abs() > 0.1 * V
             || !fauna.walk_shunned(id, SP).is_empty();
     }
-    assert!(escaped, "held zero actions {zero}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.steer.get(&id));
+    assert!(escaped, "held zero actions {zero}/{bound} ticks without moving or shunning: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
 }
 
 /// A nearby low bellwing is within the catch reflex's horizontal and height window,
@@ -1626,7 +1626,7 @@ fn juvenile_clinging_escape_does_not_turn_forever_with_zero_forward() {
                 || (a.pose.y_m - start.y_m).abs() > 0.1 * V;
         }
         assert!(fauna.view().animal(prey).is_some(), "fixture: a bellwing behind the face is not a reachable meal");
-        assert!(escaped, "{initial:?}: futile turn {futile_turns}/{bound} ticks with no displacement: {:?}, {:?}", animal(&fauna, id), fauna.steer.get(&id));
+        assert!(escaped, "{initial:?}: futile turn {futile_turns}/{bound} ticks with no displacement: {:?}, {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
     }
 }
 
@@ -1870,7 +1870,7 @@ fn a_juvenile_on_a_shallow_ringed_by_water_over_its_depth_wades_ashore() {
     let id = on_ground(&mut fauna, &world, SP, 45, 20, juvenile_stores());
     use_teacher(&mut fauna, id);
     let t = walks_ashore(&mut fauna, &world, &mut flora, id, cap);
-    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.steer.get(&id));
+    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
 }
 
 /// WADE-OUT, out of its depth with the shallows past deeper water: the motor lets a body
@@ -1894,7 +1894,7 @@ fn a_juvenile_out_of_its_depth_with_deeper_water_round_it_wades_ashore() {
     let id = on_ground(&mut fauna, &world, SP, 45, 20, juvenile_stores());
     use_teacher(&mut fauna, id);
     let t = walks_ashore(&mut fauna, &world, &mut flora, id, cap);
-    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.steer.get(&id));
+    assert!(t.is_some(), "still in the lake after {cap} ticks: {:?}, steer {:?}", animal(&fauna, id), fauna.side.steer.get(&id));
 }
 
 /// WADE-OUT never takes a body under water it drowns in for longer than its drown clock: a
@@ -1959,7 +1959,7 @@ fn the_wade_out_switch_lets_a_seedporter_swim_out_and_keeps_a_lanternjaw_in() {
         for _ in 0..cap {
             fauna.step(&world, &mut flora);
             let a = *fauna.view().animal(id).expect("alive: it is never under water it drowns in");
-            waded |= fauna.steer.get(&id) == Some(&crate::Steer::Wade);
+            waded |= fauna.side.steer.get(&id) == Some(&crate::Steer::Wade);
             if !(30..=60).contains(&a.site.x) && world.view().water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) <= 0.0 {
                 return (waded, true);
             }

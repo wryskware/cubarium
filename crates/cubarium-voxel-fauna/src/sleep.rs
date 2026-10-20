@@ -183,7 +183,7 @@ fn ticks(s: f64) -> u64 {
 fn note_kin(fauna: &FaunaCore, a: &mut Animal) {
     use crate::perception::{SIGHT, class, posture};
     let id = a.id;
-    let Some(p) = fauna.percepts.get(&id) else { return };
+    let Some(p) = fauna.side.percepts.get(&id) else { return };
     let seen = p
         .tracks()
         .iter()

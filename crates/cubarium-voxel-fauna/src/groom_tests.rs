@@ -235,7 +235,7 @@ fn grooming_interruptions_reset_continuous_contact() {
             "height" => animal_mut(&mut fauna, h).pose.y_m += 2.0,
             "sleep" => animal_mut(&mut fauna, a).state = State::Asleep,
             "flee" => {
-                fauna.steer.insert(a, crate::Steer::Flee);
+                fauna.side.steer.insert(a, crate::Steer::Flee);
             }
             "ride" => animal_mut(&mut fauna, a).attached = Some(Attachment { host: h }),
             "strike" => {
@@ -254,7 +254,7 @@ fn grooming_interruptions_reset_continuous_contact() {
         assert!(fauna.view().animal(r).is_some(), "{interruption}");
         *animal_mut(&mut fauna, a) = saved;
         *animal_mut(&mut fauna, h) = host;
-        fauna.steer.remove(&a);
+        fauna.side.steer.remove(&a);
         advance(&world, &mut flora, &mut fauna, n - 1);
         assert!(
             fauna.view().animal(r).is_some(),

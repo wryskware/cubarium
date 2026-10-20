@@ -184,7 +184,7 @@ fn a_seedporter_perched_in_refuge_with_a_sleeping_veilhound_below_feeds() {
     perch(&mut fauna, sp);
     // As it reached the crown: in flight from the Veilhound, last near just now.
     let now = fauna.tick;
-    fauna.percepts.entry(sp).or_default().vigil =
+    fauna.side.percepts.entry(sp).or_default().vigil =
         Vigil { fleeing: true, flee_id: vh, flee_tick: now, close_tick: now, from_x: PREY_X + 2.0, from_z: LANE_Z, ..Vigil::default() };
     sense(&mut fauna, &world);
     assert!(sees(&fauna, sp, vh), "fixture: it sees the Veilhound");
@@ -292,7 +292,7 @@ fn an_awake_hunter_in_contact_keeps_a_hunkered_grazer_clamped_down() {
         let g = body(&mut fauna, &world, GRAZER, PREY_X, EAST, 0.0, State::Resting);
         let vh = body(&mut fauna, &world, VH, PREY_X + 0.8 * near, EAST, 0.0, state);
         let now = fauna.tick;
-        fauna.percepts.entry(g).or_default().vigil = Vigil { hunkered: true, hunker_close: now, ..Vigil::default() };
+        fauna.side.percepts.entry(g).or_default().vigil = Vigil { hunkered: true, hunker_close: now, ..Vigil::default() };
         animal_mut(&mut fauna, g).hunkered = true;
         sense(&mut fauna, &world);
         assert!(sees(&fauna, g, vh), "fixture: the grazer sees the Veilhound");

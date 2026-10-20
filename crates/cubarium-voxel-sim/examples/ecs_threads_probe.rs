@@ -69,9 +69,17 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
     let healed = sim.fauna().view().ledger.healed_by_founder.iter().sum::<f64>() - healed0;
     let (born, died) = life(&sim);
     eprintln!("  life: born {} died {}", born - life0.0, died - life0.1);
-    let agree = sim.fauna_mut().bodies_agree();
+    // ECS-S7a: the side components agree with the side roster too.
+    let (bodies_ok, sides_ok) = (sim.fauna_mut().bodies_agree(), sim.fauna_mut().sides_agree());
+    let agree = bodies_ok && sides_ok;
     let n = sim.fauna().view().animals.len();
-    eprintln!("  {} threads: {ticks} ticks in {dt:.1} s, {n} bodies, healed {healed:.6}", sim.config().threads);
+    // The bodies alone (their Debug: floats round-trip), comparable across a save-layout change.
+    let rows = format!("{:?}", sim.fauna().view().animals).into_bytes();
+    eprintln!(
+        "  {} threads: {ticks} ticks in {dt:.1} s, {n} bodies, healed {healed:.6}, bodies hash {:016x}, roster==bodies {bodies_ok}, sides agree {sides_ok}",
+        sim.config().threads,
+        digest(&rows)
+    );
     (sim.fauna().save(), healed, agree, n)
 }
 

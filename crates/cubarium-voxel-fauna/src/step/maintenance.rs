@@ -356,9 +356,9 @@ pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             rider.attached = Some(crate::Attachment { host: host.id });
             rider.site = host.site;
             rider.pose = host.pose;
-            fauna.drop_plans.remove(&id);
-            fauna.wading.remove(&id);
-            fauna.trapped.remove(&id);
+            fauna.side.drop_plans.remove(&id);
+            fauna.side.wading.remove(&id);
+            fauna.side.trapped.remove(&id);
             fauna.host_quests.remove(&id);
             fauna.host_switch.made += 1;
             if let Some(f) = host.founder {
@@ -524,10 +524,10 @@ pub(super) fn circadian(
         .collect();
     nurseries.sort_unstable();
     nurseries.dedup();
-    // BRAIN-REST: the saved asks and bouts of bodies gone from the world.
-    if tick % 64 == 0 && !(fauna.rest_asks.is_empty() && fauna.brain_bouts.is_empty()) {
+    // BRAIN-REST: the saved bouts of bodies gone from the world (their asks go at the barrier,
+    // with their entities: ECS-S7a).
+    if tick % 64 == 0 && !fauna.brain_bouts.is_empty() {
         let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.rest_asks.retain(|id, _| alive.contains(id));
         fauna.brain_bouts.retain(|id, _| alive.contains(id));
     }
     let c = Clock {
@@ -559,7 +559,7 @@ pub(super) fn circadian(
                     return;
                 }
             },
-            None => core.rest_asks.get(&me.id).copied().unwrap_or_default(),
+            None => core.side.rest_asks.get(&me.id).copied().unwrap_or_default(),
         };
         circadian_after(core, &c, &mut me, &before, ask, &mut s);
         *a = me;
@@ -590,7 +590,7 @@ pub(super) fn circadian(
                 me = fauna.animals[i];
                 ask
             }
-            None => fauna.rest_asks.get(&me.id).copied().unwrap_or_default(),
+            None => fauna.side.rest_asks.get(&me.id).copied().unwrap_or_default(),
         };
         circadian_after(fauna, &c, &mut me, &before, ask, &mut s);
         fauna.animals[i] = me;
@@ -654,7 +654,7 @@ impl Settled {
             None => {}
         }
         if self.rest_ask_removed {
-            fauna.rest_asks.remove(&id);
+            fauna.side.rest_asks.remove(&id);
         }
         let Some(founder) = self.founder else {
             return;
@@ -1470,9 +1470,9 @@ pub(super) fn disperse(
         let a = fauna.animals.remove(i);
         pack_changed |= a.pack.is_some();
         fauna.controllers.take(a.id);
-        fauna.trapped.remove(&a.id);
-        fauna.drop_plans.remove(&a.id);
-        fauna.wading.remove(&a.id);
+        fauna.side.trapped.remove(&a.id);
+        fauna.side.drop_plans.remove(&a.id);
+        fauna.side.wading.remove(&a.id);
         fauna.flushes.remove(&a.id);
         fauna.free_riders(&a, Some(view));
     }

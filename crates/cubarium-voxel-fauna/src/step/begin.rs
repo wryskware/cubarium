@@ -132,9 +132,9 @@ pub(super) fn terrain(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     for a in &gone {
         // As with a death: the body left the world, so its controller does too.
         fauna.controllers.take(a.id);
-        fauna.trapped.remove(&a.id);
-        fauna.drop_plans.remove(&a.id);
-        fauna.wading.remove(&a.id);
+        fauna.side.trapped.remove(&a.id);
+        fauna.side.drop_plans.remove(&a.id);
+        fauna.side.wading.remove(&a.id);
         fauna.flushes.remove(&a.id);
         fauna.book_removed(a);
         fauna.free_riders(a, Some(view));

@@ -144,7 +144,7 @@ pub fn hidden_food(fauna: &FaunaCore, _fv: &FloraView<'_>, host: Host<'_>) -> bo
 #[cfg(test)]
 pub(crate) fn recall(fauna: &FaunaCore, id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
     fauna
-        .tree_checks
+        .side.tree_checks
         .get(&id)?
         .seen
         .iter()
@@ -179,7 +179,7 @@ pub(crate) fn order<H: Copy + PartialEq, T: Copy>(cands: &[(f64, H, T)], aim: Op
 /// The host body `id`'s check walk is taking it to, if any.
 #[cfg(test)]
 pub(crate) fn aim_of(fauna: &FaunaCore, id: u64) -> Option<LarvaHost> {
-    fauna.tree_checks.get(&id)?.aim
+    fauna.side.tree_checks.get(&id)?.aim
 }
 
 
@@ -279,7 +279,7 @@ pub(crate) fn note(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::Voxel
         None => None,
     };
     let Some(host) = host else {
-        if let Some(m) = fauna.tree_checks.get_mut(&a.id) {
+        if let Some(m) = fauna.side.tree_checks.get_mut(&a.id) {
             m.here = None;
         }
         return;
@@ -287,13 +287,13 @@ pub(crate) fn note(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::Voxel
     let food = hidden_food(fauna, fv, host);
     let key = host.key();
     let tally = &mut fauna.check_tally;
-    let m = fauna.tree_checks.entry(a.id).or_default();
+    let m = fauna.side.tree_checks.entry(a.id).or_default();
     if m.here != Some(key) {
         m.here = Some(key);
         tally.visits += 1;
         if m.aim == Some(key) {
             m.aim = None;
-            fauna.check_walks.remove(&a.id);
+            fauna.side.check_walks.remove(&a.id);
             tally.checks += 1;
             tally.found += u64::from(food);
             if m.checks == 0 {
@@ -310,7 +310,7 @@ pub(crate) fn note(fauna: &mut FaunaCore, i: usize, view: &cubarium_voxel::Voxel
 /// the memory go in [`prune`].
 pub(crate) fn remember(fauna: &mut FaunaCore, id: u64, host: LarvaHost, food: bool) {
     let now = fauna.tick;
-    let m = fauna.tree_checks.entry(id).or_default();
+    let m = fauna.side.tree_checks.entry(id).or_default();
     match m.seen.iter_mut().find(|c| c.host == host) {
         Some(c) => {
             c.tick = now;
@@ -320,12 +320,12 @@ pub(crate) fn remember(fauna: &mut FaunaCore, id: u64, host: LarvaHost, food: bo
     }
 }
 
-/// The dead's memories go, and (**SP-CHURN**) each living body forgets the looks older than
-/// its memory (`Glider::check_memory_s`, as [`recall_all_own`] reads it), at most once a tick and
-/// every 256 ticks.
+/// (**SP-CHURN**) Each living body forgets the looks older than its memory
+/// (`Glider::check_memory_s`, as [`recall_all_own`] reads it), at most once a tick and every 256
+/// ticks. (The dead's memories go at the barrier, with their entities: ECS-S7a.)
 pub(crate) fn prune(fauna: &mut FaunaCore) {
     let now = fauna.tick;
-    if now % 256 != 0 || fauna.check_pruned == Some(now) || fauna.tree_checks.is_empty() {
+    if now % 256 != 0 || fauna.check_pruned == Some(now) || fauna.side.tree_checks.is_empty() {
         return;
     }
     fauna.check_pruned = Some(now);
@@ -338,14 +338,10 @@ pub(crate) fn prune(fauna: &mut FaunaCore) {
             (a.id, g.map(|g| cubarium_voxel::ticks_at_least_one(g.check_memory_s.max(0.0))))
         })
         .collect();
-    fauna.tree_checks.retain(|id, m| match memory.get(id) {
-        None => false,
-        Some(ticks) => {
-            if let Some(ticks) = *ticks {
-                m.seen.retain(|c| now.saturating_sub(c.tick) < ticks);
-            }
-            true
+    fauna.side.tree_checks.retain(|id, m| {
+        if let Some(Some(ticks)) = memory.get(id) {
+            m.seen.retain(|c| now.saturating_sub(c.tick) < *ticks);
         }
+        true
     });
-    fauna.check_walks.retain(|id, _| memory.contains_key(id));
 }

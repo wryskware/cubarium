@@ -794,7 +794,7 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
 /// record holds a threat it senses pressing (seen moving or near, heard, felt; not one it
 /// watches), fresh and from a sensing at or after `since`.
 pub(crate) fn pressing_since(fauna: &FaunaCore, a: &Animal, since: u64, view: &VoxelView<'_>) -> bool {
-    let Some(p) = fauna.percepts.get(&a.id) else { return false };
+    let Some(p) = fauna.side.percepts.get(&a.id) else { return false };
     if p.tick < since {
         return false;
     }
@@ -1698,7 +1698,7 @@ pub(crate) fn pry(fauna: &mut FaunaCore, ring: f64) {
             l.worked_ticks[f.index()] += 1;
             l.worker_ticks[f.index()] += u64::from(members);
         }
-        let v = &mut fauna.percepts.entry(p.id).or_default().vigil;
+        let v = &mut fauna.side.percepts.entry(p.id).or_default().vigil;
         if now < v.opened_until {
             continue;
         }

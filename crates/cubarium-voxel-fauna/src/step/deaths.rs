@@ -331,13 +331,8 @@ pub(super) fn depart(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Fl
         // A dead body's controller goes with it. Ids are never reused, so a table that
         // only ever grows is a leak once the world breeds and buries.
         fauna.controllers.take(*id);
-        fauna.trapped.remove(id);
-        fauna.drop_plans.remove(id);
-        fauna.wading.remove(id);
+        // ECS-S7a: its side state goes at the barrier, with its entity.
         fauna.flushes.remove(id);
-        fauna.forage.remove(id);
-        fauna.rove.remove(id);
-        fauna.nest_trips.remove(id);
     }
     for (a, cause) in &dead {
         sp_miss_depart(fauna, a, *cause);

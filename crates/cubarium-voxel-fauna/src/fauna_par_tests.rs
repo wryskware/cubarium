@@ -78,18 +78,18 @@ fn a_frozen_decision_reads_its_own_writes_and_the_layer_sees_them_only_when_appl
         assert!(emit_own(&mut o, 1), "the other kind is not refused by the first");
         assert!(!emit_own(&mut o, 1));
         // Nothing reached the frozen layer.
-        assert!(fz.pressed.get(&id).is_none());
-        assert!(fz.percepts.get(&id).is_none_or(|p| p.tick != 4242));
-        assert!(fz.excursions.get(&id).is_none());
+        assert!(fz.side.pressed.get(&id).is_none());
+        assert!(fz.side.percepts.get(&id).is_none_or(|p| p.tick != 4242));
+        assert!(fz.side.excursions.get(&id).is_none());
         assert_eq!(fz.animals[1].reserve, reserve0);
         assert!(fz.calls.is_empty());
         assert!(fz.last_call.is_empty());
         o.into_writes().expect("nothing bailed")
     };
     apply_all(&mut fauna, vec![writes]);
-    assert_eq!(fauna.pressed.get(&id), Some(&7));
-    assert_eq!(fauna.percepts.get(&id).map(|p| p.tick), Some(4242));
-    assert_eq!(fauna.excursions.get(&id).map(|e| e.since), Some(9));
+    assert_eq!(fauna.side.pressed.get(&id), Some(&7));
+    assert_eq!(fauna.side.percepts.get(&id).map(|p| p.tick), Some(4242));
+    assert_eq!(fauna.side.excursions.get(&id).map(|e| e.since), Some(9));
     assert_eq!(fauna.animals[1].reserve, reserve0 + 0.125);
     let kinds: Vec<(u64, u8)> = fauna.calls.iter().map(|c| (c.caller, c.kind)).collect();
     assert_eq!(kinds, vec![(id, 0), (id, 1)], "one event per kind, in the order made");
@@ -147,7 +147,7 @@ fn own_records_land_before_any_claim_and_claims_land_once_in_body_order() {
     apply_all(&mut fauna, writes);
     assert_eq!(fauna.animals[1].reserve, reserve1 + 0.25, "body 0's claim on body 1 survives body 1's write-back, applied once");
     assert_eq!(fauna.animals[1].pose.heading_rad, 1.0, "body 1's own write lands");
-    assert_eq!(fauna.pressed.get(&ids[1]), Some(&3));
+    assert_eq!(fauna.side.pressed.get(&ids[1]), Some(&3));
     assert_eq!(fauna.animals[2].pose.heading_rad, 2.5);
     assert_eq!(*log.lock().unwrap(), vec!["0a".to_string(), "0b saw 2.5".into(), "1a".into(), "2a".into()]);
 }
@@ -188,7 +188,7 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
                 l.lock().unwrap().push(format!(
                     "live saw reserve {} pressed {:?} body0 heading {}",
                     f.animals[i].reserve - r1,
-                    f.pressed.get(&me),
+                    f.side.pressed.get(&me),
                     f.animals[j0].pose.heading_rad
                 ));
                 f.animals[j2].pose.heading_rad = 2.0;
@@ -211,7 +211,7 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
     assert!(log.lock().unwrap().is_empty(), "the live-only part did not run on the frozen base");
     apply_all(&mut staged, vec![w0.expect("body 0 does not bail")]);
     assert_eq!(staged.animals[1].reserve, r1, "nothing of the bailed decision landed");
-    assert!(staged.pressed.get(&ids[1]).is_none());
+    assert!(staged.side.pressed.get(&ids[1]).is_none());
     Own::run(&mut staged, 1, body1.clone());
     let staged_log = std::mem::take(&mut *log.lock().unwrap());
     // Directly live, in body order.
@@ -228,7 +228,7 @@ fn a_bailed_decision_is_dropped_whole_and_its_rerun_equals_the_live_decision() {
         assert_eq!(f.animals[1].reserve, r1 + 0.5);
         assert_eq!(f.animals[1].pose.heading_rad, -0.5, "the write after the live part lands");
         assert_eq!(f.animals[2].pose.heading_rad, 2.0, "the live part's write lands");
-        assert_eq!(f.pressed.get(&ids[1]), Some(&4));
+        assert_eq!(f.side.pressed.get(&ids[1]), Some(&4));
     }
     assert!(staged.save() == direct.save(), "the staged and the live decisions leave the same layer");
 }

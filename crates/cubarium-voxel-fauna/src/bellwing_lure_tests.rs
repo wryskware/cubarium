@@ -91,7 +91,7 @@ fn expect_class(fauna: &mut Fauna, id: u64, c: usize, value: f64) {
     let cfg = fauna.config.light;
     let innate = if c == NIR { cfg.nir_innate } else { cfg.cyan_innate };
     let now = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
+    let p = fauna.side.percepts.entry(id).or_default();
     p.expect = [0.0; light::CLASSES];
     p.expect[c] = value - innate;
     p.expect_tick = now;

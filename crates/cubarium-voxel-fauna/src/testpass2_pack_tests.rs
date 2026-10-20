@@ -783,17 +783,17 @@ fn every_new_state_field_and_knob_round_trips_a_snapshot() {
     l.pack_out_of_reach = 9;
     // EDGE's session state.
     let m = members[0];
-    fauna.pressed.insert(m, 40);
-    fauna.walk_targets.insert(m, (77, 10, 20));
-    fauna.walk_shun.insert(m, vec![(77, 9999)]);
-    fauna.route_flee.insert(m, 5);
+    fauna.side.pressed.insert(m, 40);
+    fauna.side.walk_targets.insert(m, (77, 10, 20));
+    fauna.side.walk_shun.insert(m, vec![(77, 9999)]);
+    fauna.side.route_flee.insert(m, 5);
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("a live layer's own bytes load");
     assert_eq!(back.config, fauna.config, "the knobs");
     assert_eq!(back.packs(), fauna.packs(), "the pack's progress clock and season");
     assert_eq!(back.animals, fauna.animals, "the body's season");
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");
     assert_eq!(back.press_of(m), (0, None, Vec::new()), "EDGE's session state loads empty");
-    assert!(back.route_flee.is_empty());
+    assert!(back.side.route_flee.is_empty());
     // An unbounded nearest-so-far (a commit on a target gone) loads as it was.
     fauna.pack_mut(own).unwrap().chase_best_m = f64::INFINITY;
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("an infinite nearest-so-far loads");

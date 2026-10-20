@@ -131,7 +131,7 @@ impl Sight {
         let table = phys.senses.sensing(a.still_ticks);
         let day = !sky.clock_on || sky.daylight >= fauna.config.life.day_line;
         let down = fauna
-            .percepts
+            .side.percepts
             .get(&a.id)
             .is_some_and(|p| p.vigil.head_down(fauna.tick));
         let scale = if down {

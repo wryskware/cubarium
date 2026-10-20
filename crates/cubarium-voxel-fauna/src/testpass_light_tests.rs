@@ -92,7 +92,7 @@ fn a_sip_far_from_a_stale_glowcap_visit_teaches_nir_not_cyan() {
     let far = 2.0 + 4.0;
     assert!(4.0 > fauna.config.light.visit_m + fauna.config.light.mark_radius_m, "the stale visit is well away");
     let since = fauna.tick;
-    fauna.percepts.entry(bw).or_default().visit =
+    fauna.side.percepts.entry(bw).or_default().visit =
         perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: far, z: LANE_Z, since };
     let (nir0, cyan0) = (expect(&fauna, bw, BeaconKind::Flower), expect(&fauna, bw, BeaconKind::Glowcap));
     assert!(steer_with(&mut fauna, &world, &flora, bw, SIP).is_none(), "the sip stands");
@@ -117,7 +117,7 @@ fn an_open_visit_it_flew_away_from_closes_as_failed() {
     let glowcap = BeaconKind::Glowcap.index();
     let open_at = |fauna: &mut Fauna, x: f64| {
         let since = fauna.tick;
-        fauna.percepts.entry(bw).or_default().visit = perception::Visit { active: true, kind: glowcap as u8, x, z: LANE_Z, since };
+        fauna.side.percepts.entry(bw).or_default().visit = perception::Visit { active: true, kind: glowcap as u8, x, z: LANE_Z, since };
     };
     // Just inside visit_m + visit_leave_m: still open.
     open_at(&mut fauna, 2.0 + 0.25 + 0.5 - 0.05);
@@ -153,7 +153,7 @@ fn a_sip_at_the_inspected_beacon_teaches_its_class() {
     let mut fauna = Fauna::new(config(0.5));
     let bw = bellwing(&mut fauna, &world, 2.0);
     let since = fauna.tick;
-    fauna.percepts.entry(bw).or_default().visit =
+    fauna.side.percepts.entry(bw).or_default().visit =
         perception::Visit { active: true, kind: BeaconKind::Glowcap.index() as u8, x: 2.0, z: LANE_Z, since };
     let cyan0 = expect(&fauna, bw, BeaconKind::Glowcap);
     steer_with(&mut fauna, &world, &flora, bw, SIP);
@@ -201,7 +201,7 @@ fn a_class_learned_under_expect_min_is_not_approached_unless_learning_is_off() {
         fauna.beacons.fixed(&world.view(), &flora.view(), vec![beacon(BeaconKind::Flower, 4.5, y, 1.0)]);
         let now = fauna.tick;
         let nir_innate = fauna.config.light.nir_innate;
-        let p = fauna.percepts.entry(bw).or_default();
+        let p = fauna.side.percepts.entry(bw).or_default();
         p.expect[NIR] = 0.5 * 0.2 - nir_innate;
         p.expect_tick = now;
         let got = steer_with(&mut fauna, &world, &flora, bw, WANDER);
@@ -334,7 +334,7 @@ fn a_lure_kill_is_counted_naive_only_while_the_prey_is_naive_and_the_books_close
         let bw = bellwing(&mut fauna, &world, 3.0);
         let now = fauna.tick;
         let innate = fauna.config.light.cyan_innate;
-        let p = fauna.percepts.entry(bw).or_default();
+        let p = fauna.side.percepts.entry(bw).or_default();
         p.visit = perception::Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: 3.0, z: LANE_Z, since: now };
         if learned {
             p.expect[CYAN] = 0.5 * light::NAIVE_FRACTION * innate - innate;
@@ -399,7 +399,7 @@ fn an_asleep_body_keeps_its_record_unsensed() {
     place(&mut fauna, me, 1.0, LANE_Z, NORTH);
     let old = Track { known: true, id: 4242, class: class::THREAT, tick: 1, ..Track::default() };
     {
-        let p = fauna.percepts.entry(me).or_default();
+        let p = fauna.side.percepts.entry(me).or_default();
         p.tracks[0] = old;
         p.n = 1;
     }
@@ -440,7 +440,7 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     let vh = fauna.animals.iter().find(|a| a.founder == Some(Founder::Chorister)).unwrap().id;
     fauna.tick = 500;
     {
-        let v = &mut fauna.percepts.entry(g).or_default().vigil;
+        let v = &mut fauna.side.percepts.entry(g).or_default().vigil;
         v.fleeing = true;
         v.flee_id = vh;
         v.flee_tick = 480;
@@ -472,7 +472,7 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
         m.thirsty = true;
     }
     {
-        let p = fauna.percepts.entry(bw).or_default();
+        let p = fauna.side.percepts.entry(bw).or_default();
         p.mark(1.5, 2.5, 900);
         p.visit = perception::Visit { active: true, kind: 2, x: 3.5, z: 1.0, since: 499 };
         p.expect = [0.11, -0.22];
@@ -496,7 +496,7 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("a live layer's own bytes load");
     assert_eq!(back.config, fauna.config, "the config's new knobs");
     assert_eq!(back.animals, fauna.animals, "every body, its stamina, clock, retraction and hunker flag");
-    assert_eq!(back.percepts, fauna.percepts, "every record: vigil, light, marks, visit, expectations");
+    assert_eq!(back.side.percepts, fauna.side.percepts, "every record: vigil, light, marks, visit, expectations");
     assert_eq!(back.packs(), fauna.packs(), "the shun list");
     assert_eq!(back.last_rain_tick, Some(321));
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");

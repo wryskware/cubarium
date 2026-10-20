@@ -623,7 +623,7 @@ pub(super) fn fail_gestation(fauna: &mut FaunaCore, i: usize, rule: &crate::Repr
 /// refuses it again and it looks again.
 pub(super) fn end_nest_trip(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora, rule: &crate::Reproduction) {
     let a = &fauna.animals[i];
-    let Some(trip) = fauna.nest_trips.get(&a.id).copied() else { return };
+    let Some(trip) = fauna.side.nest_trips.get(&a.id).copied() else { return };
     let Some(lineage) = a.founder else { return };
     let late = fauna.tick.saturating_sub(trip.since) >= rule.nest_seek_give_up_ticks();
     let arrived = (a.site.x, a.site.z) == (trip.target.x, trip.target.z);
@@ -636,7 +636,7 @@ pub(super) fn end_nest_trip(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_
 /// and body `i` of `lineage` waits out its retry, as a refused layer does.
 pub(super) fn give_up_nest_trip(fauna: &mut FaunaCore, i: usize, lineage: Founder, rule: &crate::Reproduction) {
     let id = fauna.animals[i].id;
-    fauna.nest_trips.remove(&id);
+    fauna.side.nest_trips.remove(&id);
     fauna.nest_seek_tally[lineage.index()].give_ups += 1;
     fauna.animals[i].reproduction.retry_ticks = rule.retry_ticks();
 }
@@ -1034,19 +1034,19 @@ pub(super) fn lay(
         // (no refusal booked, no retry) until it reaches the free face; a face crowded on
         // arrival ends the walk as a refusal.
         let id = fauna.animals[i].id;
-        if let Some(trip) = fauna.nest_trips.get(&id).copied() {
+        if let Some(trip) = fauna.side.nest_trips.get(&id).copied() {
             let here = fauna.animals[i].site;
             if (here.x, here.z) != (trip.target.x, trip.target.z) {
                 lay_held(fauna, i, sc, LAY_SEEKING);
                 return;
             }
-            fauna.nest_trips.remove(&id);
+            fauna.side.nest_trips.remove(&id);
             fauna.nest_seek_tally[lineage.index()].give_ups += 1;
         } else if rule.nest_seek
             && let Some(target) = nest_seek_target(fauna, i, view, flora, rule)
         {
             // Refused here, it sets out for the nearest free egg face instead of waiting.
-            fauna.nest_trips.insert(id, crate::NestTrip { target, since: fauna.tick });
+            fauna.side.nest_trips.insert(id, crate::NestTrip { target, since: fauna.tick });
             fauna.nest_seek_tally[lineage.index()].walk_offs += 1;
             fauna.ledger.nest_refusals_by_founder[lineage.index()] += 1;
             lay_held(fauna, i, sc, LAY_CROWDED);
@@ -1057,7 +1057,7 @@ pub(super) fn lay(
         lay_held(fauna, i, sc, LAY_CROWDED);
         return;
     }
-    if fauna.nest_trips.remove(&fauna.animals[i].id).is_some() {
+    if fauna.side.nest_trips.remove(&fauna.animals[i].id).is_some() {
         fauna.nest_seek_tally[lineage.index()].walk_lays += 1;
     }
     // LIFE-HISTORY: no more than `litters_per_year` clutches a year (the window is gated

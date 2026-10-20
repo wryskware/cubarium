@@ -148,7 +148,7 @@ fn seen(masks: bool, lured: bool, striking: bool) -> crate::perception::LightRea
     }
     if lured {
         let lure = crate::BeaconKind::Lure.index() as u8;
-        fauna.percepts.entry(bw).or_default().visit = crate::perception::Visit { active: true, kind: lure, x, z, since: 0 };
+        fauna.side.percepts.entry(bw).or_default().visit = crate::perception::Visit { active: true, kind: lure, x, z, since: 0 };
     }
     let a = animal(&fauna, bw);
     crate::light::light_reading(&fauna, &a, &world.view(), 1.0).expect("a bellwing has a light sense")

@@ -128,7 +128,7 @@ fn an_opened_target_has_a_prospect_for_a_single_member() {
     let g = grazer(&mut fauna, &world, 4.0, LANE_Z, 1.0);
     let t = ground_track(&fauna, g);
     assert_eq!(prospect(&fauna, members[0], g, &t, 1), 0.0);
-    fauna.percepts.entry(g).or_default().vigil.opened_until = fauna.tick + 100;
+    fauna.side.percepts.entry(g).or_default().vigil.opened_until = fauna.tick + 100;
     assert!(prospect(&fauna, members[0], g, &t, 1) > 0.0, "opened: one member may take it");
 }
 
@@ -182,7 +182,7 @@ fn the_awareness_factor_reads_a_grown_member_not_a_pup() {
     let unaware = prospect(&fauna, members[0], g, &t, 4);
     let now = fauna.tick;
     let hold = |fauna: &mut Fauna, id: u64| {
-        let p = fauna.percepts.entry(g).or_default();
+        let p = fauna.side.percepts.entry(g).or_default();
         p.tracks[0] = Track { known: true, id, tick: now, ..Track::default() };
         p.n = 1;
     };
