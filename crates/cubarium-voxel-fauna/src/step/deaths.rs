@@ -332,7 +332,6 @@ pub(super) fn depart(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Fl
         // only ever grows is a leak once the world breeds and buries.
         fauna.controllers.take(*id);
         // ECS-S7a: its side state goes at the barrier, with its entity.
-        fauna.flushes.remove(id);
     }
     for (a, cause) in &dead {
         sp_miss_depart(fauna, a, *cause);

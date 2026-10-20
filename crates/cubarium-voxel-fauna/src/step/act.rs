@@ -586,7 +586,7 @@ pub(super) fn flyer_motion(
     hunters: &[usize],
 ) -> Tail {
     let id = o.id;
-    let start = o.flushes.get(&id).copied();
+    let start = o.table().flushes.get(&id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
     // Its flush entry, written back after its own act.
@@ -594,10 +594,10 @@ pub(super) fn flyer_motion(
         claim!(o, move |fauna: &mut FaunaCore| {
             match flush {
                 Some(f) => {
-                    fauna.flushes.insert(id, f);
+                    fauna.side.flushes.insert(id, f);
                 }
                 None => {
-                    fauna.flushes.remove(&id);
+                    fauna.side.flushes.remove(&id);
                 }
             }
         });
@@ -1554,7 +1554,7 @@ pub(super) fn kill_into(fauna: &mut FaunaCore, flora: &mut Flora, j: usize, caus
     fauna.side.trapped.remove(&a.id);
     fauna.side.drop_plans.remove(&a.id);
     fauna.side.wading.remove(&a.id);
-    fauna.flushes.remove(&a.id);
+    fauna.side.flushes.remove(&a.id);
     fauna.free_riders(&a, view);
     if let (Departure::Killed { by }, Some(f)) = (cause, a.founder) {
         fauna.ledger.funnel[by.index()][f.index()][crate::perception::KILLED] += 1;

@@ -517,7 +517,7 @@ impl Hound {
 
 /// The hound `id`'s memory (default when it has none).
 pub(crate) fn memory(fauna: &FaunaCore, id: u64) -> Hound {
-    fauna.hounds.get(&id).copied().unwrap_or_default()
+    fauna.side.hounds.get(&id).copied().unwrap_or_default()
 }
 
 /// **The teacher's labels** of a hound's sample (§10.2, §11.3): its proposal (the best intent
@@ -965,14 +965,14 @@ pub(crate) fn lies_up(tac: &Tactics, wound: f64, was: bool) -> bool {
     wound >= tac.lie_up_wound || (was && wound >= tac.hunt_again_wound)
 }
 
-/// [`lies_up`] for hound `id` this sample, kept in [`Fauna::lying_up`]: `(now, newly)`.
+/// [`lies_up`] for hound `id` this sample, kept in `side.lying_up` ([`crate::side::SideTable`]): `(now, newly)`.
 fn note_lying_up(fauna: &mut FaunaCore, id: u64, tac: &Tactics, wound: f64) -> (bool, bool) {
-    let was = fauna.lying_up.contains(&id);
+    let was = fauna.side.lying_up.contains_key(&id);
     let now = lies_up(tac, wound, was);
     if now && !was {
-        fauna.lying_up.insert(id);
+        fauna.side.lying_up.insert(id, ());
     } else if !now && was {
-        fauna.lying_up.remove(&id);
+        fauna.side.lying_up.remove(&id);
     }
     (now, now && !was)
 }
@@ -989,9 +989,9 @@ pub(crate) fn seed_lying_up(fauna: &mut FaunaCore) {
         .map(|a| (a.id, [a.pose.x, a.pose.z]))
         .collect();
     for (id, at) in up {
-        fauna.lying_up.insert(id);
+        fauna.side.lying_up.insert(id, ());
         // Never given up: it lies up where it stands, not off a default point.
-        let m = fauna.hounds.entry(id).or_default();
+        let m = fauna.side.hounds.entry(id).or_default();
         if m.gave_up_tick == 0 {
             m.gave_up_at = at;
         }
@@ -1146,7 +1146,7 @@ fn observe_kicks(fauna: &mut FaunaCore, me: u64) {
     if seen.is_empty() {
         return;
     }
-    let m = fauna.hounds.entry(me).or_default();
+    let m = fauna.side.hounds.entry(me).or_default();
     for id in seen {
         m.saw_kick(id, now);
     }
@@ -1162,7 +1162,7 @@ pub(crate) fn felt_kick(fauna: &mut FaunaCore, target: u64, kicker: u64) {
     let a = &fauna.animals[j];
     let on = a.pack.is_some() && a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.enabled && pk.tactics.keep_clear);
     if on {
-        fauna.hounds.entry(target).or_default().saw_kick(kicker, now);
+        fauna.side.hounds.entry(target).or_default().saw_kick(kicker, now);
     }
 }
 
@@ -1177,7 +1177,7 @@ fn clears(fauna: &FaunaCore, tac: &Tactics, t: &Track, len: f64, mem: &Hound, no
     kicked || guarding(t)
 }
 
-/// **The kickers it remembers** (VH-FEED-KICK, [`crate::Fauna::kickers_seen`]) for hound `i`,
+/// **The kickers it remembers** (VH-FEED-KICK, `side.kickers_seen` ([`crate::side::SideTable`])) for hound `i`,
 /// each sample before [`keep_clear`]: every kicker it senses now that it keeps clear of
 /// ([`clears`]) is remembered as sensed (one it senses that no longer qualifies is forgotten),
 /// and one not sensed for its subject's expiry (`subject_lost_s`) is forgotten unless its kick
@@ -1188,7 +1188,7 @@ fn clears(fauna: &FaunaCore, tac: &Tactics, t: &Track, len: f64, mem: &Hound, no
 pub(crate) fn note_kickers(fauna: &mut FaunaCore, i: usize, tac: &Tactics) {
     let a = fauna.animals[i];
     if !tac.keep_clear {
-        fauna.kickers_seen.remove(&a.id);
+        fauna.side.kickers_seen.remove(&a.id);
         return;
     }
     let Some(f) = a.founder else { return };
@@ -1201,13 +1201,13 @@ pub(crate) fn note_kickers(fauna: &mut FaunaCore, i: usize, tac: &Tactics) {
         .percept(a.id)
         .map(|p| p.tracks().iter().filter(|t| t.known && t.class == class::PREY && now.saturating_sub(t.tick) <= fresh).copied().collect())
         .unwrap_or_default();
-    let mut kept: Vec<Track> = fauna.kickers_seen.get(&a.id).cloned().unwrap_or_default();
+    let mut kept: Vec<Track> = fauna.side.kickers_seen.get(&a.id).cloned().unwrap_or_default();
     kept.retain(|k| remembers(tac, &mem, k, now, lost) && !sensed.iter().any(|t| t.id == k.id));
     kept.extend(sensed.iter().filter(|t| clears(fauna, tac, t, len, &mem, now)).copied());
     if kept.is_empty() {
-        fauna.kickers_seen.remove(&a.id);
+        fauna.side.kickers_seen.remove(&a.id);
     } else {
-        fauna.kickers_seen.insert(a.id, kept);
+        fauna.side.kickers_seen.insert(a.id, kept);
     }
 }
 
@@ -1231,7 +1231,7 @@ fn kickers_kept(fauna: &FaunaCore, i: usize, tac: &Tactics) -> Vec<Track> {
     let sensed = fauna.percept(a.id).map_or(&[][..], |p| p.tracks());
     let sensed = sensed.iter().filter(|t| now.saturating_sub(t.tick) <= fresh);
     let lost = a.founder.map_or(0.0, |f| fauna.config.founder(f).intent.subject_lost_s);
-    let remembered = fauna.kickers_seen.get(&a.id).map_or(&[][..], |v| v.as_slice());
+    let remembered = fauna.side.kickers_seen.get(&a.id).map_or(&[][..], |v| v.as_slice());
     let remembered = remembered.iter().filter(|k| remembers(tac, &mem, k, now, lost) && !fauna.percept(a.id).is_some_and(|p| p.tracks().iter().any(|t| t.id == k.id && now.saturating_sub(t.tick) <= fresh)));
     sensed.chain(remembered).filter(|t| clears(fauna, tac, t, len, &mem, now)).copied().collect()
 }
@@ -1394,7 +1394,7 @@ fn give_up_carcass(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, tac: &
     mem.gave_up_tick = now;
     let (cx, cz) = centre(s, v);
     mem.gave_up_at = [cx, cz];
-    fauna.hounds.insert(a.id, mem);
+    fauna.side.hounds.insert(a.id, mem);
     label(fauna, a.id, "give_up", Subject::of_track(k));
     rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
@@ -1474,7 +1474,7 @@ fn bookkeep_start(fauna: &mut FaunaCore, i: usize, own: u64, pick: &Pick) {
 /// hound of the pack still hunts it (their memories, read for the readout only).
 fn bookkeep_end(fauna: &mut FaunaCore, i: usize, own: u64, tid: u64, why: crate::ChaseEnd) {
     let me = fauna.animals[i].id;
-    let still = fauna.animals.iter().any(|b| b.id != me && b.pack.is_some_and(|m| m.pack == own) && fauna.hounds.get(&b.id).is_some_and(|h| h.target == Some(tid)));
+    let still = fauna.animals.iter().any(|b| b.id != me && b.pack.is_some_and(|m| m.pack == own) && fauna.side.hounds.get(&b.id).is_some_and(|h| h.target == Some(tid)));
     if still {
         return;
     }
@@ -1525,7 +1525,7 @@ fn pack_holds(fauna: &FaunaCore, own: u64, me: u64, lineage: usize) -> bool {
     fauna.animals.iter().any(|b| {
         b.id != me
             && b.pack.is_some_and(|m| m.pack == own)
-            && fauna.hounds.get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
+            && fauna.side.hounds.get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
     })
 }
 
@@ -1600,8 +1600,8 @@ fn ix(name: &str) -> usize {
 
 /// Label the hound's sample: its proposal, held intent, subject and call.
 fn teach(fauna: &mut FaunaCore, id: u64, proposal: &'static str, held: &'static str, subject: Subject, call: u8) {
-    let call = fauna.hound_teach.get(&id).map_or(call, |t| if call == 0 { t.call } else { call });
-    fauna.hound_teach.insert(id, HoundTeach { proposal, held, subject, call });
+    let call = fauna.side.hound_teach.get(&id).map_or(call, |t| if call == 0 { t.call } else { call });
+    fauna.side.hound_teach.insert(id, HoundTeach { proposal, held, subject, call });
     hint(fauna, id, held);
 }
 
@@ -1640,7 +1640,7 @@ pub(crate) fn tactic(
     let geometry = phys.body_at(a.body);
     let now = fauna.tick;
     let id = a.id;
-    fauna.hound_teach.remove(&id);
+    fauna.side.hound_teach.remove(&id);
     let feast_left = |s: Site| fv.ground_at(s).is_some_and(|g| g.carrion > 0.0 && g.carcass.is_some());
     let at_feast = |fs: Site| {
         let cols = crate::body::mouth_columns(view, &a.pose, &geometry);
@@ -1687,7 +1687,7 @@ pub(crate) fn tactic(
     observe_kicks(fauna, id);
     // A regroup howl it hears is remembered with where it came from.
     if let Some(r) = crate::calls::heard(fauna, id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL).max_by_key(|r| r.tick).copied() {
-        let mm = fauna.hounds.entry(id).or_default();
+        let mm = fauna.side.hounds.entry(id).or_default();
         if r.tick > mm.howl_tick {
             mm.howl = [r.x, r.z];
             mm.howl_tick = r.tick;
@@ -1834,13 +1834,13 @@ pub(crate) fn tactic(
         if let Some(site) = kill {
             mem.drop_target();
             mem.carcass = Some(site);
-            fauna.hounds.insert(id, mem);
+            fauna.side.hounds.insert(id, mem);
             bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Killed);
             bookkeep_feast(fauna, own, site);
         } else if lastk.is_none_or(|k| age_s(&k, now) > lost_s) {
             mem.drop_target();
             mem.shun(tid, now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
-            fauna.hounds.insert(id, mem);
+            fauna.side.hounds.insert(id, mem);
             bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Lost);
         } else if let Some(k) = lastk {
             // Progress and the velocity estimate, from its own sightings: closing by
@@ -1869,7 +1869,7 @@ pub(crate) fn tactic(
             if !k.moving {
                 mem.vel = [0.0, 0.0];
             }
-            fauna.hounds.insert(id, mem);
+            fauna.side.hounds.insert(id, mem);
             fauna.side.percepts.entry(id).or_default().set_focus(tid, now);
             if mem.committed {
                 let s = assess_of(fauna, i, tid).map_or(f64::NEG_INFINITY, |p| p.assess.value);
@@ -1899,7 +1899,7 @@ pub(crate) fn tactic(
         let known = mem.carcass.filter(|&s| feast_left(s));
         if mem.carcass.is_some() && known.is_none() {
             mem.carcass = None;
-            fauna.hounds.insert(id, mem);
+            fauna.side.hounds.insert(id, mem);
         }
         // Follow-up 3: one it gave up to a kicker it keeps in mind, shunned for `shun_s`.
         if let Some(s) = known.filter(|&s| !shuns_carcass(&a, &mem, s, now)) {
@@ -1966,7 +1966,7 @@ pub(crate) fn tactic(
                 // The carcass it fed at becomes one it knows.
                 let site = crate::body::mouth_pool_site(fv, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y, crate::Food::Carrion).map(|(s, _)| s);
                 if let Some(s) = site.filter(|&s| feast_left(s)) {
-                    fauna.hounds.entry(id).or_default().carcass = Some(s);
+                    fauna.side.hounds.entry(id).or_default().carcass = Some(s);
                 }
                 label(fauna, id, "feed", Subject::None);
                 return Some(clamp(fauna, go));
@@ -1980,7 +1980,7 @@ pub(crate) fn tactic(
             // The point it walks off from once the kicker is out of its senses and memory:
             // where that kicker stood, or (none) where it lies up.
             let at = retreat_from(fauna, i, &tac, ring).map_or([a.pose.x, a.pose.z], |k| [k.x, k.z]);
-            fauna.hounds.entry(id).or_default().gave_up_at = at;
+            fauna.side.hounds.entry(id).or_default().gave_up_at = at;
         }
         let act = lie_up(fauna, i, view, &tac, &pk, &h, &geometry, den);
         return Some(clamp(fauna, act));
@@ -2019,7 +2019,7 @@ pub(crate) fn tactic(
                 // A group: test it.
                 fauna.ledger.hound_tests += 1;
                 bookkeep_take(fauna, i, own, p.track.id);
-                let mm = fauna.hounds.entry(id).or_default();
+                let mm = fauna.side.hounds.entry(id).or_default();
                 mm.target = Some(p.track.id);
                 mm.committed = false;
                 mm.test = TestPhase::Approach;
@@ -2052,11 +2052,11 @@ pub(crate) fn tactic(
             // HOUND-WOUND: lying up, it switches to no new prey (the chase runs on).
             if let Some(q) = choose(fauna, i, &[tid]).filter(|_| !laid_up).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
                 let old = tid;
-                fauna.hounds.entry(id).or_default().drop_target();
+                fauna.side.hounds.entry(id).or_default().drop_target();
                 bookkeep_end(fauna, i, own, old, crate::ChaseEnd::Switched);
                 commit(fauna, i, own, &q, &tac);
             } else {
-                fauna.hounds.entry(id).or_default().until_tick = now + cubarium_voxel::ticks_at_least_one(tac.commit_s);
+                fauna.side.hounds.entry(id).or_default().until_tick = now + cubarium_voxel::ticks_at_least_one(tac.commit_s);
             }
             mem = memory(fauna, id);
         }
@@ -2146,7 +2146,7 @@ fn commit(fauna: &mut FaunaCore, i: usize, own: u64, p: &Pick, tac: &Tactics) {
     let now = fauna.tick;
     let ring = fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r);
     bookkeep_take(fauna, i, own, p.track.id);
-    let mm = fauna.hounds.entry(a.id).or_default();
+    let mm = fauna.side.hounds.entry(a.id).or_default();
     let fresh = mm.target != Some(p.track.id);
     mm.target = Some(p.track.id);
     mm.committed = true;
@@ -2164,7 +2164,7 @@ fn commit(fauna: &mut FaunaCore, i: usize, own: u64, p: &Pick, tac: &Tactics) {
     fauna.side.percepts.entry(a.id).or_default().set_focus(p.track.id, now);
     let call = call_kind(fauna, i, HUNT_CUE);
     if call > 0 {
-        fauna.hound_teach.entry(a.id).or_default().call = call;
+        fauna.side.hound_teach.entry(a.id).or_default().call = call;
     }
     bookkeep_start(fauna, i, own, p);
 }
@@ -2176,7 +2176,7 @@ fn drop_hunt(fauna: &mut FaunaCore, i: usize, own: u64, why: crate::ChaseEnd) {
     let Some(tid) = mem.target else { return };
     let committed = mem.committed;
     mem.drop_target();
-    fauna.hounds.insert(id, mem);
+    fauna.side.hounds.insert(id, mem);
     if committed {
         bookkeep_end(fauna, i, own, tid, why);
     }
@@ -2196,7 +2196,7 @@ fn start_give_up(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64
     // target.
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([k.x, k.z], |q| [q.x, q.z]);
-    fauna.hounds.insert(a.id, mem);
+    fauna.side.hounds.insert(a.id, mem);
     fauna.ledger.hound_give_ups += 1;
     bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
     bookkeep_end(fauna, i, own, tid, why.chase_end());
@@ -2292,7 +2292,7 @@ fn test_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, ta
     let now = fauna.tick;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let Some(p) = mem.target.and_then(|tid| assess_of(fauna, i, tid)) else {
-        fauna.hounds.entry(a.id).or_default().drop_target();
+        fauna.side.hounds.entry(a.id).or_default().drop_target();
         return Actions { forward: 0.0, turn: 0.0, feed: 0.0 };
     };
     let t = p.track;
@@ -2317,12 +2317,12 @@ fn test_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, ta
             if d <= tac.test_m {
                 mem.test = TestPhase::Watch;
                 mem.phase_tick = now;
-                fauna.hounds.insert(a.id, mem);
+                fauna.side.hounds.insert(a.id, mem);
                 label(fauna, a.id, "test", subject);
                 return face_point(&a, t.x, t.z, ring, 0.0);
             }
             mem.test = TestPhase::Approach;
-            fauna.hounds.insert(a.id, mem);
+            fauna.side.hounds.insert(a.id, mem);
             label(fauna, a.id, "test", subject);
             // Openly, to `test_m` short of it, from its own side.
             let (dx, dz, dd) = gap(t.x, t.z, a.pose.x, a.pose.z, ring);
@@ -2335,7 +2335,7 @@ fn test_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, ta
             if since >= tac.test_watch_s {
                 mem.test = TestPhase::Rush;
                 mem.phase_tick = now;
-                fauna.hounds.insert(a.id, mem);
+                fauna.side.hounds.insert(a.id, mem);
                 let call = call_kind(fauna, i, HUNT_CUE);
                 teach(fauna, a.id, "test", "test", subject, call);
             }
@@ -2360,7 +2360,7 @@ fn test_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, ta
                         mem.shun(tid, until);
                         mem.gave_up_tick = now;
                         mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
-                        fauna.hounds.insert(a.id, mem);
+                        fauna.side.hounds.insert(a.id, mem);
                         fauna.ledger.hound_give_ups += 1;
                         bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
                         bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
@@ -2524,14 +2524,14 @@ fn chase(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, tac: &
     let age = now.saturating_sub(mem.held_since) as f64 * DT;
     let held = crate::intent::arbitrate(&knobs, &valid, &probs, held_before, age, early);
     if held != held_before || early {
-        let mm = fauna.hounds.entry(a.id).or_default();
+        let mm = fauna.side.hounds.entry(a.id).or_default();
         mm.held = held as u8;
         mm.held_since = now;
         mm.held_on = Some(t.id);
     }
     let name = VEILHOUND.name(held);
     let pname = VEILHOUND.name(proposal);
-    let call = fauna.hound_teach.get(&a.id).map_or(0, |x| x.call);
+    let call = fauna.side.hound_teach.get(&a.id).map_or(0, |x| x.call);
     teach(fauna, a.id, pname, name, subject, call);
     let top = crate::gait::sprint_forward(&fauna.config, founder);
     let act = match name {
@@ -2558,7 +2558,7 @@ fn chase(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, tac: &
             let since = now.saturating_sub(mem.dart_tick) as f64 * DT;
             let mut darting = name == "harry" && mem.dart_tick > 0 && since <= tac.harry_s;
             if name == "harry" && o.opening && (mem.dart_tick == 0 || since > 2.0 * tac.harry_s) {
-                fauna.hounds.entry(a.id).or_default().dart_tick = now;
+                fauna.side.hounds.entry(a.id).or_default().dart_tick = now;
                 darting = true;
             }
             if darting && a.strike.is_none() {
@@ -2603,9 +2603,9 @@ fn drive_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, p
                 // The rush: the hunt cue.
                 let call = call_kind(fauna, i, HUNT_CUE);
                 if call > 0 {
-                    fauna.hound_teach.entry(a.id).or_default().call = call;
+                    fauna.side.hound_teach.entry(a.id).or_default().call = call;
                 }
-            } else if let Some(t2) = fauna.hound_teach.get_mut(&a.id) {
+            } else if let Some(t2) = fauna.side.hound_teach.get_mut(&a.id) {
                 if t2.held == "drive" && forward < act.forward {
                     t2.held = "stalk";
                     t2.proposal = "stalk";
@@ -2637,7 +2637,7 @@ fn search(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<
     if tac.den_howl_s > 0.0 && distance(&a, dcx, dcz, ring) <= pk.den_radius_m && (mem.den_howl_tick == 0 || now.saturating_sub(mem.den_howl_tick) as f64 * DT >= tac.den_howl_s) {
         let call = call_kind(fauna, i, REGROUP_HOWL);
         if call > 0 {
-            fauna.hounds.entry(a.id).or_default().den_howl_tick = now;
+            fauna.side.hounds.entry(a.id).or_default().den_howl_tick = now;
             teach(fauna, a.id, "search", "search", Subject::None, call);
         }
     }
@@ -2798,7 +2798,7 @@ pub(crate) fn attacks(fauna: &FaunaCore, o: &Animal, prey: u64) -> bool {
     let Some(m) = o.pack else { return false };
     let on = o.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
     if on {
-        fauna.hounds.get(&o.id).is_some_and(|h| h.target == Some(prey))
+        fauna.side.hounds.get(&o.id).is_some_and(|h| h.target == Some(prey))
     } else {
         fauna.packs.iter().any(|r| r.id == m.pack && r.target == Some(prey))
     }

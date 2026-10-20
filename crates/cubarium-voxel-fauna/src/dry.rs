@@ -137,12 +137,12 @@ impl DryBody {
             rove: fauna.side.rove.get(&id).cloned(),
             forage: fauna.side.forage.get(&id).copied(),
             mother_seen: fauna.side.mother_seen.get(&id).copied(),
-            kickers_seen: fauna.kickers_seen.get(&id).cloned(),
+            kickers_seen: fauna.side.kickers_seen.get(&id).cloned(),
             route_flee: fauna.side.route_flee.get(&id).copied(),
             walk_targets: fauna.side.walk_targets.get(&id).copied(),
             walk_pending: fauna.side.walk_pending.get(&id).copied(),
             walk_shun: fauna.side.walk_shun.get(&id).cloned(),
-            hound: fauna.hounds.get(&id).copied(),
+            hound: fauna.side.hounds.get(&id).copied(),
         }
     }
 
@@ -161,12 +161,12 @@ impl DryBody {
         put(&mut copy.side.rove, id, self.rove.clone());
         put(&mut copy.side.forage, id, self.forage);
         put(&mut copy.side.mother_seen, id, self.mother_seen);
-        put(&mut copy.kickers_seen, id, self.kickers_seen.clone());
+        put(&mut copy.side.kickers_seen, id, self.kickers_seen.clone());
         put(&mut copy.side.route_flee, id, self.route_flee);
         put(&mut copy.side.walk_targets, id, self.walk_targets);
         put(&mut copy.side.walk_pending, id, self.walk_pending);
         put(&mut copy.side.walk_shun, id, self.walk_shun.clone());
-        put(&mut copy.hounds, id, self.hound);
+        put(&mut copy.side.hounds, id, self.hound);
     }
 
     /// Its memory back from the copy's body `i` after the sample.
@@ -184,12 +184,12 @@ impl DryBody {
         self.rove = copy.side.rove.get(&id).cloned();
         self.forage = copy.side.forage.get(&id).copied();
         self.mother_seen = copy.side.mother_seen.get(&id).copied();
-        self.kickers_seen = copy.kickers_seen.get(&id).cloned();
+        self.kickers_seen = copy.side.kickers_seen.get(&id).cloned();
         self.route_flee = copy.side.route_flee.get(&id).copied();
         self.walk_targets = copy.side.walk_targets.get(&id).copied();
         self.walk_pending = copy.side.walk_pending.get(&id).copied();
         self.walk_shun = copy.side.walk_shun.get(&id).cloned();
-        self.hound = copy.hounds.get(&id).copied();
+        self.hound = copy.side.hounds.get(&id).copied();
     }
 }
 

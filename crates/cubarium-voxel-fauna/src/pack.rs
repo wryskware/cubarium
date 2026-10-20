@@ -131,12 +131,7 @@ pub(crate) fn upkeep(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     }
     succession(fauna);
     provision(fauna, view);
-    // VH-TACTICS: the dead's tactical memories go.
-    if fauna.tick % 64 == 0 && !fauna.hounds.is_empty() {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.hounds.retain(|id, _| alive.contains(id));
-        fauna.lying_up.retain(|id| alive.contains(id));
-    }
+    // VH-TACTICS: the dead's tactical memories go at the barrier, with their entities (ECS-S7b).
 }
 
 /// **Succession**: a breeder that is gone (or no adult of the pack) gives way to the oldest
@@ -1844,7 +1839,7 @@ pub(crate) fn steer(
     occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Option<Actions> {
     let id = fauna.animals[i].id;
-    fauna.pack_hint.remove(&id);
+    fauna.side.pack_hint.remove(&id);
     // VH-TACTICS: the Veilhound hunts by its own senses; off, the old tactic (the comparison
     // arm).
     let on = fauna.animals[i].founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
@@ -1853,14 +1848,14 @@ pub(crate) fn steer(
     } else {
         tactic(fauna, i, view, fv, clock_on, daylight, held, occupancy)?
     };
-    fauna.pack_hint.entry(id).or_insert("search");
+    fauna.side.pack_hint.entry(id).or_insert("search");
     Some(out_of_pit(fauna, i, view, act).unwrap_or(act))
 }
 
 /// CONTRACTS: what the tactic's answer was for, as a Veilhound intent name (the label its
 /// intent record takes; read by no rule).
 fn hint(fauna: &mut FaunaCore, id: u64, intent: &'static str) {
-    fauna.pack_hint.insert(id, intent);
+    fauna.side.pack_hint.insert(id, intent);
 }
 
 /// **PIT, the way out** for the pack body at `i` whose tactic moves it (a walk, or a turn

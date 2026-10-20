@@ -738,10 +738,6 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
 pub(crate) fn sense_pass(fauna: &mut FaunaCore, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaRemote);
-    if fauna.tick % 64 == 0 {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.kickers_seen.retain(|id, _| alive.contains(id));
-    }
     let stagger = fauna.config.perception.stagger_ticks();
     let tick = fauna.tick;
     let sensing: Vec<usize> = fauna

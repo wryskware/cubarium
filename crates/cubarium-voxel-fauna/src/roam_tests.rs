@@ -261,7 +261,7 @@ fn a_seedporter_infant_before_weaning_keeps_its_nursing_follow_and_never_strays(
 /// voice (0 a stranger, 1 its mother, 2 its own young).
 fn hears(f: &mut Fauna, me: u64, kind: u8, (x, z): (f64, f64), relation: u8) {
     let r = crate::calls::CallRecord { kind, x, z, y_m: 0.0, loudness: 1.0, proximity: 1.0, tick: f.tick, relation, asleep: false, heading: 0.0 };
-    f.heard.insert(me, crate::calls::Heard { records: vec![r] });
+    f.side.heard.insert(me, crate::calls::Heard { records: vec![r] });
 }
 
 /// A calf of `founder` midway through its roam, its mother 2 m off and seen, on an excursion

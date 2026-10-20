@@ -491,6 +491,13 @@ impl Own<'_> {
         if id == self.id { side_get!(self, percepts) } else { self.base.get().side.percepts.get(&id) }
     }
 
+    /// **The side roster** (`FaunaCore::side`, the frozen copy): every body's entries of the
+    /// kinds no rule writes through [`side!`] (ECS-S7b), read as the layer's. (`self.side` is
+    /// this body's own record.)
+    pub(crate) fn table(&self) -> &crate::side::SideTable {
+        &self.base.get().side
+    }
+
     /// The pressed run of this body as it now stands ([`Fauna::pressed`]).
     pub(crate) fn pressed_now(&self) -> u64 {
         side_get!(self, pressed).copied().unwrap_or(0)

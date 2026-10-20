@@ -4706,11 +4706,6 @@ pub struct FaunaCore {
     #[serde(skip)]
     anchored_aside: Vec<Animal>,
 
-    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
-    /// Continuous grooming contacts keyed by groomer id; an interruption resets progress.
-    #[serde(default)]
-    groom_contacts: std::collections::BTreeMap<u64, groom::Contact>,
-
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
     /// parent id order within a tick and tick order between ticks, so every pass over
@@ -4917,7 +4912,8 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) side: side::SideTable,
 
-    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
+    // ECS-S7b: the route fields keyed by pack id (not per body, so not side state; the
+    // hunters' per-body ones are `side.hunt_paths`).
     /// Per pack id: the route field to its target's face (the graph it was walked on,
     /// that face, the distances from it), recomputed when the target changes face or what
     /// its search read changed (PATH-S5, [`Fauna::route_field`]). Not saved.
@@ -4931,50 +4927,6 @@ pub struct FaunaCore {
     /// they wade ([`Fauna::pup_den_path`]). Not saved.
     #[serde(skip)]
     pup_den_paths: FxHashMap<u64, PupPath>,
-    /// Per hunter id (HUNTER-MEAL): the route field to the face it walks to, as
-    /// `pack_paths`. Not saved.
-    #[serde(skip)]
-    hunt_paths: FxHashMap<u64, PackPath>,
-    /// Last-used home places, per body. Saved; sensed places are derived.
-    pub(crate) place_memory: FxHashMap<u64, places::Memory>,
-    #[serde(skip)]
-    pub(crate) place_cache: FxHashMap<u64, places::Cache>,
-    /// CONTRACTS: the pack tactic's own reading of what its last answer was for (an intent
-    /// name of the Veilhound's menu), the label its intent record takes. Session state.
-    #[serde(skip)]
-    pub(crate) pack_hint: FxHashMap<u64, &'static str>,
-    /// CONTRACTS: brains' memories read from a save, each handed back to its body's
-    /// controller ([`Controller::restore`]) before the body's next sample.
-    #[serde(skip)]
-    pub(crate) brain_memory: FxHashMap<u64, BrainMemory>,
-    /// TWO-LAYER: bodies held to their controller's **own** answer for a staged cloning
-    /// scene ([`Fauna::force_own`]). Session state, empty in every ordinary world.
-    #[serde(skip)]
-    pub(crate) forced_own: rustc_hash::FxHashSet<u64>,
-    /// HOUND-WOUND: the Veilhounds lying up with a wound ([`pack::tactics::lies_up`]). Session state
-    /// (not saved): a load takes a hound wounded past `hunt_again_wound` as lying up
-    /// ([`pack::tactics::seed_lying_up`]).
-    #[serde(skip)]
-    pub(crate) lying_up: rustc_hash::FxHashSet<u64>,
-    /// VH-TACTICS: each hound's teacher labels at its last sample ([`HoundTeach`]), read by
-    /// its intent record. Session state.
-    #[serde(skip)]
-    pub(crate) hound_teach: FxHashMap<u64, HoundTeach>,
-    /// VH-FEED-KICK: per Veilhound, the kickers it keeps clear of as it last sensed them
-    /// ([`pack::tactics::keep_clear`]): walking away puts a kicker behind it, out of sight, and
-    /// it keeps clear of where it last sensed it for its subject's expiry. Session state, not
-    /// saved: after a load it goes by what it senses.
-    #[serde(skip)]
-    pub(crate) kickers_seen: FxHashMap<u64, Vec<Track>>,
-    /// FLUSH: per flyer in an escape, its flush ([`flush::Flush`]). Session state: not saved
-    /// (a loaded world's flyers are calm).
-    #[serde(skip)]
-    pub(crate) flushes: FxHashMap<u64, flush::Flush>,
-    /// LJ-HOSTSWITCH: per outgrown rider looking for a bigger host, by id, the tick it gives
-    /// up ([`FaunaConfig::parasite_switch_give_up_s`]). Session state, not saved: a loaded
-    /// world's seekers are free juveniles. A `BTreeMap`, so passes over it go in id order.
-    #[serde(skip)]
-    pub(crate) host_quests: std::collections::BTreeMap<u64, u64>,
 
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The packs standing in the world (roster R3), by id.
@@ -4983,21 +4935,6 @@ pub struct FaunaCore {
     /// The next pack's id: ids are never reused.
     #[serde(default)]
     next_pack: u64,
-
-    // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
-    /// BRAIN-REST: the tick each body's granted brain rest bout ends
-    /// ([`sleep::RestTable::brain_bout_s`]), set when the circadian stage first grants it.
-    /// Saved with the ask.
-    #[serde(default)]
-    pub(crate) brain_bouts: FxHashMap<u64, u64>,
-    /// CONTRACTS: each hearer's call records ([`calls::Heard`]). Saved: simpler than not.
-    #[serde(default)]
-    pub(crate) heard: FxHashMap<u64, calls::Heard>,
-    /// VH-TACTICS: each Veilhound's tactical memory ([`Hound`]): its target and commitment,
-    /// its test, its progress, the bodies it shuns, the kicks it saw, a carcass it knows, the
-    /// last regroup howl it heard. Saved: a load continues a hunt.
-    #[serde(default)]
-    pub(crate) hounds: FxHashMap<u64, Hound>,
 }
 
 /// **LJ-HOSTSWITCH's readout** ([`Fauna::host_switches`]), since construction or load: what
@@ -5911,8 +5848,8 @@ impl FaunaCore {
         max_steps: u32,
     ) -> std::sync::Arc<FxHashMap<usize, u32>> {
         use encounter::route_ver::{Answer, FieldKey};
-        let (cache, stats) = match which {
-            FieldCache::Hunt => (&mut self.hunt_paths, &mut self.route_stats.hunt_fields),
+        let (cache, stats): (&mut dyn FieldStore, _) = match which {
+            FieldCache::Hunt => (&mut self.side.hunt_paths, &mut self.route_stats.hunt_fields),
             FieldCache::Pack => (&mut self.pack_paths, &mut self.route_stats.pack_fields),
             FieldCache::Den => (&mut self.den_paths, &mut self.route_stats.den_fields),
         };
@@ -6168,7 +6105,6 @@ impl FaunaCore {
             tick: 0,
             animals: Vec::new(),
             anchored_aside: Vec::new(),
-            groom_contacts: std::collections::BTreeMap::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
             ledger: FaunaLedger::default(),
@@ -6200,39 +6136,25 @@ impl FaunaCore {
             den_paths: FxHashMap::default(),
             pup_den_paths: FxHashMap::default(),
             side: side::SideTable::default(),
-            place_memory: FxHashMap::default(),
-            place_cache: FxHashMap::default(),
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
-            hunt_paths: FxHashMap::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
             face_sky: (None, FxHashMap::default()),
-            pack_hint: FxHashMap::default(),
-            brain_memory: FxHashMap::default(),
-            brain_bouts: FxHashMap::default(),
-            forced_own: Default::default(),
             dry: Default::default(),
             calls: Vec::new(),
             last_call: FxHashMap::default(),
-            hounds: FxHashMap::default(),
-            lying_up: rustc_hash::FxHashSet::default(),
             check_tally: Default::default(),
             check_pruned: None,
-            hound_teach: FxHashMap::default(),
             roam_tally: [roam::RoamTally::default(); Founder::COUNT],
             harm_tally: roam::HarmTally::default(),
-            heard: FxHashMap::default(),
             pool_threads: 1,
-            flushes: FxHashMap::default(),
             wade_outs: [0; Founder::COUNT],
             nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
-            host_quests: std::collections::BTreeMap::new(),
             host_switch: HostSwitchTally::default(),
-            kickers_seen: FxHashMap::default(),
             forage_tally: [ForageTally::default(); Founder::COUNT],
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
@@ -6261,7 +6183,7 @@ impl FaunaCore {
     /// VH-TACTICS' readout (the engagement harness, census): Veilhound `id`'s tactical memory
     /// ([`Hound`]), `None` before it has one. Bookkeeping: no rule reads another hound's.
     pub fn hound(&self, id: u64) -> Option<&Hound> {
-        self.hounds.get(&id)
+        self.side.hounds.get(&id)
     }
 
     /// VH-FIX's readout (the engagement trace): what Veilhound `id` makes of each prey it
@@ -6425,9 +6347,9 @@ impl FaunaCore {
 
     pub fn force_own(&mut self, animal_id: u64, on: bool) {
         if on {
-            self.forced_own.insert(animal_id);
+            self.side.forced_own.insert(animal_id, ());
         } else {
-            self.forced_own.remove(&animal_id);
+            self.side.forced_own.remove(&animal_id);
         }
     }
 
@@ -6664,7 +6586,7 @@ impl FaunaCore {
 
     /// LJ-HOSTSWITCH: the outgrown riders looking for a bigger host now.
     pub fn host_seekers(&self) -> usize {
-        self.host_quests.len()
+        self.side.host_quests.len()
     }
 
     /// **A probe's placement** (DROP's `hunter_study drop`): the grounded body `id` stands on
@@ -6681,7 +6603,7 @@ impl FaunaCore {
         self.side.trapped.remove(&id);
         self.side.drop_plans.remove(&id);
         self.side.wading.remove(&id);
-        self.flushes.remove(&id);
+        self.side.flushes.remove(&id);
         self.side.nest_trips.remove(&id);
         true
     }
@@ -7755,5 +7677,30 @@ mod cone_census_tests {
             (probe.hit, probe.distance_m),
             (straight.hit, straight.distance_m)
         );
+    }
+}
+
+/// A route-field cache of [`Fauna::route_field`]: a pack-keyed map, or the hunters' side kind
+/// (ECS-S7b, `side.hunt_paths`).
+trait FieldStore {
+    fn get_mut(&mut self, id: &u64) -> Option<&mut PackPath>;
+    fn insert(&mut self, id: u64, p: PackPath);
+}
+
+impl FieldStore for FxHashMap<u64, PackPath> {
+    fn get_mut(&mut self, id: &u64) -> Option<&mut PackPath> {
+        std::collections::HashMap::get_mut(self, id)
+    }
+    fn insert(&mut self, id: u64, p: PackPath) {
+        std::collections::HashMap::insert(self, id, p);
+    }
+}
+
+impl FieldStore for side::SideMap<PackPath> {
+    fn get_mut(&mut self, id: &u64) -> Option<&mut PackPath> {
+        side::SideMap::get_mut(self, id)
+    }
+    fn insert(&mut self, id: u64, p: PackPath) {
+        side::SideMap::insert(self, id, p);
     }
 }

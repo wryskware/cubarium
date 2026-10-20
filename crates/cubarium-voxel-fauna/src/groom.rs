@@ -158,7 +158,7 @@ pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flor
         .map(|a| a.id)
         .collect();
     fauna
-        .groom_contacts
+        .side.groom_contacts
         .retain(|id, _| ids.binary_search(id).is_ok());
     for id in ids {
         let Some(a) = fauna.view().animal(id).copied() else {
@@ -167,10 +167,10 @@ pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flor
         let target = eligible(fauna, &a)
             .and_then(|g| contact(fauna, &a, ring, g.groom_radius_m).map(|t| (g, t)));
         let Some((g, (host, rider))) = target else {
-            fauna.groom_contacts.remove(&id);
+            fauna.side.groom_contacts.remove(&id);
             continue;
         };
-        let c = fauna.groom_contacts.entry(id).or_insert(Contact {
+        let c = fauna.side.groom_contacts.entry(id).or_insert(Contact {
             host,
             rider,
             ticks: 0,
@@ -184,7 +184,7 @@ pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flor
         }
         c.ticks = c.ticks.saturating_add(1);
         if c.ticks as f64 * crate::DT >= g.groom_s {
-            fauna.groom_contacts.remove(&id);
+            fauna.side.groom_contacts.remove(&id);
             crate::step::groom_prey(fauna, flora, id, rider, view);
         }
     }

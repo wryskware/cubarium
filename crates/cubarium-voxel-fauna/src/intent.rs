@@ -586,7 +586,7 @@ impl<'a> OwnSide<'a> {
 ///   walking → `move_off`, the herd pull →
 ///   `stay_with_family`, its own steering standing still in a rest bout or sated → `rest`,
 ///   else its own steering → `graze`;
-/// - Veilhound: the pack tactic's own reading ([`crate::Fauna::pack_hint`]: rest, den,
+/// - Veilhound: the pack tactic's own reading (`side.pack_hint` ([`crate::side::SideTable`]): rest, den,
 ///   feed, stalk, drive — the flankers too —, else search); its own steering → `search`;
 /// - lanternjaw (BRAIN-FIX step 2), from the patrol's own state ([`crate::hunt::steer`],
 ///   whose answer sets [`crate::HuntMemory::mode`] and reads the eating latch): fed, its
@@ -690,12 +690,12 @@ pub(crate) fn teacher_label_of(
         },
         Founder::Chorister => match src {
             // VH-TACTICS: the tactic's own proposal, hold and call.
-            S::Pack if fauna.hound_teach.contains_key(&a.id) => {
-                let h = fauna.hound_teach[&a.id];
+            S::Pack if fauna.side.hound_teach.contains_key(&a.id) => {
+                let h = fauna.side.hound_teach[&a.id];
                 Teach { name: Some(h.proposal), subject: h.subject, held: Some(h.held), call: h.call, kick: false }
             }
             S::Pack => {
-                let name = fauna.pack_hint.get(&a.id).copied().unwrap_or("search");
+                let name = fauna.side.pack_hint.get(&a.id).copied().unwrap_or("search");
                 let target = a.pack.and_then(|m| fauna.pack(m.pack)).and_then(|p| p.target);
                 let subject = match (name, target) {
                     ("stalk" | "drive", Some(id)) => body_subject(fauna, rec, id),

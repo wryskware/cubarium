@@ -397,7 +397,7 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
             // LS-CALM readout: was the kicked body hunting (its own bookkeeping, never read
             // by a rule)?
             let striking = fauna.animals.binary_search_by_key(&k.target, |a| a.id).ok().is_some_and(|j| fauna.animals[j].strike.is_some());
-            if striking || fauna.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
+            if striking || fauna.side.hounds.get(&k.target).is_some_and(|h| h.target.is_some()) {
                 fauna.ledger.kicks_at_hunters_by_founder[k.by.index()] += 1;
             }
             wound(fauna, flora, k.target, k.damage, k.by, Some(&view));
