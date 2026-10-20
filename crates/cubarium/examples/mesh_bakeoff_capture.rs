@@ -49,6 +49,8 @@ const LOOK: CoreLook = CoreLook {
     water_smooth: false,
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
+    // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
+    sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {

@@ -30,7 +30,7 @@
 
 pub mod camera;
 pub mod life;
-#[cfg(feature = "rtx-trial")]
+#[cfg(feature = "rtx")]
 pub mod rtx;
 pub mod sky;
 
@@ -127,6 +127,24 @@ pub struct CoreLook {
     pub water_smooth: bool,
     /// RC-STREAM study: how falling water is drawn (RC-WATER's flat rule by default).
     pub stream: StreamLook,
+    /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
+    /// the app's [`CoreLook::app`] traces it in hardware where it can).
+    pub sun: SunPath,
+}
+
+/// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
+/// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
+/// differs. The ray primary, the water passes and the life passes march either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SunPath {
+    /// The brick march, on every device: the reference.
+    #[default]
+    March,
+    /// Traced by the RTX cores against the meshes' acceleration structures where the device
+    /// has ray queries ([`Gpu::ray_queries`]) and the hardware sun's pipelines have been
+    /// handed in ([`RenderCore::set_hardware_sun`], compiled ahead off the frame path); the
+    /// march until then and everywhere else.
+    Hardware,
 }
 
 /// RC-STREAM (2026-10-20): softer falling-water candidates for Wrysk to pick from, each
@@ -167,6 +185,7 @@ impl CoreLook {
     pub fn app() -> Self {
         Self {
             primary: MESH_4X,
+            sun: SunPath::Hardware,
             ..Self::default()
         }
     }
@@ -185,6 +204,7 @@ impl Default for CoreLook {
             water: true,
             water_smooth: false,
             stream: StreamLook::Flat,
+            sun: SunPath::March,
         }
     }
 }
@@ -298,7 +318,7 @@ struct Bricks {
 
 /// A trial's own primary and refine pipelines and the bind group (3) they add, drawn in
 /// the core's passes in place of its own (RTX-TRIAL's hook).
-#[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))]
 struct PassOverride {
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
@@ -320,7 +340,7 @@ pub struct RenderCore {
     water_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    #[cfg_attr(not(feature = "rtx-trial"), allow(dead_code))]
+    #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
     cam_layout: wgpu::BindGroupLayout,
     pass_override: Option<PassOverride>,
     cam_buffer: wgpu::Buffer,
@@ -342,6 +362,21 @@ pub struct RenderCore {
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
     mesh_stale: MeshStale,
+    /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
+    #[cfg(feature = "rtx")]
+    hw: HardwareSun,
+}
+
+/// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
+/// the meshes once a frame drew with it, the last build, and whether the last mesh frame
+/// traced its sun in hardware.
+#[cfg(feature = "rtx")]
+#[derive(Default)]
+struct HardwareSun {
+    pipes: Option<super::mesh_core::rtx::RtxPipelines>,
+    rtx: Option<super::mesh_core::rtx::MeshRtx>,
+    last: Option<super::mesh_core::rtx::RtxBuild>,
+    drawn: bool,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -542,6 +577,11 @@ impl CorePipelines {
     /// The effect switches these were compiled for ([`Self::spec_of`]).
     pub fn spec(&self) -> [bool; 12] {
         self.spec
+    }
+    /// The mesh primary's pipelines among these (what the hardware sun's are compiled for,
+    /// RTX-APP: `mesh_core::rtx::RtxPipelines::build`).
+    pub fn mesh(&self) -> &super::mesh_core::MeshPipelines {
+        &self.mesh
     }
     /// Whether the life passes are built for `p`'s renderer drawing plants as models (the
     /// plant pass's pipelines then compile too).
@@ -911,6 +951,8 @@ impl RenderCore {
             mesh_pipes,
             mesh: None,
             mesh_stale: MeshStale::Fresh,
+            #[cfg(feature = "rtx")]
+            hw: HardwareSun::default(),
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -1033,6 +1075,10 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, self.mesh_pipes.clone())?);
+            #[cfg(feature = "rtx")]
+            {
+                self.hw.rtx = None;
+            }
             self.mesh_stale = MeshStale::Fresh;
             return Ok(());
         }
@@ -1059,6 +1105,10 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, self.mesh_pipes.clone(), Some(cells))?);
+            #[cfg(feature = "rtx")]
+            {
+                self.hw.rtx = None;
+            }
             self.mesh_stale = MeshStale::Fresh;
             return Ok(None);
         }
@@ -1074,6 +1124,105 @@ impl RenderCore {
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
+    }
+
+    /// The mesh primary's pipelines (what the hardware sun's are compiled for:
+    /// [`super::mesh_core::rtx::RtxPipelines::build`]).
+    pub fn mesh_pipelines(&self) -> &super::mesh_core::MeshPipelines {
+        &self.mesh_pipes
+    }
+
+    /// RTX-APP: draw [`SunPath::Hardware`] frames with these hardware sun pipelines (compiled
+    /// ahead for this core's mesh pipelines on this device) from the next mesh frame on.
+    #[cfg(feature = "rtx")]
+    pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
+        ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
+        ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        self.hw.pipes = Some(pipes);
+        Ok(())
+    }
+
+    /// Whether the hardware sun's pipelines are here ([`Self::set_hardware_sun`]).
+    pub fn hardware_sun_ready(&self) -> bool {
+        #[cfg(feature = "rtx")]
+        return self.hw.pipes.is_some();
+        #[cfg(not(feature = "rtx"))]
+        false
+    }
+
+    /// Whether the last mesh frame traced its sun in hardware.
+    pub fn hardware_sun_drawn(&self) -> bool {
+        #[cfg(feature = "rtx")]
+        return self.hw.drawn;
+        #[cfg(not(feature = "rtx"))]
+        false
+    }
+
+    /// The acceleration structures' last build (on the frame path its GPU time is the build
+    /// before's), once a frame drew with the hardware sun.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_build(&self) -> Option<super::mesh_core::rtx::RtxBuild> {
+        self.hw.last
+    }
+
+    /// The acceleration structures brought up to the meshes now (after
+    /// [`Self::sync_meshes`]), waited on and timed: a measurement of what a frame's sync
+    /// costs. `None` before a frame drew with the hardware sun.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_sync(&mut self, gpu: &Gpu) -> Result<Option<super::mesh_core::rtx::RtxBuild>> {
+        let (Some(rtx), Some(mesh)) = (self.hw.rtx.as_mut(), self.mesh.as_mut()) else {
+            return Ok(None);
+        };
+        let b = rtx.sync(gpu, mesh)?;
+        self.hw.last = Some(b);
+        Ok(Some(b))
+    }
+
+    /// Drop the acceleration structures: the next hardware sun frame builds them afresh from
+    /// the meshes (a check that a frame's syncs come to a fresh build).
+    #[cfg(feature = "rtx")]
+    pub fn reset_hardware_sun(&mut self) {
+        if self.hw.rtx.take().is_some()
+            && let Some(mesh) = self.mesh.as_mut()
+        {
+            super::mesh_core::rtx::MeshRtx::detach(mesh);
+        }
+    }
+
+    /// The hardware sun for this mesh frame: the acceleration structures built (the first
+    /// frame) or brought up to the chunks remeshed since, and the shade passes swapped; or,
+    /// where `sun` is the march, the device has no ray queries or the pipelines are not here
+    /// yet, the march (and the structures dropped).
+    #[cfg(feature = "rtx")]
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+        use super::mesh_core::rtx::{MeshRtx, MeshSun};
+        let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
+        let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
+        let Some(pipes) = pipes else {
+            if self.hw.rtx.take().is_some() {
+                MeshRtx::detach(mesh);
+            }
+            self.hw.drawn = false;
+            return Ok(());
+        };
+        match self.hw.rtx.as_mut() {
+            None => {
+                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                self.hw.last = Some(built);
+                self.hw.rtx = Some(rtx);
+            }
+            Some(rtx) => {
+                let b = rtx.sync_frame(gpu, mesh)?;
+                if b.built {
+                    self.hw.last = Some(b);
+                }
+            }
+        }
+        if let Some(rtx) = &self.hw.rtx {
+            rtx.shade(mesh, MeshSun::Hardware);
+        }
+        self.hw.drawn = true;
+        Ok(())
     }
 
     /// What the sky passes draw from the next frame on ([`sky`]).
@@ -1226,6 +1375,8 @@ impl RenderCore {
         };
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
+            #[cfg(feature = "rtx")]
+            self.hardware_sun_frame(gpu, look.sun)?;
         }
         // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {

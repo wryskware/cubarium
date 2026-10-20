@@ -114,6 +114,10 @@ func _ready() -> void:
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
+	# RTX-APP: the free camera's sun traced in hardware where the GPU can (no Settings control
+	# yet: `ray_queries = false` under [view] in the settings file keeps it marched).
+	if world_view.has_method("set_ray_queries"):
+		world_view.set_ray_queries(settings.get_value("view", "ray_queries", true))
 
 	open_menu()
 	if start_new:

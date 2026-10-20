@@ -566,6 +566,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         dirty: Option<&[cubarium_gpu::wgpu_backend::render_core::TileBox]>,
     ) -> Result<(Vec<u8>, Option<cubarium_gpu::wgpu_backend::render_core::CoreTimes>)> {
         use cubarium_gpu::wgpu_backend::render_core::RenderCore;
+        use cubarium_gpu::wgpu_backend::render_core::SunPath;
+        // RTX-APP: the app's setting (`wgpu_backend::allow_ray_queries`) holds from the next
+        // frame on: off, the sun is marched even on a device opened with ray queries.
+        let look = if look.sun == SunPath::Hardware && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
+            cubarium_gpu::wgpu_backend::render_core::CoreLook { sun: SunPath::March, ..look }
+        } else {
+            look
+        };
         let version = Some(self.renderer.content_version());
         match &mut self.core {
             None => {
@@ -591,6 +599,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // uploaded from), so no frame or edit reads the volume back.
         if matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
             core.sync_meshes(&self.gpu, &self.renderer, &self.packer.delta.master)?;
+            // RTX-APP: the hardware sun once its pipelines are compiled (`warm`, off the frame
+            // path); the march until then, and on a device without ray queries.
+            #[cfg(feature = "rtx")]
+            if look.sun == SunPath::Hardware
+                && !core.hardware_sun_ready()
+                && let Some(p) = warm::hardware_sun_for(&self.gpu, core.mesh_pipelines())
+            {
+                core.set_hardware_sun(&self.gpu, p)?;
+                eprintln!("cubarium free camera: the sun is traced in hardware from now on");
+            }
         }
         core.render(&self.gpu, &self.renderer, view, look, size)
     }
@@ -1189,7 +1207,7 @@ impl VoxelGpuSink<GpuTarget> {
     }
 
     /// A headless sink on a device the caller opened: RTX-TRIAL's own
-    /// (`Gpu::open_ray_query_trial`), the only device that asks for ray queries.
+    /// (`Gpu::open_ray_query_trial`; the app's own device asks for ray queries where allowed, RTX-APP).
     pub fn headless_on(cfg: &VoxelConfig, proj: Projection, options: VoxelGpuSinkOptions, gpu: Arc<Gpu>) -> Result<VoxelGpuSink> {
         let kind = super::GpuTargetKind::Headless;
         let options = VoxelGpuSinkOptions { target: kind, ..options };

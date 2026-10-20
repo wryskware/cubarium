@@ -1,7 +1,7 @@
 //! RTX-TRIAL (Wrysk, 2026-10-20: "could we try using nvidia RTX accelleration??"): the render
 //! core's rays traced by the RTX cores through wgpu's experimental ray queries, beside its
 //! brick march, switchable per ray type for the bake-off. Headless, on the trial's own
-//! device ([`crate::Gpu::open_ray_query_trial`]); built only with the `rtx-trial` feature.
+//! device ([`crate::Gpu::open_ray_query_trial`]); built only with the `rtx` feature.
 //!
 //! - **Acceleration structures**: one BLAS a 16^3 chunk holding its non-empty 4^3 bricks as
 //!   AABBs (wgpu 30 takes AABBs or triangles; a brick box is one AABB, where triangles would

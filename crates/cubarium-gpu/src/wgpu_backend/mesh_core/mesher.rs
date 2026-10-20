@@ -448,6 +448,50 @@ pub fn mesh_chunk(solid: &Solid, at: [u32; 3]) -> ChunkMesh {
     out
 }
 
+/// RTX-APP: the faces round chunk `at`'s sun stoppers (`cells`, its [`ChunkMesh::stop_cells`]):
+/// every side of a stopper that does not meet another stopper, greedy-merged, four corners a
+/// quad (world voxels, lap 0, wound as [`mesh_chunk`]'s). The hardware sun's second geometry:
+/// a ray enters a run of stopping cells through one of these, and the shader walks the run
+/// (`mesh_rtx.wgsl`'s `mrRun`), so no face lies between two stoppers. Built from the CPU-side
+/// classes alone, a chunk at a time (no GPU classify, no read-back).
+pub fn stop_faces(solid: &Solid, at: [u32; 3], cells: &[u32]) -> Vec<[f32; 3]> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let dims = solid.dims();
+    let o = [at[0] * CHUNK, at[1] * CHUNK, at[2] * CHUNK];
+    let size = [0, 1, 2].map(|i| CHUNK.min(dims[i] - o[i]));
+    let stop = |c: [i32; 3]| solid.class(c[0], c[1], c[2]) & STOP != 0;
+    let s = CHUNK as usize;
+    let mut out = ChunkMesh::default();
+    let mut layers = vec![[false; (CHUNK * CHUNK) as usize]; CHUNK as usize];
+    let mut used = [false; CHUNK as usize];
+    for (k, n) in NORMALS.iter().enumerate() {
+        let a = n.iter().position(|&c| c != 0).unwrap();
+        let (ua, va) = ((a + 1) % 3, (a + 2) % 3);
+        for &packed in cells {
+            let c = [packed & 0xFFF, (packed >> 12) & 0x1FF, packed >> 21];
+            let ci = c.map(|v| v as i32);
+            if stop([ci[0] + n[0], ci[1] + n[1], ci[2] + n[2]]) {
+                continue;
+            }
+            let l = (c[a] - o[a]) as usize;
+            layers[l][(c[va] - o[va]) as usize * s + (c[ua] - o[ua]) as usize] = true;
+            used[l] = true;
+        }
+        for l in 0..size[a] as usize {
+            if !std::mem::take(&mut used[l]) {
+                continue;
+            }
+            let plane = o[a] + l as u32 + u32::from(n[a] > 0);
+            greedy(&mut layers[l], s, size[ua] as usize, size[va] as usize, |u0, u1, v0, v1| {
+                out.quad(k, k as u32, plane, (o[ua] + u0 as u32, o[ua] + u1 as u32), (o[va] + v0 as u32, o[va] + v1 as u32));
+            });
+        }
+    }
+    out.positions
+}
+
 /// The slicer's cut tops at visible top `top` (levels `top` and up hidden): a +y face on
 /// every terrain or stamped cell of level `top - 1` that has terrain above it, which no chunk
 /// mesh holds (the terrain's first, then the stamped cells', as a chunk's). Merged over the
@@ -704,6 +748,54 @@ mod tests {
         assert_eq!(all([64, 32, 32], [0, 15, 3]), vec![[0, 0, 0], [0, 1, 0], [3, 0, 0]]);
         // A ring whose width is not a whole number of chunks: its last cell meets cell 0.
         assert_eq!(all([40, 16, 16], [39, 3, 3]), vec![[0, 0, 0], [2, 0, 0]]);
+    }
+
+    /// Quads of `positions` (four corners a quad) and their total area.
+    fn quads_area(positions: &[[f32; 3]]) -> (usize, f32) {
+        let area: f32 = positions
+            .chunks_exact(4)
+            .map(|p| {
+                let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+                let e2 = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]];
+                let c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+            })
+            .sum();
+        (positions.len() / 4, area)
+    }
+
+    #[test]
+    fn stop_faces_wrap_each_run_of_stoppers_once() {
+        let mut s = Solid::new([32, 32, 32]);
+        // A lone stopper: its six sides.
+        s.set_class(3, 3, 3, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)), (6, 6.0));
+        // Two stoppers side by side: no face between them, the rest merged.
+        s.set_class(4, 3, 3, GLYPH | STOP);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)), (6, 10.0));
+        // A sprout (stamped, not a stopper) and terrain beside: the stopper's sides toward
+        // them are faces still.
+        s.set_class(5, 3, 3, GLYPH);
+        s.set_class(3, 2, 3, TERRAIN);
+        let m = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &m.stop_cells)).1, 10.0);
+        // Across a chunk border: each chunk faces its own stoppers only, and not the side
+        // toward the other's.
+        let mut s = Solid::new([32, 32, 32]);
+        s.set_class(15, 3, 3, GLYPH | STOP);
+        s.set_class(16, 3, 3, GLYPH | STOP);
+        let (a, b) = (mesh_chunk(&s, [0, 0, 0]), mesh_chunk(&s, [1, 0, 0]));
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &a.stop_cells)), (5, 5.0));
+        assert_eq!(quads_area(&stop_faces(&s, [1, 0, 0], &b.stop_cells)), (5, 5.0));
+        // Round the ring's seam: cell 31 meets cell 0.
+        let mut s = Solid::new([32, 32, 32]);
+        s.set_class(0, 3, 3, GLYPH | STOP);
+        s.set_class(31, 3, 3, GLYPH | STOP);
+        let a = mesh_chunk(&s, [0, 0, 0]);
+        assert_eq!(quads_area(&stop_faces(&s, [0, 0, 0], &a.stop_cells)), (5, 5.0));
+        assert!(stop_faces(&s, [0, 1, 0], &[]).is_empty());
     }
 
     /// Every chunk's mesh.
