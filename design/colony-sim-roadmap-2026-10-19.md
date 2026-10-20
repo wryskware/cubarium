@@ -405,6 +405,12 @@ Asked one at a time; recommendations are provisional.
   currently have anything for ore deposits on the map for example, which would be a later thing."
   P1's items (fruit, wood, stone, meat, a meal; water as a volume) match. Ore deposits are a later
   map feature (a generator-placed rock material), shaped by the tech tree (P3).
+- **Q4, harshness (2026-10-19): readable local damage with costly recovery; a lost species stays lost.**
+  Put to him as option A: damage stays near where the colony harvested and shows over tens of minutes;
+  easing off lets it recover (plants from seed, animals from survivors); a species that dies out
+  entirely is gone unless a later tech (costed reintroduction, P5) brings it back. Plus a switch, built
+  but off by default, that lets a lost species slowly return by itself (in the lore, eggs or seeds
+  drifting over from neighbouring asteroids). Wrysk: "yup sounds about right".
 
 ## 9. Risks, and what not to build
 
