@@ -20,9 +20,14 @@
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
 //                        y: face k (0 -z front, 1 +y top, 2 +z back, 3 -x, 4 +x, 5 -y
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
-//                        terrain, 2 stamped plant or animal cell) | material << 13 |
-//                        bands << 15 (1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop)
+//                        terrain, 2 stamped plant or animal cell, or a plant pass cell at
+//                        its resting place, 3 an animal: x is then its index in the frame's
+//                        `FigureFrame::figures`) | material << 13 | bands << 15 (1 rim, 2
+//                        side bevel, 4 riser, 8 contour, 16 drop)
 //                        z: the depth's bits; w: 0
+// The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
+// the colour after the refine pass and write their pixels' surface; the depth stays the
+// volume's.
 //   motion  rg32float    where the surface was last frame minus where it is now, pixels
 //                        (`cam.prevVP`); the history hook for a temporal pass
 // The normal is the face's: k names it.
@@ -41,7 +46,8 @@ struct CoreCam {
     dirY: vec4<f32>,
     fwd: vec4<f32>,      // the view axis (unit)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
-    opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells; haze; skip off
+    opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
+                         // plant pass draws the dry plant cells (bit 1); haze; skip off
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -72,6 +78,7 @@ const MAX_STEPS = 1024;
 var<private> TOP: i32;
 var<private> EDGE_MODE: u32;
 var<private> STAMPED: bool;
+var<private> PLANTS_PASSED: bool;
 var<private> HAZE_ON: bool;
 var<private> SKIP: bool;
 
@@ -79,7 +86,8 @@ fn rcSetup() {
     setWorld();
     TOP = clamp(i32(cam.dir.w), 1, H);
     EDGE_MODE = cam.opts.x;
-    STAMPED = cam.opts.y != 0u;
+    STAMPED = (cam.opts.y & 1u) != 0u;
+    PLANTS_PASSED = (cam.opts.y & 2u) != 0u;
     HAZE_ON = cam.opts.z != 0u;
     SKIP = cam.opts.w == 0u;
 }
@@ -173,7 +181,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v) || (STAMPED && drawnCell(partOf(v)) && !softMark(v))) {
+        if (solidV(v) || (STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
             h.c = c;
             h.axis = cur.axis;
             h.t = cur.t;
@@ -286,15 +294,28 @@ fn rcFrame(c: vec3<i32>, n: vec3<i32>, p: vec3<f32>) -> RcFace {
     let local = clamp(p - vec3<f32>(c), vec3(0.0), vec3(1.0));
     f.du = clamp(i32(floor(rcAlong(local, f.U) * f32(S))), 0, S - 1);
     f.dv = clamp(i32(floor((1.0 - rcAlong(local, f.V)) * f32(S))), 0, S - 1);
-    let au = (f32(f.du) + 0.5) / f32(S);
-    let av = 1.0 - (f32(f.dv) + 0.5) / f32(S);
-    let Uf = vec3<f32>(f.U);
-    let Vf = vec3<f32>(f.V);
+    rcTexelCentre(&f, c, n);
+    return f;
+}
+
+// Face `n` of cell `c` at texel (du, dv): the frame `rcFrame` gives a point in that texel.
+fn rcFrameAt(c: vec3<i32>, n: vec3<i32>, du: i32, dv: i32) -> RcFace {
+    var f = rcFrame(c, n, vec3<f32>(c) + vec3(0.5));
+    f.du = du;
+    f.dv = dv;
+    rcTexelCentre(&f, c, n);
+    return f;
+}
+
+fn rcTexelCentre(f: ptr<function, RcFace>, c: vec3<i32>, n: vec3<i32>) {
+    let au = (f32((*f).du) + 0.5) / f32(S);
+    let av = 1.0 - (f32((*f).dv) + 0.5) / f32(S);
+    let Uf = vec3<f32>((*f).U);
+    let Vf = vec3<f32>((*f).V);
     let loc = max(vec3<f32>(n), vec3(0.0))
         + max(Uf, vec3(0.0)) * au + max(-Uf, vec3(0.0)) * (1.0 - au)
         + max(Vf, vec3(0.0)) * av + max(-Vf, vec3(0.0)) * (1.0 - av);
-    f.pc = vec3<f32>(c) + loc;
-    return f;
+    (*f).pc = vec3<f32>(c) + loc;
 }
 
 // The z a texel's haze is taken at: a front or back face's plane, elsewhere the texel's
@@ -470,6 +491,9 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
 
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
+// A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag).
+fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && v.g == 0u && plantBlockPart(partOf(v)); }
+
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
 fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     let part = partOf(v);
@@ -484,7 +508,7 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = glyphTexel(part, glyphOf(v), f.du, f.dv);
+        q = cordGlyphTexel(v, f.du, f.dv);
     }
     if (i32(q >> 2u) == 63) { return false; }
     let pigment = textureLoad(styleTex, vec2(i32(q & 3u), i32(v.a)), 0);
@@ -496,6 +520,14 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     }
     var base = pigment.rgb;
     return plantTexel(wrapX(c.x), c.y, c.z, v, top, f.du, localY, &base);
+}
+
+// `crownEdge` (CELL-SHRINK) at this texel: the outline columns beside a crown cell that is
+// arriving or leaving, on the faces across x (front, back, top, bottom) as today's front and
+// cap; the faces across z keep the glyph's own edge.
+fn rcCrownEdge(c: vec3<i32>, f: RcFace) -> f32 {
+    if (f.k == 3 || f.k == 4) { return 1.0; }
+    return crownEdge(wrapX(c.x), c.y, c.z, select(f.du, S - 1 - f.du, f.k == 2));
 }
 
 fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<function, vec3<f32>>) -> bool {
@@ -512,7 +544,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = glyphTexel(part, glyphOf(v), f.du, f.dv);
+        q = cordGlyphTexel(v, f.du, f.dv);
     }
     let tone = i32(q >> 2u);
     if (tone == 63) { return false; }
@@ -547,7 +579,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
         let own = rcLit(base, c, n, f, ct);
         col = own;
         if (tone == 1) {
-            col *= u.plantA.w;
+            col *= mix(1.0, u.plantA.w, rcCrownEdge(c, f));
         } else if (tone >= 32 && tone <= 47) {
             let gain = 0.5 + f32(tone & 15) / 16.0;
             col = mix(col, own / u.plantA.x * gain, u.shadeB.y);
@@ -565,7 +597,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
                 base *= u.shadeB.x;
             } else if (tone == 4 || tone == 5) {
                 base = mix(base, styleAt(i32(v.a), 0), u.plantB.x);
-                if (tone == 5) { base *= u.plantA.w; }
+                if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
             } else if (tone >= 16 && tone <= 31) {
                 base *= 0.5 + f32(tone & 15) / 16.0;
             }
