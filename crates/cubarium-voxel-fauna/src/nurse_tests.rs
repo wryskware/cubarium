@@ -343,3 +343,34 @@ fn with_nursing_off_the_step_is_unchanged() {
     assert_eq!(c.animals, d.animals, "no seedporter link: the table on changes no body");
     assert_eq!(c.ledger, d.ledger, "no seedporter link: the table on changes no book");
 }
+
+/// ASTRA-FIX-1 R3, the accepted one-tick lag (the parent's call, 2026-10-20): grandmother G
+/// nurses mother M, who is herself still dependent, at her floor, and has a young C; all in
+/// reach, ids G < M < C. Every mother gives from her reserve as the pass began, so on the
+/// first pass M gives C nothing and takes in G's share; C is fed from the next pass on.
+#[test]
+fn a_mother_still_nursed_passes_on_what_she_takes_in_a_tick_later() {
+    let w = clock_off(52);
+    let mut f = Fauna::new(config(|_| {}));
+    f.set_births_enabled(false);
+    let g = adult(&mut f, &w, 3.0, LANE_Z, 0.9);
+    let m = young_with(&mut f, &w, 3.2, LANE_Z, Some(g), 10.0, StartingStores { body: 1.0, reserve: FLOOR });
+    let c = young(&mut f, &w, 3.4, LANE_Z, Some(m), 10.0);
+    assert!(g < m && m < c, "fixture: ids in generation order");
+    assert!(animal(&f, m).reserve <= FLOOR * cap(&f, m), "fixture: M starts at her floor");
+    assert!(crate::nurse::dependent(&f, f.animals.iter().position(|a| a.id == m).unwrap()), "fixture: M is still nursed");
+    let (g0, m0, c0, l0) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    nurse(&mut f, &w);
+    let (g1, m1, c1, l1) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    let given = g0 - g1;
+    assert!(given > 0.0, "G nurses M ({given})");
+    assert_eq!(c1, c0, "C gets nothing the tick M is at her floor and receives from G");
+    let close = |a: f64, b: f64, what: &str| assert!((a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1e-12), "{what}: {a} vs {b}");
+    close(m1 - m0, EFF * given, "M takes in G's share and gives nothing");
+    close(l1.respired_out - l0.respired_out, (1.0 - EFF) * given, "the rest is respired");
+    assert_closes(&f, "three generations, first pass");
+    // The next pass: M, now above her floor, nurses C.
+    nurse(&mut f, &w);
+    assert!(animal(&f, c).reserve > c1, "C is fed a tick later");
+    assert_closes(&f, "three generations, second pass");
+}

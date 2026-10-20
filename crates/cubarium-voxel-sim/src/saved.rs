@@ -51,11 +51,23 @@ pub fn restore(fauna: &mut Fauna, policy: &[Founder]) -> Result<(), String> {
     Ok(())
 }
 
+/// **Read an animal layer for a [`crate::Sim`]** (ASTRA-FIX-1 D1): [`Fauna::load`], then the
+/// colony layer installed, which reads the colony state the save carries. A colony payload
+/// that does not read or breaks its rules is an `Err` here, never a panic in
+/// [`crate::Sim::new`]; a refusal installs nothing. Other extensions' bytes stay opaque and
+/// pending. Every tool that loads a layer to step it reads it through this (or [`decode`] /
+/// [`load`], which do).
+pub fn decode_fauna(bytes: &[u8]) -> anyhow::Result<Fauna> {
+    let mut fauna = Fauna::load(bytes)?;
+    cubarium_voxel_colony::install(&mut fauna).map_err(|e| e.context("the animal layer's colony state"))?;
+    Ok(fauna)
+}
+
 /// Decode three layers and [`restore`] the animals' drivers.
 pub fn decode(world: &[u8], flora: &[u8], fauna: &[u8], policy: &[Founder]) -> Result<(World, Flora, Fauna), String> {
     let world = World::load(world).map_err(|e| format!("world: {e:#}"))?;
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(flora, &world).map_err(|e| format!("flora: {e:#}"))?;
-    let mut fauna = Fauna::load(fauna).map_err(|e| format!("fauna: {e:#}"))?;
+    let mut fauna = decode_fauna(fauna).map_err(|e| format!("fauna: {e:#}"))?;
     restore(&mut fauna, policy)?;
     Ok((world, flora, fauna))
 }

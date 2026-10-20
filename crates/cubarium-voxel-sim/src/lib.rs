@@ -479,8 +479,12 @@ impl Sim {
         // ECS-S1b: the animal layer's world is the Sim's world.
         let mut fauna = fauna;
         // ECS-S9: the colony layer's resources and save codec (reading a load's colony state).
-        cubarium_voxel_colony::install(&mut fauna)
-            .unwrap_or_else(|e| panic!("the animal layer's colony state does not read: {e:#}"));
+        // A loaded layer comes through `saved::decode_fauna`, which installed it already and
+        // refused bad colony bytes as an `Err` (ASTRA-FIX-1 D1); this panics only for a layer
+        // read with a bare `Fauna::load` whose colony bytes are bad.
+        cubarium_voxel_colony::install(&mut fauna).unwrap_or_else(|e| {
+            panic!("the animal layer's colony state does not read (load it with saved::decode_fauna): {e:#}")
+        });
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();

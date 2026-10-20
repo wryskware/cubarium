@@ -204,12 +204,17 @@ pub fn sys_colony(mut colony: ColonyParam) {
 
 // ------------------------------------------------------------------ install, dev op, reads
 
-/// **Give `fauna` the colony layer**: its resources (when missing) and its save codec, which
-/// reads any colony state a load left pending. Idempotent. Refuses colony bytes it cannot read
-/// (another [`COLONY_SCHEMA`], a colonist whose body is gone).
+/// **Give `fauna` the colony layer**: its save codec, which reads any colony state a load left
+/// pending, and its resources (when missing). Idempotent. Refuses colony bytes it cannot read
+/// or whose state is invalid (another [`COLONY_SCHEMA`], damaged bytes, a colonist whose body
+/// is gone, a record that breaks its type's rules); a refusal
+/// installs nothing (no codec, no resources, no components) and leaves the bytes pending.
 pub fn install(fauna: &mut Fauna) -> anyhow::Result<()> {
-    // The resources first, every time: a layer cloned from one with the colony layer has the
-    // codec (and what it loaded) but not, when it held nothing, the resources.
+    if !fauna.has_save_ext(SAVE_NAME) {
+        fauna.install_save_ext(Arc::new(ColonyCodec))?;
+    }
+    // The resources every time: a layer cloned from one with the colony layer has the codec
+    // (and what it loaded) but not, when it held nothing, the resources.
     let world = fauna.ecs_mut();
     world.init_resource::<ColonyIds>();
     world.init_resource::<Items>();
@@ -217,10 +222,7 @@ pub fn install(fauna: &mut Fauna) -> anyhow::Result<()> {
     world.init_resource::<Buildings>();
     world.init_resource::<Claims>();
     world.init_resource::<ColonyPass>();
-    if fauna.has_save_ext(SAVE_NAME) {
-        return Ok(());
-    }
-    fauna.install_save_ext(Arc::new(ColonyCodec))
+    Ok(())
 }
 
 /// **Dev op: make body `id` a colonist** of the placeholder colony. It must be a standing
@@ -271,7 +273,7 @@ struct BodyRecord {
     needs: Needs,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct ColonySave {
     schema: u32,
     bodies: Vec<BodyRecord>,
@@ -280,6 +282,29 @@ struct ColonySave {
     stores: Stores,
     buildings: Buildings,
     claims: Claims,
+}
+
+/// [`ColonySave`] as read (its layout: postcard writes a map as its entries in order), with
+/// each map still a list of entries, so a key written twice or out of order is seen and
+/// refused ([`ColonySaveIn::validate`]) rather than collapsed to its last value.
+#[derive(Deserialize)]
+struct ColonySaveIn {
+    _schema: u32,
+    bodies: Vec<BodyRecord>,
+    ids: ColonyIds,
+    items: Items,
+    stores: Vec<StoreIn>,
+    buildings: Buildings,
+    claims: Vec<(Target, u64)>,
+}
+
+/// [`Store`] as read: its `held` a list of entries.
+#[derive(Deserialize)]
+struct StoreIn {
+    id: u64,
+    colony: u64,
+    building: u64,
+    held: Vec<(Item, f64)>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -296,6 +321,103 @@ fn body_records(world: &EcsWorld) -> Vec<BodyRecord> {
     out
 }
 
+/// A mass, a need or a coordinate as read back: finite, and a mass not below zero.
+fn mass_ok(kg: f64) -> bool {
+    kg.is_finite() && kg >= 0.0
+}
+
+fn unit_ok(x: f64) -> bool {
+    (0.0..=1.0).contains(&x)
+}
+
+/// `ids` strictly rising (each once, in order).
+fn rising(ids: impl IntoIterator<Item = u64>) -> bool {
+    let mut last: Option<u64> = None;
+    ids.into_iter().all(|id| {
+        let ok = last.is_none_or(|l| l < id);
+        last = Some(id);
+        ok
+    })
+}
+
+impl ColonySaveIn {
+    /// **The state's rules** (ASTRA-FIX-1 R2), checked on a read before anything is
+    /// installed: one record per colonist in id order; carried and held masses finite and not
+    /// below zero; needs in `[0, 1]`; places finite; items, stores and buildings each in id
+    /// order, their ids unique across all three (they share [`ColonyIds`]) and below
+    /// `ids.next`; a store's items and the claims' targets each once, in order; a store's
+    /// building one of the buildings; a claim's claimant one of the colonists and a claimed
+    /// item one of the loose items. (Animal and plant targets name other layers' records and
+    /// are not checked here. Whether each colonist's body stands is the codec's check against
+    /// the world.)
+    fn validate(&self) -> Result<(), String> {
+        if !rising(self.bodies.iter().map(|r| r.id)) {
+            return Err("its colonists are not each once in id order".into());
+        }
+        for r in &self.bodies {
+            if let Some(l) = r.carry.load.filter(|l| !mass_ok(l.kg)) {
+                return Err(format!("colonist {} carries {} kg", r.id, l.kg));
+            }
+            let n = r.needs;
+            if !(unit_ok(n.hunger) && unit_ok(n.rest) && unit_ok(n.fear)) {
+                return Err(format!("colonist {}'s needs {n:?} are not each in [0, 1]", r.id));
+            }
+        }
+        let place_ok = |at: &[f64; 3]| at.iter().all(|c| c.is_finite());
+        if !rising(self.items.0.iter().map(|i| i.id)) {
+            return Err("its loose items are not each once in id order".into());
+        }
+        for i in &self.items.0 {
+            if !mass_ok(i.load.kg) || !place_ok(&i.at) {
+                return Err(format!("item {} is {} kg at {:?}", i.id, i.load.kg, i.at));
+            }
+        }
+        if !rising(self.buildings.0.iter().map(|b| b.id)) {
+            return Err("its buildings are not each once in id order".into());
+        }
+        if let Some(b) = self.buildings.0.iter().find(|b| !place_ok(&b.at)) {
+            return Err(format!("building {} is at {:?}", b.id, b.at));
+        }
+        if !rising(self.stores.iter().map(|s| s.id)) {
+            return Err("its stores are not each once in id order".into());
+        }
+        for s in &self.stores {
+            if let Some(w) = s.held.windows(2).find(|w| w[0].0 >= w[1].0) {
+                return Err(format!("store {} holds {:?} twice or out of order", s.id, w[1].0));
+            }
+            if let Some(&(item, kg)) = s.held.iter().find(|&&(_, kg)| !mass_ok(kg)) {
+                return Err(format!("store {} holds {kg} kg of {item:?}", s.id));
+            }
+            if self.buildings.0.binary_search_by_key(&s.building, |b| b.id).is_err() {
+                return Err(format!("store {} is in building {}, which is not one of the colony's", s.id, s.building));
+            }
+        }
+        let mut ids: Vec<u64> = self.items.0.iter().map(|i| i.id).chain(self.stores.iter().map(|s| s.id)).chain(self.buildings.0.iter().map(|b| b.id)).collect();
+        ids.sort_unstable();
+        if !rising(ids.iter().copied()) {
+            return Err("two of its items, stores and buildings share an id".into());
+        }
+        if let Some(&top) = ids.last().filter(|&&top| top >= self.ids.next) {
+            return Err(format!("its next id {} is not above id {top}, which is in use", self.ids.next));
+        }
+        if let Some(w) = self.claims.windows(2).find(|w| w[0].0 >= w[1].0) {
+            return Err(format!("{:?} is claimed twice or out of order", w[1].0));
+        }
+        for &(target, by) in &self.claims {
+            if self.bodies.binary_search_by_key(&by, |r| r.id).is_err() {
+                return Err(format!("{target:?} is claimed by {by}, which is not a colonist"));
+            }
+            if let Target::Item(id) = target
+                && self.items.0.binary_search_by_key(&id, |i| i.id).is_err()
+            {
+                return Err(format!("item {id} is claimed but is not one of the loose items"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The colony's save codec ([`SaveExt`]).
 struct ColonyCodec;
 
 impl SaveExt for ColonyCodec {
@@ -328,7 +450,9 @@ impl SaveExt for ColonyCodec {
         if schema != COLONY_SCHEMA {
             anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world");
         }
-        let save: ColonySave = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
+        let save: ColonySaveIn = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
+        // Every check before the first write, so a refusal leaves the world as it was.
+        save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
         let mut entities = Vec::with_capacity(save.bodies.len());
         for r in &save.bodies {
             let e = world
@@ -342,9 +466,11 @@ impl SaveExt for ColonyCodec {
         }
         world.insert_resource(save.ids);
         world.insert_resource(save.items);
-        world.insert_resource(save.stores);
+        world.insert_resource(Stores(
+            save.stores.into_iter().map(|s| Store { id: s.id, colony: s.colony, building: s.building, held: s.held.into_iter().collect() }).collect(),
+        ));
         world.insert_resource(save.buildings);
-        world.insert_resource(save.claims);
+        world.insert_resource(Claims(save.claims.into_iter().collect()));
         Ok(())
     }
 }

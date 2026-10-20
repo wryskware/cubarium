@@ -260,7 +260,18 @@ struct EnvelopeIn {
 /// light channel is near-IR, not UV (Wrysk: "its a red dwarf sun").
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
-pub fn encode(fauna: &FaunaCore) -> Vec<u8> {
+/// **The whole layer's save** ([`Fauna::save`]): the core's envelope and the installed save
+/// extensions' state ([`crate::ext`]). This is what a save writes; [`decode`] reads it back.
+pub fn encode(fauna: &Fauna) -> Vec<u8> {
+    encode_with_exts(fauna.core(), &fauna.save_exts())
+}
+
+/// **The core's envelope alone** (ASTRA-FIX-1 R1): the bodies, ledger and the rest of
+/// [`FaunaCore`], **without** the save extensions' state (a colonist's components, the colony's
+/// resources), so it is not a save of a layer that has any. For comparing a layer's core
+/// bytes in tests and tools; a save goes through [`encode`] / [`Fauna::save`]. Named apart so a
+/// `&Fauna` cannot reach it by deref coercion where [`encode`] was meant.
+pub fn encode_core_only(fauna: &FaunaCore) -> Vec<u8> {
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
@@ -272,9 +283,10 @@ pub fn encode(fauna: &FaunaCore) -> Vec<u8> {
     .expect("a Fauna always serializes")
 }
 
-/// [`encode`], then the save extensions' bytes (`crate::ext`) as a trailer when there are any.
-pub fn encode_with_exts(fauna: &FaunaCore, exts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = encode(fauna);
+/// [`encode_core_only`], then the save extensions' bytes (`crate::ext`) as a trailer when there
+/// are any.
+pub(crate) fn encode_with_exts(fauna: &FaunaCore, exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = encode_core_only(fauna);
     if !exts.is_empty() {
         out.extend(postcard::to_stdvec(exts).expect("extension bytes always serialize"));
     }
@@ -310,6 +322,11 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                     postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;
                 if !tail.is_empty() {
                     bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
+                }
+                // ASTRA-FIX-1 R2: a save writes each extension once, by name in order; two
+                // under one name would otherwise keep the last silently.
+                if let Some(w) = exts.windows(2).find(|w| w[0].0 >= w[1].0) {
+                    bail!("the voxel fauna snapshot's extension trailer has {:?} twice or out of order", w[1].0);
                 }
                 fauna.set_pending_exts(exts);
             }

@@ -24,6 +24,9 @@ pub(super) struct Acted {
     /// Its staged side state ([`Own::take_side`]) and the kinds it wrote.
     side: (Option<Box<crate::side::Sides>>, crate::side::Kinds),
     claims: Vec<Claim>,
+    /// A flyer's flush entry when its motion changed it (`Some(None)`: ended), applied for
+    /// every body before any tail ([`act`]).
+    flush: Option<Option<crate::flush::Flush>>,
     /// Its pose as the act began (the pollen brush and the speed record).
     before: crate::Pose,
     tail: Tail,
@@ -82,12 +85,30 @@ pub(super) fn act(
             };
             let mut o = Own::frozen(core, i);
             let before = o.me.pose;
-            let tail = act_motion(&mut o, view, plants, sky, hunters);
+            let mut flush = None;
+            let tail = act_motion(&mut o, view, plants, sky, hunters, &mut flush);
             *a = *o.me;
-            out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), before, tail });
+            out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), flush, before, tail });
         })
     };
     bodies.to_roster(fauna);
+    // ASTRA-FIX-1 D2: every mover's flush entry, in id order, before any tail. A strike's
+    // escape readout (`flush::fled`) reads the prey's flush as its motion left it, as its
+    // contact reads its pose, whichever of the two has the lower id. (It was the body's own
+    // claim, applied at its turn, so a lower-id hunter read a higher-id flyer's old entry.)
+    let mut acted = acted;
+    for (id, acted) in &mut acted {
+        let id = *id;
+        match acted.flush.take() {
+            Some(Some(f)) => {
+                fauna.flushes.insert(id, f);
+            }
+            Some(None) => {
+                fauna.flushes.remove(&id);
+            }
+            None => {}
+        }
+    }
     for (id, acted) in acted {
         let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             continue;
@@ -98,7 +119,15 @@ pub(super) fn act(
 }
 
 /// One body's motion (pass 1), on its own body and the layer as the act began.
-pub(super) fn act_motion(o: &mut Own<'_>, view: &VoxelView<'_>, flora: &Flora, sky: &Sky, hunters: &[usize]) -> Tail {
+/// A flyer's changed flush entry goes to `flush` (see [`Acted::flush`]).
+pub(super) fn act_motion(
+    o: &mut Own<'_>,
+    view: &VoxelView<'_>,
+    flora: &Flora,
+    sky: &Sky,
+    hunters: &[usize],
+    flush: &mut Option<Option<crate::flush::Flush>>,
+) -> Tail {
     let founder = o.me.founder;
     // A rider has no motion, feeding or strike of its own (parasite §2): it is alive
     // this tick and still, and is carried after the act.
@@ -125,7 +154,7 @@ pub(super) fn act_motion(o: &mut Own<'_>, view: &VoxelView<'_>, flora: &Flora, s
     }
     let (flyer, glider) = founder.map_or((None, None), |f| (o.config.founder(f).flight, o.config.founder(f).glider));
     match (flyer, glider) {
-        (Some(flight), _) => flyer_motion(o, view, flora, sky, flight, hunters),
+        (Some(flight), _) => flyer_motion(o, view, flora, sky, flight, hunters, flush),
         (None, Some(g)) => Tail::Glider(g),
         (None, None) => {
             if o.me.state == State::Asleep {
@@ -158,7 +187,7 @@ pub(super) fn act_serial(
     i: usize,
     acted: Acted,
 ) {
-    let Acted { side, claims, before, tail } = acted;
+    let Acted { side, claims, flush: _, before, tail } = acted;
     if let (Some(s), kinds) = side {
         s.apply(&mut fauna.side, fauna.animals[i].id, kinds);
     }
@@ -584,23 +613,14 @@ pub(super) fn flyer_motion(
     sky: &Sky,
     flight: crate::Flight,
     hunters: &[usize],
+    out: &mut Option<Option<crate::flush::Flush>>,
 ) -> Tail {
-    let id = o.id;
-    let start = o.flushes.get(&id).copied();
+    let start = o.flushes.get(&o.id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
-    // Its flush entry, written back after its own act.
+    // Its flush entry, written back for every mover before the tails ([`act`]).
     if flush != start {
-        claim!(o, move |fauna: &mut FaunaCore| {
-            match flush {
-                Some(f) => {
-                    fauna.flushes.insert(id, f);
-                }
-                None => {
-                    fauna.flushes.remove(&id);
-                }
-            }
-        });
+        *out = Some(flush);
     }
     tail
 }
