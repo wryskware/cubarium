@@ -53,6 +53,25 @@ const LAPS: i32 = 16;
 use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
+/// (`supported(format, samples)`; [`samples_supported`] asks the adapter): 1, 4 or 8, and
+/// past 1 the visibility and depth formats must both multisample at that count. Only the
+/// count asked for is checked (ASTRA D1): Mesh{4} draws where 4x is offered and 8x is not.
+pub fn check_samples(samples: u32, supported: impl Fn(wgpu::TextureFormat, u32) -> bool) -> Result<()> {
+    ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+    if samples > 1 {
+        for f in [VIS, DEPTH] {
+            ensure!(supported(f, samples), "the mesh primary at {samples}x needs {samples}x multisampling of {f:?}, which this adapter does not offer; ask for a count it does (1x always draws)");
+        }
+    }
+    Ok(())
+}
+
+/// [`check_samples`] against `gpu`'s adapter.
+pub fn samples_supported(gpu: &Gpu, samples: u32) -> Result<()> {
+    check_samples(samples, |f, n| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(n))
+}
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
 /// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
 const GLYPH_PASS: &str = "// GLYPH_PASS";
@@ -165,6 +184,8 @@ struct Targets {
 struct Attached {
     size: (u32, u32),
     samples: u32,
+    /// The core targets' generation these groups bind ([`CoreTargets::generation`]).
+    generation: u64,
     vis: Image,
     depth: Image,
     list: wgpu::Buffer,
@@ -206,6 +227,10 @@ pub struct CoreTargets<'a> {
     pub surface: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
     pub final_: &'a wgpu::TextureView,
+    /// Which allocation of the core's targets these are (it grows each time they are made
+    /// anew): the mesh rebinds whenever it differs from what it last bound, however many
+    /// frames it sat out (ASTRA D2).
+    pub generation: u64,
 }
 
 /// RC-LOD (`design/render-architecture-2026-10-20.md` §1.5): the far-zoom cap on the extra
@@ -1025,10 +1050,6 @@ impl MeshCore {
             .context("the renderer has not finished a frame yet")?;
         let world = [p.width, p.height, p.depth];
         ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
-        for samples in [4, 8] {
-            let ok = |f: wgpu::TextureFormat| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(samples);
-            ensure!(ok(VIS) && ok(DEPTH), "{samples}x multisampling of {VIS:?} / {DEPTH:?} is not supported here");
-        }
         let solid = match cells {
             Some(cells) => {
                 ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
@@ -1887,7 +1908,7 @@ impl MeshCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        ensure!(matches!(samples, 1 | 4 | 8), "1, 4 or 8 samples, not {samples}");
+        samples_supported(gpu, samples)?;
         self.ensure_targets(gpu, size, samples);
         let top = view.visible_top(self.world[1]) as u32;
 
@@ -1973,7 +1994,7 @@ impl MeshCore {
     }
 
     /// MESH-PRIMARY: the render core's primary pass drawn from the meshes, into the core's
-    /// own targets (`out`, which `rebuilt` says were made anew), shading through the core's
+    /// own targets (`out`, rebound whenever their generation changed), shading through the core's
     /// camera group (`cam_group`, its block written by the core for one sample a pixel).
     /// `glyphs`: the stamped cells drawn, and whether the plant pass draws the dry plant
     /// cells (`None`: stamped cells off; the core's `CoreLook::stamped`).
@@ -1990,12 +2011,12 @@ impl MeshCore {
         samples: u32,
         size: (u32, u32),
         out: CoreTargets<'_>,
-        rebuilt: bool,
         glyphs: Option<bool>,
         stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<u32> {
+        samples_supported(gpu, samples)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
-        if rebuilt || self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples) {
+        if self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples || a.generation != out.generation) {
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
         let a = self.attached.as_ref().unwrap();
@@ -2053,6 +2074,7 @@ impl MeshCore {
         Attached {
             size,
             samples,
+            generation: out.generation,
             vis,
             depth,
             list,
@@ -2225,6 +2247,19 @@ mod tests {
         let shade = format!("{}\n{SHADE}\n{}", super::super::render_core::source().unwrap(), water::WATER);
         validate(&shade);
         validate(&one_sample(&shade));
+    }
+
+    #[test]
+    fn only_the_sample_count_asked_for_must_be_offered() {
+        // ASTRA D1: an adapter offering 1x and 4x but not 8x.
+        let offers = |_: wgpu::TextureFormat, n: u32| n == 1 || n == 4;
+        assert!(check_samples(4, offers).is_ok(), "Mesh{{4}} draws without 8x");
+        assert!(check_samples(1, offers).is_ok());
+        let err = check_samples(8, offers).unwrap_err().to_string();
+        assert!(err.contains("8x"), "an explicit Mesh{{8}} says why: {err}");
+        assert!(check_samples(2, |_, _| true).is_err(), "only 1, 4 or 8");
+        // One format short is enough to refuse.
+        assert!(check_samples(4, |f, n| n == 1 || f != DEPTH).is_err());
     }
 
     #[test]

@@ -1401,3 +1401,6 @@ mod sky_cut;
 
 // RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
 mod hw_sun;
+
+// ASTRA D2: passes rebind to core targets replaced while they sat out.
+mod generations;

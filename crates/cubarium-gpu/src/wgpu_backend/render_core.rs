@@ -324,6 +324,9 @@ struct Image {
 
 struct Targets {
     size: (u32, u32),
+    /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
+    /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
+    generation: u64,
     colour: Image,
     /// The water layer's: the centre colour with its water, the water's view depth, the
     /// surface and final colour it writes (copied back into the core's), and the life layer
@@ -385,6 +388,8 @@ pub struct RenderCore {
     bricks: Bricks,
     life: life::Life,
     targets: Option<Targets>,
+    /// The last [`Targets::generation`] handed out; it only grows.
+    target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
@@ -954,6 +959,7 @@ impl RenderCore {
             },
             life,
             targets: None,
+            target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
@@ -1362,8 +1368,10 @@ impl RenderCore {
             (4, tv(&water)),
         ]);
         let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        self.target_generation += 1;
         self.targets = Some(Targets {
             size,
+            generation: self.target_generation,
             colour,
             wet,
             water,
@@ -1429,7 +1437,8 @@ impl RenderCore {
         let mesh_samples = match look.primary {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
-                ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+                // ASTRA D1: only the count asked for has to be offered.
+                super::mesh_core::samples_supported(gpu, samples)?;
                 Some(samples)
             }
         };
@@ -1524,6 +1533,7 @@ impl RenderCore {
                 surface: &t.surface.view,
                 motion: &t.motion.view,
                 final_: &t.final_.view,
+                generation: t.generation,
             };
             let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
                 1 => stamp(e, 11),
@@ -1532,7 +1542,7 @@ impl RenderCore {
             };
             mesh.set_shade_cap(self.shade_cap);
             let glyphs = look.stamped.then_some(passed);
-            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, glyphs, &inner)?;
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
@@ -1599,9 +1609,10 @@ impl RenderCore {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
+                generation: t.generation,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, 4 + i));
         } else {
             stamp(encoder, 4);
             stamp(encoder, 5);
@@ -1631,7 +1642,7 @@ impl RenderCore {
                 look: look.stream.code(),
                 s: renderer.params().s,
                 sky_on: sky.on,
-                rebuilt,
+                generation: t.generation,
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");

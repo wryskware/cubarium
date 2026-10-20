@@ -297,12 +297,13 @@ pub(crate) struct WaterFrame<'a> {
     /// Texels a voxel.
     pub s: u32,
     pub sky_on: bool,
-    /// The core's targets were made anew.
-    pub rebuilt: bool,
+    /// Which allocation of the core's targets these are (ASTRA D2: part of the key, so the
+    /// groups rebind however many frames the water sat out while they were replaced).
+    pub generation: u64,
 }
 
 struct Targets {
-    key: ((u32, u32), u32, bool),
+    key: ((u32, u32), u32, bool, u64),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
@@ -440,8 +441,8 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.is_some());
-        if !f.rebuilt && self.targets.as_ref().is_some_and(|t| t.key == key) {
+        let key = (f.size, f.samples, mesh.is_some(), f.generation);
+        if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
         use wgpu::TextureUsages as U;
