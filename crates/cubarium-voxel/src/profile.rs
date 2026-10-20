@@ -466,6 +466,145 @@ pub fn reset() {
     for c in Count::ALL {
         COUNTS[c.index()].store(0, Ordering::Relaxed);
     }
+    for r in Reader::ALL {
+        READER_NS[r as usize].store(0, Ordering::Relaxed);
+        READER_WHOLE[r as usize].store(0, Ordering::Relaxed);
+    }
+}
+
+/// **A reader of the terrain** (TERRAIN-EDITS' readout, `terrain_edit_cost`): each system
+/// built from terrain times what it spends bringing itself to a new terrain — a local patch
+/// from the change record, or a whole rebuild — so a dig's cost reads by reader. Timed only
+/// on the branch that follows a terrain change, never on a current cache's read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// The edit itself: `World::apply_batch`'s writes and commit.
+    Apply,
+    VoidRuns,
+    SkyMemo,
+    /// The overlapped tick's read copy taking the terrain (`take_readable_from`).
+    ReadCopy,
+    SeepSites,
+    RouteGraph,
+    LiveGrid,
+    LitterGraph,
+    ScentGraph,
+    LightMemo,
+    Beacons,
+    ConeGrid,
+    FaceSky,
+    /// The plants' sky cache: the sites recomputed after an edit.
+    FloraSky,
+    /// The plants' sky cache: deciding which sites an edit dropped.
+    FloraSkyDrop,
+    RootBoxes,
+    TurfAccess,
+    VineLight,
+}
+
+impl Reader {
+    pub const ALL: [Reader; 18] = [
+        Reader::Apply,
+        Reader::VoidRuns,
+        Reader::SkyMemo,
+        Reader::ReadCopy,
+        Reader::SeepSites,
+        Reader::RouteGraph,
+        Reader::LiveGrid,
+        Reader::LitterGraph,
+        Reader::ScentGraph,
+        Reader::LightMemo,
+        Reader::Beacons,
+        Reader::ConeGrid,
+        Reader::FaceSky,
+        Reader::FloraSky,
+        Reader::FloraSkyDrop,
+        Reader::RootBoxes,
+        Reader::TurfAccess,
+        Reader::VineLight,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::Apply => "apply",
+            Reader::VoidRuns => "void runs",
+            Reader::SkyMemo => "sky memo",
+            Reader::ReadCopy => "read copy",
+            Reader::SeepSites => "seep sites",
+            Reader::RouteGraph => "route graph",
+            Reader::LiveGrid => "live grid",
+            Reader::LitterGraph => "litter graph",
+            Reader::ScentGraph => "scent graph",
+            Reader::LightMemo => "light memo",
+            Reader::Beacons => "beacons",
+            Reader::ConeGrid => "cone grid",
+            Reader::FaceSky => "face sky",
+            Reader::FloraSky => "flora sky",
+            Reader::FloraSkyDrop => "flora sky drop",
+            Reader::RootBoxes => "root boxes",
+            Reader::TurfAccess => "turf access",
+            Reader::VineLight => "vine light",
+        }
+    }
+}
+
+static READER_NS: [AtomicU64; Reader::ALL.len()] = [ZERO; Reader::ALL.len()];
+
+/// **The "before" arm** of the readout: with this set, the terrain change record answers no
+/// reader of material diffs ([`crate::edit_log::TerrainLog::edits_since`] returns `None`, and
+/// the readers keyed on the terrain version alone go back to it), so every reader made local
+/// by TERRAIN-EDITS rebuilds globally as it did before. The solidity view (the route graph,
+/// the water's sleep) is untouched: it was local before. Measurement only.
+static RECORD_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set [`RECORD_OFF`].
+pub fn set_record_off(off: bool) {
+    RECORD_OFF.store(off, Ordering::Relaxed);
+}
+
+/// [`RECORD_OFF`].
+pub fn record_off() -> bool {
+    RECORD_OFF.load(Ordering::Relaxed)
+}
+static READER_WHOLE: [AtomicU64; Reader::ALL.len()] = [ZERO; Reader::ALL.len()];
+
+/// Book `ns` of terrain refresh to `reader`; `whole` when it rebuilt globally.
+pub fn reader(reader: Reader, ns: u64, whole: bool) {
+    READER_NS[reader as usize].fetch_add(ns, Ordering::Relaxed);
+    if whole {
+        READER_WHOLE[reader as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The nanoseconds booked to `reader` since the last [`reset`], and its whole rebuilds.
+pub fn reader_ns(reader: Reader) -> (u64, u64) {
+    (READER_NS[reader as usize].load(Ordering::Relaxed), READER_WHOLE[reader as usize].load(Ordering::Relaxed))
+}
+
+/// Time a terrain refresh of `reader` from here to the guard's drop; [`ReaderTimer::whole`]
+/// marks it a global rebuild.
+pub fn reader_timer(reader: Reader) -> ReaderTimer {
+    ReaderTimer { reader, at: Instant::now(), whole: false }
+}
+
+/// [`reader_timer`]'s guard.
+pub struct ReaderTimer {
+    reader: Reader,
+    at: Instant,
+    whole: bool,
+}
+
+impl ReaderTimer {
+    /// It rebuilt globally.
+    pub fn whole(&mut self) {
+        self.whole = true;
+    }
+}
+
+impl Drop for ReaderTimer {
+    fn drop(&mut self) {
+        reader(self.reader, self.at.elapsed().as_nanos() as u64, self.whole);
+    }
 }
 
 /// **The water census**: which cells each water phase changed in one tick, and the shape

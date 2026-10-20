@@ -103,6 +103,9 @@ fn decay_factor(cue: &CueConfig) -> f64 {
 #[derive(Clone, Debug, Default)]
 struct Connectivity {
     version: u64,
+    /// The runtime identity of the world it was built or patched on
+    /// ([`VoxelView::terrain_cache_key`]): only that world's change record may patch it.
+    world: Option<u64>,
     width: u32,
     height: u32,
     depth: u32,
@@ -152,6 +155,7 @@ impl Connectivity {
         col_start.push(cell.len() as u32);
         let mut graph = Connectivity {
             version: view.terrain_version,
+            world: view.terrain_cache_key().map(|k| k.0),
             width: c.width,
             height: c.height,
             depth: c.depth,
@@ -165,21 +169,95 @@ impl Connectivity {
             for x in 0..c.width as i64 {
                 let col = graph.column(x, z);
                 for n in graph.col_start[col]..graph.col_start[col + 1] {
-                    let y = graph.y[n as usize];
-                    let mut nb = [NO_NODE; 4];
-                    for (k, (dx, dz)) in DIRS.into_iter().enumerate() {
-                        let nz = i64::from(z) + dz;
-                        if nz < 0 || nz >= i64::from(c.depth) {
-                            continue;
-                        }
-                        nb[k] = graph.node_at(graph.column(x + dx, nz as u32), y).unwrap_or(NO_NODE);
-                    }
-                    neighbors.push(nb);
+                    neighbors.push(graph.neighbours_of(x, z, graph.y[n as usize]));
                 }
             }
         }
         graph.neighbors = neighbors;
         graph
+    }
+
+    /// The same-height neighbours of the face on row `y` of column `(x, z)`.
+    fn neighbours_of(&self, x: i64, z: u32, y: u32) -> [u32; 4] {
+        let mut nb = [NO_NODE; 4];
+        for (k, (dx, dz)) in DIRS.into_iter().enumerate() {
+            let nz = i64::from(z) + dz;
+            if nz < 0 || nz >= i64::from(self.depth) {
+                continue;
+            }
+            nb[k] = self.node_at(self.column(x + dx, nz as u32), y).unwrap_or(NO_NODE);
+        }
+        nb
+    }
+
+    /// **The graph brought to `view`'s terrain from the change record** (TERRAIN-EDITS), when
+    /// it is this world's and every column a solidity flip touched keeps its count of support
+    /// faces (a dig or a wall moves a column's top face; it rarely opens or closes a ledge):
+    /// the nodes keep their numbers, the touched columns' faces are read again, and so are
+    /// the neighbours of every node in them and in their four neighbour columns — exactly
+    /// what [`Connectivity::build`] gives, node for node. `None`: build whole.
+    fn patched(&self, view: &VoxelView<'_>) -> Option<Connectivity> {
+        let c = view.config;
+        if (self.width, self.height, self.depth) != (c.width, c.height, c.depth)
+            || self.world.is_none()
+            || self.world != view.terrain_cache_key().map(|k| k.0)
+        {
+            return None;
+        }
+        let plane = c.width as usize * c.depth as usize;
+        if self.col_start.len() != plane + 1 {
+            return None;
+        }
+        let mut cols: Vec<usize> = view
+            .terrain_changes_since(self.version)?
+            .filter(|e| e.flips())
+            .map(|e| e.cell as usize % plane)
+            .collect();
+        cols.sort_unstable();
+        cols.dedup();
+        if cols.len() * 4 > plane {
+            return None;
+        }
+        let mut g = self.clone();
+        let mut faces = Vec::new();
+        for &col in &cols {
+            let (x, z) = ((col % c.width as usize) as i64, (col / c.width as usize) as u32);
+            faces.clear();
+            let mut from = 0;
+            while let Some(y) = view.lowest_support_in(x, z, from, c.height) {
+                faces.push(y);
+                from = y + 1;
+            }
+            let (a, b) = (g.col_start[col] as usize, g.col_start[col + 1] as usize);
+            if faces.len() != b - a {
+                return None;
+            }
+            for (k, &y) in faces.iter().enumerate() {
+                g.y[a + k] = y;
+                g.cell[a + k] = c.index(x, y, z);
+            }
+        }
+        let mut near: Vec<usize> = Vec::with_capacity(cols.len() * 5);
+        for &col in &cols {
+            let (x, z) = ((col % c.width as usize) as i64, (col / c.width as usize) as u32);
+            near.push(col);
+            for (dx, dz) in DIRS {
+                let nz = i64::from(z) + dz;
+                if (0..i64::from(c.depth)).contains(&nz) {
+                    near.push(g.column(x + dx, nz as u32));
+                }
+            }
+        }
+        near.sort_unstable();
+        near.dedup();
+        for col in near {
+            let (x, z) = ((col % c.width as usize) as i64, (col / c.width as usize) as u32);
+            for n in g.col_start[col]..g.col_start[col + 1] {
+                g.neighbors[n as usize] = g.neighbours_of(x, z, g.y[n as usize]);
+            }
+        }
+        g.version = view.terrain_version;
+        Some(g)
     }
 
     /// The column index of `(x, z)`, `x` wrapped; `z` in range.
@@ -297,7 +375,18 @@ impl DetritusField {
         if self.graph.current(view) {
             return;
         }
-        let graph = Connectivity::build(view);
+        #[cfg(feature = "profile")]
+        let mut _reader_timer = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::LitterGraph);
+        // TERRAIN-EDITS: patched from the change record when the edits keep every touched
+        // column's face count, else built whole; the values are carried the same way.
+        let graph = match self.graph.patched(view) {
+            Some(g) => g,
+            None => {
+                #[cfg(feature = "profile")]
+                _reader_timer.whole();
+                Connectivity::build(view)
+            }
+        };
         // Terrain changed: drop values for nodes that no longer exist and keep the
         // rest. The fresh graph is what defines the nodes from here on.
         let mut value = vec![0.0; graph.len()];
@@ -1788,6 +1877,7 @@ impl LightMemo {
         if self.shape == shape && self.col_start.len() == plane + 1 {
             return;
         }
+        cubarium_voxel::voxel_reader!(LightMemo, whole);
         self.shape = shape;
         self.col_start.clear();
         self.faces.clear();
@@ -1974,6 +2064,12 @@ impl HeldCone {
                 .zip(&stands)
                 .all(|(a, b)| a.same_geometry(b));
         if !geometry_held {
+            #[cfg(feature = "profile")]
+            let _reader_timer = (self.built && self.shape.0 != shape.0).then(|| {
+                let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::ConeGrid);
+                t.whole();
+                t
+            });
             self.rebuild(view, fv, fauna, shape, stands);
             return &self.occ;
         }
@@ -3235,3 +3331,7 @@ pub(crate) fn film_emission(view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site
     let v = view.config.voxel_m;
     Some(film_strength(fv.edible_film(g), fv.config.film_capacity_per_m2 * v * v))
 }
+
+#[cfg(test)]
+#[path = "senses_record_tests.rs"]
+mod record_tests;

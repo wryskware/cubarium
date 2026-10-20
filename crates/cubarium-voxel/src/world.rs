@@ -115,6 +115,28 @@ pub enum Command {
     SetOutlet { open: bool },
 }
 
+/// **One cell of a dig or build order** ([`World::apply_batch`]): `(x, y, z)` (x wraps, as
+/// [`Command::SetMaterial`]'s) becomes `material`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellEdit {
+    pub x: i64,
+    pub y: u32,
+    pub z: u32,
+    pub material: Material,
+}
+
+/// What [`World::apply_batch`] committed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Committed {
+    /// Cells whose material changed (each once, however often the order wrote it).
+    pub changed: usize,
+    /// Of those, the cells that turned solid or void.
+    pub flips: usize,
+    /// The world's terrain and solid versions after the batch.
+    pub terrain_version: u64,
+    pub solid_version: u64,
+}
+
 /// Read-only access to the world for drawing and inspection. Borrowed from a `World`;
 /// never owned by a renderer.
 #[derive(Clone, Copy, Debug)]
@@ -181,9 +203,16 @@ impl<'a> VoxelView<'a> {
 
     /// The cells whose solidity flipped after solid version `v`, oldest first, or `None`
     /// when the log has lost some of them (or this view has no log): rebuild globally
-    /// ([`crate::edit_log::SolidLog::since`]).
-    pub fn solid_changes_since(&self, v: u64) -> Option<impl ExactSizeIterator<Item = usize> + 'a> {
+    /// ([`crate::edit_log::TerrainLog::since`]).
+    pub fn solid_changes_since(&self, v: u64) -> Option<impl Iterator<Item = usize> + 'a> {
         self.solid_log?.since(v)
+    }
+
+    /// **The material diffs after terrain version `v`**, oldest batch first, each batch in
+    /// chunk order; `None` when the record has lost some of them (or this view has none):
+    /// rebuild globally ([`crate::edit_log::TerrainLog::edits_since`]).
+    pub fn terrain_changes_since(&self, v: u64) -> Option<impl Iterator<Item = crate::edit_log::Edit> + 'a> {
+        self.solid_log?.edits_since(v, self.terrain_version)
     }
 
     /// The Cubarium year at this view's tick ([`crate::weather::Climate::year`]): what the
@@ -746,6 +775,63 @@ impl<'a> VoxelView<'a> {
         self.sky_visibility_direct(x, y, z)
     }
 
+    /// **Whether any ray of face `(x, y, z)`'s [`VoxelView::sky_visibility`] fan samples one
+    /// of `cells`** (`Config::index`, ascending), whose rows are `rows` (ascending, unique):
+    /// when none does, every cell its rays read is as it was and its visibility has not
+    /// changed (TERRAIN-EDITS: a reader holding a face's sky keeps it across an edit its rays
+    /// never sample). Walks only each ray's samples on `rows`, never its whole march; a
+    /// sample past where the march would have stopped counts too, so a `true` may be one a
+    /// march would not need, a `false` never misses.
+    pub fn sky_rays_touch(&self, x: i64, y: u32, z: u32, cells: &[u32], rows: &[u32]) -> bool {
+        self.sky_rays_touch_in(x, y, z, cells, rows, None)
+    }
+
+    /// [`VoxelView::sky_rays_touch`] with the edits' footprint (`cone`'s boxes): a sample
+    /// outside every box is no edited cell, skipped before the cell lookup.
+    pub fn sky_rays_touch_in(&self, x: i64, y: u32, z: u32, cells: &[u32], rows: &[u32], cone: Option<&crate::edit_log::SkyCone>) -> bool {
+        let c = self.config;
+        if z >= c.depth || y + 1 >= c.height {
+            return false;
+        }
+        const STEP: f64 = 0.25;
+        let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
+        let first = rows.partition_point(|&r| r <= y);
+        for &(dx, dy, dz, _) in RAY_FAN.iter() {
+            for &r in &rows[first..] {
+                // The samples `k ≥ 1` whose height `origin.1 + dy·STEP·k` falls in row `r`,
+                // one wider either side against rounding (the row test below decides).
+                let lo = ((f64::from(r) - origin.1) / (dy * STEP)).ceil().max(2.0) as u64 - 1;
+                let hi = ((f64::from(r + 1) - origin.1) / (dy * STEP)).ceil() as u64 + 1;
+                // The columns those samples can fall in: skip the row when none is under an
+                // edit.
+                if let Some(k) = cone {
+                    let (t0, t1) = (STEP * lo as f64, STEP * hi as f64);
+                    let (xa, xb) = (origin.0 + dx * t0, origin.0 + dx * t1);
+                    let (za, zb) = (origin.2 + dz * t0, origin.2 + dz * t1);
+                    if !k.footprint_meets(xa.min(xb).floor() as i64, xa.max(xb).floor() as i64, za.min(zb).floor() as i64, za.max(zb).floor() as i64) {
+                        continue;
+                    }
+                }
+                for k in lo..hi.max(lo) {
+                    let t = STEP * k as f64;
+                    let (py, pz) = (origin.1 + dy * t, origin.2 + dz * t);
+                    if pz < 0.0 || pz >= c.depth as f64 || py.floor() as u32 != r {
+                        continue;
+                    }
+                    let (sx, sz) = ((origin.0 + dx * t).floor() as i64, pz.floor() as u32);
+                    if cone.is_some_and(|k| !k.footprint_holds(sx, sz)) {
+                        continue;
+                    }
+                    let i = c.index(sx, r, sz) as u32;
+                    if cells.binary_search(&i).is_ok() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// [`VoxelView::sky_visibility`] computed: the hemisphere of rays.
     fn sky_visibility_direct(&self, x: i64, y: u32, z: u32) -> f64 {
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
@@ -1048,6 +1134,11 @@ impl std::fmt::Debug for SkyMemo {
 }
 
 impl SkyMemo {
+    /// The world's runtime identity ([`VoxelView::terrain_cache_key`]).
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Cell `i`'s slot for terrain `version` in a world of `cells`, emptied first if the
     /// slots were filled at another version.
     fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
@@ -1064,6 +1155,7 @@ impl SkyMemo {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.version.load(Ordering::Acquire) != version {
+                crate::voxel_reader!(SkyMemo, whole);
                 for s in slots.iter() {
                     s.store(SKY_EMPTY, Ordering::Relaxed);
                 }
@@ -1071,6 +1163,41 @@ impl SkyMemo {
             }
         }
         Some(&slots[i])
+    }
+}
+
+/// The share of the world's cells past which a batch's sky cone empties the whole memo
+/// instead (a cost threshold, not a world number): a cone that big costs about what the
+/// global clear does.
+const SKY_LOCAL_SHARE: usize = 4;
+
+impl SkyMemo {
+    /// **Bring the memo from terrain version `old` to `new` locally** (TERRAIN-EDITS): empty
+    /// only the slots of the edits' sky cone ([`crate::edit_log::SkyCone`]) and keep every
+    /// other. A memo not filled at `old` is left to its global clear on the next read, and so
+    /// is a cone over a [`SKY_LOCAL_SHARE`]th of the world: an edit near the top of a tall
+    /// open column, whose cone spreads over most of the ground below.
+    pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
+        use std::sync::atomic::AtomicU64;
+        let n = config.cells();
+        let Some(slots) = self.slots.get_mut() else {
+            return;
+        };
+        if *self.version.get_mut() != old || slots.len() != n {
+            return;
+        }
+        #[cfg(feature = "profile")]
+        if crate::profile::record_off() {
+            return;
+        }
+        crate::voxel_reader!(SkyMemo);
+        let cone = crate::edit_log::SkyCone::of(config, edits);
+        if cone.volume() * SKY_LOCAL_SHARE > n {
+            return;
+        }
+        let slots: &mut [AtomicU64] = slots;
+        cone.for_each(|x, y, z| *slots[config.index(i64::from(x), y, z)].get_mut() = SKY_EMPTY);
+        *self.version.get_mut() = new;
     }
 }
 
@@ -1185,6 +1312,10 @@ impl Default for VoidRuns {
         }
     }
 }
+
+/// The share of the plane's columns past which a batch rebuilds the void runs whole (a cost
+/// threshold, not a world number).
+const VOID_RUNS_LOCAL_SHARE: usize = 4;
 
 /// Rows per [`VoidRuns::mask`] word; taller worlds use multiple words per column.
 /// The panel's ring is 72 rows, so a 64-bit word was not enough.
@@ -1423,9 +1554,19 @@ impl World {
         self.solid_log.version()
     }
 
-    /// The world's edit log ([`crate::edit_log`]).
-    pub fn solid_log(&self) -> &crate::edit_log::SolidLog {
+    /// The world's terrain change record ([`crate::edit_log`]).
+    pub fn solid_log(&self) -> &crate::edit_log::TerrainLog {
         &self.solid_log
+    }
+
+    /// The world's terrain change record ([`crate::edit_log`]); [`World::solid_log`].
+    pub fn terrain_log(&self) -> &crate::edit_log::TerrainLog {
+        &self.solid_log
+    }
+
+    /// The material diffs after terrain version `v` ([`VoxelView::terrain_changes_since`]).
+    pub fn terrain_changes_since(&self, v: u64) -> Option<impl Iterator<Item = crate::edit_log::Edit> + '_> {
+        self.solid_log.edits_since(v, self.terrain_version)
     }
 
     /// The named outlet cell, if the world has one.
@@ -1698,6 +1839,54 @@ impl World {
         crate::water::apply(self, command)
     }
 
+    /// **A dig or build order, committed as one batch** (TERRAIN-EDITS, [`crate::edit_log`]):
+    /// each cell written in the order given, exactly as [`Command::SetMaterial`] writes one
+    /// (its water carried, displaced or booked the same way; an out-of-range cell skipped),
+    /// then **one** entry in the terrain change record for the cells whose material changed —
+    /// one terrain version, and one solid version if any of them turned solid or void — and
+    /// the world's own terrain caches brought along locally (the sky memo's cone, the void
+    /// runs' columns). A batch that changes nothing moves no version.
+    pub fn apply_batch(&mut self, edits: &[CellEdit]) -> Committed {
+        crate::voxel_reader!(Apply);
+        let mut touched: Vec<(u32, Material)> = Vec::with_capacity(edits.len());
+        for e in edits {
+            if e.y >= self.config.height || e.z >= self.config.depth {
+                continue;
+            }
+            let i = self.config.index(e.x, e.y, e.z);
+            touched.push((i as u32, self.material[i]));
+            crate::water::set_material(self, i, e.material);
+        }
+        // Each cell once: its material before the first write and after the last.
+        touched.sort_by_key(|&(i, _)| i);
+        touched.dedup_by_key(|&mut (i, _)| i);
+        let mut log: Vec<crate::edit_log::Edit> = touched
+            .into_iter()
+            .filter(|&(i, was)| self.material[i as usize] != was)
+            .map(|(cell, was)| crate::edit_log::Edit { cell, was, now: self.material[cell as usize], version: 0 })
+            .collect();
+        self.commit_terrain(&mut log)
+    }
+
+    /// Commit `edits` (each cell once, already written into `material`) as one batch of the
+    /// terrain change record, and bring the world's terrain caches along: the one path every
+    /// terrain write ends in ([`World::apply_batch`], [`crate::generate::repair_isolated`]).
+    pub(crate) fn commit_terrain(&mut self, edits: &mut [crate::edit_log::Edit]) -> Committed {
+        let flips = edits.iter().filter(|e| e.flips()).count();
+        if !edits.is_empty() {
+            let old = self.terrain_version;
+            self.terrain_version += 1;
+            self.solid_log.commit(&self.config, self.terrain_version, edits);
+            self.sky_memo.follow(&self.config, old, self.terrain_version, edits);
+        }
+        Committed {
+            changed: edits.len(),
+            flips,
+            terrain_version: self.terrain_version,
+            solid_version: self.solid_log.version(),
+        }
+    }
+
     /// **A batch of root-water withdrawals**: for each `(flat cell index, volume)`, in the
     /// order given, exactly what `apply(Command::WithdrawPore { .. })` does for that cell —
     /// the cap at the cell's pore water, `transpiration_out`, the closed budget's
@@ -1772,6 +1961,13 @@ impl World {
         if !self.void_runs.dirty && self.void_runs.version == self.terrain_version {
             return;
         }
+        if !self.void_runs.dirty {
+            crate::voxel_reader!(VoidRuns);
+            if self.patch_void_runs() {
+                return;
+            }
+        }
+        crate::voxel_reader!(VoidRuns, whole);
         #[cfg(feature = "profile")]
         let _timer = crate::profile::start(crate::profile::Phase::VoidRuns);
         #[cfg(feature = "profile")]
@@ -1830,6 +2026,89 @@ impl World {
         let version = self.terrain_version;
         self.void_runs.version = version;
         self.void_runs.dirty = false;
+    }
+
+    /// **The void runs brought along from the terrain change record** (TERRAIN-EDITS): only
+    /// the columns an edit since the cache's version touched are walked again, and spliced in
+    /// where their runs lie — the runs are per column, so the result is exactly the whole
+    /// build's. `false` (the cache left as it was) when the record cannot say what changed or
+    /// more than a [`VOID_RUNS_LOCAL_SHARE`]th of the columns did: the whole build then.
+    fn patch_void_runs(&mut self) -> bool {
+        let plane = self.config.width as usize * self.config.depth as usize;
+        let height = self.config.height as usize;
+        let Some(edits) = self.solid_log.edits_since(self.void_runs.version, self.terrain_version) else {
+            return false;
+        };
+        let mut cols: Vec<usize> = edits.filter(|e| e.flips()).map(|e| e.cell as usize % plane).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        let vr = &mut self.void_runs;
+        if cols.len() * VOID_RUNS_LOCAL_SHARE > plane || vr.offset.len() != plane + 1 {
+            return false;
+        }
+        let words = height.div_ceil(MASK_ROWS);
+        let mut fresh: Vec<VoidRun> = Vec::new();
+        let mut at: Vec<(usize, u32, u32)> = Vec::with_capacity(cols.len());
+        let mut same_counts = true;
+        for &col in &cols {
+            let start = fresh.len() as u32;
+            let mut floor = height as u32;
+            let mask = &mut vr.mask[col * words..(col + 1) * words];
+            mask.fill(0);
+            let mut y = 0usize;
+            while y < height {
+                if self.material[y * plane + col].is_solid() {
+                    y += 1;
+                    continue;
+                }
+                let mut top = y;
+                while top + 1 < height && !self.material[(top + 1) * plane + col].is_solid() {
+                    top += 1;
+                }
+                fresh.push(VoidRun { y0: y as u32, top: top as u32 });
+                if top + 1 == height {
+                    floor = y as u32;
+                }
+                let mut k = y;
+                while k <= top {
+                    let bit = k % MASK_ROWS;
+                    let len = (MASK_ROWS - bit).min(top - k + 1);
+                    mask[k / MASK_ROWS] |= run_bits(bit, len);
+                    k += len;
+                }
+                y = top + 1;
+            }
+            vr.sky_floor[col] = floor;
+            let count = fresh.len() as u32 - start;
+            same_counts &= count == vr.offset[col + 1] - vr.offset[col];
+            at.push((col, start, count));
+        }
+        if same_counts {
+            for &(col, start, count) in &at {
+                let o = vr.offset[col] as usize;
+                vr.runs[o..o + count as usize].copy_from_slice(&fresh[start as usize..(start + count) as usize]);
+            }
+        } else {
+            // Splice: every column's runs in order, the walked ones from `fresh`.
+            let mut runs = Vec::with_capacity(vr.runs.len() + fresh.len());
+            let mut next = at.iter().peekable();
+            let mut offset = Vec::with_capacity(plane + 1);
+            for col in 0..plane {
+                offset.push(runs.len() as u32);
+                match next.peek() {
+                    Some(&&(c, start, count)) if c == col => {
+                        runs.extend_from_slice(&fresh[start as usize..(start + count) as usize]);
+                        next.next();
+                    }
+                    _ => runs.extend_from_slice(&vr.runs[vr.offset[col] as usize..vr.offset[col + 1] as usize]),
+                }
+            }
+            offset.push(runs.len() as u32);
+            vr.runs = runs;
+            vr.offset = offset;
+        }
+        vr.version = self.terrain_version;
+        true
     }
 
     /// Serialize the whole world. Refuses nothing; `load` refuses other schemas.
@@ -1959,3 +2238,7 @@ mod default_threads_tests {
         assert_eq!(threads_for(0), 1, "a count the OS could not report is one");
     }
 }
+
+#[cfg(test)]
+#[path = "world_record_tests.rs"]
+mod record_tests;
