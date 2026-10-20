@@ -173,8 +173,9 @@ pub struct CoreOutputs<'a> {
     /// pass that draws something under it.
     pub dry: &'a wgpu::TextureView,
     /// r32float: view depth to the water's surface where the centre ray met water first
-    /// (today's walk's depth there), voxels; 1e30 for none.
-    pub water: &'a wgpu::TextureView,
+    /// (today's walk's depth there), voxels; 1e30 for none. `None` from a producer that draws
+    /// no water.
+    pub water: Option<&'a wgpu::TextureView>,
     /// r32float: view depth along the camera's axis, voxels (1e30: sky).
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
@@ -255,13 +256,15 @@ const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
 /// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
-/// `rcore.wgsl`, then `rcore_sky.wgsl`.
+/// `rcore.wgsl`, RC-WATER's `rcore_water.wgsl` and `rcore_water_pass.wgsl`, then
+/// `rcore_sky.wgsl`.
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
         strip_imports(include_str!("../../shaders/rcore.wgsl")),
         strip_imports(include_str!("../../shaders/rcore_water.wgsl")),
+        strip_imports(include_str!("../../shaders/rcore_water_pass.wgsl")),
         sky::SKY
     ))
 }
@@ -975,7 +978,7 @@ impl RenderCore {
             colour: &t.final_.view,
             centre: &t.wet.view,
             dry: &t.colour.view,
-            water: &t.water.view,
+            water: Some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.surface.view,
             motion: &t.motion.view,

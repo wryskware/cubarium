@@ -41,6 +41,8 @@ fn regrouped(plant_pass: bool) -> String {
         .replace("@group(2)", "@group(9)")
         .replace("@group(1)", "@group(2)")
         .replace("@group(9)", "@group(3)");
+    // RC-WATER's functions, which the walk's hooks call (no bindings of their own).
+    let core = format!("{core}\n{}", super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")));
     if plant_pass {
         core.replace("const PLANT_PASS = false;", "const PLANT_PASS = true;")
     } else {
