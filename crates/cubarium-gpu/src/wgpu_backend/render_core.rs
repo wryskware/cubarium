@@ -376,6 +376,7 @@ pub struct CorePipelines {
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
+    sky: sky::SkyPipelines,
 }
 
 impl CorePipelines {
@@ -498,7 +499,7 @@ impl CorePipelines {
         });
         let (primary, refine) = (primary?, refine?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
-        let sky = sky::CoreSky::new(gpu, &core_module, world_layout, &cam_layout, &constants);
+        let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
         let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
@@ -554,6 +555,7 @@ impl CorePipelines {
             build1_layout,
             build2_layout,
             region_layout,
+            sky,
         })
     }
 }
@@ -591,8 +593,10 @@ impl RenderCore {
             build1_layout,
             build2_layout,
             region_layout,
+            sky: sky_pipes,
             ..
         } = pipes.clone();
+        let sky = sky::CoreSky::new(gpu, &sky_pipes);
         use wgpu::TextureFormat as F;
 
         let dims1 = (ceil_div(p.width, 4), ceil_div(p.height, 4), ceil_div(p.depth, 4));
@@ -645,7 +649,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, world_layout, spec, &cam_buffer, (&l1.view, &l2.view))?;
+        let life = life::Life::new(gpu, renderer, &pipes.world_layout, Specialization(pipes.spec), &cam_buffer, (&l1.view, &l2.view))?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
