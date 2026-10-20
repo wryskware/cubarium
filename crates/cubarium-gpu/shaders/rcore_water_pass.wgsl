@@ -3,8 +3,8 @@
 // terrain visibility decode, `visTex` and `msKeys` they share): RC-WATER's water drawn from its
 // rastered surfaces (`mesh_water.wgsl`) instead of walked from the camera and refined 3x3.
 //
-// - `waterBuild` (whenever the water is uploaded): the quads of every face of the water volume
-//   open to air, one a cell face, for the raster.
+// - `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit` (for the chunks whose water changed):
+//   the quads of every face of the water volume open to air, one a cell face, for the raster.
 // - `waterShade` (every pixel, after the life passes): the samples the raster found water at,
 //   grouped by the face texel they met (each group shaded once, as terrain texels are): the
 //   volume walk from that entry to the sample's own terrain, the entry's surface terms (the
@@ -13,18 +13,36 @@
 //   where it is behind the surface and over it where it is in front.
 
 // --- the surface builder ---------------------------------------------------------------------
+//
+// WATER-SPEED (D3, R2): the quads live in chunks of MW_CHUNK x MW_CHUNK columns (full height),
+// each a range of one pool with its own draw (`mwArgs`, drawn by one multi-draw), so an edit
+// rebuilds only the chunks it touches and a chunk's faces are never cut short silently. A
+// build over the listed chunks (`mwBuildList`, `mwAlloc.chunks` of them) runs four kernels:
+// `waterPrep` (counts to 0), `waterCount` (each chunk's faces counted), `waterAlloc` (a chunk
+// whose faces outgrow its range takes a new one, half as big again, from the pool's tail; the
+// draw is what is stored) and `waterEmit` (the faces written). A pool too small adds what no
+// range held to `mwAlloc.overflow`; the host reads that back and grows the pool.
 
-struct MwHead {
-    vertices: atomic<u32>,   // the raster's indirect draw: six vertices a quad
-    instances: u32,
-    first: u32,
-    base: u32,
+const MW_CHUNK = 16;
+struct MwChunk {
+    offset: u32,             // its range of the pool
+    cap: u32,
+    count: atomic<u32>,      // counted faces (`waterCount`), then the write cursor (`waterEmit`)
+    needed: u32,             // the faces the last build counted
 }
-struct MwQuads {
-    head: MwHead,
-    quads: array<vec2<u32>>,
+struct MwAlloc {
+    tail: atomic<u32>,       // the pool's first unused quad
+    pool: u32,               // the pool's size, quads
+    overflow: atomic<u32>,   // faces no range held since the pool was last laid out
+    chunks: u32,             // chunks listed for this build
 }
-@group(2) @binding(29) var<storage, read_write> mwQuads: MwQuads;
+@group(2) @binding(29) var<storage, read_write> mwQuads: array<vec2<u32>>;
+@group(2) @binding(32) var<storage, read_write> mwChunks: array<MwChunk>;
+@group(2) @binding(33) var<storage, read_write> mwArgs: array<vec4<u32>>;
+@group(2) @binding(34) var<storage, read_write> mwAlloc: MwAlloc;
+@group(2) @binding(35) var<storage, read> mwBuildList: array<u32>;
+var<private> MW_EMIT: bool;
+var<private> MW_CH: u32;
 
 // RC-STREAM B's field cells (`rcWaterWalk`'s smooth branch marches them): falling water, a pool
 // cell under a fall above its water line, and dry open cells beside a fall.
@@ -54,19 +72,28 @@ fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
 }
 
 fn mwEmit(c: vec3<i32>, k: u32, lo: i32, hi: i32) {
-    let i = atomicAdd(&mwQuads.head.vertices, 6u) / 6u;
-    if (i >= arrayLength(&mwQuads.quads)) { return; }
+    let i = atomicAdd(&mwChunks[MW_CH].count, 1u);
+    if (!MW_EMIT || i >= mwChunks[MW_CH].cap) { return; }
+    let at = mwChunks[MW_CH].offset + i;
+    if (at >= arrayLength(&mwQuads)) { return; }
     let cell = u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
-    mwQuads.quads[i] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u));
+    mwQuads[at] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u));
 }
 
-// A workgroup a 4^3 brick: one without water (for B, without water in it or a face neighbour)
-// holds no box.
-@compute @workgroup_size(4, 4, 4)
-fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
+// A workgroup a 4^3 brick of a listed chunk (x: the list's chunks, MW_CHUNK / 4 bricks each;
+// y: the bricks up to the cut; z: the chunk's rows of bricks): one without water (for B,
+// without water in it or a face neighbour) holds no box.
+fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
     rcSetup();
+    let per = u32(MW_CHUNK / 4);
+    let li = wid.x / per;
+    if (li >= mwAlloc.chunks) { return; }
+    let ch = mwBuildList[li];
+    MW_CH = ch;
+    let nx = (u32(W) + u32(MW_CHUNK) - 1u) / u32(MW_CHUNK);
+    let b = vec3<i32>(i32((ch % nx) * per + wid.x % per), i32(wid.y), i32((ch / nx) * per + wid.z));
+    if (b.x * 4 >= W || b.z * 4 >= D) { return; }
     let look = rcStreamLook();
-    let b = vec3<i32>(wid);
     var wet = (textureLoad(brick1, b, 0).r & BIT_WATER) != 0u;
     if (!wet && look == SL_SMOOTH) {
         let dims = vec3<i32>(textureDimensions(brick1));
@@ -80,7 +107,7 @@ fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
         }
     }
     if (!wet) { return; }
-    let c = vec3<i32>(gid);
+    let c = b * 4 + vec3<i32>(lid);
     if (c.x >= W || c.y >= TOP || c.z >= D) { return; }
     let rows = mwBoxRows(c.x, c.y, c.z, look);
     if (rows == 0) { return; }
@@ -110,6 +137,49 @@ fn waterBuild(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
         let rn = mwBoxRows(c.x + e.x, c.y, nz, look);
         if (rn < rows) { mwEmit(c, k, rn, rows); }
     }
+}
+
+@compute @workgroup_size(64)
+fn waterPrep(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= mwAlloc.chunks) { return; }
+    atomicStore(&mwChunks[mwBuildList[gid.x]].count, 0u);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn waterCount(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    MW_EMIT = false;
+    mwBuild(wid, lid);
+}
+
+@compute @workgroup_size(64)
+fn waterAlloc(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= mwAlloc.chunks) { return; }
+    let ch = mwBuildList[gid.x];
+    let need = atomicLoad(&mwChunks[ch].count);
+    var off = mwChunks[ch].offset;
+    var cap = mwChunks[ch].cap;
+    if (need > cap) {
+        let want = (need + need / 2u + 63u) / 64u * 64u;
+        let at = atomicAdd(&mwAlloc.tail, want);
+        if (at + want <= mwAlloc.pool) {
+            off = at;
+            cap = want;
+        } else {
+            atomicAdd(&mwAlloc.overflow, need - cap);
+        }
+    }
+    mwChunks[ch].offset = off;
+    mwChunks[ch].cap = cap;
+    mwChunks[ch].needed = need;
+    atomicStore(&mwChunks[ch].count, 0u);
+    // The draw: what the range holds.
+    mwArgs[ch] = vec4(min(need, cap) * 6u, 1u, off * 6u, 0u);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn waterEmit(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    MW_EMIT = true;
+    mwBuild(wid, lid);
 }
 
 // --- the shade ---------------------------------------------------------------------------------

@@ -3,8 +3,8 @@
 // (`mesh_raster.wgsl`), so water edges take the raster's coverage and each pixel's water is
 // walked from where the raster met it rather than from the camera.
 //
-// The quads come from the GPU (`rcore_water_pass.wgsl`'s `waterBuild`, rebuilt whenever the
-// water is uploaded): every face of RC-WATER's water volume open to air (each wet open cell a
+// The quads come from the GPU (`rcore_water_pass.wgsl`'s build, rebuilt for the chunks of
+// 16 x 16 columns the water changed in): every face of RC-WATER's water volume open to air (each wet open cell a
 // box from its floor to its fill rows, or as the falling-water look draws it), one quad a cell
 // face, pulled from a storage buffer by the vertex index. Drawn into a multisampled visibility
 // image depth-tested against the terrain: the mesh primary's own depth buffer, or (the ray
@@ -29,14 +29,10 @@ struct Lap {
 }
 @group(1) @binding(0) var<uniform> lapU: Lap;
 
-// The builder's quads: the head is the draw's indirect arguments (six vertices a quad).
-// A quad: the cell (x | y << 12 | z << 21) and k | lo << 3 | hi << 8 (its rows of S: a side's
-// span over the cell's floor, a top's height).
-struct WaterQuads {
-    head: vec4<u32>,
-    quads: array<vec2<u32>>,
-}
-@group(2) @binding(0) var<storage, read> wq: WaterQuads;
+// The builder's quads (a pool of chunk ranges, each chunk a draw whose first vertex is its
+// range's: six vertices a quad). A quad: the cell (x | y << 12 | z << 21) and
+// k | lo << 3 | hi << 8 (its rows of S: a side's span over the cell's floor, a top's height).
+@group(2) @binding(0) var<storage, read> wq: array<vec2<u32>>;
 // The ray primary's view depth (voxels): water behind it is hidden.
 @group(2) @binding(1) var coreDepth: texture_2d<f32>;
 struct WaterK {
@@ -64,12 +60,12 @@ fn vs(@builtin(vertex_index) vi: u32) -> WOut {
     o.p = vec3(0.0);
     o.q = vec2(0u);
     let qi = vi / 6u;
-    // Past the buffer (the builder ran out of room): a degenerate triangle, drawn nowhere.
-    if (qi >= arrayLength(&wq.quads)) {
+    // Past the pool (never drawn: a draw is what its range holds): a degenerate triangle.
+    if (qi >= arrayLength(&wq)) {
         o.pos = vec4(0.0, 0.0, -2.0, 1.0);
         return o;
     }
-    let q = wq.quads[qi];
+    let q = wq[qi];
     var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
     let uv = corners[vi % 6u];
     let c = mwCellOf(q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);

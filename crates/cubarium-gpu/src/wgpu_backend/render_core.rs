@@ -990,9 +990,10 @@ impl RenderCore {
         match self.tile_regions(tiles) {
             Some(regions) => {
                 self.mesh_stale_under(Some(tiles));
-                // WATER-RASTER: the water's surfaces are rebuilt over the new cells.
+                // WATER-RASTER: the water's surfaces are rebuilt over the new cells (the
+                // chunks they touch, WATER-SPEED).
                 if !regions.is_empty() {
-                    self.water_layer.mark_stale();
+                    self.water_layer.mark_tiles(tiles);
                 }
                 self.patch(gpu, &regions)
             }
@@ -1281,6 +1282,17 @@ impl RenderCore {
     /// The water's quads the last build wrote, and the room it has (a read-back: captures).
     pub fn water_quads(&self, gpu: &Gpu) -> Result<(u32, u32)> {
         self.water_layer.quads(gpu)
+    }
+
+    /// Every water quad the chunks' draws take, what the builds counted and whether any face
+    /// found no room (a read-back: tests).
+    pub fn water_stored(&self, gpu: &Gpu) -> Result<super::mesh_core::water::WaterStored> {
+        self.water_layer.stored(gpu)
+    }
+
+    /// The water chunks (16 x 16 columns each) the last frame's build rebuilt.
+    pub fn water_built_chunks(&self) -> u32 {
+        self.water_layer.last_built()
     }
 
     /// What the sky passes draw from the next frame on ([`sky`]).
@@ -1867,7 +1879,9 @@ impl RenderCore {
             Some(regions) => {
                 self.mesh_stale_under(tiles);
                 if !regions.is_empty() {
-                    self.water_layer.mark_stale();
+                    if let Some(t) = tiles {
+                        self.water_layer.mark_tiles(t);
+                    }
                 }
                 self.encode_patch(gpu, encoder, &regions)
             }
