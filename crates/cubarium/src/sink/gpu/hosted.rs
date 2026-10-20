@@ -67,6 +67,10 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
 #[path = "free_cam.rs"]
 pub mod free_cam;
 use free_cam::{FreeRig, SurfaceHit};
+/// RCG-TESTS: the free camera's independent checks (no GPU).
+#[cfg(test)]
+#[path = "hosted_free_tests.rs"]
+mod free_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
