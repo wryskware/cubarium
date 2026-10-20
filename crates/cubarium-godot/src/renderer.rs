@@ -252,7 +252,24 @@ impl WorldRenderer {
             other => return GString::from(format!("no edge rules \"{other}\" (fixed, facing, off)").as_str()),
         };
         if let Some(h) = &self.hosted {
-            h.free_set_look(CoreLook { edges: e, ..CoreLook::default() });
+            h.free_edit_look(|l| *l = CoreLook { edges: e, ..*l });
+        }
+        GString::new()
+    }
+
+    /// What finds each pixel's surface: "mesh" (the chunk meshes at 4x MSAA, the default),
+    /// "mesh8" (at 8x) or "ray" (the ray core, the reference). Returns "" or why not.
+    #[func]
+    fn free_set_primary(&self, primary: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{MESH_4X, Primary};
+        let p = match primary.to_string().as_str() {
+            "mesh" => MESH_4X,
+            "mesh8" => Primary::Mesh { samples: 8 },
+            "ray" => Primary::Ray,
+            other => return GString::from(format!("no primary \"{other}\" (mesh, mesh8, ray)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.free_edit_look(|l| l.primary = p);
         }
         GString::new()
     }

@@ -15,6 +15,11 @@
 // ray passes a 4^3 brick holding water before the main texel (`msWaterNear`), so the core's
 // water pass walks that pixel's centre ray to the raster's depth. The alphas are the ray's:
 // the centre's 1 where it met terrain, the final colour's the share of samples that did.
+//
+// MESH-GLYPHS: a sample the raster marked stamped (its w's bit 4) is a stamped plant or
+// animal cell's face texel, shaded as the ray primary shades one (`rcGlyphFace`, kind
+// KIND_STAMPED in the surface); the surface's w carries the light an emitter texel sends the
+// bloom (RC_EMIT) beside the wet flag, as the ray primary's does.
 
 @group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
 
@@ -22,6 +27,7 @@ struct MsHit {
     c: vec3<i32>,    // the cell, x unwrapped (on its lap)
     n: vec3<i32>,
     p: vec3<f32>,    // the sample's point on the face
+    kind: u32,       // KIND_TERRAIN or KIND_STAMPED
 }
 
 fn msNormalOf(k: i32) -> vec3<i32> {
@@ -40,6 +46,7 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     let lap = i32(v.w >> 8u) - 128;
     var h: MsHit;
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
+    h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 16u) != 0u);
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;
@@ -47,8 +54,8 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     let fu = (f32(v.z & 0xFFu) + 0.5) / 256.0;
     let fv = (f32(v.z >> 8u) + 0.5) / 256.0;
     // A sample a rounding error past its quad's edge can name the open cell beside it: step
-    // back onto the terrain.
-    if (!solidV(at(h.c.x, h.c.y, h.c.z))) {
+    // back onto the terrain. (The raster has done so for a stamped cell's.)
+    if (h.kind == KIND_TERRAIN && !solidV(at(h.c.x, h.c.y, h.c.z))) {
         var e = vec3(0);
         e[ua] = 1;
         var f = vec3(0);
@@ -70,9 +77,20 @@ fn msCell(c: vec3<i32>) -> u32 {
     return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
 }
 
+// A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).
+fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
+    if (h.kind == KIND_TERRAIN) { return rcSolidFace(h.c, h.n, v, f, d); }
+    var s: Shade;
+    s.bands = 0u;
+    var rgb = vec3(0.0);
+    rcGlyphFace(h.c, h.n, v, f, &rgb);
+    s.rgb = rgb;
+    return s;
+}
+
 const MS_MAX = 8;
 
-// The pixels whose samples met more than one terrain texel, for the `extra` pass (whose
+// The pixels whose samples met more than one texel, for the `extra` pass (whose
 // indirect arguments are the head, as `rcore_post.wgsl`'s list).
 struct MsHead {
     groups: atomic<u32>,
@@ -114,7 +132,7 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
         }
         let h = msDecode(v);
         let f = rcFrame(h.c, h.n, h.p);
-        let key = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u));
+        let key = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
         var found = -1;
         for (var i = 0; i < g.known; i++) {
             if (all(g.keys[i] == key)) { found = i; }
@@ -190,16 +208,18 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
     var sum = vec3(0.0);
+    RC_EMIT = vec3(0.0);
     if (g.best >= 0) {
         let h = msDecode(textureLoad(visTex, p, g.first[g.best]));
         let f = rcFrame(h.c, h.n, h.p);
         let v = at(h.c.x, h.c.y, h.c.z);
         depth = msDepth(h.p);
         RC_DEPTH = depth;
-        let sh = rcSolidFace(h.c, h.n, v, f, d);
+        let sh = msShade(h, v, f, d);
         rgb = sh.rgb;
         sum = rgb * f32(g.count[g.best]);
-        key = vec2(g.keys[g.best].x, g.keys[g.best].y | (KIND_TERRAIN << 11u) | (u32(matOf(v)) << 13u) | (sh.bands << 15u));
+        key = g.keys[g.best];
+        if (h.kind == KIND_TERRAIN) { key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u); }
     }
     if (g.sky > 0) {
         let sky = rcSkyDir(d);
@@ -214,7 +234,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // visits the brick it stops in), or to the sky's reach.
     let q = vec2<f32>(gid.xy) + 0.5;
     let wet = msWaterNear(rcRayO(q), d, rcTOf(depth, d) + 0.05);
-    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), select(0u, 0xFF000000u, wet)));
+    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), select(0.0, 1.0, wet)));
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y & KEY_TEXEL);
     if (g.known > 1) {
         let i = atomicAdd(&msList.head.count, 1u);
@@ -242,7 +263,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (found) {
             c = textureLoad(centreColour, p, 0).rgb;
         } else {
-            let want = vec2(g.keys[i].x, g.keys[i].y | (KIND_TERRAIN << 11u));
+            let want = g.keys[i];
             for (var j = -1; j <= 1 && !found; j++) {
                 for (var k = -1; k <= 1 && !found; k++) {
                     let q = clamp(p + vec2(k, j), vec2(0), size - 1);
@@ -257,7 +278,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             let h = msDecode(textureLoad(visTex, p, g.first[i]));
             let f = rcFrame(h.c, h.n, h.p);
             RC_DEPTH = msDepth(h.p);
-            c = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
+            c = msShade(h, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
         }
         sum += c * f32(g.count[i]);
     }

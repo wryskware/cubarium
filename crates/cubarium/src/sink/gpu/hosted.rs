@@ -1651,7 +1651,8 @@ impl Hosted {
                     c.free = Some(FreeState {
                         rig: None,
                         size: self.shared.options.screen,
-                        look: CoreLook::default(),
+                        // MESH-GLYPHS: the mesh primary at 4x; `free_edit_look` switches back to Ray.
+                        look: CoreLook::app(),
                         perspective: true,
                         pointer: None,
                         follow: None,
@@ -1771,6 +1772,12 @@ impl Hosted {
     /// How the core draws (edge rules, antialiasing).
     pub fn free_set_look(&self, look: CoreLook) {
         self.with_free(|fs| fs.look = look);
+    }
+
+    /// Change part of how the core draws, keeping the rest (the primary, say:
+    /// `|l| l.primary = Primary::Ray`).
+    pub fn free_edit_look(&self, f: impl FnOnce(&mut CoreLook)) {
+        self.with_free(|fs| f(&mut fs.look));
     }
 
     /// Keep animal `id` at the focus, easing (`None`: stop).

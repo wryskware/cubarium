@@ -7,12 +7,21 @@
 //   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
-//   w:    1 (met terrain; 0 is sky) | k << 1 (the core's face numbering) | (lap + 128) << 8
+//   w:    1 (met terrain; 0 is sky) | k << 1 (the core's face numbering) | 16 (a stamped
+//         cell's face, MESH-GLYPHS) | (lap + 128) << 8
 // Depth is reversed (1 near, 0 far) for float precision over the long perspective rays.
+//
+// MESH-GLYPHS: the stamped cells' quads (their face k | 8, `mesher.rs`'s GLYPH_FACE) draw
+// with `fsGlyph`, compiled after `voxel.wgsl` and `rcore.wgsl` (the text from GLYPH_PASS on),
+// with this file's two groups moved to group 3 so the world can be group 0: a sample is
+// kept only where the core's walk would stop on that texel (`rcGlyphOpaque`; the plant
+// pass's dry cells and soft marks are open), so a hole shows what lies behind it, as the
+// walk's next cell.
 
 struct RasterCam {
     vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
     info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
+    opts: vec4<u32>,     // x: the plant pass draws the dry plant cells (bit 0)
 }
 @group(0) @binding(0) var<uniform> rc: RasterCam;
 
@@ -43,7 +52,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) k: u32) -> VOut {
 }
 
 fn msNormal(k: u32) -> vec3<i32> {
-    switch k {
+    switch k & 7u {
         case 0u: { return vec3(0, 0, -1); }
         case 1u: { return vec3(0, 1, 0); }
         case 2u: { return vec3(0, 0, 1); }
@@ -53,24 +62,86 @@ fn msNormal(k: u32) -> vec3<i32> {
     }
 }
 
-@fragment
-fn fs(i: VOut) -> @location(0) vec4<u32> {
-    let n = msNormal(i.k);
-    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
-    let ua = (a + 1) % 3;
-    let va = (a + 2) % 3;
-    let W = i32(rc.info.x);
+// The cell a sample's face belongs to (x on its lap), and the axes along the face.
+struct MrSample {
+    c: vec3<i32>,
+    n: vec3<i32>,
+    ua: i32,
+    va: i32,
+}
+
+fn mrSample(i: VOut) -> MrSample {
+    var s: MrSample;
+    s.n = msNormal(i.k);
+    let a = select(select(2, 1, s.n.y != 0), 0, s.n.x != 0);
+    s.ua = (a + 1) % 3;
+    s.va = (a + 2) % 3;
+    let ring = i32(rc.info.x);
     let lap = i32(lapU.lap.x);
     var c = vec3<i32>(floor(i.p));
-    c[a] = i32(round(i.p[a])) - select(0, 1, n[a] > 0);
-    if (SLICED && c.y >= i32(rc.info.y)) { discard; }
+    c[a] = i32(round(i.p[a])) - select(0, 1, s.n[a] > 0);
     // A sample on a quad's outer edge stays in the quad's cells.
-    let lo = vec3(lap * W, 0, 0);
-    let hi = vec3(lap * W + W - 1, i32(rc.info.z) - 1, i32(rc.info.w) - 1);
-    c = clamp(c, lo, hi);
-    let fu = clamp(i.p[ua] - f32(c[ua]), 0.0, 0.999);
-    let fv = clamp(i.p[va] - f32(c[va]), 0.0, 0.999);
-    let cell = u32(c.x - lap * W) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+    let lo = vec3(lap * ring, 0, 0);
+    let hi = vec3(lap * ring + ring - 1, i32(rc.info.z) - 1, i32(rc.info.w) - 1);
+    s.c = clamp(c, lo, hi);
+    return s;
+}
+
+fn mrVis(i: VOut, s: MrSample, glyph: bool) -> vec4<u32> {
+    let ring = i32(rc.info.x);
+    let lap = i32(lapU.lap.x);
+    let fu = clamp(i.p[s.ua] - f32(s.c[s.ua]), 0.0, 0.999);
+    let fv = clamp(i.p[s.va] - f32(s.c[s.va]), 0.0, 0.999);
+    let cell = u32(s.c.x - lap * ring) | (u32(s.c.y) << 12u) | (u32(s.c.z) << 21u);
     let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
-    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | (i.k << 1u) | (u32(lap + 128) << 8u));
+    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | ((i.k & 7u) << 1u) | select(0u, 16u, glyph) | (u32(lap + 128) << 8u));
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<u32> {
+    let s = mrSample(i);
+    if (SLICED && s.c.y >= i32(rc.info.y)) { discard; }
+    return mrVis(i, s, false);
+}
+
+// GLYPH_PASS (the stamped cells' fragment, compiled after the core's library)
+
+// Whether cell `c` holds a stamped cell's faces (`mesher.rs`'s class: not terrain, a part the
+// core draws as a glyph). Whether the walk stops there is `fsGlyph`'s test after.
+fn mrGlyphCell(c: vec3<i32>) -> bool {
+    if (c.y < 0 || c.y >= H || c.z < 0 || c.z >= D) { return false; }
+    let v = at(c.x, c.y, c.z);
+    return !solidV(v) && drawnCell(partOf(v));
+}
+
+@fragment
+fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
+    setWorld();
+    TOP = clamp(i32(rc.info.y), 1, H);
+    STAMPED = true;
+    PLANTS_PASSED = (rc.opts.x & 1u) != 0u;
+    var s = mrSample(i);
+    if (SLICED && s.c.y >= TOP) { discard; }
+    // A sample a rounding error past its quad's edge can name the cell beside it: step back
+    // onto the stamped one (as `mesh_shade.wgsl`'s msDecode does for terrain).
+    if (!mrGlyphCell(s.c)) {
+        var e = vec3(0);
+        e[s.ua] = 1;
+        var f = vec3(0);
+        f[s.va] = 1;
+        let fu = i.p[s.ua] - f32(s.c[s.ua]);
+        let fv = i.p[s.va] - f32(s.c[s.va]);
+        if (fu < 0.05 && mrGlyphCell(s.c - e)) { s.c -= e; }
+        else if (fu > 0.95 && mrGlyphCell(s.c + e)) { s.c += e; }
+        else if (fv < 0.05 && mrGlyphCell(s.c - f)) { s.c -= f; }
+        else if (fv > 0.95 && mrGlyphCell(s.c + f)) { s.c += f; }
+        else { discard; }
+    }
+    // The walk passes a soft mark and a cell the plant pass draws (`rcFirst`), and a hole in
+    // the glyph (`rcProbeAt`).
+    let v = at(s.c.x, s.c.y, s.c.z);
+    if (softMark(v) || rcPassed(v)) { discard; }
+    let face = rcFrame(s.c, s.n, i.p);
+    if (!rcGlyphOpaque(s.c, s.n, v, face)) { discard; }
+    return mrVis(i, s, true);
 }

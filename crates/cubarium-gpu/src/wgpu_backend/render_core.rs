@@ -88,11 +88,12 @@ pub enum Primary {
     /// reference.
     #[default]
     Ray,
-    /// The terrain's chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8)
-    /// a pixel, each distinct face texel shaded once and the pixel their coverage-weighted
-    /// mean. Draws terrain alone: the volume's stamped cells are not meshed yet
-    /// (MESH-GLYPHS). Water is the interim: the water pass walks each centre ray to the
-    /// raster's depth, and its 3x3 refine runs over the flag list as on `Ray`.
+    /// The chunk meshes ([`super::mesh_core`]) rastered with `samples` (1, 4 or 8) a pixel,
+    /// each distinct face texel shaded once and the pixel their coverage-weighted mean. The
+    /// terrain and (MESH-GLYPHS) the volume's stamped cells, each sample of a stamped cell's
+    /// face kept where its glyph is opaque, as the ray's walk stops. Water is the interim: the
+    /// water pass walks each centre ray to the raster's depth, and its 3x3 refine runs over
+    /// the flag list as on `Ray`. The app's pick ([`CoreLook::app`]).
     Mesh { samples: u32 },
 }
 
@@ -154,6 +155,19 @@ impl StreamLook {
             Self::NoEdges => 1,
             Self::Smooth => 2,
             Self::Sheet => 3,
+        }
+    }
+}
+
+impl CoreLook {
+    /// What the app's free camera draws with (MESH-GLYPHS, `design/render-architecture-2026-10-20.md`
+    /// §1.1): the default look on the mesh primary at 4x ([`MESH_4X`]). The ray primary stays
+    /// one switch away (`primary: Primary::Ray`) and is the reference for tests and captures,
+    /// which keep [`CoreLook::default`].
+    pub fn app() -> Self {
+        Self {
+            primary: MESH_4X,
+            ..Self::default()
         }
     }
 }
@@ -1035,6 +1049,28 @@ impl RenderCore {
         Ok(())
     }
 
+    /// MESH-GLYPHS: the meshes built from, or brought up to, `cells` (the CPU-side cells the
+    /// volume was uploaded from, its texture order: the sink's pack master), so the next mesh
+    /// frame reads nothing back. What changed since the bricks last did ([`Self::update_tiles`]'s
+    /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
+    /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
+    pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
+        let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
+        if self.mesh.is_none() {
+            let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+            self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, self.mesh_pipes.clone(), Some(cells))?);
+            self.mesh_stale = MeshStale::Fresh;
+            return Ok(None);
+        }
+        let mesh = self.mesh.as_mut().unwrap();
+        let remesh = match std::mem::take(&mut self.mesh_stale) {
+            MeshStale::Fresh => super::mesh_core::Remesh::default(),
+            MeshStale::Tiles(tiles) => mesh.sync(gpu, cells, Some(&tiles))?,
+            MeshStale::All => mesh.sync(gpu, cells, None)?,
+        };
+        Ok(Some(remesh))
+    }
+
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
@@ -1282,7 +1318,8 @@ impl RenderCore {
                 2 => stamp(e, 12),
                 _ => {}
             };
-            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, &inner)?;
+            let glyphs = look.stamped.then_some(passed);
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);

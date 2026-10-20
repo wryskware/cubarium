@@ -587,7 +587,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let (core, _) = self.core.as_mut().unwrap();
+        // MESH-GLYPHS: the mesh primary's meshes from the pack's own cells (what the volume was
+        // uploaded from), so no frame or edit reads the volume back.
+        if matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. }) {
+            core.sync_meshes(&self.gpu, &self.renderer, &self.packer.delta.master)?;
+        }
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// The CPU-side cells the volume is uploaded from (the pack's master, the volume's
+    /// texture order): what a render core's meshes are built from
+    /// ([`cubarium_gpu::wgpu_backend::render_core::RenderCore::sync_meshes`]).
+    pub fn cells(&self) -> &[VoxelTexel] {
+        &self.packer.delta.master
     }
 
     /// Whether this sink's render core is built (its first free frame has been drawn).
