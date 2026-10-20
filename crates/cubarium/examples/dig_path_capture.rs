@@ -222,7 +222,7 @@ fn main() -> Result<()> {
     }
     note(&mut log, format!("warm in {:.1} s; sun traced {:?}", t.elapsed().as_secs_f64(), live.free_core_state().map(|s| s.0)));
     let mut tsv = String::from(
-        "arm\tworld\tdig\tside\tcells\tbricks\tpatched\tterrain_ms\tpack_ms\tsubmit_ms\ttiles\tterrain_change\tremesh_chunks\tremesh_mesh_ms\tremesh_upload_ms\tsteady_ms\tdig_ms\tdig_gpu_ms\tafter_ms\tsky_s\tsky_cells\tpx_mesh\tpx_ray\tpx_mesh_cut\tpx_ray_cut\n",
+        "arm\tworld\tdig\tside\tcells\tbricks\tpatched\tterrain_ms\tpack_ms\tsubmit_ms\ttiles\tterrain_change\tremesh_chunks\tremesh_mesh_ms\tremesh_upload_ms\tsteady_ms\tdig_ms\tdig_gpu_ms\tafter_ms\tsky_s\tuploaded_bytes\tsky_cells\tpx_mesh\tpx_ray\tpx_mesh_cut\tpx_ray_cut\n",
     );
     let n = SIDES.len() as u32;
     // `DIG_PROBE_SIDES=16,24`: only these pits (at their usual places).
@@ -264,6 +264,9 @@ fn main() -> Result<()> {
         frame(&mut live, &mut flight, &cut, mesh, size, false)?;
         let cut_steady = frame(&mut live, &mut flight, &cut, mesh, size, false)?.1;
         let cells = edits.len();
+        // SKY-PLANES: image bytes the frames upload from the dig to the comparison (the dig's
+        // bricks, roof, sky plane and whatever else moved).
+        let up0 = live.renderer_parts().1.upload_totals().0;
         sim.world_mut().apply_batch(&edits);
         let (pack_ms, sky_s, tp) = stage_snap(&mut live, &mut copier, &mut snap, &sim, clock)?;
         let (sub, dig_ms, dig_gpu) = frame(&mut live, &mut flight, &uncut, mesh, size, true)?;
@@ -280,6 +283,7 @@ fn main() -> Result<()> {
             // The first carries any pack staged since the dig frame (the sky plane's).
             mine.push(live.free_frame(v, l, size, i == 0)?.rgba);
         }
+        let uploaded = live.renderer_parts().1.upload_totals().0 - up0;
         let views = [(&uncut, mesh), (&uncut, ray), (&cut, mesh), (&cut, ray)];
         let mut px = vec![usize::MAX; 4];
         if !no_sky_wait() && std::env::var_os("DIG_PROBE_NO_FRESH").is_none() {
@@ -303,12 +307,12 @@ fn main() -> Result<()> {
         };
         let (sm, am) = (med(steady), med(after));
         note(&mut log, format!(
-            "dig {k} ({side}^3 pit at x {x0}, z {z0}, top {sy}): {cells} cells; terrain {} over {} bricks ({} cells changed) {:.2} ms; pack {pack_ms:.2} ms; sky plane in {sky_s:.1} s; submit {:.2} ms (tiles {:?}, terrain change {:?}, remesh {} chunks {:.2}+{:.2} ms); frames steady {sm:.2} / dig {dig_ms:.2} (GPU {dig_gpu:.2}) / after {am:.2} ms; cut frames steady {cut_steady:.2} / after the dig {cut_dig:.2} ms, sky cells cast {} ({} partial so far); px off vs fresh: mesh {}, ray {}, mesh cut {}, ray cut {}",
-            if tp.patched { "patched" } else { "packed whole" }, tp.bricks, tp.cells, tp.ms, sub.wall_ms, sub.tiles, sub.terrain,
+            "dig {k} ({side}^3 pit at x {x0}, z {z0}, top {sy}): {cells} cells; terrain {} over {} bricks ({} cells changed) {:.2} ms; pack {pack_ms:.2} ms; sky plane in {sky_s:.1} s; uploaded {:.2} MB; submit {:.2} ms (tiles {:?}, terrain change {:?}, remesh {} chunks {:.2}+{:.2} ms); frames steady {sm:.2} / dig {dig_ms:.2} (GPU {dig_gpu:.2}) / after {am:.2} ms; cut frames steady {cut_steady:.2} / after the dig {cut_dig:.2} ms, sky cells cast {} ({} partial so far); px off vs fresh: mesh {}, ray {}, mesh cut {}, ray cut {}",
+            if tp.patched { "patched" } else { "packed whole" }, tp.bricks, tp.cells, tp.ms, uploaded as f64 / 1e6, sub.wall_ms, sub.tiles, sub.terrain,
             r.chunks, r.mesh_ms, r.upload_ms, cut_sky.0, cut_sky.1, px[0], px[1], px[2], px[3]
         ));
         tsv.push_str(&format!(
-            "{arm}\t{w}x{h}x{d}\t{k}\t{side}\t{cells}\t{}\t{}\t{:.3}\t{pack_ms:.3}\t{:.3}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{sm:.3}\t{dig_ms:.3}\t{dig_gpu:.3}\t{am:.3}\t{sky_s:.2}\t{}\t{}\t{}\t{}\t{}\n",
+            "{arm}\t{w}x{h}x{d}\t{k}\t{side}\t{cells}\t{}\t{}\t{:.3}\t{pack_ms:.3}\t{:.3}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{sm:.3}\t{dig_ms:.3}\t{dig_gpu:.3}\t{am:.3}\t{sky_s:.2}\t{uploaded}\t{}\t{}\t{}\t{}\t{}\n",
             tp.bricks, tp.patched, tp.ms, sub.wall_ms, sub.tiles.map_or(-1, |t| t as i64), sub.terrain.0, r.chunks, r.mesh_ms, r.upload_ms, cut_sky.0, px[0], px[1], px[2], px[3]
         ));
         cubarium_gpu::target::write_png(&out.join("panels").join(format!("{arm}-dig{k}-mesh.png")), size.0, size.1, &mine[0])?;

@@ -8,7 +8,10 @@ use crate::{Config, Ledger, Material};
 /// cosine weighting of a hemispherical integral sampled at two rings. Written out
 /// rather than computed so the table is exactly symmetric under negating `dx`: an `x`
 /// reflection of a fixture reflects its sky visibility exactly.
-const RAY_FAN: [(f64, f64, f64, f64); 17] = [
+///
+/// Public so a reader that casts the same fan elsewhere (the lit tier's GPU sky bake,
+/// `crates/cubarium/src/sink/gpu/light.rs`) marches exactly these rays.
+pub const RAY_FAN: [(f64, f64, f64, f64); 17] = [
     // Zenith.
     (0.0, 1.0, 0.0, 1.0),
     // Eight azimuths at 60 degrees of elevation, weight sin 60.
@@ -50,6 +53,10 @@ const RAY_FAN: [(f64, f64, f64, f64); 17] = [
     (0.0, 0.5, -0.8660254037844386, 0.5),
     (0.6123724356957946, 0.5, -0.6123724356957946, 0.5),
 ];
+
+/// The fan's march step, voxels: each ray of [`RAY_FAN`] samples the voxel at `t = k · RAY_STEP`
+/// along it, `k = 1, 2, …` ([`VoxelView::sky_visibility`]).
+pub const RAY_STEP: f64 = 0.25;
 
 /// A frontend or a test changes the world only through these. Every one of them takes
 /// effect at the moment [`World::apply`] is called, paused or not, and `apply` returns
@@ -793,7 +800,7 @@ impl<'a> VoxelView<'a> {
         if z >= c.depth || y + 1 >= c.height {
             return false;
         }
-        const STEP: f64 = 0.25;
+        const STEP: f64 = RAY_STEP;
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let first = rows.partition_point(|&r| r <= y);
         for &(dx, dy, dz, _) in RAY_FAN.iter() {
@@ -851,7 +858,7 @@ impl<'a> VoxelView<'a> {
     /// and the walk always ends.
     fn ray_escapes(&self, origin: (f64, f64, f64), dir: (f64, f64, f64)) -> bool {
         let c = self.config;
-        const STEP: f64 = 0.25;
+        const STEP: f64 = RAY_STEP;
         let limit = 8 * c.height as u64 + 8 * c.depth as u64 + 16;
         for k in 1..=limit {
             let t = STEP * k as f64;
