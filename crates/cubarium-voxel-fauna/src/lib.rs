@@ -183,6 +183,8 @@ mod flight;
 pub mod larva;
 #[cfg(test)]
 mod larva_tests;
+#[cfg(test)]
+mod near_tests;
 /// COLONY: the tree-guard colony, one anchored body per colony (`design/colony-plan-2026-10-18.md`).
 pub mod colony;
 #[cfg(test)]
