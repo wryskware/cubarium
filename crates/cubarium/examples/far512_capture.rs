@@ -5,7 +5,8 @@
 //!
 //! `far512_capture OUT CONFIG SAVE wide|w512 [W H]`
 //!
-//! Views: `wide` (640x128x96): d-overview at the lake (the control), e-far (the strip across);
+//! Views: `wide` (640x128x96): d-overview (the control), e-far (the strip across), c-close-up
+//! (a near control, at an animal among plants);
 //! `w512` (512x128x512): w512-far (the world across). Per view:
 //! - GPU times (median of 5 after 2), every pass, the terrain alone and the whole look;
 //! - one counted frame of the whole look (`RenderCore::set_counting`): texels shaded, reused,
@@ -65,6 +66,11 @@ fn compare(a: &[u8], b: &[u8]) -> (f64, u8, u8) {
     (sum as f64 / n.max(1) as f64, p99.unwrap_or(255) as u8, max as u8)
 }
 
+/// Pixels whose largest channel differs at all.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p[..3] != q[..3]).count()
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
@@ -113,6 +119,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         raster: med(&|t| t.raster),
         shade: med(&|t| t.shade),
         extra: med(&|t| t.extra),
+        extra_plan: med(&|t| t.extra_plan),
+        extra_jobs: med(&|t| t.extra_jobs),
         water: med(&|t| t.water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
@@ -132,12 +140,14 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 
 fn times(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2}, motion {:.2}] + water {:.2} + plants {:.2} [vis {:.2}, shade {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
+        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2} (plan {:.2}, jobs {:.2}), motion {:.2}] + water {:.2} + plants {:.2} [vis {:.2}, shade {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
         t.frame(),
         t.primary,
         t.raster,
         t.shade,
         t.extra,
+        t.extra_plan,
+        t.extra_jobs,
         t.primary - t.raster - t.shade - t.extra,
         t.water,
         t.plants,
@@ -162,11 +172,11 @@ fn counts(c: &WorkCounts) -> Vec<String> {
             c.other, c.other_stamped, c.reused, c.shaded, c.fallback, c.borrowed, c.capped_px
         ),
         format!(
-            "    extra suns ({sun}): {} in full shades, {} cap probes ({} of them for a texel then shaded in full, {} reused by it)",
-            c.extra_suns, c.probes, c.probes_lost, c.probes_reused
+            "    extra suns ({sun}): {} in full shades, {} cap probes ({} of them for a texel then shaded in full); {} of the full shades in the split's job pass",
+            c.extra_suns, c.probes, c.probes_lost, c.jobs
         ),
         format!(
-            "    plants: {} cells x {} laps = {} instances; visibility {} fragments run, {} written; shade {} pixels with samples ({} shown), {} samples ({} behind the terrain), {} texels shaded, {} sun queries (march)",
+            "    plants: {} cells x {} laps = {} instances; visibility {} fragments run, {} written; shade {} pixels with samples ({} shown), {} samples ({} behind the terrain), {} texels shaded, {} sun queries ({sun})",
             l.plant_cells, l.plant_laps, l.plant_instances, c.plant_frags, c.plant_written, c.plant_pixels, c.plant_shown, c.plant_samples, c.plant_hidden, c.plant_texels, c.plant_suns
         ),
         format!(
@@ -198,6 +208,69 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
         run.note(format!("  counted frame (its picture against the timed one: mean {mean:.4}, max {max}):"));
         for line in counts(&c) {
             run.note(line);
+        }
+    }
+    {
+        // The extra pass in one, as before FAR-512's split.
+        core.set_split_extra(false);
+        let (one, ot) = steady(core, sink, &v, app, size)?;
+        core.set_split_extra(true);
+        let (mean, p99, max) = compare(&mesh, &one);
+        run.note(format!(
+            "  extra split vs one pass: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; extra {:.2} vs {:.2} ms (frame {:.2} vs {:.2})",
+            differing(&mesh, &one),
+            mt.extra,
+            ot.extra,
+            mt.frame(),
+            ot.frame()
+        ));
+    }
+    {
+        // The plant shade in one, as before FAR-512's split.
+        core.set_split_plants(false);
+        let (one, ot) = steady(core, sink, &v, app, size)?;
+        core.set_split_plants(true);
+        let (mean, p99, max) = compare(&mesh, &one);
+        run.note(format!(
+            "  plant shade split vs one pass: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; plants {:.2} vs {:.2} ms (frame {:.2} vs {:.2})",
+            differing(&mesh, &one),
+            mt.plants,
+            ot.plants,
+            mt.frame(),
+            ot.frame()
+        ));
+    }
+    {
+        // Every animal tile on every lap, as before FAR-512's culling.
+        core.set_cull_figure_laps(false);
+        let (all, at) = steady(core, sink, &v, app, size)?;
+        core.set_cull_figure_laps(true);
+        let (mean, p99, max) = compare(&mesh, &all);
+        run.note(format!(
+            "  animal laps culled vs all: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; animals {:.2} vs {:.2} ms (frame {:.2} vs {:.2})",
+            differing(&mesh, &all),
+            mt.figures,
+            at.figures,
+            mt.frame(),
+            at.frame()
+        ));
+    }
+    if core.hardware_sun_drawn() {
+        // The plants' sun marched, as before FAR-512 (the terrain's still in hardware).
+        core.set_plant_hardware_sun(false);
+        let (marched, pt) = steady(core, sink, &v, app, size)?;
+        core.set_plant_hardware_sun(true);
+        let (mean, p99, max) = compare(&mesh, &marched);
+        run.note(format!(
+            "  plants' sun hardware vs marched: {} px differ, mean {mean:.4}, p99 {p99}, max {max}; plants {:.2} vs {:.2} ms (frame {:.2} vs {:.2})",
+            differing(&mesh, &marched),
+            mt.plants,
+            pt.plants,
+            mt.frame(),
+            pt.frame()
+        ));
+        if std::env::var_os("FAR_PANELS").is_some() {
+            run.png(&format!("{name}-plants-marched"), &format!("{name}  plants' sun MARCHED"), &marched)?;
         }
     }
     run.png(&format!("{name}-mesh"), &format!("{name}  MESH 4x, the app's look: {:.1} ms", mt.frame()), &mesh)?;
@@ -260,7 +333,8 @@ fn main() -> Result<()> {
     {
         let (gpu, renderer) = sink.renderer_parts();
         core.sync_meshes(gpu, renderer, sink.cells())?;
-        if gpu.ray_queries() {
+        // `FAR_SUN=march`: the march's sun everywhere (a study of the hardware's share).
+        if gpu.ray_queries() && std::env::var("FAR_SUN").map_or(true, |v| v != "march") {
             let pipes = RtxPipelines::build(gpu, core.mesh_pipelines())?;
             core.set_hardware_sun(gpu, pipes)?;
         } else {
@@ -289,6 +363,34 @@ fn main() -> Result<()> {
             // RC-LOD's: d-overview over the lake's side of the strip, e-far the strip across.
             view(&mut run, &sink, &mut core, "d-overview", &cam([116.0, 30.0, df * 0.5], 20.0, 55.0, 240.0), app)?;
             view(&mut run, &sink, &mut core, "e-far", &cam([116.0, 30.0, df * 0.5], 20.0, 45.0, 640.0), app)?;
+            // A near control: close up on the animal with the most plant stands within 3 m
+            // (the middle of the strip's depth), where the splits list few pixels.
+            let (fauna, flora) = (sim.fauna().view(), sim.flora().view());
+            let vm = cfg.sim.world.voxel_m;
+            let w = f64::from(p.width);
+            let mut best: Option<(usize, [f32; 3])> = None;
+            for an in fauna.animals {
+                let (ax, az) = (an.pose.x / vm, an.pose.z / vm);
+                if az < f64::from(p.depth) * 0.3 || az > f64::from(p.depth) * 0.75 {
+                    continue;
+                }
+                let near = flora
+                    .stands
+                    .iter()
+                    .filter(|s| {
+                        let dx = (f64::from(s.site.x) - ax).rem_euclid(w);
+                        let dx = dx.min(w - dx);
+                        let dz = f64::from(s.site.z) - az;
+                        dx * dx + dz * dz < (3.0 / vm) * (3.0 / vm)
+                    })
+                    .count();
+                if best.as_ref().is_none_or(|b| near > b.0) {
+                    best = Some((near, [ax as f32, (an.pose.y_m / vm) as f32 + 2.0, az as f32]));
+                }
+            }
+            if let Some((_, focus)) = best {
+                view(&mut run, &sink, &mut core, "c-close-up", &cam(focus, 25.0, 20.0, 40.0), app)?;
+            }
         }
         "w512" => {
             let far = wf.max(df) * 1.1;

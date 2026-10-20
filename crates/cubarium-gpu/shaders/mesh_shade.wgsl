@@ -90,6 +90,29 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 
 const MS_MAX = 8;
 
+// FAR-512: the extra pass split in three (`mesh_core::MeshCore::set_split_extra`): `extraPlan`
+// lists, per listed pixel, the texels its loop below would shade within the cap (the same
+// order, the same reuse), `extraJob` shades each of them on a thread of its own (a warp
+// shades one texel a thread, as `shade` does, instead of waiting on its slowest pixel's
+// loop), and `extra` takes their colours and classes where its loop would have shaded them.
+// The colours are the same computation's; the picture does not change. A pixel whose jobs
+// find no room (`msJobBase` 0) shades them itself, as before.
+// The head is the job pass's indirect arguments and the count; a job is first its listed
+// pixel's index << 3 | its texel's first sample (`x`), then its colour's bits and class.
+struct MsJobHead {
+    groups: atomic<u32>,
+    y: u32,
+    z: u32,
+    count: atomic<u32>,
+}
+struct MsJobs {
+    head: MsJobHead,
+    job: array<vec4<u32>>,
+}
+@group(2) @binding(15) var<storage, read_write> msJobs: MsJobs;
+// Per listed pixel: its first job + 1, or 0 (no jobs, or no room: shaded in `extra`).
+@group(2) @binding(18) var<storage, read_write> msJobBase: array<u32>;
+
 // The pixels whose samples met more than one texel, for the `extra` pass (whose
 // indirect arguments are the head, as `rcore_post.wgsl`'s list).
 struct MsHead {
@@ -128,6 +151,7 @@ const MS_N_PROBES_LOST = 11u;   // extra: a probed texel shaded in full after al
 const MS_N_EXTRA_SUNS = 12u;    // extra: sun queries inside the full shades
 const MS_N_OTHER_STAMPED = 13u; // extra: other texels that are stamped cells'
 const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probed sun
+const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made (of `MS_N_SHADED`)
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -262,6 +286,18 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
+fn msNeighbour(p: vec2<i32>, size: vec2<i32>, want: vec2<u32>) -> vec2<i32> {
+    for (var j = -1; j <= 1; j++) {
+        for (var k = -1; k <= 1; k++) {
+            let q = clamp(p + vec2(k, j), vec2(0), size - 1);
+            let m = msKeys[q.y * size.x + q.x];
+            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { return q; }
+        }
+    }
+    return vec2(-1);
+}
+
 // RC-LOD: the far-zoom cap on the extra pass (`mesh_core::ShadeCap`). `x`: the most distinct
 // texels a pixel shades (its main texel among them; 0: no cap); `y`: the cap holds where a face
 // texel spans fewer pixels than this at the main texel's depth. A capped pixel's other texels
@@ -373,21 +409,18 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             col[i] = textureLoad(centreColour, p, 0).rgb;
             cls[i] = msKeys[p.y * size.x + p.x].y >> 13u;
         } else {
-            let want = g.keys[i];
-            for (var j = -1; j <= 1 && !have[i]; j++) {
-                for (var k = -1; k <= 1 && !have[i]; k++) {
-                    let q = clamp(p + vec2(k, j), vec2(0), size - 1);
-                    let m = msKeys[q.y * size.x + q.x];
-                    if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) {
-                        col[i] = textureLoad(centreColour, q, 0).rgb;
-                        cls[i] = m.y >> 13u;
-                        have[i] = true;
-                        nReused += 1u;
-                    }
-                }
+            let q = msNeighbour(p, size, g.keys[i]);
+            if (q.x >= 0) {
+                col[i] = textureLoad(centreColour, q, 0).rgb;
+                cls[i] = msKeys[q.y * size.x + q.x].y >> 13u;
+                have[i] = true;
+                nReused += 1u;
             }
         }
     }
+    // FAR-512: the colours `extraJob` shaded for this pixel's texels within the cap.
+    let jobs = msJobBase[gid.x];
+    var nextJob = 0u;
     let cap = i32(msCap.x);
     var capped = false;
     if (cap > 0 && g.best >= 0) {
@@ -401,10 +434,20 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (!have[i] && (j < 0 || g.count[i] > g.count[j])) { j = i; }
         }
         if (j < 0) { break; }
+        let past = capped && shaded >= cap;
+        if (!past && jobs != 0u) {
+            let o = msJobs.job[jobs - 1u + nextJob];
+            nextJob += 1u;
+            col[j] = bitcast<vec3<f32>>(o.xyz);
+            cls[j] = o.w;
+            have[j] = true;
+            shaded++;
+            continue;
+        }
         let h = msDecode(textureLoad(visTex, p, g.first[j]));
         let f = rcFrame(h.c, h.n, h.p);
         let v = at(h.c.x, h.c.y, h.c.z);
-        if (capped && shaded >= cap) {
+        if (past) {
             // The nearest coloured texel of the same class on the same face plane (LOD-EDGES:
             // the sun's march only once a texel of its material and bands is there).
             let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
@@ -477,6 +520,76 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_SHADED, nShaded);
         msTally(MS_N_PROBES, nProbes);
         msTally(MS_N_PROBES_LOST, nLost);
+        msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+    }
+}
+
+// FAR-512: `extra`'s loop up to the cap, its shades listed as jobs instead of made.
+@compute @workgroup_size(64)
+fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= refineList.args.w) { return; }
+    let packed = refineList.px[gid.x];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let size = vec2<i32>(rcSize());
+    let g = msGroups(p);
+    var have: array<bool, MS_MAX>;
+    for (var i = 0; i < g.known; i++) {
+        have[i] = i == g.best || msNeighbour(p, size, g.keys[i]).x >= 0;
+    }
+    let cap = i32(msCap.x);
+    var capped = false;
+    if (cap > 0 && g.best >= 0) {
+        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+    }
+    var shaded = select(0, 1, g.best >= 0);
+    var firsts: array<u32, MS_MAX>;
+    var k = 0u;
+    for (var r = 0; r < g.known; r++) {
+        var j = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (!have[i] && (j < 0 || g.count[i] > g.count[j])) { j = i; }
+        }
+        if (j < 0 || (capped && shaded >= cap)) { break; }
+        firsts[k] = u32(g.first[j]);
+        k++;
+        have[j] = true;
+        shaded++;
+    }
+    var base = 0u;
+    if (k > 0u) {
+        let b = atomicAdd(&msJobs.head.count, k);
+        let grow = (b + k + 63u) / 64u - (b + 63u) / 64u;
+        if (grow > 0u) { atomicAdd(&msJobs.head.groups, grow); }
+        if (b + k <= arrayLength(&msJobs.job)) {
+            for (var q = 0u; q < k; q++) {
+                msJobs.job[b + q].x = (gid.x << 3u) | firsts[q];
+            }
+            base = b + 1u;
+        }
+    }
+    msJobBase[gid.x] = base;
+}
+
+// FAR-512: one listed texel shaded, as `extra`'s loop shades it.
+@compute @workgroup_size(64)
+fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
+    let job = msJobs.job[gid.x].x;
+    let packed = refineList.px[job >> 3u];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let d = msPixelRay(p);
+    let h = msDecode(textureLoad(visTex, p, i32(job & 7u)));
+    let f = rcFrame(h.c, h.n, h.p);
+    let v = at(h.c.x, h.c.y, h.c.z);
+    RC_DEPTH = msDepth(h.p);
+    RC_SUN = -1.0;
+    let sh = msShade(h, v, f, d);
+    msJobs.job[gid.x] = vec4(bitcast<vec3<u32>>(sh.rgb), msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u));
+    if (msCount.on != 0u) {
+        msTally(MS_N_JOBS, 1u);
+        msTally(MS_N_SHADED, 1u);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
     }
 }

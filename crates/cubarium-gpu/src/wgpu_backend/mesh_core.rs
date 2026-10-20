@@ -186,6 +186,7 @@ struct Targets {
     out_group: wgpu::BindGroup,
     extra_group: wgpu::BindGroup,
     list: wgpu::Buffer,
+    jobs: ExtraJobs,
     motion_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
 }
@@ -202,10 +203,56 @@ struct Attached {
     depth: Image,
     list: wgpu::Buffer,
     keys: wgpu::Buffer,
+    jobs: ExtraJobs,
     out_group: wgpu::BindGroup,
     extra_group: wgpu::BindGroup,
     motion_group: wgpu::BindGroup,
 }
+
+/// FAR-512: the split extra pass's jobs (`mesh_shade.wgsl` `extraPlan` / `extraJob`): the
+/// head (the job pass's indirect arguments and the count) and the jobs (then their colours and
+/// classes) in one buffer, and each listed pixel's first job. Room for 1.5 jobs a pixel (a
+/// pixel whose jobs find none shades them in `extra`, as before).
+struct ExtraJobs {
+    jobs: wgpu::Buffer,
+    base: wgpu::Buffer,
+    /// The head copied out for the job pass's indirect arguments (a dispatch may not read
+    /// its arguments from a buffer it writes).
+    args: wgpu::Buffer,
+}
+
+fn extra_jobs(gpu: &Gpu, size: (u32, u32)) -> ExtraJobs {
+    let px = u64::from(size.0) * u64::from(size.1);
+    let room = (px * 3).div_ceil(2).max(64);
+    let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
+        gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | extra,
+            mapped_at_creation: false,
+        })
+    };
+    ExtraJobs {
+        jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+        base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
+        args: gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh extra job arguments"),
+            size: 16,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    }
+}
+
+impl ExtraJobs {
+    fn bindings(&self) -> [(u32, wgpu::BindingResource<'_>); 2] {
+        [(15, self.jobs.as_entire_binding()), (18, self.base.as_entire_binding())]
+    }
+}
+
+/// The shade passes' entry points, by kind: every pixel's main texel, the extra pass, and
+/// FAR-512's split of it (its plan and its jobs).
+pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "extraJob"];
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
@@ -228,6 +275,7 @@ struct Groups<'a> {
     extra_group: &'a wgpu::BindGroup,
     motion_group: &'a wgpu::BindGroup,
     list: &'a wgpu::Buffer,
+    jobs: &'a ExtraJobs,
 }
 
 /// The render core's targets the mesh primary writes (`RenderCore`'s images, MESH-PRIMARY):
@@ -372,6 +420,8 @@ pub struct MeshCore {
     counts: super::work_count::WorkCounter,
     /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
     pub(crate) last_laps: (u32, u32),
+    /// FAR-512: the extra pass split into its plan, its jobs and itself (on by default).
+    split_extra: bool,
     timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
@@ -560,7 +610,7 @@ fn read_volume(gpu: &Gpu, texture: &wgpu::Texture, origin: [u32; 3], extent: [u3
 }
 
 /// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
-fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
+pub(crate) fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
     let mut all_out = 0b11_1111u32;
     for i in 0..8 {
         let p = [
@@ -701,6 +751,9 @@ pub struct MeshPipelines {
     glyph_module: wgpu::ShaderModule,
     shade_modules: [wgpu::ShaderModule; 2],
     constants: Vec<(String, f64)>,
+    /// The effect switches these were built with (FAR-512: the hardware plant shade's).
+    #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
+    pub(crate) spec: [bool; 12],
     /// The shade passes' group 1: the render core's camera layout.
     cam_layout: wgpu::BindGroupLayout,
     out_layouts: [wgpu::BindGroupLayout; 2],
@@ -709,7 +762,7 @@ pub struct MeshPipelines {
     motion: wgpu::ComputePipeline,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
-    shades: HashMap<(bool, bool, bool), wgpu::ComputePipeline>,
+    shades: HashMap<(bool, bool, usize), wgpu::ComputePipeline>,
     /// WATER-RASTER's water layer (its kernels share the shade modules).
     water: water::WaterPipelines,
 }
@@ -815,6 +868,8 @@ impl MeshPipelines {
                 entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
                 entry(11, storage_rw(), cs),
                 entry(14, storage_rw(), cs),
+                entry(15, storage_rw(), cs),
+                entry(18, storage_rw(), cs),
             ])
         });
         let motion_layout = layout(gpu, "mesh motion", &[
@@ -852,6 +907,7 @@ impl MeshPipelines {
             glyph_module,
             shade_modules,
             constants,
+            spec,
             cam_layout: cam_layout.clone(),
             out_layouts,
             extra_layouts,
@@ -864,21 +920,28 @@ impl MeshPipelines {
         };
         if warm {
             let ms = Self::WARM_SAMPLES > 1;
-            let made = std::thread::scope(|s| {
+            // Each kind on a thread of its own (the extra passes beside the shade).
+            let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
                 let p = &pipes;
-                let extra = std::thread::Builder::new()
-                    .name("cubarium-mesh-extra".into())
-                    .spawn_scoped(s, move || gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, true))));
-                let shade = gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, false)));
-                let extra = match extra {
-                    Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
-                    Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, true))),
-                };
-                (shade, extra)
+                let threads: Vec<_> = (1..SHADE_ENTRIES.len())
+                    .map(|kind| {
+                        std::thread::Builder::new()
+                            .name("cubarium-mesh-extra".into())
+                            .spawn_scoped(s, move || gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind))))
+                    })
+                    .collect();
+                let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
+                for (i, t) in threads.into_iter().enumerate() {
+                    out.push(match t {
+                        Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
+                        Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
+                    });
+                }
+                out
             });
-            let (shade, extra) = (made.0?, made.1?);
-            pipes.shades.insert((ms, true, false), shade);
-            pipes.shades.insert((ms, true, true), extra);
+            for (kind, pipe) in made.into_iter().enumerate() {
+                pipes.shades.insert((ms, true, kind), pipe?);
+            }
             for ccw in [false, true] {
                 for sliced in [false, true] {
                     let r = gpu.validated("mesh raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, false)))?;
@@ -969,7 +1032,9 @@ impl MeshPipelines {
         })
     }
 
-    fn make_shade(&self, gpu: &Gpu, ms: bool, shadows: bool, extra: bool) -> wgpu::ComputePipeline {
+    /// The shade pass of `kind` ([`SHADE_ENTRIES`]).
+    fn make_shade(&self, gpu: &Gpu, ms: bool, shadows: bool, kind: usize) -> wgpu::ComputePipeline {
+        let extra = kind > 0;
         let outs = if extra { &self.extra_layouts } else { &self.out_layouts };
         let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shade"),
@@ -985,7 +1050,7 @@ impl MeshPipelines {
             label: Some(if extra { "mesh extra" } else { "mesh shade" }),
             layout: Some(&layout),
             module: &self.shade_modules[usize::from(ms)],
-            entry_point: Some(if extra { "extra" } else { "shade" }),
+            entry_point: Some(SHADE_ENTRIES[kind]),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
                 ..Default::default()
@@ -1005,10 +1070,10 @@ impl MeshPipelines {
         }
     }
 
-    fn shade(&mut self, gpu: &Gpu, ms: bool, shadows: bool, extra: bool) {
-        if !self.shades.contains_key(&(ms, shadows, extra)) {
-            let p = self.make_shade(gpu, ms, shadows, extra);
-            self.shades.insert((ms, shadows, extra), p);
+    fn shade(&mut self, gpu: &Gpu, ms: bool, shadows: bool, kind: usize) {
+        if !self.shades.contains_key(&(ms, shadows, kind)) {
+            let p = self.make_shade(gpu, ms, shadows, kind);
+            self.shades.insert((ms, shadows, kind), p);
         }
     }
 
@@ -1223,6 +1288,7 @@ impl MeshCore {
             shade_cap: ShadeCap::OFF,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
+            split_extra: true,
             timing: super::timing::Timing::default(),
             prev_view_proj: None,
             build_ms: 0.0,
@@ -1636,6 +1702,12 @@ impl MeshCore {
         self.counts.set(gpu, on);
     }
 
+    /// FAR-512: split the extra pass (its shades within the cap made a texel a thread: the
+    /// same picture, faster where many pixels are listed) or not (one pass, as before).
+    pub fn set_split_extra(&mut self, on: bool) {
+        self.split_extra = on;
+    }
+
     /// FAR-512: the last frame's shade and extra counters (`mesh_shade.wgsl`'s `MS_N_*`), with
     /// counting on; waits on the GPU.
     pub fn work_counts(&self, gpu: &Gpu) -> Result<[u32; super::work_count::WorkCounter::SLOTS]> {
@@ -1693,14 +1765,17 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &[
+        let jobs = extra_jobs(gpu, size);
+        let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
             (8, tv(&vis)),
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
-        ]);
+        ];
+        extra.extend(jobs.bindings());
+        let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &extra);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[(3, tv(&motion)), (9, tv(&depth_out))]);
         let resolve_group = group(gpu, "mesh resolve", &self.resolve_layout, &[(0, tv(&final_))]);
         self.targets = Some(Targets {
@@ -1717,6 +1792,7 @@ impl MeshCore {
             out_group,
             extra_group,
             list,
+            jobs,
             motion_group,
             resolve_group,
         });
@@ -1843,8 +1919,9 @@ impl MeshCore {
         }
         let ccw = ccw(view);
         self.pipes.raster(gpu, samples, ccw, sliced, glyphs.is_some());
-        self.pipes.shade(gpu, samples > 1, shadows, false);
-        self.pipes.shade(gpu, samples > 1, shadows, true);
+        for kind in 0..SHADE_ENTRIES.len() {
+            self.pipes.shade(gpu, samples > 1, shadows, kind);
+        }
         Ok(Prepared {
             laps,
             glyph_laps,
@@ -1874,15 +1951,15 @@ impl MeshCore {
         stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) {
         let raster = &self.pipes.rasters[&(samples, prep.ccw, prep.sliced)];
-        let shade = &self.pipes.shades[&(samples > 1, shadows, false)];
-        let extra = &self.pipes.shades[&(samples > 1, shadows, true)];
+        let kinds = |kind: usize| &self.pipes.shades[&(samples > 1, shadows, kind)];
+        let (shade, extra, plan, job) = (kinds(0), kinds(1), kinds(2), kinds(3));
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
         #[cfg(feature = "rtx")]
         let rt = self.rt_shade.as_ref().filter(|_| shadows);
         #[cfg(feature = "rtx")]
-        let (shade, extra) = rt.map_or((shade, extra), |o| {
-            let (s, e) = &o.pipes[usize::from(samples > 1)];
-            (s, e)
+        let (shade, extra, plan, job) = rt.map_or((shade, extra, plan, job), |o| {
+            let [s, e, p, j] = &o.pipes[usize::from(samples > 1)];
+            (s, e, p, j)
         });
         self.counts.begin(gpu);
         stamp(encoder, 0);
@@ -1975,6 +2052,35 @@ impl MeshCore {
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 2);
+        // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
+        // thread; `extra` takes them (or, split off, shades them all itself as before).
+        if self.split_extra {
+            gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+            for (label, pipe, args) in [("mesh extra plan", plan, g.list), ("mesh extra jobs", job, &g.jobs.args)] {
+                if label == "mesh extra jobs" {
+                    encoder.copy_buffer_to_buffer(&g.jobs.jobs, 0, &g.jobs.args, 0, 16);
+                }
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipe);
+                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates()));
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, cam_group, &[]);
+                pass.set_bind_group(2, g.extra_group, &[]);
+                #[cfg(feature = "rtx")]
+                if let Some(o) = rt {
+                    pass.set_bind_group(3, &o.group, &[]);
+                }
+                pass.dispatch_workgroups_indirect(args, 0);
+                drop(pass);
+                // The core's stamps 16 and 17: after the plan, after the jobs.
+                stamp(encoder, if label == "mesh extra plan" { 6 } else { 7 });
+            }
+        } else {
+            encoder.clear_buffer(&g.jobs.base, 0, None);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh extra"),
@@ -2083,6 +2189,7 @@ impl MeshCore {
             extra_group: &t.extra_group,
             motion_group: &t.motion_group,
             list: &t.list,
+            jobs: &t.jobs,
         };
         self.sky_cut.ensure(gpu, encoder, world, top, look.skip);
         self.encode(gpu, encoder, &prep, samples, shadows, size, world, &self.cam_group, groups, &stamp);
@@ -2149,6 +2256,7 @@ impl MeshCore {
             extra_group: &a.extra_group,
             motion_group: &a.motion_group,
             list: &a.list,
+            jobs: &a.jobs,
         };
         self.last_laps = (prep.laps.len() as u32, prep.glyph_laps.len() as u32);
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
@@ -2188,14 +2296,17 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[ms], &[
+        let jobs = extra_jobs(gpu, size);
+        let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),
             (6, wgpu::BindingResource::TextureView(out.centre)),
             (8, wgpu::BindingResource::TextureView(&vis.view)),
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
-        ]);
+        ];
+        extra.extend(jobs.bindings());
+        let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[ms], &extra);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[
             (3, wgpu::BindingResource::TextureView(out.motion)),
             (9, wgpu::BindingResource::TextureView(out.depth)),
@@ -2209,6 +2320,7 @@ impl MeshCore {
             depth,
             list,
             keys,
+            jobs,
             out_group,
             extra_group,
             motion_group,
