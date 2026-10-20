@@ -129,6 +129,148 @@ fn top_row(config: &Config, solid: &[u64]) -> Option<u32> {
     Some(config.coords(cell).1)
 }
 
+/// **The sky fan as whole-cell steps, for the GPU bake** (SKY-PLANES,
+/// `cubarium_gpu::wgpu_backend::sky_bake`): what makes the GPU's plane the CPU's byte for byte.
+///
+/// [`VoxelView::sky_visibility`] marches ray `r` from the face's centre by `t = k · RAY_STEP`
+/// in f64 and floors each sample: `⌊(x + ½) + dx·t⌋`, `⌊(y + 1) + dy·t⌋`, `⌊(z + ½) + dz·t⌋`.
+/// For a given ray and step, each of those is the origin's own coordinate plus a whole number
+/// that does not depend on the origin, unless a sum lands so close under a whole number that
+/// its rounding depends on the origin's magnitude. That is checked here at every origin
+/// coordinate the plane has (every `x`, face row and `z`), and where it fails for any of them
+/// [`FanSteps::of`] is `None` and the plane is baked on the CPU. Each ray's steps stop at the
+/// first one at which a ray from the floor row has left the top (every face's ray has left it by
+/// then). A cell's byte is then the CPU's own sum of the escaping rays' weights, in the fan's
+/// order, quantised: [`FanSteps::lut`] holds it for each of the `2^17` sets of escaping rays.
+pub(crate) struct FanSteps {
+    pub(crate) steps: Vec<[i32; 4]>,
+    pub(crate) rays: [[u32; 4]; 17],
+    pub(crate) lut: Vec<u32>,
+}
+
+impl FanSteps {
+    pub(crate) fn of(config: &Config) -> Option<FanSteps> {
+        use cubarium_voxel::world::{RAY_FAN, RAY_STEP};
+        let (w, h, d) = (i64::from(config.width), i64::from(config.height), i64::from(config.depth));
+        // `ray_escapes`'s own bound: a climbing ray never reaches it.
+        let limit = 8 * h as u64 + 8 * d as u64 + 16;
+        // The one offset of `⌊(c + half) + m⌋ − c` over `c` in `0..n`, if there is one.
+        let offset = |half: f64, m: f64, n: i64| -> Option<i64> {
+            let f = |c: i64| ((c as f64 + half) + m).floor() as i64 - c;
+            let first = f(0);
+            (1..n).all(|c| f(c) == first).then_some(first)
+        };
+        let mut steps = Vec::new();
+        let mut rays = [[0u32; 4]; 17];
+        for (r, &(dx, dy, dz, _)) in RAY_FAN.iter().enumerate() {
+            let first = steps.len();
+            let mut k = 1u64;
+            loop {
+                if k > limit {
+                    return None;
+                }
+                let t = RAY_STEP * k as f64;
+                let oy = offset(1.0, dy * t, h)?;
+                steps.push([offset(0.5, dx * t, w)? as i32, oy as i32, offset(0.5, dz * t, d)? as i32, 0]);
+                if oy >= h {
+                    break;
+                }
+                k += 1;
+            }
+            rays[r] = [first as u32, (steps.len() - first) as u32, 0, 0];
+        }
+        let mut lut = vec![0u32; (1 << 17) / 4];
+        for mask in 0..1u32 << 17 {
+            let (mut total, mut open) = (0.0, 0.0);
+            for (r, &(_, _, _, weight)) in RAY_FAN.iter().enumerate() {
+                total += weight;
+                if mask >> r & 1 != 0 {
+                    open += weight;
+                }
+            }
+            lut[(mask / 4) as usize] |= u32::from(quantise(open / total)) << (mask % 4 * 8);
+        }
+        Some(FanSteps { steps, rays, lut })
+    }
+}
+
+/// The GPU's bake of the sky plane of `material` into `out` ([`FanSteps`]): `Ok(false)` when
+/// cancelled, an error when this world's fan has no whole-cell steps or the device cannot take
+/// the bake (the caller bakes on the CPU). `solid` is [`solid_bits`] of `material`.
+fn gpu_plane(
+    gpu: &cubarium_gpu::Gpu,
+    baker: &cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake,
+    config: &Config,
+    solid: &[u64],
+    out: &mut [u8],
+    cancel: &AtomicBool,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(cfg!(target_endian = "little"), "the solid bits go up as little-endian words");
+    let fan = fan_steps(config).ok_or_else(|| anyhow::anyhow!("this world's sky fan has no whole-cell steps"))?;
+    let tables = cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables { steps: &fan.steps, rays: &fan.rays, lut: &fan.lut };
+    let words: &[u32] = bytemuck::cast_slice(solid);
+    let n = config.cells();
+    baker.bake(gpu, (config.width, config.height, config.depth), &words[..n.div_ceil(32)], top_row(config, solid), &tables, out, cancel)
+}
+
+/// [`FanSteps::of`] for this shape, kept for the next plane of it (the tables are a function of
+/// the shape alone; a few tens of milliseconds to build at 512²).
+fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
+    static KEPT: Mutex<Vec<((u32, u32, u32), Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
+    let dims = dims_of(config);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, f)) = kept.iter().find(|(d, _)| *d == dims) {
+        return f.clone();
+    }
+    let f = FanSteps::of(config).map(Arc::new);
+    if kept.len() >= 4 {
+        kept.remove(0);
+    }
+    kept.push((dims, f.clone()));
+    f
+}
+
+/// Whether whole sky planes are baked on the GPU where one is at hand: `CUBARIUM_SKY_BAKE=cpu`
+/// keeps them on the CPU (the oracle).
+fn gpu_bake_allowed() -> bool {
+    std::env::var("CUBARIUM_SKY_BAKE").map_or(true, |v| v != "cpu")
+}
+
+/// Probe-only (`examples/sky_bake_capture.rs`): the sky plane of `material` baked on the GPU and
+/// on the CPU over `threads` threads, and how far apart they are (`threads` 0: the GPU alone).
+#[doc(hidden)]
+pub struct SkyBakeCompare {
+    pub gpu_ms: f64,
+    pub cpu_ms: f64,
+    /// The largest `|gpu − cpu|` of any byte, and how many bytes differ at all.
+    pub max_diff: u8,
+    pub off: usize,
+    pub cells: usize,
+}
+
+#[doc(hidden)]
+pub fn compare_sky_bakes(config: &Config, material: &[Material], threads: usize) -> anyhow::Result<SkyBakeCompare> {
+    let gpu = super::voxel::warm::shared_gpu()?;
+    let baker = cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(&gpu)?;
+    let solid = solid_bits(material);
+    let never = AtomicBool::new(false);
+    let mut on_gpu = vec![0u8; material.len()];
+    let at = std::time::Instant::now();
+    anyhow::ensure!(gpu_plane(&gpu, &baker, config, &solid, &mut on_gpu, &never)?, "not cancelled");
+    let gpu_ms = at.elapsed().as_secs_f64() * 1e3;
+    if threads == 0 {
+        // The GPU's time alone.
+        return Ok(SkyBakeCompare { gpu_ms, cpu_ms: f64::NAN, max_diff: 0, off: usize::MAX, cells: material.len() });
+    }
+    let mut on_cpu = vec![0u8; material.len()];
+    let at = std::time::Instant::now();
+    sky_plane_until(config, material, threads, &mut on_cpu, &never);
+    let cpu_ms = at.elapsed().as_secs_f64() * 1e3;
+    let diffs = on_gpu.iter().zip(&on_cpu).map(|(a, b)| a.abs_diff(*b));
+    let (max_diff, off) = diffs.fold((0, 0), |(m, n), d| (m.max(d), n + usize::from(d != 0)));
+    Ok(SkyBakeCompare { gpu_ms, cpu_ms, max_diff, off, cells: material.len() })
+}
+
 /// **A sky plane re-baked only where an edit can change it** (SKY-BAKE-LOCAL): the plane of
 /// terrain `old` ([`solid_bits`]) brought to the terrain `material`, every other cell kept.
 ///
@@ -491,10 +633,30 @@ impl SkyWorker {
         SkyWorker::with_threads(threads, false)
     }
 
+    /// [`SkyWorker::spawn`] baking whole planes on `gpu` (SKY-PLANES: seconds where the CPU
+    /// takes minutes at 512²), on the CPU where it cannot.
+    pub(crate) fn spawn_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(1)
+            .max(1);
+        SkyWorker::with(threads, false, Some(gpu))
+    }
+
+    /// [`SkyWorker::preview`] baking whole planes on `gpu`, as [`SkyWorker::spawn_on`].
+    pub(crate) fn preview_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(1)
+            .max(1);
+        SkyWorker::with(threads, true, Some(gpu))
+    }
+
     /// A still world's worker (a new-world preview): its plane waits its turn behind the
     /// other previews' ([`PLANE_TURNS`]), so one plane is baked at a time, on the cores a
     /// live world's would take: a batch of thumbnails takes no more of the machine than one
     /// plane does, and the first asked is lit first instead of all of them late together.
+    #[cfg(test)]
     pub(crate) fn preview() -> SkyWorker {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
@@ -504,6 +666,14 @@ impl SkyWorker {
     }
 
     fn with_threads(threads: usize, queued: bool) -> SkyWorker {
+        SkyWorker::with(threads, queued, None)
+    }
+
+    /// A worker on `threads` CPU threads; with `gpu`, its whole bakes go to the GPU first
+    /// ([`gpu_plane`]), and to the CPU when that fails (then for good, if the pipeline could not
+    /// be built). Local re-bakes stay on the CPU: they cost milliseconds.
+    pub(crate) fn with(threads: usize, queued: bool, gpu: Option<Arc<cubarium_gpu::Gpu>>) -> SkyWorker {
+        let mut gpu = gpu.filter(|_| gpu_bake_allowed());
         let (jobs, inbox) = mpsc::channel::<(u64, Config, Vec<Material>)>();
         let (outbox, done) = mpsc::channel();
         let (give_back, recycled) = mpsc::channel::<Vec<Material>>();
@@ -518,6 +688,7 @@ impl SkyWorker {
                 // whole for its own terrain, so edits that came while a plane was baking are
                 // the next job's difference from it: a plane never mixes two terrains.
                 let mut last: Option<((u32, u32, u32), Vec<u64>, Vec<u8>)> = None;
+                let mut baker: Option<cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake> = None;
                 while let Ok(mut job) = inbox.recv() {
                     while let Ok(newer) = inbox.try_recv() {
                         job = newer;
@@ -554,9 +725,28 @@ impl SkyWorker {
                         let plane = match known_plane(dims, &solid) {
                             Some(known) => known.as_ref().clone(),
                             None => {
-                                how = "baked".into();
                                 let mut plane = vec![0u8; material.len()];
-                                if !sky_plane_until(&config, &material, threads, &mut plane, &stop) {
+                                let mut on_gpu = false;
+                                if let Some(g) = &gpu
+                                    && baker.is_none()
+                                {
+                                    match cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(g) {
+                                        Ok(b) => baker = Some(b),
+                                        Err(e) => {
+                                            eprintln!("cubarium voxel: no GPU sky bake, the sky plane bakes on the CPU: {e:#}");
+                                            gpu = None;
+                                        }
+                                    }
+                                }
+                                if let (Some(g), Some(b)) = (&gpu, &baker) {
+                                    match gpu_plane(g, b, &config, &solid, &mut plane, &stop) {
+                                        Ok(true) => on_gpu = true,
+                                        Ok(false) => break,
+                                        Err(e) => eprintln!("cubarium voxel: the GPU sky bake failed, this plane bakes on the CPU: {e:#}"),
+                                    }
+                                }
+                                how = if on_gpu { "baked on the GPU" } else { "baked" }.into();
+                                if !on_gpu && !sky_plane_until(&config, &material, threads, &mut plane, &stop) {
                                     break;
                                 }
                                 // Whole bakes alone are kept for a terrain that comes back (a
@@ -1661,6 +1851,10 @@ mod local_sky_tests;
 #[cfg(test)]
 #[path = "light_dig_512_tests.rs"]
 mod dig_512_tests;
+
+#[cfg(test)]
+#[path = "light_sky_planes_tests.rs"]
+mod sky_planes_tests;
 
 #[cfg(test)]
 mod tests {

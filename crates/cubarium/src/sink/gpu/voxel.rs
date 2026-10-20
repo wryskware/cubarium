@@ -327,7 +327,7 @@ impl VoxelGpuSink<Offscreen> {
         if let Some(l) = sink.packer.light.as_mut() {
             match o.sky {
                 SkyBake::Now => {}
-                SkyBake::Queued => l.worker = SkyWorker::preview(),
+                SkyBake::Queued => l.worker = SkyWorker::preview_on(sink.gpu.clone()),
                 SkyBake::Never => {
                     l.bake = false;
                     l.current = true;
@@ -425,6 +425,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 params.height,
                 params.depth,
             ));
+        }
+        // SKY-PLANES: whole sky planes bake on this renderer's device.
+        if let Some(l) = packer.light.as_mut() {
+            l.worker = SkyWorker::spawn_on(gpu.clone());
         }
         Ok(VoxelGpuSink {
             figure_track: models_on.then(|| FigureTrack::new(cfg.figures.clone(), params.width)),
@@ -1525,6 +1529,9 @@ impl Stager<'_> {
         }
         let packer = &mut *self.packer;
         lap!("sunvis");
+        for (plane, from, to, boxes) in packer.plane_notes.drain(..) {
+            self.renderer.note_plane_change(plane, from, to, boxes);
+        }
         self.renderer.stage(slow, |out| {
             packer.fill_with(view, p.width, p.height, p.depth, out, hint)
         });
@@ -1667,6 +1674,9 @@ struct Packer {
     core_terrain: CoreTerrain,
     /// Bumped every time `roof` is rebuilt: the key its plane is uploaded under.
     roof_key: u64,
+    /// SKY-PLANES: the roof's and the sky's changes since the renderer last took them, as
+    /// `(plane, from key, to key, boxes)` ([`VoxelRenderer::note_plane_change`]).
+    plane_notes: Vec<(usize, u64, u64, Vec<cubarium_gpu::voxel::PlaneBox>)>,
     /// The whole glyph plane, atlas and zero tail, built once.
     glyphs: Vec<u8>,
     /// Scratch: the overlay's texture indices.
@@ -2094,6 +2104,7 @@ impl Packer {
             last_terrain: TerrainPack::default(),
             core_terrain: CoreTerrain::Nothing,
             roof_key: 0,
+            plane_notes: Vec::new(),
             glyphs,
             overlay: Vec::new(),
             vines: Vec::new(),
@@ -2384,6 +2395,12 @@ impl Packer {
                 && id == l.submitted
             {
                 self.fresh_sky |= l.sky_key == 0;
+                // SKY-PLANES: the slabs, rows and columns the new plane moved, for the uploads.
+                let (w, h) = (view.config.width, view.config.height);
+                if l.sky.len() == plane.len() {
+                    let boxes = cubarium_gpu::voxel::PlaneBox::diff(w, h, &l.sky, &plane);
+                    self.plane_notes.push((PLANE_SKY, l.sky_key, l.sky_key + 1, boxes));
+                }
                 l.sky = plane;
                 l.sky_key += 1;
                 l.current = true;
@@ -3059,15 +3076,23 @@ impl Packer {
         self.palette.write(out.styles, out.emit_curves);
         *out.styles_key = self.palette.version();
         lap!("tables");
+        // SKY-PLANES: the roof and the sky only where they moved since this buffer's, if known.
+        let (pw, ph) = (w, h);
         if out.write[PLANE_ROOF] {
-            out.roof.copy_from_slice(&self.roof);
+            match &out.regions[PLANE_ROOF] {
+                Some(boxes) => boxes.iter().for_each(|b| b.copy(pw, ph, out.roof, &self.roof)),
+                None => out.roof.copy_from_slice(&self.roof),
+            }
         }
         if out.write[PLANE_GLYPHS] {
             out.glyphs.copy_from_slice(&self.glyphs);
         }
         if let Some(l) = &self.light {
             if out.write[PLANE_SKY] {
-                out.sky.copy_from_slice(&l.sky);
+                match &out.regions[PLANE_SKY] {
+                    Some(boxes) => boxes.iter().for_each(|b| b.copy(pw, ph, out.sky, &l.sky)),
+                    None => out.sky.copy_from_slice(&l.sky),
+                }
             }
             if out.write[PLANE_CANOPY] {
                 out.canopy.copy_from_slice(&l.canopy_plane);
@@ -3207,6 +3232,24 @@ impl Packer {
             }
         }
         if roof_moved {
+            // SKY-PLANES: the changed columns' whole height, per slab their span of `x`;
+            // slabs of the same span in one box (`cols` is in slab order).
+            let mut boxes: Vec<cubarium_gpu::voxel::PlaneBox> = Vec::new();
+            for &col in &cols {
+                let (x, z) = ((col % wu) as u32, (col / wu) as u32);
+                match boxes.last_mut() {
+                    Some(b) if b.z0 == z => (b.x0, b.x1) = (b.x0.min(x), b.x1.max(x + 1)),
+                    _ => boxes.push(cubarium_gpu::voxel::PlaneBox { x0: x, x1: x + 1, y0: 0, y1: h, z0: z, z1: z + 1 }),
+                }
+            }
+            let mut merged: Vec<cubarium_gpu::voxel::PlaneBox> = Vec::new();
+            for b in boxes {
+                match merged.last_mut() {
+                    Some(m) if m.z1 == b.z0 && (m.x0, m.x1) == (b.x0, b.x1) => m.z1 = b.z1,
+                    _ => merged.push(b),
+                }
+            }
+            self.plane_notes.push((PLANE_ROOF, self.roof_key, self.roof_key + 1, merged));
             self.roof_key += 1;
         }
         lap!("patch roof");
@@ -4289,6 +4332,7 @@ mod tests {
                 poses: &mut self.poses,
                 emit_curves: &mut self.emit_curves,
                 write,
+                regions: Default::default(),
                 owed,
                 carried,
                 styles_key,
