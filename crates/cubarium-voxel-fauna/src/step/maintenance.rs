@@ -11,8 +11,9 @@ use crate::ecs::Emit;
 /// of it came out of the body — the body's share is the structural loss a founder's
 /// `Self` channel reports, and it is internal tissue loss, not a fictitious injury
 /// model.
-pub(super) fn respire(fauna: &mut FaunaCore, i: usize, want: f64, kind: Respiration) -> (f64, f64) {
-    let Some((out, from_body)) = respire_body(&fauna.config, &mut fauna.animals[i], want) else {
+pub(super) fn respire(fauna: &mut crate::live::Cx<'_>, i: usize, want: f64, kind: Respiration) -> (f64, f64) {
+    let (core, animals) = fauna.split();
+    let Some((out, from_body)) = respire_body(&core.config, &mut animals[i], want) else {
         return (0.0, 0.0);
     };
     let paid = out.organic;
@@ -138,7 +139,7 @@ pub(super) fn take_fuel(a: &mut Animal, want: f64) -> Taken {
 }
 
 /// A reduced config cap returns excess fuel as digestion heat, conserving all stocks.
-pub(crate) fn cap_fuel(fauna: &mut FaunaCore, i: usize) {
+pub(crate) fn cap_fuel(fauna: &mut crate::live::Cx<'_>, i: usize) {
     let cap =
         body::effective_config(&fauna.config, &fauna.animals[i]).fuel_cap * fauna.animals[i].body;
     let excess = (fauna.animals[i].fuel - cap).max(0.0);
@@ -286,7 +287,7 @@ pub(super) struct Kept {
 /// ([`crate::host_bears`]), whatever its size. One that outgrew its host below its detach
 /// size then looks for a host that bears it (LJ-HOSTSWITCH, [`seek_hosts`]) while
 /// `parasite_switch` is on.
-pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+pub(super) fn drop_off_grown(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let fraction = fauna.config.parasite_detach_body_fraction;
     let give_up = cubarium_voxel::ticks_at_least_one(fauna.config.parasite_switch_give_up_s);
     for r in 0..fauna.animals.len() {
@@ -306,7 +307,8 @@ pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         fauna.step_off_beside(view, r, &host);
         fauna.ledger.rider_dropoffs += 1;
         if rider < line && fauna.config.parasite_switch {
-            fauna.side.host_quests.insert(fauna.animals[r].id, fauna.tick + give_up);
+            let (rid, until) = (fauna.animals[r].id, fauna.tick + give_up);
+            fauna.side.host_quests.insert(rid, until);
             fauna.host_switch.tried += 1;
         }
     }
@@ -319,7 +321,7 @@ pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// rule, [`bearing_host`] — onto its back as a hatchling does. One at or past its detach
 /// size needs none and stops looking; one past its give-up tick goes on free. The walk to a
 /// host farther off is its heuristic's ([`host_seek`]).
-pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     if fauna.side.host_quests.is_empty() {
         return;
     }
@@ -380,7 +382,8 @@ pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// `parasite_switch_radius_m` ([`bearing_host`]); `None` when it is not looking or none is
 /// in reach, and its heuristic goes on (a lanternjaw is fast: it runs a host down rather
 /// than waiting for one to pass, and hunts meanwhile when none is near).
-pub(super) fn host_seek(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+pub(super) fn host_seek(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     if a.attached.is_some() || !fauna.side.host_quests.contains_key(&a.id) {
         return None;
@@ -395,7 +398,7 @@ pub(super) fn host_seek(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> Op
 /// After the act: **every rider is carried** to its host's place (§2) — the host's face,
 /// and the host's pose as its anchor on the host's back — so a rider crosses a seam, a
 /// ledge or a wall exactly as its host did.
-pub(super) fn carry_riders(fauna: &mut FaunaCore) {
+pub(super) fn carry_riders(fauna: &mut crate::live::Cx<'_>) {
     for r in 0..fauna.animals.len() {
         let Some(hold) = fauna.animals[r].attached else {
             continue;
@@ -562,8 +565,7 @@ pub(super) fn circadian(
         *a = me;
         out.push(Some(s));
     });
-    // The serial apply, in id order; then the bailed bodies, in id order, each on its roster
-    // row with the caches live (the roster loop's rule), and back into its component.
+    // The serial apply, in id order; then the bailed bodies, in id order.
     let mut bailed = Vec::new();
     for (id, s) in settled {
         match s {
@@ -571,6 +573,12 @@ pub(super) fn circadian(
             None => bailed.push(id),
         }
     }
+    // ECS-S8a: the bail lane reads the others from the frozen roster, as the roster loop did:
+    // each redone body's frozen row is refreshed as it goes (a one-row frozen point: a later
+    // bailed body hears and routes around it as redone, the rest as the pass found them), and
+    // the redone bodies go to their components after, in id order. The route caches' asks
+    // run in a lane over the frozen roster's rows.
+    let mut redone = Vec::new();
     for id in bailed {
         let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             continue;
@@ -581,18 +589,27 @@ pub(super) fn circadian(
             continue;
         };
         let ask = match before.rest {
-            Some(_) => {
-                fauna.animals[i] = me;
-                let ask = heuristic_rest_ask(fauna, i, view, fv, c.downpour);
-                me = fauna.animals[i];
+            Some(_) => fauna.lane(|frozen| {
+                frozen.animals[i] = me;
+                let ask = heuristic_rest_ask(frozen, i, view, fv, c.downpour);
+                me = frozen.animals[i];
                 ask
-            }
+            }),
             None => fauna.side.rest_asks.get(&me.id).copied().unwrap_or_default(),
         };
         circadian_after(fauna, &c, &mut me, &before, ask, &mut s);
-        fauna.animals[i] = me;
+        fauna.animals.sync_rows()[i] = me;
         s.apply(fauna, view, id);
-        bodies.set_body(id, &me);
+        redone.push(me);
+    }
+    if !redone.is_empty() {
+        bodies.lane(fauna, |cx| {
+            for me in redone {
+                if let Some(k) = cx.animals.index_of(me.id) {
+                    cx.animals[k] = me;
+                }
+            }
+        });
     }
 }
 
@@ -702,7 +719,8 @@ struct Before {
 
 /// The circadian rule's first half on body `a` (a lineage body; `None` for the rest): its
 /// rest bout, a wake, its emergency latch and whether its rhythm puts it to rest.
-fn circadian_before(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, s: &mut Settled) -> Option<Before> {
+fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: &mut Animal, s: &mut Settled) -> Option<Before> {
+    let core = &core.see();
     let founder = a.founder?;
     let view = c.view;
     let life = core.config.life;
@@ -801,7 +819,8 @@ fn circadian_before(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, s: &mut Set
 /// `None` where the heuristic would read the route caches ([`crate::pack::must_walk_home`]
 /// past its first checks: a heuristic pack adult; [`glider::better_roost`]: an awake glider
 /// under its own heuristic out of a downpour), which the serial lane asks live.
-fn frozen_rest_ask(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal) -> Option<crate::RestAsk> {
+fn frozen_rest_ask(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: &mut Animal) -> Option<crate::RestAsk> {
+    let core = &core.see();
     let founder = a.founder?;
     let phys = core.config.founder(founder);
     // CALLS-REST step 5: a heuristic body looks for a bed with no hunter scent first.
@@ -819,7 +838,8 @@ fn frozen_rest_ask(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal) -> Option<cr
 
 /// The circadian rule's second half on body `a`, with its rest request `ask`: a BRAIN-REST
 /// bout, the sleep itself, the eating latch and the light-or-deep choice.
-fn circadian_after(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, b: &Before, ask: crate::RestAsk, s: &mut Settled) {
+fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: &mut Animal, b: &Before, ask: crate::RestAsk, s: &mut Settled) {
+    let core = &core.see();
     let tick = core.tick;
     let (founder, phys) = (b.founder, b.phys);
     a.intent.executed.rest = ask;
@@ -933,7 +953,7 @@ fn circadian_after(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, b: &Before, 
 /// **A heuristic's rest request** when its rhythm would put it to rest (CONTRACTS): stay up
 /// while a pack adult must walk home to its den, or a glider under its own heuristic has a
 /// better roost in reach (unless in a downpour or already asleep); else no request.
-pub(super) fn heuristic_rest_ask(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, downpour: bool) -> crate::RestAsk {
+pub(super) fn heuristic_rest_ask(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, downpour: bool) -> crate::RestAsk {
     let founder = fauna.animals[i].founder.expect("a founder");
     let phys = *fauna.config.founder(founder);
     // CALLS-REST step 5: a heuristic body looks for a bed with no hunter scent first.
@@ -958,7 +978,8 @@ pub(super) fn heuristic_rest_ask(fauna: &mut FaunaCore, i: usize, view: &VoxelVi
 /// not its hour, or, a leaning ([`crate::Activity::Leaning`]), it is in a rest bout. The
 /// circadian stage settles the bout first each tick; the reflexes that send a body to its
 /// rest (the roost, the den, a flyer's descent) read this.
-pub(crate) fn off_phase(fauna: &FaunaCore, i: usize, clock_on: bool, daylight: f64) -> bool {
+pub(crate) fn off_phase(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, clock_on: bool, daylight: f64) -> bool {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let Some(f) = a.founder else {
         return false;
@@ -989,7 +1010,7 @@ pub(super) fn bout_kind_now(a: &Animal, phys: &crate::FounderPhysiology, nursing
 /// **The full event** (repair 2 item 3): an eating body whose stomach has reached
 /// `full_tolerance · K` stops wanting food, and its bout is booked as a meal of its kind
 /// with its duration. Called wherever food enters a stomach.
-pub(crate) fn settle_full(fauna: &mut FaunaCore, i: usize) {
+pub(crate) fn settle_full(fauna: &mut crate::live::Cx<'_>, i: usize) {
     let a = &fauna.animals[i];
     let Some(f) = a.founder else {
         return;
@@ -1012,22 +1033,24 @@ pub(crate) fn settle_full(fauna: &mut FaunaCore, i: usize) {
 }
 
 /// Raw food into a body's stomach, booked swallowed, then the full event.
-pub(crate) fn swallow(fauna: &mut FaunaCore, i: usize, food: Food, t: Taken) {
+pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken) {
     let p = &mut fauna.animals[i].stomach.pools[food.index()];
     p.organic += t.organic;
     p.mineral += t.mineral;
     p.energy += t.energy;
+    let (pup, founder) = (fauna.animals[i].pack.is_some_and(|m| m.pup), fauna.animals[i].founder);
+    let cadence = founder.map(|f| fauna.config.manifest(f).cadence_ticks());
     let l = &mut fauna.ledger;
     l.swallowed.organic += t.organic;
     l.swallowed.mineral += t.mineral;
     l.swallowed.energy += t.energy;
-    if fauna.animals[i].pack.is_some_and(|m| m.pup) {
+    if pup {
         l.pup_swallowed_organic += t.organic;
     }
-    if let Some(f) = fauna.animals[i].founder {
+    if let (Some(f), Some(cadence)) = (founder, cadence) {
         l.swallowed_by_founder[f.index()] += t.organic;
         // A bite covers its controller interval: the balance measures' eating ticks.
-        l.eating_ticks_by_founder[f.index()] += fauna.config.manifest(f).cadence_ticks();
+        l.eating_ticks_by_founder[f.index()] += cadence;
     }
     settle_full(fauna, i);
 }
@@ -1377,7 +1400,7 @@ pub(super) struct Grown {
 /// Candidates still to be judged are not established yet; one that stays counts for the
 /// candidates after it, so the order of a tick's arrivals cannot overfill a group.
 pub(super) fn disperse(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     candidates: &[u64],
@@ -1390,7 +1413,7 @@ pub(super) fn disperse(
         let Some(i) = fauna.animals.iter().position(|a| a.id == id) else {
             continue;
         };
-        let a = &fauna.animals[i];
+        let a = &fauna.animals[i].clone();
         let Some(f) = a.founder else { continue };
         let phys = fauna.config.founder(f);
         let d = phys.dispersal;

@@ -195,10 +195,6 @@ struct Stance {
 }
 
 impl FaunaCore {
-    fn index_of(&self, id: u64) -> Option<usize> {
-        self.animals.binary_search_by_key(&id, |a| a.id).ok()
-    }
-
     /// The structure a body of `founder` arrives with at `stage`.
     fn stage_body(&self, founder: Founder, stage: BodyStage) -> f64 {
         let core = self.config.founder(founder).core;
@@ -324,6 +320,15 @@ impl FaunaCore {
         }
     }
 
+}
+
+/// **The edits' body writes** (ECS-S8a): in a lane (`crate::live`); the layer's edit API
+/// ([`FaunaCore::place_body`] and the rest, below) runs each on an out-of-tick lane.
+impl crate::live::Cx<'_> {
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.animals.binary_search_by_key(&id, |a| a.id).ok()
+    }
+
     /// **The host a rider placed near `(x, z)` would hold** (the hatching rule, module note).
     fn host_near(&self, lineage: Founder, rider_body: f64, (x, z): (f64, f64), ring: f64) -> Option<u64> {
         let radius = self.config.parasite_attach_radius_m;
@@ -353,7 +358,7 @@ impl FaunaCore {
     /// pack, or the eggs laid; `Err` with the reason, nothing changed. `flora` is read for an
     /// egg's site (litter, film, fungus). The lineage's controller is installed when a
     /// factory is registered.
-    pub fn place_body(&mut self, world: &World, flora: &Flora, founder: Founder, spot: Spot, spec: BodySpec) -> Result<Placed, String> {
+    pub(crate) fn place_body(&mut self, world: &World, flora: &Flora, founder: Founder, spot: Spot, spec: BodySpec) -> Result<Placed, String> {
         let view = world.view();
         let phys = *self.config.founder(founder);
         if let Some(f) = spec.fullness
@@ -451,7 +456,7 @@ impl FaunaCore {
     /// nothing is counted born or given. Her side of the birth is [`Fauna::mark_birth`],
     /// once per litter. Refused (nothing changed) for a missing, riding or not grown
     /// (`birth_body`) mother, or a lineage that lays eggs.
-    pub fn place_calf(
+    pub(crate) fn place_calf(
         &mut self,
         world: &World,
         flora: &Flora,
@@ -502,7 +507,7 @@ impl FaunaCore {
     /// Not her reserve (the calf is placed, not paid for) and not her `given`: a birth's
     /// books stay with births. A gestation she has open is left as it is. `false` when there
     /// is no such body.
-    pub fn mark_birth(&mut self, view: &VoxelView<'_>, mother: u64, age_ticks: u64) -> bool {
+    pub(crate) fn mark_birth(&mut self, view: &VoxelView<'_>, mother: u64, age_ticks: u64) -> bool {
         let Some(i) = self.index_of(mother) else { return false };
         let rule = crate::body::effective_config(&self.config, &self.animals[i]).reproduction;
         let left = rule.interval_ticks().saturating_sub(age_ticks);
@@ -559,13 +564,14 @@ impl FaunaCore {
         }
         let organic = rule.egg_organic;
         let (mineral, energy) = (sc.n_tissue * organic, sc.energy_density * organic);
+        let laid_tick = self.tick;
         self.clutches.push(Clutch {
             site,
             count: 1,
             organic,
             mineral,
             energy,
-            laid_tick: self.tick,
+            laid_tick,
             lineage,
             dormancy: None,
             wet_ticks: 0,
@@ -583,7 +589,7 @@ impl FaunaCore {
     /// **Remove body `id`**: it leaves the world with everything it holds, booked
     /// `removed_*_out`, no carcass. A host's riders are freed where it stood; its pack
     /// runs its succession.
-    pub fn remove_body(&mut self, id: u64) -> Result<(), String> {
+    pub(crate) fn remove_body(&mut self, id: u64) -> Result<(), String> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
         let a = self.animals.remove(i);
         self.controllers.take(id);
@@ -598,7 +604,7 @@ impl FaunaCore {
     }
 
     /// Every clutch of eggs on `site` out of the world, booked `removed_*_out`: the eggs taken.
-    pub fn remove_clutches(&mut self, site: Site) -> u32 {
+    pub(crate) fn remove_clutches(&mut self, site: Site) -> u32 {
         let mut eggs = 0;
         let mut out = (0.0, 0.0, 0.0);
         self.clutches.retain(|c| {
@@ -639,7 +645,7 @@ impl FaunaCore {
 
     /// **Lift body `id` off the world** (module note): it stops stepping, holding its whole
     /// state; a host carries its riders, a rider lets go of its host.
-    pub fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
+    pub(crate) fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
         if crate::anchored(&self.animals[i]) {
             return Err("anchored bodies must be placed through place_colony".into());
@@ -685,7 +691,7 @@ impl FaunaCore {
 
     /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
     /// reason, nothing changed) where its lineage could not be at that size.
-    pub fn set_down_body(&mut self, world: &World, mut lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
+    pub(crate) fn set_down_body(&mut self, world: &World, mut lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
         if crate::anchored(&lifted.animal) {
             return Err((lifted, "anchored bodies must be placed through place_colony".into()));
         }
@@ -708,7 +714,7 @@ impl FaunaCore {
 
     /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
     /// records reinserted and booked `introduced_*_in`. Its id.
-    pub fn restore(&mut self, lifted: Lifted) -> u64 {
+    pub(crate) fn restore(&mut self, lifted: Lifted) -> u64 {
         let Lifted { animal, riders, controllers, percepts, memory, pack } = lifted;
         self.restore_parts(animal, &riders, &percepts, &memory, pack);
         for (id, c) in controllers {
@@ -719,7 +725,7 @@ impl FaunaCore {
 
     /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
     /// layer gets the body as it was, with no controller. Meant for a clone being saved.
-    pub fn restore_copy(&mut self, lifted: &Lifted) {
+    pub(crate) fn restore_copy(&mut self, lifted: &Lifted) {
         self.restore_parts(lifted.animal, &lifted.riders, &lifted.percepts, &lifted.memory, lifted.pack);
     }
 
@@ -759,7 +765,7 @@ impl FaunaCore {
 
     /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,
     /// its state and group stay. Books nothing. A rider moved lets go of its host.
-    pub fn move_body(&mut self, world: &World, id: u64, spot: Spot) -> Result<(), String> {
+    pub(crate) fn move_body(&mut self, world: &World, id: u64, spot: Spot) -> Result<(), String> {
         let i = self.index_of(id).ok_or_else(|| format!("no animal {id}"))?;
         if crate::anchored(&self.animals[i]) {
             return Err("anchored bodies must be placed through place_colony".into());
@@ -767,9 +773,10 @@ impl FaunaCore {
         let a = self.animals[i];
         let founder = a.founder.ok_or("not a founder body")?;
         let stance = self.stance(&world.view(), founder, a.body, spot, a.pose.heading_rad)?;
-        let a = &mut self.animals[i];
+        let (core, animals) = self.split();
+        let a = &mut animals[i];
         if a.attached.take().is_some() {
-            self.ledger.riders_freed += 1;
+            core.ledger.riders_freed += 1;
         }
         place_at(a, &stance);
         let (site, pose) = (a.site, a.pose);
@@ -782,11 +789,106 @@ impl FaunaCore {
     }
 }
 
+/// The edit API (module note): each edit on an out-of-tick lane (ECS-S8a, `crate::live`).
+impl FaunaCore {
+    /// **Place an animal** of `founder` at `spot` as `spec` says (module note): its id and
+    /// pack, or the eggs laid; `Err` with the reason, nothing changed. `flora` is read for an
+    /// egg's site (litter, film, fungus). The lineage's controller is installed when a
+    /// factory is registered.
+    pub fn place_body(&mut self, world: &World, flora: &Flora, founder: Founder, spot: Spot, spec: BodySpec) -> Result<Placed, String> {
+        self.lane(|cx| cx.place_body(world, flora, founder, spot, spec))
+    }
+
+    /// **A calf of adult `mother`, `age_ticks` old, placed at `spot`** (CALF-PLACE, a dev
+    /// scenario control): a juvenile of her lineage, placed as [`Fauna::place_body`] places
+    /// one (`body_min`, a newborn's structure; its reserve and stomach at `fullness`, or the
+    /// founding arrival's), facing her heading, in her pack when she has one. Then it is
+    /// made the young a birth makes: its recorded mother is `mother` (the bond every reader
+    /// keys on: the follow, the leash and excursions, nursing, the calls' recognised voice,
+    /// the defence's own calf) and its age is `age_ticks`, its drawn lifespan kept as
+    /// [`Fauna::stage_identity`] keeps it. Unlike that one, any tick: a loaded world too.
+    ///
+    /// Booked as a placement (`introduced_*_in`), not a birth: the mother pays nothing, and
+    /// nothing is counted born or given. Her side of the birth is [`Fauna::mark_birth`],
+    /// once per litter. Refused (nothing changed) for a missing, riding or not grown
+    /// (`birth_body`) mother, or a lineage that lays eggs.
+    pub fn place_calf(
+        &mut self,
+        world: &World,
+        flora: &Flora,
+        mother: u64,
+        spot: Spot,
+        age_ticks: u64,
+        fullness: Option<f64>,
+    ) -> Result<u64, String> {
+        self.lane(|cx| cx.place_calf(world, flora, mother, spot, age_ticks, fullness))
+    }
+
+    /// **Her side of a birth `age_ticks` ago** (CALF-PLACE), for a mother given calves by
+    /// [`Fauna::place_calf`], once per litter: what a term leaves on a mother and is still
+    /// running at that age.
+    /// - The refractory after a birth (`birth_interval_s`), less the age: while any is left
+    ///   it holds, and her surplus window starts over as at a term.
+    /// - Her breeding season (LIFE-HISTORY, `litters_per_year`): the conception
+    ///   (`gestation_s` before the birth) counts against the Cubarium year it fell in, her
+    ///   pack's for a pack member, so she does not conceive again in that year.
+    ///
+    /// Not her reserve (the calf is placed, not paid for) and not her `given`: a birth's
+    /// books stay with births. A gestation she has open is left as it is. `false` when there
+    /// is no such body.
+    pub fn mark_birth(&mut self, view: &VoxelView<'_>, mother: u64, age_ticks: u64) -> bool {
+        self.lane(|cx| cx.mark_birth(view, mother, age_ticks))
+    }
+
+    /// **Remove body `id`**: it leaves the world with everything it holds, booked
+    /// `removed_*_out`, no carcass. A host's riders are freed where it stood; its pack
+    /// runs its succession.
+    pub fn remove_body(&mut self, id: u64) -> Result<(), String> {
+        self.lane(|cx| cx.remove_body(id))
+    }
+
+    /// Every clutch of eggs on `site` out of the world, booked `removed_*_out`: the eggs taken.
+    pub fn remove_clutches(&mut self, site: Site) -> u32 {
+        self.lane(|cx| cx.remove_clutches(site))
+    }
+
+    /// **Lift body `id` off the world** (module note): it stops stepping, holding its whole
+    /// state; a host carries its riders, a rider lets go of its host.
+    pub fn lift_body(&mut self, id: u64) -> Result<Lifted, String> {
+        self.lane(|cx| cx.lift_body(id))
+    }
+
+    /// **Set a lifted body down at `spot`**: its id. Refused (the body handed back with the
+    /// reason, nothing changed) where its lineage could not be at that size.
+    pub fn set_down_body(&mut self, world: &World, lifted: Lifted, spot: Spot) -> Result<u64, (Lifted, String)> {
+        self.lane(|cx| cx.set_down_body(world, lifted, spot))
+    }
+
+    /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
+    /// records reinserted and booked `introduced_*_in`. Its id.
+    pub fn restore(&mut self, lifted: Lifted) -> u64 {
+        self.lane(|cx| cx.restore(lifted))
+    }
+
+    /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
+    /// layer gets the body as it was, with no controller. Meant for a clone being saved.
+    pub fn restore_copy(&mut self, lifted: &Lifted) {
+        self.lane(|cx| cx.restore_copy(lifted))
+    }
+
+    /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,
+    /// its state and group stay. Books nothing. A rider moved lets go of its host.
+    pub fn move_body(&mut self, world: &World, id: u64, spot: Spot) -> Result<(), String> {
+        self.lane(|cx| cx.move_body(world, id, spot))
+    }
+}
+
 /// How far beside its host a freed rider looks for a face to stand on, metres from the
 /// host's centre: a placement reach for the drop-off's picture, not an ecological rate.
 pub(crate) const DROP_OFF_REACH_M: f64 = 1.0;
 
-impl FaunaCore {
+/// ECS-S8a: a lane's body write (`crate::live`).
+impl crate::live::Cx<'_> {
     /// **A freed rider steps off beside its host** (Wrysk, 2026-10-09): the nearest face
     /// beside the host where the rider could stand by the edit API's own rule
     /// ([`Fauna::check_spot`]), keeping the host's heading, so the drop-off happens in view
@@ -803,7 +905,9 @@ impl FaunaCore {
         place_at(&mut self.animals[r], &Stance { site, pose, mode: MobilityMode::Ground, perch: None });
         true
     }
+}
 
+impl FaunaCore {
     /// **Where `rider` would step off beside `host`** ([`Fauna::step_off_beside`]'s rule, a
     /// read only): the face and pose, or `None` to stay on the host's place.
     pub fn beside_host(&self, view: &VoxelView<'_>, rider: &Animal, host: &Animal) -> Option<(Site, Pose)> {

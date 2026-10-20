@@ -31,8 +31,8 @@ fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
     rescale(&mut fauna, scaled, k);
     let phys = *fauna.config.founder(hf);
     let mut hits = Vec::new();
-    strike_tick(
-        &mut fauna,
+    fauna.lane(|cx| strike_tick(
+        cx,
         i,
         &world.view(),
         &phys,
@@ -40,7 +40,7 @@ fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
         913,
         1,
         &mut hits,
-    );
+    ));
     let hit = hits
         .iter()
         .find(|h| h.prey == pid && !h.counter)
@@ -107,7 +107,7 @@ fn kill_meal_energy(k: f64) -> f64 {
     prey.energy = 2.0 * prey.organic();
     rescale(&mut fauna, Founder::Blind, k);
     let prey = get(&fauna, pid);
-    apply_hit(&mut fauna, &mut flora, pid, 1.0, Founder::Lanternjaw, None);
+    fauna.lane(|cx| apply_hit(cx, &mut flora, pid, 1.0, Founder::Lanternjaw, None));
     assert!(fauna.view().animal(pid).is_none());
     let t = flora
         .take_carrion(prey.site, 2.0 * prey.stored_organic())

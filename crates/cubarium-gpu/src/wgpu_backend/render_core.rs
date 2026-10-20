@@ -336,6 +336,9 @@ struct Image {
 
 struct Targets {
     size: (u32, u32),
+    /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
+    /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
+    generation: u64,
     colour: Image,
     /// The water layer's: the centre colour with its water, the water's view depth, the
     /// surface and final colour it writes (copied back into the core's), and the life layer
@@ -397,6 +400,8 @@ pub struct RenderCore {
     bricks: Bricks,
     life: life::Life,
     targets: Option<Targets>,
+    /// The last [`Targets::generation`] handed out; it only grows.
+    target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
@@ -407,6 +412,8 @@ pub struct RenderCore {
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
     mesh: Option<super::mesh_core::MeshCore>,
+    /// The mesh primary's sample counts taken as offered ([`Self::set_sample_offer`]).
+    sample_offer: Option<u32>,
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
@@ -966,6 +973,7 @@ impl RenderCore {
             },
             life,
             targets: None,
+            target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
@@ -974,6 +982,7 @@ impl RenderCore {
             sky_look: SkyLook::default(),
             mesh_pipes,
             mesh: None,
+            sample_offer: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
             sky_cut,
@@ -1075,10 +1084,7 @@ impl RenderCore {
             self.brick_timing.finish(&mut encoder, t);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.brick_timing.retire();
         gpu.check_alive()?;
         Ok(self.brick_timing.stamps().map(|t| {
@@ -1139,12 +1145,28 @@ impl RenderCore {
         }
     }
 
+    /// ASTRA D1 seam: the mesh primary's sample counts the record path takes as the adapter's
+    /// offer (`None`: ask the adapter, the default), so a test can run a count this adapter
+    /// offers as one it does not. Only narrows what is checked; the device still makes the
+    /// attachments, so name only counts the adapter really offers.
+    pub fn set_sample_offer(&mut self, counts: Option<&[u32]>) {
+        self.set_sample_offer_mask(counts.map(|c| c.iter().filter(|&&n| n < 32).fold(0u32, |m, &n| m | 1 << n)));
+    }
+
+    fn set_sample_offer_mask(&mut self, mask: Option<u32>) {
+        self.sample_offer = mask;
+        if let Some(m) = self.mesh.as_mut() {
+            m.sample_offer = mask;
+        }
+    }
+
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1187,6 +1209,7 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            self.set_sample_offer_mask(self.sample_offer);
             #[cfg(feature = "rtx")]
             {
                 self.hw.rtx = None;
@@ -1399,8 +1422,10 @@ impl RenderCore {
             (4, tv(&water)),
         ]);
         let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        self.target_generation += 1;
         self.targets = Some(Targets {
             size,
+            generation: self.target_generation,
             colour,
             wet,
             water,
@@ -1466,7 +1491,8 @@ impl RenderCore {
         let mesh_samples = match look.primary {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
-                ensure!(matches!(samples, 1 | 4 | 8), "the mesh primary draws 1, 4 or 8 samples, not {samples}");
+                // ASTRA D1: only the count asked for has to be offered.
+                super::mesh_core::samples_offered(gpu, samples, self.sample_offer)?;
                 Some(samples)
             }
         };
@@ -1561,6 +1587,7 @@ impl RenderCore {
                 surface: &t.surface.view,
                 motion: &t.motion.view,
                 final_: &t.final_.view,
+                generation: t.generation,
             };
             let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
                 1 => stamp(e, 11),
@@ -1569,7 +1596,7 @@ impl RenderCore {
             };
             mesh.set_shade_cap(self.shade_cap);
             let glyphs = look.stamped.then_some(passed);
-            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, rebuilt, glyphs, &inner)?;
+            mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
@@ -1636,9 +1663,10 @@ impl RenderCore {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
+                generation: t.generation,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 4 + i));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, 4 + i));
         } else {
             stamp(encoder, 4);
             stamp(encoder, 5);
@@ -1668,7 +1696,7 @@ impl RenderCore {
                 look: look.stream.code(),
                 s: renderer.params().s,
                 sky_on: sky.on,
-                rebuilt,
+                generation: t.generation,
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
@@ -1752,19 +1780,13 @@ impl RenderCore {
             self.timing.finish(&mut encoder, f);
         }
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.timing.retire();
         gpu.check_alive()?;
         let refined = {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })?;
+            gpu.wait(None, std::time::Duration::from_secs(10))?;
             let n = {
                 let bytes = slice
                     .get_mapped_range()
@@ -1815,10 +1837,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let bytes = slice
             .get_mapped_range()
             .map_err(|e| anyhow::anyhow!("surface readback: {e:?}"))?;
@@ -1870,10 +1889,7 @@ impl RenderCore {
         let submission = gpu.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })?;
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
         let px = {
             let bytes = slice
                 .get_mapped_range()
@@ -1893,6 +1909,12 @@ impl RenderCore {
     /// The sRGB picture (RGBA8, `COPY_SRC`) the last recorded frame resolves into.
     pub fn resolved(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.srgb.texture)
+    }
+
+    /// The surface output's texture (rgba32u, the last drawn size), for a pick read back
+    /// asynchronously in a frame's own submission (ASTRA D4: [`super::TexelProbe`]).
+    pub fn surface_texture(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.surface.texture)
     }
 
     /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into

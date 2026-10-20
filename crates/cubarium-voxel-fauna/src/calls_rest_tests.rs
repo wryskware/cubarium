@@ -175,7 +175,7 @@ fn each_loftstrider_call_is_heard_in_range_muffled_behind_rock_and_unheard_beyon
             let caller = body(&mut f, w, LS, 1.0, EAST, 0.0);
             let near = body(&mut f, w, LS, 1.0 + 0.5 * range, EAST, 0.0);
             let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-            assert!(calls::emit(&mut f, i, kind));
+            assert!(f.lane(|cx| calls::emit(cx, i, kind)));
             calls::hear(&mut f, &w.view());
             assert_eq!(!calls::heard(&f, near).is_empty(), near_heard, "kind {kind}, rock {}", !near_heard);
         }
@@ -187,7 +187,7 @@ fn each_loftstrider_call_is_heard_in_range_muffled_behind_rock_and_unheard_beyon
         let far = body(&mut f, &open, LS, 4.0, EAST, 0.0);
         let close = body(&mut f, &open, LS, 2.5, EAST, 0.0);
         let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, kind));
+        assert!(f.lane(|cx| calls::emit(cx, i, kind)));
         calls::hear(&mut f, &open.view());
         assert!(calls::heard(&f, far).is_empty(), "kind {kind} beyond range");
         assert!(!calls::heard(&f, close).is_empty(), "kind {kind} within range");
@@ -209,7 +209,7 @@ fn a_snort_gathers_a_hearer_to_its_kin_head_up() {
         let caller = body(&mut f, &world, LS, 2.0 + gap, EAST, 0.0);
         sense(&mut f, &world);
         let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, 0));
+        assert!(f.lane(|cx| calls::emit(cx, i, 0)));
         calls::hear(&mut f, &world.view());
         let act = respond(&mut f, &world, &flora, hearer, CROP).expect("a heeded snort overrides cropping");
         assert_eq!(act.feed, 0.0, "head up");
@@ -235,7 +235,7 @@ fn a_loftstrider_answering_a_snort_with_no_threat_sensed_is_labelled_stay_with_f
         let caller = body(&mut f, &world, LS, 2.0 + gap, EAST, 0.0);
         sense(&mut f, &world);
         let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, 0));
+        assert!(f.lane(|cx| calls::emit(cx, i, 0)));
         calls::hear(&mut f, &world.view());
         let act = respond(&mut f, &world, &flora, hearer, CROP).expect("a heeded snort overrides cropping");
         assert_eq!(act.forward > 0.0, walks, "gap {gap} m");
@@ -267,7 +267,7 @@ fn a_loftstrider_whose_flight_walk_its_motor_refused_is_labelled_rest() {
     animal_mut(&mut f, young).mother = Some(mother);
     sense(&mut f, &world);
     let i = f.animals.iter().position(|a| a.id == young).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
     calls::hear(&mut f, &world.view());
     let act = respond(&mut f, &world, &flora, mother, CROP).expect("the mother answers her calf");
     assert!(act.forward > 0.0 && act.feed == 0.0, "a walk");
@@ -301,7 +301,7 @@ fn a_calfs_bleat_draws_its_own_mother_before_another_adult() {
     animal_mut(&mut f, young).mother = Some(mother);
     sense(&mut f, &world);
     let i = f.animals.iter().position(|a| a.id == young).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
     calls::hear(&mut f, &world.view());
     let m = respond(&mut f, &world, &flora, mother, CROP).expect("the mother goes at once");
     assert!(m.forward > 0.0 && m.feed == 0.0);
@@ -324,7 +324,7 @@ fn heed_masks_who_reacts() {
     let caller = calf(&mut f, &world, 4.0, EAST);
     sense(&mut f, &world);
     let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
     calls::hear(&mut f, &world.view());
     assert!(!calls::heard(&f, young).is_empty(), "recorded");
     assert!(respond(&mut f, &world, &flora, young, CROP).is_none_or(|a| a.forward == 0.0));
@@ -335,7 +335,7 @@ fn heed_masks_who_reacts() {
     let caller = body(&mut f, &world, LS, 4.0, EAST, 0.0);
     sense(&mut f, &world);
     let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-    assert!(calls::emit(&mut f, i, 0));
+    assert!(f.lane(|cx| calls::emit(cx, i, 0)));
     calls::hear(&mut f, &world.view());
     assert!(respond(&mut f, &world, &flora, hearer, CROP).is_none());
 }
@@ -694,7 +694,7 @@ fn a_heeded_call_heard_since_lying_down_wakes_a_sleeper() {
     }
     let i = f.animals.iter().position(|a| a.id == caller).unwrap();
     f.tick += 1;
-    assert!(calls::emit(&mut f, i, 1));
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
     calls::hear(&mut f, &w.view());
     assert_eq!(wakes(&f, &w, adult), Some(crate::rhythm::Wake::Call), "an adult heeds the bleat");
     assert_eq!(wakes(&f, &w, young), None, "a calf does not heed a bleat");
@@ -760,7 +760,7 @@ fn a_resting_loftstrider_picks_a_site_without_hound_scent() {
     };
     let (near, far) = (smell(&f, 2.0), smell(&f, 7.0));
     assert!(near.level >= floor && far.level < floor, "the fixture: scent {} at the near spot, {} at the far, floor {floor}", near.level, far.level);
-    assert!(crate::sleep::bed_ask(&mut f, i, &w.view()), "on the scented spot it keeps looking");
+    assert!(f.lane(|cx| crate::sleep::bed_ask(cx, i, &w.view())), "on the scented spot it keeps looking");
     let go = crate::sleep::bed_reflex(&f, i, &w.view()).expect("it walks to a bed");
     assert_eq!(go.feed, 0.0);
     // Down the gradient: the scent's gradient points back at the source (west), so it turns
@@ -769,11 +769,11 @@ fn a_resting_loftstrider_picks_a_site_without_hound_scent() {
     // The same body on the unscented spot lies down there.
     place(&mut f, me, 7.0, LANE_Z, WEST);
     animal_mut(&mut f, me).doze.bed_until = 0;
-    assert!(!crate::sleep::bed_ask(&mut f, i, &w.view()), "no scent: it rests here");
+    assert!(f.lane(|cx| !crate::sleep::bed_ask(cx, i, &w.view())), "no scent: it rests here");
     // Back on the scent with its search spent: it rests anyway.
     place(&mut f, me, 2.0, LANE_Z, WEST);
     f.tick += cubarium_voxel::ticks_at_least_one(5.0) + 1;
-    assert!(!crate::sleep::bed_ask(&mut f, i, &w.view()), "search spent");
+    assert!(f.lane(|cx| !crate::sleep::bed_ask(cx, i, &w.view())), "search spent");
     assert!(crate::sleep::bed_reflex(&f, i, &w.view()).is_none());
 }
 

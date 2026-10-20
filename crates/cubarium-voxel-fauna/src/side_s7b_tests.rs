@@ -453,7 +453,7 @@ fn a_decision_reads_other_bodies_new_kinds_as_they_stood_when_it_began() {
         let core: &crate::FaunaCore = &fauna;
         let mut o = Own::frozen(core, i);
         assert_eq!(o.table().hounds.get(&other).and_then(|h| h.target), Some(41));
-        claim!(o, move |f: &mut crate::FaunaCore| {
+        claim!(o, move |f: &mut crate::live::Cx<'_>| {
             f.side.hounds.entry(other).or_default().target = Some(42);
             f.side.heard.insert(other, crate::calls::Heard { records: vec![crate::calls::CallRecord { kind: 1, tick: 6, ..Default::default() }] });
         });
@@ -462,19 +462,19 @@ fn a_decision_reads_other_bodies_new_kinds_as_they_stood_when_it_began() {
         o.into_writes().ok().expect("not bailed")
     };
     assert_eq!(fauna.side.hounds.get(&other).and_then(|h| h.target), Some(41), "nothing lands before the applies");
-    crate::own::apply_all(&mut fauna, vec![writes]);
+    fauna.lane(|cx| crate::own::apply_all(cx, vec![writes]));
     assert_eq!(fauna.side.hounds.get(&other).and_then(|h| h.target), Some(42), "the claim lands with the applies");
     assert_eq!(fauna.side.heard.get(&other), Some(&rec(6)));
     fauna.settle();
     assert!(fauna.sides_agree(), "the other hound's component follows at the barrier");
     // A live base.
-    Own::run(&mut fauna, i, |o| {
+    fauna.lane(|cx| Own::run(cx, i, |o| {
         assert_eq!(o.table().hounds.get(&other).and_then(|h| h.target), Some(42));
-        claim!(o, move |f: &mut crate::FaunaCore| {
+        claim!(o, move |f: &mut crate::live::Cx<'_>| {
             f.side.hounds.entry(other).or_default().target = Some(43);
         });
         assert_eq!(o.table().hounds.get(&other).and_then(|h| h.target), Some(42), "a live decision's claim is deferred too");
-    });
+    }));
     assert_eq!(fauna.side.hounds.get(&other).and_then(|h| h.target), Some(43), "and lands when it finishes");
     fauna.settle();
     assert!(fauna.sides_agree());

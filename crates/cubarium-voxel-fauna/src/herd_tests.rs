@@ -611,7 +611,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     }
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -623,7 +623,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     animal_mut(&mut f, pack[0]).eating = true;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -637,7 +637,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;
@@ -717,7 +717,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         aim(&mut f, target);
         for _ in 0..bound {
             f.tick += 1;
-            crate::vigil::pry(&mut f, ring(&w));
+            f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         }
         assert_eq!(
             vigil(&f, grazer).pry,
@@ -738,7 +738,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;

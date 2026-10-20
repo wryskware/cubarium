@@ -122,7 +122,8 @@ fn put<V>(map: &mut impl PutMap<V>, id: u64, v: Option<V>) {
 
 impl DryBody {
     /// A fresh teacher for body `i` of `fauna`, its memory starting from the body's own.
-    fn new(fauna: &FaunaCore, i: usize, founder: Founder) -> DryBody {
+    fn new(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, founder: Founder) -> DryBody {
+        let fauna = &fauna.see();
         let a = &fauna.animals[i];
         let id = a.id;
         DryBody {
@@ -147,7 +148,7 @@ impl DryBody {
     }
 
     /// Its memory into the copy's body `i`.
-    fn inject(&self, copy: &mut FaunaCore, i: usize) {
+    fn inject(&self, copy: &mut crate::live::Cx<'_>, i: usize) {
         let id = copy.animals[i].id;
         let a = &mut copy.animals[i];
         a.intent = self.record;
@@ -170,7 +171,8 @@ impl DryBody {
     }
 
     /// Its memory back from the copy's body `i` after the sample.
-    fn extract(&mut self, copy: &FaunaCore, i: usize) {
+    fn extract(&mut self, copy: &(impl crate::live::AsSee + ?Sized), i: usize) {
+        let copy = &copy.see();
         let a = &copy.animals[i];
         let id = a.id;
         self.record = a.intent;
@@ -285,7 +287,7 @@ pub(crate) fn after(
         let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };
         let Some(founder) = copy.animals[i].founder else { continue };
         let body = fauna.dry.bodies.entry(id).or_insert_with(|| DryBody::new(&copy, i, founder));
-        body.inject(&mut copy, i);
+        copy.lane(|cx| body.inject(cx, i));
         let Some(teacher) = body.teacher.take() else { continue };
         copy.controllers.set(id, teacher);
         copy.dry.given.insert(id, obs);

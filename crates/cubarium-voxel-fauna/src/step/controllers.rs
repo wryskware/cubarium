@@ -49,9 +49,9 @@ pub(super) struct Sensed {
 /// their [`crate::ecs::Brain`]s (moved in from the controller table and back after, in id
 /// order); the write side runs over the due bodies' own `Body` components
 /// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]: those bodies scattered from
-/// and gathered back into the roster), then applies, in roster mode and in id order, every
-/// decision's side entries, then its claims (by `(id, sequence)`), then the bailed bodies'
-/// serial lane. It ends in roster mode.
+/// and gathered back into the roster), then applies, in a lane over the components (ECS-S8a)
+/// and in id order, every decision's side entries, then its claims (by `(id, sequence)`), then
+/// the bailed bodies' serial redo.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe_and_decide<'s>(
     fauna: &mut FaunaCore,
@@ -238,7 +238,7 @@ pub(super) fn observe_and_decide<'s>(
     // ECS-S3: each due body decides on its own `Body` component (`Own::over`), written in
     // place, reading the roster as the frozen copy of the others; a decision that bails puts
     // its body back as the roster has it. The pass gathers the due bodies back into the
-    // roster, and what follows is roster mode.
+    // roster; the applies follow in a lane.
     let decided: Vec<Result<crate::own::Writes, crate::own::Bail>> = {
         let ids = &ids;
         let sensed = &sensed;
@@ -262,9 +262,9 @@ pub(super) fn observe_and_decide<'s>(
         assert_eq!(got.len(), due.len(), "every due body decided once");
         got.into_iter().map(|(_, w)| w).collect()
     };
-    // Roster mode for the applies: the side entries, the claims (which may write any row) and
-    // the serial lane.
-    bodies.to_roster(fauna);
+    // ECS-S8a: the applies in a lane over the components (no gather: the bodies are where the
+    // pass wrote them): the side entries, the claims (which may write any body) and the
+    // serial lane.
     #[cfg(feature = "profile")]
     let apply_at = std::time::Instant::now();
     let mut bailed = Vec::new();
@@ -279,16 +279,18 @@ pub(super) fn observe_and_decide<'s>(
     // order before the claims (the old order: every body's side entries, then the claims).
     let back: Vec<(u64, crate::side::Kinds)> = writes.iter().filter_map(crate::own::Writes::sides_back).collect();
     bodies.sides_back(fauna, &back);
-    crate::own::apply_all(fauna, writes);
-    #[cfg(feature = "profile")]
-    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());
-    for k in bailed {
+    bodies.lane(fauna, |cx| {
+        crate::own::apply_all(cx, writes);
         #[cfg(feature = "profile")]
-        let at = std::time::Instant::now();
-        crate::own::Own::run(fauna, due[k], |o| decide(o, &stage, &sensed[k]));
-        #[cfg(feature = "profile")]
-        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Serial, at, true);
-    }
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());
+        for k in bailed {
+            #[cfg(feature = "profile")]
+            let at = std::time::Instant::now();
+            crate::own::Own::run(cx, due[k], |o| decide(o, &stage, &sensed[k]));
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Serial, at, true);
+        }
+    });
 }
 
 /// What every body's write side reads beside the layer: the stage's world, plants, senses,
@@ -989,7 +991,7 @@ pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed:
         return actions;
     };
     // TEMPERAMENT: a restless body pauses less.
-    let cadence = crate::temperament::Dials::of(&fauna.layer().config, a).cadence(&fauna.layer().config.founder(founder).cadence);
+    let cadence = crate::temperament::Dials::of(&fauna.layer().config, a).cadence(&fauna.layer().core().config.founder(founder).cadence);
     let own = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave);
     let footed = matches!(a.mobility.mode, crate::MobilityMode::Ground | crate::MobilityMode::Wall | crate::MobilityMode::Climb);
     let moving = actions.forward > fauna.layer().config.teachers.forage_stay_forward.max(0.0);
@@ -1030,7 +1032,7 @@ pub(super) fn flee(
     occupancy: Option<crate::senses::Occ<'_>>,
     held: Actions,
 ) -> Option<Actions> {
-    crate::own::Own::run(fauna, i, |o| flee_own(o, i, view, fv, occupancy, held))
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| flee_own(o, i, view, fv, occupancy, held)))
 }
 
 /// [`flee`] for the deciding body ([`crate::own`]).
@@ -1136,7 +1138,7 @@ pub(super) fn retract<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize) {
 /// Enter/renew retraction for its minimum hold, independently of the policy layer.
 pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize) {
     let Some(founder) = fauna.animal(i).founder else { return };
-    let Some(am) = fauna.layer().config.founder(founder).amphibious else { return };
+    let Some(am) = fauna.layer().core().config.founder(founder).amphibious else { return };
     if am.retract_hold_s <= 0.0 {
         return;
     }
@@ -1165,12 +1167,12 @@ pub(super) fn water_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
 pub(super) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.layer().config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.on_land)?;
     if !a.mobility.ashore || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
-    let faces = water_faces(fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
+    let faces = water_faces(&fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.water_search_m, 0.0)
 }
 
@@ -1224,14 +1226,16 @@ pub(crate) fn walk_to_place(a: &Animal, view: &VoxelView<'_>, site: Site, feed: 
 }
 
 /// The water reflex's search, without its thirst/ashore trigger or any writes.
-pub(crate) fn water_target(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+pub(crate) fn water_target(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+    let fauna = &fauna.see();
     water_faces(fauna, i, view, reach, keep, 1).into_iter().next()
 }
 
 /// The water reflex's faces, nearest first, up to `limit` of them that pass `keep`: every
 /// support face with standing water within `reach` of body `i`, at most its step up above
 /// its own face, not in its own column (a face over or under where it stands is no walk).
-pub(crate) fn water_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+pub(crate) fn water_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+    let fauna = &fauna.see();
     let Some(founder) = fauna.animals[i].founder else { return Vec::new() };
     let a = &fauna.animals[i];
     let phys = fauna.config.founder(founder);
@@ -1318,7 +1322,7 @@ pub(super) fn graze_reflex<L: crate::own::Rules + ?Sized>(
 ) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.layer().config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.graze_give_up > 0.0 && am.graze_search_m > 0.0)?;
     let m = &a.mobility;
     if !a.eating
@@ -1336,7 +1340,7 @@ pub(super) fn graze_reflex<L: crate::own::Rules + ?Sized>(
     if !(k_site > 0.0) || fv.edible_film_at(a.site) >= am.graze_give_up * k_site {
         return None;
     }
-    let roam = am.on_land && roam_hours(fauna.layer(), &am, view, sky);
+    let roam = am.on_land && roam_hours(&fauna.layer(), &am, view, sky);
     let others: Vec<Site> = fauna
         .layer()
         .animals
@@ -1478,7 +1482,7 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
 pub(super) fn shore_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, sky: &Sky) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.layer().config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     if phys.egg_site != crate::EggSite::Shore {
         return None;
     }
@@ -1498,25 +1502,27 @@ pub(super) fn shore_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     // keeps feeding through its wait instead of holding still ashore.
     let ready = trip_ready(&rule, &a.reproduction, a.reserve, sc.reserve_of(a.body));
     if !ready {
-        return if m.ashore && !roam_hours(fauna.layer(), &am, view, sky) { to_water(fauna, i, view, fv) } else { None };
+        return if m.ashore && !roam_hours(&fauna.layer(), &am, view, sky) { to_water(fauna, i, view, fv) } else { None };
     }
     // It holds to lay on a shore face whose nest is not crowded (the laying's own test).
-    if shore_egg_site(view, &am, a.site) && !nest_crowded(fauna.layer(), i, view, &rule) {
+    if shore_egg_site(view, &am, a.site) && !nest_crowded(&fauna.layer(), i, view, &rule) {
         return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, None));
     }
     // SNAIL-STUCK: the nearest it can walk to.
-    let faces = shore_faces(fauna.layer(), i, view, sky, am.egg_search_m, |_| true, FACE_TRIES);
+    let faces = shore_faces(&fauna.layer(), i, view, sky, am.egg_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.egg_search_m, 0.0)
 }
 
 /// The shore-egg reflex's nearest affordable, uncrowded egg face.
-pub(crate) fn shore_target(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+pub(crate) fn shore_target(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+    let fauna = &fauna.see();
     shore_faces(fauna, i, view, sky, reach, keep, 1).into_iter().next()
 }
 
 /// [`shore_target`]'s faces, nearest first, up to `limit` of them that pass `keep`; not in
 /// its own column (SNAIL-STUCK: a face over or under where it stands is no walk).
-pub(crate) fn shore_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+pub(crate) fn shore_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let Some(founder) = a.founder else { return Vec::new() };
     let phys = fauna.config.founder(founder);
@@ -1601,7 +1607,8 @@ pub(crate) fn shore_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, sky
 /// (SNAIL-FIX): night (the clock on and daylight under the day line, or the clock off, as
 /// the drying clock reads it), rain falling, or within its `roam_after_rain_s` of the last
 /// rain.
-pub(crate) fn roam_hours(fauna: &FaunaCore, am: &crate::Amphibious, view: &VoxelView<'_>, sky: &Sky) -> bool {
+pub(crate) fn roam_hours(fauna: &(impl crate::live::AsSee + ?Sized), am: &crate::Amphibious, view: &VoxelView<'_>, sky: &Sky) -> bool {
+    let fauna = &fauna.see();
     let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
     if !day || view.is_raining() {
         return true;
@@ -1632,7 +1639,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
 ) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.layer().config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     let am = phys.amphibious.filter(|am| am.on_land && am.roam_search_m > 0.0)?;
     let m = &a.mobility;
     if m.thirsty
@@ -1641,7 +1648,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
         || a.attached.is_some()
         || a.state == State::Asleep
         || (a.eating && asked.feed > 0.5)
-        || !roam_hours(fauna.layer(), &am, view, sky)
+        || !roam_hours(&fauna.layer(), &am, view, sky)
     {
         return None;
     }
@@ -1718,7 +1725,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
 pub(super) fn shallows_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
     let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.layer().config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     if phys.aquatic || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
@@ -1737,7 +1744,7 @@ pub(super) fn shallows_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
 pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
     let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.layer().config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let geometry = phys.body_at(a.body);
     let wade = phys.wade_depth_m(&geometry);
     let c = view.config;

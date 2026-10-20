@@ -1404,3 +1404,9 @@ mod dig_path;
 
 // RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
 mod hw_sun;
+
+// ASTRA D2: passes rebind to core targets replaced while they sat out.
+mod generations;
+
+// ASTRA-RENDER-TESTS-1: D1 on the record path, D2 for the water over a switched mesh.
+mod astra_tests;

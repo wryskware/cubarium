@@ -163,15 +163,15 @@ fn the_shared_newborn_construction_copies_the_scores_it_is_given() {
     set_inheritance(&mut fauna, Founder::Browser, 0.0, 0.0, true);
     let mother = Temperament { bold: 0.1, social: 0.9, restless: -0.2 };
     let site = Site { x: 1, y: 2, z: 1 };
-    let n = crate::step::newborn(
-        &mut fauna,
+    let n = fauna.lane(|cx| crate::step::newborn(
+        cx,
         (Species::Frondgrazer, Some(Founder::Browser)),
         (site, crate::Pose::at_site(site, 0.25)),
         0.01,
         Taken { organic: 0.02, mineral: 0.001, energy: 0.1 },
         100.0,
         Some(mother),
-    );
+    ));
     assert_eq!(n.temperament, mother);
 }
 
@@ -179,15 +179,15 @@ fn births(fauna: &mut Fauna, f: Founder, mother: Temperament, n: usize) -> Vec<T
     (0..n)
         .map(|k| {
             let site = Site { x: (k % 40) as u32, y: 2, z: (k / 40) as u32 % 20 };
-            crate::step::newborn(
-                fauna,
+            fauna.lane(|cx| crate::step::newborn(
+                cx,
                 (Species::Frondgrazer, Some(f)),
                 (site, crate::Pose::at_site(site, 0.25)),
                 0.01,
                 Taken { organic: 0.02, mineral: 0.001, energy: 0.1 },
                 100.0,
                 Some(mother),
-            )
+            ))
             .temperament
         })
         .collect()

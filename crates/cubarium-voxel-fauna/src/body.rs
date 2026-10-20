@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::Actions;
 use crate::manifest::{Founder, Manifest};
-use crate::{Animal, FaunaCore, Reproduction, SpeciesConfig};
+use crate::{Animal, Reproduction, SpeciesConfig};
 #[cfg(test)]
 use crate::Fauna;
 
@@ -5435,7 +5435,7 @@ fn resistance_of(manifest: &Manifest, class: &str) -> f64 {
 /// stage so each browser does not rescan the world.
 #[cfg(test)]
 pub(crate) fn observation(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5443,6 +5443,7 @@ pub(crate) fn observation(
     senses: Option<&mut crate::Senses>,
     cone_occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Vec<f64> {
+    let fauna = &fauna.see();
     let (obs, writes) = observation_read(fauna, i, view, fv, manifest, senses.as_deref(), cone_occupancy, true, None, None);
     if let Some(s) = senses {
         writes.apply(s, view);
@@ -5460,7 +5461,7 @@ pub(crate) fn observation(
 /// so whether it runs never changes the world.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn observation_read(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5471,6 +5472,7 @@ pub(crate) fn observation_read(
     blooms: Option<&crate::flight::Blooms>,
     tail: Option<crate::observe_v3::Clock>,
 ) -> (Vec<f64>, crate::senses::SenseWrites) {
+    let fauna = &fauna.see();
     let (mut obs, writes) =
         observation_v2(fauna, i, view, fv, manifest, senses, cone_occupancy, full_observation, blooms);
     if let Some(clock) = tail {
@@ -5483,7 +5485,7 @@ pub(crate) fn observation_read(
 /// blocks zero).
 #[allow(clippy::too_many_arguments)]
 fn observation_v2(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5493,6 +5495,7 @@ fn observation_v2(
     full_observation: bool,
     blooms: Option<&crate::flight::Blooms>,
 ) -> (Vec<f64>, crate::senses::SenseWrites) {
+    let fauna = &fauna.see();
     let mut writes = crate::senses::SenseWrites::default();
     let a = &fauna.animals[i];
     let founder = a
@@ -5699,7 +5702,7 @@ fn observation_v2(
 /// `bloom` beside foliage and bodies. Without a prepared occupancy (a diagnostic) it
 /// builds its own window.
 fn flyer_observation(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5709,6 +5712,7 @@ fn flyer_observation(
     full_observation: bool,
     blooms: Option<&crate::flight::Blooms>,
 ) -> Vec<f64> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let phys = fauna.config.founder(a.founder.expect("a founder body"));
     let body = phys.body_at(a.body);
@@ -6572,7 +6576,7 @@ mod tests {
                 },
             ));
             let id = fauna.view().ledger.births - 1;
-            let start_body = fauna.view().animal(id).expect("placed").body;
+            let start_body = fauna.animal_by_id(id).expect("placed").body;
             let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             assert!(fauna.set_controller(id, Box::new(Recorder(log.clone()))));
             let mut flora = Flora::new(FloraConfig::default());
@@ -6586,7 +6590,7 @@ mod tests {
 
             // The premise: with no reserve, those ticks' upkeep really did come out of
             // structure, so there was something for the old rule to leak.
-            let a = *fauna.view().animal(id).expect("alive");
+            let a = *fauna.animal_by_id(id).expect("alive");
             assert_eq!(a.reserve, 0.0, "{founder:?}");
             assert!(
                 a.body < start_body,

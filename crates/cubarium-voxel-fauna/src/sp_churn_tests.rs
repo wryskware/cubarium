@@ -81,7 +81,7 @@ fn what_a_body_looked_at_longer_ago_than_its_memory_is_forgotten() {
     f.tick = tidy - 1;
     remember(&mut f, id, recent, true);
     f.tick = tidy;
-    crate::treecheck::prune(&mut f);
+    f.lane(|cx| crate::treecheck::prune(cx));
     let seen = &f.side.tree_checks[&id].seen;
     assert!(seen.iter().all(|c| c.host != old), "the lapsed look is forgotten: {seen:?}");
     assert!(seen.iter().any(|c| c.host == recent), "the recent one is kept: {seen:?}");

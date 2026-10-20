@@ -135,7 +135,7 @@ pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, rin
         return follow;
     }
     let a = fauna.layer().animals.get(i)?;
-    let h = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().config.founder(a.founder?).herding);
+    let h = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().core().config.founder(a.founder?).herding);
     let p = fauna.percept_now(a.id)?;
     let now = fauna.layer().tick;
     let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
@@ -182,10 +182,11 @@ fn turn_to(heading: f64, want: f64) -> f64 {
 /// walk at full forward toward the kin's mean point (turning in place when it lies more than
 /// 60° off), not feeding; `None` within it, or knowing no kin. Any lineage may call it; a
 /// lineage with no table is comfortable nowhere but beside its kin (`comfort_m` 0).
-pub fn stay_with_group(fauna: &FaunaCore, i: usize, ring: f64) -> Option<Actions> {
+pub fn stay_with_group(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> Option<Actions> {
+    let fauna = &fauna.see();
     use crate::own::Layer;
     let a = fauna.layer().animals.get(i)?;
-    let comfort = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().config.founder(a.founder?).herding).comfort_m;
+    let comfort = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().core().config.founder(a.founder?).herding).comfort_m;
     let g = group_pull(fauna, i, ring, comfort)?;
     if g.dx == 0.0 && g.dz == 0.0 {
         return None;
@@ -231,11 +232,11 @@ pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize,
 pub(crate) fn steer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, actions: Actions, seek: Seek, ring: f64) -> Option<Actions> {
     let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.layer().config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     // TEMPERAMENT: its own comfort distance and pull, its dials on the lineage's.
     let h = crate::temperament::Dials::of(&fauna.layer().config, &a).herding(&phys.herding);
     // SP-NURSE: a dependent young follows its mother whatever its lineage's herd table.
-    let follows = crate::nurse::dependent(fauna.layer(), i);
+    let follows = crate::nurse::dependent(&fauna.layer(), i);
     if !follows && (!(h.comfort_m > 0.0) || !(h.pull > 0.0)) {
         return None;
     }

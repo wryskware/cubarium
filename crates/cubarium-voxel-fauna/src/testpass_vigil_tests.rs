@@ -351,7 +351,7 @@ fn with_the_hunker_off_a_stale_hunkered_flag_is_open_unpried_and_cleared() {
     let ring = ring_of(&world);
     for _ in 0..40 {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
     }
     assert_eq!(vigil(&fauna, g).pry, 0.0, "no pry with the switch off");
     assert_eq!(vigil(&fauna, g).opened_until, 0);
@@ -388,7 +388,7 @@ fn an_asleep_veilhound_and_a_pup_in_contact_add_no_pry() {
     let n = 10u64;
     for _ in 0..n {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
     }
     let want = n as f64 * cubarium_voxel::DT * (p - r);
     let got = vigil(&fauna, g).pry;
@@ -415,7 +415,7 @@ fn only_a_hunkered_kin_within_the_ring_adds_resistance() {
         }
         for _ in 0..n {
             fauna.tick += 1;
-            crate::vigil::pry(&mut fauna, ring);
+            fauna.lane(|cx| crate::vigil::pry(cx, ring));
         }
         let resist = if kin_hunkered { r * (1.0 + k) } else { r };
         let want = (n as f64 * cubarium_voxel::DT * (p - resist)).max(0.0);
@@ -439,7 +439,7 @@ fn members_whose_pry_exactly_balances_the_resistance_never_open_it() {
     let ring = ring_of(&world);
     for _ in 0..cubarium_voxel::ticks_at_least_one(60.0) {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
     }
     assert!(!crate::vigil::opened(&fauna, g) && vigil(&fauna, g).pry < 1e-9, "progress {}", vigil(&fauna, g).pry);
 }
@@ -458,7 +458,7 @@ fn progress_does_not_build_while_it_is_open_and_resumes_after() {
     let mut opened_at = None;
     for _ in 0..cubarium_voxel::ticks_at_least_one(10.0) {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
         if crate::vigil::opened(&fauna, g) {
             opened_at = Some(fauna.tick);
             break;
@@ -469,11 +469,11 @@ fn progress_does_not_build_while_it_is_open_and_resumes_after() {
     assert_eq!(until, at + cubarium_voxel::ticks_at_least_one(open_s), "open for opened_s");
     while fauna.tick + 1 < until {
         fauna.tick += 1;
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
         assert_eq!(vigil(&fauna, g).pry, 0.0, "tick {}: no progress while open", fauna.tick);
     }
     fauna.tick += 1;
-    crate::vigil::pry(&mut fauna, ring);
+    fauna.lane(|cx| crate::vigil::pry(cx, ring));
     let want = cubarium_voxel::DT * (p - r);
     assert!((vigil(&fauna, g).pry - want).abs() < 1e-12, "it resumes: {}", vigil(&fauna, g).pry);
     assert_eq!(fauna.ledger.vigil.opens[GRAZER.index()], 1);
@@ -612,9 +612,9 @@ fn a_veilhound_stalks_a_hunkered_grazer_beyond_commit_and_rushes_within() {
     assert!(rush > 1.0, "the case needs a sprint");
     let a = animal(&fauna, vh);
     let t = Track { known: true, id: g, modes: perception::HEARING, ..Track::default() };
-    let far = crate::vigil::stalk(&mut fauna, &a, &t, 4.0, 1.0).expect("the pack stalks");
+    let far = fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, 4.0, 1.0)).expect("the pack stalks");
     assert!(far < rush, "beyond commit: stalking at {far}, not the rush {rush}");
-    let near = crate::vigil::stalk(&mut fauna, &a, &t, 0.5, 1.0).expect("the pack stalks");
+    let near = fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, 0.5, 1.0)).expect("the pack stalks");
     assert!((near - rush).abs() < 1e-12, "within commit: the rush {near}");
 }
 
@@ -758,7 +758,7 @@ fn the_books_close_through_a_hunker_a_pry_open_and_the_kill() {
     assert!(fauna.ledger.vigil.hunker_ticks[GRAZER.index()] > 0 && fauna.ledger.vigil.opens[GRAZER.index()] == 1);
     let birth = fauna.config.founder(GRAZER).core.birth_body;
     assert!(animal(&fauna, g).body >= birth);
-    super::apply_hit(&mut fauna, &mut flora, g, 1.0, VH, None);
+    fauna.lane(|cx| super::apply_hit(cx, &mut flora, g, 1.0, VH, None));
     assert!(fauna.view().animal(g).is_none(), "killed");
     assert_eq!(fauna.ledger.vigil.kills_adult[GRAZER.index()], 1);
     books_close(&fauna, &flora, "after the kill");

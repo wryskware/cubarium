@@ -91,7 +91,7 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
         fauna.beacons.fixed(&world.view(), &flora.view(), vec![beacon]);
         let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
         let view = world.view();
-        let r = route_from(&mut fauna, i, &view).expect("a route field");
+        let r = fauna.lane(|cx| route_from(cx, i, &view)).expect("a route field");
         // The old pick's candidates: every field node on the flower's light (all of them here).
         let (dstar, _, _, want) = r
             .field
@@ -109,7 +109,7 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
         for (radius, found) in [(dstar, true), (under(dstar), false)] {
             let mut f = fauna.clone();
             f.config.founders[Founder::Lanternjaw.index()].flower_ambush_m = radius;
-            let got = flower_ambush(&mut f, i, &view);
+            let got = f.lane(|cx| flower_ambush(cx, i, &view));
             if found {
                 assert!(got.is_some_and(|act| act.forward != 0.0 || act.turn != 0.0), "{what}: radius {radius}: a travel toward the goal");
                 assert_eq!(f.animals[i].hunt.mode, HuntMode::Travel, "{what}");
@@ -157,7 +157,7 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
         p.tracks[..tracks.len()].copy_from_slice(&tracks);
         let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
         let view = world.view();
-        let r = route_from(&mut fauna, i, &view).expect("a route field");
+        let r = fauna.lane(|cx| route_from(cx, i, &view)).expect("a route field");
         // Every field node is on the floor, level with the target (dy = 0).
         let dstar = r.field.keys().map(|&j| dist(&r.graph, target, j)).fold(f64::INFINITY, f64::min);
         assert!(dstar > V && dstar < 5.0, "{what}: fixture: the nearest node off the target's column ({dstar} m)");
@@ -182,7 +182,7 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
             h.strike_reach_length_fraction = frac;
             let reach = (h.jaw_forward_length_fraction + h.strike_reach_length_fraction) * len;
             let fv = flora.view();
-            let got = catch_foray(&mut f, i, &view, &fv);
+            let got = f.lane(|cx| catch_foray(cx, i, &view, &fv));
             if found {
                 assert!(got.is_some(), "{what}: reach {reach}: a foray toward the node exactly at it");
                 assert_eq!(f.animals[i].hunt.mode, HuntMode::Travel);

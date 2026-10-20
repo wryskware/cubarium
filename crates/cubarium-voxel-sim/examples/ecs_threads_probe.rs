@@ -65,6 +65,13 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
         );
         // ECS-S3: the controller stage's other parts (inside `sense`, beside `windows`).
         eprintln!("  sense: observe={:.3} reflex={:.3}", ms(Phase::FaunaObserve), ms(Phase::FaunaReflex));
+        // ECS-S8a: the whole-roster syncs a tick (the due bodies' own sync not counted).
+        let per = |c: cubarium_voxel::profile::Count| cubarium_voxel::profile::count(c) as f64 / ticks as f64;
+        eprintln!(
+            "  syncs: gathers={:.2} scatters={:.2} a tick",
+            per(cubarium_voxel::profile::Count::FaunaGathers),
+            per(cubarium_voxel::profile::Count::FaunaScatters)
+        );
     }
     let healed = sim.fauna().view().ledger.healed_by_founder.iter().sum::<f64>() - healed0;
     let (born, died) = life(&sim);

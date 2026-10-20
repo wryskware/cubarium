@@ -143,7 +143,7 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
             heading_rad: std::f64::consts::FRAC_PI_2,
         }
     ));
-    set_anchored_aside(&mut fauna);
+    fauna.lane(|cx| set_anchored_aside(cx));
     let i = 0;
     fauna.animals[i].eating = true;
     let manifest = fauna.config.manifest(Founder::Loftstrider);
@@ -152,8 +152,8 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
     let stock = flora.view().edible_foliage(&flora.view().stands[0]);
     // The same mouth actually eats without defence, proving the bite is viable.
     fauna.anchored_aside[0].colony.defend = 0.0;
-    assert!(founder_feed(
-        &mut fauna,
+    assert!(fauna.lane(|cx| founder_feed(
+        cx,
         i,
         &world.view(),
         &mut flora,
@@ -161,14 +161,14 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
         &geometry,
         &phys,
         1.0
-    ));
+    )));
     assert!(flora.view().edible_foliage(&flora.view().stands[0]) < stock);
     fauna.anchored_aside[0].colony.defend = 1.0;
     let before = fauna.anchored_aside[0].body;
     let count = fauna.ledger.colony.bites_deterred;
     let leaf = flora.view().edible_foliage(&flora.view().stands[0]);
-    assert!(!founder_feed(
-        &mut fauna,
+    assert!(fauna.lane(|cx| !founder_feed(
+        cx,
         i,
         &world.view(),
         &mut flora,
@@ -176,13 +176,13 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
         &geometry,
         &phys,
         1.0
-    ));
+    )));
     assert_eq!(flora.view().edible_foliage(&flora.view().stands[0]), leaf);
     assert!(fauna.ledger.colony.bites_deterred > count);
     fauna.animals[i].eating = false;
     let count = fauna.ledger.colony.bites_deterred;
-    assert!(!founder_feed(
-        &mut fauna,
+    assert!(fauna.lane(|cx| !founder_feed(
+        cx,
         i,
         &world.view(),
         &mut flora,
@@ -190,11 +190,11 @@ fn colony_complete_deterrence_counts_and_costs_only_viable_bites() {
         &geometry,
         &phys,
         1.0
-    ));
+    )));
     assert_eq!(fauna.ledger.colony.bites_deterred, count);
-    restore_anchored(&mut fauna);
+    fauna.lane(|cx| restore_anchored(cx));
     fauna.tick = colony::stride_ticks(&fauna.config);
-    colony::step(&mut fauna, &world.view(), &mut flora, &mut Vec::new());
+    fauna.lane(|cx| colony::step(cx, &world.view(), &mut flora, &mut Vec::new()));
     assert!(fauna.animals.iter().find(|a| a.id == id).unwrap().body < before);
     assert!(fauna.ledger.colony.defend_out.organic > 0.0);
 }

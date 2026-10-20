@@ -51,12 +51,14 @@ fn distance(a: &Animal, x: f64, z: f64, ring: f64) -> f64 {
 }
 
 /// The pack table of a body's lineage.
-fn table(fauna: &FaunaCore, a: &Animal) -> Option<Pack> {
+fn table(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<Pack> {
+    let fauna = &fauna.see();
     fauna.config.founder(a.founder?).pack
 }
 
 /// A body's reserve as a fraction of its cap (`reserve_cap · body`).
-fn reserve_fraction(fauna: &FaunaCore, a: &Animal) -> f64 {
+fn reserve_fraction(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> f64 {
+    let fauna = &fauna.see();
     let cap = crate::body::effective_config(&fauna.config, a).reserve_of(a.body);
     if cap > 0.0 { a.reserve / cap } else { 0.0 }
 }
@@ -67,7 +69,7 @@ fn call_ticks(t: &Pack) -> u32 {
 }
 
 /// Set a member's call (the target changed, or it struck).
-pub(crate) fn call(fauna: &mut FaunaCore, i: usize) {
+pub(crate) fn call(fauna: &mut crate::live::Cx<'_>, i: usize) {
     let Some(t) = table(fauna, &fauna.animals[i]) else {
         return;
     };
@@ -79,7 +81,8 @@ pub(crate) fn call(fauna: &mut FaunaCore, i: usize) {
 /// **The pack seam** (Brief R3): the physical size a striker's window is measured against —
 /// its own, plus every adult (not a pup) of its own pack within `pack_radius_m` of it. A
 /// body outside a pack is measured against its own size alone.
-pub(crate) fn window_body(fauna: &FaunaCore, i: usize, ring: f64) -> f64 {
+pub(crate) fn window_body(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let size_of = |o: &Animal| o.founder.map_or(o.body, |f| fauna.config.founder(f).size(o.body));
     let (Some(m), Some(t)) = (a.pack, table(fauna, a)) else {
@@ -111,20 +114,21 @@ pub(crate) fn participates(o: &Animal, pack: u64) -> bool {
 
 /// After maintenance: calls count down, pups come of age, succession, empty packs dropped,
 /// and provisioning at the den.
-pub(crate) fn upkeep(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     if fauna.packs().is_empty() && fauna.animals.iter().all(|a| a.pack.is_none()) {
         return;
     }
     // Calls count down; a pup at its independence age joins the pack.
     for i in 0..fauna.animals.len() {
         let t = table(fauna, &fauna.animals[i]);
-        let a = &mut fauna.animals[i];
+        let (core, animals) = fauna.split();
+        let a = &mut animals[i];
         let Some(m) = a.pack.as_mut() else { continue };
         m.calling_ticks = m.calling_ticks.saturating_sub(1);
         if m.pup && t.is_some_and(|t| a.age_ticks as f64 * DT >= t.independence_age_s) {
             m.pup = false;
-            fauna.ledger.pups_independent += 1;
-            if let (Some(r), Some(f)) = (&mut fauna.census_readout, a.founder) {
+            core.ledger.pups_independent += 1;
+            if let (Some(r), Some(f)) = (&mut core.census_readout, a.founder) {
                 r.independent[f.index()] += 1;
             }
         }
@@ -137,7 +141,7 @@ pub(crate) fn upkeep(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// **Succession**: a breeder that is gone (or no adult of the pack) gives way to the oldest
 /// adult left, the lowest id on a tie. A pack with no member left is dropped. Run every tick
 /// by [`upkeep`], and at once by a world edit that takes a member out (`crate::edit`).
-pub(crate) fn succession(fauna: &mut FaunaCore) {
+pub(crate) fn succession(fauna: &mut crate::live::Cx<'_>) {
     let ids: Vec<u64> = fauna.packs().iter().map(|p| p.id).collect();
     for id in ids {
         let mut members = 0usize;
@@ -211,7 +215,7 @@ pub(crate) fn succession(fauna: &mut FaunaCore) {
 /// pup first — the largest body, then the fullest reserve, then the lowest id — instead of
 /// the hungriest, so a short ration feeds the strong and the runt goes without, while an
 /// ample one, once the strong are full, reaches every pup that begs.
-fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
+fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     for g in 0..fauna.animals.len() {
@@ -233,7 +237,8 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         // VH-PUPS: the pups of its pack at the den with room by `room`, in the order they are
         // fed: the begging ones (eating latch on); a sated one (latch off) only with
         // `sated_too` and only when no pup with room begs.
-        let order = |fauna: &FaunaCore, room: &dyn Fn(&FaunaCore, &Animal) -> f64, sated_too: bool| -> Vec<usize> {
+        // ECS-S8a: the pups as the lane has them.
+        let order = |fauna: &crate::live::See<'_>, room: &dyn Fn(&FaunaCore, &Animal) -> f64, sated_too: bool| -> Vec<usize> {
             let mut ranked: Vec<((bool, f64, f64), usize)> = Vec::new();
             for (k, p) in fauna.animals.iter().enumerate() {
                 if !p.pack.is_some_and(|pm| pm.pack == m.pack && pm.pup)
@@ -267,7 +272,7 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         };
         let held = giver.stomach.organic();
         if held > 0.0 {
-            let order = order(fauna, &stomach_room, false);
+            let order = order(&fauna.see(), &stomach_room, false);
             if order.is_empty() {
                 continue;
             }
@@ -303,6 +308,7 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
                     moved.energy += part.energy;
                 }
                 ration -= moved.organic;
+                let giver = fauna.animals[g].founder;
                 let l = &mut fauna.ledger;
                 if surplus {
                     l.pup_regurgitated_surplus += moved.organic;
@@ -312,7 +318,7 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
                 l.regurgitated.organic += moved.organic;
                 l.regurgitated.mineral += moved.mineral;
                 l.regurgitated.energy += moved.energy;
-                if let Some(f) = fauna.animals[g].founder {
+                if let Some(f) = giver {
                     l.provision_by_founder[f.index()] += moved.organic;
                 }
                 if let Some(b) = fauna.animals[g].bout.as_mut() {
@@ -342,7 +348,7 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             continue;
         }
         let mut ration = rate.min(giver.reserve - floor);
-        for k in order(fauna, &reserve_room, true) {
+        for k in order(&fauna.see(), &reserve_room, true) {
             let room = reserve_room(fauna, &fauna.animals[k]);
             let give = ration.min(fauna.animals[g].reserve - floor).min(room / eff);
             if !(give > 0.0) {
@@ -369,7 +375,7 @@ fn provision(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// respired: its organic matter booked respired, its energy as heat, its mineral shed to the
 /// giver's gut, as every respiration sheds it. Returns the organic given and received; the
 /// caller books its own readouts.
-pub(crate) fn pass_reserve(fauna: &mut FaunaCore, g: usize, k: usize, give: f64, eff: f64) -> (f64, f64) {
+pub(crate) fn pass_reserve(fauna: &mut crate::live::Cx<'_>, g: usize, k: usize, give: f64, eff: f64) -> (f64, f64) {
     let taken = crate::step::take_from_reserve(&mut fauna.animals[g], give);
     let lost_organic = taken.organic * (1.0 - eff);
     let lost_mineral = taken.mineral * (1.0 - eff);
@@ -388,7 +394,8 @@ pub(crate) fn pass_reserve(fauna: &mut FaunaCore, g: usize, k: usize, give: f64,
 /// Whether body `i` wants to sleep now: out of its activity phase and not in an emergency
 /// — the circadian stage's own reading for an awake body (the satiated rest went with the
 /// minimal gut).
-pub(crate) fn wants_rest(fauna: &FaunaCore, i: usize, clock_on: bool, daylight: f64) -> bool {
+pub(crate) fn wants_rest(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, clock_on: bool, daylight: f64) -> bool {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     if a.founder.is_none() {
         return false;
@@ -403,7 +410,8 @@ pub(crate) fn wants_rest(fauna: &FaunaCore, i: usize, clock_on: bool, daylight: 
 /// item 5). **Deliberately**, a hungry member therefore has no exhaustion stop of its own:
 /// only the chase timeout (`chase_give_up_s`) ends its chase; a stamina rule belongs to
 /// predator-cadence tuning.
-fn spent(fauna: &FaunaCore, b: &Animal, t: &Pack) -> bool {
+fn spent(fauna: &(impl crate::live::AsSee + ?Sized), b: &Animal, t: &Pack) -> bool {
+    let fauna = &fauna.see();
     !b.eating && !b.emergency && reserve_fraction(fauna, b) < t.chase_reserve_floor
 }
 
@@ -442,7 +450,8 @@ fn home_node(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, phys: &
 /// the walk's reserve check: the brain reads its reserve on its own channel. The Veilhound's
 /// `Reach.den` sense: the tactic sends a sated hound home only along such a way and rests
 /// one with none where it stands, which no other channel told apart.
-pub(crate) fn den_way(fauna: &FaunaCore, a: &Animal, view: &VoxelView<'_>) -> bool {
+pub(crate) fn den_way(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>) -> bool {
+    let fauna = &fauna.see();
     let (Some(m), Some(t), Some(founder)) = (a.pack, table(fauna, a), a.founder) else {
         return false;
     };
@@ -482,7 +491,7 @@ pub(crate) fn warm_den_paths(fauna: &mut FaunaCore) {
 }
 
 /// Both the circadian gate and the post-meal tactic use this route/reserve decision.
-pub(crate) fn must_walk_home(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>) -> bool {
+pub(crate) fn must_walk_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> bool {
     let a = fauna.animals[i];
     let (Some(m), Some(t)) = (a.pack, table(fauna, &a)) else {
         return false;
@@ -537,7 +546,8 @@ pub(crate) fn flooded(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, t: 
 /// The node adult `a` is on in `graph`: its own face, else the nearest within its disc's
 /// radius, as the trip home finds it ([`must_walk_home`]). A body lying against a wall stands
 /// on a face the disc rule leaves out of the graph; it is still on its range.
-fn anchor_node(fauna: &FaunaCore, graph: &crate::encounter::RouteGraph, a: &Animal, v: f64) -> Option<usize> {
+fn anchor_node(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::encounter::RouteGraph, a: &Animal, v: f64) -> Option<usize> {
+    let fauna = &fauna.see();
     let phys = fauna.config.founder(a.founder?);
     let r = phys.body_at(a.body).footprint_radius();
     let cols = if r.is_finite() && v > 0.0 { (r / v).ceil().max(0.0) as u32 } else { 0 };
@@ -548,7 +558,8 @@ fn anchor_node(fauna: &FaunaCore, graph: &crate::encounter::RouteGraph, a: &Anim
 /// lineage's route graph, in its den's walking component there, a known way home)` — the
 /// last [`den_way`]'s answer. Read only, from the route graph and den fields as last built
 /// (neither built yet reads off the graph and no way); it changes nothing a run does.
-pub fn den_reach_census(fauna: &FaunaCore, view: &VoxelView<'_>) -> Vec<(u64, u64, bool, bool, bool)> {
+pub fn den_reach_census(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<(u64, u64, bool, bool, bool)> {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
@@ -570,7 +581,8 @@ pub fn den_reach_census(fauna: &FaunaCore, view: &VoxelView<'_>) -> Vec<(u64, u6
 /// and of those within `den_search_m` of its first member (as [`renew_dens`] anchors), how
 /// many are dry and how many dry and outside other packs' territories (the candidates).
 /// Read only, from the route graph as last built.
-pub fn den_reach_components(fauna: &FaunaCore, view: &VoxelView<'_>) -> Vec<String> {
+pub fn den_reach_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<String> {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let mut out = Vec::new();
@@ -612,7 +624,8 @@ pub fn den_reach_components(fauna: &FaunaCore, view: &VoxelView<'_>) -> Vec<Stri
 /// **DEN-REACH, a diagnostic**: the route-graph faces of each pack's lineage within `cols`
 /// columns of its den, one `x,z: y/k ...` entry per column (`k` its walking component; `~`
 /// marks a flooded face), and where each grown member stands. Read only.
-pub fn den_reach_map(fauna: &FaunaCore, view: &VoxelView<'_>, cols: u32) -> Vec<String> {
+pub fn den_reach_map(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, cols: u32) -> Vec<String> {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let w = i64::from(view.config.width);
     let mut out = Vec::new();
@@ -645,7 +658,8 @@ pub fn den_reach_map(fauna: &FaunaCore, view: &VoxelView<'_>, cols: u32) -> Vec<
 
 /// **DEN-REACH, a diagnostic**: each grown pack member's walking component on its lineage's
 /// route graph as last built (`None` off it), with its site, centre and mobility. Read only.
-pub fn den_reach_member_components(fauna: &FaunaCore, view: &VoxelView<'_>) -> Vec<(u64, Option<crate::encounter::ComponentId>, Site, (f64, f64), String)> {
+pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<(u64, Option<crate::encounter::ComponentId>, Site, (f64, f64), String)> {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
@@ -669,7 +683,7 @@ pub fn den_reach_member_components(fauna: &FaunaCore, view: &VoxelView<'_>) -> V
 /// reach alone, the rule before DEN-REACH. With every member in one component both rules
 /// choose alike. A dry den with the pack's pups in it is kept whatever the share: a litter
 /// can't follow a move.
-pub(crate) fn renew_dens(fauna: &mut FaunaCore, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig) {
+pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig) {
     let records = fauna.packs().to_vec();
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -687,7 +701,7 @@ pub(crate) fn renew_dens(fauna: &mut FaunaCore, view: &VoxelView<'_>, glowcap: &
             fauna.set_den(rec.id, den, crate::den_quality(view, glowcap, den, &t).choice);
             continue;
         }
-        let on_graph = |fauna: &FaunaCore, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
+        let on_graph = |fauna: &crate::live::Cx<'_>, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
             adults.iter().filter_map(|a| anchor_node(fauna, graph, a, v).map(|i| (*a, i))).collect()
         };
         let on = on_graph(fauna, &graph);
@@ -752,7 +766,7 @@ pub(crate) fn renew_dens(fauna: &mut FaunaCore, view: &VoxelView<'_>, glowcap: &
 /// that had just moved, across water deeper than a pup wades; its pups stood at the shore and
 /// starved while the pack, fed, rested at the den.
 fn litter_den(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     glowcap: &cubarium_voxel_flora::SpeciesConfig,
     graph: &crate::encounter::RouteGraph,
@@ -760,6 +774,7 @@ fn litter_den(
     t: &Pack,
     phys: &crate::FounderPhysiology,
 ) -> Option<Site> {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let pups: Vec<&Animal> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && m.pup)).collect();
@@ -837,7 +852,8 @@ pub(crate) fn litter_wade_m<'a>(phys: &crate::FounderPhysiology, pups: impl Into
 }
 
 /// [`litter_wade_m`] of pack `pack`'s pups among `fauna`'s bodies.
-fn pack_pup_wade_m(fauna: &FaunaCore, pack: u64, phys: &crate::FounderPhysiology) -> Option<f64> {
+fn pack_pup_wade_m(fauna: &(impl crate::live::AsSee + ?Sized), pack: u64, phys: &crate::FounderPhysiology) -> Option<f64> {
+    let fauna = &fauna.see();
     litter_wade_m(phys, fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)))
 }
 
@@ -950,7 +966,8 @@ fn head(a: &Animal, want: f64, forward: f64, feed: f64) -> Actions {
 /// turns onto the route's next leg, no faster than carries it `Pack::route_swing_voxels`
 /// across its line in a period (at the full pace with the turn [`head`] still allows, it
 /// swung a column wide).
-fn route_go(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: f64, feed: f64) -> Actions {
+fn route_go(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: f64, feed: f64) -> Actions {
+    let fauna = &fauna.see();
     let m = fauna.config.manifest(founder);
     let travel = (m.cruise_m_per_s * m.controller_period_s).max(1e-9);
     let (dx, dz, d) = delta(a, x, z, ring);
@@ -965,7 +982,8 @@ fn route_go(fauna: &FaunaCore, view: &VoxelView<'_>, a: &Animal, founder: crate:
 /// steers at ([`crate::encounter::RouteGraph::pursue`]): the farthest within the steps its
 /// pace covers in a controller period and one more, to which its line is walkable on the
 /// graph; else the next node. `None` at the goal or off the field.
-fn route_point(fauna: &FaunaCore, founder: crate::Founder, graph: &crate::encounter::RouteGraph, field: &rustc_hash::FxHashMap<usize, u32>, from: usize, a: &Animal) -> Option<(f64, f64)> {
+fn route_point(fauna: &(impl crate::live::AsSee + ?Sized), founder: crate::Founder, graph: &crate::encounter::RouteGraph, field: &rustc_hash::FxHashMap<usize, u32>, from: usize, a: &Animal) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let m = fauna.config.manifest(founder);
     let v = graph.voxel_m();
     let steps = if v > 0.0 { ((m.cruise_m_per_s * m.controller_period_s) / v).ceil().clamp(0.0, 1e6) as u32 + 1 } else { 1 };
@@ -990,8 +1008,9 @@ fn band_meets(geometry: &crate::Body, h: &crate::Hunter, s0: f64, base: f64, hei
 }
 
 /// The height of body `id` as it is now; 0 when it is gone.
-fn height_of(fauna: &FaunaCore, id: u64) -> f64 {
-    fauna.view().animal(id).and_then(|o| crate::body_of(&fauna.config, o)).map_or(0.0, |g| g.height_m)
+fn height_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> f64 {
+    let fauna = &fauna.see();
+    fauna.animal_by_id(id).and_then(|o| crate::body_of(&fauna.config, o)).map_or(0.0, |g| g.height_m)
 }
 
 /// **The node a member takes body `o` from** (STRIKE): on its graph within the strike's
@@ -1024,7 +1043,7 @@ fn strike_node(graph: &crate::encounter::RouteGraph, o: &Track, height: f64, geo
 /// gone, on a wall, out of band with no face to strike it from, or a wall or a ledge between).
 #[allow(clippy::too_many_arguments)]
 fn close_in(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     founder: crate::Founder,
     a: &Animal,
@@ -1041,7 +1060,7 @@ fn close_in(
     if d > t.close_in_m {
         return None;
     }
-    let prey = fauna.view().animal(o.id).copied()?;
+    let prey = fauna.animal_by_id(o.id).copied()?;
     let pg = crate::body_of(&fauna.config, &prey)?;
     let v = view.config.voxel_m;
     if a.mobility.climb.is_some() {
@@ -1153,7 +1172,7 @@ fn level_step(
 /// ended late), a third with three or four ringed, and two juveniles and bellwings between
 /// them, re-taking each as its shun ran out; 12 of 33 re-targets were on the dropped target's
 /// herd. Wolves that cannot break a musk ox ring leave it.
-fn leave_herd(fauna: &mut FaunaCore, own: u64, o: &Animal, t: &Pack, ring: f64) {
+fn leave_herd(fauna: &mut crate::live::Cx<'_>, own: u64, o: &Animal, t: &Pack, ring: f64) {
     if !(t.herd_shun_m > 0.0) {
         return;
     }
@@ -1192,7 +1211,7 @@ fn leave_herd(fauna: &mut FaunaCore, own: u64, o: &Animal, t: &Pack, ring: f64) 
 /// target where the member last knew it to be (SENSES-CORE).
 #[allow(clippy::too_many_arguments)]
 fn route_step(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     founder: crate::Founder,
     own: u64,
@@ -1231,7 +1250,8 @@ fn reach_steps(t: &Pack, cruise_m_per_s: f64, voxel_m: f64) -> u32 {
 // ------------------------------------------------------------------ the pack's senses
 
 /// The pursuit's memory, ticks ([`crate::PerceptionConfig::give_up_s`]).
-fn give_up_ticks(fauna: &FaunaCore) -> u64 {
+fn give_up_ticks(fauna: &(impl crate::live::AsSee + ?Sized)) -> u64 {
+    let fauna = &fauna.see();
     cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s)
 }
 
@@ -1239,7 +1259,8 @@ fn give_up_ticks(fauna: &FaunaCore) -> u64 {
 /// record, and those of every awake adult packmate standing within its hearing range — the
 /// sighting shared by the pack's calls, not pooled across the whole pack (the branch's
 /// telepathy). One track per body, the freshest; positions are where it was last sensed.
-pub(crate) fn known(fauna: &FaunaCore, i: usize, ring: f64) -> Vec<Track> {
+pub(crate) fn known(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> Vec<Track> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let prey = |p: &crate::Percept| -> Vec<Track> { p.tracks().iter().filter(|t| t.class == class::PREY).copied().collect() };
     let mut out: Vec<Track> = fauna.percept(a.id).map(prey).unwrap_or_default();
@@ -1274,13 +1295,15 @@ pub(crate) fn known(fauna: &FaunaCore, i: usize, ring: f64) -> Vec<Track> {
 /// ([`crate::perception::in_reach`]): not climbing, and on the ground or within the jaw
 /// band over the support under it — a perched or low-hovering bellwing in reach counts
 /// (Wrysk: hunters eat bellwings "grounded or in reach").
-pub(crate) fn takeable(fauna: &FaunaCore, i: usize, t: &Track) -> bool {
+pub(crate) fn takeable(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, t: &Track) -> bool {
+    let fauna = &fauna.see();
     crate::perception::in_reach(&fauna.config, &fauna.animals[i], t)
 }
 
 /// What the member at `i` knows of body `tid` within the pursuit's memory: the freshest of
 /// what it and its packmates in hearing sensed, and of its own focus (the last-known point).
-fn knows_of(fauna: &FaunaCore, i: usize, tid: u64, ring: f64) -> Option<Track> {
+fn knows_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tid: u64, ring: f64) -> Option<Track> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let mut best = known(fauna, i, ring).into_iter().find(|t| t.id == tid);
     if let Some(f) = fauna.percept(a.id).map(|p| p.focus).filter(|f| f.known && f.id == tid) {
@@ -1299,13 +1322,15 @@ fn knows_of(fauna: &FaunaCore, i: usize, tid: u64, ring: f64) -> Option<Track> {
 /// beside it ([`crate::Hunker::members_to_open`]; it is assumed to clamp down when the pack
 /// comes, as a musk ox stands); else the share of their pry left over its resistance, × the
 /// kin, awareness, wound and flight factors. Every factor reads the body as it is now.
-pub(crate) fn prospect(fauna: &FaunaCore, i: usize, o: &Animal, t: &Track, n: u32, ring: f64) -> f64 {
+pub(crate) fn prospect(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     prospect_of(fauna, i, o, t, n, ring, true)
 }
 
 /// [`prospect`], with the awareness factor only when `awareness` (CHURN's switch leaves it
 /// out on both sides: a hunt alerts its target, and would alert any prey it turned to).
-fn prospect_of(fauna: &FaunaCore, i: usize, o: &Animal, t: &Track, n: u32, ring: f64, awareness: bool) -> f64 {
+fn prospect_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: f64, awareness: bool) -> f64 {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let (Some(of), Some(m), Some(pk)) = (o.founder, a.pack, a.founder.and_then(|f| fauna.config.founder(f).pack)) else {
         return 0.0;
@@ -1359,7 +1384,8 @@ fn prospect_of(fauna: &FaunaCore, i: usize, o: &Animal, t: &Track, n: u32, ring:
 
 /// The members of pack `own` at hand at `(x, z)`: awake adults that take part (or are the
 /// member `me`) within `radius`.
-fn at_hand(fauna: &FaunaCore, own: u64, me: u64, x: f64, z: f64, radius: f64, ring: f64) -> u32 {
+fn at_hand(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, radius: f64, ring: f64) -> u32 {
+    let fauna = &fauna.see();
     fauna
         .animals
         .iter()
@@ -1368,7 +1394,8 @@ fn at_hand(fauna: &FaunaCore, own: u64, me: u64, x: f64, z: f64, radius: f64, ri
 }
 
 /// Whether pack `own` shuns body `id` now (PACK-TUNE: dropped alive within `shun_s`).
-fn shuns(fauna: &FaunaCore, own: u64, id: u64) -> bool {
+fn shuns(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, id: u64) -> bool {
+    let fauna = &fauna.see();
     fauna.pack(own).is_some_and(|p| p.shunned.iter().any(|&(s, until)| s == id && fauna.tick < until))
 }
 
@@ -1382,7 +1409,8 @@ fn shun(fauna: &mut FaunaCore, own: u64, id: u64, shun_s: f64) {
 }
 
 /// Whether any awake adult of pack `own` knows of `tid` within the pursuit's memory.
-fn pack_knows(fauna: &FaunaCore, own: u64, tid: u64, ring: f64) -> bool {
+fn pack_knows(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, tid: u64, ring: f64) -> bool {
+    let fauna = &fauna.see();
     fauna.animals.iter().enumerate().any(|(k, b)| {
         b.pack.is_some_and(|m| m.pack == own && !m.pup) && b.state != crate::State::Asleep && knows_of(fauna, k, tid, ring).is_some()
     })
@@ -1391,7 +1419,8 @@ fn pack_knows(fauna: &FaunaCore, own: u64, tid: u64, ring: f64) -> bool {
 /// A point a metre up the strongest scent of its prey the member at `i` smells (its
 /// lineage's [`crate::SenseTable::smell_min`] or above, on a channel its prey lay:
 /// [`crate::perception::prey_channels`]); `None` with none.
-fn scent_step(fauna: &FaunaCore, i: usize, founder: crate::Founder) -> Option<(f64, f64)> {
+fn scent_step(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, founder: crate::Founder) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let floor = fauna.config.founder(founder).senses.smell_min;
     if !(floor > 0.0) {
@@ -1424,7 +1453,8 @@ fn pack_leader(rec: &crate::PackRecord, adults: &[Animal]) -> Option<u64> {
 /// The leader a hungry member of pack `own` follows while its pack is drawn to a prey (a
 /// draw recorded, no target, the pack wanting food) — another body. `None` otherwise: the
 /// pack keeps main's rule.
-fn drawn_leader(fauna: &FaunaCore, own: u64, rec: &crate::PackRecord, adults: &[Animal], me: u64) -> Option<Animal> {
+fn drawn_leader(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, rec: &crate::PackRecord, adults: &[Animal], me: u64) -> Option<Animal> {
+    let fauna = &fauna.see();
     let p = fauna.pack(own)?;
     if (p.drawn.is_none() && !p.drawn_scent) || p.target.is_some() || !pack_wants(adults) {
         return None;
@@ -1444,7 +1474,7 @@ fn drawn_leader(fauna: &FaunaCore, own: u64, rec: &crate::PackRecord, adults: &[
 /// when it begins). `None` (and the record cleared) with neither.
 #[allow(clippy::too_many_arguments)]
 fn draw_step(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     own: u64,
@@ -1459,7 +1489,7 @@ fn draw_step(
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let sensed: Vec<Track> = known(fauna, i, ring).into_iter().filter(|k| takeable(fauna, i, k)).collect();
-    let set = |fauna: &mut FaunaCore, drawn: Option<(u64, u8)>, scent: bool| {
+    let set = |fauna: &mut crate::live::Cx<'_>, drawn: Option<(u64, u8)>, scent: bool| {
         if let Some((id, modes)) = drawn.filter(|d| Some(d.0) != before) {
             for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
                 if modes & bit != 0 {
@@ -1476,7 +1506,7 @@ fn draw_step(
             p.drawn_scent = scent;
         }
     };
-    let by_scent = |fauna: &mut FaunaCore| -> Option<(f64, f64)> {
+    let by_scent = |fauna: &mut crate::live::Cx<'_>| -> Option<(f64, f64)> {
         let go = scent_step(fauna, i, founder);
         set(fauna, None, go.is_some());
         go
@@ -1494,7 +1524,7 @@ fn draw_step(
     let component = graph.components[from];
     let mut goals: Vec<(usize, u64, u8, (f64, f64))> = Vec::new();
     for k in &sensed {
-        let Some(o) = fauna.view().animal(k.id).copied() else { continue };
+        let Some(o) = fauna.animal_by_id(k.id).copied() else { continue };
         if abandoned == Some(k.id)
             || shuns(fauna, own, k.id)
             || !crate::predation::is_prey_in_window(&fauna.config, &a, &o, window)
@@ -1535,7 +1565,7 @@ fn draw_step(
 /// **A follower's step** (VEILHOUND-SEARCH) toward the draw's `leader`: straight at it when
 /// the line is walkable on the route graph, else the next node of the pack's route field to
 /// the leader's node (the field [`draw_step`] builds); straight at it off the graph.
-fn follow_step(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, own: u64, founder: crate::Founder, leader: &Animal, geometry: &crate::Body, h: &crate::Hunter) -> ((f64, f64), bool) {
+fn follow_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, own: u64, founder: crate::Founder, leader: &Animal, geometry: &crate::Body, h: &crate::Hunter) -> ((f64, f64), bool) {
     let a = fauna.animals[i];
     let v = view.config.voxel_m;
     let goal_xy = (leader.pose.x, leader.pose.z);
@@ -1563,7 +1593,8 @@ fn go_to(a: &Animal, x: f64, z: f64, ring: f64, stop_m: f64, feed: f64) -> Actio
 }
 
 /// Whether a point lies inside another live pack's territory.
-fn trespass(fauna: &FaunaCore, own: u64, x: f64, z: f64, t: &Pack, voxel_m: f64, ring: f64) -> bool {
+fn trespass(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, x: f64, z: f64, t: &Pack, voxel_m: f64, ring: f64) -> bool {
+    let fauna = &fauna.see();
     fauna.packs().iter().filter(|p| p.id != own).any(|p| {
         let (cx, cz) = centre(p.den, voxel_m);
         let (dx, dz) = crate::pose::wrapped_delta(cx, cz, x, z, ring);
@@ -1575,7 +1606,8 @@ fn trespass(fauna: &FaunaCore, own: u64, x: f64, z: f64, t: &Pack, voxel_m: f64,
 /// pack's `territory_radius_m`. Within that radius plus what it could cover before its
 /// next sampling and a strike's lunge, a body facing into the territory stands, turns
 /// away and holds no feed (so no lunge carries it in); facing out, it goes as it likes.
-fn keep_out(fauna: &FaunaCore, i: usize, own: u64, act: Actions, t: &Pack, guard_m: f64, voxel_m: f64, ring: f64) -> Actions {
+fn keep_out(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, own: u64, act: Actions, t: &Pack, guard_m: f64, voxel_m: f64, ring: f64) -> Actions {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let (fx, fz) = a.pose.forward();
     for p in fauna.packs().iter().filter(|p| p.id != own) {
@@ -1602,13 +1634,15 @@ const WORK_EPS: f64 = 1e-9;
 
 /// **The work done on body `o`** (CHURN, the chase's progress): its wound, plus the pack's pry
 /// on it, plus 1 while it is turned over (a pry completed resets to 0 as it opens).
-fn work_on(fauna: &FaunaCore, o: &Animal) -> f64 {
+fn work_on(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal) -> f64 {
+    let fauna = &fauna.see();
     let (pry, open) = fauna.percept(o.id).map_or((0.0, false), |p| (p.vigil.pry, fauna.tick < p.vigil.opened_until));
     o.wound.max(0.0) + pry + if open { 1.0 } else { 0.0 }
 }
 
 /// The distance from `(x, z)` to the nearest member of pack `own` taking part (or `me`).
-fn nearest_member(fauna: &FaunaCore, own: u64, me: u64, x: f64, z: f64, ring: f64) -> f64 {
+fn nearest_member(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     fauna
         .animals
         .iter()
@@ -1621,7 +1655,8 @@ fn nearest_member(fauna: &FaunaCore, own: u64, me: u64, x: f64, z: f64, ring: f6
 /// members at hand: prospect × size^`select_body_exp` / (1 + distance / `select_judge_m`),
 /// the member's own distance, × the straggler's factor ([`straggler`], HERD-PULL).
 #[allow(clippy::too_many_arguments)]
-fn score(fauna: &FaunaCore, i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+fn score(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let d = distance(a, k.x, k.z, ring);
     let size = o.founder.map_or(o.body, |f| fauna.config.founder(f).size(o.body));
@@ -1633,7 +1668,8 @@ fn score(fauna: &FaunaCore, i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, r
 /// min(d, `select_straggler_m`) / `select_straggler_m`, d the distance from body `o` to the
 /// nearest awake body of its lineage (none: the full gain); 1 with either knob 0. The pack
 /// singles out the body standing apart from its herd.
-fn straggler(fauna: &FaunaCore, o: &Animal, t: &Pack, ring: f64) -> f64 {
+fn straggler(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, t: &Pack, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     let (m, gain) = (t.select_straggler_m, t.select_straggler_gain);
     if !(m > 0.0) || !(gain > 0.0) || o.founder.is_none() {
         return 1.0;
@@ -1653,7 +1689,8 @@ fn straggler(fauna: &FaunaCore, o: &Animal, t: &Pack, ring: f64) -> f64 {
 /// and no awareness factor (a hunt alerts its target, and would alert any it turned to). No
 /// distance: which prey is nearest a member does not steal a hunt; distance only gates it.
 #[allow(clippy::too_many_arguments)]
-fn worth(fauna: &FaunaCore, i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+fn worth(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+    let fauna = &fauna.see();
     let size = o.founder.map_or(o.body, |f| fauna.config.founder(f).size(o.body));
     prospect_of(fauna, i, o, k, n, ring, false) * size.max(0.0).powf(t.select_body_exp)
 }
@@ -1689,7 +1726,7 @@ struct Choice {
 /// (`None` unsensed), CHURN's readout.
 #[allow(clippy::too_many_arguments)]
 fn choose(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     own: u64,
@@ -1705,7 +1742,7 @@ fn choose(
     weigh: Weigh,
 ) -> (Option<Choice>, Option<f64>) {
     let switching = matches!(weigh, Weigh::Switch { .. });
-    let weigh_of = |fauna: &FaunaCore, o: &Animal, k: &Track| match weigh {
+    let weigh_of = |fauna: &crate::live::Cx<'_>, o: &Animal, k: &Track| match weigh {
         Weigh::Choice => score(fauna, i, o, k, n, t, ring),
         Weigh::Switch { .. } => worth(fauna, i, o, k, n, t, ring),
     };
@@ -1717,7 +1754,7 @@ fn choose(
     let mut prev_score = None;
     let mut candidates: Vec<(f64, u64, Site, (f64, f64), u8, Track)> = Vec::new();
     for k in &sensed {
-        let Some(o) = fauna.view().animal(k.id).copied() else { continue };
+        let Some(o) = fauna.animal_by_id(k.id).copied() else { continue };
         if abandoned == Some(o.id) {
             prev_score = Some(weigh_of(fauna, &o, k));
         }
@@ -1783,10 +1820,10 @@ fn choose(
 /// `was_drawn` or the pack's draw stands), the taker's focus and call, and the event (`prev`
 /// the target it replaces, scored `prev_score`).
 #[allow(clippy::too_many_arguments)]
-fn commit(fauna: &mut FaunaCore, i: usize, own: u64, c: Choice, was_drawn: bool, n: u32, prev: Option<u64>, prev_score: Option<f64>, ring: f64) {
+fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, c: Choice, was_drawn: bool, n: u32, prev: Option<u64>, prev_score: Option<f64>, ring: f64) {
     let a = fauna.animals[i];
     let now = fauna.tick;
-    let (best_m, work) = match fauna.view().animal(c.id).copied() {
+    let (best_m, work) = match fauna.animal_by_id(c.id).copied() {
         Some(o) => (nearest_member(fauna, own, a.id, o.pose.x, o.pose.z, ring), work_on(fauna, &o)),
         None => (f64::INFINITY, 0.0),
     };
@@ -1829,7 +1866,7 @@ fn commit(fauna: &mut FaunaCore, i: usize, own: u64, c: Choice, was_drawn: bool,
 /// over the actions its own heuristic just answered (`held`). `None` leaves them as they
 /// are (a body with no pack, or no pack table).
 pub(crate) fn steer(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -1868,7 +1905,7 @@ fn hint(fauna: &mut FaunaCore, id: u64, intent: &'static str) {
 /// channel 15 m from the den stood at one riser for hours). Not while it closes on its target
 /// (within `close_in_m`), off the ground, or with no way out in reach (then the tactic's
 /// action stands). Territory is kept as the tactic keeps it.
-fn out_of_pit(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, act: Actions) -> Option<Actions> {
+fn out_of_pit(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, act: Actions) -> Option<Actions> {
     // A walk or a turn toward one (a turn in place is how `head` starts every walk whose
     // goal is behind it); a body standing still or eating is left as it is.
     if !(act.forward > 0.0 || act.turn != 0.0) {
@@ -1933,7 +1970,7 @@ fn out_of_pit(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, act: Action
 /// [`route_go`]). A pup born metres
 /// from the den and an adult going home to rest walked straight at it, down the stair of a
 /// trench whose far riser held them.
-pub(crate) fn way_home(fauna: &mut FaunaCore, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, geometry: &crate::Body, h: &crate::Hunter, den: Site) -> ((f64, f64), bool) {
+pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, geometry: &crate::Body, h: &crate::Hunter, den: Site) -> ((f64, f64), bool) {
     let v = view.config.voxel_m;
     let goal = centre(den, v);
     let Some(own) = a.pack.map(|m| m.pack) else {
@@ -1989,7 +2026,7 @@ const STAND_AHEAD_M: f64 = 1e-9;
 /// wades ([`line_wades`]). `None` when the field does not hold its node, or at the goal.
 #[allow(clippy::too_many_arguments)]
 fn pup_route_point(
-    fauna: &FaunaCore,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     founder: crate::Founder,
     graph: &crate::encounter::RouteGraph,
@@ -1998,6 +2035,7 @@ fn pup_route_point(
     a: &Animal,
     wade_m: f64,
 ) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let m = fauna.config.manifest(founder);
     let v = graph.voxel_m();
     let steps = if v > 0.0 { ((m.cruise_m_per_s * m.controller_period_s) / v).ceil().clamp(0.0, 1e6) as u32 + 1 } else { 1 };
@@ -2017,7 +2055,7 @@ fn pup_route_point(
 /// The pack tactic of [`steer`], before [`out_of_pit`].
 #[allow(clippy::too_many_arguments)]
 fn tactic(
-    fauna: &mut FaunaCore,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -2092,7 +2130,7 @@ fn tactic(
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s
         + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
     let own = m.pack;
-    let clamp = |fauna: &FaunaCore, act: Actions| keep_out(fauna, i, own, act, &t, guard, v, ring);
+    let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &t, guard, v, ring);
 
     // Out of phase or finished its meal: travel home before resting. An unaffordable
     // or unreachable trip rests in place; emergencies still feed and hunt normally.
@@ -2191,7 +2229,7 @@ fn tactic(
     // it stands in another pack's territory, when no member has sensed it within the
     // pursuit's memory, or when the test goes badly (the break-off).
     if let Some(tid) = rec.target {
-        let target = fauna.view().animal(tid).copied();
+        let target = fauna.animal_by_id(tid).copied();
         let mut keep = false;
         let mut stood = false;
         match target {
@@ -2376,7 +2414,7 @@ fn tactic(
         .is_some_and(|p| p.target.is_some() && now.saturating_sub(p.chase_progress_tick) >= cubarium_voxel::ticks_at_least_one(t.switch_stall_s));
     if stalled && (a.eating || a.emergency) && !adults.iter().any(|b| spent(fauna, b, &t)) {
         if let Some(tid) = fauna.pack(own).and_then(|p| p.target) {
-            if let (Some(k), Some(o)) = (knows_of(fauna, i, tid, ring), fauna.view().animal(tid).copied()) {
+            if let (Some(k), Some(o)) = (knows_of(fauna, i, tid, ring), fauna.animal_by_id(tid).copied()) {
                 let n = adults.iter().filter(|b| b.id == a.id || participates(b, own)).count().max(1) as u32;
                 let current = worth(fauna, i, &o, &k, n, &t, ring);
                 let floor = t.switch_margin * current;
@@ -2575,7 +2613,7 @@ fn tactic(
             let stop = 0.5 * geometry.length_m;
             // On the route (bellwing3 item 1): a member that cannot walk straight to
             // where it is going goes to the next face on its route to the target's face.
-            let routed = |fauna: &mut FaunaCore, gx: f64, gz: f64| -> Option<(f64, f64)> {
+            let routed = |fauna: &mut crate::live::Cx<'_>, gx: f64, gz: f64| -> Option<(f64, f64)> {
                 route_step(fauna, view, founder, own, &t, manifest.cruise_m_per_s, &a, &o, &geometry, &h, (gx, gz))
             };
             let act = if driver_id == Some(a.id) {
@@ -2674,7 +2712,7 @@ fn tactic(
                 let (dx, dz, d) = delta(&a, k.x, k.z, ring);
                 d <= sight
                     && dx * fx + dz * fz >= 0.0
-                    && fauna.view().animal(k.id).is_some_and(|o| crate::predation::is_prey_in_window(&fauna.config, &a, o, window))
+                    && fauna.animal_by_id(k.id).is_some_and(|o| crate::predation::is_prey_in_window(&fauna.config, &a, o, window))
             })
         });
         if !prey_ahead && !crate::hunt::mouth_on_carcass(fv, view, &a, &geometry) {

@@ -39,7 +39,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             .then(x.1.x.total_cmp(&y.1.x))
             .then(x.1.z.total_cmp(&y.1.z))
     });
-    let route = route_from(fauna, i, view);
+    let route = fauna.lane(|cx| route_from(cx, i, view));
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             let m = &mut fauna.animals[i].hunt;
@@ -74,7 +74,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         };
         let Some((patch, node)) = goal else { continue };
         let go = match (&route, node) {
-            (Some(r), Some(j)) => waypoint(fauna, i, &r.graph, r.from, j, r.steps),
+            (Some(r), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, r.from, j, r.steps)),
             _ => patch,
         };
         let m = &mut fauna.animals[i].hunt;
@@ -173,7 +173,7 @@ fn assert_same(fauna: &Fauna, view: &VoxelView<'_>, what: &str) -> (usize, usize
     let (mut waits, mut travels) = (0, 0);
     for i in 0..fauna.animals.len() {
         let (mut lazy, mut eager) = (fauna.clone(), fauna.clone());
-        let got = flower_ambush(&mut lazy, i, view);
+        let got = lazy.lane(|cx| flower_ambush(cx, i, view));
         let want = flower_ambush_eager(&mut eager, i, view);
         assert_eq!(got, want, "{what}: body {} actions", fauna.animals[i].id);
         assert_eq!(state(&lazy), state(&eager), "{what}: body {} state", fauna.animals[i].id);

@@ -121,7 +121,7 @@ fn turn(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<Animal> {
     let stride = cubarium_voxel::ticks_at_least_one(t.step_s);
     fauna.tick = (fauna.tick / stride + 1) * stride;
     let mut born = Vec::new();
-    crate::larva::step_field(fauna, &world.view(), flora, &mut born);
+    fauna.lane(|cx| crate::larva::step_field(cx, &world.view(), flora, &mut born));
     born
 }
 
@@ -291,9 +291,9 @@ fn a_partly_eaten_cohort_keeps_its_mother_and_a_wholly_eaten_one_leaves_none_for
     let (_, target) = crate::larva::emerge_size(&fauna, BW).expect("a larva lineage");
     let c = ready(&fauna, 4.0, A);
     fauna.introduce_larvae(BW, host, tree.0, None, c);
-    let (_, n) = crate::larva::take_larvae(&mut fauna, host, 1.5 * target).expect("a seedporter's bite");
+    let (_, n) = fauna.lane(|cx| crate::larva::take_larvae(cx, host, 1.5 * target)).expect("a seedporter's bite");
     assert!(n > 1.0 && n < 2.0, "fixture: the bite took part of the cohort: {n}");
-    assert!(crate::larva::browse_larvae(&mut fauna, tree.1, 0.2).is_some(), "fixture: a browser's bite");
+    assert!(fauna.lane(|cx| crate::larva::browse_larvae(cx, tree.1, 0.2)).is_some(), "fixture: a browser's bite");
     assert_eq!(mothers_on(&fauna, host), vec![Some(A)], "the bitten cohort keeps its mother");
     let born = turn(&mut fauna, &world, &mut flora);
     assert!(!born.is_empty(), "fixture: the rest emerges");
@@ -301,7 +301,7 @@ fn a_partly_eaten_cohort_keeps_its_mother_and_a_wholly_eaten_one_leaves_none_for
 
     let c = ready(&fauna, 3.0, B);
     fauna.introduce_larvae(BW, host, tree.0, None, c);
-    assert!(crate::larva::take_larvae(&mut fauna, host, 1.0e9).is_some(), "fixture: eaten whole");
+    assert!(fauna.lane(|cx| crate::larva::take_larvae(cx, host, 1.0e9)).is_some(), "fixture: eaten whole");
     assert!(mothers_on(&fauna, host).is_empty(), "fixture: nothing left on the tree");
     let c = ready(&fauna, 2.0, C);
     fauna.introduce_larvae(BW, host, tree.0, None, c);
