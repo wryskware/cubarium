@@ -77,9 +77,11 @@ pub fn source() -> Result<String> {
         renamed = renamed.replace(from, to);
     }
     Ok(format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}",
+        "enable wgpu_ray_query;\n{}\n{}\n{}\n{}",
         super::super::shader::compose("voxel.wgsl")?,
         renamed,
+        // The core's water helpers (`rcWaterSetup` and the rest) live beside it since WATER-RASTER.
+        super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")),
         RTX
     ))
 }
