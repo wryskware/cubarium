@@ -590,7 +590,7 @@ impl FaunaCore {
         self.book_removed(&a);
         self.free_riders(&a, None);
         self.forget_body(id);
-        self.place_memory.remove(&id);
+        self.side.place_memory.remove(&id);
         if a.pack.is_some() {
             crate::pack::succession(self);
         }
@@ -631,10 +631,10 @@ impl FaunaCore {
         self.side.trapped.remove(&id);
         self.side.drop_plans.remove(&id);
         self.side.wading.remove(&id);
-        self.flushes.remove(&id);
+        self.side.flushes.remove(&id);
         self.side.nest_trips.remove(&id);
-        self.hunt_paths.remove(&id);
-        self.place_cache.remove(&id);
+        self.side.hunt_paths.remove(&id);
+        self.side.place_cache.remove(&id);
     }
 
     /// **Lift body `id` off the world** (module note): it stops stepping, holding its whole
@@ -665,7 +665,7 @@ impl FaunaCore {
             if let Some(p) = self.side.percepts.remove(&a.id) {
                 lifted.percepts.push((a.id, p));
             }
-            if let Some(m) = self.place_memory.remove(&a.id) {
+            if let Some(m) = self.side.place_memory.remove(&a.id) {
                 lifted.memory.push((a.id, m));
             }
             self.forget_body(a.id);
@@ -750,7 +750,7 @@ impl FaunaCore {
             self.side.percepts.insert(*id, *p);
         }
         for (id, m) in memory {
-            self.place_memory.insert(*id, *m);
+            self.side.place_memory.insert(*id, *m);
         }
         if animal.pack.is_some() {
             crate::pack::succession(self);

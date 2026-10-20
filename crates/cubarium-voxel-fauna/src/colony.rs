@@ -809,7 +809,7 @@ fn sample(fauna: &mut FaunaCore, flora: &Flora, i: usize, scene: &Scene) -> bool
     // Its controller: a loaded brain's memory first, as the shared stage does.
     let id = a.id;
     if fauna.controllers.has(id)
-        && let Some(m) = fauna.brain_memory.remove(&id)
+        && let Some(m) = fauna.side.brain_memory.remove(&id)
     {
         fauna.controllers.restore(id, &m);
     }

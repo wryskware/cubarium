@@ -363,7 +363,7 @@ fn flush_turn_case(flyer_first: bool, clear: bool, threads: usize) -> (u64, u64,
         let long = fauna.tick + 1000;
         crate::flush::Flush { from: vh, from_x: p.x, from_z: p.z, from_heading: EAST, go: 0, burst_until: long, until: long, heading: None }
     };
-    fauna.flushes.insert(bw, flush);
+    fauna.side.flushes.insert(bw, flush);
     assert!(crate::flush::fled(&fauna, bw) == clear, "fixture: before the tick it has fled only in the ending flush");
     fauna.step_with(&world, &mut flora, threads);
     assert!(alive(&fauna, bw), "a jaw 6 m off closes on air");
@@ -371,7 +371,7 @@ fn flush_turn_case(flyer_first: bool, clear: bool, threads: usize) -> (u64, u64,
     (
         fauna.ledger.flush_escapes_by_founder[BW.index()],
         fauna.ledger.flushes_by_founder[BW.index()],
-        fauna.flushes.contains_key(&bw),
+        fauna.side.flushes.get(&bw).is_some(),
         resolved,
     )
 }

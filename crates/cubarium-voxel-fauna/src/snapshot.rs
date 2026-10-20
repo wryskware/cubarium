@@ -233,7 +233,11 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     `Animal` and its saved side state ([`crate::side::SavedSides`]: percept record, rest ask,
 //     tree checks), instead of the roster plus the id-keyed `percepts`, `rest_asks` and
 //     `tree_checks` maps (a state layout change). Old worlds are refused: always fresh.
-pub const SCHEMA: u32 = 95;
+// 96: ECS-S7b SIDE-COMPONENTS-2 — the remaining per-body maps join the bodies' records: home
+//     place memory, brain rest bout, call records, Veilhound tactical memory and grooming
+//     contact are saved in each body's `SavedSides` instead of as id-keyed maps on the layer
+//     (a state layout change). Schema-95 worlds are refused: always fresh.
+pub const SCHEMA: u32 = 96;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -316,7 +320,9 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
             }
             let mut fauna = Fauna::from_core(core);
             *fauna.config = config;
-            fauna.brain_memory = env.brains.into_iter().collect();
+            for (id, m) in env.brains {
+                fauna.side.brain_memory.insert(id, m);
+            }
             if !rest.is_empty() {
                 let (exts, tail): (Vec<(String, Vec<u8>)>, &[u8]) =
                     postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;

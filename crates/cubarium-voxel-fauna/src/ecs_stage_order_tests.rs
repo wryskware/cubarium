@@ -458,7 +458,7 @@ fn approach(hound_first: bool) -> (u32, f64, f64) {
         if moved_at.is_none() && x != x0 {
             moved_at = Some(t);
         }
-        if let Some(fl) = f.flushes.get(&bw).copied() {
+        if let Some(fl) = f.side.flushes.get(&bw).copied() {
             let m = moved_at.expect("the hound moved before the flush");
             assert_eq!(fl.from, hound, "flushed from the hound");
             return (t - m, fl.from_x - last_x, x - fl.from_x);

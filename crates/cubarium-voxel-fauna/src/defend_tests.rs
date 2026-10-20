@@ -134,7 +134,7 @@ fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
 /// voice (0 a stranger, 2 its own young).
 fn hears(f: &mut Fauna, me: u64, kind: u8, (x, z): (f64, f64), relation: u8) {
     let r = CallRecord { kind, x, z, y_m: 0.0, loudness: 1.0, proximity: 1.0, tick: f.tick, relation, asleep: false, heading: 0.0 };
-    f.heard.insert(me, Heard { records: vec![r] });
+    f.side.heard.insert(me, Heard { records: vec![r] });
 }
 
 fn world(seed: u64) -> (World, Fauna) {

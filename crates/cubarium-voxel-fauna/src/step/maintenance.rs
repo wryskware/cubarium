@@ -306,7 +306,7 @@ pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         fauna.step_off_beside(view, r, &host);
         fauna.ledger.rider_dropoffs += 1;
         if rider < line && fauna.config.parasite_switch {
-            fauna.host_quests.insert(fauna.animals[r].id, fauna.tick + give_up);
+            fauna.side.host_quests.insert(fauna.animals[r].id, fauna.tick + give_up);
             fauna.host_switch.tried += 1;
         }
     }
@@ -320,30 +320,32 @@ pub(super) fn drop_off_grown(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// size needs none and stops looking; one past its give-up tick goes on free. The walk to a
 /// host farther off is its heuristic's ([`host_seek`]).
 pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
-    if fauna.host_quests.is_empty() {
+    if fauna.side.host_quests.is_empty() {
         return;
     }
     let tick = fauna.tick;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let fraction = fauna.config.parasite_detach_body_fraction;
-    let quests: Vec<(u64, u64)> = fauna.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
+    // In id order (a BTreeMap's before ECS-S7b): a quest's end can reach the state.
+    let mut quests: Vec<(u64, u64)> = fauna.side.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
+    quests.sort_unstable();
     for (id, until) in quests {
         let Ok(r) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             // Gone (eaten, starved): nothing to tally.
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             continue;
         };
         let a = fauna.animals[r];
         let Some(lineage) = a.founder else {
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             continue;
         };
         if a.attached.is_some() {
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             continue;
         }
         if a.body >= fraction * body::effective_config(&fauna.config, &a).body_max {
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             fauna.host_switch.grew += 1;
             continue;
         }
@@ -359,7 +361,7 @@ pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             fauna.side.drop_plans.remove(&id);
             fauna.side.wading.remove(&id);
             fauna.side.trapped.remove(&id);
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             fauna.host_switch.made += 1;
             if let Some(f) = host.founder {
                 fauna.host_switch.by_host[f.index()] += 1;
@@ -367,7 +369,7 @@ pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
             continue;
         }
         if tick >= until {
-            fauna.host_quests.remove(&id);
+            fauna.side.host_quests.remove(&id);
             fauna.host_switch.gave_up += 1;
         }
     }
@@ -380,7 +382,7 @@ pub(super) fn seek_hosts(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
 /// than waiting for one to pass, and hunts meanwhile when none is near).
 pub(super) fn host_seek(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
     let a = &fauna.animals[i];
-    if a.attached.is_some() || !fauna.host_quests.contains_key(&a.id) {
+    if a.attached.is_some() || !fauna.side.host_quests.contains_key(&a.id) {
         return None;
     }
     let lineage = a.founder?;
@@ -508,7 +510,6 @@ pub(super) fn circadian(
     bodies.to_components(fauna);
     // The roster is the bodies as they stand here (a scatter, or nothing written since the
     // barrier): the frozen view the pass reads the others from.
-    let tick = fauna.tick;
     // RHYTHMS-CADENCE: the running bodies a sleeper may hear (none to read while nobody
     // sleeps).
     let loud = if fauna.animals.iter().any(|a| a.state == State::Asleep) {
@@ -524,12 +525,8 @@ pub(super) fn circadian(
         .collect();
     nurseries.sort_unstable();
     nurseries.dedup();
-    // BRAIN-REST: the saved bouts of bodies gone from the world (their asks go at the barrier,
-    // with their entities: ECS-S7a).
-    if tick % 64 == 0 && !fauna.brain_bouts.is_empty() {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.brain_bouts.retain(|id, _| alive.contains(id));
-    }
+    // BRAIN-REST: the bouts and asks of bodies gone from the world go at the barrier, with
+    // their entities (ECS-S7a, S7b).
     let c = Clock {
         view,
         clock_on,
@@ -646,10 +643,10 @@ impl Settled {
         }
         match self.brain_bout {
             Some(Some(until)) => {
-                fauna.brain_bouts.insert(id, until);
+                fauna.side.brain_bouts.insert(id, until);
             }
             Some(None) => {
-                fauna.brain_bouts.remove(&id);
+                fauna.side.brain_bouts.remove(&id);
             }
             None => {}
         }
@@ -831,7 +828,7 @@ fn circadian_after(core: &FaunaCore, c: &Clock<'_>, a: &mut Animal, b: &Before, 
     // sample; not inside a deep bout. Any other outcome (the rhythm's sleep, a wake, an
     // emergency, no ask) ends the bout record.
     let id = a.id;
-    let was_bout = core.brain_bouts.get(&id).copied();
+    let was_bout = core.side.brain_bouts.get(&id).copied();
     let mut bout = was_bout;
     let rest = match (b.rest, ask) {
         (Some(_), crate::RestAsk::Stay) => {
@@ -1473,7 +1470,7 @@ pub(super) fn disperse(
         fauna.side.trapped.remove(&a.id);
         fauna.side.drop_plans.remove(&a.id);
         fauna.side.wading.remove(&a.id);
-        fauna.flushes.remove(&a.id);
+        fauna.side.flushes.remove(&a.id);
         fauna.free_riders(&a, Some(view));
     }
     if pack_changed {

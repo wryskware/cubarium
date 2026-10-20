@@ -135,7 +135,7 @@ pub(super) fn terrain(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
         fauna.side.trapped.remove(&a.id);
         fauna.side.drop_plans.remove(&a.id);
         fauna.side.wading.remove(&a.id);
-        fauna.flushes.remove(&a.id);
+        fauna.side.flushes.remove(&a.id);
         fauna.book_removed(a);
         fauna.free_riders(a, Some(view));
     }

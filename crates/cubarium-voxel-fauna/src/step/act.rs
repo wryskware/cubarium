@@ -101,10 +101,10 @@ pub(super) fn act(
         let id = *id;
         match acted.flush.take() {
             Some(Some(f)) => {
-                fauna.flushes.insert(id, f);
+                fauna.side.flushes.insert(id, f);
             }
             Some(None) => {
-                fauna.flushes.remove(&id);
+                fauna.side.flushes.remove(&id);
             }
             None => {}
         }
@@ -615,7 +615,7 @@ pub(super) fn flyer_motion(
     hunters: &[usize],
     out: &mut Option<Option<crate::flush::Flush>>,
 ) -> Tail {
-    let start = o.flushes.get(&o.id).copied();
+    let start = o.table().flushes.get(&o.id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
     // Its flush entry, written back for every mover before the tails ([`act`]).
@@ -1574,7 +1574,7 @@ pub(super) fn kill_into(fauna: &mut FaunaCore, flora: &mut Flora, j: usize, caus
     fauna.side.trapped.remove(&a.id);
     fauna.side.drop_plans.remove(&a.id);
     fauna.side.wading.remove(&a.id);
-    fauna.flushes.remove(&a.id);
+    fauna.side.flushes.remove(&a.id);
     fauna.free_riders(&a, view);
     if let (Departure::Killed { by }, Some(f)) = (cause, a.founder) {
         fauna.ledger.funnel[by.index()][f.index()][crate::perception::KILLED] += 1;
