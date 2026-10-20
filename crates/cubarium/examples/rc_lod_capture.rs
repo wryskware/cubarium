@@ -182,6 +182,7 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
                     ShadeCap { texels: 2, any_face: false, under_px: 0.75, ..cap },
                     ShadeCap { texels: 3, any_face: false, ..cap },
                     ShadeCap { texels: 1, any_face: true, ..cap },
+                    ShadeCap { classes: false, ..cap },
                 ]
             };
             for arm in arms {

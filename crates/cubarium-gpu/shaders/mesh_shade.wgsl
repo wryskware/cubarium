@@ -85,8 +85,9 @@ struct MsList {
     px: array<u32>,
 }
 @group(2) @binding(10) var<storage, read_write> msList: MsList;
-// Each pixel's main texel as the surface output keys it (cell; texel and kind), for `extra`
-// (a buffer, as the stage's sampled images are all in use).
+// Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
+// material and bands, and at bit 24 whether the sun reached it: its class, `msClass`), for
+// `extra` (a buffer, as the stage's sampled images are all in use).
 @group(2) @binding(11) var<storage, read_write> msKeys: array<vec2<u32>>;
 
 // A pixel's samples grouped by the texel they met: each texel's key and first sample and how
@@ -196,6 +197,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v = at(h.c.x, h.c.y, h.c.z);
         depth = msDepth(h.p);
         RC_DEPTH = depth;
+        RC_SUN = -1.0;
         let sh = rcSolidFace(h.c, h.n, v, f, d);
         rgb = sh.rgb;
         sum = rgb * f32(g.count[g.best]);
@@ -215,7 +217,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let q = vec2<f32>(gid.xy) + 0.5;
     let wet = msWaterNear(rcRayO(q), d, rcTOf(depth, d) + 0.05);
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), select(0u, 0xFF000000u, wet)));
-    msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y & KEY_TEXEL);
+    msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 24u));
     if (g.known > 1) {
         let i = atomicAdd(&msList.head.count, 1u);
         if (i % 64u == 0u) { atomicAdd(&msList.head.groups, 1u); }
@@ -227,7 +229,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 // texels a pixel shades (its main texel among them; 0: no cap); `y`: the cap holds where a face
 // texel spans fewer pixels than this at the main texel's depth. A capped pixel's other texels
 // take the colour of the nearest texel shaded or reused on the same face plane; where none is,
-// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1).
+// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1); `w` 1
+// (LOD-EDGES): only a texel of their own class (`msClass`), else they are shaded.
 var<immediate> msCap: vec4<f32>;
 
 // How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
@@ -237,11 +240,67 @@ fn msTexelPx(depth: f32) -> f32 {
     return 1.0 / (f32(S) * max(foot, 1e-9));
 }
 
+// LOD-EDGES: a texel's class under the cap, as its `msKeys` word shifted down 13: material,
+// today's edge bands (`Shade.bands`: 1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop) and
+// whether the sun reached it. A capped sample borrows only a texel of its own class, so far
+// zoom neither thins nor smears an edge line or a shadow's edge.
+const MS_SUN_CLASS = 2048u;
+
+fn msSunBit(sun: f32) -> u32 { return select(0u, 1u, sun >= 0.5); }
+
+fn msClass(m: i32, bands: u32, sun: u32) -> u32 { return u32(m) | (bands << 2u) | (sun << 11u); }
+
+// The bands `rcSolidFace` gives this texel, from the geometry alone, without shading it.
+// Keep in step with `rcSolidFace`'s band rules.
+fn msBands(c: vec3<i32>, n: vec3<i32>, f: RcFace, d: vec3<f32>) -> u32 {
+    if (EDGE_MODE == 0u || n.y < 0) { return 0u; }
+    let up = vec3(0, 1, 0);
+    let openUp = !rcSolid(c + up);
+    var b = 0u;
+    if (n.y == 0) {
+        var wSide = 0.0;
+        if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
+        if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
+        if (wSide > 0.0) { b |= 2u; }
+        let o = c + n;
+        if (openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up)) { return b | 4u; }
+        if (f.dv == 0 && openUp) { b |= 1u; }
+        return b;
+    }
+    var kc = 0.0;
+    var kd = 0.0;
+    for (var e = 0; e < 4; e++) {
+        var t = vec3(0, 0, 0);
+        var inBand = false;
+        if (e == 0) { t = -f.U; inBand = f.du == 0; }
+        else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
+        else if (e == 2) { t = f.V; inBand = f.dv == 0; }
+        else { t = -f.V; inBand = f.dv == S - 1; }
+        if (!inBand) { continue; }
+        let nb = c + t;
+        if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }
+        if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
+        if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
+    }
+    if (kc > 0.0) { b |= 8u; }
+    if (kd > 0.0) { b |= 16u; }
+    return b;
+}
+
+// The sun `rcLit` gives this texel (its own march; -1 unlit, as `RC_SUN` is left).
+fn msSun(h: MsHit, f: RcFace) -> f32 {
+    if (!LIT) { return -1.0; }
+    let ndl = max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0);
+    if (ndl > 0.0 && u.sunK.y > 0.0) { return rcSun(f.pc, h.c + h.n); }
+    return 0.0;
+}
+
 // The listed pixels: their other texels, each taken from a neighbour whose main texel it is
 // (as the core's refine pass reuses its neighbours' centre rays) or else shaded, and the
 // final colour their coverage-weighted mean. Under the cap (RC-LOD), texels are shaded in
 // order of coverage until the pixel has shaded `msCap.x`, and the rest take the nearest
-// coloured texel on their face plane.
+// coloured texel of their class (LOD-EDGES: material, edge bands, sun) on their face plane,
+// or are shaded where none is.
 @compute @workgroup_size(64)
 fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
@@ -253,17 +312,21 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let g = msGroups(p);
     var col: array<vec3<f32>, MS_MAX>;
     var have: array<bool, MS_MAX>;
+    var cls: array<u32, MS_MAX>;
     for (var i = 0; i < g.known; i++) {
         have[i] = i == g.best;
         if (have[i]) {
             col[i] = textureLoad(centreColour, p, 0).rgb;
+            cls[i] = msKeys[p.y * size.x + p.x].y >> 13u;
         } else {
             let want = vec2(g.keys[i].x, g.keys[i].y | (KIND_TERRAIN << 11u));
             for (var j = -1; j <= 1 && !have[i]; j++) {
                 for (var k = -1; k <= 1 && !have[i]; k++) {
                     let q = clamp(p + vec2(k, j), vec2(0), size - 1);
-                    if (all(msKeys[q.y * size.x + q.x] == want)) {
+                    let m = msKeys[q.y * size.x + q.x];
+                    if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) {
                         col[i] = textureLoad(centreColour, q, 0).rgb;
+                        cls[i] = m.y >> 13u;
                         have[i] = true;
                     }
                 }
@@ -284,13 +347,26 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (j < 0) { break; }
         let h = msDecode(textureLoad(visTex, p, g.first[j]));
+        let f = rcFrame(h.c, h.n, h.p);
+        let v = at(h.c.x, h.c.y, h.c.z);
         if (capped && shaded >= cap) {
-            // The nearest coloured texel on the same face plane.
+            // The nearest coloured texel of the same class on the same face plane (LOD-EDGES:
+            // the sun's march only once a texel of its material and bands is there).
             let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+            let classes = msCap.w != 0.0;
+            var want = 0u;
+            if (classes) { want = msClass(matOf(v), msBands(h.c, h.n, f, d), 0u); }
+            var sunKnown = false;
             var near = -1;
             var best = 3.0e38;
             for (var i = 0; i < g.known; i++) {
                 if (!have[i]) { continue; }
+                if (classes && ((cls[i] ^ want) & ~MS_SUN_CLASS) != 0u) { continue; }
+                if (classes && !sunKnown) {
+                    want |= msSunBit(msSun(h, f)) << 11u;
+                    sunKnown = true;
+                }
+                if (classes && cls[i] != want) { continue; }
                 let o = msDecode(textureLoad(visTex, p, g.first[i]));
                 let other = any(o.n != h.n) || abs(o.p[a] - h.p[a]) > 1e-3;
                 if (other && msCap.z == 0.0) { continue; }
@@ -301,13 +377,16 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             if (near >= 0) {
                 col[j] = col[near];
+                cls[j] = cls[near];
                 have[j] = true;
                 continue;
             }
         }
-        let f = rcFrame(h.c, h.n, h.p);
         RC_DEPTH = msDepth(h.p);
-        col[j] = rcSolidFace(h.c, h.n, at(h.c.x, h.c.y, h.c.z), f, d).rgb;
+        RC_SUN = -1.0;
+        let sh = rcSolidFace(h.c, h.n, v, f, d);
+        col[j] = sh.rgb;
+        cls[j] = msClass(matOf(v), sh.bands, msSunBit(RC_SUN));
         have[j] = true;
         shaded++;
     }
