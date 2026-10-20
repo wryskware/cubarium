@@ -262,6 +262,36 @@ pub fn emit(fauna: &mut Fauna, i: usize, kind: usize) -> bool {
     true
 }
 
+/// [`emit`] for the deciding body ([`crate::own`]): the call goes into the buffer, and its
+/// cooldown starts, when the decision's writes are applied, in body order. A kind it already
+/// emitted in this decision is cooling down (every kind's cooldown is at least a tick).
+pub(crate) fn emit_own(fauna: &mut crate::own::Own<'_>, kind: usize) -> bool {
+    let a = fauna.me;
+    let Some(f) = a.founder else { return false };
+    let t = fauna.config.founder(f).calls;
+    if kind >= kinds_of(f).len() || !(t.range_m > 0.0) || t.sensed_kind(kind) {
+        return false;
+    }
+    if fauna.called & (1 << kind) != 0 {
+        return false;
+    }
+    let key = (a.id, kind as u8);
+    let cool = (t.cooldown_s[kind] / DT).round() as u64;
+    let tick = fauna.tick;
+    if fauna.last_call.get(&key).is_some_and(|&at| tick < at + cool.max(1)) {
+        return false;
+    }
+    let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
+    let head = crate::perception::base_m(&a, v) + crate::body_of(&fauna.config, &a).map_or(0.0, |g| g.height_m);
+    let event = CallEvent { caller: a.id, lineage: f, kind: kind as u8, x: a.pose.x, y_m: head, z: a.pose.z, tick };
+    fauna.called |= 1 << kind;
+    fauna.claim(move |fz| {
+        fz.calls.push(event);
+        fz.last_call.insert(key, tick);
+    });
+    true
+}
+
 fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
     if !t.recognise_voice {
         0
@@ -421,8 +451,8 @@ pub fn heeds(config: &crate::FaunaConfig, f: Founder, a: &Animal, k: usize) -> b
 /// (the alarm); a calf chased within the second kind's `trigger_m`, `struck` since its last
 /// sample, or with a pressing threat known and no adult-sized kin known within `alone_m` calls
 /// the second (its distress). Reads only its record. Returns the kind emitted.
-pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
-    let a = fauna.animals[i];
+pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
+    let a = fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
     let t = phys.calls;
@@ -432,7 +462,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
     }
     if !is_calf(&fauna.config, f, &a) {
         let alarm = t.trigger_m[0] > 0.0 && ts.seen_m.is_some_and(|d| d <= t.trigger_m[0]);
-        return (alarm && emit(fauna, i, 0)).then_some(0);
+        return (alarm && emit_own(fauna, 0)).then_some(0);
     }
     if n < 2 {
         return None;
@@ -442,7 +472,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
         let fresh = 2 * fauna.config.perception.stagger_ticks();
         let adult_len = phys.body_at(phys.core.birth_body).length_m;
         let now = fauna.tick;
-        !fauna.percepts.get(&a.id).is_some_and(|p| {
+        !fauna.percept(a.id).is_some_and(|p| {
             p.tracks().iter().any(|k| {
                 k.class == crate::perception::class::KIN && now.saturating_sub(k.tick) <= fresh && k.size_m >= adult_len * (1.0 - 1e-9) && {
                     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.x, k.z, ring);
@@ -451,7 +481,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
             })
         })
     };
-    ((chased || struck || alone) && emit(fauna, i, 1)).then_some(1)
+    ((chased || struck || alone) && emit_own(fauna, 1)).then_some(1)
 }
 
 /// **A hearer's reaction** to a heeded call (module note), from its own records.
@@ -501,18 +531,18 @@ pub(crate) fn heeded(fauna: &Fauna, i: usize, heard_from: u64) -> (Option<CallRe
 /// by the caller; 0 none). An alarm walks it to its nearest known kin, then stands it facing
 /// the call; a distress call walks it to where the call came from, until within `arrive_m`.
 /// Returns the reaction and the new `heard_from`.
-pub(crate) fn reaction(fauna: &Fauna, i: usize, heard_from: u64, ring: f64) -> (Option<Reaction>, u64) {
-    let a = &fauna.animals[i];
+pub(crate) fn reaction<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, heard_from: u64, ring: f64) -> (Option<Reaction>, u64) {
+    let a = &fauna.animal(i);
     let Some(f) = a.founder else { return (None, 0) };
-    let t = fauna.config.founder(f).calls;
-    let now = fauna.tick;
-    let (best, from) = heeded(fauna, i, heard_from);
+    let t = fauna.layer().config.founder(f).calls;
+    let now = fauna.layer().tick;
+    let (best, from) = heeded(fauna.layer(), i, heard_from);
     let Some(r) = best else { return (None, from) };
     let (cx, cz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, r.x, r.z, ring);
     let out = if r.kind == 0 {
         // The alarm: to the nearest kin it knows, then head up facing the call.
-        let fresh = 2 * fauna.config.perception.stagger_ticks();
-        let kin = fauna.percepts.get(&a.id).and_then(|p| {
+        let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
+        let kin = fauna.percept_now(a.id).and_then(|p| {
             p.tracks()
                 .iter()
                 .filter(|k| k.class == crate::perception::class::KIN && k.id != a.id && now.saturating_sub(k.tick) <= fresh)

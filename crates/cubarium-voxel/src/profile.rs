@@ -90,7 +90,8 @@ pub enum Phase {
     FaunaWindows,
     /// Inside `FaunaSense`: the due bodies' observations and their controllers' answers.
     FaunaObserve,
-    /// Inside `FaunaSense`: the reflexes and holding the actions, serially.
+    /// Inside `FaunaSense`: the reflexes and holding the actions (FAUNA-PAR: decided on the
+    /// pool, applied in body order, the bailed bodies decided serially after).
     FaunaReflex,
     /// Inside `FaunaWindows`: the stand discs and pool tops read once for the stage.
     FaunaWindowRead,
@@ -536,6 +537,8 @@ pub mod rules {
         Hold => "hold_tap",
         // The serial apply pass of the bodies' claims and own writes.
         Apply => "apply",
+        // The serial lane: bodies whose frozen decision bailed, decided on the live layer.
+        Serial => "serial",
         // The births' parts (`reproduce`), in their order.
         BirthClutch => "clutch_fate",
         BirthShore => "shore_eggs",

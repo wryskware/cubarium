@@ -23,7 +23,7 @@
 //!   troop's mean, with the tighter comfort `follow_m` (the leash `leash_m` when that is on)
 //!   and the weight `follow_pull`. It reads only the young's own percept record. Real infants
 //!   are carried; carrying is a pose, and poses are art, so it is not here.
-//! - **The mother as its food source** (SP-FOLLOW, [`mother_goal`]). The drift above only
+//! - **The mother as its food source** (SP-FOLLOW, [`mother_goal_own`]). The drift above only
 //!   leans a walking turn, so a young feeding, climbing, perched or on a fruit walk was never
 //!   drawn (an 8-seed check: about 1–2 % of dependent time in contact). With `leash_m` on, a
 //!   dependent young with reserve room (hungry) goes to its mother as it would go to fruit,
@@ -272,18 +272,18 @@ pub(crate) fn nurse(fauna: &mut Fauna, view: &VoxelView<'_>) {
 /// YOUNG-ROAM: a weaned young (or one of a lineage that does not nurse) under its lineage's
 /// roaming leash ([`crate::roam::leash`]) is pulled the same way, at the leash's comfort for
 /// its age and its weight.
-pub fn mother_pull(fauna: &Fauna, i: usize, ring: f64) -> Option<Option<Pull>> {
-    let (comfort, weight) = if dependent(fauna, i) {
-        let t = table_of(fauna, i)?;
+pub(crate) fn mother_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64) -> Option<Option<Pull>> {
+    let (comfort, weight) = if dependent(fauna.layer(), i) {
+        let t = table_of(fauna.layer(), i)?;
         if !(t.follow_m > 0.0) {
             return None;
         }
-        // SP-FOLLOW: with the leash on, the young is left to itself within it ([`mother_goal`]).
+        // SP-FOLLOW: with the leash on, the young is left to itself within it ([`mother_goal_own`]).
         (if t.leash_m > 0.0 { t.leash_m.max(t.follow_m) } else { t.follow_m }, t.follow_pull.clamp(0.0, 1.0))
     } else {
-        crate::roam::leash(fauna, i)?
+        crate::roam::leash(fauna.layer(), i)?
     };
-    let a = &fauna.animals[i];
+    let a = &fauna.animal(i);
     let track = mother_track(fauna, i)?;
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, track.x, track.z, ring);
     let d = dx.hypot(dz);
@@ -295,12 +295,12 @@ pub fn mother_pull(fauna: &Fauna, i: usize, ring: f64) -> Option<Option<Pull>> {
 /// record, else `None` (no mother recorded, or not in its senses). The follow of a dependent
 /// young ([`mother_pull`]) and a loftstrider calf's run to its mother ([`crate::defend`])
 /// both read it.
-pub fn mother_track(fauna: &Fauna, i: usize) -> Option<crate::Track> {
-    let a = fauna.animals.get(i)?;
+pub(crate) fn mother_track<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize) -> Option<crate::Track> {
+    let a = fauna.layer().animals.get(i)?;
     let mother = crate::mother_body(a)?;
-    let p = fauna.percept(a.id)?;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
-    p.tracks().iter().find(|tr| tr.class == class::KIN && tr.id == mother && fauna.tick.saturating_sub(tr.tick) <= fresh).copied()
+    let p = fauna.percept_now(a.id)?;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
+    p.tracks().iter().find(|tr| tr.class == class::KIN && tr.id == mother && fauna.layer().tick.saturating_sub(tr.tick) <= fresh).copied()
 }
 
 /// Whether the body at `i` weighs body `o` as its mother on a remote sensing over its
@@ -314,7 +314,7 @@ pub(crate) fn weighs_as_mother(fauna: &Fauna, i: usize, o: u64) -> bool {
         && ((dependent(fauna, i) && table_of(fauna, i).is_some_and(|t| t.follows())) || crate::roam::progress(fauna, i).is_some())
 }
 
-/// **What a dependent young does about its mother** this controller sample ([`mother_goal`]).
+/// **What a dependent young does about its mother** this controller sample ([`mother_goal_own`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MotherGoal {
     /// In contact and hungry: it holds still beside her and nurses.
@@ -331,20 +331,22 @@ pub(crate) enum MotherGoal {
 /// memory of her ([`crate::Fauna::mother_seen`]); reaching where it last sensed her without
 /// sensing her ends that memory. In contact it feels her (SP-FOLLOW-2, [`felt`]), so a
 /// mother it touches is never taken for one who has left.
-pub(crate) fn mother_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<MotherGoal> {
+pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -> Option<MotherGoal> {
+    use crate::own::side;
+    let i = fauna.i;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let id = fauna.animals.get(i)?.id;
+    let id = fauna.id;
     let t = match table_of(fauna, i) {
         Some(t) if dependent(fauna, i) && t.leash_m > 0.0 => t,
         _ => {
-            fauna.mother_seen.remove(&id);
+            side!(fauna, mother_seen).delete();
             return None;
         }
     };
-    let a = fauna.animals[i];
+    let a = fauna.me;
     let mother = crate::mother_body(&a)?;
     if fauna.animals.binary_search_by_key(&mother, |b| b.id).is_err() {
-        fauna.mother_seen.remove(&id);
+        side!(fauna, mother_seen).delete();
         return None;
     }
     let now = fauna.tick;
@@ -356,13 +358,13 @@ pub(crate) fn mother_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
     // mother behind it on a vine or past a terrace step is in none of its senses).
     let seen = seen.or_else(|| felt(fauna, i, mother, ring, t.nurse_radius_m, view));
     if let Some(tr) = seen {
-        fauna.mother_seen.insert(id, tr);
+        side!(fauna, mother_seen).insert(tr);
     }
     let memory = if t.mother_memory_s.is_finite() && t.mother_memory_s > 0.0 { cubarium_voxel::ticks_at_least_one(t.mother_memory_s) } else { 0 };
-    let m = *fauna.mother_seen.get(&id)?;
+    let m = *side!(fauna, mother_seen).get()?;
     let sensed = now.saturating_sub(m.tick) <= fresh;
     if !sensed && now.saturating_sub(m.tick) > memory {
-        fauna.mother_seen.remove(&id);
+        side!(fauna, mother_seen).delete();
         return None;
     }
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, m.x, m.z, ring);
@@ -373,7 +375,7 @@ pub(crate) fn mother_goal(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> 
             return hungry.then_some(MotherGoal::Hold);
         }
         // Where it last sensed her, and she is not there.
-        fauna.mother_seen.remove(&id);
+        side!(fauna, mother_seen).delete();
         return None;
     }
     if !hungry && d <= t.leash_m {

@@ -697,9 +697,10 @@ pub(crate) fn line_clear(view: &VoxelView<'_>, id: u64, from: (f64, f64, f64), t
 /// Fold a sensing's tracks into a record: the tracks, the best per class (kept when this
 /// sensing has none of a class), the focus's last-known point; and the funnel's newly
 /// sensed prey (a prey not in the record's previous tracks).
-fn fold(fauna: &mut Fauna, id: u64, founder: Founder, tracks: &[Track], classes: Option<&[u8]>) {
-    let tick = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
+fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder, tracks: &[Track], classes: Option<&[u8]>) {
+    let tick = fauna.layer().tick;
+    let window = funnel_window(&fauna.layer().config);
+    let p = fauna.percept_mut(id);
     // A class not refreshed keeps its tracks.
     let mut all: Vec<Track> = match classes {
         Some(cs) => p.tracks().iter().filter(|t| !cs.contains(&t.class)).copied().collect(),
@@ -716,15 +717,18 @@ fn fold(fauna: &mut Fauna, id: u64, founder: Founder, tracks: &[Track], classes:
     if let Some(t) = tracks.iter().find(|t| t.id == p.focus.id) {
         p.focus = *t;
     }
-    let window = funnel_window(&fauna.config);
     let mut new: Vec<usize> = Vec::new();
     for t in tracks.iter().filter(|t| t.class == class::PREY) {
         if p.first(SENSED, t.id, tick, window) && usize::from(t.lineage) < Founder::COUNT {
             new.push(usize::from(t.lineage));
         }
     }
-    for prey in new {
-        fauna.ledger.funnel[founder.index()][prey][SENSED] += 1;
+    if !new.is_empty() {
+        fauna.defer(move |f| {
+            for prey in new {
+                f.ledger.funnel[founder.index()][prey][SENSED] += 1;
+            }
+        });
     }
 }
 
@@ -810,32 +814,27 @@ pub(crate) struct Want {
     pub carcasses: bool,
 }
 
-/// The record of body `id`.
-pub(crate) fn percept(fauna: &Fauna, id: u64) -> Option<&Percept> {
-    fauna.percepts.get(&id)
-}
-
 /// **The tick-rate parts and the interim rules** (module note) of the body at `i`, before a
 /// reflex reads its record: for a live lineage the tremor and scent readings and the
 /// carcasses; for any other the parts `want` asks for, by the rules its reflexes ran on
 /// before the senses pass.
-pub(crate) fn refresh(
-    fauna: &mut Fauna,
+pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
     want: Want,
 ) {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let Some(founder) = a.founder else { return };
-    let table = fauna.config.founder(founder).senses;
+    let table = fauna.layer().config.founder(founder).senses;
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     if want.carcasses {
-        let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
+        let scan = fauna.layer().config.hunt.carcass_scan_m.max(0.0);
         let mut near: Vec<(f64, (u32, u32, u32))> = fauna
-            .carcass_sites(fv)
+            .carcass_sites_now(fv)
             .iter()
             .filter_map(|s| {
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
@@ -849,7 +848,7 @@ pub(crate) fn refresh(
         // The carcass list's order is the world's (the meal step chooses by route or by
         // distance with its own tie-break).
         near.sort_by(|p, q| p.1.cmp(&q.1));
-        let p = fauna.percepts.entry(a.id).or_default();
+        let p = fauna.percept_mut(a.id);
         p.n_carcasses = near.len() as u8;
         for (k, (_, s)) in near.into_iter().enumerate() {
             p.carcasses[k] = s;
@@ -857,25 +856,25 @@ pub(crate) fn refresh(
     }
     if table.live {
         if want.tremor || want.prey || want.threats {
-            let t = tremor_reading(fauna, view, &a, &table);
-            fauna.percepts.entry(a.id).or_default().tremor = t;
+            let t = tremor_reading(fauna.layer(), view, &a, &table);
+            fauna.percept_mut(a.id).tremor = t;
         }
         if want.scent || want.prey {
-            let s = fauna.scent.read(view, &a);
-            fauna.percepts.entry(a.id).or_default().scent = s;
+            let s = fauna.layer().scent.read(view, &a);
+            fauna.percept_mut(a.id).scent = s;
         }
         return;
     }
     if want.tremor {
-        let t = fauna.view().tremor(view, a.id);
-        fauna.percepts.entry(a.id).or_default().tremor = t;
+        let t = fauna.layer().view().tremor(view, a.id);
+        fauna.percept_mut(a.id).tremor = t;
     }
     if want.threats {
-        let t = interim_threat(fauna, view, &a, occupancy);
+        let t = interim_threat(fauna.layer(), view, &a, occupancy);
         fold(fauna, a.id, founder, t.as_slice(), Some(&[class::THREAT]));
     }
     if want.prey {
-        let t = interim_prey(fauna, view, &a, occupancy);
+        let t = interim_prey(fauna.layer(), view, &a, occupancy);
         fold(fauna, a.id, founder, &t, Some(&[class::PREY]));
     }
 }

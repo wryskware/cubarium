@@ -140,7 +140,7 @@ pub fn hidden_food(fauna: &Fauna, _fv: &FloraView<'_>, host: Host<'_>) -> bool {
 }
 
 /// What body `id` remembers of `host` within `memory` ticks of `now` (one host; the check reads
-/// them all at once, [`recall_all`]).
+/// them all at once, [`recall_all_own`]).
 #[cfg(test)]
 pub(crate) fn recall(fauna: &Fauna, id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
     fauna
@@ -152,16 +152,6 @@ pub(crate) fn recall(fauna: &Fauna, id: u64, host: LarvaHost, now: u64, memory: 
         .copied()
 }
 
-/// Everything body `id` remembers within `memory` ticks of `now`, keyed by host. **SP-CHURN**:
-/// the memory is bounded by time alone, so a body that crossed a field of small vines can hold
-/// hundreds of looks; a check over hundreds of candidates reads them once, not once each.
-pub(crate) fn recall_all(fauna: &Fauna, id: u64, now: u64, memory: u64) -> rustc_hash::FxHashMap<LarvaHost, Checked> {
-    fauna
-        .tree_checks
-        .get(&id)
-        .map(|m| m.seen.iter().filter(|c| now.saturating_sub(c.tick) < memory).map(|c| (c.host, *c)).collect())
-        .unwrap_or_default()
-}
 
 /// **The check's order** over `cands` (`(distance, host, …)`, nearest first): a host
 /// remembered empty within the memory is dropped; of the rest, the host it is already
@@ -187,49 +177,69 @@ pub(crate) fn order<H: Copy + PartialEq, T: Copy>(cands: &[(f64, H, T)], aim: Op
 }
 
 /// The host body `id`'s check walk is taking it to, if any.
+#[cfg(test)]
 pub(crate) fn aim_of(fauna: &Fauna, id: u64) -> Option<LarvaHost> {
     fauna.tree_checks.get(&id)?.aim
 }
 
-/// A check walk for body `id` takes it to `host` this sample: a new aim is a walk set out on.
-/// **SP-PROTEIN**: the walk's time on its aim accrues between its samples; a walk last walked
-/// longer ago than `bound` ticks ([`walk_bound`]; with no record, as after a load) has lapsed,
-/// so this sample sets out afresh (its `aim_since` now), and replacing a lapsed aim is not a
-/// switch. It was: an aim was dropped only on arrival, so a body that ate, slept or fled on
-/// the way kept its first aim's clock for hours.
-pub(crate) fn aim(fauna: &mut Fauna, id: u64, host: LarvaHost, bound: u64) {
-    let now = fauna.tick;
-    let lapsed = fauna.check_walks.get(&id).is_none_or(|w| now.saturating_sub(w.last) > bound);
-    let m = fauna.tree_checks.entry(id).or_default();
+
+/// [`aim_of_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn aim_of_own(o: &crate::own::Own<'_>) -> Option<LarvaHost> {
+    crate::own::side_get!(o, tree_checks)?.aim
+}
+
+/// [`recall_all_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn recall_all_own(o: &crate::own::Own<'_>, now: u64, memory: u64) -> rustc_hash::FxHashMap<LarvaHost, Checked> {
+    crate::own::side_get!(o, tree_checks)
+        .map(|m| m.seen.iter().filter(|c| now.saturating_sub(c.tick) < memory).map(|c| (c.host, *c)).collect())
+        .unwrap_or_default()
+}
+
+/// [`aim_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn aim_own(o: &mut crate::own::Own<'_>, host: LarvaHost, bound: u64) {
+    use crate::own::side;
+    let now = o.tick;
+    let lapsed = side!(o, check_walks).get().is_none_or(|w| now.saturating_sub(w.last) > bound);
+    let m = side!(o, tree_checks).entry();
     if m.aim != Some(host) || lapsed {
-        fauna.check_tally.switches += u64::from(m.aim.is_some_and(|h| h != host) && !lapsed);
+        let switch = u64::from(m.aim.is_some_and(|h| h != host) && !lapsed);
         m.aim = Some(host);
         m.aim_since = now;
-        fauna.check_tally.walks += 1;
-        fauna.check_walks.insert(id, CheckWalk { last: now, walked: 0 });
-    } else if let Some(w) = fauna.check_walks.get_mut(&id) {
+        o.claim(move |f| {
+            f.check_tally.switches += switch;
+            f.check_tally.walks += 1;
+        });
+        side!(o, check_walks).insert(CheckWalk { last: now, walked: 0 });
+    } else if let Some(w) = side!(o, check_walks).get_mut() {
         w.walked += now.saturating_sub(w.last);
         w.last = now;
     }
 }
 
-/// **SP-PROTEIN: the give-up**: body `id`'s aim, when its walk has spent at least `bound`
-/// ticks walking toward it ([`walk_bound`]) without arriving, is given up: the aim goes, and
-/// the host is remembered as one not to check again within the memory, as an empty one is
-/// ([`order`]). `true` when it gave up.
-pub(crate) fn give_up_if_overdue(fauna: &mut Fauna, id: u64, bound: u64) -> bool {
-    let Some(host) = aim_of(fauna, id) else { return false };
-    if fauna.check_walks.get(&id).is_none_or(|w| w.walked < bound) {
+/// [`give_up_if_overdue_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn give_up_if_overdue_own(o: &mut crate::own::Own<'_>, bound: u64) -> bool {
+    use crate::own::side;
+    let Some(host) = aim_of_own(o) else { return false };
+    if side!(o, check_walks).get().is_none_or(|w| w.walked < bound) {
         return false;
     }
-    if let Some(m) = fauna.tree_checks.get_mut(&id) {
+    if let Some(m) = side!(o, tree_checks).get_mut() {
         m.aim = None;
     }
-    fauna.check_walks.remove(&id);
-    fauna.check_tally.give_ups += 1;
-    remember(fauna, id, host, false);
+    side!(o, check_walks).delete();
+    o.claim(|f| f.check_tally.give_ups += 1);
+    let now = o.tick;
+    let m = side!(o, tree_checks).entry();
+    match m.seen.iter_mut().find(|c| c.host == host) {
+        Some(c) => {
+            c.tick = now;
+            c.held_food = false;
+        }
+        None => m.seen.push(Checked { host, tick: now, held_food: false }),
+    }
     true
 }
+
 
 /// **The look** (each tick of a glider's act): on a host it remembers whether the host holds
 /// food now; the first look since it got onto the host is a visit, and a check when its check
@@ -311,7 +321,7 @@ pub(crate) fn remember(fauna: &mut Fauna, id: u64, host: LarvaHost, food: bool) 
 }
 
 /// The dead's memories go, and (**SP-CHURN**) each living body forgets the looks older than
-/// its memory (`Glider::check_memory_s`, as [`recall_all`] reads it), at most once a tick and
+/// its memory (`Glider::check_memory_s`, as [`recall_all_own`] reads it), at most once a tick and
 /// every 256 ticks.
 pub(crate) fn prune(fauna: &mut Fauna) {
     let now = fauna.tick;

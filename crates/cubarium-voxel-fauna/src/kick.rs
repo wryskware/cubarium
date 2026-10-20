@@ -148,20 +148,20 @@ pub fn in_arc(k: &Kick, a: &Animal, t: &Animal, ring: f64) -> bool {
 
 /// **Request a kick** by body `i` at body `target` ([`Source::Aimed`] tracks it through the
 /// windup; [`Source::Back`] only from inside the arc).
-pub fn request(fauna: &mut Fauna, i: usize, target: u64, source: Source) -> Result<(), Refused> {
-    let a = &fauna.animals[i];
-    let Some(k) = table(fauna, a) else { return Err(Refused::NoKick) };
+pub(crate) fn request<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, target: u64, source: Source) -> Result<(), Refused> {
+    let a = &fauna.animal(i);
+    let Some(k) = table(fauna.layer(), a) else { return Err(Refused::NoKick) };
     if a.kick.phase != Phase::Ready {
         return Err(Refused::Busy);
     }
     if source == Source::Back {
-        let ring = ring_of(fauna);
-        let inside = fauna.animals.binary_search_by_key(&target, |o| o.id).ok().is_some_and(|j| in_arc(&k, a, &fauna.animals[j], ring));
+        let ring = ring_of(fauna.layer());
+        let inside = fauna.layer().animals.binary_search_by_key(&target, |o| o.id).ok().is_some_and(|j| in_arc(&k, a, &fauna.layer().animals[j], ring));
         if !inside {
             return Err(Refused::OutOfArc);
         }
     }
-    fauna.animals[i].kick = KickState { phase: Phase::Windup, ticks_left: Kick::ticks(k.windup_s), target, source };
+    fauna.me_mut(i).kick = KickState { phase: Phase::Windup, ticks_left: Kick::ticks(k.windup_s), target, source };
     Ok(())
 }
 

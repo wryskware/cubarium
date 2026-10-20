@@ -112,6 +112,8 @@ pub use step::jump::{DropRule, WadeRule};
 pub use step::forage::ForageTally;
 pub use scent::ScentChannel;
 mod par;
+/// FAUNA-PAR: one body's write side on a frozen view of the layer.
+pub(crate) mod own;
 mod route_l0;
 pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
@@ -4734,7 +4736,7 @@ pub struct Fauna {
     pub(crate) walk_targets: FxHashMap<u64, (u64, u64, u64)>,
     /// EDGE: per body, the target the last reflex walk to succeed this sample took and the
     /// layer it walks for; committed to `walk_targets` at the end of the body's write when
-    /// that layer is the one held ([`Fauna::walk_commit`]). Not saved.
+    /// that layer is the one held ([`crate::own::Own::walk_commit`]). Not saved.
     #[serde(skip)]
     pub(crate) walk_pending: FxHashMap<u64, (u64, Steer)>,
     /// EDGE: per founder, the ticks it has **pressed** without a break: controller
@@ -4749,7 +4751,7 @@ pub struct Fauna {
     #[serde(skip)]
     pub(crate) walk_shun: FxHashMap<u64, Vec<(u64, u64)>>,
     /// SP-FOLLOW: per dependent young, its mother's track as it last sensed her
-    /// ([`nurse::mother_goal`]): where it heads when she is out of its senses. Session state,
+    /// ([`nurse::mother_goal_own`]): where it heads when she is out of its senses. Session state,
     /// not saved: after a load a young goes by what it senses until it senses her again.
     #[serde(skip)]
     pub(crate) mother_seen: FxHashMap<u64, Track>,
@@ -4886,7 +4888,7 @@ pub enum Steer {
     /// SP-GROOM: approaching an infested troop-mate or holding grooming contact.
     Groom,
     /// SP-FOLLOW: a dependent young going to its mother, or holding still in contact with her
-    /// to nurse ([`nurse::mother_goal`]).
+    /// to nurse ([`nurse::mother_goal_own`]).
     Nurse,
     /// CALLS-REST: the walk down the hunter scent to a bed ([`sleep::bed_reflex`]).
     Bed,
@@ -5429,6 +5431,30 @@ impl Fauna {
     /// cached on it ([`Fauna::route_field`], [`Fauna::pup_den_path`]) hold while what their
     /// search read keeps its versions. Water added between two reads in the same tick is read
     /// the next tick. A view with no terrain key (terrain alone) is built afresh every call.
+    /// FAUNA-PAR: lineage `founder`'s graph as [`Fauna::routes`] would hand it out now, when it
+    /// needs no work (checked this tick on this terrain); `None` when it would. A view with
+    /// no terrain key builds it afresh, as `routes` does.
+    pub(crate) fn routes_current(&self, view: &VoxelView<'_>, founder: Founder) -> Option<std::sync::Arc<encounter::RouteGraph>> {
+        let now = (view.tick, self.tick);
+        let Some(key) = view.solid_cache_key() else {
+            let phys = *self.config.founder(founder);
+            return Some(std::sync::Arc::new(self.config.walking_graph(view, &phys)));
+        };
+        let c = self.pack_routes.get(&founder.index())?;
+        (c.terrain_key == key && c.checked == now).then(|| c.graph.clone())
+    }
+
+    /// FAUNA-PAR: some graph for a decision that bailed (its answer is thrown away).
+    pub(crate) fn routes_any(&self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
+        match self.pack_routes.values().next() {
+            Some(c) => c.graph.clone(),
+            None => {
+                let phys = *self.config.founder(founder);
+                std::sync::Arc::new(self.config.walking_graph(view, &phys))
+            }
+        }
+    }
+
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
         let now = (view.tick, self.tick);
         let Some(key) = view.solid_cache_key() else {
@@ -5769,6 +5795,12 @@ impl Fauna {
         if self.carcass_sites.0 == Some(self.tick) { &self.carcass_sites.1 } else { &[] }
     }
 
+    /// FAUNA-PAR: the carcass faces [`Fauna::carcass_sites`] would hand out now without a
+    /// rebuild.
+    pub(crate) fn carcass_sites_current(&self) -> Option<&[cubarium_voxel_flora::Site]> {
+        (self.carcass_sites.0 == Some(self.tick)).then_some(self.carcass_sites.1.as_slice())
+    }
+
     pub(crate) fn carcass_sites(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> &[cubarium_voxel_flora::Site] {
         if self.carcass_sites.0 != Some(self.tick) {
             let list = &mut self.carcass_sites.1;
@@ -5905,6 +5937,12 @@ impl Fauna {
 
     /// The open air under `flight`'s band, rebuilt from `view` when older than its
     /// `egg_air_refresh_s` (or never built).
+    /// FAUNA-PAR: the open air [`Fauna::open_air`] would hand out now without a rebuild.
+    pub(crate) fn open_air_current(&self, flight: &Flight) -> Option<std::sync::Arc<flight::OpenAir>> {
+        let (built, air) = self.open_air.as_ref()?;
+        (self.tick.saturating_sub(*built) < cubarium_voxel::ticks_at_least_one(flight.egg_air_refresh_s)).then(|| air.clone())
+    }
+
     pub(crate) fn open_air(&mut self, view: &VoxelView<'_>, flight: &Flight) -> std::sync::Arc<flight::OpenAir> {
         let tick = self.tick;
         if let Some((built, air)) = &self.open_air {
@@ -6139,38 +6177,9 @@ impl Fauna {
         self.walk_shun.get(&id).map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
     }
 
-    /// FORAGE-LEAVE: body `id` gives up target `key` (a stand it fed from) until tick
-    /// `until`, in the same list a pressed walk's targets go to ([`Fauna::walk_shunned`]).
-    pub(crate) fn shun_target(&mut self, id: u64, key: u64, until: u64) {
-        let now = self.tick;
-        let list = self.walk_shun.entry(id).or_default();
-        list.retain(|&(k, u)| k != key && now < u);
-        if list.len() >= WALK_SHUN_SLOTS {
-            list.sort_by_key(|&(_, u)| std::cmp::Reverse(u));
-            list.truncate(WALK_SHUN_SLOTS - 1);
-        }
-        list.push((key, until));
-    }
-
     /// EDGE: a reflex walk for layer `kind` takes body `id` to target `key` this sample.
     pub(crate) fn walking_to(&mut self, id: u64, key: u64, kind: Steer) {
         self.walk_pending.insert(id, (key, kind));
-    }
-
-    /// EDGE: the end of body `id`'s write, `held` the layer whose actions it holds: a walk
-    /// that layer took starts or continues [`Fauna::walk_shunned`]'s clock.
-    pub(crate) fn walk_commit(&mut self, id: u64, founder: Founder, held: Steer) {
-        let Some((key, kind)) = self.walk_pending.remove(&id) else { return };
-        if kind != held {
-            return;
-        }
-        let now = self.tick;
-        let gap = 2 * founder.manifest().cadence_ticks().max(1);
-        let since = match self.walk_targets.get(&id) {
-            Some(&(t, since, last)) if t == key && now.saturating_sub(last) <= gap => since,
-            _ => now,
-        };
-        self.walk_targets.insert(id, (key, since, now));
     }
 
     /// The terrain sky visibility of face `(x, y, z)` ([`VoxelView::sky_visibility`]),
