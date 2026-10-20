@@ -515,3 +515,10 @@ down somewhat, by tuning, not now; rain is meant to lead. Lore: the Core pumps i
 (design/colony-sim-roadmap-2026-10-19.md §8). Big maps: several springs of different, smaller volumes
 feeding a larger river and lake system (the 512²+ generator). Related oddity to check now: the closed
 atmosphere sits at 125–135 % humidity for long stretches with only drizzle.
+
+**2026-10-19, same thread — the cloud stage and the Core's dry season (decided, building as CORE-SEASON):**
+excess humidity becomes a cloud store that rains by its thickness and burns off as the air warms. Wrysk on
+the dry season: "core pumps from its reservoir.. ground water always flowing into it. the pump shuts down
+during maintenance or it's self repair cycle whatever. stream could maybe trickle but doesn't have to.
+will see by testing what works. gonna want to see how long it takes to transition from "wet" to "dry"
+world." Dry-season skies read clear (no overcast season); it runs warmer (the Core's cooling is off).
