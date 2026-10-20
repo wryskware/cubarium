@@ -526,3 +526,7 @@ fn hovering_while_the_free_camera_turns_waits_on_no_gpu_work() {
     assert_eq!(after - before, 0, "{} blocking GPU waits over {frames} hovered frames", after - before);
     host.set_free(false);
 }
+
+// ASTRA-RENDER-TESTS-1: D4 picks paired with their frames (independent pass).
+#[path = "hosted_pick_tests.rs"]
+mod pick_tests;
