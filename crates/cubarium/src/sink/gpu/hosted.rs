@@ -67,7 +67,7 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
 /// RC-GODOT: the free camera, drawn through the render core.
 #[path = "free_cam.rs"]
 pub mod free_cam;
-use free_cam::{FreeRig, SurfaceHit};
+use free_cam::{Collide, FreeFlight, FreeRig, SurfaceHit};
 /// RCG-TESTS: the free camera's independent checks (no GPU).
 #[cfg(test)]
 #[path = "hosted_free_tests.rs"]
@@ -75,6 +75,10 @@ mod free_tests;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
+/// RENDER-TESTS-B: the free camera's frame handoff, edits, lift and core claims (GPU).
+#[cfg(test)]
+#[path = "hosted_frame_tests.rs"]
+mod hosted_frame_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
@@ -382,6 +386,16 @@ impl PickMap {
         (self.width * self.s) as i32
     }
 
+    /// The top of the highest solid voxel of column `(x, z)` (`x` wraps round the ring),
+    /// voxels up; `None` for an empty column or one off the strip.
+    pub fn ground(&self, x: i32, z: i32) -> Option<f32> {
+        if self.width == 0 || z < 0 || z >= self.depth as i32 {
+            return None;
+        }
+        let x = x.rem_euclid(self.width as i32) as u32;
+        (0..self.height).rev().find(|&y| self.is_solid(x, y, z as u32)).map(|y| (y + 1) as f32)
+    }
+
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
         let i = ((y * self.depth + z) * self.width + x) as usize;
         self.solid.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
@@ -628,6 +642,11 @@ pub struct HostedStats {
     pub free_gpu_ms: f64,
     pub free_wall_ms: f64,
     pub free_uploads: u64,
+    /// APP-FRAME: ms from each free frame's submit to its picture handed over (the GPU's
+    /// frame and the asynchronous read-back), and passes whose world upload was held back
+    /// because the last one was still on the GPU.
+    pub free_latency_ms: f64,
+    pub free_uploads_owed: u64,
 }
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
@@ -737,6 +756,18 @@ struct FreeState {
     pointer: Option<(u32, u32, f32)>,
     follow: Option<u64>,
     last: Option<Instant>,
+    /// How the drawn camera keeps its eye above the terrain (a study choice,
+    /// [`free_cam::COLLIDE`]).
+    collide: Collide,
+    /// Read each frame back synchronously instead of through the ring (the fallback).
+    sync: bool,
+}
+
+/// What a free frame in flight hands over with its picture.
+struct FreeMeta {
+    frame: HostedFrame,
+    cam: CoreCamera,
+    size: (u32, u32),
 }
 
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
@@ -755,6 +786,8 @@ struct SinkState {
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64)>,
     free_uploaded: Option<u64>,
     free_picked: Option<(u32, u32, f32)>,
+    /// The free camera's frames in flight (APP-FRAME).
+    free_flight: FreeFlight<FreeMeta>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
@@ -776,6 +809,9 @@ impl Drop for SinkState {
     fn drop(&mut self) {
         if let Err(error) = self.ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {}) {
             eprintln!("cubarium: hosted readback completion failed: {error:#}");
+        }
+        if let Err(error) = self.sink.free_drop(&mut self.free_flight) {
+            eprintln!("cubarium: free camera readback completion failed: {error:#}");
         }
     }
 }
@@ -898,6 +934,7 @@ impl Shared {
             free_drawn: None,
             free_uploaded: None,
             free_picked: None,
+            free_flight: FreeFlight::default(),
             flight: VecDeque::new(),
             highlight_drawn: None,
             proj,
@@ -942,6 +979,11 @@ impl Shared {
         }
         for t in threads {
             let _ = t.join();
+        }
+        // A core build claimed but never started (the presenter quit first) is given up,
+        // or its world layout would stay `Building` for the rest of the process.
+        if let Some((_, layout, params)) = self.core_job.lock().ok().and_then(|mut j| j.take()) {
+            warm::release_core(&layout, &params);
         }
         let old = self.sink.lock().ok().and_then(|mut s| s.take());
         drop(old);
@@ -1070,18 +1112,30 @@ impl Shared {
             }
             st.drawn_version = None;
             st.highlight_drawn = None;
-            let frame = if due && st.ready { self.present_free(st)? } else { None };
-            drop(guard);
-            if let Some(f) = frame
-                && let Some(old) = self.mailbox.post(f)
-                && let Ok(mut s) = self.spare.lock()
-                && s.len() < 4
-            {
-                s.push(old.rgba);
+            // Finished frames first (every pass, due or not), then a new one when due.
+            let mut frames = Vec::new();
+            self.free_deliver(st, false, &mut frames)?;
+            if due && st.ready {
+                self.present_free(st, &mut frames)?;
             }
-            return Ok(false);
+            let busy = st.free_flight.in_flight() > 0;
+            drop(guard);
+            for f in frames {
+                if let Some(old) = self.mailbox.post(f)
+                    && let Ok(mut s) = self.spare.lock()
+                    && s.len() < 4
+                {
+                    s.push(old.rgba);
+                }
+            }
+            return Ok(busy);
+        }
+        if st.free_flight.in_flight() > 0 {
+            // Off the free camera: its frames still in flight are not shown.
+            st.sink.free_drop(&mut st.free_flight)?;
         }
         if st.free_drawn.take().is_some() {
+            st.free_flight.forget_uploads();
             st.free_uploaded = None;
             st.free_picked = None;
             if let Ok(mut p) = self.free_pick.lock() {
@@ -1201,10 +1255,52 @@ impl Shared {
 }
 
 impl Shared {
-    /// One pass of the free camera (RC-GODOT): ease it, and draw a frame through the render
-    /// core when the camera, the picture's size, the look or the world changed; then pick
-    /// under the cursor when it moved or the picture changed.
-    fn present_free(&self, st: &mut SinkState) -> Result<Option<HostedFrame>> {
+    /// Hand over the free frames finished on the GPU (all of them, waiting, when `wait`),
+    /// oldest first, into `out` (APP-FRAME).
+    fn free_deliver(&self, st: &mut SinkState, wait: bool, out: &mut Vec<HostedFrame>) -> Result<()> {
+        let mut copy_ms = 0.0;
+        let mut done = Vec::new();
+        st.sink.free_poll(&mut st.free_flight, wait, |meta: FreeMeta, rows, times, latency| {
+            let at = Instant::now();
+            let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
+            rows.copy_into(&mut buf);
+            copy_ms += at.elapsed().as_secs_f64() * 1e3;
+            done.push((meta, buf, times, latency));
+        })?;
+        let n = done.len();
+        for (meta, buf, times, latency) in done {
+            if let Ok(mut s) = self.stats.lock() {
+                s.free_frames += 1;
+                s.frames += 1;
+                s.free_latency_ms += latency;
+                if let Some(t) = times {
+                    s.free_gpu_ms += t.core() + t.resolve;
+                    s.gpu_ms += t.core() + t.resolve;
+                }
+            }
+            if let Ok(mut s) = self.free_shown.lock() {
+                *s = Some((meta.cam, meta.size));
+            }
+            if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
+                self.unlit.store(false, Ordering::SeqCst);
+            }
+            out.push(HostedFrame { rgba: buf, ..meta.frame });
+        }
+        if n > 0
+            && let Ok(mut s) = self.stats.lock()
+        {
+            s.free_wall_ms += copy_ms;
+            s.copy_ms += copy_ms;
+        }
+        Ok(())
+    }
+
+    /// One pass of the free camera (RC-GODOT): ease it, and submit a frame through the render
+    /// core when the camera, the picture's size, the look or the world changed (APP-FRAME:
+    /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
+    /// at once into `out` when the fallback is on); then pick under the cursor when it moved
+    /// or the picture changed.
+    fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
         let now = Instant::now();
         let width = st.sink.renderer.params().width;
         let follow = self.controls.lock().ok().and_then(|c| c.free.and_then(|f| f.follow));
@@ -1212,9 +1308,10 @@ impl Shared {
         let today = self.controls.lock().ok().and_then(|c| c.camera);
         let fresh = self.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_none()));
         let framing = fresh.then(|| self.today_camera(st, today));
+        let ground = self.pick.lock().ok().and_then(|p| p.clone());
         let fs = {
-            let Ok(mut c) = self.controls.lock() else { return Ok(None) };
-            let Some(fs) = c.free.as_mut() else { return Ok(None) };
+            let Ok(mut c) = self.controls.lock() else { return Ok(()) };
+            let Some(fs) = c.free.as_mut() else { return Ok(()) };
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
                     CoreCamera::framing([0.0; 3], 0.0, 30.0, free_cam::FOV_Y_DEG, 100.0, fs.size)
@@ -1224,13 +1321,14 @@ impl Shared {
             }
             let dt = fs.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.25);
             fs.last = Some(now);
+            let collide = fs.collide;
             let rig = fs.rig.as_mut().unwrap();
             match followed {
                 Some(Some(p)) => rig.look_at(p, width),
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance(dt, width);
+            rig.advance_over(dt, width, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)));
             *fs
         };
         let cam = fs.rig.unwrap().camera();
@@ -1243,48 +1341,47 @@ impl Shared {
         }
         let version = st.sink.renderer.content_version();
         let key = (cam, fs.size, fs.look, version);
-        let mut frame = None;
         if st.free_drawn != Some(key) {
             let upload = st.free_uploaded != Some(version);
-            let f = st.sink.free_frame(&cam.view(fs.size), fs.look, fs.size, upload)?;
-            st.free_uploaded = Some(version);
-            st.free_drawn = Some(key);
-            st.free_picked = None;
-            st.sink.frames += 1;
-            if let Ok(mut s) = self.stats.lock() {
-                s.free_frames += 1;
-                s.frames += 1;
-                s.free_wall_ms += f.wall_ms;
-                s.free_uploads += u64::from(f.uploaded);
-                if let Some(t) = f.times {
-                    s.free_gpu_ms += t.core() + t.resolve;
-                    s.gpu_ms += t.core() + t.resolve;
+            let lit = !st.sink.light_pending() && !st.sink.light_fading();
+            let meta = FreeMeta {
+                frame: HostedFrame {
+                    width: fs.size.0,
+                    height: fs.size.1,
+                    s: st.overview.s,
+                    rise: st.overview.rise,
+                    base_s: st.overview.s,
+                    base_rise: st.overview.rise,
+                    ring_width: u32::from(st.overview.raster_w),
+                    full_height: u32::from(st.overview.raster_h),
+                    lighting_ready: lit,
+                    settled: lit || st.gave_up,
+                    tick: t.floor() as u64,
+                    generation: st.generation,
+                    free: true,
+                    ..Default::default()
+                },
+                cam,
+                size: fs.size,
+            };
+            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(fs.size), fs.look, fs.size, upload, meta)?;
+            if sub.submitted {
+                if !sub.upload_owed {
+                    st.free_uploaded = Some(version);
+                }
+                // An owed upload draws again next pass, with the world.
+                st.free_drawn = (!sub.upload_owed).then_some(key);
+                st.free_picked = None;
+                st.sink.frames += 1;
+                if let Ok(mut s) = self.stats.lock() {
+                    s.free_wall_ms += sub.wall_ms;
+                    s.free_uploads += u64::from(sub.uploaded);
+                    s.free_uploads_owed += u64::from(sub.upload_owed);
+                }
+                if fs.sync {
+                    self.free_deliver(st, true, out)?;
                 }
             }
-            if let Ok(mut s) = self.free_shown.lock() {
-                *s = Some((cam, fs.size));
-            }
-            let lit = !st.sink.light_pending() && !st.sink.light_fading();
-            if lit && self.unlit.load(Ordering::Relaxed) {
-                self.unlit.store(false, Ordering::SeqCst);
-            }
-            frame = Some(HostedFrame {
-                rgba: f.rgba,
-                width: fs.size.0,
-                height: fs.size.1,
-                s: st.overview.s,
-                rise: st.overview.rise,
-                base_s: st.overview.s,
-                base_rise: st.overview.rise,
-                ring_width: u32::from(st.overview.raster_w),
-                full_height: u32::from(st.overview.raster_h),
-                lighting_ready: lit,
-                settled: lit || st.gave_up,
-                tick: t.floor() as u64,
-                generation: st.generation,
-                free: true,
-                ..Default::default()
-            });
         }
         if fs.pointer != st.free_picked {
             st.free_picked = fs.pointer;
@@ -1300,7 +1397,7 @@ impl Shared {
                 *p = pick;
             }
         }
-        Ok(frame)
+        Ok(())
     }
 
     /// The free camera that starts where today's view looks (`today`: the app's camera).
@@ -1384,12 +1481,13 @@ impl Shared {
 }
 
 /// Run `work` on a thread of `shared`'s own, joined by [`Shared::shutdown`]: [`Hosted::spawn`].
-fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + Send + 'static) {
+/// Returns false when the renderer is shutting down and the thread was refused.
+fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + Send + 'static) -> bool {
     // Under the thread list's lock, so a shutdown either joins this thread or has
     // already refused it.
     let mut threads = shared.threads.lock().unwrap_or_else(|e| e.into_inner());
     if shared.quit.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
     // Threads that have finished are joined here, so the list holds only live ones.
     let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads).into_iter().partition(|t| t.is_finished());
@@ -1402,6 +1500,7 @@ fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + 
         Ok(t) => threads.push(t),
         Err(e) => shared.fail(e.into()),
     }
+    true
 }
 
 fn presenter_main(shared: Arc<Shared>) {
@@ -1425,7 +1524,10 @@ fn presenter_main(shared: Arc<Shared>) {
         };
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
-            spawn_on(&shared, "cubarium-hosted-core", move |_| warm::build_core(&gpu, &layout, &params));
+            let (l, p) = (layout.clone(), params);
+            if !spawn_on(&shared, "cubarium-hosted-core", move |_| warm::build_core(&gpu, &l, &p)) {
+                warm::release_core(&layout, &params);
+            }
         }
         // Poll finished frames often; otherwise sleep to the next frame. Parked, not slept,
         // so a shutdown's unpark ends the wait at once.
@@ -1651,11 +1753,15 @@ impl Hosted {
                     c.free = Some(FreeState {
                         rig: None,
                         size: self.shared.options.screen,
-                        look: CoreLook::default(),
+                        // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
+                        // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
+                        look: free_cam::app_look(),
                         perspective: true,
                         pointer: None,
                         follow: None,
                         last: None,
+                        collide: free_cam::COLLIDE,
+                        sync: false,
                     });
                 }
                 (false, Some(_)) => c.free = None,
@@ -1771,6 +1877,30 @@ impl Hosted {
     /// How the core draws (edge rules, antialiasing).
     pub fn free_set_look(&self, look: CoreLook) {
         self.with_free(|fs| fs.look = look);
+    }
+
+    /// The look the free camera draws with (`None` while it is off).
+    pub fn free_look(&self) -> Option<CoreLook> {
+        self.shared.controls.lock().ok()?.free.map(|fs| fs.look)
+    }
+
+    /// How the drawn camera keeps its eye above the terrain under it: a **study choice**
+    /// for Wrysk (APP-FRAME; [`free_cam::COLLIDE`] by default).
+    pub fn free_set_collide(&self, collide: Collide) {
+        self.with_free(|fs| fs.collide = collide);
+    }
+
+    /// Read each free frame back synchronously (`true`: the fallback, a frame's picture
+    /// with no latency, the presenter waiting for the GPU) or through the asynchronous ring
+    /// (`false`, the default).
+    pub fn free_set_sync(&self, sync: bool) {
+        self.with_free(|fs| fs.sync = sync);
+    }
+
+    /// Change part of how the core draws, keeping the rest (the primary, say:
+    /// `|l| l.primary = Primary::Ray`).
+    pub fn free_edit_look(&self, f: impl FnOnce(&mut CoreLook)) {
+        self.with_free(|fs| f(&mut fs.look));
     }
 
     /// Keep animal `id` at the focus, easing (`None`: stop).

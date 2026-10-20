@@ -100,8 +100,8 @@ fn tile4(pics: &[Vec<u8>; 4], w: u32, h: u32) -> Vec<u8> {
 
 fn times_line(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms (primary {:.2}, water {:.2}, refine {:.2} + wet {:.2} for {:.1}% px)",
-        t.frame(), t.primary, t.water, t.refine, t.refine_water, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H)
+        "frame {:.2} ms (primary {:.2}, water {:.2}, refine {:.2} for {:.1}% px, water raster {:.2})",
+        t.frame(), t.primary, t.water, t.refine, 100.0 * f64::from(t.refined) / f64::from(OUT_W * OUT_H), t.water_raster
     )
 }
 
@@ -126,7 +126,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
     Ok(CoreTimes {
         primary: med(&|t| t.primary),
         water: med(&|t| t.water),
-        refine_water: med(&|t| t.refine_water),
+        water_raster: med(&|t| t.water_raster),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
         atmos: med(&|t| t.atmos),

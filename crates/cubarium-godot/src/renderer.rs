@@ -63,6 +63,16 @@ impl WorldRenderer {
         }
     }
 
+    /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): let the free camera trace its sun in
+    /// hardware where the GPU has ray queries (`true`, the app's default setting) or keep it
+    /// marched (`false`); the picture is the same. Process-wide: the device the first renderer
+    /// opens asks for ray queries only if they are allowed then (`CUBARIUM_RTX=0` refuses them
+    /// whatever this says); turning it off later marches from the next frame.
+    #[func]
+    fn set_ray_queries(on: bool) {
+        cubarium_gpu::wgpu_backend::allow_ray_queries(on);
+    }
+
     /// Draw `session`'s running world (and every world it runs from now on).
     #[func]
     fn attach(&mut self, session: Gd<CubariumSession>) {
@@ -252,9 +262,65 @@ impl WorldRenderer {
             other => return GString::from(format!("no edge rules \"{other}\" (fixed, facing, off)").as_str()),
         };
         if let Some(h) = &self.hosted {
-            h.free_set_look(CoreLook { edges: e, ..CoreLook::default() });
+            h.free_edit_look(|l| *l = CoreLook { edges: e, ..*l });
         }
         GString::new()
+    }
+
+    /// What finds each pixel's surface: "mesh" (the chunk meshes at 4x MSAA, the default),
+    /// "mesh8" (at 8x) or "ray" (the ray core, the reference). Returns "" or why not.
+    #[func]
+    fn free_set_primary(&self, primary: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{MESH_4X, Primary};
+        let p = match primary.to_string().as_str() {
+            "mesh" => MESH_4X,
+            "mesh8" => Primary::Mesh { samples: 8 },
+            "ray" => Primary::Ray,
+            other => return GString::from(format!("no primary \"{other}\" (mesh, mesh8, ray)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.free_edit_look(|l| l.primary = p);
+        }
+        GString::new()
+    }
+
+    /// The falling water's look (a study choice): "sheet" (RC-STREAM's C, the app's
+    /// default), "flat" (RC-WATER's rule), "noedges" (A) or "smooth" (B). Returns "" or why
+    /// not.
+    #[func]
+    fn free_set_stream(&self, stream: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{CoreLook, StreamLook};
+        let s = match stream.to_string().as_str() {
+            "sheet" => StreamLook::Sheet,
+            "flat" => StreamLook::Flat,
+            "noedges" => StreamLook::NoEdges,
+            "smooth" => StreamLook::Smooth,
+            other => return GString::from(format!("no stream look \"{other}\" (sheet, flat, noedges, smooth)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            let look = h.free_look().unwrap_or_else(cubarium::sink::gpu::voxel::hosted::free_cam::app_look);
+            h.free_set_look(CoreLook { stream: s, ..look });
+        }
+        GString::new()
+    }
+
+    /// Study choice (APP-FRAME): the free camera tilts up to keep its eye `margin` voxels
+    /// above the terrain under it (1, the default); a negative margin turns that off.
+    #[func]
+    fn free_set_collide(&self, margin: f64) {
+        use cubarium::sink::gpu::voxel::hosted::free_cam::Collide;
+        if let Some(h) = &self.hosted {
+            h.free_set_collide(if margin < 0.0 { Collide::Off } else { Collide::Lift { margin: margin as f32 } });
+        }
+    }
+
+    /// Read the free camera's frames back synchronously (`true`, the fallback) or through
+    /// the asynchronous ring (`false`, the default).
+    #[func]
+    fn free_set_sync(&self, sync: bool) {
+        if let Some(h) = &self.hosted {
+            h.free_set_sync(sync);
+        }
     }
 
     /// Keep animal `id` at the free camera's focus (−1: stop).
@@ -423,6 +489,8 @@ impl WorldRenderer {
             d.set("free_gpu_ms", s.free_gpu_ms);
             d.set("free_wall_ms", s.free_wall_ms);
             d.set("free_uploads", s.free_uploads as i64);
+            d.set("free_latency_ms", s.free_latency_ms);
+            d.set("free_uploads_owed", s.free_uploads_owed as i64);
         }
         d
     }

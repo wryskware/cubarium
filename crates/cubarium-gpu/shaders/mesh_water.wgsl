@@ -1,0 +1,127 @@
+// WATER-RASTER (2026-10-20, `design/render-architecture-2026-10-20.md` §1.3): the water's
+// surfaces rastered into a visibility layer of their own, as the terrain's are
+// (`mesh_raster.wgsl`), so water edges take the raster's coverage and each pixel's water is
+// walked from where the raster met it rather than from the camera.
+//
+// The quads come from the GPU (`rcore_water_pass.wgsl`'s `waterBuild`, rebuilt whenever the
+// water is uploaded): every face of RC-WATER's water volume open to air (each wet open cell a
+// box from its floor to its fill rows, or as the falling-water look draws it), one quad a cell
+// face, pulled from a storage buffer by the vertex index. Drawn into a multisampled visibility
+// image depth-tested against the terrain: the mesh primary's own depth buffer, or (the ray
+// primary) a fresh one with each fragment behind the core's view depth dropped.
+//
+// The visibility texel (rgba16uint, a sample), as the terrain's:
+//   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
+//   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
+//         normal's axis)
+//   w:    1 (met water; 0 none) | k << 1 (the core's face numbering) | (rows - 1) << 4 (a top
+//         face's height in its cell, rows of S) | (lap + 128) << 8
+// Depth is reversed (1 near, 0 far).
+
+struct RasterCam {
+    vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
+    info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
+}
+@group(0) @binding(0) var<uniform> rc: RasterCam;
+
+struct Lap {
+    lap: vec4<f32>,      // x: which copy of the ring, whole laps of x
+}
+@group(1) @binding(0) var<uniform> lapU: Lap;
+
+// The builder's quads: the head is the draw's indirect arguments (six vertices a quad).
+// A quad: the cell (x | y << 12 | z << 21) and k | lo << 3 | hi << 8 (its rows of S: a side's
+// span over the cell's floor, a top's height).
+struct WaterQuads {
+    head: vec4<u32>,
+    quads: array<vec2<u32>>,
+}
+@group(2) @binding(0) var<storage, read> wq: WaterQuads;
+// The ray primary's view depth (voxels): water behind it is hidden.
+@group(2) @binding(1) var coreDepth: texture_2d<f32>;
+struct WaterK {
+    row: vec4<f32>,      // the core's view depth of world point p: dot(xyz, p) + w
+    k: vec4<f32>,        // x: S (texels a voxel)
+}
+@group(2) @binding(2) var<uniform> wk: WaterK;
+
+// The ray primary: test each fragment against the core's view depth.
+override RAY_DEPTH: bool = false;
+
+struct WOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(perspective, sample) p: vec3<f32>,
+    @location(1) @interpolate(flat) q: vec2<u32>,
+}
+
+fn mwCellOf(q: u32) -> vec3<f32> {
+    return vec3<f32>(f32(q & 0xFFFu), f32((q >> 12u) & 0x1FFu), f32(q >> 21u));
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> WOut {
+    var o: WOut;
+    o.p = vec3(0.0);
+    o.q = vec2(0u);
+    let qi = vi / 6u;
+    // Past the buffer (the builder ran out of room): a degenerate triangle, drawn nowhere.
+    if (qi >= arrayLength(&wq.quads)) {
+        o.pos = vec4(0.0, 0.0, -2.0, 1.0);
+        return o;
+    }
+    let q = wq.quads[qi];
+    var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
+    let uv = corners[vi % 6u];
+    let c = mwCellOf(q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    let s = wk.k.x;
+    let lo = f32((q.y >> 3u) & 31u) / s;
+    let hi = f32((q.y >> 8u) & 31u) / s;
+    let y = mix(lo, hi, uv.y);
+    var p: vec3<f32>;
+    switch (q.y & 7u) {
+        case 0u: { p = c + vec3(uv.x, y, 0.0); }
+        case 1u: { p = c + vec3(uv.x, hi, uv.y); }
+        case 2u: { p = c + vec3(uv.x, y, 1.0); }
+        case 3u: { p = c + vec3(0.0, y, uv.x); }
+        case 4u: { p = c + vec3(1.0, y, uv.x); }
+        default: { p = c + vec3(uv.x, 0.0, uv.y); }
+    }
+    var clip = rc.vp * vec4(p, 1.0);
+    clip.z = clip.w - clip.z;
+    o.pos = clip;
+    o.p = p;
+    o.q = q;
+    return o;
+}
+
+fn mwNormal(k: u32) -> vec3<i32> {
+    switch k {
+        case 0u: { return vec3(0, 0, -1); }
+        case 1u: { return vec3(0, 1, 0); }
+        case 2u: { return vec3(0, 0, 1); }
+        case 3u: { return vec3(-1, 0, 0); }
+        case 4u: { return vec3(1, 0, 0); }
+        default: { return vec3(0, -1, 0); }
+    }
+}
+
+@fragment
+fn fs(i: WOut) -> @location(0) vec4<u32> {
+    if (RAY_DEPTH) {
+        let cd = textureLoad(coreDepth, vec2<i32>(floor(i.pos.xy)), 0).r;
+        if (dot(wk.row.xyz, i.p) + wk.row.w > cd + 1e-3) { discard; }
+    }
+    let k = i.q.y & 7u;
+    let n = mwNormal(k);
+    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
+    let ua = (a + 1) % 3;
+    let va = (a + 2) % 3;
+    let lap = i32(lapU.lap.x);
+    let local = i.p - (mwCellOf(i.q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0));
+    let fu = clamp(local[ua], 0.0, 0.999);
+    let fv = clamp(local[va], 0.0, 0.999);
+    let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
+    let rows = (i.q.y >> 8u) & 31u;
+    let plane = select(0u, (max(rows, 1u) - 1u) & 15u, k == 1u);
+    return vec4(i.q.x & 0xFFFFu, i.q.x >> 16u, at, 1u | (k << 1u) | (plane << 4u) | (u32(lap + 128) << 8u));
+}

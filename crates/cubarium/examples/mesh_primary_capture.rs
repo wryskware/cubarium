@@ -123,21 +123,22 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         water: med(&|t| t.water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
-        refine_water: med(&|t| t.refine_water),
+        water_raster: med(&|t| t.water_raster),
         plants: med(&|t| t.plants),
         figures: med(&|t| t.figures),
         atmos: med(&|t| t.atmos),
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
+        ..CoreTimes::default()
     };
     Ok((last, t))
 }
 
 fn times(t: &CoreTimes, px: f64) -> String {
     format!(
-        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}], water {:.2}, flag {:.2}, refine {:.2} for {:.1}% px, refine water {:.2}, plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
-        t.frame(), t.primary, t.raster, t.shade, t.water, t.flag, t.refine, 100.0 * f64::from(t.refined) / px, t.refine_water, t.plants, t.figures, t.atmos, t.bloom
+        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}], water {:.2}, flag {:.2}, refine {:.2} for {:.1}% px, water raster {:.2}, plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
+        t.frame(), t.primary, t.raster, t.shade, t.water, t.flag, t.refine, 100.0 * f64::from(t.refined) / px, t.water_raster, t.plants, t.figures, t.atmos, t.bloom
     )
 }
 

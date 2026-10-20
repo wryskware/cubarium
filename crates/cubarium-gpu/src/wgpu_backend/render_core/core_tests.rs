@@ -1369,7 +1369,7 @@ fn stream_looks_change_only_falling_water() {
         rig.load(scene);
         let mut core = rig.core();
         for (i, view) in views.iter().enumerate() {
-            let flat = rig.shot(&mut core, view, plain()).rgba;
+            let flat = rig.shot(&mut core, view, CoreLook { stream: StreamLook::Flat, ..plain() }).rgba;
             for stream in candidates {
                 let shot = rig.shot(&mut core, view, CoreLook { stream, ..plain() }).rgba;
                 if same {
@@ -1391,3 +1391,13 @@ mod warm;
 
 // RC-LOD: the far-zoom shade cap, the lap law and the plants' one box (LOD-TESTS).
 mod lod;
+
+// MESH-GLYPHS on the mesh primary, the synced pool, the emitter word, LOD-EDGES' classes
+// (RENDER-TESTS-A).
+mod mesh_glyphs;
+
+// SKY-CUT's cached fan (RENDER-TESTS-A).
+mod sky_cut;
+
+// RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
+mod hw_sun;

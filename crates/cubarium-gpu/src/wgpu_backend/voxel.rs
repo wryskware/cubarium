@@ -1138,6 +1138,15 @@ impl VoxelRenderer {
         let slot = self.last_done?;
         Some((&self.world_layout, &self.world_groups[slot][0]))
     }
+    /// What the pack waiting for a frame carries (the whole volume, or these 8³ bricks):
+    /// what the next frame uploads, and what the free camera's render core rebuilds its
+    /// bricks under (APP-FRAME). `None` while no pack waits.
+    pub fn waiting_carried(&self) -> Option<&crate::voxel::Carried> {
+        if !self.ring.for_pack_waiting() {
+            return None;
+        }
+        self.ring.for_pack().map(|i| &self.carried[i])
+    }
     /// The world inputs' layout, from construction on (no frame needed): what the render
     /// core's pipelines are compiled against ahead of its first frame.
     pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
