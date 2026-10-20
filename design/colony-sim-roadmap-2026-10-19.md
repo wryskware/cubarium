@@ -461,6 +461,11 @@ Asked one at a time; recommendations are provisional.
   its own senses (no wealth counter). After the prototype: an asteroid chain, and Frostpunk-style society
   shown through what colonists do (no hope bar). Safeguard (Timberborn's failure): a P0 probe shows one big
   water store can't beat every dry season, since the wild web still has to survive it.
+- **Q8, terraforming (2026-10-19): local water works in the main game; the bare-asteroid terraforming
+  mode is its own later mode, unlocked by beating the main game.** Wrysk: "yah A for first mode. beating
+  it would unlock terraform mode". Water works (channels, dams, wells, pumps, a condenser, soil making, a
+  nursery, costed reintroduction; P5) cost real labour and can't beat a dry season alone; the terraform
+  mode reuses them with milestone progress and waking a dormant Core.
 
 ## 9. Risks, and what not to build
 
