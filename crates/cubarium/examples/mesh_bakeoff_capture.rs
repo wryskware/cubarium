@@ -342,7 +342,7 @@ fn main() -> Result<()> {
     };
     let mut mesh = {
         let (gpu, renderer) = vol.renderer_parts();
-        MeshCore::new(gpu, renderer, core.bricks())?
+        MeshCore::new(gpu, renderer, core.bricks(), core.sky_cut())?
     };
     let st = mesh.stats();
     run.note(format!(

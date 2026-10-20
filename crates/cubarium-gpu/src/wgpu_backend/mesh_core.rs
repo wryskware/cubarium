@@ -165,6 +165,7 @@ pub struct MeshCore {
     cam_layout: wgpu::BindGroupLayout,
     cam_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
+    sky_cut: super::render_core::skycut::SkyCut,
     resolve: wgpu::RenderPipeline,
     resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
@@ -365,7 +366,7 @@ impl MeshCore {
     /// Meshes for `renderer`'s world, which must have finished a frame; `bricks` are the
     /// render core's ([`super::render_core::RenderCore::bricks`]), which the sun march skips
     /// empty space over.
-    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView)) -> Result<Self> {
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView), sky_cut: &super::render_core::skycut::SkyCut) -> Result<Self> {
         let started = Instant::now();
         let p = renderer.params();
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
@@ -462,6 +463,7 @@ impl MeshCore {
             entry(0, uniform(false), cs),
             entry(1, texture(wgpu::TextureSampleType::Uint, false, wgpu::TextureViewDimension::D3), cs),
             entry(2, texture(wgpu::TextureSampleType::Uint, false, wgpu::TextureViewDimension::D3), cs),
+            super::render_core::skycut::layout_entry(cs),
         ]);
         let out_layouts = [false, true].map(|ms| {
             layout(gpu, "mesh shade outputs", &[
@@ -532,6 +534,7 @@ impl MeshCore {
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(bricks.0)),
             (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (super::render_core::skycut::BINDING, sky_cut.binding()),
         ]);
 
         let resolve_layout = layout(gpu, "mesh resolve", &[entry(
@@ -619,6 +622,7 @@ impl MeshCore {
             cam_layout,
             cam_buffer,
             cam_group,
+            sky_cut: sky_cut.clone(),
             resolve,
             resolve_layout,
             targets: None,
@@ -1222,6 +1226,7 @@ impl MeshCore {
                 f.stamp(encoder, i);
             }
         };
+        self.sky_cut.ensure(gpu, encoder, world, top, look.skip);
         stamp(encoder, 0);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

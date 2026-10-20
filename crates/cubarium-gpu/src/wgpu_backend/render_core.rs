@@ -33,6 +33,7 @@ pub mod life;
 #[cfg(feature = "rtx-trial")]
 pub mod rtx;
 pub mod sky;
+pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
 
@@ -263,6 +264,7 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    sky_cut: skycut::SkyCut,
 }
 
 const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
@@ -429,6 +431,7 @@ pub struct CorePipelines {
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     life: life::LifePipelines,
+    sky_cut: skycut::SkyCutPipelines,
 }
 
 impl CorePipelines {
@@ -507,6 +510,7 @@ impl CorePipelines {
             entry(0, uniform(false), CS),
             entry(1, uint3d(), CS),
             entry(2, uint3d(), CS),
+            skycut::layout_entry(CS),
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
@@ -603,6 +607,7 @@ impl CorePipelines {
         let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
+        let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &source, &constants))?;
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
         let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
@@ -663,6 +668,7 @@ impl CorePipelines {
             region_layout,
             sky,
             life,
+            sky_cut,
         })
     }
 }
@@ -704,6 +710,7 @@ impl RenderCore {
             build2_layout,
             region_layout,
             sky: sky_pipes,
+            sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
         let sky = sky::CoreSky::new(gpu, &sky_pipes);
@@ -749,10 +756,12 @@ impl RenderCore {
                 size: wgpu::BufferSize::new(48),
             }),
         )]);
+        let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, (&l1.view, &l2.view))?;
         let cam_group = group(gpu, "core camera", &cam_layout, &[
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
             (2, wgpu::BindingResource::TextureView(&l2.view)),
+            (skycut::BINDING, sky_cut.binding()),
         ]);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
@@ -760,7 +769,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view))?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
@@ -799,6 +808,7 @@ impl RenderCore {
             prev_view_proj: None,
             sky,
             sky_look: SkyLook::default(),
+            sky_cut,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -847,6 +857,8 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
+        // SKY-CUT: the slicer's fan follows the terrain.
+        self.sky_cut.invalidate();
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -903,6 +915,12 @@ impl RenderCore {
         Ok(self.brick_timing.stamps().map(|t| {
             t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
         }))
+    }
+
+    /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
+    /// world over these bricks, and its switch to the per-pixel reference.
+    pub fn sky_cut(&self) -> &skycut::SkyCut {
+        &self.sky_cut
     }
 
     /// What the sky passes draw from the next frame on ([`sky`]).
@@ -1117,6 +1135,7 @@ impl RenderCore {
             Some(o) => (&o.primary, &o.refine, Some(&o.group)),
             None => (&self.primary, &self.refine, None),
         };
+        self.sky_cut.ensure(gpu, encoder, world, top as u32, look.skip);
         stamp(encoder, 0);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1408,6 +1427,7 @@ mod tests {
         validate(super::POST);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
     }
 }
 
