@@ -501,3 +501,17 @@ The unresolved items remain open here for follow-up.
 
 Reopen an addressed item if the reported behavior persists; the loftstrider case above
 remains explicitly unverified.
+
+## 17. Water cycle: rain leads, the Core's spring is a correction (Wrysk, 2026-10-19)
+
+The wide world's spring (the terrarium preset's `reentry_m3_per_s` 0.008, groundwater drawn from the
+aquifer and released on the tallest plateau) moves about as much water as all the rain, and floods the
+valley floor (art/gen/runs/floor-water-2026-10-19/). Asked whether to shrink it to a trickle (~1/10) so
+rain drives the streams, Wrysk: "id lean towards c but only as a correction, not a huge redesign of the
+spring/waterfall 1/10th flow feels like a lot to cut. the new large colony maps might want to have more
+than one spring and with different or smaller volumes that trickle into a larger river/ lake system. we
+can work out the exact flow volumes as tuning later". So: the spring and waterfall stay; their flow comes
+down somewhat, by tuning, not now; rain is meant to lead. Lore: the Core pumps it
+(design/colony-sim-roadmap-2026-10-19.md §8). Big maps: several springs of different, smaller volumes
+feeding a larger river and lake system (the 512²+ generator). Related oddity to check now: the closed
+atmosphere sits at 125–135 % humidity for long stretches with only drizzle.

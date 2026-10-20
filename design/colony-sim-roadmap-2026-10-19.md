@@ -435,6 +435,10 @@ Asked one at a time; recommendations are provisional.
   slowly (reads as natural until colonists dig deep). Wrysk: "yeah that works", calling it the Core.
   Game hooks: find it, study it, damage it (the stream fails: a crash pathway); in a bare-asteroid
   terraforming mode, waking it could be the first goal. He then asked to rethink the water cycle.
+- **Water on big maps (2026-10-19):** the spring stays as a correction to a rain-led cycle (flows tuned
+  later; design/backlog.md §17). Wrysk: "the new large colony maps might want to have more than one
+  spring and with different or smaller volumes that trickle into a larger river/ lake system." A
+  leaning for the 512²+ generator.
 
 ## 9. Risks, and what not to build
 
