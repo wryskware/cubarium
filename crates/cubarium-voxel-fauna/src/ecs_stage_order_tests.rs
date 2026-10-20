@@ -507,11 +507,14 @@ impl Mix {
 
 /// Apply a frozen decision's writes the way the act's serial pass does: the body, then its
 /// side entries, then its claims in the order made.
-fn apply_frozen(core: &mut FaunaCore, o: Own<'_>) {
+fn apply_frozen(core: &mut FaunaCore, mut o: Own<'_>) {
     let me: Animal = *o.me;
-    let (i, id, side, claims) = (o.i, o.id, o.side, o.claims);
+    let (side, kinds) = o.take_side();
+    let (i, id, claims) = (o.i, o.id, o.claims);
     core.animals[i] = me;
-    side.apply(core, id);
+    if let Some(s) = side {
+        s.apply(&mut core.side, id, kinds);
+    }
     for c in claims {
         c(core);
     }
@@ -632,8 +635,8 @@ fn drop_scene() -> (World, Fauna) {
     at(&mut f, 0, Site { x: 20, y: 5, z: 8 }, -std::f64::consts::FRAC_PI_2);
     let a = f.animals[0];
     let plan = super::jump::DropPlan { from: a.site, land: Site { x: 19, y: 3, z: 8 }, edge: Site { x: 19, y: 5, z: 8 }, at: 0 };
-    f.drop_plans.insert(a.id, plan);
-    f.trapped.insert(a.id, super::jump::Trapped { since: 0, checked: 0, site: a.site, cornered: true, aloft: None });
+    f.side.drop_plans.insert(a.id, plan);
+    f.side.trapped.insert(a.id, super::jump::Trapped { since: 0, checked: 0, site: a.site, cornered: true, aloft: None });
     (w, f)
 }
 
@@ -679,8 +682,8 @@ fn take_off_own_on_the_frozen_layer_equals_the_live_jump() {
             apply_frozen(&mut out, o);
         }
         assert!(bytes(&out.animals) == bytes(&live.animals), "case {case}: the body differs: {:?} against {:?}", out.animals[0].pose, live.animals[0].pose);
-        assert_eq!(out.drop_plans.get(&id), live.drop_plans.get(&id), "case {case}: the drop plan");
-        assert_eq!(out.trapped.contains_key(&id), live.trapped.contains_key(&id), "case {case}: the trapped clock");
+        assert_eq!(out.side.drop_plans.get(&id), live.side.drop_plans.get(&id), "case {case}: the drop plan");
+        assert_eq!(out.side.trapped.contains_key(&id), live.side.trapped.contains_key(&id), "case {case}: the trapped clock");
         let k = SP.index();
         let books = |c: &FaunaCore| (c.ledger.drops_by_founder[k], c.ledger.drop_m_by_founder[k], c.ledger.drop_wound_by_founder[k]);
         assert_eq!(books(&out), books(&live), "case {case}: the drop books");

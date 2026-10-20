@@ -229,13 +229,19 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 94: COLONY after BW-INHERIT and GC-PERCH — both layouts, including colony state.
 // (no bump) ECS-S9: an optional trailer after the envelope, the save extensions' bytes by name
 //     (`crate::ext`); written only when an extension holds state, so other saves are unchanged.
-pub const SCHEMA: u32 = 94;
+// 95: ECS-S7a SIDE-COMPONENTS-1 — the bodies are saved as one record each, in id order: the
+//     `Animal` and its saved side state ([`crate::side::SavedSides`]: percept record, rest ask,
+//     tree checks), instead of the roster plus the id-keyed `percepts`, `rest_asks` and
+//     `tree_checks` maps (a state layout change). Old worlds are refused: always fresh.
+pub const SCHEMA: u32 = 95;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
     schema: u32,
     config: Vec<u8>,
     fauna: &'a FaunaCore,
+    /// ECS-S7a: each body's record, in id order: its `Animal` and its saved side state.
+    bodies: Vec<(&'a crate::Animal, crate::side::SavedSides)>,
     /// CONTRACTS: each brain's memory that has one (§11.3), restored before its next sample.
     brains: Vec<(u64, crate::BrainMemory)>,
 }
@@ -244,7 +250,8 @@ struct EnvelopeOut<'a> {
 struct EnvelopeIn {
     _schema: u32,
     config: Vec<u8>,
-    fauna: Fauna,
+    fauna: FaunaCore,
+    bodies: Vec<(crate::Animal, crate::side::SavedSides)>,
     brains: Vec<(u64, crate::BrainMemory)>,
 }
 
@@ -259,6 +266,7 @@ pub fn encode(fauna: &FaunaCore) -> Vec<u8> {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&fauna.config),
         fauna,
+        bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: fauna.controllers.memories(),
     })
     .expect("a Fauna always serializes")
@@ -288,7 +296,13 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                 cubarium_voxel::savedoc::from_doc_renamed(&env.config, &FaunaConfig::default(), RENAMED_KNOBS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
-            let mut fauna = env.fauna;
+            let mut core = env.fauna;
+            core.animals.reserve(env.bodies.len());
+            for (a, sides) in env.bodies {
+                core.side.put_saved(a.id, sides);
+                core.animals.push(a);
+            }
+            let mut fauna = Fauna::from_core(core);
             *fauna.config = config;
             fauna.brain_memory = env.brains.into_iter().collect();
             if !rest.is_empty() {
@@ -835,7 +849,8 @@ mod tests {
     }
 
     fn with_doc(fauna: &Fauna, doc: Vec<u8>) -> Vec<u8> {
-        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, brains: Vec::new() }).unwrap()
+        let bodies = fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect();
+        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() }).unwrap()
     }
 
     /// The config document as a CBOR tree, edited by `f`.

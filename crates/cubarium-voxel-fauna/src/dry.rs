@@ -88,14 +88,35 @@ struct DryBody {
     hound: Option<crate::pack::tactics::Hound>,
 }
 
-fn put<V>(map: &mut FxHashMap<u64, V>, id: u64, v: Option<V>) {
+/// A per-body map [`put`] writes: a side map's roster ([`crate::side::SideMap`]) or an id-keyed
+/// map not yet moved (ECS-S7b).
+trait PutMap<V> {
+    fn put(&mut self, id: u64, v: V);
+    fn drop_id(&mut self, id: u64);
+}
+
+impl<V> PutMap<V> for FxHashMap<u64, V> {
+    fn put(&mut self, id: u64, v: V) {
+        self.insert(id, v);
+    }
+    fn drop_id(&mut self, id: u64) {
+        self.remove(&id);
+    }
+}
+
+impl<V> PutMap<V> for crate::side::SideMap<V> {
+    fn put(&mut self, id: u64, v: V) {
+        self.insert(id, v);
+    }
+    fn drop_id(&mut self, id: u64) {
+        self.remove(&id);
+    }
+}
+
+fn put<V>(map: &mut impl PutMap<V>, id: u64, v: Option<V>) {
     match v {
-        Some(v) => {
-            map.insert(id, v);
-        }
-        None => {
-            map.remove(&id);
-        }
+        Some(v) => map.put(id, v),
+        None => map.drop_id(id),
     }
 }
 
@@ -108,19 +129,19 @@ impl DryBody {
             founder,
             teacher: Some(crate::heuristic(founder, fauna.config.teachers)),
             record: IntentRecord { last_wound: a.wound, ..IntentRecord::default() },
-            vigil: fauna.percepts.get(&id).map(|p| p.vigil).unwrap_or_default(),
+            vigil: fauna.side.percepts.get(&id).map(|p| p.vigil).unwrap_or_default(),
             hunt: a.hunt,
             yielding: a.yielding,
             bed_until: a.doze.bed_until,
-            steer: fauna.steer.get(&id).copied(),
-            rove: fauna.rove.get(&id).cloned(),
-            forage: fauna.forage.get(&id).copied(),
-            mother_seen: fauna.mother_seen.get(&id).copied(),
+            steer: fauna.side.steer.get(&id).copied(),
+            rove: fauna.side.rove.get(&id).cloned(),
+            forage: fauna.side.forage.get(&id).copied(),
+            mother_seen: fauna.side.mother_seen.get(&id).copied(),
             kickers_seen: fauna.kickers_seen.get(&id).cloned(),
-            route_flee: fauna.route_flee.get(&id).copied(),
-            walk_targets: fauna.walk_targets.get(&id).copied(),
-            walk_pending: fauna.walk_pending.get(&id).copied(),
-            walk_shun: fauna.walk_shun.get(&id).cloned(),
+            route_flee: fauna.side.route_flee.get(&id).copied(),
+            walk_targets: fauna.side.walk_targets.get(&id).copied(),
+            walk_pending: fauna.side.walk_pending.get(&id).copied(),
+            walk_shun: fauna.side.walk_shun.get(&id).cloned(),
             hound: fauna.hounds.get(&id).copied(),
         }
     }
@@ -133,18 +154,18 @@ impl DryBody {
         a.hunt = self.hunt;
         a.yielding = self.yielding;
         a.doze.bed_until = self.bed_until;
-        if let Some(p) = copy.percepts.get_mut(&id) {
+        if let Some(p) = copy.side.percepts.get_mut(&id) {
             p.vigil = self.vigil;
         }
-        put(&mut copy.steer, id, self.steer);
-        put(&mut copy.rove, id, self.rove.clone());
-        put(&mut copy.forage, id, self.forage);
-        put(&mut copy.mother_seen, id, self.mother_seen);
+        put(&mut copy.side.steer, id, self.steer);
+        put(&mut copy.side.rove, id, self.rove.clone());
+        put(&mut copy.side.forage, id, self.forage);
+        put(&mut copy.side.mother_seen, id, self.mother_seen);
         put(&mut copy.kickers_seen, id, self.kickers_seen.clone());
-        put(&mut copy.route_flee, id, self.route_flee);
-        put(&mut copy.walk_targets, id, self.walk_targets);
-        put(&mut copy.walk_pending, id, self.walk_pending);
-        put(&mut copy.walk_shun, id, self.walk_shun.clone());
+        put(&mut copy.side.route_flee, id, self.route_flee);
+        put(&mut copy.side.walk_targets, id, self.walk_targets);
+        put(&mut copy.side.walk_pending, id, self.walk_pending);
+        put(&mut copy.side.walk_shun, id, self.walk_shun.clone());
         put(&mut copy.hounds, id, self.hound);
     }
 
@@ -156,18 +177,18 @@ impl DryBody {
         self.hunt = a.hunt;
         self.yielding = a.yielding;
         self.bed_until = a.doze.bed_until;
-        if let Some(p) = copy.percepts.get(&id) {
+        if let Some(p) = copy.side.percepts.get(&id) {
             self.vigil = p.vigil;
         }
-        self.steer = copy.steer.get(&id).copied();
-        self.rove = copy.rove.get(&id).cloned();
-        self.forage = copy.forage.get(&id).copied();
-        self.mother_seen = copy.mother_seen.get(&id).copied();
+        self.steer = copy.side.steer.get(&id).copied();
+        self.rove = copy.side.rove.get(&id).cloned();
+        self.forage = copy.side.forage.get(&id).copied();
+        self.mother_seen = copy.side.mother_seen.get(&id).copied();
         self.kickers_seen = copy.kickers_seen.get(&id).cloned();
-        self.route_flee = copy.route_flee.get(&id).copied();
-        self.walk_targets = copy.walk_targets.get(&id).copied();
-        self.walk_pending = copy.walk_pending.get(&id).copied();
-        self.walk_shun = copy.walk_shun.get(&id).cloned();
+        self.route_flee = copy.side.route_flee.get(&id).copied();
+        self.walk_targets = copy.side.walk_targets.get(&id).copied();
+        self.walk_pending = copy.side.walk_pending.get(&id).copied();
+        self.walk_shun = copy.side.walk_shun.get(&id).cloned();
         self.hound = copy.hounds.get(&id).copied();
     }
 }

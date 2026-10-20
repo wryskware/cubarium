@@ -405,7 +405,7 @@ impl FaunaCore {
 
     /// HUNGRY-SEARCH: the leg a body is on, `(heading radians, tick it lapses)`, if any.
     pub fn search_leg(&self, id: u64) -> Option<(f64, u64)> {
-        self.rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
+        self.side.rove.get(&id).and_then(|r| r.leg).map(|leg| (leg.heading, leg.until))
     }
 
     /// LEADS-PAY's readout: the leads given up per lineage, indexed by
@@ -416,7 +416,7 @@ impl FaunaCore {
 
     /// LEADS-PAY: the seconds body `id` has steered by leads since its last taste.
     pub fn lead_seconds(&self, id: u64) -> f64 {
-        self.rove.get(&id).map_or(0.0, |r| r.lead_s)
+        self.side.rove.get(&id).map_or(0.0, |r| r.lead_s)
     }
 }
 

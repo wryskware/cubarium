@@ -103,7 +103,7 @@ fn vigil(fauna: &Fauna, id: u64) -> Vigil {
 }
 
 fn set_hunkered(fauna: &mut Fauna, id: u64) {
-    fauna.percepts.entry(id).or_default().vigil.hunkered = true;
+    fauna.side.percepts.entry(id).or_default().vigil.hunkered = true;
     animal_mut(fauna, id).hunkered = true;
 }
 
@@ -314,7 +314,7 @@ fn a_fresh_hunker_starts_under_its_shield_not_bared_by_an_earlier_turn_over() {
     assert!(vigil(&fauna, g).hunkered);
     // The pack turned it over just now.
     let now = fauna.tick;
-    fauna.percepts.entry(g).or_default().vigil.opened_until = now + cubarium_voxel::ticks_at_least_one(60.0);
+    fauna.side.percepts.entry(g).or_default().vigil.opened_until = now + cubarium_voxel::ticks_at_least_one(60.0);
     // The pack goes; the calm runs and it comes out.
     move_to(&mut fauna, vh, 2.0 + leave + 2.0);
     for _ in 0..cubarium_voxel::ticks_at_least_one(calm_s) + 3 {
@@ -498,7 +498,7 @@ fn strike_on(hunkered: bool, opened: bool, edit: impl Fn(&mut FaunaConfig)) -> (
         set_hunkered(&mut fauna, g);
     }
     if opened {
-        fauna.percepts.entry(g).or_default().vigil.opened_until = u64::MAX / 2;
+        fauna.side.percepts.entry(g).or_default().vigil.opened_until = u64::MAX / 2;
     }
     let lj = introduce(&mut fauna, &world, LJ, HUNTING);
     place(&mut fauna, lj, STRIKER_X, LANE_Z, EAST);
@@ -606,7 +606,7 @@ fn a_veilhound_stalks_a_hunkered_grazer_beyond_commit_and_rushes_within() {
     fauna.set_births_enabled(false);
     let g = body(&mut fauna, &world, GRAZER, 2.0, EAST, 0.0);
     set_hunkered(&mut fauna, g);
-    fauna.percepts.entry(g).or_default().vigil.bolt_until = fauna.tick;
+    fauna.side.percepts.entry(g).or_default().vigil.bolt_until = fauna.tick;
     let vh = body(&mut fauna, &world, VH, 6.0, WEST, 1.0);
     let rush = crate::gait::sprint_forward(&fauna.config, VH);
     assert!(rush > 1.0, "the case needs a sprint");

@@ -123,7 +123,7 @@ fn vigil(f: &Fauna, id: u64) -> Vigil {
 fn hunker(f: &mut Fauna, id: u64) {
     animal_mut(f, id).hunkered = true;
     let now = f.tick;
-    let v = &mut f.percepts.entry(id).or_default().vigil;
+    let v = &mut f.side.percepts.entry(id).or_default().vigil;
     v.hunkered = true;
     v.hunker_close = now;
 }
@@ -397,9 +397,9 @@ fn shelter_requires_a_closed_adult_at_the_juveniles_height() {
     assert_exposed(&f);
     animal_mut(&mut f, adult).site.y = prey.site.y;
     let open_until = f.tick + 10;
-    f.percepts.entry(adult).or_default().vigil.opened_until = open_until;
+    f.side.percepts.entry(adult).or_default().vigil.opened_until = open_until;
     assert_exposed(&f);
-    f.percepts.entry(adult).or_default().vigil.opened_until = 0;
+    f.side.percepts.entry(adult).or_default().vigil.opened_until = 0;
     let soft_body = 0.5 * f.config.founder(GRAZER).core.birth_body;
     animal_mut(&mut f, adult).body = soft_body;
     assert_exposed(&f);
@@ -536,7 +536,7 @@ fn an_alarm_beside_kin_still_runs_along_the_runners_escape_heading() {
     let speed = f.config.manifest(GRAZER).cruise_m_per_s;
     animal_mut(&mut f, runner).speed_m_s = speed;
     animal_mut(&mut f, runner).still_ticks = 0;
-    f.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+    f.side.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
     sense(&mut f, &w);
     let act = respond(&mut f, &w, &flora, listener);
     let v = vigil(&f, listener);

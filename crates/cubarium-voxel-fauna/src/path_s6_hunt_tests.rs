@@ -152,7 +152,7 @@ fn the_catch_goal_exactly_at_the_strike_reach_is_found_on_the_seam_and_a_depth_e
             let bw = fauna.animals.last().unwrap().id;
             tracks.push(crate::Track { known: true, id: bw, lineage: BW.index() as u8, modes: crate::perception::SIGHT, x: target.0, z: target.1, y_m, tick: fauna.tick, ..Default::default() });
         }
-        let p = fauna.percepts.entry(sp).or_default();
+        let p = fauna.side.percepts.entry(sp).or_default();
         p.n = tracks.len() as u8;
         p.tracks[..tracks.len()].copy_from_slice(&tracks);
         let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();

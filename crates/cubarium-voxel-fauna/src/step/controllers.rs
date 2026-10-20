@@ -243,16 +243,19 @@ pub(super) fn observe_and_decide<'s>(
         let ids = &ids;
         let sensed = &sensed;
         let stage = &stage;
-        let got = bodies.each_lent(fauna, threads, ids, |fz, id, me, out| {
+        let got = bodies.each_lent(fauna, threads, ids, |fz, id, me, sides, out| {
             let k = ids.binary_search(&id).expect("a due body's id");
             let i = due[k];
-            let writes = {
-                let mut o = crate::own::Own::over(fz, i, me);
+            let (writes, touched) = {
+                let mut o = crate::own::Own::over(fz, i, me, sides);
                 decide(&mut o, stage, &sensed[k]);
-                o.into_writes()
+                let touched = o.touched;
+                (o.into_writes(), touched)
             };
             if writes.is_err() {
                 *me = fz.animals[i];
+                // ECS-S7a: its side state back as the table has it, too.
+                sides.refresh(&fz.side, id, touched);
             }
             out.push(writes);
         });
@@ -272,6 +275,10 @@ pub(super) fn observe_and_decide<'s>(
             Err(_) => bailed.push(k),
         }
     }
+    // ECS-S7a: each decision's own side state, written in its component, into the table in id
+    // order before the claims (the old order: every body's side entries, then the claims).
+    let back: Vec<(u64, crate::side::Kinds)> = writes.iter().filter_map(crate::own::Writes::sides_back).collect();
+    bodies.sides_back(fauna, &back);
     crate::own::apply_all(fauna, writes);
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());

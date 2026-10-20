@@ -236,7 +236,7 @@ fn foray(c: FaunaConfig, count: usize, d: f64) -> (World, Flora, Fauna, u64) {
             crate::Track { known: true, id: bw, lineage: BW.index() as u8, modes: crate::perception::SIGHT, x, z: LANE_Z, y_m: SURFACE_M, tick: fauna.tick, ..Default::default() }
         })
         .collect();
-    let p = fauna.percepts.entry(sp).or_default();
+    let p = fauna.side.percepts.entry(sp).or_default();
     p.n = tracks.len() as u8;
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     (world, flora, fauna, sp)
@@ -328,7 +328,7 @@ fn foray_or_flight(threat: bool, ticks: u32) -> (Vec<Sample>, (f64, f64)) {
         }
         let a = animal(&fauna, sp);
         let fleeing = fauna.percept(sp).is_some_and(|p| p.vigil.fleeing);
-        out.push((fauna.steer.get(&sp).copied(), a.hunt.mode, a.hunt.samples, a.hunt.patch, a.pose.x, fleeing));
+        out.push((fauna.side.steer.get(&sp).copied(), a.hunt.mode, a.hunt.samples, a.hunt.patch, a.pose.x, fleeing));
     }
     (out, cluster)
 }

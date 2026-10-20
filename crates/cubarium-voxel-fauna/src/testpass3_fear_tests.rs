@@ -204,9 +204,9 @@ fn refused_calm_walk_stops_at_replan_boundary() {
         pressing: false,
     };
     let limit = cubarium_voxel::ticks_at_least_one(f.config.teachers.press_replan_s);
-    f.pressed.insert(a.id, limit - 1);
+    f.side.pressed.insert(a.id, limit - 1);
     assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_some());
-    f.pressed.insert(a.id, limit);
+    f.side.pressed.insert(a.id, limit);
     assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_none());
 }
 
@@ -316,7 +316,7 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
     t.z = f.animals[0].pose.z - vg(&f).flee_start_m;
     t.tick = 10;
     let id = f.animals[0].id;
-    f.percepts.insert(id, record(t));
+    f.side.percepts.insert(id, record(t));
     f.tick = 10;
     let held = Actions {
         forward: 1.0,
@@ -329,13 +329,13 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
         (act.forward, act.turn, act.feed),
         (0.0, held.turn, held.feed)
     );
-    assert!(f.percepts[&id].vigil.refuge && !f.percepts[&id].vigil.fleeing);
+    assert!(f.side.percepts[&id].vigil.refuge && !f.side.percepts[&id].vigil.fleeing);
     t.z = f.animals[0].pose.z - vg(&f).flee_stop_m;
     t.tick = 11;
-    f.percepts.get_mut(&id).unwrap().tracks[0] = t;
+    f.side.percepts.get_mut(&id).unwrap().tracks[0] = t;
     f.tick = 11;
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
-    f.percepts.get_mut(&id).unwrap().n = 0;
+    f.side.percepts.get_mut(&id).unwrap().n = 0;
     f.tick = 11 + ticks(vg(&f).lost_calm_s) - 1;
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
     f.tick += 1;
@@ -352,7 +352,7 @@ fn zero_lost_calm_preserves_unseen_refuge_hold() {
     let mut p = Percept::default();
     p.vigil.refuge = true;
     p.vigil.close_tick = 10;
-    f.percepts.insert(id, p);
+    f.side.percepts.insert(id, p);
     f.tick = 10 + 10 * ticks(vg(&f).calm_s);
     let got = arboreal(
         &mut f,
@@ -366,10 +366,10 @@ fn zero_lost_calm_preserves_unseen_refuge_hold() {
         got.is_some(),
         "zero lost-calm should hold: now={}, close_tick={}, response={got:?}, refuge={}",
         f.tick,
-        f.percepts[&id].vigil.close_tick,
-        f.percepts[&id].vigil.refuge
+        f.side.percepts[&id].vigil.close_tick,
+        f.side.percepts[&id].vigil.refuge
     );
-    assert!(f.percepts[&id].vigil.refuge);
+    assert!(f.side.percepts[&id].vigil.refuge);
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn reaching_a_perch_ends_flight_and_a_waking_facing_hunter_holds_refuge() {
     t.tick = 10;
     let mut p = record(t);
     p.vigil = fleeing(&a);
-    f.percepts.insert(a.id, p);
+    f.side.percepts.insert(a.id, p);
     f.tick = 10;
     let held = Actions {
         forward: 1.0,
@@ -407,15 +407,15 @@ fn reaching_a_perch_ends_flight_and_a_waking_facing_hunter_holds_refuge() {
         feed: 1.0,
     };
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_none());
-    assert!(!f.percepts[&a.id].vigil.fleeing && !f.percepts[&a.id].vigil.refuge);
+    assert!(!f.side.percepts[&a.id].vigil.fleeing && !f.side.percepts[&a.id].vigil.refuge);
     t.posture = posture::REST;
     t.heading = 0.0; // still but facing the prey from the north
     t.tick = 11;
     f.tick = 11;
-    f.percepts.get_mut(&a.id).unwrap().tracks[0] = t;
+    f.side.percepts.get_mut(&a.id).unwrap().tracks[0] = t;
     let act = arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held)
         .expect("awake threat holds the perch");
-    assert!(f.percepts[&a.id].vigil.refuge && !f.percepts[&a.id].vigil.fleeing);
+    assert!(f.side.percepts[&a.id].vigil.refuge && !f.side.percepts[&a.id].vigil.fleeing);
     assert_eq!(
         (act.forward, act.turn, act.feed),
         (0.0, held.turn, held.feed)

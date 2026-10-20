@@ -276,7 +276,7 @@ fn the_focus_keeps_the_last_known_point() {
     let p = body(&mut fauna, &world, PREY, 4.0, LANE_Z, 0.0);
     sense(&mut fauna, &world);
     let now = fauna.tick;
-    fauna.percepts.get_mut(&me).unwrap().set_focus(p, now);
+    fauna.side.percepts.get_mut(&me).unwrap().set_focus(p, now);
     let seen_at = fauna.percept(me).unwrap().focus;
     assert!(seen_at.known && (seen_at.x - 4.0).abs() < 1e-9);
     place(&mut fauna, p, 8.0, LANE_Z, WEST); // 6 m round the ring either way: out of sight

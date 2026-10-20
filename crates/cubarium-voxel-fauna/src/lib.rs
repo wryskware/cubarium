@@ -114,6 +114,7 @@ pub use scent::ScentChannel;
 mod par;
 /// FAUNA-PAR: one body's write side on a frozen view of the layer.
 pub(crate) mod own;
+pub mod side;
 mod route_l0;
 pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
@@ -4627,15 +4628,40 @@ impl std::fmt::Debug for Fauna {
     }
 }
 
+/// The layer's state as a self-describing document (ECS-S7a): the core's saved fields, its
+/// `animals` and each body's saved side state by id. For comparing and hand-editing states in
+/// tests and tools (JSON); saves go through [`Fauna::save`] / [`Fauna::load`]. Not for postcard
+/// (the core is flattened in).
+#[derive(Serialize, Deserialize)]
+struct FaunaDoc {
+    #[serde(flatten)]
+    core: FaunaCore,
+    animals: Vec<Animal>,
+    sides: Vec<(u64, side::SavedSides)>,
+}
+
 impl Serialize for Fauna {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.core().serialize(s)
+        #[derive(Serialize)]
+        struct DocRef<'a> {
+            #[serde(flatten)]
+            core: &'a FaunaCore,
+            animals: &'a [Animal],
+            sides: Vec<(u64, side::SavedSides)>,
+        }
+        let core = self.core();
+        DocRef { core, animals: &core.animals, sides: core.animals.iter().map(|a| (a.id, core.side.saved_of(a.id))).collect() }.serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for Fauna {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
-        FaunaCore::deserialize(d).map(Fauna::from_core)
+        let FaunaDoc { mut core, animals, sides } = FaunaDoc::deserialize(d)?;
+        core.animals = animals;
+        for (id, s) in sides {
+            core.side.put_saved(id, s);
+        }
+        Ok(Fauna::from_core(core))
     }
 }
 
@@ -4665,7 +4691,8 @@ pub struct FaunaCore {
     tick: u64,
     /// Sorted by id, so every pass over them is in one stable order however they move.
     /// A `Vec` with a binary search, never a `HashMap`: this layer iterates nothing
-    /// unordered.
+    /// unordered. Saved as the bodies' records (schema 95, `snapshot`), not in place.
+    #[serde(skip)]
     animals: Vec<Animal>,
     /// **The anchored bodies set aside for the tick's shared phases** (COLONY C1,
     /// [`step::set_anchored_aside`]): from the start of [`step::begin`] until the colony
@@ -4879,88 +4906,13 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) host_switch: HostSwitchTally,
 
-    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
-    /// **Each body's percept record** (SENSES-CORE, [`Percept`]), by id: what its heuristics
-    /// read of the other bodies, the scent and the tremor. Saved with the world (it holds the
-    /// last-known positions a pursuit walks to); a dead body's is dropped.
-    #[serde(default)]
-    pub(crate) percepts: FxHashMap<u64, Percept>,
-    /// EDGE's readout: per founder id, which layer of the write side last set its held
-    /// actions ([`Steer`]). Session state for probes and studies: not saved.
+    // S7a (SIDE-COMPONENTS-1): the rules' side maps, now the bodies' side components.
+    /// **The side roster** (ECS-S7a, [`side::SideTable`]): per kind of per-body side state
+    /// (percept records, walk state, trapped clocks, patch records, …), the id-keyed frozen copy
+    /// of the bodies' [`side::Sides`] components, as `animals` is of their `Body`. The saved
+    /// kinds go in each body's save record (schema 95), not here.
     #[serde(skip)]
-    steer: FxHashMap<u64, Steer>,
-    /// SP-PROTEIN: each glider's check walk under way ([`treecheck::CheckWalk`]): when it last
-    /// walked toward its aim and how long it has. Session state: not saved.
-    #[serde(skip)]
-    pub(crate) check_walks: FxHashMap<u64, treecheck::CheckWalk>,
-    /// LS-DEFEND: each loftstrider's teacher labels at its last sample under its defence layer
-    /// ([`defend::steer`]), read by its intent record. Session state.
-    #[serde(skip)]
-    pub(crate) ls_teach: FxHashMap<u64, intent::Teach>,
-    /// LS-TEACH: the bodies whose ground response answered a heeded call at their last sample
-    /// (CALLS-REST, [`calls::reaction`]: an alarm gathers it to its kin, then head up facing
-    /// the call; a distress call draws it to the caller), with the call's kind; read by its
-    /// intent record only. Session state.
-    #[serde(skip)]
-    pub(crate) call_answer: FxHashMap<u64, u8>,
-    /// YOUNG-ROAM: each young's excursion under way ([`roam::excursion`]). Session state, not
-    /// saved: a load sends it back under its leash.
-    #[serde(skip)]
-    pub(crate) excursions: FxHashMap<u64, roam::Excursion>,
-    /// EDGE: per body, the target a reflex walk is taking it to ([`Fauna::walk_key`]: a
-    /// stand's id, or a face), the tick it set out (`teachers.press_replan_s` runs from there)
-    /// and the last tick it walked there. Session state: not saved.
-    #[serde(skip)]
-    pub(crate) walk_targets: FxHashMap<u64, (u64, u64, u64)>,
-    /// EDGE: per body, the target the last reflex walk to succeed this sample took and the
-    /// layer it walks for; committed to `walk_targets` at the end of the body's write when
-    /// that layer is the one held ([`crate::own::Own::walk_commit`]). Not saved.
-    #[serde(skip)]
-    pub(crate) walk_pending: FxHashMap<u64, (u64, Steer)>,
-    /// EDGE: per founder, the ticks it has **pressed** without a break: controller
-    /// intervals in which it held forward and its motor delivered under
-    /// `teachers.motor_refused` of what it attempted; also a fruit approach with no
-    /// displacement or a hungry vine stance with no reachable fruit or displacement.
-    /// Session state: not saved.
-    #[serde(skip)]
-    pub(crate) pressed: FxHashMap<u64, u64>,
-    /// EDGE: per body, the targets it gave up for pressing and the tick it may try each
-    /// again, at most [`WALK_SHUN_SLOTS`]. Session state: not saved.
-    #[serde(skip)]
-    pub(crate) walk_shun: FxHashMap<u64, Vec<(u64, u64)>>,
-    /// SP-FOLLOW: per dependent young, its mother's track as it last sensed her
-    /// ([`nurse::mother_goal_own`]): where it heads when she is out of its senses. Session state,
-    /// not saved: after a load a young goes by what it senses until it senses her again.
-    #[serde(skip)]
-    pub(crate) mother_seen: FxHashMap<u64, Track>,
-    /// EDGE: per body, the flight (its `Vigil::flee_tick`) in which it was cornered: the rest
-    /// of that flight goes by its route graph. Session state: not saved.
-    #[serde(skip)]
-    pub(crate) route_flee: FxHashMap<u64, u64>,
-    /// FORAGE-LEAVE: per heuristic body, its patch record — the stay under way and the
-    /// patch it gave up (`step::forage`). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) forage: FxHashMap<u64, step::forage::Patch>,
-    /// HUNGRY-SEARCH: per heuristic forager, its visited-ground memory, its patience and
-    /// the search leg it is on (`step::rove`). Session state: not saved.
-    #[serde(skip)]
-    pub(crate) rove: FxHashMap<u64, step::rove::Rove>,
-    /// DROP: per grounded body, its trapped clock (`step::jump::Trapped`). Session state:
-    /// not saved.
-    #[serde(skip)]
-    pub(crate) trapped: FxHashMap<u64, step::jump::Trapped>,
-    /// DROP: per trapped body, the jump down it is taking (`step::jump::DropPlan`). Session
-    /// state: not saved.
-    #[serde(skip)]
-    pub(crate) drop_plans: FxHashMap<u64, step::jump::DropPlan>,
-    /// WADE-OUT: per held body, its clock and the way it is wading (`step::jump::Wade`).
-    /// Session state: not saved.
-    #[serde(skip)]
-    pub(crate) wading: FxHashMap<u64, step::jump::Wade>,
-    /// SHREDDER-NEST: per body, the walk off a crowded nest it is on ([`NestTrip`]). Session
-    /// state: not saved.
-    #[serde(skip)]
-    pub(crate) nest_trips: FxHashMap<u64, NestTrip>,
+    pub(crate) side: side::SideTable,
 
     // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
     /// Per pack id: the route field to its target's face (the graph it was walked on,
@@ -5029,13 +4981,6 @@ pub struct FaunaCore {
     #[serde(default)]
     next_pack: u64,
 
-    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
-    /// CONTRACTS: a brain's rest request at its last sample ([`RestAsk`]), which the
-    /// circadian stage grants when the body may rest. BRAIN-REST: saved, so a body asleep on
-    /// its own ask stays asleep across a save.
-    #[serde(default)]
-    pub(crate) rest_asks: FxHashMap<u64, RestAsk>,
-
     // S7b (SIDE-COMPONENTS-2): the other per-body side maps.
     /// BRAIN-REST: the tick each body's granted brain rest bout ends
     /// ([`sleep::RestTable::brain_bout_s`]), set when the circadian stage first grants it.
@@ -5050,12 +4995,6 @@ pub struct FaunaCore {
     /// last regroup howl it heard. Saved: a load continues a hunt.
     #[serde(default)]
     pub(crate) hounds: FxHashMap<u64, Hound>,
-
-    // S7a (SIDE-COMPONENTS-1): the rules' side maps (`own::Side`).
-    /// NUTS: each glider's tree-check memory ([`treecheck::TreeChecks`]): the hosts it looked
-    /// into and whether they held food. Saved: trap-lining survives a load.
-    #[serde(default)]
-    pub(crate) tree_checks: FxHashMap<u64, treecheck::TreeChecks>,
 }
 
 /// **LJ-HOSTSWITCH's readout** ([`Fauna::host_switches`]), since construction or load: what
@@ -6041,7 +5980,7 @@ impl FaunaCore {
 
     /// **A body's percept record** (SENSES-CORE, [`Percept`]): what its heuristics read.
     pub fn percept(&self, id: u64) -> Option<&Percept> {
-        self.percepts.get(&id)
+        self.side.percepts.get(&id)
     }
 
     /// The scent level of channel `ch` on the support face `site` (a readout; 0 off the
@@ -6257,7 +6196,7 @@ impl FaunaCore {
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
             pup_den_paths: FxHashMap::default(),
-            percepts: FxHashMap::default(),
+            side: side::SideTable::default(),
             place_memory: FxHashMap::default(),
             place_cache: FxHashMap::default(),
             place_queries: places::QueryCaches::default(),
@@ -6268,10 +6207,8 @@ impl FaunaCore {
             packs: Vec::new(),
             next_pack: 0,
             face_sky: (None, FxHashMap::default()),
-            steer: FxHashMap::default(),
             pack_hint: FxHashMap::default(),
             brain_memory: FxHashMap::default(),
-            rest_asks: FxHashMap::default(),
             brain_bouts: FxHashMap::default(),
             forced_own: Default::default(),
             dry: Default::default(),
@@ -6279,37 +6216,20 @@ impl FaunaCore {
             last_call: FxHashMap::default(),
             hounds: FxHashMap::default(),
             lying_up: rustc_hash::FxHashSet::default(),
-            tree_checks: FxHashMap::default(),
             check_tally: Default::default(),
-            check_walks: FxHashMap::default(),
             check_pruned: None,
             hound_teach: FxHashMap::default(),
-            ls_teach: FxHashMap::default(),
-            call_answer: FxHashMap::default(),
-            excursions: FxHashMap::default(),
             roam_tally: [roam::RoamTally::default(); Founder::COUNT],
             harm_tally: roam::HarmTally::default(),
             heard: FxHashMap::default(),
-            walk_targets: FxHashMap::default(),
-            walk_pending: FxHashMap::default(),
-            pressed: FxHashMap::default(),
             pool_threads: 1,
-            trapped: FxHashMap::default(),
-            drop_plans: FxHashMap::default(),
-            wading: FxHashMap::default(),
             flushes: FxHashMap::default(),
             wade_outs: [0; Founder::COUNT],
-            nest_trips: FxHashMap::default(),
             nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_quests: std::collections::BTreeMap::new(),
             host_switch: HostSwitchTally::default(),
-            walk_shun: FxHashMap::default(),
-            mother_seen: FxHashMap::default(),
             kickers_seen: FxHashMap::default(),
-            route_flee: FxHashMap::default(),
-            forage: FxHashMap::default(),
-            rove: FxHashMap::default(),
             forage_tally: [ForageTally::default(); Founder::COUNT],
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
@@ -6350,7 +6270,7 @@ impl FaunaCore {
     /// EDGE's readout: which layer set the founder `id`'s held actions on its last
     /// controller sample, `None` before its first.
     pub fn steer_of(&self, id: u64) -> Option<Steer> {
-        self.steer.get(&id).copied()
+        self.side.steer.get(&id).copied()
     }
 
     /// NUTS: the tree checks' readout ([`treecheck::CheckTally`]).
@@ -6360,7 +6280,7 @@ impl FaunaCore {
 
     /// NUTS: body `id`'s tree-check memory, if it has one ([`treecheck::TreeChecks`]).
     pub fn tree_checks_of(&self, id: u64) -> Option<&treecheck::TreeChecks> {
-        self.tree_checks.get(&id)
+        self.side.tree_checks.get(&id)
     }
 
     /// YOUNG-ROAM's readout for lineage `founder` ([`roam::RoamTally`]).
@@ -6375,16 +6295,16 @@ impl FaunaCore {
 
     /// Body `id`'s excursion under way, if any ([`roam::excursion`]).
     pub fn excursion_of(&self, id: u64) -> Option<roam::Excursion> {
-        self.excursions.get(&id).copied()
+        self.side.excursions.get(&id).copied()
     }
 
     /// EDGE's readout: the ticks founder `id` has pressed without a break, the target its
     /// reflex walk last took (key, set out, last walked) and the targets it has given up.
     pub fn press_of(&self, id: u64) -> (u64, Option<(u64, u64, u64)>, Vec<(u64, u64)>) {
         (
-            self.pressed.get(&id).copied().unwrap_or(0),
-            self.walk_targets.get(&id).copied(),
-            self.walk_shun.get(&id).cloned().unwrap_or_default(),
+            self.side.pressed.get(&id).copied().unwrap_or(0),
+            self.side.walk_targets.get(&id).copied(),
+            self.side.walk_shun.get(&id).cloned().unwrap_or_default(),
         )
     }
 
@@ -6392,7 +6312,7 @@ impl FaunaCore {
     /// first found cornered off its route graph and whether its last reading was. `None`
     /// when it was never read (a flyer, or a body whose jump reach is within its step).
     pub fn trapped_of(&self, id: u64) -> Option<(u64, bool)> {
-        self.trapped.get(&id).map(|t| (t.since, t.cornered))
+        self.side.trapped.get(&id).map(|t| (t.since, t.cornered))
     }
 
     /// EDGE: the key a reflex walk's target goes by: a stand by its id, a face by its
@@ -6412,26 +6332,26 @@ impl FaunaCore {
         let ticks = |s: f64| if s.is_finite() && s > 0.0 { cubarium_voxel::ticks_at_least_one(s) } else { u64::MAX };
         let press = ticks(tc.press_replan_s);
         let gap = 2 * founder.manifest().cadence_ticks().max(1);
-        if let Some(&(t, since, last)) = self.walk_targets.get(&id) {
-            let pressed = self.pressed.get(&id).copied().unwrap_or(0);
+        if let Some(&(t, since, last)) = self.side.walk_targets.get(&id) {
+            let pressed = self.side.pressed.get(&id).copied().unwrap_or(0);
             if now.saturating_sub(last) <= gap && now.saturating_sub(since) >= press && pressed >= press {
                 let until = now.saturating_add(ticks(tc.press_shun_s).min(u64::MAX / 2));
-                let list = self.walk_shun.entry(id).or_default();
+                let list = self.side.walk_shun.entry(id).or_default();
                 list.retain(|&(k, u)| k != t && now < u);
                 if list.len() >= WALK_SHUN_SLOTS {
                     list.sort_by_key(|&(_, u)| std::cmp::Reverse(u));
                     list.truncate(WALK_SHUN_SLOTS - 1);
                 }
                 list.push((t, until));
-                self.walk_targets.remove(&id);
+                self.side.walk_targets.remove(&id);
             }
         }
-        self.walk_shun.get(&id).map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+        self.side.walk_shun.get(&id).map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
     }
 
     /// EDGE: a reflex walk for layer `kind` takes body `id` to target `key` this sample.
     pub(crate) fn walking_to(&mut self, id: u64, key: u64, kind: Steer) {
-        self.walk_pending.insert(id, (key, kind));
+        self.side.walk_pending.insert(id, (key, kind));
     }
 
     /// The terrain sky visibility of face `(x, y, z)` ([`VoxelView::sky_visibility`]),
@@ -6706,8 +6626,8 @@ impl FaunaCore {
     /// and the jump it is taking (`from`, `land`).
     pub fn drop_state(&self, id: u64) -> (Option<u64>, Option<(Site, Site)>) {
         (
-            self.trapped.get(&id).filter(|t| t.cornered).map(|t| t.since),
-            self.drop_plans.get(&id).map(|p| (p.from, p.land)),
+            self.side.trapped.get(&id).filter(|t| t.cornered).map(|t| t.since),
+            self.side.drop_plans.get(&id).map(|p| (p.from, p.land)),
         )
     }
 
@@ -6715,13 +6635,13 @@ impl FaunaCore {
     /// (out of its depth, or on a pocket of its graph), and the way it is wading — the faces
     /// left to its goal and its motor's wade limit on them.
     pub fn wade_state(&self, id: u64) -> Option<(u64, Option<(usize, f64)>)> {
-        self.wading.get(&id).and_then(|w| w.since.map(|since| (since, w.way.as_ref().map(|way| (way.faces.len(), way.wade_m)))))
+        self.side.wading.get(&id).and_then(|w| w.since.map(|since| (since, w.way.as_ref().map(|way| (way.faces.len(), way.wade_m)))))
     }
 
     /// WADE-OUT's motor limit for body `id`: the deepest water on the way it is wading, while
     /// it holds one; `None` otherwise (its own wade depth applies).
     pub(crate) fn wade_limit(&self, id: u64) -> Option<f64> {
-        self.wading.get(&id).and_then(|w| w.way.as_ref()).map(|way| way.wade_m)
+        self.side.wading.get(&id).and_then(|w| w.way.as_ref()).map(|way| way.wade_m)
     }
 
     /// WADE-OUT's ways out walked to their end, per lineage ([`Founder::index`]), this session.
@@ -6755,11 +6675,11 @@ impl FaunaCore {
         a.pose.z = (f64::from(site.z) + 0.5) * voxel_m;
         a.pose.y_m = surface_m(site.y, voxel_m);
         a.mobility = Mobility::default();
-        self.trapped.remove(&id);
-        self.drop_plans.remove(&id);
-        self.wading.remove(&id);
+        self.side.trapped.remove(&id);
+        self.side.drop_plans.remove(&id);
+        self.side.wading.remove(&id);
         self.flushes.remove(&id);
-        self.nest_trips.remove(&id);
+        self.side.nest_trips.remove(&id);
         true
     }
 

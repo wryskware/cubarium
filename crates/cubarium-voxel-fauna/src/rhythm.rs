@@ -438,7 +438,7 @@ pub(crate) fn wakes_body(fauna: &crate::FaunaCore, view: &cubarium_voxel::VoxelV
             if o.id == b.id {
                 return false;
             }
-            let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+            let running = fauna.side.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
             let rushing = rush > 0.0
                 && o.founder.is_some_and(|of| o.speed_m_s > rush * fauna.config.manifest(of).cruise_m_per_s);
             if !(running || rushing) {
@@ -471,7 +471,7 @@ pub(crate) fn loud_bodies(fauna: &crate::FaunaCore) -> Vec<usize> {
         .enumerate()
         .filter(|(_, a)| {
             a.state != crate::State::Asleep
-                && (fauna.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
+                && (fauna.side.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
                     || a.founder.is_some_and(|f| a.speed_m_s > fauna.config.manifest(f).cruise_m_per_s))
         })
         .map(|(k, _)| k)

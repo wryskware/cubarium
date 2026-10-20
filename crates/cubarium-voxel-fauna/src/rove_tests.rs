@@ -225,7 +225,7 @@ fn a_zero_leg_turns_the_search_off() {
     let mut c = Case::new(cfg.clone(), true);
     let n = 3 * c.samples(cfg.teachers.search_patience_s);
     assert!(c.walk_east(n, 0.1).iter().all(Option::is_none), "off");
-    assert!(c.fauna.rove.is_empty(), "and it keeps no memory");
+    assert!(c.fauna.side.rove.is_empty(), "and it keeps no memory");
 }
 
 /// A config whose lead budget runs out on the grazer's `samples`-th sample of leading.

@@ -325,7 +325,7 @@ pub(crate) fn naive(fauna: &FaunaCore, id: u64, founder: crate::Founder) -> bool
     let cfg = fauna.config.light;
     let c = BeaconKind::Lure.class_seen(&cfg, fauna.config.founder(founder).senses.nir);
     let innate = if c == NIR { cfg.nir_innate } else { cfg.cyan_innate };
-    fauna.percepts.get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
+    fauna.side.percepts.get(&id).is_none_or(|p| expectation_of(&cfg, p, c, fauna.tick) >= NAIVE_FRACTION * innate)
 }
 
 /// The level a beacon of `contrast` is received at `d` metres (module note).
@@ -999,7 +999,7 @@ pub(crate) fn light_due_of(fauna: &FaunaCore, p: Option<&crate::Percept>, a: &An
 /// body with no light sense or no eye. The v3 observation reads it for a body whose
 /// reflexes do not refresh its record ([`crate::observe_v3`]).
 pub(crate) fn light_reading(fauna: &FaunaCore, a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
-    light_reading_of(fauna, fauna.percepts.get(&a.id), a, view, daylight)
+    light_reading_of(fauna, fauna.side.percepts.get(&a.id), a, view, daylight)
 }
 
 /// [`light_reading`] with body `a`'s record `own` as it now stands (FAUNA-PAR: a decision's
@@ -1561,7 +1561,7 @@ fn reset_glow_approach(fauna: &mut Own<'_>) {
 /// Whether the body `id` is drawn to a lure now — inspecting one, or with a lure its
 /// brightest still beacon (the lure-kill readout).
 pub(crate) fn drawn_to_lure(fauna: &FaunaCore, id: u64) -> bool {
-    drawn_to_lure_of(fauna.percepts.get(&id))
+    drawn_to_lure_of(fauna.side.percepts.get(&id))
 }
 
 /// [`drawn_to_lure`] on the body's record `p` as it now stands.

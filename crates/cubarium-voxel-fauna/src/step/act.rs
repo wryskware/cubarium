@@ -6,7 +6,7 @@
 //!    the point where it touches the plants or another body — a rider's stillness, a groomer
 //!    held in contact, a walker's sprint gate, motor cost, sweep, ledges, jump and wall climb,
 //!    a flyer's flush, takeoff, flight and landing — on its own body (`Own.me`, the body the
-//!    iterator hands out), its own side entries ([`crate::own::Side`]) and claims for the
+//!    iterator hands out), its own side entries ([`crate::side::Sides`], staged) and claims for the
 //!    ledger, the tap and its flush entry. It reads the layer **as the act began** (the
 //!    roster, the side maps) and the plants as they stood before anyone fed.
 //! 2. **The rest, serially in id order** (roster mode): each body's side entries and claims,
@@ -17,11 +17,12 @@
 //!    outcomes stay [`Hit`] events applied after the act (`step::finish`).
 
 use super::*;
-use crate::own::{Own, Side, Claim, claim};
+use crate::own::{Own, Claim, claim};
 
 /// What one body's act leaves for the serial pass, after its parallel motion.
 pub(super) struct Acted {
-    side: Side,
+    /// Its staged side state ([`Own::take_side`]) and the kinds it wrote.
+    side: (Option<Box<crate::side::Sides>>, crate::side::Kinds),
     claims: Vec<Claim>,
     /// Its pose as the act began (the pollen brush and the speed record).
     before: crate::Pose,
@@ -83,7 +84,7 @@ pub(super) fn act(
             let before = o.me.pose;
             let tail = act_motion(&mut o, view, plants, sky, hunters);
             *a = *o.me;
-            out.push(Acted { side: std::mem::take(&mut o.side), claims: std::mem::take(&mut o.claims), before, tail });
+            out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), before, tail });
         })
     };
     bodies.to_roster(fauna);
@@ -158,7 +159,9 @@ pub(super) fn act_serial(
     acted: Acted,
 ) {
     let Acted { side, claims, before, tail } = acted;
-    side.apply(fauna, fauna.animals[i].id);
+    if let (Some(s), kinds) = side {
+        s.apply(&mut fauna.side, fauna.animals[i].id, kinds);
+    }
     for c in claims {
         c(fauna);
     }
@@ -1548,9 +1551,9 @@ pub(super) fn kill_into(fauna: &mut FaunaCore, flora: &mut Flora, j: usize, caus
     sp_miss_depart(fauna, &fauna.animals[j], cause);
     let a = fauna.animals.remove(j);
     fauna.controllers.take(a.id);
-    fauna.trapped.remove(&a.id);
-    fauna.drop_plans.remove(&a.id);
-    fauna.wading.remove(&a.id);
+    fauna.side.trapped.remove(&a.id);
+    fauna.side.drop_plans.remove(&a.id);
+    fauna.side.wading.remove(&a.id);
     fauna.flushes.remove(&a.id);
     fauna.free_riders(&a, view);
     if let (Departure::Killed { by }, Some(f)) = (cause, a.founder) {

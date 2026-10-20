@@ -124,7 +124,7 @@ fn a_brain_that_asks_to_rest_once_sleeps_one_bout_then_is_sampled_again() {
         let run = asleep_run(&mut f, &w, &mut flora, id, 4 * bout);
         assert_eq!(run, bout, "once={once}: the granted rest lasts one bout");
         assert_eq!(samples.load(Ordering::Relaxed), before, "an asleep brain is not sampled");
-        assert!(!f.rest_asks.contains_key(&id), "the ask cleared at the bout's end");
+        assert!(!f.side.rest_asks.contains_key(&id), "the ask cleared at the bout's end");
         // Awake: the brain is sampled on its next cadence tick.
         assert!(step_until(&mut f, &w, &mut flora, period as u32 + 1, |_| samples.load(Ordering::Relaxed) > before).is_some(), "once={once}: sampled again");
         let slept_again = step_until(&mut f, &w, &mut flora, 2 * period as u32 + 2, |f| asleep(f, id)).is_some();
@@ -215,7 +215,7 @@ fn a_heuristic_bodys_sleep_is_untouched() {
     assert!(asleep(&f, id), "its rhythm puts it to sleep at midnight");
     let span = 3 * bout_ticks(&f);
     assert_eq!(asleep_run(&mut f, &w, &mut flora, id, span), span);
-    assert!(f.brain_bouts.is_empty() && f.rest_asks.is_empty());
+    assert!(f.brain_bouts.is_empty() && f.side.rest_asks.is_empty());
 }
 
 /// **A save mid-bout continues identically**: a body asleep on its own ask, saved halfway

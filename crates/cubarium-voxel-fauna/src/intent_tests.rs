@@ -202,7 +202,7 @@ fn set_tracks(f: &mut Fauna, me: u64, tracks: &[Track]) {
     p.tracks[..tracks.len()].copy_from_slice(tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.percepts.insert(me, p);
+    f.side.percepts.insert(me, p);
 }
 
 fn index_of(f: &Fauna, id: u64) -> usize {

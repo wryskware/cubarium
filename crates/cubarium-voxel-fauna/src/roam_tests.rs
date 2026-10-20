@@ -98,12 +98,12 @@ fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {
 /// Body `me` sees exactly `bodies` now: `(id, class, moving)`.
 fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
     let tracks: Vec<Track> = bodies.iter().map(|&(id, c, m)| seen(f, me, id, c, m)).collect();
-    let mut p = f.percepts.get(&me).copied().unwrap_or_default();
+    let mut p = f.side.percepts.get(&me).copied().unwrap_or_default();
     p.tracks = [Track::default(); crate::perception::MAX_TRACKS];
     p.tracks[..tracks.len()].copy_from_slice(&tracks);
     p.n = tracks.len() as u8;
     p.tick = f.tick;
-    f.percepts.insert(me, p);
+    f.side.percepts.insert(me, p);
 }
 
 /// A mother of `founder` at `(x, MID_Z)` and her young `share` of her `birth_body`, aged
@@ -278,7 +278,7 @@ fn out_on_excursion(founder: Founder, goal_m: f64, ago_s: f64) -> (World, Fauna,
     let a = animal(&f, calf);
     let since = f.tick - (ago_s / cubarium_voxel::DT).round() as u64;
     let e = Excursion { goal: Goal::Place, track: 0, x: a.pose.x + goal_m, z: a.pose.z, y_m: a.pose.y_m, since, kin_tick: since };
-    f.excursions.insert(calf, e);
+    f.side.excursions.insert(calf, e);
     (w, f, mother, calf)
 }
 
@@ -306,7 +306,7 @@ fn an_excursion_ends_on_alarm_on_its_mothers_call_and_on_losing_sight_and_the_yo
         place(&mut f, vh, 20.0, MID_Z, WEST);
         sees(&mut f, calf2, &[(mother2, class::KIN, false), (vh, class::THREAT, true)]);
         assert!(run_excursion(&mut f, calf2).is_none());
-        assert!(f.excursions.get(&calf2).is_none(), "{name}: ended");
+        assert!(f.side.excursions.get(&calf2).is_none(), "{name}: ended");
         assert_eq!(f.roam_tally(founder).ended[End::Alarmed.index()], 1);
         assert!(bleated(&f, calf2), "{name}: it bleats when alarmed");
         // The bleat is an executed action of its intent record (kind 1 is `call` 2).
@@ -372,7 +372,7 @@ fn a_calm_young_sets_off_at_its_chance_and_never_as_an_infant_or_under_threat() 
             assert!(dx > 0.0, "{name}: away from its mother");
         }
         // No chance: it never sets off.
-        f.excursions.clear();
+        f.side.excursions.clear();
         f.config.founders[founder.index()].young.excursion_per_h = [0.0, 0.0];
         for _ in 0..50 {
             f.tick += 1;
@@ -459,7 +459,7 @@ fn an_excursion_is_recorded_as_the_young_menus_explore_with_its_goal() {
 /// `calf`'s excursion with its kin last sensed `ago_s` before now.
 fn kin_last_sensed(f: &mut Fauna, calf: u64, ago_s: f64) {
     let tick = f.tick - (ago_s / cubarium_voxel::DT).round() as u64;
-    let e = f.excursions.get_mut(&calf).expect("out");
+    let e = f.side.excursions.get_mut(&calf).expect("out");
     e.since = e.since.min(tick);
     e.kin_tick = tick;
 }
@@ -481,7 +481,7 @@ fn an_older_young_walks_on_out_of_sight_until_its_lost_time_which_kin_in_sense_r
         sees(&mut f, calf, &[]);
         kin_last_sensed(&mut f, calf, 0.5 * half);
         assert!(run_excursion(&mut f, calf).is_some(), "{name}: walks on out of sight");
-        assert!(f.excursions.contains_key(&calf) && !bleated(&f, calf), "{name}");
+        assert!(f.side.excursions.contains_key(&calf) && !bleated(&f, calf), "{name}");
         // Out of sight for longer: it gives up and bleats.
         let (_w, mut f, _, calf) = out_on_excursion(founder, 8.0, 1.0);
         set(&mut f);
@@ -496,7 +496,7 @@ fn an_older_young_walks_on_out_of_sight_until_its_lost_time_which_kin_in_sense_r
         kin_last_sensed(&mut f, calf, half + 1.0);
         sees(&mut f, calf, &[(mother, class::KIN, false)]);
         assert!(run_excursion(&mut f, calf).is_some(), "{name}: kin in sense, walks on");
-        assert_eq!(f.excursions[&calf].kin_tick, f.tick, "{name}: the count restarts");
+        assert_eq!(f.side.excursions[&calf].kin_tick, f.tick, "{name}: the count restarts");
         // At the roam's start its lost time is `lost_s[0]` (none): out of sight ends it at once.
         let (_w, mut f, _, calf) = out_on_excursion(founder, 8.0, 1.0);
         set(&mut f);

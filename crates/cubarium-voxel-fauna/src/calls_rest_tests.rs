@@ -239,14 +239,14 @@ fn a_loftstrider_answering_a_snort_with_no_threat_sensed_is_labelled_stay_with_f
         calls::hear(&mut f, &world.view());
         let act = respond(&mut f, &world, &flora, hearer, CROP).expect("a heeded snort overrides cropping");
         assert_eq!(act.forward > 0.0, walks, "gap {gap} m");
-        let threats = f.percepts.get(&hearer).map_or(0, |p| p.tracks().iter().filter(|t| t.class == perception::class::THREAT).count());
+        let threats = f.side.percepts.get(&hearer).map_or(0, |p| p.tracks().iter().filter(|t| t.class == perception::class::THREAT).count());
         assert_eq!(threats, 0, "no threat in its record");
         let h = f.animals.iter().position(|a| a.id == hearer).unwrap();
         let label = |f: &Fauna| crate::intent::teacher_label(f, h, LS, crate::Steer::Flee, act, false, false);
         let t = label(&f);
         assert_eq!(t.name, Some("stay_with_family"), "gap {gap} m");
         assert_eq!(t.subject.body(), Some(caller), "its kin, the subject");
-        f.call_answer.remove(&hearer);
+        f.side.call_answer.remove(&hearer);
         assert_eq!(label(&f).name, Some(if walks { "move_off" } else { "watch" }), "flight's labels without a call's answer");
     }
 }
@@ -271,17 +271,17 @@ fn a_loftstrider_whose_flight_walk_its_motor_refused_is_labelled_rest() {
     calls::hear(&mut f, &world.view());
     let act = respond(&mut f, &world, &flora, mother, CROP).expect("the mother answers her calf");
     assert!(act.forward > 0.0 && act.feed == 0.0, "a walk");
-    assert_ne!(f.call_answer.get(&mother), Some(&0), "not a snort's gathering");
+    assert_ne!(f.side.call_answer.get(&mother), Some(&0), "not a snort's gathering");
     let m = f.animals.iter().position(|a| a.id == mother).unwrap();
     let label = |f: &Fauna, act: Actions| crate::intent::teacher_label(f, m, LS, crate::Steer::Flee, act, false, false);
     assert_eq!(label(&f, act).name, Some("move_off"), "walking, its motor delivering");
     // The step's EDGE clock after one interval held forward with its motor refused.
-    f.pressed.insert(mother, LS.manifest().cadence_ticks().max(1));
+    f.side.pressed.insert(mother, LS.manifest().cadence_ticks().max(1));
     let t = label(&f, act);
     assert_eq!(t.name, Some("rest"), "its walk refused, it stands");
     assert_eq!(t.subject, crate::intent::Subject::None);
     assert_eq!(label(&f, CROP).name, Some("watch"), "a standing flight keeps its label");
-    f.pressed.remove(&mother);
+    f.side.pressed.remove(&mother);
     assert_eq!(label(&f, act).name, Some("move_off"), "walking again");
 }
 
@@ -388,7 +388,7 @@ fn the_frondgrazers_bolt_alarm_matches_todays_on_a_fixture() {
     let speed = cruise(&f, GRAZER);
     let bolter = body(&mut f, &w, GRAZER, 1.0, EAST, speed);
     let walker = body(&mut f, &w, GRAZER, 2.0, EAST, speed);
-    f.percepts.entry(bolter).or_default().vigil.bolt_until = u64::MAX / 2;
+    f.side.percepts.entry(bolter).or_default().vigil.bolt_until = u64::MAX / 2;
     let mut listeners = Vec::new();
     for (k, x) in [3.0, 4.5, 6.0, 7.5, 9.0, 10.5].into_iter().enumerate() {
         let id = body(&mut f, &w, GRAZER, x, WEST, 0.0);

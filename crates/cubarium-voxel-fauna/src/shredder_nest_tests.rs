@@ -151,7 +151,7 @@ fn a_ready_layer_in_a_crowd_walks_to_a_free_face_and_lays_there() {
     let start = animal(&fauna, id).site;
     fauna.step_with(&world, &mut flora, 1);
     assert!(fauna.clutches.is_empty(), "refused in the crowd");
-    let trip = fauna.nest_trips.get(&id).copied().expect("it sets out instead of waiting");
+    let trip = fauna.side.nest_trips.get(&id).copied().expect("it sets out instead of waiting");
     assert_eq!((trip.target.x, trip.target.z), (far.x, far.z), "for the free face, not the crowded one: {:?}", trip.target);
     assert_eq!(animal(&fauna, id).reproduction.retry_ticks, 0, "no retry wait while it walks");
     assert_eq!(fauna.nest_seek_tally()[SHREDDER.index()].walk_offs, 1);
@@ -162,7 +162,7 @@ fn a_ready_layer_in_a_crowd_walks_to_a_free_face_and_lays_there() {
     assert!(apart(&world, c.site, start) > r.nest_radius_m, "outside the crowd's nest");
     let t = fauna.nest_seek_tally()[SHREDDER.index()];
     assert_eq!((t.walk_offs, t.walk_lays, t.give_ups), (1, 1, 0));
-    assert!(!fauna.nest_trips.contains_key(&id), "the walk ends with the clutch");
+    assert!(!fauna.side.nest_trips.contains_key(&id), "the walk ends with the clutch");
     assert_eq!(fauna.ledger.nest_refusals_by_founder[SHREDDER.index()], 1, "one refusal, the one that started the walk");
     assert_closes(&fauna, "after the walk-off lay");
 }
@@ -174,7 +174,7 @@ fn with_no_free_face_it_never_lays_in_the_crowd_and_a_walk_that_never_arrives_is
     let (_, near) = faces();
     let (mut fauna, world, mut flora, id) = scene(r, &[near], true);
     fauna.step_with(&world, &mut flora, 1);
-    assert!(fauna.clutches.is_empty() && fauna.nest_trips.is_empty(), "no clutch, no walk");
+    assert!(fauna.clutches.is_empty() && fauna.side.nest_trips.is_empty(), "no clutch, no walk");
     assert!(animal(&fauna, id).reproduction.retry_ticks > 0, "it waits out its retry");
     assert_eq!(fauna.nest_seek_tally()[SHREDDER.index()].walk_offs, 0);
 
@@ -183,17 +183,17 @@ fn with_no_free_face_it_never_lays_in_the_crowd_and_a_walk_that_never_arrives_is
     let (far, near) = faces();
     let (mut fauna, world, mut flora, id) = scene(r, &[far, near], false);
     fauna.step_with(&world, &mut flora, 1);
-    let since = fauna.nest_trips.get(&id).expect("a walk begun").since;
+    let since = fauna.side.nest_trips.get(&id).expect("a walk begun").since;
     let give_up = r.nest_seek_give_up_ticks();
     while fauna.tick - since < give_up {
-        assert!(fauna.nest_trips.contains_key(&id), "the goal is kept until the give-up time");
+        assert!(fauna.side.nest_trips.contains_key(&id), "the goal is kept until the give-up time");
         fauna.step_with(&world, &mut flora, 1);
         assert!(fauna.clutches.is_empty(), "never a clutch in the crowd");
     }
     let held = crate::LAY_GATES.iter().position(|&g| g == "seeking").unwrap();
     assert!(fauna.lay_refusals_by_founder()[SHREDDER.index()][held] > 0, "the walk's ticks are held at `seeking`");
     fauna.step_with(&world, &mut flora, 1);
-    assert!(!fauna.nest_trips.contains_key(&id), "given up");
+    assert!(!fauna.side.nest_trips.contains_key(&id), "given up");
     let t = fauna.nest_seek_tally()[SHREDDER.index()];
     assert_eq!((t.walk_offs, t.walk_lays, t.give_ups), (1, 0, 1));
     assert!(animal(&fauna, id).reproduction.retry_ticks > 0, "and it waits out its retry");
@@ -209,7 +209,7 @@ fn with_the_knob_off_a_refused_layer_stays_put() {
     let start = animal(&fauna, id).pose;
     fauna.step_with(&world, &mut flora, 1);
     assert!(fauna.clutches.is_empty(), "refused");
-    assert!(fauna.nest_trips.is_empty(), "no walk");
+    assert!(fauna.side.nest_trips.is_empty(), "no walk");
     assert!(animal(&fauna, id).reproduction.retry_ticks > 0, "it waits out its retry");
     assert_eq!(fauna.ledger.nest_refusals_by_founder[SHREDDER.index()], 1);
     // As long as the walk-off case took to lay, and longer: it never leaves the crowd.

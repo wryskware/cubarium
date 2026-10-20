@@ -590,7 +590,6 @@ impl FaunaCore {
         self.book_removed(&a);
         self.free_riders(&a, None);
         self.forget_body(id);
-        self.percepts.remove(&id);
         self.place_memory.remove(&id);
         if a.pack.is_some() {
             crate::pack::succession(self);
@@ -621,19 +620,19 @@ impl FaunaCore {
     /// Drop body `id`'s session records (walk targets, trapped clocks, patch records…): they
     /// hold places it no longer stands at.
     fn forget_body(&mut self, id: u64) {
-        self.steer.remove(&id);
-        self.walk_targets.remove(&id);
-        self.walk_pending.remove(&id);
-        self.pressed.remove(&id);
-        self.walk_shun.remove(&id);
-        self.route_flee.remove(&id);
-        self.forage.remove(&id);
-        self.rove.remove(&id);
-        self.trapped.remove(&id);
-        self.drop_plans.remove(&id);
-        self.wading.remove(&id);
+        self.side.steer.remove(&id);
+        self.side.walk_targets.remove(&id);
+        self.side.walk_pending.remove(&id);
+        self.side.pressed.remove(&id);
+        self.side.walk_shun.remove(&id);
+        self.side.route_flee.remove(&id);
+        self.side.forage.remove(&id);
+        self.side.rove.remove(&id);
+        self.side.trapped.remove(&id);
+        self.side.drop_plans.remove(&id);
+        self.side.wading.remove(&id);
         self.flushes.remove(&id);
-        self.nest_trips.remove(&id);
+        self.side.nest_trips.remove(&id);
         self.hunt_paths.remove(&id);
         self.place_cache.remove(&id);
     }
@@ -663,7 +662,7 @@ impl FaunaCore {
             if let Some(c) = self.controllers.take(a.id) {
                 lifted.controllers.push((a.id, c));
             }
-            if let Some(p) = self.percepts.remove(&a.id) {
+            if let Some(p) = self.side.percepts.remove(&a.id) {
                 lifted.percepts.push((a.id, p));
             }
             if let Some(m) = self.place_memory.remove(&a.id) {
@@ -748,7 +747,7 @@ impl FaunaCore {
             self.insert(a);
         }
         for (id, p) in percepts {
-            self.percepts.insert(*id, *p);
+            self.side.percepts.insert(*id, *p);
         }
         for (id, m) in memory {
             self.place_memory.insert(*id, *m);
