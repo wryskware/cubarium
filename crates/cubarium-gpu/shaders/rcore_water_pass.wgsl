@@ -49,6 +49,8 @@ struct MwAlloc {
 @group(2) @binding(34) var<storage, read_write> mwAlloc: MwAlloc;
 @group(2) @binding(35) var<storage, read> mwBuildList: array<u32>;
 var<private> MW_EMIT: bool;
+// WATER-FAR: the mirror texels `mwMirror` shaded (the extra pass's counters).
+var<private> RC_XHITS: u32;
 var<private> MW_CH: u32;
 
 // RC-STREAM B's field cells (`rcWaterWalk`'s smooth branch marches them): falling water, a pool
@@ -236,6 +238,67 @@ fn mwSurfaceAt(q: vec2<i32>) -> vec4<u32> { return mwSurface[u32(q.y) * mwc.rows
 
 const MW_MAX = 8;
 
+// WATER-FAR: the water shade and extra passes' work counters (`WaterLayer::work_counts`), a
+// debug switch: added to only while `on` is set. The shade sums a workgroup's in `wgCount`
+// and adds them once.
+struct MwCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 40>,
+}
+@group(2) @binding(36) var<storage, read_write> mwCount: MwCount;
+const MW_N_PX = 0u;            // shade: pixels with water samples
+const MW_N_SHADED = 1u;        // shade: pixels it wrote with their water
+const MW_N_NONE = 2u;          // shade: pixels whose walk found no water past the face
+const MW_N_L_KEYS = 3u;        // listed: more than four entry texels, or two planes
+const MW_N_L_FLOOR = 4u;       // listed: a floor texel no mesh pass shaded nearby
+const MW_N_L_LIFE = 5u;        // listed: life under the surface
+const MW_N_L_TERMS = 6u;       // listed: a third or fourth texel without a slot
+const MW_N_L_HITS = 7u;        // listed: a fifth mirror texel
+const MW_N_ASKS = 8u;          // shade: entry texels asked for in the table
+const MW_N_TERMS_SLOT = 9u;    // shade: terms worked in a slot
+const MW_N_TERMS_OWN = 10u;    // shade: terms a thread worked for itself
+const MW_N_MIRRORS = 11u;      // shade: samples with a mirror share
+const MW_N_SAME = 12u;         // shade: took a face texel's shade (`mwSameTexel`)
+const MW_N_SKY_SKIP = 13u;     // shade: took the sky after two sky traces
+const MW_N_TRACES = 14u;       // shade: mirror rays traced
+const MW_N_TRACE_SKY = 15u;    // shade: of them, met the sky
+const MW_N_HITS = 16u;         // shade: distinct mirror texels a pixel met (summed)
+const MW_N_HIT_SLOT = 17u;     // shade: mirror texels shaded in a slot
+const MW_N_HIT_OWN = 18u;      // shade: mirror texels a thread shaded for itself
+const MW_N_UNITS = 19u;        // shade: work units (terms, traces, hit shades), summed
+const MW_N_WG_MAX = 20u;       // shade: each workgroup's most units in a thread, x 128
+const MW_N_WALK_STEPS = 21u;   // shade: the walks' cell steps
+const MW_N_MARCH_STEPS = 22u;  // shade: `rcFirst`'s cell steps (the mirrors' marches)
+const MW_N_SUNS = 23u;         // shade: sun queries (terms and mirror shades)
+const MW_N_TLAS = 24u;         // shade: mirror rays the hardware traced
+const MW_N_TLAS_MARCH = 25u;   // shade: of them, fell back to the march
+const MW_N_WG_WET = 26u;       // shade: workgroups with any water
+const MW_N_X_PX = 27u;         // extra: pixels
+const MW_N_X_WALKS = 28u;      // extra: walks (a group's, and its life's)
+const MW_N_X_TRACES = 29u;     // extra: mirror rays traced
+const MW_N_X_HIT_SHADES = 30u; // extra: mirror texels shaded
+const MW_N_X_FLOORS = 31u;     // extra: floor texels shaded here
+const MW_N_X_WALK_STEPS = 32u; // extra: the walks' cell steps
+const MW_N_X_MARCH_STEPS = 33u;// extra: `rcFirst`'s cell steps
+const MW_N_X_SUNS = 34u;       // extra: sun queries
+const MW_N_X_TLAS = 35u;       // extra: mirror rays the hardware traced (and fell back)
+const MW_N_X_TLAS_MARCH = 36u;
+const MW_N_UNITS_MAX = 37u;    // shade: the most units any thread took
+const MW_N_FLOOR_WANT = 38u;   // the samples the mesh's listed pixels under water wanted lent
+const MW_N_FLOOR_ROOM = 39u;   // and the room for them
+const MW_N_SLOTS = 40u;
+var<workgroup> wgCount: array<atomic<u32>, 40>;
+
+fn mwTally(i: u32, k: u32) {
+    if (mwCount.on != 0u && k != 0u) { atomicAdd(&mwCount.n[i], k); }
+}
+fn mwWgTally(i: u32, k: u32) {
+    if (mwCount.on != 0u && k != 0u) { atomicAdd(&wgCount[i], k); }
+}
+
 struct MwHit {
     c: vec3<i32>,    // the water's cell, x on its lap
     n: vec3<i32>,
@@ -348,6 +411,7 @@ fn mwMirror(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<
         m.rgb = c1;
     } else {
         m.rgb = rcReflectShade(pr, tr.mdepth);
+        RC_XHITS += 1u;
         m.keys = vec4(key, keys.xy);
         m.c1 = c0;
         m.c0 = m.rgb;
@@ -455,7 +519,38 @@ fn mwKeyIs(m: vec2<u32>, want: vec2<u32>) -> bool {
 // rule), 15 none of them (the pixel is listed).
 const MW_FLOOR_SKY = 9u;
 const MW_FLOOR_CENTRE = 10u;
+const MW_FLOOR_MESH = 11u;   // WATER-FAR: the mesh's colour for the sample (`msFloors`)
 const MW_FLOOR_NONE = 15u;
+// WATER-FAR (`cam.opts2.w`): bit 0 the mesh lends its listed pixels' floors under water
+// (`mesh_shade.wgsl`'s `msLendFloors`) and the extra pass takes them in place of shading them
+// again (the same colours); bit 1 the every-pixel shade takes them too, so a pixel whose
+// floor no mesh pass shaded nearby is no longer listed for that alone.
+const MW_FLOORS_EXTRA = 1u;
+const MW_FLOORS_SHADE = 2u;
+// WATER-FAR (`cam.opts2.w` bit 2): a third or fourth entry texel without a slot has its terms
+// worked by the pixel's own thread (as the first two), so the pixel is no longer listed for
+// that alone (far zoom: a pixel's four samples on four texels, too many for the slots).
+const MW_OWN_TERMS = 4u;
+// WATER-FAR study (`cam.opts2.w` bit 3, off by default): the shade's floors take the colour
+// the mesh's far-zoom cap borrowed for a texel (as the dry terrain beside shows it) rather
+// than listing the pixel for the extra pass, which shades that texel in full.
+const MW_BORROWED_FLOORS = 8u;
+
+// The mesh's floor entry of pixel `p` (+1; 0 none), which the mesh wrote this frame where it
+// listed the pixel (`listed`: its samples met more than one texel).
+fn mwFloorEntry(p: vec2<i32>, isize: vec2<i32>, bit: u32) -> u32 {
+    if ((cam.opts2.w & bit) == 0u) { return 0u; }
+    return msFloorAt[p.y * isize.x + p.x];
+}
+
+// WATER-FAR-FIX: whether every listed pixel under water found room for its floors this frame.
+// The entries are handed out in the mesh threads' order, so where they run out which pixels
+// have one changes from frame to frame; the extra pass takes them either way (the same colours
+// as it shades), but the every-pixel shade takes them only when none ran out (the count asked
+// does not hang on the order), or the same frame twice would differ.
+fn mwFloorsWhole() -> bool {
+    return atomicLoad(&msFloors.head.count) <= arrayLength(&msFloors.col);
+}
 
 fn mwFloorKey(v: vec4<u32>) -> vec2<u32> {
     let h = msDecode(v);
@@ -514,9 +609,10 @@ fn mwFloorBest(p: vec2<i32>, n: i32) -> vec3<u32> {
     return vec3(keys[best], 1u);
 }
 
-fn mwFloorOf(code: u32, p: vec2<i32>, isize: vec2<i32>, centre: vec3<f32>, dPix: vec3<f32>) -> vec4<f32> {
+fn mwFloorOf(code: u32, p: vec2<i32>, isize: vec2<i32>, centre: vec3<f32>, dPix: vec3<f32>, fe: u32, s: i32) -> vec4<f32> {
     if (code == MW_FLOOR_SKY) { return vec4(rcSkyDir(dPix), 0.0); }
     if (code == MW_FLOOR_CENTRE) { return vec4(centre, 1.0); }
+    if (code == MW_FLOOR_MESH) { return vec4(bitcast<vec3<f32>>(msFloors.col[fe - 1u + u32(s)].xyz), 1.0); }
     let i = i32(code);
     let q = clamp(p + vec2(i % 3 - 1, i / 3 - 1), vec2(0), isize - 1);
     return vec4(mwCentreAt(q).rgb, 1.0);
@@ -663,16 +759,26 @@ fn mwRecNormal(rec: vec4<u32>) -> vec3<i32> {
 
 // A hit's probe made again from its record: the ray of the sample that met it, off its
 // texel's terms.
-fn mwHitOf(rec: vec4<u32>, p: vec2<i32>, n: i32, skBits: u32, tr0: RcTerms, tr1: RcTerms, tSlots: u32, li: u32) -> MwHitSlot {
+// The terms of a pixel's entry texel `g`: the first two its own (`tr0`, `tr1`: worked here or
+// read from their slots), the others' slots with their own Fresnel and depth, or (WATER-FAR)
+// worked here (`own` bit g: `tr2`, `tr3`).
+fn mwTermsOf(g: i32, tr0: RcTerms, tr1: RcTerms, tr2: RcTerms, tr3: RcTerms, own: u32, tSlots: u32, li: u32) -> RcTerms {
+    if (g == 0) { return tr0; }
+    if (g == 1) { return tr1; }
+    if ((own & (1u << u32(g))) != 0u) {
+        if (g == 2) { return tr2; }
+        return tr3;
+    }
+    var tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
+    tr.f = wgTF[li][g];
+    tr.mdepth = wgTD[li][g];
+    return tr;
+}
+
+fn mwHitOf(rec: vec4<u32>, p: vec2<i32>, n: i32, skBits: u32, tr0: RcTerms, tr1: RcTerms, tr2: RcTerms, tr3: RcTerms, own: u32, tSlots: u32, li: u32) -> MwHitSlot {
     let s = i32(rec.w);
     let g = mwSampleKey(skBits, s);
-    var tr = tr0;
-    if (g == 1) {
-        tr = tr1;
-    } else if (g >= 2) {
-        tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
-        tr.mdepth = wgTD[li][g];
-    }
+    let tr = mwTermsOf(g, tr0, tr1, tr2, tr3, own, tSlots, li);
     var hs: MwHitSlot;
     hs.c = mwRecCell(rec);
     hs.n = mwRecNormal(rec);
@@ -716,6 +822,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     var lw = -1;
     var nw = 0;
     var simple = true;
+    var fe = 0xFFFFFFFFu;      // WATER-FAR: the mesh's floor entry (unread)
     for (var s = 0; s < n; s++) {
         let v = textureLoad(waterVis, p, s);
         if ((v.w & 1u) == 0u) { continue; }
@@ -742,6 +849,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     // What this thread does: 0 nothing (outside the picture), 1 the dry picture, 2 list the
     // pixel, 3 the water.
     var state = select(0u, 1u, inside);
+    var why = MW_N_L_KEYS;     // WATER-FAR: why the pixel is listed (the counters')
     var h0: MwHit;
     var r: MwRay;
     var w: RcWalk;
@@ -764,8 +872,20 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
                     if (best.z == 2u) { best = mwFloorBest(p, n); }
                     if (best.z == 1u && all(mwFloorKey(textureLoad(visTex, p, s)) == best.xy)) { code = MW_FLOOR_CENTRE; }
                 }
+                if (code == MW_FLOOR_NONE && fe == 0xFFFFFFFFu) {
+                    // WATER-FAR: a sample on a texel no mesh pass shaded nearby is one of a
+                    // listed pixel's (the pixel's main texel is not the sky's: it met two
+                    // texels), whose floors the mesh lent.
+                    fe = 0u;
+                    if ((msKeys[p.y * isize.x + p.x].y & 7u) != 7u && mwFloorsWhole()) { fe = mwFloorEntry(p, isize, MW_FLOORS_SHADE); }
+                }
+                if (code == MW_FLOOR_NONE && fe != 0xFFFFFFFFu && fe > 0u) {
+                    let lend = msFloors.col[fe - 1u + u32(s)].w;
+                    if (lend == 1u || (lend == 2u && (cam.opts2.w & MW_BORROWED_FLOORS) != 0u)) { code = MW_FLOOR_MESH; }
+                }
                 floorBits = mwSetKey(floorBits, s, i32(code));
                 simple = code != MW_FLOOR_NONE;
+                if (!simple) { why = MW_N_L_FLOOR; }
             }
         }
         state = select(2u, 3u, simple);
@@ -790,14 +910,17 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         // listed.
         if (w.t >= 0.0 && life.a > 0.0 && mwLifeDepth(p, isize) > w.t * dot(r.d, cam.fwd.xyz) + 1e-3) {
             state = 2u;
+            why = MW_N_L_LIFE;
         } else if (w.t < 0.0) {
             // No water past the face after all.
             state = 1u;
+            mwWgTally(MW_N_NONE, 1u);
         } else if (w.mode == WM_LIT && cam.opts2.y == 0u) {
             canShare = true;
-        } else if (nk > 2) {
-            // Terms a thread works for itself: two at most.
+        } else if (nk > 2 && (cam.opts2.w & MW_OWN_TERMS) == 0u) {
+            // Terms a thread works for itself: two at most (but with WATER-FAR's own terms).
             state = 2u;
+            why = MW_N_L_TERMS;
         }
     }
     // The asks: the first texel's entered by the walk, the others at the samples that met
@@ -815,6 +938,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             }
             entries[g] = tbAsk(0u, key, li * MW_KEYS + u32(g));
         }
+        mwWgTally(MW_N_ASKS, u32(nk));
     }
     workgroupBarrier();
     // The owners of the texels of one key mark themselves; each takes the slot of its rank
@@ -860,7 +984,10 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     workgroupBarrier();
     // The slots' terms, a thread a slot.
     let slots = min(tbOwnersOf(0u), MW_SLOTS);
+    var units = 0u;            // WATER-FAR: this thread's work units (the counters')
     if (li < slots) {
+        units += 1u;
+        mwWgTally(MW_N_TERMS_SLOT, 1u);
         let sl = wgSlots[li];
         var ws: RcWalk;
         ws.t = sl.t;
@@ -875,9 +1002,12 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     // depth, read where they are used; a third or fourth texel without a slot lists the pixel.
     var tr0: RcTerms;
     var tr1: RcTerms;
+    var tr2: RcTerms;
+    var tr3: RcTerms;
     var tSlots = 0xFFFFFFFFu;    // the slots of the texels, 8 bits each
+    var ownT = 0u;               // the texels whose terms this thread works (bit g)
     if (state == 3u) {
-        var own = vec2(true, nk > 1);
+        ownT = select(1u, 3u, nk > 1);
         for (var g = 0; g < nk; g++) {
             var slot = MW_SLOTS;
             let e = entries[g];
@@ -894,34 +1024,41 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
                 tSlots = (tSlots & ~(0xFFu << (8u * u32(g)))) | (slot << (8u * u32(g)));
                 wgTF[li][g] = rcWaterFresnel(wgTerms[slot], d);
                 wgTD[li][g] = t * dot(d, cam.fwd.xyz);
-                if (g < 2) { own[g] = false; }
+                ownT &= ~(1u << u32(g));
             } else if (g >= 2) {
-                state = 2u;
+                if ((cam.opts2.w & MW_OWN_TERMS) != 0u) {
+                    ownT |= 1u << u32(g);
+                } else {
+                    state = 2u;
+                    why = MW_N_L_TERMS;
+                }
             }
         }
-        if (!own[0]) {
+        if ((ownT & 1u) == 0u) {
             tr0 = wgTerms[tSlots & 0xFFu];
             tr0.f = wgTF[li].x;
             tr0.mdepth = wgTD[li].x;
         }
-        if (nk > 1 && !own[1]) {
+        if (nk > 1 && (ownT & 2u) == 0u) {
             tr1 = wgTerms[(tSlots >> 8u) & 0xFFu];
             tr1.f = wgTF[li].y;
             tr1.mdepth = wgTD[li].y;
         }
-        for (var g = 0; g < 2; g++) {
-            if (g >= nk || !own[g]) { continue; }
+        for (var g = 0; g < nk; g++) {
+            if ((ownT & (1u << u32(g))) == 0u) { continue; }
             var rg = r;
             var wg = w;
-            if (g == 1) {
-                let h1 = mwDecode(textureLoad(waterVis, p, fk[1]));
-                rg = mwRay(p, fk[1], n, h1.p, h1.n);
+            if (g >= 1) {
+                let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+                rg = mwRay(p, fk[g], n, hg.p, hg.n);
                 wg.t = rg.t;
-                wg.ec = h1.c;
-                wg.en = h1.n;
+                wg.ec = hg.c;
+                wg.en = hg.n;
             }
             let trg = rcWaterTerms(rg.o, rg.d, wg, false);
-            if (g == 0) { tr0 = trg; } else { tr1 = trg; }
+            units += 1u;
+            mwWgTally(MW_N_TERMS_OWN, 1u);
+            if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
         }
     }
     // Each sample's own mirror, traced (`msrc`: -1 none; 0..3 the distinct face texels the
@@ -957,31 +1094,30 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         for (var j = 0; j < no; j++) {
             let s = order[j];
             let g = mwSampleKey(skBits, s);
-            var tr = tr0;
-            if (g == 1) {
-                tr = tr1;
-            } else if (g >= 2) {
-                tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
-                tr.f = wgTF[li][g];
-                tr.mdepth = wgTD[li][g];
-            }
+            let tr = mwTermsOf(g, tr0, tr1, tr2, tr3, ownT, tSlots, li);
             if (tr.f <= 0.0) { continue; }
+            mwWgTally(MW_N_MIRRORS, 1u);
             let rs = rcMirrorRay(tr, mwSampleDir(p, s, n));
             if (gHit[g] >= 0) {
                 let rec = lhRec[gHit[g]];
                 if (mwSameTexel(tr.mo, rs, mwRecCell(rec), mwRecNormal(rec), lhKey[gHit[g]])) {
                     msrc[s] = gHit[g];
+                    mwWgTally(MW_N_SAME, 1u);
                     continue;
                 }
             }
             if (traced[g] >= 2 && skyOnly[g]) {
                 msrc[s] = 4;
                 mcol[s] = mwMirrorSkyAlong(tr.mo, rs);
+                mwWgTally(MW_N_SKY_SKIP, 1u);
                 continue;
             }
             let pr = rcReflectHit(tr.mo, rs);
             traced[g] += 1;
+            units += 1u;
+            mwWgTally(MW_N_TRACES, 1u);
             if (pr.kind == KIND_SKY) {
+                mwWgTally(MW_N_TRACE_SKY, 1u);
                 msrc[s] = 4;
                 mcol[s] = rcSkyDir(rs);
                 if (mwc.k.y > 0.5) { mcol[s] = mwMirrorSky(RC_MIRROR_END.xyz, mcol[s]); }
@@ -996,6 +1132,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             if (at < 0) {
                 if (nh >= MW_KEYS) {
                     state = 2u;
+                    why = MW_N_L_HITS;
                     break;
                 }
                 at = i32(nh);
@@ -1030,7 +1167,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         if ((hOwns & (1u << g)) == 0u) { continue; }
         let slot = tbRank(1u, MW_KEYS * li + g);
         tbSlot[MW_TABLE + hEntry[g]] = slot;
-        if (slot < MW_HITS) { wgHits[slot] = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tSlots, li); }
+        if (slot < MW_HITS) { wgHits[slot] = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tr2, tr3, ownT, tSlots, li); }
     }
     workgroupBarrier();
     // The hits' shades: a thread a hit, and a thread's own where none was shared or the slots
@@ -1052,7 +1189,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         } else {
             let g = task - 1u;
             if (g >= nh || ((hSlots >> (8u * g)) & 0xFFu) < MW_HITS) { continue; }
-            hs = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tSlots, li);
+            hs = mwHitOf(lhRec[g], p, n, skBits, tr0, tr1, tr2, tr3, ownT, tSlots, li);
         }
         var pr: Probe;
         pr.kind = hs.kind;
@@ -1064,9 +1201,38 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         pr.d = hs.d;
         pr.f = rcFrame(hs.c, hs.n, hs.o + hs.d * hs.t);
         let c = rcReflectShade(pr, hs.depth0);
+        units += 1u;
+        mwWgTally(select(MW_N_HIT_OWN, MW_N_HIT_SLOT, task == 0u), 1u);
         if (task == 0u) { wgHitCol[li] = c; } else { hitRgb[task - 1u] = c; }
     }
+    if (mwCount.on != 0u) {
+        if (state >= 2u) { mwWgTally(MW_N_PX, 1u); }
+        if (state == 2u) { mwWgTally(why, 1u); }
+        if (state == 3u) { mwWgTally(MW_N_SHADED, 1u); }
+        mwWgTally(MW_N_HITS, nh);
+        mwWgTally(MW_N_UNITS, units);
+        mwWgTally(MW_N_WALK_STEPS, RC_WSTEPS);
+        mwWgTally(MW_N_MARCH_STEPS, RC_STEPS);
+        mwWgTally(MW_N_SUNS, RC_WSUNS + RC_SUNS);
+        mwWgTally(MW_N_TLAS, RC_TLAS);
+        mwWgTally(MW_N_TLAS_MARCH, RC_TLAS_MARCH);
+        atomicMax(&wgCount[MW_N_WG_MAX], units);
+        if (state >= 2u) { atomicMax(&wgCount[MW_N_WG_WET], 1u); }
+    }
     workgroupBarrier();
+    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mesh) {
+        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
+        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
+    }
+    if (li < MW_N_SLOTS && mwCount.on != 0u) {
+        let k = atomicLoad(&wgCount[li]);
+        if (li == MW_N_WG_MAX) {
+            mwTally(li, k * MW_GROUP);
+            if (k > 0u) { atomicMax(&mwCount.n[MW_N_UNITS_MAX], k); }
+        } else if (li != MW_N_UNITS_MAX) {
+            mwTally(li, k);
+        }
+    }
     if (state == 0u) { return; }
     if (state == 1u) {
         mwDry(p, dry, life, centreDry, surf);
@@ -1087,14 +1253,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     for (var s = 0; s < n; s++) {
         let g = mwSampleKey(skBits, s);
         if (g < 0) { continue; }
-        var tr = tr0;
-        if (g == 1) {
-            tr = tr1;
-        } else if (g >= 2) {
-            tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
-            tr.f = wgTF[li][g];
-            tr.mdepth = wgTD[li][g];
-        }
+        var tr = mwTermsOf(g, tr0, tr1, tr2, tr3, ownT, tSlots, li);
         let src = msrc[s];
         if (src >= 4) {
             tr.refl = mcol[s];
@@ -1102,7 +1261,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             tr.refl = hitRgb[src];
         }
         var b = vec4(dry.rgb, dry.a);
-        if (mesh) { b = mwFloorOf((floorBits >> (4u * u32(s))) & 15u, p, isize, centreDry.rgb, dPix); }
+        if (mesh) { b = mwFloorOf((floorBits >> (4u * u32(s))) & 15u, p, isize, centreDry.rgb, dPix, fe, s); }
         let x = rcWaterCompose(w, tr, b.rgb);
         delta += x - b.rgb;
         aDelta += 1.0 - b.a;
@@ -1130,6 +1289,9 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= refineList.args.w) { return; }
     let packed = refineList.px[gid.x];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    var xWalks = 0u;           // WATER-FAR: the counters' tallies
+    var xTraces = 0u;
+    var xFloors = 0u;
     let isize = vec2<i32>(rcSize());
     let dry = mwFinalAt(p);
     let life = mwLifeAt(p);
@@ -1209,6 +1371,9 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    // WATER-FAR: the floors the mesh lent (it listed the pixel: two texels or more).
+    var fe = 0u;
+    if (mesh && tn > 1) { fe = mwFloorEntry(p, isize, MW_FLOORS_EXTRA); }
 
     let lifeOn = life.a > 0.0;
     var zL = 0.0;
@@ -1243,6 +1408,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         RC_SEEN = BIT_WATER;
         let w = rcWaterWalk(r.o, r.d, tFrom, tEnd);
+        xWalks += 1u;
         if (w.t < 0.0) { continue; }
         var tr = rcWaterTerms(r.o, r.d, w, false);
         let eView = w.t * dot(r.d, cam.fwd.xyz);
@@ -1253,6 +1419,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (lifeBehind) {
             RC_SEEN = BIT_WATER;
             wl = rcWaterWalk(r.o, r.d, tFrom, zL / max(dot(r.d, cam.fwd.xyz), 1e-6) + 0.05);
+            xWalks += 1u;
         }
         for (var s = 0; s < n; s++) {
             if (sg[s] != g) { continue; }
@@ -1268,6 +1435,13 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                         tDone |= 1u << u32(i);
                         var c = centreDry.rgb;
                         var found = i == tBest;
+                        if (!found && fe > 0u) {
+                            let m = msFloors.col[fe - 1u + u32(tFirst[i])];
+                            if (m.w == 1u) {
+                                c = bitcast<vec3<f32>>(m.xyz);
+                                found = true;
+                            }
+                        }
                         if (!found) {
                             let want = tKey[i];
                             for (var j = -1; j <= 1 && !found; j++) {
@@ -1281,6 +1455,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                             }
                         }
                         if (!found) {
+                            xFloors += 1u;
                             let th = msDecode(textureLoad(visTex, p, tFirst[i]));
                             let f = rcFrame(th.c, th.n, th.p);
                             RC_DEPTH = msDepth(th.p);
@@ -1293,6 +1468,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
             if (tr.f > 0.0) {
+                xTraces += 1u;
                 let m = mwMirror(tr, mwSampleDir(p, s, n), keys, c0, c1);
                 tr.refl = m.rgb;
                 keys = m.keys;
@@ -1314,6 +1490,18 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 bestX = rcWaterCompose(w, tr, centreDry.rgb);
             }
         }
+    }
+    if (mwCount.on != 0u) {
+        mwTally(MW_N_X_PX, 1u);
+        mwTally(MW_N_X_WALKS, xWalks);
+        mwTally(MW_N_X_TRACES, xTraces);
+        mwTally(MW_N_X_HIT_SHADES, RC_XHITS);
+        mwTally(MW_N_X_FLOORS, xFloors);
+        mwTally(MW_N_X_WALK_STEPS, RC_WSTEPS);
+        mwTally(MW_N_X_MARCH_STEPS, RC_STEPS);
+        mwTally(MW_N_X_SUNS, RC_WSUNS + RC_SUNS);
+        mwTally(MW_N_X_TLAS, RC_TLAS);
+        mwTally(MW_N_X_TLAS_MARCH, RC_TLAS_MARCH);
     }
     let nf = f32(n);
     let nDry = f32(n - nWet);

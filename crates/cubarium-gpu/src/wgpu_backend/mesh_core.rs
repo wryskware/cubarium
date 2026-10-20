@@ -216,12 +216,17 @@ struct Attached {
 struct ExtraJobs {
     jobs: wgpu::Buffer,
     base: wgpu::Buffer,
+    /// WATER-FAR: the floors under the water the extra pass lends the water layer
+    /// (`msFloors`: a count, then each entry's samples' colours; room for a quarter of the
+    /// pixels) and each pixel's entry (`msFloorAt`).
+    pub(crate) floors: wgpu::Buffer,
+    pub(crate) floor_at: wgpu::Buffer,
     /// The head copied out for the job pass's indirect arguments (a dispatch may not read
     /// its arguments from a buffer it writes).
     args: wgpu::Buffer,
 }
 
-fn extra_jobs(gpu: &Gpu, size: (u32, u32)) -> ExtraJobs {
+fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
     let room = (px * 3).div_ceil(2).max(64);
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
@@ -235,6 +240,8 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32)) -> ExtraJobs {
     ExtraJobs {
         jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
+        floors: buffer("mesh floors under water", 16 + 16 * u64::from(samples) * px.div_ceil(4).max(16), wgpu::BufferUsages::COPY_DST),
+        floor_at: buffer("mesh floor entries", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra job arguments"),
             size: 16,
@@ -245,8 +252,13 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32)) -> ExtraJobs {
 }
 
 impl ExtraJobs {
-    fn bindings(&self) -> [(u32, wgpu::BindingResource<'_>); 2] {
-        [(15, self.jobs.as_entire_binding()), (18, self.base.as_entire_binding())]
+    fn bindings(&self) -> [(u32, wgpu::BindingResource<'_>); 4] {
+        [
+            (15, self.jobs.as_entire_binding()),
+            (18, self.base.as_entire_binding()),
+            (19, self.floors.as_entire_binding()),
+            (37, self.floor_at.as_entire_binding()),
+        ]
     }
 }
 
@@ -870,6 +882,8 @@ impl MeshPipelines {
                 entry(14, storage_rw(), cs),
                 entry(15, storage_rw(), cs),
                 entry(18, storage_rw(), cs),
+                entry(19, storage_rw(), cs),
+                entry(37, storage_rw(), cs),
             ])
         });
         let motion_layout = layout(gpu, "mesh motion", &[
@@ -1765,7 +1779,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size);
+        let jobs = extra_jobs(gpu, size, samples);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -2081,6 +2095,8 @@ impl MeshCore {
         } else {
             encoder.clear_buffer(&g.jobs.base, 0, None);
         }
+        // WATER-FAR: the floors' entries afresh (the extra pass lends them with the water on).
+        encoder.clear_buffer(&g.jobs.floors, 0, Some(16));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh extra"),
@@ -2274,6 +2290,8 @@ impl MeshCore {
             vis: &a.vis.view,
             depth: &a.depth.view,
             keys: &a.keys,
+            floors: &a.jobs.floors,
+            floor_at: &a.jobs.floor_at,
             rt,
             epoch: a.epoch,
         })
@@ -2296,7 +2314,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size);
+        let jobs = extra_jobs(gpu, size, samples);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),

@@ -33,6 +33,13 @@ var<private> WATER_ON: bool;
 // Where the last mirror (`rcReflect`) ran out (xyz), and whether it met the sky there (w 1):
 // the water layer puts the sky passes' sky in for the placeholder there.
 var<private> RC_MIRROR_END: vec4<f32>;
+// WATER-FAR: work tallies the water passes' counters read (`rcore_water_pass.wgsl`'s
+// `mwCount`): the walk's cell steps, the terms' sun queries, the mirror rays the hardware
+// traced and those of them that fell back to the march (`rcore_water_rtx.wgsl`).
+var<private> RC_WSTEPS: u32;
+var<private> RC_WSUNS: u32;
+var<private> RC_TLAS: u32;
+var<private> RC_TLAS_MARCH: u32;
 
 fn rcWaterSetup() {
     WATER_ON = cam.opts2.x != 0u;
@@ -217,6 +224,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
+        RC_WSTEPS += 1u;
         if (SKIP) {
             // Bricks with neither water nor terrain are skipped (terrain ends the walk).
             let b1 = rcB1(c);
@@ -526,7 +534,10 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
     let ndl = dot(nf, u.sunK.xyz);
     var sun = 0.0;
-    if (sunOn > 0.0 && ndl > 0.0) { sun = rcSun(p, open); }
+    if (sunOn > 0.0 && ndl > 0.0) {
+        sun = rcSun(p, open);
+        RC_WSUNS += 1u;
+    }
     let glow = glowAt(p + nf * 0.5);
     let here = ladderLight(rcSky(open) * canopy, sun, glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
@@ -590,7 +601,10 @@ fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTe
     let n = w.n;
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
     var sun = 0.0;
-    if (sunOn > 0.0 && dot(n, u.sunK.xyz) > 0.0) { sun = rcSun(pe, ec); }
+    if (sunOn > 0.0 && dot(n, u.sunK.xyz) > 0.0) {
+        sun = rcSun(pe, ec);
+        RC_WSUNS += 1u;
+    }
     let glow = glowAt(pe + n * 0.5);
     let here = ladderLight(rcSky(ec) * canopyAt(ec.x, ec.z, ec.y), sun, glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));

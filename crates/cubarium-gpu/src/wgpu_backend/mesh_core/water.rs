@@ -182,6 +182,9 @@ impl WaterPipelines {
                 entry(26, storage(F::R32Float), cs),
                 entry(27, storage(F::Rgba32Uint), cs),
                 entry(28, uniform(false), cs),
+                super::super::work_count::layout_entry(36, cs),
+                entry(19, rw(false), cs),
+                entry(37, rw(false), cs),
             ])
         };
         let shade_layouts = [false, true].map(|ms| shade_layout(ms, false));
@@ -433,6 +436,10 @@ pub(crate) struct MeshInputs<'a> {
     pub vis: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub keys: &'a wgpu::Buffer,
+    /// WATER-FAR: the floors under the water the mesh's extra pass lent, and each pixel's
+    /// entry (`mesh_shade.wgsl`'s `msFloors`, `msFloorAt`).
+    pub floors: &'a wgpu::Buffer,
+    pub floor_at: &'a wgpu::Buffer,
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
     /// structures (one sample, multisampled: shade, extra) and their group 3.
     pub rt: Option<(&'a [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2], &'a wgpu::BindGroup)>,
@@ -519,6 +526,78 @@ impl Counts {
     }
 }
 
+/// WATER-FAR: one counted frame of the water's shade and extra passes
+/// (`rcore_water_pass.wgsl`'s `MW_N_*`) and its draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterCounts {
+    /// Shade: pixels with water samples; written with their water; whose walk found none.
+    pub pixels: u32,
+    pub shaded: u32,
+    pub no_water: u32,
+    /// Listed for the extra pass: more than four entry texels or two planes; a floor texel no
+    /// mesh pass shaded nearby; life under the surface; a third or fourth texel without a
+    /// slot; a fifth mirror texel.
+    pub listed_keys: u32,
+    pub listed_floor: u32,
+    pub listed_life: u32,
+    pub listed_terms: u32,
+    pub listed_hits: u32,
+    /// Shade: entry texels asked for in the shared table; terms worked in a slot, and by a
+    /// thread for itself.
+    pub asks: u32,
+    pub terms_slot: u32,
+    pub terms_own: u32,
+    /// Shade: samples with a mirror share; of them, taking a face texel's shade
+    /// (`mwSameTexel`), the sky after two sky traces, or traced (and of those, met the sky).
+    pub mirrors: u32,
+    pub same_texel: u32,
+    pub sky_skips: u32,
+    pub traces: u32,
+    pub trace_sky: u32,
+    /// Shade: distinct mirror texels a pixel met (summed); shaded in a slot, and by a thread
+    /// for itself.
+    pub hits: u32,
+    pub hit_slot: u32,
+    pub hit_own: u32,
+    /// Shade: work units (terms, traces, mirror shades) summed over threads, and each
+    /// workgroup's largest x 128 (their ratio: how much of a workgroup's time its threads
+    /// work); the largest any thread took; workgroups with any water.
+    pub units: u32,
+    pub wg_max_units: u32,
+    pub units_max: u32,
+    pub wg_wet: u32,
+    /// WATER-FAR: the samples the mesh's listed pixels under water asked to lend their floors
+    /// for, and the room there was (`msFloors`).
+    pub floor_want: u32,
+    pub floor_room: u32,
+    /// Shade: the walks' cell steps, the marches' (`rcFirst`), sun queries, mirror rays the
+    /// hardware traced and those that fell back to the march.
+    pub walk_steps: u32,
+    pub march_steps: u32,
+    pub suns: u32,
+    pub tlas: u32,
+    pub tlas_march: u32,
+    /// Extra: pixels, walks, mirror rays, mirror texels shaded, floor texels shaded, and the
+    /// same steps, suns and rays as the shade's.
+    pub x_pixels: u32,
+    pub x_walks: u32,
+    pub x_traces: u32,
+    pub x_hit_shades: u32,
+    pub x_floors: u32,
+    pub x_walk_steps: u32,
+    pub x_march_steps: u32,
+    pub x_suns: u32,
+    pub x_tlas: u32,
+    pub x_tlas_march: u32,
+    /// The chunks with a draw, of all, and their quads (a lap's); the ring laps drawn.
+    pub chunks_drawn: u32,
+    pub quads_drawn: u32,
+    /// The chunk draws the raster issued over every lap (with the chunks out of view culled).
+    pub chunk_draws: u32,
+    pub chunks: u32,
+    pub laps: u32,
+}
+
 /// The water layer of one render core ([`super::super::render_core::RenderCore`]).
 pub struct WaterLayer {
     world: [u32; 3],
@@ -549,6 +628,15 @@ pub struct WaterLayer {
     targets: Option<Targets>,
     /// The extra pass's list head, copied each frame (how many pixels it took).
     head_read: wgpu::Buffer,
+    /// WATER-FAR: the shade and extra passes' work counters (`rcore_water_pass.wgsl`'s
+    /// `mwCount`), and the last frame's laps and chunks with a draw (the chunks a read-back,
+    /// made while counting).
+    counter: super::super::work_count::WorkCounter,
+    last_laps: u32,
+    /// WATER-FAR: draw only the chunks in view on each lap ([`WaterLayer::set_cull_chunks`]),
+    /// and the chunk draws the last frame issued.
+    cull_chunks: bool,
+    last_chunk_draws: u32,
 }
 
 impl WaterLayer {
@@ -603,7 +691,7 @@ impl WaterLayer {
         let dummy_vis = [1, if msaa { 4 } else { 1 }].map(|n| image(gpu, "water no terrain", (1, 1), n, VIS, usage));
         let dummy_keys = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water no keys"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -635,7 +723,99 @@ impl WaterLayer {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
+            counter: super::super::work_count::WorkCounter::new(gpu, "water work counters"),
+            last_laps: 0,
+            cull_chunks: true,
+            last_chunk_draws: 0,
         }
+    }
+
+    /// WATER-FAR: draw only the chunks in view on each lap (on), or every chunk on every lap
+    /// in view (off, as before). The same picture: a chunk out of view draws nothing.
+    pub(crate) fn set_cull_chunks(&mut self, on: bool) {
+        self.cull_chunks = on;
+    }
+
+    /// The runs of consecutive chunks (first, count) whose boxes (their columns, up to the
+    /// visible top) lie in view `vp` on lap `lap`.
+    fn chunk_runs(&self, vp: &super::super::render_core::Mat4, lap: i32, top: u32) -> Vec<(u32, u32)> {
+        let [w, _, d] = self.world;
+        let (nx, nz) = self.chunks;
+        let dx = lap as f32 * w as f32;
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for cz in 0..nz {
+            let (z0, z1) = ((cz * CHUNK) as f32, ((cz + 1) * CHUNK).min(d) as f32);
+            for cx in 0..nx {
+                let (x0, x1) = (dx + (cx * CHUNK) as f32, dx + ((cx + 1) * CHUNK).min(w) as f32);
+                if !in_view(vp, [x0, 0.0, z0], [x1, top as f32, z1]) {
+                    continue;
+                }
+                let i = cz * nx + cx;
+                match runs.last_mut() {
+                    Some((start, count)) if *start + *count == i => *count += 1,
+                    _ => runs.push((i, 1)),
+                }
+            }
+        }
+        runs
+    }
+
+    /// WATER-FAR: count the shade and extra passes' work from the next frame (a debug switch).
+    pub(crate) fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        self.counter.set(gpu, on);
+    }
+
+    /// WATER-FAR: the last counted frame's work ([`WaterCounts`]; waits on the GPU).
+    pub(crate) fn work_counts(&self, gpu: &Gpu) -> Result<WaterCounts> {
+        let n = self.counter.read(gpu)?;
+        let (_, args, _) = self.read_chunks(gpu)?;
+        Ok(WaterCounts {
+            pixels: n[0],
+            shaded: n[1],
+            no_water: n[2],
+            listed_keys: n[3],
+            listed_floor: n[4],
+            listed_life: n[5],
+            listed_terms: n[6],
+            listed_hits: n[7],
+            asks: n[8],
+            terms_slot: n[9],
+            terms_own: n[10],
+            mirrors: n[11],
+            same_texel: n[12],
+            sky_skips: n[13],
+            traces: n[14],
+            trace_sky: n[15],
+            hits: n[16],
+            hit_slot: n[17],
+            hit_own: n[18],
+            units: n[19],
+            wg_max_units: n[20],
+            walk_steps: n[21],
+            march_steps: n[22],
+            suns: n[23],
+            tlas: n[24],
+            tlas_march: n[25],
+            wg_wet: n[26],
+            x_pixels: n[27],
+            x_walks: n[28],
+            x_traces: n[29],
+            x_hit_shades: n[30],
+            x_floors: n[31],
+            x_walk_steps: n[32],
+            x_march_steps: n[33],
+            x_suns: n[34],
+            x_tlas: n[35],
+            x_tlas_march: n[36],
+            units_max: n[37],
+            floor_want: n[38],
+            floor_room: n[39],
+            chunks_drawn: args.iter().filter(|a| a[0] > 0).count() as u32,
+            chunk_draws: self.last_chunk_draws,
+            quads_drawn: args.iter().map(|a| a[0] / 6).sum(),
+            chunks: args.len() as u32,
+            laps: self.last_laps,
+        })
     }
 
     fn pool(gpu: &Gpu, pipes: &MeshPipelines, size: u32, generation: u32, rest: [&wgpu::Buffer; 4]) -> Pool {
@@ -782,9 +962,9 @@ impl WaterLayer {
             (2, self.raster_k.as_entire_binding()),
         ]);
         let ms = f.samples > 1;
-        let (terrain, keys) = match mesh {
-            Some(m) => (m.vis, m.keys),
-            None => (&self.dummy_vis[usize::from(ms)].view, &self.dummy_keys),
+        let (terrain, keys, floors, floor_at) = match mesh {
+            Some(m) => (m.vis, m.keys, m.floors, m.floor_at),
+            None => (&self.dummy_vis[usize::from(ms)].view, &self.dummy_keys, &self.dummy_keys, &self.dummy_keys),
         };
         let read = |i: usize| match &copies {
             Some(c) => c[i].as_entire_binding(),
@@ -807,6 +987,9 @@ impl WaterLayer {
                 (26, tv(io.out_water)),
                 (27, tv(io.out_surface)),
                 (28, self.shade_k.as_entire_binding()),
+                (36, self.counter.binding()),
+                (19, floors.as_entire_binding()),
+                (37, floor_at.as_entire_binding()),
             ])
         };
         let (shade_group, extra_group) = (shade_group(false), shade_group(true));
@@ -932,6 +1115,8 @@ impl WaterLayer {
             .collect();
         gpu.queue.write_buffer(&self.raster_k, 0, &block);
         let laps = self.laps(f.view, top);
+        self.last_laps = laps.len() as u32;
+        self.counter.begin(gpu);
         {
             let (depth_view, load) = match &mesh {
                 Some(m) => (m.depth, wgpu::LoadOp::Load),
@@ -964,10 +1149,22 @@ impl WaterLayer {
             pass.set_bind_group(0, &self.raster_cam_group, &[]);
             pass.set_bind_group(2, &t.raster_group, &[]);
             let chunks = self.chunks.0 * self.chunks.1;
-            for lap in laps {
+            let mut drawn = 0;
+            for &lap in &laps {
                 pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
-                pass.multi_draw_indirect(&self.chunk_args, 0, chunks);
+                if !self.cull_chunks {
+                    pass.multi_draw_indirect(&self.chunk_args, 0, chunks);
+                    drawn += chunks;
+                    continue;
+                }
+                // WATER-FAR: only the chunks in view on this lap, each run of them along x
+                // one multi-draw.
+                for (start, count) in self.chunk_runs(&vp, lap, top) {
+                    pass.multi_draw_indirect(&self.chunk_args, 16 * u64::from(start), count);
+                    drawn += count;
+                }
             }
+            self.last_chunk_draws = drawn;
         }
         stamp(encoder, 0);
 
@@ -1049,6 +1246,7 @@ impl WaterLayer {
         }
         stamp(encoder, 1);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
+        self.counter.finish(encoder);
         Ok(())
     }
 
