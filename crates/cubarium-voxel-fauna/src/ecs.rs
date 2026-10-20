@@ -215,6 +215,8 @@ impl Bodies<'_, '_> {
     /// home): every listed body's component in [`IdIndex`] order, then the pending spawns.
     /// An unlisted body (removed or set aside since the barrier) has no row.
     fn gather(&self, core: &mut FaunaCore) {
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathers, 1);
         let rows = core.animals.sync_rows();
         rows.clear();
         for &(_, e) in &self.index.0 {
@@ -233,6 +235,8 @@ impl Bodies<'_, '_> {
     /// until the barrier. A row without an entity below that id cannot happen (the drivers
     /// reconcile before a tick, and ids only rise).
     fn scatter(&mut self, core: &FaunaCore) {
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaScatters, 1);
         let rows = &core.animals;
         let mut r = 0;
         let mut orphans = 0;
