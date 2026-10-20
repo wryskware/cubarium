@@ -493,14 +493,17 @@ pub enum Reader {
     Beacons,
     ConeGrid,
     FaceSky,
+    /// The plants' sky cache: the sites recomputed after an edit.
     FloraSky,
+    /// The plants' sky cache: deciding which sites an edit dropped.
+    FloraSkyDrop,
     RootBoxes,
     TurfAccess,
     VineLight,
 }
 
 impl Reader {
-    pub const ALL: [Reader; 17] = [
+    pub const ALL: [Reader; 18] = [
         Reader::Apply,
         Reader::VoidRuns,
         Reader::SkyMemo,
@@ -515,6 +518,7 @@ impl Reader {
         Reader::ConeGrid,
         Reader::FaceSky,
         Reader::FloraSky,
+        Reader::FloraSkyDrop,
         Reader::RootBoxes,
         Reader::TurfAccess,
         Reader::VineLight,
@@ -536,6 +540,7 @@ impl Reader {
             Reader::ConeGrid => "cone grid",
             Reader::FaceSky => "face sky",
             Reader::FloraSky => "flora sky",
+            Reader::FloraSkyDrop => "flora sky drop",
             Reader::RootBoxes => "root boxes",
             Reader::TurfAccess => "turf access",
             Reader::VineLight => "vine light",

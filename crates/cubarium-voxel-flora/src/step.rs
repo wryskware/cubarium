@@ -659,7 +659,7 @@ fn refresh_sky_cache(flora: &mut Flora, world: &World) {
             .map(Iterator::collect);
         match edits {
             Some(edits) => {
-                cubarium_voxel::voxel_reader!(FloraSky);
+                cubarium_voxel::voxel_reader!(FloraSkyDrop);
                 // Dropped: the sites in the edits' cone whose rays sample an edited cell.
                 let cone = cubarium_voxel::edit_log::SkyCone::of(view.config, &edits);
                 let mut cells: Vec<u32> = edits.iter().map(|e| e.cell).collect();
@@ -670,7 +670,7 @@ fn refresh_sky_cache(flora: &mut Flora, world: &World) {
                 rows.dedup();
                 flora.sky.retain(|(s, _)| {
                     let (x, y, z) = (i64::from(s.x), s.y, s.z);
-                    !(cone.contains(x, y, z) && view.sky_rays_touch(x, y, z, &cells, &rows))
+                    !(cone.contains(x, y, z) && view.sky_rays_touch_in(x, y, z, &cells, &rows, Some(&cone)))
                 });
             }
             None => flora.sky.clear(),

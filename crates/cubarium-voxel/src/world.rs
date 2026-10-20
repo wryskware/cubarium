@@ -783,6 +783,12 @@ impl<'a> VoxelView<'a> {
     /// sample past where the march would have stopped counts too, so a `true` may be one a
     /// march would not need, a `false` never misses.
     pub fn sky_rays_touch(&self, x: i64, y: u32, z: u32, cells: &[u32], rows: &[u32]) -> bool {
+        self.sky_rays_touch_in(x, y, z, cells, rows, None)
+    }
+
+    /// [`VoxelView::sky_rays_touch`] with the edits' footprint (`cone`'s boxes): a sample
+    /// outside every box is no edited cell, skipped before the cell lookup.
+    pub fn sky_rays_touch_in(&self, x: i64, y: u32, z: u32, cells: &[u32], rows: &[u32], cone: Option<&crate::edit_log::SkyCone>) -> bool {
         let c = self.config;
         if z >= c.depth || y + 1 >= c.height {
             return false;
@@ -796,13 +802,27 @@ impl<'a> VoxelView<'a> {
                 // one wider either side against rounding (the row test below decides).
                 let lo = ((f64::from(r) - origin.1) / (dy * STEP)).ceil().max(2.0) as u64 - 1;
                 let hi = ((f64::from(r + 1) - origin.1) / (dy * STEP)).ceil() as u64 + 1;
+                // The columns those samples can fall in: skip the row when none is under an
+                // edit.
+                if let Some(k) = cone {
+                    let (t0, t1) = (STEP * lo as f64, STEP * hi as f64);
+                    let (xa, xb) = (origin.0 + dx * t0, origin.0 + dx * t1);
+                    let (za, zb) = (origin.2 + dz * t0, origin.2 + dz * t1);
+                    if !k.footprint_meets(xa.min(xb).floor() as i64, xa.max(xb).floor() as i64, za.min(zb).floor() as i64, za.max(zb).floor() as i64) {
+                        continue;
+                    }
+                }
                 for k in lo..hi.max(lo) {
                     let t = STEP * k as f64;
                     let (py, pz) = (origin.1 + dy * t, origin.2 + dz * t);
                     if pz < 0.0 || pz >= c.depth as f64 || py.floor() as u32 != r {
                         continue;
                     }
-                    let i = c.index((origin.0 + dx * t).floor() as i64, r, pz.floor() as u32) as u32;
+                    let (sx, sz) = ((origin.0 + dx * t).floor() as i64, pz.floor() as u32);
+                    if cone.is_some_and(|k| !k.footprint_holds(sx, sz)) {
+                        continue;
+                    }
+                    let i = c.index(sx, r, sz) as u32;
                     if cells.binary_search(&i).is_ok() {
                         return true;
                     }

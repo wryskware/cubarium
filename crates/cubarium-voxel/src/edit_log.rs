@@ -151,6 +151,25 @@ impl SkyCone {
         }
     }
 
+    /// Whether column `(x, z)` lies under an edit's box (no reach added): where an edited
+    /// cell can be.
+    pub fn footprint_holds(&self, x: i64, z: u32) -> bool {
+        let (x, z) = (x.rem_euclid(self.width.max(1)), i64::from(z));
+        self.boxes.iter().any(|b| (b.2..=b.3).contains(&z) && (x - b.0).rem_euclid(self.width.max(1)) <= b.1 - b.0)
+    }
+
+    /// Whether any column of `xa..=xb` (unwrapped, `xa ≤ xb`) × `za..=zb` lies under an
+    /// edit's box.
+    pub fn footprint_meets(&self, xa: i64, xb: i64, za: i64, zb: i64) -> bool {
+        let w = self.width.max(1);
+        self.boxes.iter().any(|b| {
+            za <= b.3 && zb >= b.2 && {
+                let d = (xa - b.0).rem_euclid(w);
+                d <= b.1 - b.0 || d + (xb - xa) >= w
+            }
+        })
+    }
+
     /// Whether the face `(x, y, z)` is in the cone: its sky may have changed.
     pub fn contains(&self, x: i64, y: u32, z: u32) -> bool {
         let (x, z) = (x.rem_euclid(self.width.max(1)), i64::from(z));
