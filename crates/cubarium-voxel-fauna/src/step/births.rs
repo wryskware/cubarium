@@ -42,7 +42,15 @@ use super::*;
 /// its lineage from that lineage's registered [`crate::ControllerFactory`] — never the
 /// parent's instance, which would mean two bodies sharing one memory. A lineage with no
 /// factory registered breeds resting bodies, which is the pre-existing behaviour.
-pub(super) fn reproduce(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
+///
+/// **ECS-S5, component mode.** The parents' decisions — each eligibility clock, then each
+/// layer's site query on the body as its clock left it — are one parallel pass over the body
+/// components ([`crate::ecs::Bodies::each_body`]); the queries come back sorted by id. The
+/// gestations and layings that pay, open escrows, draw litters, take ids and write clutches,
+/// packs and the ledger stay a serial apply in id order, on the roster. A newborn is a roster
+/// row only, a **pending spawn**: it gets its entity at the barrier ([`crate::ecs::settle`]),
+/// so this tick's later per-body passes (the deaths, the burrs) do not see it.
+pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool) {
     if !fauna.births_enabled {
         // COLONY C2: the anchored bodies return for their own phase and the deaths. A colony
         // is a living body, so its phase (takes, brood, top-up, turnover, defence, abscond)
@@ -67,17 +75,11 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
     fauna.nest.open();
-    // FAUNA-PAR: every parent's eligibility clock first (each reads and writes its own body
-    // only, so this is the interleaved loop's result), then the layers' site queries side by
-    // side on the pool ([`lay_queries`]), then the gestations and layings in body order.
-    for i in 0..parents {
-        timed!(BirthEligibility, {
-            let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
-            let rule = sc.reproduction;
-            advance_eligibility(fauna, i, &sc, &rule);
-        });
-    }
-    let pre = timed!(BirthQuery, lay_queries(fauna, view, flora, parents));
+    // FAUNA-PAR, ECS-S5: every parent's eligibility clock and then its site query, one body
+    // at a time in the component pass ([`decide_parents`]: each reads and writes its own
+    // body only), then the gestations and layings in body order.
+    let pre = decide_parents(fauna, bodies, view, flora);
+    debug_assert_eq!(pre.len(), parents);
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -134,14 +136,20 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut
 
 /// The refractory counts down, and the surplus counter moves: up on an eligible tick,
 /// back to zero on any tick that is not. A body already gestating is not accumulating a
-/// *second* offspring's hold, so its counter stands still.
+/// *second* offspring's hold, so its counter stands still. (Body `i` of the roster, for
+/// tests; the tick runs [`eligibility_tick`] in the parents' pass, [`decide_parents`].)
+#[cfg(test)]
 pub(super) fn advance_eligibility(
     fauna: &mut FaunaCore,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
 ) {
-    let a = &mut fauna.animals[i];
+    eligibility_tick(&mut fauna.animals[i], sc, rule);
+}
+
+/// [`advance_eligibility`] on one body: its own record only.
+pub(super) fn eligibility_tick(a: &mut Animal, sc: &SpeciesConfig, rule: &crate::Reproduction) {
     a.reproduction.retry_ticks = a.reproduction.retry_ticks.saturating_sub(1);
     if a.reproduction.refractory_ticks > 0 {
         a.reproduction.refractory_ticks -= 1;
@@ -810,8 +818,12 @@ pub(super) enum LaySite {
 /// The query [`lay`] would make for parent `i`, on the layer as it stands; `None` for a
 /// parent that does not make one (or would not reach it: a retry, a hold not met, a wall),
 /// and for a query a cold cache refused (it is made in [`lay`] then).
-pub(super) fn lay_query(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
-    let a = &fauna.animals[i];
+///
+/// ECS-S5: `me` is body `i` as the parents' pass holds it (its eligibility clock just
+/// advanced); every other body is read from the roster as at the stage's start. The query
+/// reads other bodies' places and ids only, never the reproduction counters the clocks write.
+pub(super) fn lay_query(fauna: &FaunaCore, i: usize, me: &Animal, view: &VoxelView<'_>, flora: &Flora) -> Option<LaySite> {
+    let a = me;
     let lineage = a.founder?;
     let sc = body::effective_config(&fauna.config, a);
     let rule = sc.reproduction;
@@ -820,6 +832,7 @@ pub(super) fn lay_query(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, flora
     }
     let phys = fauna.config.founder(lineage);
     let mut o = crate::own::Own::frozen(fauna, i);
+    o.me = *me;
     let got = if phys.larva.is_some() {
         LaySite::Larva(larva_goal(&mut o, i, view, flora))
     } else if phys.egg_site == crate::EggSite::Vine {
@@ -830,14 +843,17 @@ pub(super) fn lay_query(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, flora
     (!o.bailed()).then_some(got)
 }
 
-/// The fewest parents one site-query job takes (a cost bound, not a knob).
-pub(super) const PARENTS_PER_JOB: usize = 16;
-
-/// [`lay_query`] for parents `0..parents`, side by side on the compute pool; in body order.
-pub(super) fn lay_queries(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, parents: usize) -> Vec<Option<LaySite>> {
+/// **The parents' decisions** (ECS-S5, component mode): for every body in the roster, its
+/// eligibility clock ([`eligibility_tick`]) and then, on the body as that left it, its site
+/// query ([`lay_query`]), one body at a time in the component pass on the compute pool
+/// (`threads` from [`FaunaCore::pool_threads`]). The clocks write only their own bodies and
+/// the queries read nothing a clock writes on another body, so this is the old two loops'
+/// result. Back in roster mode, the queries in roster order (`None` for a parent that made
+/// none), for the serial gestations and layings.
+pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &VoxelView<'_>, flora: &Flora) -> Vec<Option<LaySite>> {
     // The open air the vine and larva queries read, current before they run.
     let mut seen = [false; Founder::COUNT];
-    for a in &fauna.animals[..parents] {
+    for a in &fauna.animals {
         if let Some(f) = a.founder {
             seen[f.index()] = true;
         }
@@ -851,17 +867,34 @@ pub(super) fn lay_queries(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &F
         }
     }
     let threads = fauna.pool_threads.max(1);
+    bodies.to_components(fauna);
     let fz: &FaunaCore = fauna;
-    // Most parents answer at once (no query): a job takes many of them.
-    let ranges = crate::par::ranges(parents, threads * JOBS_PER_WORKER, PARENTS_PER_JOB);
-    if ranges.len() <= 1 {
-        return (0..parents).map(|i| lay_query(fz, i, view, flora)).collect();
+    let made = bodies.each_body(threads, |a, out: &mut crate::ecs::Emit<'_, LaySite>| {
+        let sc = body::effective_config(&fz.config, a);
+        let rule = sc.reproduction;
+        timed!(BirthEligibility, eligibility_tick(a, &sc, &rule));
+        // The body's row in the frozen roster: every listed body has one (rows are the
+        // listed bodies until the barrier).
+        let Ok(i) = fz.animals.binary_search_by_key(&a.id, |r| r.id) else {
+            debug_assert!(false, "a listed body without a roster row");
+            return;
+        };
+        if let Some(site) = timed!(BirthQuery, lay_query(fz, i, a, view, flora)) {
+            out.push(site);
+        }
+    });
+    bodies.to_roster(fauna);
+    // Into roster order: both are id-sorted.
+    let mut pre: Vec<Option<LaySite>> = vec![None; fauna.animals.len()];
+    let mut i = 0;
+    for (id, site) in made {
+        while fauna.animals[i].id < id {
+            i += 1;
+        }
+        debug_assert_eq!(fauna.animals[i].id, id);
+        pre[i] = Some(site);
     }
-    let jobs: Vec<crate::par::Job<'_, Vec<Option<LaySite>>>> = ranges
-        .into_iter()
-        .map(|r| -> crate::par::Job<'_, _> { Box::new(move || r.map(|i| lay_query(fz, i, view, flora)).collect()) })
-        .collect();
-    crate::par::run(threads, jobs).into_iter().flatten().collect()
+    pre
 }
 
 #[allow(clippy::too_many_arguments)]
