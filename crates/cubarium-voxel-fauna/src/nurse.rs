@@ -48,7 +48,7 @@ use cubarium_voxel::{DT, VoxelView};
 
 use crate::herding::Pull;
 use crate::perception::class;
-use crate::{Fauna, Founder};
+use crate::{FaunaCore, Founder};
 
 /// The reference world year the weaning age is stated in, seconds: five 7,200 s ecological
 /// days (10 h), the seedporter's calendar's year (SP-TWINS).
@@ -164,7 +164,7 @@ pub fn nursing_of(founder: Founder) -> Nursing {
 }
 
 /// The nursing table of body `i`'s lineage, when on.
-fn table_of(fauna: &Fauna, i: usize) -> Option<Nursing> {
+fn table_of(fauna: &FaunaCore, i: usize) -> Option<Nursing> {
     let a = fauna.animals.get(i)?;
     // TEMPERAMENT: a loner's leash is longer.
     let t = crate::temperament::Dials::of(&fauna.config, a).nursing(&fauna.config.founder(a.founder?).nursing);
@@ -173,7 +173,7 @@ fn table_of(fauna: &Fauna, i: usize) -> Option<Nursing> {
 
 /// Whether body `i` is a **dependent young**: it knows its mother, its lineage nurses, and it
 /// is younger than the weaning age. Says nothing of whether its mother is alive or near.
-pub fn dependent(fauna: &Fauna, i: usize) -> bool {
+pub fn dependent(fauna: &FaunaCore, i: usize) -> bool {
     let Some(a) = fauna.animals.get(i) else {
         return false;
     };
@@ -181,14 +181,14 @@ pub fn dependent(fauna: &Fauna, i: usize) -> bool {
 }
 
 /// The 3D distance between bodies `a` and `b`, metres, x wrapping on the ring.
-fn distance_3d(fauna: &Fauna, a: usize, b: usize, ring: f64) -> f64 {
+fn distance_3d(fauna: &FaunaCore, a: usize, b: usize, ring: f64) -> f64 {
     let (p, q) = (fauna.animals[a].pose, fauna.animals[b].pose);
     let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, ring);
     (dx * dx + dz * dz + (q.y_m - p.y_m).powi(2)).sqrt()
 }
 
 /// Body `i`'s reserve room: its cap less its reserve (negative when over).
-fn reserve_room(fauna: &Fauna, i: usize) -> f64 {
+fn reserve_room(fauna: &FaunaCore, i: usize) -> f64 {
     let a = &fauna.animals[i];
     crate::body::effective_config(&fauna.config, a).reserve_of(a.body) - a.reserve
 }
@@ -198,7 +198,7 @@ fn reserve_room(fauna: &Fauna, i: usize) -> f64 {
 /// reserve room. A mother's table sets the numbers; a young that is not hers, past weaning,
 /// out of reach or without room gets nothing, and a mother who has died is not in the layer,
 /// so her young go unfed.
-pub(crate) fn nurse(fauna: &mut Fauna, view: &VoxelView<'_>) {
+pub(crate) fn nurse(fauna: &mut FaunaCore, view: &VoxelView<'_>) {
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).nursing.on()) {
         return;
     }
@@ -309,7 +309,7 @@ pub(crate) fn mother_track<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize) -
 ///
 /// YOUNG-ROAM: a young under its lineage's roaming leash weighs her too
 /// ([`crate::roam::progress`]).
-pub(crate) fn weighs_as_mother(fauna: &Fauna, i: usize, o: u64) -> bool {
+pub(crate) fn weighs_as_mother(fauna: &FaunaCore, i: usize, o: u64) -> bool {
     fauna.animals.get(i).is_some_and(|a| crate::mother_body(a) == Some(o))
         && ((dependent(fauna, i) && table_of(fauna, i).is_some_and(|t| t.follows())) || crate::roam::progress(fauna, i).is_some())
 }
@@ -387,7 +387,7 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
 /// **Touch** (SP-FOLLOW-2): the track of its mother, by id, that the body at `i` feels in
 /// contact with her (within `radius_m`, 3D, as nursing takes it), else `None`. Her centre,
 /// base height, support face and lift, as a sensing records them.
-fn felt(fauna: &Fauna, i: usize, mother: u64, ring: f64, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
+fn felt(fauna: &FaunaCore, i: usize, mother: u64, ring: f64, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
     let g = fauna.animals.binary_search_by_key(&mother, |b| b.id).ok()?;
     if !(distance_3d(fauna, i, g, ring) <= radius_m) {
         return None;

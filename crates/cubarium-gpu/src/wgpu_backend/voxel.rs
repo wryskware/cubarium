@@ -12,6 +12,14 @@ use crate::voxel::*;
 use anyhow::{Result, bail, ensure};
 use std::collections::HashMap;
 
+/// Diagnostics only: cap each upload buffer at `bytes` for renderers built after the
+/// call (0 restores the device's `max_buffer_size`), so a small world takes the
+/// split path (UPLOAD-SPLIT's parity check).
+#[doc(hidden)]
+pub fn set_upload_segment_cap(bytes: u64) {
+    upload::set_segment_cap(bytes);
+}
+
 /// The stages that read the world inputs: the walk's and the figures' render passes, and the
 /// render core's compute passes (`super::render_core`). Visibility only: the walk's picture
 /// does not depend on it.
@@ -1147,6 +1155,11 @@ impl VoxelRenderer {
         Option<&super::geometry::Plants>,
     ) {
         (&self.figure_frame, &self.figures, self.plants.as_ref())
+    }
+    /// How many buffers each frame's upload slot is split into (1 unless the ring
+    /// is over the device's `max_buffer_size`, as a 512x128x512 world's is).
+    pub fn upload_segments(&self) -> usize {
+        self.uploads.segments()
     }
     pub fn params(&self) -> VoxelParams {
         self.params

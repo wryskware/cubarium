@@ -71,7 +71,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::Actions;
 use crate::manifest::{Founder, Manifest};
-use crate::{Animal, Fauna, Reproduction, SpeciesConfig};
+use crate::{Animal, FaunaCore, Reproduction, SpeciesConfig};
+#[cfg(test)]
+use crate::Fauna;
 
 /// Below this much requested equivalent displacement an interval counts as "none
 /// requested" for the motor-delivery channel, which then reads 1 by contract.
@@ -5433,7 +5435,7 @@ fn resistance_of(manifest: &Manifest, class: &str) -> f64 {
 /// stage so each browser does not rescan the world.
 #[cfg(test)]
 pub(crate) fn observation(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5458,7 +5460,7 @@ pub(crate) fn observation(
 /// so whether it runs never changes the world.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn observation_read(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5481,7 +5483,7 @@ pub(crate) fn observation_read(
 /// blocks zero).
 #[allow(clippy::too_many_arguments)]
 fn observation_v2(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -5697,7 +5699,7 @@ fn observation_v2(
 /// `bloom` beside foliage and bodies. Without a prepared occupancy (a diagnostic) it
 /// builds its own window.
 fn flyer_observation(
-    fauna: &Fauna,
+    fauna: &FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,

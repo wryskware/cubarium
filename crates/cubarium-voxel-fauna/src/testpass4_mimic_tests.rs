@@ -306,7 +306,8 @@ fn foray_or_flight(threat: bool, ticks: u32) -> (Vec<Sample>, (f64, f64)) {
     let sp = introduce(&mut fauna, &world, SP, StartingStores { body: 1.0, reserve: 0.1 });
     place(&mut fauna, sp, 4.0, LANE_Z, EAST);
     animal_mut(&mut fauna, sp).eating = true;
-    fauna.controllers.set(sp, crate::controller::heuristic(SP, fauna.config.teachers));
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(sp, crate::controller::heuristic(SP, teachers));
     let cluster = (6.5, LANE_Z);
     for k in 0..3 {
         let bw = bellwing(&mut fauna, &world, cluster.0 + 0.05 * k as f64, 0.0);
@@ -360,7 +361,8 @@ fn the_ledgers_of_both_layers_close_through_a_catch_and_its_meal() {
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let sp = seedporter(&mut fauna, &world, 3.0);
-    fauna.controllers.set(sp, crate::controller::heuristic(SP, fauna.config.teachers));
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(sp, crate::controller::heuristic(SP, teachers));
     let phys = fauna.config.founder(SP);
     let h = phys.hunter.unwrap();
     let g = phys.body_at(animal(&fauna, sp).body);

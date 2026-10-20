@@ -29,7 +29,7 @@
 //! A heuristic's sense of its own body, not a reward: nothing scores or pays the behaviour,
 //! and no observation channel changes.
 
-use crate::{Animal, Fauna, Food, FounderPhysiology};
+use crate::{Animal, FaunaCore, Food, FounderPhysiology};
 use cubarium_voxel_flora::{FloraView, Species, Stand};
 
 /// A body's cravings, each in `[0, 1]`.
@@ -65,13 +65,13 @@ fn fullness(x: f64, cap: f64) -> f64 {
 }
 
 /// Whether body `i` is a mother with a dependent young of hers alive ([`crate::nurse::dependent`]).
-fn nursing(fauna: &Fauna, i: usize) -> bool {
+fn nursing(fauna: &FaunaCore, i: usize) -> bool {
     let id = fauna.animals[i].id;
     (0..fauna.animals.len()).any(|k| crate::mother_body(&fauna.animals[k]) == Some(id) && crate::nurse::dependent(fauna, k))
 }
 
 /// **The cravings of body `i`** (module note). Zero for a body without a glider table.
-pub fn cravings(fauna: &Fauna, i: usize) -> Cravings {
+pub fn cravings(fauna: &FaunaCore, i: usize) -> Cravings {
     let a = &fauna.animals[i];
     let Some(founder) = a.founder else { return Cravings::default() };
     let phys = fauna.config.founder(founder);
@@ -162,7 +162,7 @@ impl Fare {
 
     /// Larvae of `lineage`, `tissue` of them, for `phys` (their mineral is the lineage's
     /// `n_tissue` of their tissue, `larva.rs`).
-    pub fn larvae(&mut self, fauna: &Fauna, phys: &FounderPhysiology, lineage: crate::Founder, tissue: f64) {
+    pub fn larvae(&mut self, fauna: &FaunaCore, phys: &FounderPhysiology, lineage: crate::Founder, tissue: f64) {
         let gain = per_organic(phys, Food::Larva, fauna.config.founder(lineage).core.n_tissue, 0.0);
         self.add(tissue, gain, 1.0);
     }
@@ -176,7 +176,7 @@ impl Fare {
 /// **The worth to body `a` of lineage `phys`** of a source offering `fare` at `d_m` metres
 /// for `need` (module note): the gain over a meal there per second of walking and eating;
 /// 0 with no need (the caller keeps today's order then) or nothing on offer.
-pub fn worth(fauna: &Fauna, a: &Animal, phys: &FounderPhysiology, need: Need, fare: &Fare, d_m: f64) -> f64 {
+pub fn worth(fauna: &FaunaCore, a: &Animal, phys: &FounderPhysiology, need: Need, fare: &Fare, d_m: f64) -> f64 {
     let per = match need {
         Need::None => return 0.0,
         Need::Nitrogen => fare.tissue,
@@ -201,7 +201,7 @@ pub fn worth(fauna: &Fauna, a: &Animal, phys: &FounderPhysiology, need: Need, fa
 /// species' nuts (fruit seen only from close by, [`crate::treecheck::may_hold_hidden_food`])
 /// and, for an eater that seeks larvae, a laying lineage's larvae. A food in sight funding
 /// less than this is plain to a body craving nitrogen.
-pub fn hidden_tissue_per_organic(fauna: &Fauna, fv: &FloraView<'_>, phys: &FounderPhysiology) -> f64 {
+pub fn hidden_tissue_per_organic(fauna: &FaunaCore, fv: &FloraView<'_>, phys: &FounderPhysiology) -> f64 {
     let nuts = Species::ALL
         .iter()
         .map(|&s| fv.config.species(s))

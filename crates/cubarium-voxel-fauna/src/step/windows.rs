@@ -22,7 +22,7 @@ use super::*;
 /// lanternjaw's patrol, the seedporter's catch) or a cold cache is thrown away and the body
 /// decided again after, serially, in body order. The world does not depend on `threads`.
 pub(crate) fn controllers(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &Flora,
     mut senses: Option<&mut crate::Senses>,

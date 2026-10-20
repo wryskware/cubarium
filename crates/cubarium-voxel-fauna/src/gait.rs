@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Actions, Fauna, FaunaConfig, Founder, FounderState};
+use crate::{Actions, FaunaCore, FaunaConfig, Founder, FounderState};
 
 /// **A lineage's sprint**: the gait above cruise its rush or ground flight asks for, and the
 /// stamina that limits it. A top speed at or below the cruise, or no endurance, is no sprint.
@@ -127,7 +127,7 @@ pub(crate) fn dash(config: &FaunaConfig, founder: Founder, close: bool, act: Act
 
 /// **The sprint gate** on the body at `i` this tick (founder tick): `held.forward` becomes
 /// what the gate allows, and the ledger counts sprint ticks and windings by lineage.
-pub(crate) fn gate(fauna: &mut Fauna, i: usize, founder: Founder, may: bool, held: &mut Actions) {
+pub(crate) fn gate(fauna: &mut FaunaCore, i: usize, founder: Founder, may: bool, held: &mut Actions) {
     let p = *fauna.config.founder(founder);
     let fs = &mut fauna.animals[i].founder_state;
     let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, fs, held.forward, may, cubarium_voxel::DT);
@@ -144,7 +144,7 @@ pub(crate) fn gate(fauna: &mut Fauna, i: usize, founder: Founder, may: bool, hel
 }
 
 /// A tick off its feet (a glider climbing, perched or gliding): stamina rests.
-pub(crate) fn rest(fauna: &mut Fauna, i: usize, founder: Founder) {
+pub(crate) fn rest(fauna: &mut FaunaCore, i: usize, founder: Founder) {
     let sp = fauna.config.founder(founder).sprint;
     sp.rest(&mut fauna.animals[i].founder_state, cubarium_voxel::DT);
     if let Some(tap) = fauna.tap.as_mut() {

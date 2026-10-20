@@ -14,7 +14,7 @@
 //! The ring: each pass draws every lap of the ring the view's rays cross ([`laps`]).
 #![forbid(unsafe_code)]
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 
 use super::super::Gpu;
 use super::super::shader::{self, Specialization};
@@ -296,6 +296,7 @@ pub(super) struct Life {
     targets: Option<Targets>,
 }
 
+#[derive(Clone)]
 struct PlantPipelines {
     vis: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
@@ -374,7 +375,8 @@ fn render_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        // The app's own driver cache too, as the core's (WARM-LIFE).
+        cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
     })
 }
 
@@ -394,132 +396,50 @@ fn over(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
     })
 }
 
-impl Life {
-    /// The passes for `renderer`'s world, over the core's camera block and bricks.
-    pub(super) fn new(
-        gpu: &Gpu,
-        renderer: &VoxelRenderer,
-        world_layout: &wgpu::BindGroupLayout,
-        spec: Specialization,
-        core_cam: &wgpu::Buffer,
-        bricks: (&wgpu::TextureView, &wgpu::TextureView),
-    ) -> Result<Self> {
+/// RC-LIFE's pipelines and bind group layouts: everything [`Life::new`] used to compile,
+/// built with the core's ([`super::CorePipelines::build`], WARM-LIFE) so the app's background
+/// build covers them and the first free frame only makes buffers and targets. They depend on
+/// the world layout, the effect switches and whether plants are drawn as models
+/// ([`super::CorePipelines::fits`]). Cheap to clone (wgpu handles).
+#[derive(Clone)]
+pub(super) struct LifePipelines {
+    cam_layout: wgpu::BindGroupLayout,
+    data_layout: wgpu::BindGroupLayout,
+    fig_images_layout: wgpu::BindGroupLayout,
+    comp_layout: wgpu::BindGroupLayout,
+    fig_layer: wgpu::RenderPipeline,
+    fig_composite: wgpu::RenderPipeline,
+    plant: Option<PlantPipelines>,
+}
+
+impl LifePipelines {
+    /// Compile the animals' pipelines, and the plants' when `plant_models` (the renderer
+    /// draws plants as models), for worlds of `world_layout` drawn with `spec`. The plants'
+    /// compile on a thread of their own beside the animals'. Blocks for as long as the
+    /// driver takes; safe on any thread.
+    pub(super) fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, plant_models: bool) -> Result<Self> {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
-        let p = renderer.params();
-        let (_, figure_pass, plant_pass) = renderer.life_inputs();
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let cam_layout = layout(gpu, "core life camera", &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: vf,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
+        let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: vf,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
-            brick_entry(1),
-            brick_entry(2),
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: vf,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ]);
-        let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core life camera"),
-            size: LIFE_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let cam_group = group(gpu, "core life camera", &cam_layout, &[
-            (0, core_cam.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(bricks.0)),
-            (2, wgpu::BindingResource::TextureView(bricks.1)),
-            (3, life_buffer.as_entire_binding()),
-        ]);
+            count: None,
+        };
+        let cam_layout = layout(gpu, "core life camera", &[uniform_entry(0), brick_entry(1), brick_entry(2), uniform_entry(3)]);
         let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fullscreen"),
             source: wgpu::ShaderSource::Wgsl(shader::Shader::Fullscreen.runtime_source().into()),
         });
 
-        // The animals.
-        let source = figure_source()?;
-        let constants = module_constants(&source, spec)?;
-        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("core animals"),
-            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-        });
-        // The figure pass's data layout (`geometry::Figures`), shared through the cache.
-        let data_layout = layout(gpu, "figure data", &(0..5).map(storage_entry).collect::<Vec<_>>());
-        let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false)]);
-        let comp_layout = layout(gpu, "core animal composite", &[
-            texture_entry(20, T::Float { filterable: false }, true),
-            texture_entry(21, T::Uint, true),
-            texture_entry(22, T::Depth, true),
-            texture_entry(23, T::Float { filterable: false }, true),
-            texture_entry(24, T::Uint, true),
-            texture_entry(25, T::Depth, true),
-            surface_entry(26),
-            texture_entry(27, T::Float { filterable: false }, true),
-            texture_entry(28, T::Float { filterable: false }, true),
-        ]);
-        let fig_layer = render_pipeline(
-            gpu,
-            "core animal layer",
-            &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&fig_images_layout)],
-            32,
-            (&module, "rcFigVert", &constants),
-            (&module, "rcFigFrag", &constants),
-            &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
-            true,
-            FIG_SAMPLES,
-        );
-        let fig_composite = render_pipeline(
-            gpu,
-            "core animal composite",
-            &[None, Some(&data_layout), Some(&cam_layout), Some(&comp_layout)],
-            32,
-            (&vertex, "main", &[]),
-            (&module, "rcFigComposite", &constants),
-            &[over(F::Rgba16Float)],
-            false,
-            1,
-        );
-        let sizes = [
-            figures::MAX_TILES * 144,
-            figures::MAX_FIGS * 48,
-            figures::MAX_PALETTE * 32,
-            figures::MAX_BONES * 48,
-        ];
-        let fig_buffers = sizes.map(|size| {
-            gpu.buffer(&wgpu::BufferDescriptor {
-                label: Some("core animal data"),
-                size: size as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        let fig_data = group(gpu, "core animal data", &data_layout, &[
-            (0, figure_pass.models_buffer().as_entire_binding()),
-            (1, fig_buffers[0].as_entire_binding()),
-            (2, fig_buffers[1].as_entire_binding()),
-            (3, fig_buffers[2].as_entire_binding()),
-            (4, fig_buffers[3].as_entire_binding()),
-        ]);
-
         // The plants, when the renderer draws them as models.
-        let plant = match plant_pass {
-            None => None,
-            Some(_) => {
+        let plants = || -> Result<PlantPipelines> {
+            gpu.validated("core plant pipelines", || {
                 let source = plant_source()?;
                 let mut spec = spec;
                 spec.0[10] = true; // PLANT_MODELS: `plantHidden` names the pass's cells
@@ -557,13 +477,145 @@ impl Life {
                     false,
                     1,
                 );
-                Some(PlantPipelines {
-                    vis,
-                    shade,
-                    images_layout,
-                })
-            }
+                Ok(PlantPipelines { vis, shade, images_layout })
+            })
         };
+
+        // The animals.
+        let animals = || {
+            gpu.validated("core animal pipelines", || {
+                let source = figure_source()?;
+                let constants = module_constants(&source, spec)?;
+                let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("core animals"),
+                    source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+                });
+                // The figure pass's data layout (`geometry::Figures`), shared through the cache.
+                let data_layout = layout(gpu, "figure data", &(0..5).map(storage_entry).collect::<Vec<_>>());
+                let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false)]);
+                let comp_layout = layout(gpu, "core animal composite", &[
+                    texture_entry(20, T::Float { filterable: false }, true),
+                    texture_entry(21, T::Uint, true),
+                    texture_entry(22, T::Depth, true),
+                    texture_entry(23, T::Float { filterable: false }, true),
+                    texture_entry(24, T::Uint, true),
+                    texture_entry(25, T::Depth, true),
+                    surface_entry(26),
+                    texture_entry(27, T::Float { filterable: false }, true),
+                    texture_entry(28, T::Float { filterable: false }, true),
+                ]);
+                let fig_layer = render_pipeline(
+                    gpu,
+                    "core animal layer",
+                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&fig_images_layout)],
+                    32,
+                    (&module, "rcFigVert", &constants),
+                    (&module, "rcFigFrag", &constants),
+                    &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                    true,
+                    FIG_SAMPLES,
+                );
+                let fig_composite = render_pipeline(
+                    gpu,
+                    "core animal composite",
+                    &[None, Some(&data_layout), Some(&cam_layout), Some(&comp_layout)],
+                    32,
+                    (&vertex, "main", &[]),
+                    (&module, "rcFigComposite", &constants),
+                    &[over(F::Rgba16Float)],
+                    false,
+                    1,
+                );
+                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite))
+            })
+        };
+
+        // Error scopes are per thread, so each side validates on its own.
+        let (animals, plant) = std::thread::scope(|s| {
+            let plant = plant_models.then(|| {
+                std::thread::Builder::new()
+                    .name("cubarium-core-plants".into())
+                    .spawn_scoped(s, plants)
+            });
+            let animals = animals();
+            let plant = match plant {
+                None => Ok(None),
+                Some(Ok(t)) => t.join().map_err(|_| anyhow!("the core plant compile panicked")).and_then(|r| r.map(Some)),
+                // No thread to spare: compile them here.
+                Some(Err(_)) => plants().map(Some),
+            };
+            (animals, plant)
+        });
+        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite) = animals?;
+        let plant = plant?;
+        Ok(Self {
+            cam_layout,
+            data_layout,
+            fig_images_layout,
+            comp_layout,
+            fig_layer,
+            fig_composite,
+            plant,
+        })
+    }
+
+    /// Whether these draw the plants (built for a renderer that draws plants as models).
+    pub(super) fn plant_models(&self) -> bool {
+        self.plant.is_some()
+    }
+}
+
+impl Life {
+    /// The passes for `renderer`'s world, over the core's camera block and bricks, with
+    /// `pipes` compiled ahead ([`LifePipelines::build`]): only buffers and bind groups here.
+    pub(super) fn new(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        pipes: &LifePipelines,
+        core_cam: &wgpu::Buffer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+    ) -> Result<Self> {
+        let p = renderer.params();
+        let (_, figure_pass, plant_pass) = renderer.life_inputs();
+        ensure!(
+            pipes.plant_models() == plant_pass.is_some(),
+            "these life pipelines were built for a renderer that {} plants as models",
+            if pipes.plant_models() { "draws" } else { "does not draw" }
+        );
+        let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core life camera"),
+            size: LIFE_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cam_group = group(gpu, "core life camera", &pipes.cam_layout, &[
+            (0, core_cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(bricks.0)),
+            (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (3, life_buffer.as_entire_binding()),
+        ]);
+        let sizes = [
+            figures::MAX_TILES * 144,
+            figures::MAX_FIGS * 48,
+            figures::MAX_PALETTE * 32,
+            figures::MAX_BONES * 48,
+        ];
+        let fig_buffers = sizes.map(|size| {
+            gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("core animal data"),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let fig_data = group(gpu, "core animal data", &pipes.data_layout, &[
+            (0, figure_pass.models_buffer().as_entire_binding()),
+            (1, fig_buffers[0].as_entire_binding()),
+            (2, fig_buffers[1].as_entire_binding()),
+            (3, fig_buffers[2].as_entire_binding()),
+            (4, fig_buffers[3].as_entire_binding()),
+        ]);
         let plant_aa = plant_pass.map_or(1, |pl| pl.motion().supersample.clamp(1, plants::MAX_SUPERSAMPLE));
         gpu.check_alive()?;
         Ok(Self {
@@ -575,13 +627,13 @@ impl Life {
             cord_reach: p.drape_cords.reach(p.s),
             life_buffer,
             cam_group,
-            fig_layer,
-            fig_composite,
-            fig_images_layout,
-            comp_layout,
+            fig_layer: pipes.fig_layer.clone(),
+            fig_composite: pipes.fig_composite.clone(),
+            fig_images_layout: pipes.fig_images_layout.clone(),
+            comp_layout: pipes.comp_layout.clone(),
             fig_data,
             fig_buffers,
-            plant,
+            plant: pipes.plant.clone(),
             targets: None,
         })
     }

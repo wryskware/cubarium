@@ -31,7 +31,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::intent::{IntentRecord, Subject};
-use crate::{Controller, Fauna, Founder, Held, Layer, Steer};
+use crate::{Controller, FaunaCore, Founder, Held, Layer, Steer};
 
 /// Which bodies of a lineage the dry teacher runs beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +101,7 @@ fn put<V>(map: &mut FxHashMap<u64, V>, id: u64, v: Option<V>) {
 
 impl DryBody {
     /// A fresh teacher for body `i` of `fauna`, its memory starting from the body's own.
-    fn new(fauna: &Fauna, i: usize, founder: Founder) -> DryBody {
+    fn new(fauna: &FaunaCore, i: usize, founder: Founder) -> DryBody {
         let a = &fauna.animals[i];
         let id = a.id;
         DryBody {
@@ -126,7 +126,7 @@ impl DryBody {
     }
 
     /// Its memory into the copy's body `i`.
-    fn inject(&self, copy: &mut Fauna, i: usize) {
+    fn inject(&self, copy: &mut FaunaCore, i: usize) {
         let id = copy.animals[i].id;
         let a = &mut copy.animals[i];
         a.intent = self.record;
@@ -149,7 +149,7 @@ impl DryBody {
     }
 
     /// Its memory back from the copy's body `i` after the sample.
-    fn extract(&mut self, copy: &Fauna, i: usize) {
+    fn extract(&mut self, copy: &FaunaCore, i: usize) {
         let a = &copy.animals[i];
         let id = a.id;
         self.record = a.intent;
@@ -232,7 +232,7 @@ impl DryTeachers {
 }
 
 /// Before the controller stage: a copy of the layer as it stands, when a dry teacher runs.
-pub(crate) fn before(fauna: &mut Fauna) -> Option<Fauna> {
+pub(crate) fn before(fauna: &mut FaunaCore) -> Option<FaunaCore> {
     if !fauna.dry.on() {
         return None;
     }
@@ -246,8 +246,8 @@ pub(crate) fn before(fauna: &mut Fauna) -> Option<Fauna> {
 /// After the controller stage: run this stage's dry bodies' teachers on `copy` (the layer
 /// as it stood before the stage) and record what they decided.
 pub(crate) fn after(
-    fauna: &mut Fauna,
-    mut copy: Fauna,
+    fauna: &mut FaunaCore,
+    mut copy: FaunaCore,
     view: &cubarium_voxel::VoxelView<'_>,
     flora: &cubarium_voxel_flora::Flora,
     sky: &crate::step::Sky,

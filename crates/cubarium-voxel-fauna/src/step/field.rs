@@ -4,7 +4,7 @@ use super::*;
 
 /// The due field update: the senses' field and the scent field, after maintenance and
 /// before any controller samples.
-pub(super) fn field(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, mut senses: Option<&mut crate::Senses>, start: &TickStart) {
+pub(super) fn field(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &Flora, mut senses: Option<&mut crate::Senses>, start: &TickStart) {
     if let Some(s) = senses.as_deref_mut() {
         if start.tick % crate::UPDATE_TICKS == 0 {
             let fv = flora.view();

@@ -52,6 +52,8 @@ cubarium-session = { path = "crates/cubarium-session" }
 # executor on (`design/handoffs/voxel-phase-overlap-2026-09-24.md`).
 bevy_ecs = { version = "0.19", default-features = false, features = ["std"] }
 bevy_tasks = { version = "0.19", default-features = false, features = ["multi_threaded"] }
+# The animal layer's per-thread gathers (`bevy_utils::Parallel`, ECS-S1b).
+bevy_utils = { version = "0.19", default-features = false, features = ["parallel"] }
 anyhow = "1"
 # FxHash on the sim path (cone-speed item 5): deterministic, unseeded, fast for the
 # integer and small-tuple keys the simulation uses.

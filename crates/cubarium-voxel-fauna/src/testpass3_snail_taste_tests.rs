@@ -483,7 +483,8 @@ fn a_snail_leaves_a_refuge_patch_with_both_layers_books_closed() {
     }
     let old = f.animals[0].site;
     assert_eq!(flora.view().edible_film_at(old), 0.0);
-    assert!(f.set_controller(id, crate::controller::heuristic(SN, f.config.teachers)));
+    let teachers = f.config.teachers;
+    assert!(f.set_controller(id, crate::controller::heuristic(SN, teachers)));
     let net0 = flora.view().organic();
     for _ in 0..120 {
         f.step(&w, &mut flora);

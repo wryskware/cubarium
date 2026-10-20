@@ -29,7 +29,7 @@ use super::glider::{OffGraph, off_graph_exit_own};
 #[cfg(test)]
 use super::glider::off_graph_exit;
 use crate::own::{claim, side, Own};
-use crate::{Actions, Fauna, Founder, FounderPhysiology, Site};
+use crate::{Actions, FaunaCore, Founder, FounderPhysiology, Site};
 use rustc_hash::FxHashSet;
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::FloraView;
@@ -174,7 +174,7 @@ pub(crate) struct DropPlan {
 /// trapped and has been for its lineage's `drop.after_s` and a jump is on offer; then the
 /// walk to the edge and over it (held by [`DropPlan`] for the motor).
 #[cfg(test)]
-pub(crate) fn reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+pub(crate) fn reflex(fauna: &mut FaunaCore, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     Own::run(fauna, i, |o| reflex_own(o, view, fv))
 }
 
@@ -281,7 +281,7 @@ pub(crate) struct Trapped {
 /// plan's landing point ([`crate::DropWay::landing`]: the landing's centre, or pressed to a
 /// side of its column; out over the edge, a disc wider than half a voxel jumps clear of the
 /// riser). The wound, the ledger, and the plan and the clock cleared.
-pub(crate) fn take_off(fauna: &mut Fauna, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
+pub(crate) fn take_off(fauna: &mut FaunaCore, i: usize, founder: Founder, view: &VoxelView<'_>, held: Actions) {
     let a = fauna.animals[i];
     let Some(&plan) = fauna.drop_plans.get(&a.id) else { return };
     if a.site != plan.from || !(held.forward > 0.0) || plan.land.y >= plan.from.y {
@@ -411,7 +411,7 @@ pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Opti
             Some(k) if now < way.until && k + 1 < way.faces.len() => return Some(aim(&a, way.faces[k + 1])),
             Some(k) if k + 1 == way.faces.len() => {
                 side!(fauna, wading).delete();
-                claim!(fauna, move |f: &mut Fauna| f.wade_outs[founder.index()] += 1);
+                claim!(fauna, move |f: &mut FaunaCore| f.wade_outs[founder.index()] += 1);
                 return None;
             }
             // Off the way (a corner cut onto the next column) it looks again now; out of time,

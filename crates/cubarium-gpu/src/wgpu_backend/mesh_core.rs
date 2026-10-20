@@ -22,6 +22,8 @@
 #![forbid(unsafe_code)]
 
 pub mod mesher;
+#[cfg(feature = "rtx-trial")]
+pub mod rtx;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -39,7 +41,7 @@ const MAX_QUADS: u32 = 16384;
 const LAP_STRIDE: u64 = 256;
 /// Ring laps drawn, either side of the first.
 const LAPS: i32 = 16;
-const CAM_BYTES: u64 = 7 * 16 + 64 + 16;
+const CAM_BYTES: u64 = 7 * 16 + 64 + 32;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
@@ -172,6 +174,11 @@ pub struct MeshCore {
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
     pub build_ms: f64,
     pub mesh_ms: f64,
+    /// RTX-MESH: the chunks remeshed since its last BLAS sync, and its shade passes.
+    #[cfg(feature = "rtx-trial")]
+    rt_dirty: Vec<usize>,
+    #[cfg(feature = "rtx-trial")]
+    rt_shade: Option<rtx::ShadeOverride>,
 }
 
 fn entry(binding: u32, ty: wgpu::BindingType, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -246,6 +253,16 @@ fn vertex_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+/// RTX-MESH: what the pool's positions and the quad index add on a device that traces rays
+/// (the trial's own), so a chunk's BLAS builds from its slot.
+fn blas_input(gpu: &Gpu) -> wgpu::BufferUsages {
+    #[cfg(feature = "rtx-trial")]
+    if gpu.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        return wgpu::BufferUsages::BLAS_INPUT;
+    }
+    let _ = gpu;
+    wgpu::BufferUsages::empty()
 }
 fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
     gpu.device.poll(wgpu::PollType::Wait {
@@ -415,7 +432,7 @@ impl MeshCore {
         let quad_index = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh quad index"),
             size: (quads.len() * 2) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST | blas_input(gpu),
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&quad_index, 0, bytemuck::cast_slice(&quads));
@@ -610,6 +627,10 @@ impl MeshCore {
             prev_view_proj: None,
             build_ms: 0.0,
             mesh_ms: 0.0,
+            #[cfg(feature = "rtx-trial")]
+            rt_dirty: Vec::new(),
+            #[cfg(feature = "rtx-trial")]
+            rt_shade: None,
         };
         core.repack(gpu)?;
         core.build_ms = ms(started);
@@ -654,7 +675,16 @@ impl MeshCore {
         self.mesh_ms = ms(t);
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
         let capacity = (total + total / 4 + 4 * u64::from(MAX_QUADS)) as u32;
-        self.positions = vertex_buffer(gpu, "mesh positions", u64::from(capacity) * 12);
+        self.positions = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh positions"),
+            size: (u64::from(capacity) * 12).max(16),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | blas_input(gpu),
+            mapped_at_creation: false,
+        });
+        #[cfg(feature = "rtx-trial")]
+        {
+            self.rt_dirty = (0..self.slots.len()).collect();
+        }
         self.faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
         self.capacity = capacity;
         self.used = 0;
@@ -696,6 +726,8 @@ impl MeshCore {
             let quads = m.quads() as u32;
             ensure!(quads <= MAX_QUADS, "chunk {i} has {quads} quads, over {MAX_QUADS}");
             out.quads += u64::from(quads);
+            #[cfg(feature = "rtx-trial")]
+            self.rt_dirty.push(i);
             let slot = &mut self.slots[i];
             if quads <= slot.cap {
                 slot.quads = quads;
@@ -1135,6 +1167,10 @@ impl MeshCore {
         for x in [edges, 0, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        // RC-SKY's haze block: today's haze by world z (the mesh study draws no sky passes).
+        for x in [0.0f32; 4] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         let mut rc = Vec::with_capacity(80);
         for col in view.view_proj {
@@ -1170,6 +1206,14 @@ impl MeshCore {
         let raster = &self.rasters[&(samples, ccw, sliced)];
         let shade = &self.shades[&(samples > 1, shadows, false)];
         let extra = &self.shades[&(samples > 1, shadows, true)];
+        // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
+        #[cfg(feature = "rtx-trial")]
+        let rt = self.rt_shade.as_ref().filter(|_| shadows);
+        #[cfg(feature = "rtx-trial")]
+        let (shade, extra) = rt.map_or((shade, extra), |o| {
+            let (s, e) = &o.pipes[usize::from(samples > 1)];
+            (s, e)
+        });
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
@@ -1242,6 +1286,10 @@ impl MeshCore {
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
             pass.set_bind_group(2, &t.out_group, &[]);
+            #[cfg(feature = "rtx-trial")]
+            if let Some(o) = rt {
+                pass.set_bind_group(3, &o.group, &[]);
+            }
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 2);
@@ -1254,6 +1302,10 @@ impl MeshCore {
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
             pass.set_bind_group(2, &t.extra_group, &[]);
+            #[cfg(feature = "rtx-trial")]
+            if let Some(o) = rt {
+                pass.set_bind_group(3, &o.group, &[]);
+            }
             pass.dispatch_workgroups_indirect(&t.list, 0);
             pass.set_pipeline(&self.motion);
             pass.set_bind_group(2, &t.motion_group, &[]);

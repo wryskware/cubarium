@@ -50,7 +50,7 @@ pub(super) const JOBS_PER_WORKER: usize = 4;
 /// and its controller's answer, then the write side.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe_and_decide<'s>(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     view: &VoxelView<'_>,
     flora: &Flora,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -94,7 +94,7 @@ pub(super) fn observe_and_decide<'s>(
     let mut table = std::mem::take(&mut fauna.controllers);
     let sensed: Vec<Sensed> = {
         let mut slots = table.slots_mut(&ids);
-        let fauna: &Fauna = fauna;
+        let fauna: &FaunaCore = fauna;
         let senses = senses.as_deref();
         let fv = &fv;
         let read = |i: usize, slot: &mut Option<&mut Box<dyn crate::Controller>>| -> Sensed {
@@ -238,7 +238,7 @@ pub(super) fn observe_and_decide<'s>(
         predation_occupancy,
     };
     let decided: Vec<Result<crate::own::Writes, crate::own::Bail>> = {
-        let fz: &Fauna = fauna;
+        let fz: &FaunaCore = fauna;
         let one = |k: usize, i: usize| {
             let mut o = crate::own::Own::frozen(fz, i);
             decide(&mut o, &stage, &sensed[k]);
@@ -297,7 +297,7 @@ pub(super) struct Stage<'s, 'v> {
 /// (a flyer's rules read none; one that does bails to the serial lane), the beacons, a vine
 /// nester's open air, a glider's roost ledges. Each is what the first reader would have
 /// brought up this tick.
-pub(super) fn warm(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
+pub(super) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
     let mut seen = [false; Founder::COUNT];
     for &i in due {
         if let Some(f) = fauna.animals[i].founder {
@@ -1011,7 +1011,7 @@ pub(crate) fn pace<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, seed:
 /// alone; `held` is what its heuristic asked this sample.
 #[cfg(test)]
 pub(super) fn flee(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     i: usize,
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -1185,7 +1185,7 @@ pub(super) fn walk_to_face<L: crate::own::Rules + ?Sized>(
     search_m: f64,
     feed: f64,
 ) -> Option<(Actions, Option<u64>)> {
-    let cands: Vec<(f64, u64, Site)> = faces.iter().take(FACE_TRIES).map(|&s| (0.0, Fauna::walk_key_face(s), s)).collect();
+    let cands: Vec<(f64, u64, Site)> = faces.iter().take(FACE_TRIES).map(|&s| (0.0, FaunaCore::walk_key_face(s), s)).collect();
     let (go, k) = glider::walk_target(fauna, i, view, fv, &cands, search_m, feed)?;
     Some((go, Some(cands[k].1)))
 }
@@ -1212,14 +1212,14 @@ pub(crate) fn walk_to_place(a: &Animal, view: &VoxelView<'_>, site: Site, feed: 
 }
 
 /// The water reflex's search, without its thirst/ashore trigger or any writes.
-pub(crate) fn water_target(fauna: &Fauna, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+pub(crate) fn water_target(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
     water_faces(fauna, i, view, reach, keep, 1).into_iter().next()
 }
 
 /// The water reflex's faces, nearest first, up to `limit` of them that pass `keep`: every
 /// support face with standing water within `reach` of body `i`, at most its step up above
 /// its own face, not in its own column (a face over or under where it stands is no walk).
-pub(crate) fn water_faces(fauna: &Fauna, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+pub(crate) fn water_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
     let Some(founder) = fauna.animals[i].founder else { return Vec::new() };
     let a = &fauna.animals[i];
     let phys = fauna.config.founder(founder);
@@ -1498,13 +1498,13 @@ pub(super) fn shore_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
 }
 
 /// The shore-egg reflex's nearest affordable, uncrowded egg face.
-pub(crate) fn shore_target(fauna: &Fauna, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
+pub(crate) fn shore_target(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
     shore_faces(fauna, i, view, sky, reach, keep, 1).into_iter().next()
 }
 
 /// [`shore_target`]'s faces, nearest first, up to `limit` of them that pass `keep`; not in
 /// its own column (SNAIL-STUCK: a face over or under where it stands is no walk).
-pub(crate) fn shore_faces(fauna: &Fauna, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
+pub(crate) fn shore_faces(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>, sky: &Sky, reach: f64, keep: impl Fn(Site) -> bool, limit: usize) -> Vec<Site> {
     let a = &fauna.animals[i];
     let Some(founder) = a.founder else { return Vec::new() };
     let phys = fauna.config.founder(founder);
@@ -1589,7 +1589,7 @@ pub(crate) fn shore_faces(fauna: &Fauna, i: usize, view: &VoxelView<'_>, sky: &S
 /// (SNAIL-FIX): night (the clock on and daylight under the day line, or the clock off, as
 /// the drying clock reads it), rain falling, or within its `roam_after_rain_s` of the last
 /// rain.
-pub(crate) fn roam_hours(fauna: &Fauna, am: &crate::Amphibious, view: &VoxelView<'_>, sky: &Sky) -> bool {
+pub(crate) fn roam_hours(fauna: &FaunaCore, am: &crate::Amphibious, view: &VoxelView<'_>, sky: &Sky) -> bool {
     let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
     if !day || view.is_raining() {
         return true;
@@ -1717,7 +1717,7 @@ pub(super) fn shallows_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
         return None;
     }
     let face = shallows_target(fauna, i, view, fauna.layer().config.life.shallows_search_m, |_| true)?;
-    fauna.walking_to(a.id, Fauna::walk_key_face(face), crate::Steer::Shallows);
+    fauna.walking_to(a.id, FaunaCore::walk_key_face(face), crate::Steer::Shallows);
     Some(walk_to_place(&a, view, face, 0.0))
 }
 
@@ -1749,7 +1749,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
         if graph.node_near(a.site, (a.pose.x, a.pose.z), own).is_none() {
             let cols = if reach.is_finite() && reach > 0.0 { (reach / v).ceil() as u32 } else { 0 };
             let way = graph.way_on(view, a.site, (a.pose.x, a.pose.z), r, geometry.headroom_voxels(v), limits, wade, own, cols);
-            if let Some(f) = way.filter(|f| !shunned.contains(&Fauna::walk_key_face(*f)) && keep(*f)) {
+            if let Some(f) = way.filter(|f| !shunned.contains(&FaunaCore::walk_key_face(*f)) && keep(*f)) {
                 return Some(f);
             }
         }
@@ -1787,7 +1787,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
             return;
         }
         let face = Site { x: x as u32, y, z: z as u32 };
-        if shunned.contains(&Fauna::walk_key_face(face)) || !keep(face) || !body::disc_clear_on_face(view, &geometry, face, limits) {
+        if shunned.contains(&FaunaCore::walk_key_face(face)) || !keep(face) || !body::disc_clear_on_face(view, &geometry, face, limits) {
             return;
         }
         *best = Some((d, ddx, ddz, face));

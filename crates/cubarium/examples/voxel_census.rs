@@ -1890,6 +1890,9 @@ impl PhaseWindow {
             ("births", Phase::FaunaBirths),
             ("deaths", Phase::FaunaDeaths),
             ("burrs", Phase::FaunaBurrs),
+            // ECS-S1b: the roster/component syncs and the barrier (the barrier is outside
+            // `total`).
+            ("sync", Phase::FaunaSync),
         ];
         let mut line = format!("fauna: min={minute} total={:.3}", ms(Phase::FaunaStep));
         for (name, p) in fauna {

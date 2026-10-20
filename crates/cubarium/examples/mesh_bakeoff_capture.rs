@@ -46,6 +46,8 @@ const LOOK: CoreLook = CoreLook {
     // And dry (RC-WATER's water is the core's alone).
     water: false,
     water_smooth: false,
+    // RC-WATER's falling-water rule (RC-STREAM's default).
+    stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {

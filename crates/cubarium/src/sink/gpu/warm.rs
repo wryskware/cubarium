@@ -300,8 +300,9 @@ pub(crate) enum CoreWarm {
     Failed,
 }
 
-/// What one build is for: the world layout (shared by entries on a device) and the effects.
-type CoreKey = (wgpu::BindGroupLayout, [bool; 12]);
+/// What one build is for: the world layout (shared by entries on a device), the effects, and
+/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE).
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool);
 
 struct CoreStore {
     ready: Vec<CorePipelines>,
@@ -315,7 +316,7 @@ struct CoreStore {
 static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
 
 fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
-    (layout.clone(), CorePipelines::spec_of(params))
+    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params))
 }
 
 /// Where `renderer`'s render core pipelines stand. Never blocks on a build.
@@ -356,7 +357,7 @@ pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -
 }
 
 fn core_key_of(p: &CorePipelines) -> CoreKey {
-    (p.world_layout().clone(), p.spec())
+    (p.world_layout().clone(), p.spec(), p.plant_models())
 }
 
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
@@ -392,6 +393,10 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
         }
     }
 }
+
+#[cfg(test)]
+#[path = "warm_tests.rs"]
+pub(crate) mod warm_tests;
 
 #[cfg(test)]
 mod completion_tests {

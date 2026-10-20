@@ -531,7 +531,7 @@ fn nearest(rec: Option<&crate::Percept>, class: u8) -> Subject {
 
 /// Body `id` as the subject of the body whose record is `rec`: where it last sensed it, else
 /// unplaced.
-fn body_subject(fauna: &crate::Fauna, rec: Option<&crate::Percept>, id: u64) -> Subject {
+fn body_subject(fauna: &crate::FaunaCore, rec: Option<&crate::Percept>, id: u64) -> Subject {
     rec.and_then(|p| p.track(id)).map_or(
         Subject::Body { id, seen_tick: fauna.tick, at: None },
         Subject::of_track,
@@ -551,7 +551,7 @@ pub(crate) struct OwnSide<'a> {
 impl<'a> OwnSide<'a> {
     /// Body `id`'s, on the live layer.
     #[cfg(test)]
-    pub(crate) fn of(fauna: &'a crate::Fauna, id: u64) -> OwnSide<'a> {
+    pub(crate) fn of(fauna: &'a crate::FaunaCore, id: u64) -> OwnSide<'a> {
         OwnSide {
             percept: fauna.percepts.get(&id),
             ls_teach: fauna.ls_teach.get(&id).copied(),
@@ -600,7 +600,7 @@ impl<'a> OwnSide<'a> {
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn teacher_label(
-    fauna: &crate::Fauna,
+    fauna: &crate::FaunaCore,
     i: usize,
     founder: Founder,
     src: crate::Steer,
@@ -615,7 +615,7 @@ pub(crate) fn teacher_label(
 /// [`teacher_label`] for body `a` with its own side state `side` as it now stands.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn teacher_label_of(
-    fauna: &crate::Fauna,
+    fauna: &crate::FaunaCore,
     a: &crate::Animal,
     side: &OwnSide<'_>,
     founder: Founder,
@@ -739,12 +739,12 @@ pub(crate) fn teacher_label_of(
 /// when it is dead (no living body has its id) or unsensed past `lost_s`; else the subject
 /// with its `seen_tick` refreshed from the record. Places and none always hold.
 #[cfg(test)]
-pub(crate) fn check_subject(fauna: &crate::Fauna, me: u64, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
+pub(crate) fn check_subject(fauna: &crate::FaunaCore, me: u64, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
     check_subject_of(fauna, fauna.percepts.get(&me), subject, lost_s)
 }
 
 /// [`check_subject`] with body `me`'s record `rec` as it now stands.
-pub(crate) fn check_subject_of(fauna: &crate::Fauna, rec: Option<&crate::Percept>, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
+pub(crate) fn check_subject_of(fauna: &crate::FaunaCore, rec: Option<&crate::Percept>, subject: Subject, lost_s: f64) -> Result<Subject, EarlyEnd> {
     let Subject::Body { id, seen_tick, .. } = subject else { return Ok(subject) };
     if fauna.animals.binary_search_by_key(&id, |a| a.id).is_err() {
         return Err(EarlyEnd::SubjectDead);
@@ -762,7 +762,7 @@ pub(crate) fn check_subject_of(fauna: &crate::Fauna, rec: Option<&crate::Percept
 /// or, without a name, the last proposal), the shared hold over its one-hot probabilities,
 /// the subject's expiry, the executed actions and any physical override. Read by no rule.
 pub(crate) fn record(
-    fauna: &mut crate::Fauna,
+    fauna: &mut crate::FaunaCore,
     i: usize,
     founder: Founder,
     src: crate::Steer,
@@ -800,7 +800,7 @@ pub(crate) fn record_own(
 /// kind it made this tick, as they now stand.
 #[allow(clippy::too_many_arguments)]
 fn record_of(
-    fauna: &crate::Fauna,
+    fauna: &crate::FaunaCore,
     a: &crate::Animal,
     percept: Option<&crate::Percept>,
     called: Option<u8>,
@@ -881,14 +881,14 @@ fn record_of(
 }
 
 /// Whether body `a` is young for its lineage's menu ([`IntentKnobs::adult_fraction`]).
-pub(crate) fn young(fauna: &crate::Fauna, a: &crate::Animal, founder: Founder) -> bool {
+pub(crate) fn young(fauna: &crate::FaunaCore, a: &crate::Animal, founder: Founder) -> bool {
     let phys = fauna.config.founder(founder);
     a.body < phys.intent.adult_fraction * phys.core.body_max
 }
 
 /// Body `a`'s intent mask for its record (`rec` its percept record as it now stands): spares masked, the menu's "who" applied, and an
 /// intent that requires a subject valid only while one of its candidates fits.
-pub(crate) fn body_mask_of(fauna: &crate::Fauna, a: &crate::Animal, rec: Option<&crate::Percept>, founder: Founder) -> Vec<bool> {
+pub(crate) fn body_mask_of(fauna: &crate::FaunaCore, a: &crate::Animal, rec: Option<&crate::Percept>, founder: Founder) -> Vec<bool> {
     let menu = menu_of(founder);
     if menu.plain() {
         return vec![true];

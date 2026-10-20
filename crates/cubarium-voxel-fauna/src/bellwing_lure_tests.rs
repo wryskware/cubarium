@@ -229,7 +229,8 @@ fn a_lit_lure_lays_nectar_scent_and_a_dark_one_or_a_scentless_one_does_not() {
         animal_mut(&mut fauna, lj).founder_state.lure = lit;
         let (view, fv) = (world.view(), flora.view());
         for _ in 0..4 {
-            fauna.scent.update(&view, &fv, &fauna.animals, &fauna.config);
+            let core: &mut crate::FaunaCore = &mut fauna;
+            core.scent.update(&view, &fv, &core.animals, &core.config);
         }
         let a = animal(&fauna, lj);
         let sources = crate::scent::nectar_sources(&fauna, &view, None);

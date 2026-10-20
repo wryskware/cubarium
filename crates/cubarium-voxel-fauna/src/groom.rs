@@ -1,7 +1,7 @@
 //! SP-GROOM: picking a troop-mate's ectoparasite pays in prey and stops its drain.
 //! No reward or score. A lost contact or any interruption discards the whole timer.
 
-use crate::{Actions, Animal, Fauna, Founder, State};
+use crate::{Actions, Animal, FaunaCore, Founder, State};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{Flora, FloraView};
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ fn distance(a: &Animal, b: &Animal, ring: f64) -> f64 {
     dx.hypot(dz).hypot(a.pose.y_m - b.pose.y_m)
 }
 
-fn contact(fauna: &Fauna, a: &Animal, ring: f64, radius: f64) -> Option<(u64, u64)> {
+fn contact(fauna: &FaunaCore, a: &Animal, ring: f64, radius: f64) -> Option<(u64, u64)> {
     fauna
         .animals
         .iter()
@@ -81,7 +81,7 @@ fn contact(fauna: &Fauna, a: &Animal, ring: f64, radius: f64) -> Option<(u64, u6
 }
 
 /// Contact is an act every tick, including between controller samples.
-pub(crate) fn holding(fauna: &Fauna, i: usize, view: &VoxelView<'_>) -> bool {
+pub(crate) fn holding(fauna: &FaunaCore, i: usize, view: &VoxelView<'_>) -> bool {
     let a = &fauna.animals[i];
     let Some(g) = eligible(fauna, a) else {
         return false;
@@ -144,7 +144,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
 
 /// After all hosts have moved and strikes landed, validate contact and book each removal.
 /// Stable groomer id order means two groomers cannot eat the same rider.
-pub(crate) fn step(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora) {
+pub(crate) fn step(fauna: &mut FaunaCore, view: &VoxelView<'_>, flora: &mut Flora) {
     let ring = f64::from(view.config.width) * view.config.voxel_m;
     let ids: Vec<_> = fauna
         .animals
