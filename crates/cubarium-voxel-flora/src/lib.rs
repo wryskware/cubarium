@@ -6964,6 +6964,23 @@ impl Flora {
         self.ledger.consumed_energy_out += taken.energy;
         taken
     }
+
+    /// **Re-book a withdrawal as an export** (HARVEST-PROBE,
+    /// `design/colony-sim-roadmap-2026-10-19.md` §5 P0): what one of the `take_*`
+    /// withdrawals handed out and booked as `consumed_*_out` is carried off the world by a
+    /// harvester instead of feeding an animal. Moves exactly `taken` from the three
+    /// `consumed_*_out` flows to `removed_*_out`, so this layer's books still close and
+    /// `consumed_*` stays what the animals ate. Pass only a [`Taken`] a `take_*` on this
+    /// layer returned.
+    pub fn book_export(&mut self, taken: Taken) {
+        let l = &mut self.ledger;
+        l.consumed_organic_out -= taken.organic;
+        l.consumed_mineral_out -= taken.mineral;
+        l.consumed_energy_out -= taken.energy;
+        l.removed_organic_out += taken.organic;
+        l.removed_mineral_out += taken.mineral;
+        l.removed_energy_out += taken.energy;
+    }
 }
 
 /// A bounded pro-rata draw on one of a site's dead pools: `want` of its organic matter at
