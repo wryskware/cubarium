@@ -57,6 +57,7 @@ use cubarium_voxel_flora::Flora;
 use rustc_hash::FxHashMap;
 
 use super::snapshot::{PackSnapshot, SnapshotCopier};
+use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -67,6 +68,10 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
 #[path = "free_cam.rs"]
 pub mod free_cam;
 use free_cam::{FreeRig, SurfaceHit};
+/// RCG-TESTS: the free camera's independent checks (no GPU).
+#[cfg(test)]
+#[path = "hosted_free_tests.rs"]
+mod free_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
@@ -822,7 +827,13 @@ struct Shared {
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
     packing: AtomicBool,
+    /// The render core's pipelines to compile on a thread of their own (RCG-WARM): claimed
+    /// by the presenter ([`warm::claim_core`]), started by its loop.
+    core_job: Mutex<Option<CoreJob>>,
 }
+
+/// A device, a world layout and the effect switches to compile the render core for.
+type CoreJob = (Arc<cubarium_gpu::Gpu>, wgpu::BindGroupLayout, cubarium_gpu::voxel::VoxelParams);
 
 impl Shared {
     fn fail(&self, e: anyhow::Error) {
@@ -1028,7 +1039,25 @@ impl Shared {
                 }
             })?;
         }
-        if self.controls.lock().is_ok_and(|c| c.free.is_some()) {
+        let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
+        // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
+        // live world is drawn (or the free camera is asked for), by the app's warm-up or a
+        // thread of this renderer's own. Until they are, the free camera keeps today's view.
+        let core = (!st.sink.core_built()).then(|| warm::core_for(&st.sink.renderer));
+        if matches!(core, Some(CoreWarm::Missing)) && st.ready && (free_asked || self.packing.load(Ordering::Relaxed)) {
+            let params = st.sink.renderer.params();
+            let layout = st.sink.renderer.world_layout().clone();
+            if warm::claim_core(&layout, &params)
+                && let Ok(mut job) = self.core_job.lock()
+            {
+                if free_asked {
+                    timing(format_args!("r{} free camera asked before the render core's pipelines: compiling them", st.trace));
+                }
+                *job = Some((gpu.clone(), layout, params));
+            }
+        }
+        let core_usable = matches!(core, None | Some(CoreWarm::Ready(_) | CoreWarm::Failed));
+        if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
             drop(out);
@@ -1351,6 +1380,27 @@ impl Shared {
     }
 }
 
+/// Run `work` on a thread of `shared`'s own, joined by [`Shared::shutdown`]: [`Hosted::spawn`].
+fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + Send + 'static) {
+    // Under the thread list's lock, so a shutdown either joins this thread or has
+    // already refused it.
+    let mut threads = shared.threads.lock().unwrap_or_else(|e| e.into_inner());
+    if shared.quit.load(Ordering::SeqCst) {
+        return;
+    }
+    // Threads that have finished are joined here, so the list holds only live ones.
+    let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads).into_iter().partition(|t| t.is_finished());
+    *threads = live;
+    for t in done {
+        let _ = t.join();
+    }
+    let worker = shared.clone();
+    match std::thread::Builder::new().name(name.into()).spawn(move || work(&worker)) {
+        Ok(t) => threads.push(t),
+        Err(e) => shared.fail(e.into()),
+    }
+}
+
 fn presenter_main(shared: Arc<Shared>) {
     let period = Duration::from_secs_f64(1.0 / shared.options.fps.clamp(1.0, 1000.0));
     let mut next = Instant::now();
@@ -1370,6 +1420,10 @@ fn presenter_main(shared: Arc<Shared>) {
                 false
             }
         };
+        // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
+        if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
+            spawn_on(&shared, "cubarium-hosted-core", move |_| warm::build_core(&gpu, &layout, &params));
+        }
         // Poll finished frames often; otherwise sleep to the next frame. Parked, not slept,
         // so a shutdown's unpark ends the wait at once.
         let until = next.saturating_duration_since(Instant::now());
@@ -1471,6 +1525,7 @@ impl Hosted {
             free_shown: Mutex::new(None),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
+            core_job: Mutex::new(None),
         });
         let presenter = {
             let shared = shared.clone();
@@ -1540,23 +1595,7 @@ impl Hosted {
     /// runs after a shutdown, or when the thread can't be started (the failure is reported,
     /// and `work` is dropped here).
     fn spawn(&self, name: &str, work: impl FnOnce(&Arc<Shared>) + Send + 'static) {
-        // Under the thread list's lock, so a shutdown either joins this thread or has
-        // already refused it.
-        let mut threads = self.shared.threads.lock().unwrap_or_else(|e| e.into_inner());
-        if self.shared.quit.load(Ordering::SeqCst) {
-            return;
-        }
-        // Threads that have finished are joined here, so the list holds only live ones.
-        let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads).into_iter().partition(|t| t.is_finished());
-        *threads = live;
-        for t in done {
-            let _ = t.join();
-        }
-        let shared = self.shared.clone();
-        match std::thread::Builder::new().name(name.into()).spawn(move || work(&shared)) {
-            Ok(t) => threads.push(t),
-            Err(e) => self.shared.fail(e.into()),
-        }
+        spawn_on(&self.shared, name, work);
     }
 
     /// Compile this config's shader pipelines in the background now (`super::warm`): the

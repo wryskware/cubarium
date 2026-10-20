@@ -580,6 +580,12 @@ impl Beacons {
         if self.key == Some(key) && self.live_update(fv, nectar_full) {
             return;
         }
+        #[cfg(feature = "profile")]
+        let _reader_timer = self.key.is_some_and(|k| k.terrain != key.terrain).then(|| {
+            let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::Beacons);
+            t.whole();
+            t
+        });
         self.key = Some(key);
         let (list, scent, sources) = Beacons::build_sourced(view, fv, nectar_full);
         self.set_built(list, scent, sources);

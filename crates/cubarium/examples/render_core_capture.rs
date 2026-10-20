@@ -129,6 +129,8 @@ impl Angle {
 const FIXED: CoreLook = CoreLook {
     edges: EdgeRules::Fixed,
     stamped: true,
+    // The free-cam study's interim: the stamped animals in the cells, no plant or animal pass.
+    life: false,
     haze: true,
     aa: Antialias::Adaptive {
         threshold: cubarium_gpu::wgpu_backend::render_core::DEFAULT_THRESHOLD,
@@ -172,6 +174,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
+        plants: med(&|t| t.plants),
+        figures: med(&|t| t.figures),
         atmos: med(&|t| t.atmos),
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),

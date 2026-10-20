@@ -1127,10 +1127,26 @@ impl VoxelRenderer {
         let slot = self.last_done?;
         Some((&self.world_layout, &self.world_groups[slot][0]))
     }
+    /// The world inputs' layout, from construction on (no frame needed): what the render
+    /// core's pipelines are compiled against ahead of its first frame.
+    pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.world_layout
+    }
     /// The voxel cells (`rgba8uint`, one texel a voxel, x round the ring), which the render
     /// core's brick hierarchy is built from.
     pub fn volume_view(&self) -> &wgpu::TextureView {
         &self.world[0].view
+    }
+    /// RC-LIFE: what the render core's animal and plant passes draw from: the figures this
+    /// frame draws, the figure pass (its model cells), and the plant pass, if any.
+    pub(crate) fn life_inputs(
+        &self,
+    ) -> (
+        &crate::figures::FigureFrame,
+        &Figures,
+        Option<&super::geometry::Plants>,
+    ) {
+        (&self.figure_frame, &self.figures, self.plants.as_ref())
     }
     pub fn params(&self) -> VoxelParams {
         self.params

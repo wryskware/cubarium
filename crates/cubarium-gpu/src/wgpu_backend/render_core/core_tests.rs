@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use super::camera::{CoreCamera, CoreView, PITCH_MAX, PITCH_MIN, Vec3, ZOOM_MAX, ZOOM_MIN};
-use super::{Antialias, CoreLook, RenderCore, TileBox};
+use super::{Antialias, CoreLook, HazeRule, RenderCore, SkyLook, TileBox};
 use crate::target::Headless;
 use crate::voxel::{
     PART_ANIMAL_INTERIM, PART_CROWN, PART_CROWN_HEART, PART_FLOOR_MARK, PART_LOG, PART_SPROUT,
@@ -314,8 +314,13 @@ impl Rig {
         self.r.force_look_for_test(crate::weather::noon(&p));
         self.target.draw(&self.gpu, &mut self.r, ()).expect("walk frame");
     }
+    /// The core alone: these tests read the core's own picture, so the sky passes (on by
+    /// default since RC-SKY, with their own tests) stay off, and haze keeps the rule the
+    /// fixtures were built on (today's, by world z; RC-SKY's by-distance rule thins the grain).
     fn core(&self) -> RenderCore {
-        RenderCore::new(&self.gpu, &self.r).expect("render core")
+        let mut core = RenderCore::new(&self.gpu, &self.r).expect("render core");
+        core.set_sky(SkyLook { on: false, haze: HazeRule::WorldZ, ..SkyLook::default() });
+        core
     }
     fn shot(&self, core: &mut RenderCore, view: &CoreView, look: CoreLook) -> Shot {
         let (rgba, _) = core.render(&self.gpu, &self.r, view, look, PIC).expect("core frame");
@@ -841,6 +846,61 @@ fn lidded(lid: bool) -> Scene {
     s
 }
 
+/// The sky plane the packer stages for `scene`'s solids (`light::sky_plane` in `cubarium`,
+/// from `VoxelView::sky_visibility`'s definition in `cubarium-voxel/src/world.rs`): a solid
+/// cell 0; an air cell whose foot (the cell under it, or itself on the floor row) is at or
+/// above the highest solid 255; else its foot's 17-ray fan (`RAY_FAN`: the zenith, weight 1;
+/// eight azimuths every 45 degrees at 60 degrees up, weight sin 60; eight at 30 degrees up,
+/// weight sin 30) from the foot's top face centre, each ray marched in quarter voxels until
+/// it leaves the world (y >= height, z outside the strip) or meets a solid (x round the ring),
+/// the open weight's share times 255, rounded.
+fn fan_sky_plane(scene: &Scene) -> Vec<u8> {
+    let solid = |x: i64, y: u32, z: u32| scene.cells[idx(x.rem_euclid(i64::from(W)) as u32, y, z)].material() != 0;
+    let top = (0..H).rev().find(|&y| (0..D).any(|z| (0..W).any(|x| solid(i64::from(x), y, z))));
+    let (s60, c60) = (0.866_025_403_784_438_6f64, 0.5f64);
+    let diag = 0.353_553_390_593_273_8f64;
+    let unit = [(1.0, 0.0), (diag / c60, diag / c60), (0.0, 1.0), (-diag / c60, diag / c60), (-1.0, 0.0), (-diag / c60, -diag / c60), (0.0, -1.0), (diag / c60, -diag / c60)];
+    let mut fan = vec![(0.0f64, 1.0f64, 0.0f64, 1.0f64)];
+    for (h, e, w) in [(c60, s60, s60), (s60, c60, c60)] {
+        for (ux, uz) in unit {
+            fan.push((ux * h, e, uz * h, w));
+        }
+    }
+    let escapes = |o: (f64, f64, f64), d: (f64, f64, f64, f64)| {
+        for k in 1..=(8 * u64::from(H) + 8 * u64::from(D) + 16) {
+            let t = 0.25 * k as f64;
+            let (px, py, pz) = (o.0 + d.0 * t, o.1 + d.1 * t, o.2 + d.2 * t);
+            if py >= f64::from(H) || pz < 0.0 || pz >= f64::from(D) {
+                return true;
+            }
+            if solid(px.floor() as i64, py.floor() as u32, pz.floor() as u32) {
+                return false;
+            }
+        }
+        false
+    };
+    let mut plane = vec![0u8; (W * H * D) as usize];
+    for z in 0..D {
+        for y in 0..H {
+            for x in 0..W {
+                if solid(i64::from(x), y, z) {
+                    continue;
+                }
+                let foot = y.saturating_sub(1);
+                plane[idx(x, y, z)] = if top.is_none_or(|t| foot >= t) {
+                    255
+                } else {
+                    let o = (f64::from(x) + 0.5, f64::from(foot + 1), f64::from(z) + 0.5);
+                    let total: f64 = fan.iter().map(|r| r.3).sum();
+                    let open: f64 = fan.iter().filter(|&&r| escapes(o, r)).map(|r| r.3).sum();
+                    ((open / total).clamp(0.0, 1.0) * 255.0).round() as u8
+                };
+            }
+        }
+    }
+    plane
+}
+
 fn slicer_views() -> Vec<CoreView> {
     vec![
         CoreCamera::perspective([20.0, 3.0, 12.0], 30.0, 50.0, 40.0, 50.0).view(PIC),
@@ -889,39 +949,40 @@ fn the_slicer_makes_everything_above_its_level_air() {
     rig.no_errors();
 }
 
-/// The same for the sky light, with the sky plane staged as the packer stages it: under a
-/// lid over everything an open cell sees (nearly) no sky. Cut away, the lid is air, so the
-/// floor under it should take the open sky's light, as the world without a lid does.
+/// The same for the sky light, with the sky plane staged as the packer stages it
+/// ([`fan_sky_plane`]): under a lid over everything an open cell sees (nearly) no sky. Cut
+/// away, the lid is air, so the floor under it takes the open sky's light, as the world
+/// without a lid (and its own plane) does: the cut adds back the fan's share only the cut
+/// terrain blocked.
 ///
-/// DEFECT (RC-TESTS, 2026-10-20): `rcSky` opens the sky only for an open cell at or above
-/// the cut (`o.y >= TOP`); an open cell below it reads the staged sky plane, which the packer
-/// computed with the lid in place. So a cut leaves everything under a cut roof sky-dark: the
-/// slicer is air to rays, sun and AO but not to the sky light. Minimal repro: this test.
+/// History: RC-TESTS found the cut left everything under a cut roof sky-dark (DEFECT); RC-FIX
+/// added the fan share back (`rcSkyCut`); this fixture first staged the lidless plane as 255
+/// in every air cell, which no fan gives beside the pillars, and now stages the fan's plane.
 #[test]
-#[ignore = "DEFECT: the slicer does not open the staged sky plane under a cut roof"]
 fn the_slicer_makes_everything_above_its_level_air_to_the_sky_light() {
     let Some(mut rig) = rig() else { return };
-    let mut lid = lidded(true);
-    for z in 0..D {
-        for y in 2..6 {
-            for x in 0..W {
-                if lid.sky[idx(x, y, z)] == 255 {
-                    lid.sky[idx(x, y, z)] = 0;
-                }
-            }
-        }
-    }
+    let staged = |lid: bool| {
+        let mut s = lidded(lid);
+        s.sky = fan_sky_plane(&s);
+        s
+    };
+    let lid = staged(true);
+    // The fixture's lid is a roof: the floor under it, away from the strip's edges, sees
+    // (nearly) no sky in its plane.
+    assert!(lid.sky[idx(20, 2, 6)] < 40 && staged(false).sky[idx(20, 2, 6)] > 200, "the lid shades the plane");
     let down = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
     rig.load(&lid);
     let mut core = rig.core();
     let cut = rig.shot(&mut core, &sliced(&down, Some(5)), plain());
-    rig.load(&lidded(false));
+    let open_world = staged(false);
+    rig.load(&open_world);
     core.rebuild_bricks(&rig.gpu).unwrap();
     let open = rig.shot(&mut core, &sliced(&down, Some(5)), plain());
     // The plane matters: the lidless world with its plane dark is not the same picture.
-    let mut dark = lidded(false);
+    let mut dark = open_world.clone();
     for (i, v) in dark.sky.iter_mut().enumerate() {
-        if *v == 255 && (i / W as usize) % H as usize >= 2 && (i / W as usize) % H as usize <= 5 {
+        let y = (i / W as usize) % H as usize;
+        if *v > 0 && (2..=5).contains(&y) {
             *v = 0;
         }
     }
@@ -1208,9 +1269,9 @@ fn the_walk_its_figures_and_the_core_share_the_world_inputs() {
 /// 7 and 8 steps off the 3x3 reference: their outer samples meet cell (16, 6, 0) at depth
 /// 67.4, while the clamped neighbourhood's nearest centre hit is 79.8 (so the walks start at
 /// about 77.8). Walking from the camera (`REFINE_MARGIN` 1e9) puts every refined pixel of
-/// this view within one step. Minimal repro: this test.
+/// this view within one step. Minimal repro: this test. Fixed (RC-FIX): a pixel whose
+/// neighbourhood is clamped walks from the camera.
 #[test]
-#[ignore = "DEFECT: a refined pixel on the picture's border can miss a near surface the 3x3 reference shows"]
 fn a_refined_pixel_on_the_picture_border_matches_the_3x3_reference() {
     let Some(mut rig) = rig() else { return };
     rig.load(&sparse());
@@ -1229,3 +1290,6 @@ fn a_refined_pixel_on_the_picture_border_matches_the_3x3_reference() {
 }
 
 
+
+#[path = "sky_tests.rs"]
+mod sky_tests;

@@ -475,6 +475,10 @@ impl Figures {
     pub fn voxels(&self) -> usize {
         self.models.len()
     }
+    /// RC-LIFE: the append-only model cells every slot shares, for the render core's pass.
+    pub(crate) fn models_buffer(&self) -> &wgpu::Buffer {
+        &self.buffers[0][0]
+    }
     pub fn atlas_stats(&self) -> FigureAtlasStats {
         self.stats
     }
@@ -949,6 +953,18 @@ impl Plants {
     }
     pub fn drawing(&self) -> bool {
         !self.drawn.cells.is_empty()
+    }
+    /// RC-LIFE: the last prepared slot's cells and tips, how many cells it draws, its layer
+    /// samples a pixel axis, the seconds since the list's epoch and a voxel's grow time.
+    pub(crate) fn core_inputs(&self) -> Option<(&wgpu::BindGroup, u32, u32, f32, f32)> {
+        let n = self.drawn.cells.len().min(plants::MAX_PLANT_CELLS) as u32;
+        Some((
+            self.data.as_ref()?,
+            n,
+            self.aa,
+            (self.seconds - self.drawn.epoch) as f32,
+            self.motion.grow_s,
+        ))
     }
     fn push(&self, (s, rise, base): (u32, u32, i32), view_x: i32, cord_reach: f32) -> PlantPush {
         PlantPush {

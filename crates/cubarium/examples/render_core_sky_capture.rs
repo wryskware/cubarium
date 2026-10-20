@@ -168,6 +168,8 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, cam: &CoreCamera, look: Sk
         refine_water: med(&|t| t.refine_water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
+        plants: med(&|t| t.plants),
+        figures: med(&|t| t.figures),
         atmos: med(&|t| t.atmos),
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),

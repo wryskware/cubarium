@@ -2153,6 +2153,11 @@ mod fog_occlude_tests;
 #[path = "still_pipelines_tests.rs"]
 mod still_pipelines_tests;
 
+/// RCG-TESTS: the free camera's hooks (upload-only frames, the surface texel) on a device.
+#[cfg(test)]
+#[path = "rcg_gpu_tests.rs"]
+mod rcg_gpu_tests;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

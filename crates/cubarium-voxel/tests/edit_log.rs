@@ -211,7 +211,7 @@ fn a_write_that_keeps_solidity_keeps_the_solid_version() {
     );
 }
 
-/// `repair_isolated` logs one entry per pocket it fills, after the carves that made them, and
+/// `repair_isolated` logs one entry per pocket it fills, as one batch (one solid version), after the carves that made them, and
 /// leaves air the sky reaches alone. Catches the repair path not logging, logging once per
 /// call instead of per cell, logging a cell it did not fill, and a second repair logging again.
 #[test]
@@ -259,8 +259,8 @@ fn repair_isolated_logs_each_filled_pocket() {
     assert_eq!(filled, pockets.len(), "three pocket cells filled");
     assert_eq!(
         world.solid_version(),
-        v1 + pockets.len() as u64,
-        "one solid version per filled cell"
+        v1 + 1,
+        "the repair is one batch: one solid version (TERRAIN-EDITS)"
     );
     assert_eq!(
         world.terrain_version(),
@@ -291,7 +291,7 @@ fn repair_isolated_logs_each_filled_pocket() {
     );
     assert_eq!(
         world.solid_version(),
-        v1 + 3,
+        v1 + 1,
         "a repair that fills nothing logs nothing"
     );
 }

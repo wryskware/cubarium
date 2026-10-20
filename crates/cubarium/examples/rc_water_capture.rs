@@ -144,6 +144,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         bloom: med(&|t| t.bloom),
         resolve: med(&|t| t.resolve),
         refined: all.first().map_or(0, |t| t.refined),
+        ..CoreTimes::default()
     })
 }
 

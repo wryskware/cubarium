@@ -568,7 +568,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         use cubarium_gpu::wgpu_backend::render_core::RenderCore;
         let version = Some(self.renderer.content_version());
         match &mut self.core {
-            None => self.core = Some((RenderCore::new(&self.gpu, &self.renderer)?, version)),
+            None => {
+                // Pipelines compiled ahead (`super::warm`, RCG-WARM) when there are some for
+                // this world; otherwise compiled here, on the calling thread.
+                let core = match warm::core_for(&self.renderer) {
+                    warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
+                    _ => RenderCore::new(&self.gpu, &self.renderer)?,
+                };
+                self.core = Some((core, version));
+            }
             Some((core, built)) if *built != version => {
                 match dirty {
                     Some(tiles) => core.update_tiles(&self.gpu, tiles)?,
@@ -580,6 +588,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let (core, _) = self.core.as_mut().unwrap();
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// Whether this sink's render core is built (its first free frame has been drawn).
+    pub fn core_built(&self) -> bool {
+        self.core.is_some()
     }
 
     /// The device and the renderer, for a pass over the same world inputs: the render core

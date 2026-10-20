@@ -15,7 +15,7 @@
 //! - clears and re-lays the bodies, both flavours side by side in their own bits: the v2
 //!   cone's one cell per body and the predation occupancy's bodies with volume.
 //!
-//! A stage with too many dirty columns, a moved terrain or shape, or no current reach index
+//! A stage with too many dirty columns, another world or shape, or no current reach index
 //! in the plant layer rebuilds everything, on the compute pool. Every reading through a
 //! [`LiveView`] equals the reading of [`super::build_occupancy_as`] on the same state (the
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
@@ -422,8 +422,17 @@ impl LiveGrid {
     ) {
         let c = view.config;
         let density = fauna.config.cue.pool_bulk_density;
+        // The grid lays stands, ground pools and bodies and reads no terrain (`lay_disc_in`,
+        // `Band::lay_pool_runs`, `build_occupancy_as` alike), so a terrain edit dirties none
+        // of it (TERRAIN-EDITS): it is keyed on the world, not its terrain version. What an
+        // edit does to the plants (a stand pruned, a pool moved) reaches it as the stand and
+        // ground changes it already patches.
+        #[cfg(feature = "profile")]
+        let before_arm = if cubarium_voxel::profile::record_off() { view.terrain_version } else { 0 };
+        #[cfg(not(feature = "profile"))]
+        let before_arm = 0u64;
         let shape = (
-            view.terrain_version,
+            view.terrain_cache_key().map_or(u64::MAX, |k| k.0) ^ before_arm.rotate_left(32),
             c.width,
             c.height,
             c.depth,
@@ -433,6 +442,12 @@ impl LiveGrid {
         #[cfg(feature = "profile")]
         let mut tm = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindowRead);
         if !self.built || self.shape != shape || !self.patch(view, fv, density, threads) {
+            #[cfg(feature = "profile")]
+            let _reader_timer = (self.built && self.shape.0 != shape.0).then(|| {
+                let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::LiveGrid);
+                t.whole();
+                t
+            });
             self.rebuild(view, fv, density, threads);
             self.shape = shape;
             self.built = true;

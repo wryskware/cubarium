@@ -138,7 +138,8 @@ impl FreeRig {
 /// whose highest solid level is `top`: a first step down from showing everything cuts the
 /// highest solid level, and stepping up past it shows everything again.
 pub fn step_slice(slice: Option<i32>, steps: i32, top: i32) -> Option<i32> {
-    let from = slice.unwrap_or(top);
+    // A cut above the top (set directly, or the world's top fell) steps from the top.
+    let from = slice.unwrap_or(top).min(top);
     let next = from + steps;
     if next >= top { None } else { Some(next.max(0)) }
 }

@@ -1,0 +1,1441 @@
+//! MESH-BAKEOFF (Wrysk, 2026-10-20): the free camera's picture from chunk meshes instead of
+//! rays, beside the render core ([`super::render_core`]), for a bake-off. The walk and the
+//! core are untouched; this reads the same world inputs and the core's bricks.
+//!
+//! - **Meshes** ([`mesher`]): greedy-merged faces per 16^3 chunk, all six sides, the ring
+//!   wrapped in x, built on the CPU from the voxel volume read back once; a dig or a
+//!   [`TileBox`] remeshes only the chunks it touches. One vertex pool (Float32x3 positions,
+//!   and a face index a vertex beside them), one shared u16 quad index pattern, one slot a
+//!   chunk: a per-chunk BLAS for the ray-tracing follow-on is a slot over that index buffer.
+//! - **Raster** (`shaders/mesh_raster.wgsl`): the visible chunk columns of each ring lap
+//!   (frustum-culled on the CPU) in one multi-draw-indirect a lap, 1, 4 or 8 samples a
+//!   pixel, each sample storing the face texel it met.
+//! - **Shade** (`shaders/mesh_shade.wgsl`, compute): every distinct texel of a pixel's
+//!   samples shaded once with the core's own functions (sun march, AO, sky light, edge rules,
+//!   grain, haze), averaged by coverage into the final colour; the texel most samples met
+//!   fills the core's other outputs (centre colour, view depth, surface, motion).
+//! - **Slicer**: faces of cells at or above the visible top are dropped in the fragment
+//!   shader, and the cut tops are a mesh of their own, rebuilt when the level changes.
+//!
+//! The core's stamped plant and animal cells are not meshed (the plant and animal passes
+//! replace them); compare against the core with `CoreLook::stamped` off.
+#![forbid(unsafe_code)]
+
+pub mod mesher;
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+
+use super::Gpu;
+use super::render_core::{CoreLook, CoreView, EdgeRules, Mat4, TileBox};
+use super::shader::Specialization;
+use super::voxel::VoxelRenderer;
+use mesher::{CHUNK, ChunkMesh, Solid};
+
+/// Quads a draw can hold: the shared index pattern is u16.
+const MAX_QUADS: u32 = 16384;
+const LAP_STRIDE: u64 = 256;
+/// Ring laps drawn, either side of the first.
+const LAPS: i32 = 16;
+const CAM_BYTES: u64 = 7 * 16 + 64 + 16;
+const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
+const SHADE: &str = include_str!("../../shaders/mesh_shade.wgsl");
+const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Slot {
+    /// First vertex in the pool.
+    base: u32,
+    /// Quads the slot holds.
+    cap: u32,
+    quads: u32,
+}
+
+/// GPU time of each pass, ms, and what was drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshTimes {
+    pub raster: f64,
+    /// Every pixel's main texel.
+    pub shade: f64,
+    /// The listed pixels' other texels, and the motion output.
+    pub extra: f64,
+    /// Pixels whose samples met more than one terrain texel.
+    pub listed: u32,
+    pub resolve: f64,
+    /// Indirect draws issued (all laps), quads in them, and the CPU time of the culling.
+    pub draws: u32,
+    pub quads: u64,
+    pub cull_ms: f64,
+}
+
+impl MeshTimes {
+    /// Everything but the readback resolve, as `CoreTimes::core`.
+    pub fn total(&self) -> f64 {
+        self.raster + self.shade + self.extra
+    }
+}
+
+/// What the meshes hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshStats {
+    pub chunks: usize,
+    pub nonempty: usize,
+    pub quads: u64,
+    /// Bytes of vertices in use, and the pool's size.
+    pub vertex_bytes: u64,
+    pub pool_bytes: u64,
+    pub index_bytes: u64,
+    /// The CPU copy of which cells are terrain.
+    pub cpu_bytes: u64,
+}
+
+/// One remesh: chunks meshed, quads written, CPU time to mesh and to upload (write and wait).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Remesh {
+    pub chunks: usize,
+    pub quads: u64,
+    pub mesh_ms: f64,
+    pub upload_ms: f64,
+    /// Chunks that outgrew their slot and moved to the pool's end.
+    pub moved: usize,
+}
+
+struct Image {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+struct Targets {
+    size: (u32, u32),
+    samples: u32,
+    vis: Image,
+    depth: Image,
+    colour: Image,
+    final_: Image,
+    depth_out: Image,
+    surface: Image,
+    motion: Image,
+    srgb: Image,
+    out_group: wgpu::BindGroup,
+    extra_group: wgpu::BindGroup,
+    list: wgpu::Buffer,
+    motion_group: wgpu::BindGroup,
+    resolve_group: wgpu::BindGroup,
+}
+
+struct Cap {
+    top: u32,
+    positions: Option<wgpu::Buffer>,
+    faces: Option<wgpu::Buffer>,
+    quads: u32,
+}
+
+pub struct MeshCore {
+    world: [u32; 3],
+    solid: Solid,
+    slots: Vec<Slot>,
+    positions: wgpu::Buffer,
+    faces: wgpu::Buffer,
+    /// Vertices the pool holds, and the first free one.
+    capacity: u32,
+    used: u32,
+    quad_index: wgpu::Buffer,
+    indirect: wgpu::Buffer,
+    indirect_cap: u64,
+    laps_group: wgpu::BindGroup,
+    raster_cam: wgpu::Buffer,
+    raster_group: wgpu::BindGroup,
+    raster_layout: wgpu::PipelineLayout,
+    raster_module: wgpu::ShaderModule,
+    rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
+    shade_modules: [wgpu::ShaderModule; 2],
+    constants: Vec<(String, f64)>,
+    shades: HashMap<(bool, bool, bool), wgpu::ComputePipeline>,
+    out_layouts: [wgpu::BindGroupLayout; 2],
+    extra_layouts: [wgpu::BindGroupLayout; 2],
+    head_read: wgpu::Buffer,
+    motion_layout: wgpu::BindGroupLayout,
+    motion: wgpu::ComputePipeline,
+    cam_layout: wgpu::BindGroupLayout,
+    cam_buffer: wgpu::Buffer,
+    cam_group: wgpu::BindGroup,
+    resolve: wgpu::RenderPipeline,
+    resolve_layout: wgpu::BindGroupLayout,
+    targets: Option<Targets>,
+    cap: Option<Cap>,
+    timing: super::timing::Timing,
+    prev_view_proj: Option<Mat4>,
+    /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
+    pub build_ms: f64,
+    pub mesh_ms: f64,
+}
+
+fn entry(binding: u32, ty: wgpu::BindingType, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    }
+}
+fn texture(sample_type: wgpu::TextureSampleType, multisampled: bool, dim: wgpu::TextureViewDimension) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type,
+        view_dimension: dim,
+        multisampled,
+    }
+}
+fn storage(format: wgpu::TextureFormat) -> wgpu::BindingType {
+    wgpu::BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format,
+        view_dimension: wgpu::TextureViewDimension::D2,
+    }
+}
+fn uniform(dynamic: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: dynamic,
+        min_binding_size: None,
+    }
+}
+fn layout(gpu: &Gpu, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
+    gpu.device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+}
+fn group(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, resources: &[(u32, wgpu::BindingResource<'_>)]) -> wgpu::BindGroup {
+    let entries: Vec<_> = resources
+        .iter()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    gpu.bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &entries,
+    })
+}
+fn image(gpu: &Gpu, label: &str, size: (u32, u32), samples: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Image {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    Image { texture, view }
+}
+fn vertex_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.max(16),
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
+    gpu.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: Some(std::time::Duration::from_secs(60)),
+    })?;
+    Ok(())
+}
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1e3
+}
+
+/// Read a box of the `rgba8uint` voxel volume back: its bytes and the bytes a row.
+fn read_volume(gpu: &Gpu, texture: &wgpu::Texture, origin: [u32; 3], extent: [u32; 3]) -> Result<(Vec<u8>, usize)> {
+    let row = (u64::from(extent[0]) * 4).next_multiple_of(256);
+    let size = row * u64::from(extent[1]) * u64::from(extent[2]);
+    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("mesh volume readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.encoder("mesh volume readback");
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: origin[0],
+                y: origin[1],
+                z: origin[2],
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row as u32),
+                rows_per_image: Some(extent[1]),
+            },
+        },
+        wgpu::Extent3d {
+            width: extent[0],
+            height: extent[1],
+            depth_or_array_layers: extent[2],
+        },
+    );
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    wait(gpu, submission)?;
+    let bytes = slice
+        .get_mapped_range()
+        .map_err(|e| anyhow::anyhow!("volume readback: {e:?}"))?
+        .to_vec();
+    buffer.unmap();
+    Ok((bytes, row as usize))
+}
+
+/// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
+fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let mut all_out = 0b11_1111u32;
+    for i in 0..8 {
+        let p = [
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        ];
+        let c = super::render_core::camera::transform(vp, p, 1.0);
+        let mut out = 0u32;
+        out |= u32::from(c[0] < -c[3]);
+        out |= u32::from(c[0] > c[3]) << 1;
+        out |= u32::from(c[1] < -c[3]) << 2;
+        out |= u32::from(c[1] > c[3]) << 3;
+        out |= u32::from(c[2] < 0.0) << 4;
+        out |= u32::from(c[2] > c[3]) << 5;
+        all_out &= out;
+        if all_out == 0 {
+            return true;
+        }
+    }
+    all_out == 0
+}
+
+/// Whether a face wound counter-clockwise seen from outside is counter-clockwise on screen:
+/// the screen's x and y axes against the view axis (perspective rays fan by `dir_x` /
+/// `dir_y`, parallel ones step by `origin_x` / `origin_y`).
+fn ccw(view: &CoreView) -> bool {
+    let r = &view.rays;
+    let pick = |a: [f32; 3], b: [f32; 3]| if a.iter().any(|v| *v != 0.0) { a } else { b };
+    let x = pick(r.dir_x, r.origin_x);
+    let y = pick(r.dir_y, r.origin_y);
+    let f = view.forward;
+    let det = x[0] * (y[1] * f[2] - y[2] * f[1]) - x[1] * (y[0] * f[2] - y[2] * f[0]) + x[2] * (y[0] * f[1] - y[1] * f[0]);
+    det > 0.0
+}
+
+impl MeshCore {
+    /// Meshes for `renderer`'s world, which must have finished a frame; `bricks` are the
+    /// render core's ([`super::render_core::RenderCore::bricks`]), which the sun march skips
+    /// empty space over.
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer, bricks: (&wgpu::TextureView, &wgpu::TextureView)) -> Result<Self> {
+        let started = Instant::now();
+        let p = renderer.params();
+        ensure!(p.lit, "the mesh path draws the lit tier, as the core");
+        renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        let world = [p.width, p.height, p.depth];
+        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
+        for samples in [4, 8] {
+            let ok = |f: wgpu::TextureFormat| gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(samples);
+            ensure!(ok(VIS) && ok(DEPTH), "{samples}x multisampling of {VIS:?} / {DEPTH:?} is not supported here");
+        }
+        let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
+        let solid = Solid::from_volume(world, &bytes, row);
+        drop(bytes);
+
+        use wgpu::ShaderStages as St;
+        use wgpu::TextureFormat as F;
+        let cs = St::COMPUTE;
+        let raster_cam_layout = layout(gpu, "mesh raster camera", &[entry(0, uniform(false), St::VERTEX_FRAGMENT)]);
+        let lap_layout = layout(gpu, "mesh lap", &[entry(0, uniform(true), St::VERTEX_FRAGMENT)]);
+        let raster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh raster"),
+            bind_group_layouts: &[Some(&raster_cam_layout), Some(&lap_layout)],
+            immediate_size: 0,
+        });
+        let raster_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh raster"),
+            source: wgpu::ShaderSource::Wgsl(RASTER.into()),
+        });
+        let raster_cam = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh raster camera"),
+            size: 80,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let raster_group = group(gpu, "mesh raster camera", &raster_cam_layout, &[(0, raster_cam.as_entire_binding())]);
+        let laps = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh laps"),
+            size: LAP_STRIDE * (2 * LAPS) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut lap_bytes = vec![0u8; (LAP_STRIDE * (2 * LAPS) as u64) as usize];
+        for i in 0..2 * LAPS {
+            let v = (i - LAPS) as f32;
+            lap_bytes[i as usize * LAP_STRIDE as usize..][..4].copy_from_slice(&v.to_le_bytes());
+        }
+        gpu.queue.write_buffer(&laps, 0, &lap_bytes);
+        let laps_group = group(gpu, "mesh lap", &lap_layout, &[(
+            0,
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &laps,
+                offset: 0,
+                size: wgpu::BufferSize::new(16),
+            }),
+        )]);
+        let quads: Vec<u16> = (0..MAX_QUADS)
+            .flat_map(|q| {
+                let b = (q * 4) as u16;
+                [b, b + 1, b + 2, b, b + 2, b + 3]
+            })
+            .collect();
+        let quad_index = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh quad index"),
+            size: (quads.len() * 2) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&quad_index, 0, bytemuck::cast_slice(&quads));
+
+        // The shade pass: the core's source with this pass appended, once multisampled and
+        // once not (a one-sample visibility image is a plain texture).
+        let core = super::render_core::source()?;
+        let ms_source = format!("{core}\n{SHADE}");
+        let one_source = ms_source
+            .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
+            .replace("i32(textureNumSamples(visTex))", "1");
+        let module = naga::front::wgsl::parse_str(&ms_source)
+            .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
+        let mut spec = Specialization([false; 12]);
+        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
+            spec.0[i] = v != 0;
+        }
+        spec.0[11] = true;
+        let constants = super::shader::constants(&module, spec);
+        let shade_modules = [one_source, ms_source].map(|s| {
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mesh shade"),
+                source: wgpu::ShaderSource::Wgsl(s.into()),
+            })
+        });
+        let cam_layout = layout(gpu, "mesh shade camera", &[
+            entry(0, uniform(false), cs),
+            entry(1, texture(wgpu::TextureSampleType::Uint, false, wgpu::TextureViewDimension::D3), cs),
+            entry(2, texture(wgpu::TextureSampleType::Uint, false, wgpu::TextureViewDimension::D3), cs),
+        ]);
+        let out_layouts = [false, true].map(|ms| {
+            layout(gpu, "mesh shade outputs", &[
+                entry(0, storage(F::Rgba16Float), cs),
+                entry(1, storage(F::R32Float), cs),
+                entry(2, storage(F::Rgba32Uint), cs),
+                entry(5, storage(F::Rgba16Float), cs),
+                entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
+                entry(10, wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                }, cs),
+                entry(11, wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                }, cs),
+            ])
+        });
+        let extra_layouts = [false, true].map(|ms| {
+            layout(gpu, "mesh extra", &[
+                entry(4, wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                }, cs),
+                entry(5, storage(F::Rgba16Float), cs),
+                entry(6, texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2), cs),
+                entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
+                entry(11, wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                }, cs),
+            ])
+        });
+        let motion_layout = layout(gpu, "mesh motion", &[
+            entry(3, storage(F::Rg32Float), cs),
+            entry(9, texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2), cs),
+        ]);
+        let motion = {
+            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mesh motion"),
+                bind_group_layouts: &[None, Some(&cam_layout), Some(&motion_layout)],
+                immediate_size: 0,
+            });
+            let constants: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("mesh motion"),
+                layout: Some(&pl),
+                module: &shade_modules[0],
+                entry_point: Some("motion"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &constants,
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        };
+        let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh shade camera"),
+            size: CAM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cam_group = group(gpu, "mesh shade camera", &cam_layout, &[
+            (0, cam_buffer.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(bricks.0)),
+            (2, wgpu::BindingResource::TextureView(bricks.1)),
+        ]);
+
+        let resolve_layout = layout(gpu, "mesh resolve", &[entry(
+            0,
+            texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
+            St::FRAGMENT,
+        )]);
+        let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh resolve"),
+            source: wgpu::ShaderSource::Wgsl(POST.into()),
+        });
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh resolve"),
+            bind_group_layouts: &[Some(&resolve_layout)],
+            immediate_size: 0,
+        });
+        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh resolve"),
+            layout: Some(&resolve_pl),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post,
+                entry_point: Some("resolve"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: F::Rgba8UnormSrgb,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let indirect_cap = 4096;
+        let indirect = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh draws"),
+            size: indirect_cap * 20,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let chunks = solid.chunk_dims();
+        let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
+        let mut core = Self {
+            world,
+            solid,
+            slots: vec![Slot::default(); n],
+            positions: vertex_buffer(gpu, "mesh positions", 16),
+            faces: vertex_buffer(gpu, "mesh faces", 16),
+            capacity: 0,
+            used: 0,
+            quad_index,
+            indirect,
+            indirect_cap,
+            laps_group,
+            raster_cam,
+            raster_group,
+            raster_layout,
+            raster_module,
+            rasters: HashMap::new(),
+            shade_modules,
+            constants,
+            shades: HashMap::new(),
+            out_layouts,
+            extra_layouts,
+            head_read: gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh extra count"),
+                size: 16,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            motion_layout,
+            motion,
+            cam_layout,
+            cam_buffer,
+            cam_group,
+            resolve,
+            resolve_layout,
+            targets: None,
+            cap: None,
+            timing: super::timing::Timing::default(),
+            prev_view_proj: None,
+            build_ms: 0.0,
+            mesh_ms: 0.0,
+        };
+        core.repack(gpu)?;
+        core.build_ms = ms(started);
+        gpu.check_alive()?;
+        Ok(core)
+    }
+
+    fn chunk_at(&self, i: usize) -> [u32; 3] {
+        let c = self.solid.chunk_dims();
+        let i = i as u32;
+        let cy = i % c[1];
+        let col = i / c[1];
+        [col % c[0], cy, col / c[0]]
+    }
+
+    fn chunk_index(&self, at: [u32; 3]) -> usize {
+        let c = self.solid.chunk_dims();
+        ((at[2] * c[0] + at[0]) * c[1] + at[1]) as usize
+    }
+
+    /// Mesh `chunks` over the threads available.
+    fn mesh(&self, chunks: &[usize]) -> Vec<ChunkMesh> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+        if chunks.len() < 8 || threads == 1 {
+            return chunks.iter().map(|&i| mesher::mesh_chunk(&self.solid, self.chunk_at(i))).collect();
+        }
+        let per = chunks.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunks
+                .chunks(per)
+                .map(|part| s.spawn(move || part.iter().map(|&i| mesher::mesh_chunk(&self.solid, self.chunk_at(i))).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("mesher thread")).collect()
+        })
+    }
+
+    /// Mesh every chunk and lay the pool out afresh, a quarter spare.
+    fn repack(&mut self, gpu: &Gpu) -> Result<()> {
+        let all: Vec<usize> = (0..self.slots.len()).collect();
+        let t = Instant::now();
+        let meshes = self.mesh(&all);
+        self.mesh_ms = ms(t);
+        let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
+        let capacity = (total + total / 4 + 4 * u64::from(MAX_QUADS)) as u32;
+        self.positions = vertex_buffer(gpu, "mesh positions", u64::from(capacity) * 12);
+        self.faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
+        self.capacity = capacity;
+        self.used = 0;
+        for (i, m) in meshes.iter().enumerate() {
+            let quads = m.quads() as u32;
+            ensure!(quads <= MAX_QUADS, "chunk {i} has {quads} quads, over {MAX_QUADS}");
+            self.slots[i] = Slot {
+                base: self.used,
+                cap: quads,
+                quads,
+            };
+            self.write(gpu, self.used, m);
+            self.used += quads * 4;
+        }
+        Ok(())
+    }
+
+    fn write(&self, gpu: &Gpu, base: u32, m: &ChunkMesh) {
+        if m.positions.is_empty() {
+            return;
+        }
+        gpu.queue.write_buffer(&self.positions, u64::from(base) * 12, bytemuck::cast_slice(&m.positions));
+        gpu.queue.write_buffer(&self.faces, u64::from(base) * 4, bytemuck::cast_slice(&m.faces));
+    }
+
+    /// Remesh `chunks` and upload them; a chunk that outgrows its slot moves to the pool's
+    /// end (a full repack when the pool is full).
+    pub fn remesh(&mut self, gpu: &Gpu, chunks: &[usize]) -> Result<Remesh> {
+        let t = Instant::now();
+        let meshes = self.mesh(chunks);
+        let mesh_ms = ms(t);
+        let t = Instant::now();
+        let mut out = Remesh {
+            chunks: chunks.len(),
+            mesh_ms,
+            ..Default::default()
+        };
+        for (&i, m) in chunks.iter().zip(&meshes) {
+            let quads = m.quads() as u32;
+            ensure!(quads <= MAX_QUADS, "chunk {i} has {quads} quads, over {MAX_QUADS}");
+            out.quads += u64::from(quads);
+            let slot = &mut self.slots[i];
+            if quads <= slot.cap {
+                slot.quads = quads;
+                let base = slot.base;
+                self.write(gpu, base, m);
+                continue;
+            }
+            let cap = quads + quads / 4 + 16;
+            if self.used + cap * 4 > self.capacity {
+                self.repack(gpu)?;
+                out.moved = chunks.len();
+                break;
+            }
+            *slot = Slot {
+                base: self.used,
+                cap,
+                quads,
+            };
+            self.used += cap * 4;
+            out.moved += 1;
+            let base = slot.base;
+            self.write(gpu, base, m);
+        }
+        let submission = gpu.queue.submit([]);
+        wait(gpu, submission)?;
+        out.upload_ms = ms(t);
+        self.cap = None;
+        Ok(out)
+    }
+
+    /// The chunks a change to `cell` can alter: its own, and the neighbours whose faces it
+    /// borders.
+    pub fn chunks_touching(&self, cell: [u32; 3]) -> Vec<usize> {
+        let c = self.solid.chunk_dims();
+        let mut out = Vec::new();
+        let span = |v: u32, n: u32, wrap: bool| -> Vec<u32> {
+            let k = v / CHUNK;
+            let mut s = vec![k];
+            if v % CHUNK == 0 {
+                if k > 0 {
+                    s.push(k - 1);
+                } else if wrap {
+                    s.push(n - 1);
+                }
+            }
+            if v % CHUNK == CHUNK - 1 || v + 1 == n * CHUNK {
+                if k + 1 < n {
+                    s.push(k + 1);
+                } else if wrap {
+                    s.push(0);
+                }
+            }
+            s
+        };
+        for x in span(cell[0], c[0], true) {
+            for y in span(cell[1], c[1], false) {
+                for z in span(cell[2], c[2], false) {
+                    let i = self.chunk_index([x, y, z]);
+                    if !out.contains(&i) {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Set one cell terrain or open in the meshes' copy (not the renderer's volume) and
+    /// remesh what it touches: a dig's cost.
+    pub fn dig(&mut self, gpu: &Gpu, cell: [u32; 3], solid: bool) -> Result<Remesh> {
+        self.solid.set(cell[0], cell[1], cell[2], solid);
+        let chunks = self.chunks_touching(cell);
+        self.remesh(gpu, &chunks)
+    }
+
+    /// Whether a cell is terrain in the meshes' copy.
+    pub fn solid(&self, x: i32, y: i32, z: i32) -> bool {
+        self.solid.get(x, y, z)
+    }
+
+    /// The render core's dirty list: read `tiles` (every level) back from the renderer's
+    /// volume, after their cells were uploaded, and remesh the chunks they and their borders
+    /// touch.
+    pub fn update_tiles(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, tiles: &[TileBox]) -> Result<Remesh> {
+        let [w, h, d] = self.world;
+        let mut chunks = Vec::new();
+        for tile in tiles {
+            let (z0, z1) = (tile.z.start.min(d), tile.z.end.min(d));
+            if z0 >= z1 || tile.x.start >= tile.x.end {
+                continue;
+            }
+            let x0 = tile.x.start % w;
+            let len = (tile.x.end - tile.x.start).min(w);
+            let mut spans = vec![(x0, (x0 + len).min(w))];
+            if x0 + len > w {
+                spans.push((0, x0 + len - w));
+            }
+            for (a, b) in spans {
+                let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [a, 0, z0], [b - a, h, z1 - z0])?;
+                self.solid.load_region([a, 0, z0], [b - a, h, z1 - z0], &bytes, row);
+                // One cell past each side: a neighbour's face may now show or hide.
+                let cd = self.solid.chunk_dims();
+                let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
+                let zs: Vec<u32> = (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect();
+                for &x in &xs {
+                    for &z in &zs {
+                        for y in 0..cd[1] {
+                            let i = self.chunk_index([x, y, z]);
+                            if !chunks.contains(&i) {
+                                chunks.push(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.remesh(gpu, &chunks)
+    }
+
+    pub fn stats(&self) -> MeshStats {
+        let quads: u64 = self.slots.iter().map(|s| u64::from(s.quads)).sum();
+        MeshStats {
+            chunks: self.slots.len(),
+            nonempty: self.slots.iter().filter(|s| s.quads > 0).count(),
+            quads,
+            vertex_bytes: quads * 4 * 16,
+            pool_bytes: u64::from(self.capacity) * 16,
+            index_bytes: u64::from(MAX_QUADS) * 12,
+            cpu_bytes: u64::from(self.world[0]) * u64::from(self.world[1]) * u64::from(self.world[2]),
+        }
+    }
+
+    /// Forget last frame's view: the next frame's motion is zero.
+    pub fn reset_history(&mut self) {
+        self.prev_view_proj = None;
+    }
+
+    fn raster(&mut self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool) -> &wgpu::RenderPipeline {
+        let layout = &self.raster_layout;
+        let module = &self.raster_module;
+        self.rasters.entry((samples, ccw, sliced)).or_insert_with(|| {
+            let constants = [("SLICED", if sliced { 1.0 } else { 0.0 })];
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mesh raster"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 12,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &[wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x3,
+                                offset: 0,
+                                shader_location: 0,
+                            }],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 4,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &[wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Uint32,
+                                offset: 0,
+                                shader_location: 1,
+                            }],
+                        }),
+                    ],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: VIS,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: if ccw { wgpu::FrontFace::Ccw } else { wgpu::FrontFace::Cw },
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+    }
+
+    fn shade(&mut self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, ms: bool, shadows: bool, extra: bool) -> &wgpu::ComputePipeline {
+        let modules = &self.shade_modules;
+        let outs = if extra { &self.extra_layouts } else { &self.out_layouts };
+        let layouts = (&self.cam_layout, &outs[usize::from(ms)]);
+        let constants = &self.constants;
+        self.shades.entry((ms, shadows, extra)).or_insert_with(|| {
+            let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mesh shade"),
+                bind_group_layouts: &[Some(world_layout), Some(layouts.0), Some(layouts.1)],
+                immediate_size: 0,
+            });
+            let constants: Vec<(&str, f64)> = constants
+                .iter()
+                .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
+                .collect();
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("mesh shade"),
+                layout: Some(&layout),
+                module: &modules[usize::from(ms)],
+                entry_point: Some(if extra { "extra" } else { "shade" }),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &constants,
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        })
+    }
+
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.samples == samples) {
+            return;
+        }
+        use wgpu::TextureFormat as F;
+        use wgpu::TextureUsages as U;
+        let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
+        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
+        let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
+        let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
+        let depth_out = image(gpu, "mesh view depth", size, 1, F::R32Float, rw);
+        let surface = image(gpu, "mesh surface", size, 1, F::Rgba32Uint, rw);
+        let motion = image(gpu, "mesh motion", size, 1, F::Rg32Float, rw);
+        let srgb = image(gpu, "mesh srgb", size, 1, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        fn tv(i: &Image) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::TextureView(&i.view)
+        }
+        let keys = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh main texels"),
+            size: 8 * u64::from(size.0) * u64::from(size.1),
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let list = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh extra list"),
+            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let out_group = group(gpu, "mesh shade outputs", &self.out_layouts[usize::from(samples > 1)], &[
+            (0, tv(&colour)),
+            (1, tv(&depth_out)),
+            (2, tv(&surface)),
+            (5, tv(&final_)),
+            (8, tv(&vis)),
+            (10, list.as_entire_binding()),
+            (11, keys.as_entire_binding()),
+        ]);
+        let extra_group = group(gpu, "mesh extra", &self.extra_layouts[usize::from(samples > 1)], &[
+            (4, list.as_entire_binding()),
+            (5, tv(&final_)),
+            (6, tv(&colour)),
+            (8, tv(&vis)),
+            (11, keys.as_entire_binding()),
+        ]);
+        let motion_group = group(gpu, "mesh motion", &self.motion_layout, &[(3, tv(&motion)), (9, tv(&depth_out))]);
+        let resolve_group = group(gpu, "mesh resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        self.targets = Some(Targets {
+            size,
+            samples,
+            vis,
+            depth,
+            colour,
+            final_,
+            depth_out,
+            surface,
+            motion,
+            srgb,
+            out_group,
+            extra_group,
+            list,
+            motion_group,
+            resolve_group,
+        });
+    }
+
+    /// The cut tops at visible top `top`, rebuilt when it changes.
+    fn ensure_cap(&mut self, gpu: &Gpu, top: u32) {
+        if self.cap.as_ref().is_some_and(|c| c.top == top) {
+            return;
+        }
+        let m = mesher::cut_tops(&self.solid, top);
+        let (positions, faces) = if m.positions.is_empty() {
+            (None, None)
+        } else {
+            let p = vertex_buffer(gpu, "mesh cut tops", (m.positions.len() * 12) as u64);
+            let f = vertex_buffer(gpu, "mesh cut top faces", (m.faces.len() * 4) as u64);
+            gpu.queue.write_buffer(&p, 0, bytemuck::cast_slice(&m.positions));
+            gpu.queue.write_buffer(&f, 0, bytemuck::cast_slice(&m.faces));
+            (Some(p), Some(f))
+        };
+        self.cap = Some(Cap {
+            top,
+            positions,
+            faces,
+            quads: m.quads() as u32,
+        });
+    }
+
+    /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
+    /// their slots run on. Returns (lap, first draw, draws) and the draw arguments.
+    fn draws(&self, view: &CoreView, top: u32) -> (Vec<(i32, u32, u32)>, Vec<[u32; 5]>, u64) {
+        let [w, _, d] = self.world;
+        let c = self.solid.chunk_dims();
+        let wf = w as f32;
+        let reach = view.rays.reach;
+        let centre = (view.rays.origin[0] / wf).floor() as i32;
+        let span = (reach / wf).ceil() as i32 + 1;
+        let levels = top.div_ceil(CHUNK).min(c[1]);
+        let mut laps = Vec::new();
+        let mut args: Vec<[u32; 5]> = Vec::new();
+        let mut quads = 0u64;
+        for lap in (centre - span).max(-LAPS)..=(centre + span).min(LAPS - 1) {
+            let dx = lap as f32 * wf;
+            if !in_view(&view.view_proj, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32]) {
+                continue;
+            }
+            let first = args.len() as u32;
+            for cz in 0..c[2] {
+                let z0 = (cz * CHUNK) as f32;
+                let z1 = ((cz + 1) * CHUNK).min(d) as f32;
+                for cx in 0..c[0] {
+                    let x0 = dx + (cx * CHUNK) as f32;
+                    let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
+                    if !in_view(&view.view_proj, [x0, 0.0, z0], [x1, top as f32, z1]) {
+                        continue;
+                    }
+                    for cy in 0..levels {
+                        let s = self.slots[self.chunk_index([cx, cy, cz])];
+                        if s.quads == 0 {
+                            continue;
+                        }
+                        quads += u64::from(s.quads);
+                        let open = args.len() as u32 > first;
+                        if let Some(last) = args.last_mut().filter(|_| open) {
+                            let n = last[0] / 6;
+                            if last[3] + n * 4 == s.base && n + s.quads <= MAX_QUADS {
+                                last[0] += s.quads * 6;
+                                continue;
+                            }
+                        }
+                        args.push([s.quads * 6, 1, 0, s.base, 0]);
+                    }
+                }
+            }
+            let n = args.len() as u32 - first;
+            if n > 0 {
+                laps.push((lap, first, n));
+            }
+        }
+        (laps, args, quads)
+    }
+
+    /// Record a frame of `renderer`'s world through `view` at `size`, `samples` (1, 4 or 8)
+    /// a pixel, into `encoder`; its passes stamped into `timing` (4 stamps). Returns the
+    /// draws issued, the quads in them and the CPU time of the culling.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        samples: u32,
+        shadows: bool,
+        size: (u32, u32),
+        timing: Option<&super::timing::Frame>,
+    ) -> Result<(u32, u64, f64)> {
+        let (world_layout, world) = renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        ensure!(matches!(samples, 1 | 4 | 8), "1, 4 or 8 samples, not {samples}");
+        self.ensure_targets(gpu, size, samples);
+        let [w, h, d] = self.world;
+        let top = view.visible_top(h) as u32;
+        let sliced = top < h;
+        if sliced {
+            self.ensure_cap(gpu, top);
+        }
+
+        // The core's camera block (`rcore.wgsl`'s CoreCam), one sample a pixel.
+        let r = &view.rays;
+        let mut block = Vec::with_capacity(CAM_BYTES as usize);
+        let mut put = |v: [f32; 3], x: f32| {
+            for c in [v[0], v[1], v[2], x] {
+                block.extend_from_slice(&c.to_le_bytes());
+            }
+        };
+        put(r.origin, size.0 as f32);
+        put(r.origin_x, size.1 as f32);
+        put(r.origin_y, r.reach);
+        put(r.dir, top as f32);
+        put(r.dir_x, 1.0);
+        put(r.dir_y, 0.0);
+        put(view.forward, 0.0);
+        let prev = self.prev_view_proj.unwrap_or(view.view_proj);
+        for col in prev {
+            for x in col {
+                block.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let edges = match look.edges {
+            EdgeRules::Off => 0u32,
+            EdgeRules::Fixed => 1,
+            EdgeRules::Facing => 2,
+        };
+        for x in [edges, 0, look.haze as u32, (!look.skip) as u32] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
+        gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
+        let mut rc = Vec::with_capacity(80);
+        for col in view.view_proj {
+            for x in col {
+                rc.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        for x in [w as f32, top as f32, h as f32, d as f32] {
+            rc.extend_from_slice(&x.to_le_bytes());
+        }
+        gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
+        self.prev_view_proj = Some(view.view_proj);
+
+        let t = Instant::now();
+        let (laps, args, quads) = self.draws(view, top);
+        let cull_ms = ms(t);
+        if args.len() as u64 > self.indirect_cap {
+            self.indirect_cap = (args.len() as u64).next_power_of_two();
+            self.indirect = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh draws"),
+                size: self.indirect_cap * 20,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !args.is_empty() {
+            gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
+        }
+        let ccw = ccw(view);
+        self.raster(gpu, samples, ccw, sliced);
+        self.shade(gpu, world_layout, samples > 1, shadows, false);
+        self.shade(gpu, world_layout, samples > 1, shadows, true);
+        let raster = &self.rasters[&(samples, ccw, sliced)];
+        let shade = &self.shades[&(samples > 1, shadows, false)];
+        let extra = &self.shades[&(samples > 1, shadows, true)];
+        let t = self.targets.as_ref().unwrap();
+        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&t.list, 0, &head);
+        let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
+            if let Some(f) = timing {
+                f.stamp(encoder, i);
+            }
+        };
+        stamp(encoder, 0);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mesh raster"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.vis.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(raster);
+            pass.set_bind_group(0, &self.raster_group, &[]);
+            pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_vertex_buffer(0, self.positions.slice(..));
+            pass.set_vertex_buffer(1, self.faces.slice(..));
+            for &(lap, first, n) in &laps {
+                pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
+                pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
+            }
+            if let Some(Cap {
+                positions: Some(p),
+                faces: Some(f),
+                quads,
+                ..
+            }) = &self.cap.as_ref().filter(|_| sliced)
+            {
+                pass.set_vertex_buffer(0, p.slice(..));
+                pass.set_vertex_buffer(1, f.slice(..));
+                for &(lap, _, _) in &laps {
+                    pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
+                    let mut q = 0;
+                    while q < *quads {
+                        let n = (*quads - q).min(MAX_QUADS);
+                        pass.draw_indexed(0..n * 6, (q * 4) as i32, 0..1);
+                        q += n;
+                    }
+                }
+            }
+        }
+        stamp(encoder, 1);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mesh shade"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(shade);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.out_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 2);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mesh extra"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(extra);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            pass.set_bind_group(2, &t.extra_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.list, 0);
+            pass.set_pipeline(&self.motion);
+            pass.set_bind_group(2, &t.motion_group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+        stamp(encoder, 3);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mesh resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.srgb.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.resolve);
+            pass.set_bind_group(0, &t.resolve_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        stamp(encoder, 4);
+        encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
+        Ok((args.len() as u32, quads, cull_ms))
+    }
+
+    /// Draw a frame and wait for it: the sRGB picture (RGBA8) and each pass's GPU time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        samples: u32,
+        shadows: bool,
+        size: (u32, u32),
+    ) -> Result<(Vec<u8>, Option<MeshTimes>)> {
+        let mut encoder = gpu.encoder("mesh core");
+        let frame = self.timing.begin(gpu, 5);
+        let (draws, quads, cull_ms) = self.record(gpu, &mut encoder, renderer, view, look, samples, shadows, size, frame.as_ref())?;
+        if let Some(f) = frame {
+            self.timing.finish(&mut encoder, f);
+        }
+        let submission = gpu.queue.submit([encoder.finish()]);
+        wait(gpu, submission)?;
+        self.timing.retire();
+        gpu.check_alive()?;
+        let listed = {
+            let slice = self.head_read.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })?;
+            let n = {
+                let bytes = slice
+                    .get_mapped_range()
+                    .map_err(|e| anyhow::anyhow!("extra count: {e:?}"))?;
+                u32::from_le_bytes(bytes[12..16].try_into().unwrap())
+            };
+            self.head_read.unmap();
+            n
+        };
+        let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        let times = self.timing.stamps().map(|t| {
+            let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
+            MeshTimes {
+                raster: ms(0, 1),
+                shade: ms(1, 2),
+                extra: ms(2, 3),
+                listed,
+                resolve: ms(3, 4),
+                draws,
+                quads,
+                cull_ms,
+            }
+        });
+        let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
+        Ok((rgba, times))
+    }
+
+    /// The outputs at the last drawn size, as the core's.
+    pub fn outputs(&self) -> Option<super::render_core::CoreOutputs<'_>> {
+        let t = self.targets.as_ref()?;
+        Some(super::render_core::CoreOutputs {
+            colour: &t.final_.view,
+            centre: &t.colour.view,
+            depth: &t.depth_out.view,
+            surface: &t.surface.view,
+            motion: &t.motion.view,
+            // The mesh study draws no sky passes (RC-SKY's `shown`).
+            shown: None,
+        })
+    }
+
+    /// The surface output read back, as `RenderCore::read_surface`.
+    pub fn read_surface(&self, gpu: &Gpu) -> Result<Vec<[u32; 4]>> {
+        let t = self.targets.as_ref().context("nothing drawn yet")?;
+        read_rgba32u(gpu, &t.surface.texture)
+    }
+}
+
+/// An `rgba32uint` image read back, rows top to bottom.
+pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>> {
+    let (w, h) = (texture.width(), texture.height());
+    let row = (u64::from(w) * 16).next_multiple_of(256);
+    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("rgba32uint readback"),
+        size: row * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.encoder("rgba32uint readback");
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row as u32),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    wait(gpu, submission)?;
+    let bytes = slice
+        .get_mapped_range()
+        .map_err(|e| anyhow::anyhow!("readback: {e:?}"))?;
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for y in 0..h as usize {
+        for px in bytes[y * row as usize..][..w as usize * 16].chunks_exact(16) {
+            let word = |i: usize| u32::from_le_bytes(px[4 * i..4 * i + 4].try_into().unwrap());
+            out.push([word(0), word(1), word(2), word(3)]);
+        }
+    }
+    drop(bytes);
+    buffer.unmap();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn mesh_shaders_validate() {
+        validate(RASTER);
+        let shade = format!("{}\n{SHADE}", super::super::render_core::source().unwrap());
+        validate(&shade);
+        validate(&shade.replace("texture_multisampled_2d<u32>", "texture_2d<u32>").replace("i32(textureNumSamples(visTex))", "1"));
+    }
+
+    #[test]
+    fn a_box_in_front_of_the_camera_is_in_view_and_one_behind_is_not() {
+        let cam = super::super::render_core::CoreCamera::perspective([50.0, 10.0, 50.0], 0.0, 30.0, 35.0, 60.0);
+        let view = cam.view((640, 360));
+        assert!(in_view(&view.view_proj, [45.0, 5.0, 45.0], [55.0, 15.0, 55.0]));
+        let eye = cam.eye();
+        let f = view.forward;
+        let behind = [eye[0] - 40.0 * f[0], eye[1] - 40.0 * f[1], eye[2] - 40.0 * f[2]];
+        assert!(!in_view(&view.view_proj, [behind[0] - 1.0, behind[1] - 1.0, behind[2] - 1.0], [behind[0] + 1.0, behind[1] + 1.0, behind[2] + 1.0]));
+    }
+}

@@ -10,13 +10,15 @@
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
 //!    the sun march skips over the same bricks. Writes [`CoreOutputs`].
 //! 2. **water** (RC-WATER, `shaders/rcore_water.wgsl`): today's lit water over the colour,
-//!    walked along the centre ray where the primary's walk passed bricks holding water.
-//! 3. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
+//!    walked along the centre ray where the primary's walk passed a 4^3 brick holding water.
+//! 2. **flag**: copies the colour to the final colour and lists the pixels whose 3x3
 //!    neighbourhood differs by more than [`Antialias::Adaptive`]'s threshold.
-//! 4. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
+//! 3. **refine** (indirect): those pixels' other eight 3x3 samples, averaged into the
 //!    final colour, so a listed pixel is a 3x3 supersample and the rest their centre ray.
-//!    Listed pixels with water near are refined by their own kernel (`refineWater`), each
-//!    sample walking its own water over the colour before it.
+//!    Listed pixels whose neighbourhood met water are refined by their own kernel
+//!    (`refineWater`), each sample walking its own water over the colour before it.
+//! 4. **life** (RC-LIFE, [`life`]): the plant pass and the animals, rastered from the camera
+//!    over the final colour, depth-tested against the core's depth ([`CoreLook::life`]).
 //! 5. **resolve**: the final colour into an sRGB image (captures, readback).
 //!
 //! Between the refine and the resolve, RC-SKY's passes ([`sky`]): the whole sky, the
@@ -27,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod life;
 pub mod sky;
 
 use anyhow::{Context, Result, ensure};
@@ -34,6 +37,7 @@ use anyhow::{Context, Result, ensure};
 use super::Gpu;
 use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
+use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
 pub use sky::{HazeRule, SkyLook, SkyMap};
 
@@ -79,8 +83,12 @@ impl Default for Antialias {
 pub struct CoreLook {
     pub edges: EdgeRules,
     /// The volume's stamped plant and animal cells, drawn as the study drew them (their
-    /// glyph's front rows on every side): an interim until the plant and animal passes.
+    /// glyph's front rows on every side): the interim for whatever the plant and animal
+    /// passes do not draw.
     pub stamped: bool,
+    /// The animal and plant passes (RC-LIFE): today's figures, and today's plant pass where
+    /// the renderer draws plants as models (whose dry cells the walk then leaves out).
+    pub life: bool,
     /// Today's haze by world z.
     pub haze: bool,
     pub aa: Antialias,
@@ -100,6 +108,7 @@ impl Default for CoreLook {
         Self {
             edges: EdgeRules::Fixed,
             stamped: true,
+            life: true,
             haze: true,
             aa: Antialias::default(),
             skip: true,
@@ -121,11 +130,15 @@ pub struct TileBox {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
     pub primary: f64,
-    /// RC-WATER: the water pass, and the refine of listed pixels with water near.
+    /// RC-WATER: the water pass, and the refine of listed pixels whose neighbourhood met water.
     pub water: f64,
     pub flag: f64,
     pub refine: f64,
     pub refine_water: f64,
+    /// The plant pass (RC-LIFE): visibility and shade.
+    pub plants: f64,
+    /// The animals (RC-LIFE): their layers and the composite.
+    pub figures: f64,
     /// RC-SKY: the sky and weather pass, and the bloom.
     pub atmos: f64,
     pub bloom: f64,
@@ -136,7 +149,7 @@ pub struct CoreTimes {
 impl CoreTimes {
     /// The core: everything but the readback resolve.
     pub fn core(&self) -> f64 {
-        self.primary + self.water + self.flag + self.refine + self.refine_water
+        self.primary + self.water + self.flag + self.refine + self.refine_water + self.plants + self.figures
     }
 
     /// The core and the sky passes: the frame but the readback resolve.
@@ -146,7 +159,7 @@ impl CoreTimes {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 9;
+pub const STAMPS: u32 = 11;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -154,10 +167,10 @@ pub const STAMPS: u32 = 9;
 pub struct CoreOutputs<'a> {
     /// rgba16float, linear light: the antialiased picture.
     pub colour: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour alone (with the water).
+    /// rgba16float, linear light: the centre ray's colour alone.
     pub centre: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour before the water, for a pass that
-    /// draws something under it.
+    /// rgba16float, linear light: the centre ray's colour before the water (RC-WATER), for a
+    /// pass that draws something under it.
     pub dry: &'a wgpu::TextureView,
     /// r32float: view depth to the water's surface where the centre ray met water first
     /// (today's walk's depth there), voxels; 1e30 for none.
@@ -227,6 +240,7 @@ pub struct RenderCore {
     region_group: wgpu::BindGroup,
     cam_group: wgpu::BindGroup,
     bricks: Bricks,
+    life: life::Life,
     targets: Option<Targets>,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
@@ -240,8 +254,8 @@ const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
-/// The primary, water, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
-/// `rcore.wgsl`, `rcore_water.wgsl` and `rcore_sky.wgsl`.
+/// The primary, refine and sky passes' WGSL: `voxel.wgsl` and its imports, then
+/// `rcore.wgsl`, then `rcore_sky.wgsl`.
 pub fn source() -> Result<String> {
     Ok(format!(
         "{}\n{}\n{}\n{}",
@@ -359,7 +373,9 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
                 constants,
                 ..Default::default()
             },
-            cache: None,
+            // The app's own driver cache too, so a second process finds the core compiled
+            // even when the driver's cache was cleared.
+            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
         })
 }
 
@@ -367,27 +383,79 @@ fn ceil_div(a: u32, b: u32) -> u32 {
     a.div_ceil(b)
 }
 
-impl RenderCore {
-    /// The core for `renderer`'s world, which must have finished a frame (the world
-    /// inputs' layout and its effect switches). Builds the bricks.
-    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
-        let p = renderer.params();
-        ensure!(p.lit, "the render core draws the lit tier");
-        let (world_layout, _) = renderer
-            .world_inputs()
-            .context("the renderer has not finished a frame yet")?;
-        let world_size = (p.width, p.height, p.depth);
-        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "the surface output packs cells in 12/9/11 bits");
+/// The render core's shader pipelines and their bind group layouts: everything
+/// [`RenderCore::new`] compiles, built on their own so an app can compile them ahead of the
+/// first free frame, on a thread of its own (RCG-WARM; on a cold driver cache the core's
+/// shader takes the driver up to a minute). Cheap to clone (wgpu handles). They fit any
+/// renderer on the same device with the same world layout and effect switches
+/// ([`Self::fits`]).
+#[derive(Clone)]
+pub struct CorePipelines {
+    world_layout: wgpu::BindGroupLayout,
+    spec: [bool; 12],
+    primary: wgpu::ComputePipeline,
+    refine: wgpu::ComputePipeline,
+    refine_water: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
+    flag: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+    level1: wgpu::ComputePipeline,
+    level2: wgpu::ComputePipeline,
+    cam_layout: wgpu::BindGroupLayout,
+    primary_layout: wgpu::BindGroupLayout,
+    refine_layout: wgpu::BindGroupLayout,
+    water_layout: wgpu::BindGroupLayout,
+    flag_layout: wgpu::BindGroupLayout,
+    resolve_layout: wgpu::BindGroupLayout,
+    build1_layout: wgpu::BindGroupLayout,
+    build2_layout: wgpu::BindGroupLayout,
+    region_layout: wgpu::BindGroupLayout,
+}
 
+impl CorePipelines {
+    /// The core shader's specialisation for `p`: the walk's effect switches for the lit tier.
+    pub fn spec_of(p: &VoxelParams) -> [bool; 12] {
+        let mut spec = [false; 12];
+        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
+            spec[i] = v != 0;
+        }
+        spec[11] = true;
+        spec
+    }
+
+    /// The world layout these were compiled against.
+    pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.world_layout
+    }
+    /// The effect switches these were compiled for ([`Self::spec_of`]).
+    pub fn spec(&self) -> [bool; 12] {
+        self.spec
+    }
+
+    /// Whether these pipelines draw `renderer`'s world: the same world layout (layouts are
+    /// shared by their entries on a device) and the same effect switches.
+    pub fn fits(&self, renderer: &VoxelRenderer) -> bool {
+        self.world_layout == *renderer.world_layout() && self.spec == Self::spec_of(&renderer.params())
+    }
+
+    /// Compile the core's pipelines for worlds of `world_layout` drawn with `p`'s effect
+    /// switches (the lit tier only). Blocks for as long as the driver takes; safe on any
+    /// thread (the device is shared).
+    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
+        ensure!(p.lit, "the render core draws the lit tier");
+        let spec_bits = Self::spec_of(p);
+        let made = gpu.validated("the render core's pipelines", || {
+            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits))
+        })?;
+        gpu.check_alive()?;
+        Ok(made)
+    }
+
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12]) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
-        let mut spec = Specialization([false; 12]);
-        for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
-            spec.0[i] = v != 0;
-        }
-        spec.0[11] = true;
-        let constants = super::shader::constants(&module, spec);
+        let constants = super::shader::constants(&module, Specialization(spec_bits));
         let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render core"),
@@ -444,14 +512,56 @@ impl RenderCore {
         ]);
         let region_layout = layout(gpu, "core brick region", &[entry(0, uniform(true), CS)]);
 
-        let primary = compute(gpu, "core primary", &core_module, "primary",
-            &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants);
-        let refine = compute(gpu, "core refine", &core_module, "refine",
-            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
-        let refine_water = compute(gpu, "core refine water", &core_module, "refineWater",
-            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants);
-        let water = compute(gpu, "core water", &core_module, "water",
-            &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants);
+        // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
+        // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
+        let (primary, refine) = std::thread::scope(|s| {
+            let refine = std::thread::Builder::new()
+                .name("cubarium-core-refine".into())
+                .spawn_scoped(s, || {
+                    gpu.validated("core refine", || {
+                        Ok(compute(gpu, "core refine", &core_module, "refine",
+                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                    })
+                });
+            let primary = gpu.validated("core primary", || {
+                Ok(compute(gpu, "core primary", &core_module, "primary",
+                    &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants))
+            });
+            let refine = match refine {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine compile panicked")).and_then(|r| r),
+                // No thread to spare: compile it here.
+                Err(_) => gpu.validated("core refine", || {
+                    Ok(compute(gpu, "core refine", &core_module, "refine",
+                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                }),
+            };
+            (primary, refine)
+        });
+        let (primary, refine) = (primary?, refine?);
+        // RC-WATER's two, side by side as well.
+        let (water, refine_water) = std::thread::scope(|s| {
+            let refine_water = std::thread::Builder::new()
+                .name("cubarium-core-refine-water".into())
+                .spawn_scoped(s, || {
+                    gpu.validated("core refine water", || {
+                        Ok(compute(gpu, "core refine water", &core_module, "refineWater",
+                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                    })
+                });
+            let water = gpu.validated("core water", || {
+                Ok(compute(gpu, "core water", &core_module, "water",
+                    &[Some(world_layout), Some(&cam_layout), Some(&water_layout)], &constants))
+            });
+            let refine_water = match refine_water {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine water compile panicked")).and_then(|r| r),
+                Err(_) => gpu.validated("core refine water", || {
+                    Ok(compute(gpu, "core refine water", &core_module, "refineWater",
+                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
+                }),
+            };
+            (water, refine_water)
+        });
+        let (water, refine_water) = (water?, refine_water?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::CoreSky::new(gpu, &core_module, world_layout, &cam_layout, &constants);
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
@@ -490,8 +600,71 @@ impl RenderCore {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
         });
+        Ok(Self {
+            world_layout: world_layout.clone(),
+            spec: spec_bits,
+            primary,
+            refine,
+            refine_water,
+            water,
+            flag,
+            resolve,
+            level1,
+            level2,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            water_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+        })
+    }
+}
+
+impl RenderCore {
+    /// The core for `renderer`'s world, which must have finished a frame (the world
+    /// inputs' layout and its effect switches). Builds the bricks.
+    pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
+        let pipes = CorePipelines::build(gpu, renderer.world_layout(), &renderer.params())?;
+        Self::with_pipelines(gpu, renderer, &pipes)
+    }
+
+    /// [`Self::new`] with pipelines already compiled ([`CorePipelines::build`], ahead of
+    /// need and off the frame path): only the bricks and buffers are made here.
+    pub fn with_pipelines(gpu: &Gpu, renderer: &VoxelRenderer, pipes: &CorePipelines) -> Result<Self> {
+        let p = renderer.params();
+        ensure!(pipes.fits(renderer), "these render core pipelines were built for another world layout or effect set");
+        renderer
+            .world_inputs()
+            .context("the renderer has not finished a frame yet")?;
+        let world_size = (p.width, p.height, p.depth);
+        ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "the surface output packs cells in 12/9/11 bits");
+        let CorePipelines {
+            primary,
+            refine,
+            refine_water,
+            water,
+            flag,
+            resolve,
+            level1,
+            level2,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            water_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+            ..
+        } = pipes.clone();
+        use wgpu::TextureFormat as F;
 
         let dims1 = (ceil_div(p.width, 4), ceil_div(p.height, 4), ceil_div(p.depth, 4));
         let dims2 = (ceil_div(dims1.0, 4), ceil_div(dims1.1, 4), ceil_div(dims1.2, 4));
@@ -543,6 +716,7 @@ impl RenderCore {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let life = life::Life::new(gpu, renderer, world_layout, spec, &cam_buffer, (&l1.view, &l2.view))?;
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
@@ -571,6 +745,7 @@ impl RenderCore {
                 build1,
                 build2,
             },
+            life,
             targets: None,
             head_read,
             timing: super::timing::Timing::default(),
@@ -706,9 +881,10 @@ impl RenderCore {
         }
     }
 
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) {
+    /// Whether the targets were made anew.
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
-            return;
+            return false;
         }
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
@@ -716,7 +892,8 @@ impl RenderCore {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
-        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw);
+        // The life passes draw over the final colour.
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
         let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
         let water = image(gpu, "core water depth", s, d2, F::R32Float, rw);
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
@@ -777,6 +954,7 @@ impl RenderCore {
             flag_group,
             resolve_group,
         });
+        true
     }
 
     /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
@@ -820,7 +998,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        self.ensure_targets(gpu, size);
+        let rebuilt = self.ensure_targets(gpu, size);
         let samples = match look.aa {
             Antialias::Everywhere { samples } => samples.max(1) | 1,
             _ => 1,
@@ -851,7 +1029,8 @@ impl RenderCore {
             EdgeRules::Fixed => 1,
             EdgeRules::Facing => 2,
         };
-        for x in [edges, look.stamped as u32, look.haze as u32, (!look.skip) as u32] {
+        let passed = look.life && self.life.draws_plants();
+        for x in [edges, look.stamped as u32 | (passed as u32) << 1, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
@@ -947,13 +1126,25 @@ impl RenderCore {
             pass.dispatch_workgroups_indirect(&t.list, 0);
         }
         stamp(encoder, 5);
-        let resolve_group = if sky.on {
-            let params = renderer.params();
-            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 6 + i));
-            &self.sky.targets.as_ref().unwrap().resolve_group
+        if look.life {
+            let core = life::CoreTargets {
+                colour: &t.final_.view,
+                depth: &t.depth.view,
+                surface: &t.surface.view,
+            };
+            self.life.record(gpu, encoder, renderer, world, view, size, core, rebuilt, |e, i| stamp(e, 6 + i));
         } else {
             stamp(encoder, 6);
             stamp(encoder, 7);
+        }
+        let t = self.targets.as_ref().unwrap();
+        let resolve_group = if sky.on {
+            let params = renderer.params();
+            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 8 + i));
+            &self.sky.targets.as_ref().unwrap().resolve_group
+        } else {
+            stamp(encoder, 8);
+            stamp(encoder, 9);
             &t.resolve_group
         };
         {
@@ -977,7 +1168,7 @@ impl RenderCore {
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 8);
+        stamp(encoder, 10);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok(())
     }
@@ -1029,9 +1220,11 @@ impl RenderCore {
                 flag: ms(2, 3),
                 refine: ms(3, 4),
                 refine_water: ms(4, 5),
-                atmos: ms(5, 6),
-                bloom: ms(6, 7),
-                resolve: ms(7, 8),
+                plants: ms(5, 6),
+                figures: ms(6, 7),
+                atmos: ms(7, 8),
+                bloom: ms(8, 9),
+                resolve: ms(9, 10),
                 refined,
             }
         });
