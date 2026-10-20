@@ -266,7 +266,7 @@ pub fn emit(fauna: &mut FaunaCore, i: usize, kind: usize) -> bool {
 /// cooldown starts, when the decision's writes are applied, in body order. A kind it already
 /// emitted in this decision is cooling down (every kind's cooldown is at least a tick).
 pub(crate) fn emit_own(fauna: &mut crate::own::Own<'_>, kind: usize) -> bool {
-    let a = fauna.me;
+    let a = *fauna.me;
     let Some(f) = a.founder else { return false };
     let t = fauna.config.founder(f).calls;
     if kind >= kinds_of(f).len() || !(t.range_m > 0.0) || t.sensed_kind(kind) {
@@ -452,7 +452,7 @@ pub fn heeds(config: &crate::FaunaConfig, f: Founder, a: &Animal, k: usize) -> b
 /// sample, or with a pressing threat known and no adult-sized kin known within `alone_m` calls
 /// the second (its distress). Reads only its record. Returns the kind emitted.
 pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
-    let a = fauna.me;
+    let a = *fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
     let t = phys.calls;

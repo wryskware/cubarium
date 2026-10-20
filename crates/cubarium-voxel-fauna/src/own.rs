@@ -6,7 +6,9 @@
 //! began, read through [`std::ops::Deref`] (so `fauna.config`, `fauna.animals[j]`,
 //! `fauna.tick` read as before), plus the one body the rules decide for:
 //!
-//! - **its own body** (`me`, a copy of `animals[i]`), which the rules read and write;
+//! - **its own body** (`me`), which the rules read and write: in the controller stage the
+//!   body's own component, handed out by the parallel pass (ECS-S3, [`Own::over`]); on a live
+//!   base or a test's frozen one, a copy of `animals[i]` ([`Me`]);
 //! - **its own entries of the per-body side maps** ([`Side`]: pressed, steer, walk state,
 //!   wading, percept record, …), copied on first write and read through [`side!`];
 //! - **claims** ([`Own::claim`]): every write to shared state or to another body — ledger
@@ -219,6 +221,34 @@ side_maps! {
     nest_trips: crate::NestTrip,
 }
 
+/// **The deciding body** ([`Own::me`]): its own `Body` component, which the controller stage's
+/// parallel pass hands out (ECS-S3: written in place, so there is no copy-in and no write-back),
+/// or a copy of its roster row (a live base, and [`Own::frozen`]'s), written back by
+/// [`Own::finish`] or [`apply_all`].
+pub(crate) enum Me<'a> {
+    Copy(Animal),
+    Body(&'a mut Animal),
+}
+
+impl Deref for Me<'_> {
+    type Target = Animal;
+    fn deref(&self) -> &Animal {
+        match self {
+            Me::Copy(a) => a,
+            Me::Body(a) => a,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Me<'_> {
+    fn deref_mut(&mut self) -> &mut Animal {
+        match self {
+            Me::Copy(a) => a,
+            Me::Body(a) => a,
+        }
+    }
+}
+
 /// A decision thrown away: the body is decided again in the serial lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bail;
@@ -228,7 +258,7 @@ pub(crate) struct Own<'a> {
     pub(crate) base: Base<'a>,
     pub(crate) i: usize,
     pub(crate) id: u64,
-    pub(crate) me: Animal,
+    pub(crate) me: Me<'a>,
     pub(crate) side: Side,
     pub(crate) claims: Vec<Claim>,
     bailed: bool,
@@ -243,11 +273,12 @@ impl Deref for Own<'_> {
     }
 }
 
-/// A frozen decision's writes, applied by [`apply_all`].
+/// A frozen decision's writes, applied by [`apply_all`]. `me` is `None` when the decision wrote
+/// its body's own component in place ([`Own::over`]).
 pub(crate) struct Writes {
     i: usize,
     id: u64,
-    me: Animal,
+    me: Option<Animal>,
     side: Side,
     claims: Vec<Claim>,
 }
@@ -255,12 +286,21 @@ pub(crate) struct Writes {
 impl<'a> Own<'a> {
     pub(crate) fn frozen(fauna: &'a FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
-        Own { base: Base::Frozen(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
+        Own { base: Base::Frozen(fauna), i, id: me.id, me: Me::Copy(me), side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
+    }
+
+    /// ECS-S3: a frozen decision on body `i`'s own component `body` (the parallel pass's), which
+    /// it writes in place. `body` is the component of roster row `i` as the stage scattered it.
+    /// A decision that bails leaves `body` written: its caller restores it from row `i`.
+    pub(crate) fn over(fauna: &'a FaunaCore, i: usize, body: &'a mut Animal) -> Own<'a> {
+        debug_assert_eq!(fauna.animals[i].id, body.id);
+        let id = body.id;
+        Own { base: Base::Frozen(fauna), i, id, me: Me::Body(body), side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
     }
 
     pub(crate) fn live(fauna: &'a mut FaunaCore, i: usize) -> Own<'a> {
         let me = fauna.animals[i];
-        Own { base: Base::Live(fauna), i, id: me.id, me, side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
+        Own { base: Base::Live(fauna), i, id: me.id, me: Me::Copy(me), side: Side::default(), claims: Vec::new(), bailed: false, called: 0 }
     }
 
     /// Run `f` for body `i` on the live layer and apply what it wrote: the old `&mut Fauna`
@@ -313,7 +353,7 @@ impl<'a> Own<'a> {
         self.flush();
         let Base::Live(fauna) = &mut self.base else { unreachable!() };
         let out = f(fauna);
-        self.me = fauna.animals[self.i];
+        *self.me = fauna.animals[self.i];
         Some(out)
     }
 
@@ -330,7 +370,7 @@ impl<'a> Own<'a> {
     fn flush(&mut self) {
         let side = std::mem::take(&mut self.side);
         let claims = std::mem::take(&mut self.claims);
-        let (i, id, me) = (self.i, self.id, self.me);
+        let (i, id, me) = (self.i, self.id, *self.me);
         if let Base::Live(f) = &mut self.base {
             f.animals[i] = me;
             side.apply(f, id);
@@ -351,7 +391,11 @@ impl<'a> Own<'a> {
         if self.bailed {
             return Err(Bail);
         }
-        Ok(Writes { i: self.i, id: self.id, me: self.me, side: self.side, claims: self.claims })
+        let me = match self.me {
+            Me::Copy(a) => Some(a),
+            Me::Body(_) => None,
+        };
+        Ok(Writes { i: self.i, id: self.id, me, side: self.side, claims: self.claims })
     }
 }
 
@@ -487,7 +531,7 @@ impl Layer for Own<'_> {
         self.base.get()
     }
     fn animal(&self, i: usize) -> Animal {
-        if i == self.i { self.me } else { self.base.get().animals[i] }
+        if i == self.i { *self.me } else { self.base.get().animals[i] }
     }
     fn open_air(&mut self, view: &cubarium_voxel::VoxelView<'_>, flight: &crate::Flight) -> std::sync::Arc<crate::flight::OpenAir> {
         if let Base::Live(f) = &mut self.base {
@@ -650,12 +694,15 @@ impl Rules for Own<'_> {
 
 /// Apply the parallel pass's writes, in body order: first every body's own body and side
 /// entries, then every body's claims (so a claim on another body's record is never undone
-/// by that body's own write-back).
+/// by that body's own write-back). A body written in place ([`Own::over`]) is in the roster
+/// already (the stage gathered the components first).
 pub(crate) fn apply_all(fauna: &mut FaunaCore, writes: Vec<Writes>) {
     let mut claims = Vec::with_capacity(writes.len());
     for w in writes {
         debug_assert_eq!(fauna.animals[w.i].id, w.id);
-        fauna.animals[w.i] = w.me;
+        if let Some(me) = w.me {
+            fauna.animals[w.i] = me;
+        }
         w.side.apply(fauna, w.id);
         claims.push(w.claims);
     }

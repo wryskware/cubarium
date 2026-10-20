@@ -402,7 +402,7 @@ pub(crate) fn excursion(fauna: &mut FaunaCore, i: usize, calm: bool, period_s: f
 pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
     use crate::own::side;
     let i = fauna.i;
-    let a = fauna.me;
+    let a = *fauna.me;
     let f = a.founder?;
     // TEMPERAMENT: a loner (curious) sets off more often and farther.
     let y = crate::temperament::Dials::of(&fauna.config, &a).young(&fauna.config.founder(f).young);

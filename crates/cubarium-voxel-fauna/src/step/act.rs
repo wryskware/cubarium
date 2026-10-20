@@ -82,7 +82,7 @@ pub(super) fn act(
             let mut o = Own::frozen(core, i);
             let before = o.me.pose;
             let tail = act_motion(&mut o, view, plants, sky, hunters);
-            *a = o.me;
+            *a = *o.me;
             out.push(Acted { side: std::mem::take(&mut o.side), claims: std::mem::take(&mut o.claims), before, tail });
         })
     };
@@ -456,7 +456,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     // wading entry: nothing in the act wrote it before this.
     let wade_m = o.wade_limit(o.id).map_or(phys.wade_depth_m(&geometry), |w| w.max(phys.wade_depth_m(&geometry)));
     let (motion, standing_y) = {
-        let a = &mut o.me;
+        let a: &mut Animal = &mut o.me;
         let mut standing_y = a.site.y;
         let motion = body::resolve_motion_in(
             view,

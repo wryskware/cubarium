@@ -63,6 +63,8 @@ fn run(mut sim: Sim, ticks: u64) -> (Vec<u8>, f64, bool, usize) {
             ms(Phase::FaunaDeaths),
             ms(Phase::FaunaSync),
         );
+        // ECS-S3: the controller stage's other parts (inside `sense`, beside `windows`).
+        eprintln!("  sense: observe={:.3} reflex={:.3}", ms(Phase::FaunaObserve), ms(Phase::FaunaReflex));
     }
     let healed = sim.fauna().view().ledger.healed_by_founder.iter().sum::<f64>() - healed0;
     let (born, died) = life(&sim);
