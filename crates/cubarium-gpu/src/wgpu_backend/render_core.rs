@@ -921,9 +921,7 @@ impl RenderCore {
 
     /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
     pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
-        if self.mesh.is_some() {
-            self.mesh_stale = MeshStale::All;
-        }
+        self.mesh_stale_under(None);
         let all = self.bricks.dims1;
         self.patch(gpu, &[((0, 0, 0), all)])
     }
@@ -932,6 +930,31 @@ impl RenderCore {
     /// they hold were uploaded; its GPU time, ms. More boxes than the region table holds
     /// rebuild everything.
     pub fn update_tiles(&mut self, gpu: &Gpu, tiles: &[TileBox]) -> Result<Option<f64>> {
+        match self.tile_regions(tiles) {
+            Some(regions) => {
+                self.mesh_stale_under(Some(tiles));
+                self.patch(gpu, &regions)
+            }
+            None => self.rebuild_bricks(gpu),
+        }
+    }
+
+    /// The mesh primary's chunks under `tiles` (`None`: all) are behind the cells.
+    fn mesh_stale_under(&mut self, tiles: Option<&[TileBox]>) {
+        if self.mesh.is_none() {
+            return;
+        }
+        match (tiles, &mut self.mesh_stale) {
+            (None, stale) => *stale = MeshStale::All,
+            (Some(_), MeshStale::All) => {}
+            (Some(tiles), MeshStale::Tiles(t)) => t.extend_from_slice(tiles),
+            (Some(tiles), stale) => *stale = MeshStale::Tiles(tiles.to_vec()),
+        }
+    }
+
+    /// The level-1 brick regions under `tiles`, or `None` when they are more than the region
+    /// table holds (rebuild everything).
+    fn tile_regions(&self, tiles: &[TileBox]) -> Option<Vec<((u32, u32, u32), (u32, u32, u32))>> {
         let (w, _, d) = self.world_size;
         let mut regions = Vec::new();
         for tile in tiles {
@@ -953,17 +976,7 @@ impl RenderCore {
                 regions.push((lo, (hi.0 - lo.0, hi.1 - lo.1, hi.2 - lo.2)));
             }
         }
-        if regions.len() > MAX_REGIONS {
-            return self.rebuild_bricks(gpu);
-        }
-        if self.mesh.is_some() {
-            match &mut self.mesh_stale {
-                MeshStale::All => {}
-                MeshStale::Tiles(t) => t.extend_from_slice(tiles),
-                stale => *stale = MeshStale::Tiles(tiles.to_vec()),
-            }
-        }
-        self.patch(gpu, &regions)
+        (regions.len() <= MAX_REGIONS).then_some(regions)
     }
 
     /// Rebuild the level-1 bricks of each region (origin, count in 4^3 bricks), then the
@@ -972,8 +985,37 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
-        // SKY-CUT: the slicer's fan follows the terrain.
-        self.sky_cut.invalidate();
+        let mut encoder = gpu.encoder("core bricks");
+        let timing = self.brick_timing.begin(gpu, 2);
+        if let Some(t) = &timing {
+            t.stamp(&mut encoder, 0);
+        }
+        self.encode_patch(gpu, &mut encoder, regions);
+        if let Some(t) = timing {
+            t.stamp(&mut encoder, 1);
+            self.brick_timing.finish(&mut encoder, t);
+        }
+        let submission = gpu.queue.submit([encoder.finish()]);
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(60)),
+        })?;
+        self.brick_timing.retire();
+        gpu.check_alive()?;
+        Ok(self.brick_timing.stamps().map(|t| {
+            t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
+        }))
+    }
+
+    /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
+    /// into `encoder` (the region table is written on the queue, so it lands before the
+    /// encoder's next submission).
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+        // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
+        // frame's own record_tiles both mark it).
+        if !regions.is_empty() {
+            self.sky_cut.invalidate();
+        }
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -993,11 +1035,6 @@ impl RenderCore {
             level2.push(c2);
         }
         gpu.queue.write_buffer(&self.region_buffer, 0, &bytes);
-        let mut encoder = gpu.encoder("core bricks");
-        let timing = self.brick_timing.begin(gpu, 2);
-        if let Some(t) = &timing {
-            t.stamp(&mut encoder, 0);
-        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core bricks"),
@@ -1016,20 +1053,6 @@ impl RenderCore {
                 pass.dispatch_workgroups(c.0.div_ceil(4), c.1.div_ceil(4), c.2.div_ceil(4));
             }
         }
-        if let Some(t) = timing {
-            t.stamp(&mut encoder, 1);
-            self.brick_timing.finish(&mut encoder, t);
-        }
-        let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(60)),
-        })?;
-        self.brick_timing.retire();
-        gpu.check_alive()?;
-        Ok(self.brick_timing.stamps().map(|t| {
-            t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
-        }))
     }
 
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
@@ -1596,6 +1619,85 @@ impl RenderCore {
         };
         buffer.unmap();
         Ok(Some(px))
+    }
+}
+
+/// APP-FRAME: a frame recorded for an asynchronous read-back (the app's free camera). The
+/// caller records the bricks' patch and the frame into its own encoder, copies
+/// [`RenderCore::resolved`] out with it and submits; nothing here waits on the GPU.
+impl RenderCore {
+    /// The sRGB picture (RGBA8, `COPY_SRC`) the last recorded frame resolves into.
+    pub fn resolved(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.srgb.texture)
+    }
+
+    /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into
+    /// `encoder`, after the cells they hold were uploaded (queue order carries it). Too many
+    /// tiles rebuild everything.
+    pub fn record_tiles(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>) {
+        let all = [((0, 0, 0), self.bricks.dims1)];
+        match tiles.and_then(|t| self.tile_regions(t)) {
+            Some(regions) => {
+                self.mesh_stale_under(tiles);
+                self.encode_patch(gpu, encoder, &regions)
+            }
+            None => {
+                self.mesh_stale_under(None);
+                self.encode_patch(gpu, encoder, &all)
+            }
+        }
+    }
+
+    /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once
+    /// the frame has finished, frames in the order recorded.
+    pub fn record_timed(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+    ) -> Result<()> {
+        let frame = self.timing.begin(gpu, STAMPS);
+        match self.record(gpu, encoder, renderer, view, look, size, frame.as_ref()) {
+            Ok(()) => {
+                if let Some(f) = frame {
+                    self.timing.finish(encoder, f);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.timing.discard();
+                Err(e)
+            }
+        }
+    }
+
+    /// The oldest [`Self::record_timed`] frame (drawn with the mesh primary when `mesh`) has
+    /// finished: its passes' GPU times, when the device stamps them (`refined` is not read
+    /// back on this path: 0).
+    pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
+        self.timing.retire();
+        let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        self.timing.stamps().map(|t| {
+            let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
+            CoreTimes {
+                primary: ms(0, 1),
+                raster: if mesh { ms(0, 11) } else { 0.0 },
+                shade: if mesh { ms(11, 12) } else { 0.0 },
+                water: ms(1, 2),
+                flag: ms(2, 3),
+                refine: ms(3, 4),
+                refine_water: ms(4, 5),
+                plants: ms(5, 6),
+                figures: ms(6, 7),
+                atmos: ms(7, 8),
+                bloom: ms(8, 9),
+                resolve: ms(9, 10),
+                refined: 0,
+            }
+        })
     }
 }
 
