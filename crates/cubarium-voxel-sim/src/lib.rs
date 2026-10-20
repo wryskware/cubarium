@@ -206,15 +206,18 @@ pub struct SimConfig {
     pub water_every: u32,
 }
 
-/// The coarse water a training, search or experiment run takes unless its run line says
-/// otherwise (Wrysk, 2026-10-04: water fidelity does not matter there). The display runs
-/// the live water. **20** (one water step a second) since 2026-10-09: a paired 8-seed,
-/// 2 h check against 4 kept every population and the water ledger closed (residual ~1e-9);
-/// the lake ended 1–7 % lower ("not that worried about the water thing as long as the
-/// ledger still works out", Wrysk). The plant clock
-/// ([`cubarium_voxel_flora::FloraConfig::step_every`], 40) is a multiple of it, so the plant
-/// step lands on a water tick.
-pub const EXPERIMENT_WATER_EVERY: u32 = 20;
+/// The water a training, search or experiment run takes unless its run line says otherwise.
+/// **1, the live water, since 2026-10-19:** at 20 (one water step a second, 2026-10-09 to
+/// 2026-10-19) the lateral exchange ran 4 substeps a second instead of 80, so no generated
+/// creek could carry even the base stream; studies grew a flooded valley floor and drowned turf
+/// the display never has (FLOOR-WATER, CREEK). Wrysk, asked whether studies should run the
+/// full water at about 1.4x the cost so they match the display: "yeah probably should do
+/// full". A run line's `water_every=` still pins a coarser value for a tool that wants one.
+pub const EXPERIMENT_WATER_EVERY: u32 = 1;
+
+/// The app's fast-forward mode's coarse water (`fast_forward_water_every`): a display mode
+/// above 1x may trade water fidelity for speed (Wrysk, 2026-10-04), unlike studies.
+pub const FAST_FORWARD_WATER_EVERY: u32 = 20;
 
 static WATER_EVERY_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
