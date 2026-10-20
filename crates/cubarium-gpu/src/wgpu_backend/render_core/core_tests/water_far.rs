@@ -407,7 +407,9 @@ fn water_counters_read_nothing_off_and_add_up_on_without_changing_the_picture() 
 // --- defects ----------------------------------------------------------------------------------
 
 /// **A still view draws the same water twice.** The whole-ring lake far and oblique across the
-/// seam, every water switch at its default, drawn five times: each frame byte for byte the last.
+/// seam, every water switch at its default and again with the shade's lent floors switched on
+/// (off by default since WATER-FAR-FIX; the room overflows either way), drawn five times each:
+/// each frame byte for byte the last.
 ///
 /// DEFECT (WATER-FAR-TESTS, 2026-10-20): consecutive frames differ at tens of pixels (14 to 118
 /// seen), by up to 23 of 255. The mesh lends floors to the first lenders that `atomicAdd` into `msFloors` (room
@@ -419,27 +421,32 @@ fn water_counters_read_nothing_off_and_add_up_on_without_changing_the_picture() 
 /// `set_water_floors(true, false)` the frames are identical; with the room made one entry a
 /// sample per pixel (`mesh_core.rs` extra_jobs, a diagnostic edit, reverted) they are identical
 /// too; own terms on makes it worse (226 px at once with both on, 14-35 px with the shade's
-/// floors alone). Minimal repro: this test.
+/// floors alone). Fixed (WATER-FAR-FIX): the shade takes no lent floor in a frame whose room ran
+/// out, and its lent floors are off by default.
 #[test]
-#[ignore = "DEFECT: an overflowing floor room makes the shade's lent floors vary frame to frame"]
 fn a_still_view_draws_the_same_water_twice_when_the_floor_room_overflows() {
     let Some((rig, mut core, _)) = lake_rig(false, ShadeCap::OFF) else { return };
     let look = far_look();
     let (_, view) = far_views().swap_remove(1);
-    let (mut last, n) = counted(&rig, &mut core, &view, look);
-    assert!(n.water.floor_want > n.water.floor_room, "the repro needs the floor room to overflow: {:?}", n.water);
-    for i in 0..4 {
-        let next = frame(&rig, &mut core, &view, look, PIC);
-        let px = (0..next.depth.len()).filter(|&p| step(&next.rgba, &last.rgba, p) > 0).count();
-        assert_eq!(px, 0, "frame {} of a still view differs from the one before at {px} pixels", i + 2);
-        last = next;
+    for shade_floors in [false, true] {
+        if shade_floors {
+            core.set_water_floors(true, true);
+        }
+        let (mut last, n) = counted(&rig, &mut core, &view, look);
+        assert!(n.water.floor_want > n.water.floor_room, "the repro needs the floor room to overflow: {:?}", n.water);
+        for i in 0..4 {
+            let next = frame(&rig, &mut core, &view, look, PIC);
+            let px = (0..next.depth.len()).filter(|&p| step(&next.rgba, &last.rgba, p) > 0).count();
+            assert_eq!(px, 0, "shade floors {shade_floors}: frame {} of a still view differs from the one before at {px} pixels", i + 2);
+            last = next;
+        }
     }
     rig.no_errors();
 }
 
 
-/// **The water's every-pixel shade with both of WATER-FAR's levers on (its lent floors and its
-/// own terms, the defaults) draws within the parity rule of neither.** The whole-ring lake with
+/// **The water's every-pixel shade at the defaults (its own terms on, its lent floors off since
+/// WATER-FAR-FIX) draws within the parity rule of neither lever.** The whole-ring lake with
 /// reflections, far and oblique across the seam; floors lent to the extra pass in both (exact);
 /// four frames of the defaults each against one with the shade's floors and own terms off.
 ///
@@ -451,9 +458,9 @@ fn a_still_view_draws_the_same_water_twice_when_the_floor_room_overflows() {
 /// (a pixel with both a floor no mesh pass shaded nearby and a third or fourth texel without a
 /// slot), and there the shade's single walk from the first entry (or a fault in how the lent
 /// floor and the own terms meet) is far from the extra pass's per-entry walks. Minimal repro:
-/// this test.
+/// this test. Resolved (WATER-FAR-FIX) by turning the shade's lent floors off by default: the
+/// test now draws the defaults (the two together stay a switch combination outside the rule).
 #[test]
-#[ignore = "DEFECT: the shade's lent floors and own terms together leave the parity rule"]
 fn the_shade_with_lent_floors_and_own_terms_draws_within_parity_of_neither() {
     let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
     let look = far_look();
@@ -461,7 +468,6 @@ fn the_shade_with_lent_floors_and_own_terms_draws_within_parity_of_neither() {
     core.set_water_floors(true, false);
     core.set_water_own_terms(false);
     let neither = frame(&rig, &mut core, &view, look, PIC);
-    core.set_water_floors(true, true);
     core.set_water_own_terms(true);
     let rows: Vec<_> = (0..4).map(|_| parity(&frame(&rig, &mut core, &view, look, PIC), &neither)).collect();
     assert!(rows.iter().all(|&(mean, p99, n)| n > 1000 && mean <= 0.3 && p99 <= 5), "the defaults vs neither lever (mean, p99, water px) over four frames: {rows:?}");

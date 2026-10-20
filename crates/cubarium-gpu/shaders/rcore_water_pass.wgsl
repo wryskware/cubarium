@@ -543,6 +543,15 @@ fn mwFloorEntry(p: vec2<i32>, isize: vec2<i32>, bit: u32) -> u32 {
     return msFloorAt[p.y * isize.x + p.x];
 }
 
+// WATER-FAR-FIX: whether every listed pixel under water found room for its floors this frame.
+// The entries are handed out in the mesh threads' order, so where they run out which pixels
+// have one changes from frame to frame; the extra pass takes them either way (the same colours
+// as it shades), but the every-pixel shade takes them only when none ran out (the count asked
+// does not hang on the order), or the same frame twice would differ.
+fn mwFloorsWhole() -> bool {
+    return atomicLoad(&msFloors.head.count) <= arrayLength(&msFloors.col);
+}
+
 fn mwFloorKey(v: vec4<u32>) -> vec2<u32> {
     let h = msDecode(v);
     let f = rcFrame(h.c, h.n, h.p);
@@ -868,7 +877,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
                     // listed pixel's (the pixel's main texel is not the sky's: it met two
                     // texels), whose floors the mesh lent.
                     fe = 0u;
-                    if ((msKeys[p.y * isize.x + p.x].y & 7u) != 7u) { fe = mwFloorEntry(p, isize, MW_FLOORS_SHADE); }
+                    if ((msKeys[p.y * isize.x + p.x].y & 7u) != 7u && mwFloorsWhole()) { fe = mwFloorEntry(p, isize, MW_FLOORS_SHADE); }
                 }
                 if (code == MW_FLOOR_NONE && fe != 0xFFFFFFFFu && fe > 0u) {
                     let lend = msFloors.col[fe - 1u + u32(s)].w;
