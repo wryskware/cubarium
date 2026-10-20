@@ -467,6 +467,9 @@ pub struct Packed {
     pub supersample: u32,
     /// Swap tiles or seam copies that exceeded their buffers.
     pub omitted_extras: usize,
+    /// FAR-512 ([`pack_core`] alone): each tile's world anchor and how far from it its cells
+    /// can reach (its sphere's centre's distance plus its radius), for culling a lap's draws.
+    pub(crate) reach: Vec<([f32; 3], f32)>,
 }
 
 /// The latest frame's atlas budget, for headless captures and startup diagnostics.
@@ -767,6 +770,8 @@ pub fn pack_core(frame: &FigureFrame, s: u32) -> Packed {
         });
         out.counts.push(t.count);
         out.casts.push(false);
+        let c = t.centre;
+        out.reach.push((t.pos, (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() + t.radius));
         Some(out.tiles.len() as i32 - 1)
     };
     for (index, f) in frame.figures.iter().enumerate() {

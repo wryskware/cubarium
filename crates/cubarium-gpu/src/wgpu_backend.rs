@@ -14,6 +14,7 @@ pub mod shader;
 pub mod sky_bake;
 pub mod sunvis;
 pub mod timing;
+pub(crate) mod work_count;
 mod texel_probe;
 pub use texel_probe::TexelProbe;
 pub(crate) mod upload;

@@ -38,7 +38,7 @@ use super::super::voxel::VoxelRenderer;
 use super::mesher;
 use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
 
-pub(super) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
+pub(crate) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// The longest ray the TLAS's laps must hold, voxels: the sun's SUN_MARCH cell crossings
 /// (world.wgsl), and the probe's reflection ray.
 pub const REACH: f32 = 128.0;
@@ -59,7 +59,8 @@ pub enum MeshSun {
 
 /// The shade passes the mesh path draws with instead of its own (one-sample, multisampled).
 pub(super) struct ShadeOverride {
-    pub(super) pipes: [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2],
+    /// Each kind of [`super::SHADE_ENTRIES`], one sample and multisampled.
+    pub(super) pipes: [[wgpu::ComputePipeline; 4]; 2],
     pub(super) group: wgpu::BindGroup,
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled.
@@ -114,10 +115,13 @@ pub struct RtxPipelines {
     mesh: MeshPipelines,
     layout: wgpu::BindGroupLayout,
     modules: [wgpu::ShaderModule; 2],
-    shades: HashMap<MeshSun, [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
+    shades: HashMap<MeshSun, [[wgpu::ComputePipeline; 4]; 2]>,
     /// WATER-SPEED: the water shade's passes over the same structures
     /// (`super::water::WaterPipelines::compile_rtx`).
     water: Option<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
+    /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
+    /// compile: the plants then march, as before).
+    plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
 }
 
 /// The trial's WGSL: the mesh shade source with the core's `rcSun` renamed `rcSunMarch`,
@@ -155,20 +159,39 @@ impl RtxPipelines {
             })
         });
         let layout = rt_layout(gpu);
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None };
-        // The water's passes beside the sun's (a cold ray-query compile is long).
-        let (sun, water) = std::thread::scope(|s| {
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None, plants: None };
+        // The water's and the plants' passes beside the sun's (a cold ray-query compile is long).
+        let (sun, water, plants) = std::thread::scope(|s| {
             let water = s.spawn(|| mesh.compile_water_rtx(gpu, &layout));
+            let plants = s.spawn(|| {
+                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec))
+            });
             let sun = out.compile(gpu, &[MeshSun::Hardware]);
-            (sun, water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))))
+            (
+                sun,
+                water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))),
+                plants.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))),
+            )
         });
         sun?;
         out.water = Some(water?);
+        out.plants = match plants {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("cubarium: the plants' hardware sun failed to compile, they march: {e:#}");
+                None
+            }
+        };
         Ok(out)
     }
 
     /// Whether these draw meshes of `mesh`'s pipelines on `gpu`: the same device, world layout
     /// and effect switches.
+    /// FAR-512: the plant shade pass with its sun in hardware, where it compiled.
+    pub(crate) fn plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
+        self.plants.as_ref()
+    }
+
     pub fn fits(&self, gpu: &Gpu, mesh: &MeshPipelines) -> bool {
         self.device == gpu.id() && self.mesh.same(mesh)
     }
@@ -179,7 +202,8 @@ impl RtxPipelines {
         let started = Instant::now();
         let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(s)).collect();
         let (modules, mesh, rt) = (&self.modules, &self.mesh, &self.layout);
-        let make = |sun: MeshSun, ms: bool, extra: bool| -> Result<wgpu::ComputePipeline> {
+        let make = |sun: MeshSun, ms: bool, kind: usize| -> Result<wgpu::ComputePipeline> {
+            let extra = kind > 0;
             let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
             let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh rtx shade"),
@@ -198,7 +222,7 @@ impl RtxPipelines {
                     label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
                     layout: Some(&pl),
                     module: &modules[usize::from(ms)],
-                    entry_point: Some(if extra { "extra" } else { "shade" }),
+                    entry_point: Some(super::SHADE_ENTRIES[kind]),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &c,
                         ..Default::default()
@@ -207,11 +231,11 @@ impl RtxPipelines {
                 }))
             })
         };
-        let built: Vec<(MeshSun, [(Result<wgpu::ComputePipeline>, Result<wgpu::ComputePipeline>); 2])> = std::thread::scope(|scope| {
+        let built: Vec<(MeshSun, [[Result<wgpu::ComputePipeline>; 4]; 2])> = std::thread::scope(|scope| {
             let jobs: Vec<_> = todo
                 .iter()
                 .map(|&s| {
-                    let p = [false, true].map(|ms| (scope.spawn(move || make(s, ms, false)), scope.spawn(move || make(s, ms, true))));
+                    let p = [false, true].map(|ms| [0, 1, 2, 3].map(|kind| scope.spawn(move || make(s, ms, kind))));
                     (s, p)
                 })
                 .collect();
@@ -220,12 +244,14 @@ impl RtxPipelines {
                     let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
                         j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a hardware sun compile panicked")))
                     };
-                    (s, p.map(|(a, b)| (join(a), join(b))))
+                    (s, p.map(|kinds| kinds.map(join)))
                 })
                 .collect()
         });
-        for (s, [(a, b), (c, d)]) in built {
-            self.shades.insert(s, [(a?, b?), (c?, d?)]);
+        for (s, [one, ms]) in built {
+            let [a, b, c, d] = one;
+            let [e, f, g, h] = ms;
+            self.shades.insert(s, [[a?, b?, c?, d?], [e?, f?, g?, h?]]);
         }
         Ok(started.elapsed().as_secs_f64())
     }
@@ -353,6 +379,11 @@ impl MeshRtx {
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
         gpu.check_alive()?;
         Ok((rtx, built))
+    }
+
+    /// FAR-512: the structures the sun is traced against (the plant shade binds them too).
+    pub(crate) fn tlas(&self) -> &wgpu::Tlas {
+        &self.tlas
     }
 
     /// Stop tracking `mesh`: its shade passes back to the march, its remeshes no longer noted.

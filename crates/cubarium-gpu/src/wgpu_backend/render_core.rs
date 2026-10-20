@@ -251,8 +251,15 @@ pub struct CoreTimes {
     pub water_listed: u32,
     pub flag: f64,
     pub refine: f64,
-    /// The plant pass (RC-LIFE): visibility and shade.
+    /// The plant pass (RC-LIFE): visibility and shade; FAR-512: its visibility alone.
     pub plants: f64,
+    pub plant_vis: f64,
+    /// FAR-512: on [`Primary::Mesh`], the extra pass alone (`primary - raster - shade` is it
+    /// and the motion pass).
+    pub extra: f64,
+    /// FAR-512: of `extra`, the split's plan and its job pass (0 with the split off).
+    pub extra_plan: f64,
+    pub extra_jobs: f64,
     /// The animals (RC-LIFE): their layers and the composite.
     pub figures: f64,
     /// RC-SKY: the sky and weather pass, and the bloom.
@@ -285,6 +292,10 @@ impl CoreTimes {
             flag: ms(1, 2),
             refine: ms(2, 3),
             plants: ms(3, 4),
+            plant_vis: ms(3, 14),
+            extra: if mesh { ms(12, 15) } else { 0.0 },
+            extra_plan: if mesh { ms(12, 16) } else { 0.0 },
+            extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
             figures: ms(4, 5),
             water: ms(5, 7),
             water_raster: ms(5, 6),
@@ -298,8 +309,56 @@ impl CoreTimes {
     }
 }
 
+/// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
+/// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
+/// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
+/// `hardware_sun` (the mesh passes; the plants always march).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorkCounts {
+    /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
+    /// the extra pass, sun queries.
+    pub main: u32,
+    pub main_stamped: u32,
+    pub listed: u32,
+    pub shade_suns: u32,
+    /// Extra: the listed pixels' other texels (of them stamped cells'); taken from a
+    /// neighbour; pixels under the cap; past the cap taken from a texel of its class, or with
+    /// none shaded (`fallback`); shaded in full (within the cap and fallbacks); the cap's own
+    /// sun queries, those lost to a full shade after all, and those a full shade took; the sun
+    /// queries inside the full shades.
+    pub other: u32,
+    pub other_stamped: u32,
+    pub reused: u32,
+    pub capped_px: u32,
+    pub borrowed: u32,
+    pub fallback: u32,
+    pub shaded: u32,
+    pub probes: u32,
+    pub probes_lost: u32,
+    pub probes_reused: u32,
+    /// Of the full shades, those the split extra pass's job pass made.
+    pub jobs: u32,
+    pub extra_suns: u32,
+    /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
+    /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
+    /// their sun queries, and the pixels a plant covers.
+    pub plant_frags: u32,
+    pub plant_written: u32,
+    pub plant_pixels: u32,
+    pub plant_samples: u32,
+    pub plant_hidden: u32,
+    pub plant_texels: u32,
+    pub plant_suns: u32,
+    pub plant_shown: u32,
+    /// The mesh raster's laps, the terrain's and the stamped cells'.
+    pub mesh_laps: u32,
+    pub glyph_laps: u32,
+    pub life: life::LifeDraws,
+    pub hardware_sun: bool,
+}
+
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 14;
+pub const STAMPS: u32 = 18;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -417,6 +476,10 @@ pub struct RenderCore {
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
+    /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
+    split_extra: bool,
+    /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
+    split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
     sky_cut: skycut::SkyCut,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
@@ -439,6 +502,10 @@ struct HardwareSun {
     rtx: Option<super::mesh_core::rtx::MeshRtx>,
     last: Option<super::mesh_core::rtx::RtxBuild>,
     drawn: bool,
+    /// FAR-512: structures made so far (the plant shade's group follows them), and whether
+    /// the plants' sun is traced in hardware too where the terrain's is (default on).
+    epoch: u64,
+    plants_off: bool,
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -985,6 +1052,8 @@ impl RenderCore {
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
+            split_extra: true,
+            split_plants: true,
             sky_cut,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
@@ -1256,6 +1325,13 @@ impl RenderCore {
         Ok(())
     }
 
+    /// FAR-512: whether the plants' sun is traced in hardware where the terrain's is (on by
+    /// default: the march's answer, as the terrain's); off marches it, as before.
+    #[cfg(feature = "rtx")]
+    pub fn set_plant_hardware_sun(&mut self, on: bool) {
+        self.hw.plants_off = !on;
+    }
+
     /// Whether the hardware sun's pipelines are here ([`Self::set_hardware_sun`]).
     pub fn hardware_sun_ready(&self) -> bool {
         #[cfg(feature = "rtx")]
@@ -1324,6 +1400,7 @@ impl RenderCore {
                 let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
                 self.hw.last = Some(built);
                 self.hw.rtx = Some(rtx);
+                self.hw.epoch += 1;
             }
             Some(rtx) => {
                 let b = rtx.sync_frame(gpu, mesh)?;
@@ -1368,6 +1445,75 @@ impl RenderCore {
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
         self.shade_cap = cap;
+    }
+
+    /// FAR-512: count the mesh primary's shade and extra passes' and the plant passes' work
+    /// from the next frame (a debug switch: off, each pass pays one uniform branch).
+    /// [`RenderCore::work_counts`] reads the last frame's.
+    pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        if let Some(m) = self.mesh.as_mut() {
+            m.set_counting(gpu, on);
+        }
+        self.life.set_counting(gpu, on);
+    }
+
+    /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
+    /// waits on the GPU. Counters of a pass the frame did not draw keep their last values.
+    pub fn work_counts(&self, gpu: &Gpu) -> Result<WorkCounts> {
+        let m = match &self.mesh {
+            Some(mesh) => mesh.work_counts(gpu)?,
+            None => [0; super::work_count::WorkCounter::SLOTS],
+        };
+        let p = self.life.work_counts(gpu)?;
+        let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
+        Ok(WorkCounts {
+            main: m[0],
+            listed: m[1],
+            shade_suns: m[2],
+            main_stamped: m[3],
+            other: m[4],
+            reused: m[5],
+            capped_px: m[6],
+            borrowed: m[7],
+            fallback: m[8],
+            shaded: m[9],
+            probes: m[10],
+            probes_lost: m[11],
+            extra_suns: m[12],
+            other_stamped: m[13],
+            probes_reused: m[14],
+            jobs: m[15],
+            plant_frags: p[0],
+            plant_written: p[1],
+            plant_pixels: p[2],
+            plant_samples: p[3],
+            plant_hidden: p[4],
+            plant_texels: p[5],
+            plant_suns: p[6],
+            plant_shown: p[7],
+            mesh_laps: laps.0,
+            glyph_laps: laps.1,
+            life: self.life.last_draws,
+            hardware_sun: self.hardware_sun_drawn(),
+        })
+    }
+
+    /// FAR-512: split the mesh primary's extra pass (plan, a texel a thread, resolve: the same
+    /// picture; on by default) or draw it as one pass, as before.
+    pub fn set_split_extra(&mut self, on: bool) {
+        self.split_extra = on;
+    }
+
+    /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
+    /// default: the same picture), or on every lap the view sees, as before.
+    pub fn set_cull_figure_laps(&mut self, on: bool) {
+        self.life.cull_figure_laps = on;
+    }
+
+    /// FAR-512: split the plant shade (its texels lit a texel a thread first: the same
+    /// picture; on by default) or shade them in its one pass, as before.
+    pub fn set_split_plants(&mut self, on: bool) {
+        self.split_plants = on;
     }
 
     /// Forget last frame's view: the next frame's motion is zero.
@@ -1604,14 +1750,21 @@ impl RenderCore {
             let inner = |e: &mut wgpu::CommandEncoder, i: u32| match i {
                 1 => stamp(e, 11),
                 2 => stamp(e, 12),
+                5 => stamp(e, 15),
+                6 => stamp(e, 16),
+                7 => stamp(e, 17),
                 _ => {}
             };
             mesh.set_shade_cap(self.shade_cap);
+            mesh.set_split_extra(self.split_extra);
             let glyphs = look.stamped.then_some(passed);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
             stamp(encoder, 12);
+            stamp(encoder, 16);
+            stamp(encoder, 17);
+            stamp(encoder, 15);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core primary"),
                 timestamp_writes: None,
@@ -1678,8 +1831,20 @@ impl RenderCore {
                 generation: t.generation,
             };
             self.life.set_plant_lod(self.shade_cap.plants_under_px);
-            self.life.record(gpu, encoder, renderer, world, view, size, core, |e, i| stamp(e, 4 + i));
+            self.life.set_split_shade(self.split_plants);
+            // FAR-512: the plants' sun in hardware where the terrain's was this frame.
+            #[cfg(feature = "rtx")]
+            let hw = match (&self.hw.rtx, &self.hw.pipes) {
+                (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
+                    p.plant_shade().map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
+                }
+                _ => None,
+            };
+            #[cfg(not(feature = "rtx"))]
+            let hw = None;
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
         } else {
+            stamp(encoder, 14);
             stamp(encoder, 4);
             stamp(encoder, 5);
         }

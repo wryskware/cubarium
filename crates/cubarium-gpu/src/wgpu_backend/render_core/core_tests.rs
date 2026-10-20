@@ -1410,3 +1410,7 @@ mod generations;
 
 // ASTRA-RENDER-TESTS-1: D1 on the record path, D2 for the water over a switched mesh.
 mod astra_tests;
+
+// FAR-512's split passes, the plants' hardware sun, animal lap culling, the counters
+// (FAR-512-TESTS).
+mod far_split;
