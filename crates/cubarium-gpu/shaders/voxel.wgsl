@@ -630,7 +630,8 @@ fn waterAtLit(x: i32, y: i32, z: i32, v: vec4<u32>, row: i32,
     let lo = max(yf - k, f32(y));
     let l = max(hi - lo, 0.0) / k * sqrt(1.0 + k * k);
     if (l <= 0.0) { return; }
-    let T = exp(-waterSigma() * l);
+    // A film's body fades with its surface, as the flat tier's body alpha does.
+    let T = mix(vec3(1.0), exp(-waterSigma() * l), filmSurface(x, y, z, i32(v.g)));
     // The in-scatter ramp runs on depth under the surface, as the view ray's path to
     // that depth (l / (hi - lo) voxels of path a voxel of depth).
     let depth = max(wSurf - 0.5 * (hi + lo), 0.0) * sqrt(1.0 + k * k) / k;

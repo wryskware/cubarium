@@ -281,21 +281,15 @@ fn the_flat_tier_draws_a_film_by_its_depth_and_leaves_the_rest() {
     film_on_the_device(false, true);
 }
 
-/// The lit tier, all but the bare-ground check (see the DEFECT below).
+/// The lit tier, with the bare-ground check covered separately below.
 #[test]
 fn the_lit_tier_draws_a_film_by_its_depth_and_leaves_the_rest() {
     film_on_the_device(true, false);
 }
 
-/// **DEFECT (WATER-FADE, lit tier).** A film far below its surface ramp should draw as
-/// bare (wet) ground, as the flat tier does; the lit tier still tints it with the water
-/// body's absorption and in-scatter (`waterAtLit`'s Beer–Lambert slab is not weighted by
-/// `filmSurface`). The slab runs over the drawn fill, at least one row (1/S of a cell),
-/// so a 0.002-cell film absorbs like a 1/S-cell one: here 128 of 1024 strip pixels differ
-/// from bare ground, by up to 33 levels. With `water_absorb = 0` the film is bare ground
-/// exactly, which places the cause in the body term.
+/// A film below its surface ramp draws as bare (wet) ground, as the flat tier does,
+/// even when its drawn fill spans at least one row (1/S of a cell).
 #[test]
-#[ignore = "DEFECT: the lit tier's water body still tints a surfaceless film"]
 fn defect_the_lit_tier_draws_a_surfaceless_film_as_bare_ground() {
     film_on_the_device(true, true);
 }
