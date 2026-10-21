@@ -183,6 +183,36 @@ pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) 
     (q.clamp(-most, most), h)
 }
 
+/// **A face's steady discharge** per metre of face, m²/s: what [`face`] carries in a steady,
+/// uniform flow, where the face carries what the faces in line with it do (`q_old = q_line =
+/// q`) and a step leaves it as it was. `h` is the **conducting** depth, m (the flow depth over
+/// the retention the water runs off), `s` the surface's fall over the run (dimensionless:
+/// cells of head over cells of run) and `n` the bed's Manning roughness. Putting `q' = q` into
+/// the face's update, `dt` cancels and
+///
+/// ```text
+/// q (g n² q / h^(7/3) + d) = g h s,    d the face's damping at that depth,
+/// ```
+///
+/// whose positive root this returns: Manning's `h^(5/3) √s / n` where `d` is zero, less where
+/// the water is deep enough to be damped. It keeps the face's other rules: nothing over a
+/// film no deeper than the held one or a slope within the deadband, and the Froude cap. The
+/// step count and substeps do not enter it, so it is what a channel carries at any fidelity.
+pub fn steady(h: f64, s: f64, n: f64, p: &PipeParams) -> f64 {
+    if !(h > p.hold.max(0.0) * p.voxel_m) || !(s > p.deadband) {
+        return 0.0;
+    }
+    let damp = if p.damping_depth > 0.0 { p.damping * (h / p.damping_depth).min(1.0) } else { p.damping };
+    let friction = GRAVITY * n * n / (h * h * math::cbrt(h));
+    let drive = GRAVITY * h * s;
+    // The quadratic's positive root, written so neither term vanishing divides by zero.
+    let mut q = 2.0 * drive / (damp + math::sqrt(damp * damp + 4.0 * friction * drive));
+    if p.froude_max > 0.0 {
+        q = q.min(p.froude_max * h * math::sqrt(GRAVITY * h));
+    }
+    q
+}
+
 /// **A column's supported stack**: the row of its surface cell (the first row at or above
 /// `bed` that is not full; `height` when the run is full to the ceiling) and its surface,
 /// cells. `None` for a column with no sky-open run (`bed >= height`). `wet` is the column's
