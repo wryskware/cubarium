@@ -10,6 +10,12 @@
     liveness = { stall_min = 30, paths = ["run/status"] }
     done_marker = "run/DONE"     fail_marker = "run/FAILED"    hidden = false    timeout_h = 3
     quick = true         # quick lane (`lab quick -- argv...` writes this spec for you)
+    gpu = true           # needs the GPU: one GPU task per GPU; a small one passes CPU-only reservations
+    files = { "configs/x.toml" = "{job}/inputs/x.toml" }   # or a list of paths ({job}/inputs/files/NAME)
+                         # local files/dirs staged to a remote host, as the batch kind stages its
+                         # inputs; argv names the local path and runs with the staged copy there (a
+                         # .toml's relative include/path references come along). Local hosts use
+                         # the files in place.
 
 Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
 {input:KEY} any artifact, {python}, {lab}. Display variables are scrubbed for every
@@ -19,10 +25,11 @@ task; a window needs hidden = true (scripts/hidden.sh, local host only).
 from pathlib import Path
 
 from ..core import Kind, SpecError, Task
+from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
-          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints")
+          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "files")
 WINDOWED = ("window",)
 
 
@@ -30,6 +37,40 @@ def headless_check(argv, hidden):
     for flag, value in zip(argv, argv[1:]):
         if flag in ("--gpu-target", "--sink-target") and value in WINDOWED and not hidden:
             raise SpecError("a windowed target needs hidden = true (scripts/hidden.sh); tasks are headless")
+
+
+def stage_files(spec, ctx):
+    """Normalize `files` to {resolved local path: destination under {job}/}, the batch kind's form
+    (staging.file_inputs), and point argv tokens naming a source (as written, or key=value /
+    --flag=value) at the resolved path, which the daemon swaps for the staged copy on a remote host."""
+    files = spec.get("files")
+    if files is None:
+        return
+    if isinstance(files, list):
+        files = {source: "{job}/inputs/files/" + Path(str(source)).name for source in files}
+    if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        raise SpecError("files must be a table {local path = destination} or a list of local paths")
+    resolved, aliases = {}, {}
+    for source, destination in files.items():
+        if not destination.startswith("{job}/") or ".." in Path(destination).parts:
+            raise SpecError(f"files: destination {destination!r} must be under {{job}}/ (e.g. {{job}}/inputs/NAME)")
+        path = ctx.path(spec, source)
+        if not path.exists():
+            raise SpecError(f"files: {source} does not exist")
+        file_inputs(path, destination, resolved)
+        real = str(path.resolve())
+        for alias in (source, str(path)):
+            if alias != real:
+                aliases[alias] = real
+    spec["files"] = resolved
+
+    def point(token):
+        if token in aliases:
+            return aliases[token]
+        head, sep, value = token.partition("=")
+        return head + sep + aliases[value] if sep and value in aliases else token
+
+    spec["argv"] = [point(a) for a in spec["argv"]]
 
 
 def local_paths(argv, cwd, files):
@@ -65,6 +106,8 @@ class Command(Kind):
         if any(k in spec.get("env", {}) for k in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET")):
             raise SpecError("tasks may not set display variables")
         headless_check(argv, spec.get("hidden", False))
+        stage_files(spec, ctx)
+        argv = spec["argv"]
         binary = spec.get("binary")
         if binary:
             if not isinstance(binary, dict):

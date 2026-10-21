@@ -29,10 +29,10 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, instance_groups,
-                    mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting,
+                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
-from .preempt import Preemption, frozen_info, frozen_seconds, own_threads
+from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id
 from . import budget
 from .ec2 import Ec2Pool, estimate
@@ -338,6 +338,8 @@ class Daemon:
                                      budget_left_usd=round(self.ec2.budget()["remaining"], 2))
                 elif command["op"] == "priority":
                     self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
+                elif command["op"] in ("pause", "resume"):
+                    self.pause_control(command["op"], command["target"])
                 elif command["op"] == "approve" and command.get("what") == "ec2":
                     self.ec2.approve(command["id"], float(command["max_hours"]), float(command["max_usd"]),
                                      command.get("type"))
@@ -361,6 +363,71 @@ class Daemon:
         self.store.update("jobs", dict(id=job_id), priority=priority, spec=json.dumps(spec))
         self.events.emit("priority-changed", job=job_id, priority=priority, was=row["priority"],
                          preempt=bool(spec.get("preempt")))
+
+    def pause_control(self, op, target):
+        """`lab pause|resume JOB` or `JOB/TASK`. A job pause freezes its running tasks and holds its
+        pending ones (job spec `paused`); a task pause needs the task running. labkit/preempt.py
+        holds the record and the resume rule."""
+        job_id, _, name = target.partition("/")
+        job = self.store.one("SELECT state, spec FROM jobs WHERE id=?", job_id)
+        if not job:
+            raise ValueError(f"no job {job_id}")
+        if job["state"] in TERMINAL:
+            raise ValueError(f"job {job_id} already ended ({job['state']})")
+        rows = self.store.q("SELECT * FROM tasks WHERE job=?" + (" AND name=?" if name else ""),
+                            *((job_id, name) if name else (job_id,)))
+        if name and not rows:
+            raise ValueError(f"no task {target}")
+        if not name:
+            spec = json.loads(job["spec"] or "{}")
+            spec["paused"] = op == "pause"
+            self.store.update("jobs", dict(id=job_id), spec=json.dumps(spec))
+            self.events.emit(f"job-{'paused' if op == 'pause' else 'resumed'}", job=job_id)
+        running = [r for r in rows if r["state"] == "running"]
+        if name and not running:
+            raise ValueError(f"task {target} is {rows[0]['state']}, not running"
+                             + ("; pause its job to hold it" if op == "pause" else ""))
+        errors = []
+        for row in running:
+            try:
+                (self.preempt.pause if op == "pause" else self.preempt.resume)(row)
+            except ValueError as error:
+                errors.append(str(error))
+        if errors:
+            raise ValueError("; ".join(errors))
+
+    def watch_freezer(self, force=False):
+        """FreezerState is the truth for local systemd units: a unit frozen from outside (Wrysk's
+        `systemctl --user freeze`) is recorded as paused, so its threads are free for other work; a
+        recorded freeze whose unit was thawed from outside is cleared. Runs at [lab] freezer_poll_s
+        and at start, before the freeze reconcile (which thaws any unrecorded frozen unit)."""
+        for host in self.hosts():
+            launcher = self.launchers.get(host.name)
+            if host.kind != "local" or not hasattr(launcher, "freezer_states"):
+                continue
+            if not (force or self._due(f"freezer:{host.name}", float(self.inv.get("freezer_poll_s", 10)))):
+                continue
+            rows = [r for r in self.store.q("SELECT * FROM tasks WHERE state='running' AND host=? AND launcher='systemd'",
+                                            host.name) if r["unit"]]
+            if not rows:
+                continue
+            try:
+                states = launcher.freezer_states([(r["unit"], self.lab_dir(r)) for r in rows])
+            except Exception as error:  # noqa: BLE001
+                self.log(f"freezer states on {host.name}: {error}")
+                continue
+            for row in rows:
+                state, active = states.get(row["unit"], (None, None))
+                if active not in ("active", "activating", "deactivating", "reloading"):
+                    continue   # ended or unknown: the poll handles it
+                frozen = state in ("frozen", "freezing")
+                if frozen and not frozen_info(row):
+                    self.preempt.pause(row, by="external")
+                elif state in ("running", "thawing") and frozen_info(row):
+                    if paused_info(row):
+                        self.preempt.resume(row, by="external")
+                    else:
+                        self.preempt.clear(row, host.name, "thawed from outside")
 
     def cancel(self, job_id):
         row = self.store.one("SELECT state FROM jobs WHERE id=?", job_id)
@@ -1077,10 +1144,13 @@ class Daemon:
 
     def usage(self):
         usage = {h.name: Usage() for h in self.hosts()}
-        for row in self.store.q("SELECT host, grp, spec FROM tasks WHERE state='running' OR "
+        for row in self.store.q("SELECT host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
             if row["host"] in usage:
-                usage[row["host"]].add(Task.from_dict(json.loads(row["spec"])), row["grp"])
+                task = Task.from_dict(json.loads(row["spec"]))
+                usage[row["host"]].add(task, row["grp"])
+                if paused_info(row):   # paused: its threads are free for everyone; memory and GPU stay
+                    usage[row["host"]].release(task, row["grp"])
         for stage in self.staging.values():  # a staging task holds its place
             if stage.host in usage:
                 usage[stage.host].add(stage.task, stage.group)
@@ -1121,6 +1191,9 @@ class Daemon:
             refusal = self.preempt.refusal(specs[row["job"]], task)
             key = dict(job=row["job"], name=row["name"])
             self.store.update("tasks", key, reason=None)
+            if specs[row["job"]].get("paused"):
+                self.store.update("tasks", key, reason=f"paused (lab resume {row['job']})")
+                continue
             if row["job"] not in states:
                 states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
                     "SELECT name, state FROM tasks WHERE job=?", row["job"])}
@@ -1144,11 +1217,14 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
                 # A quick task never waits behind a reservation (its own pool is above usable).
-                # Other backfill, including equal priority, must finish by every reserved start.
+                # Other backfill, including equal priority, must finish by every reserved start;
+                # a small GPU task may pass CPU-only reservations it cannot delay (the GPU lane).
                 if host.name in reservations and not task.quick:
-                    if any(deadline is None or task.est_h is None
-                           or task.est_h <= 0 or now + task.est_h * 3600 > deadline
-                           for _, deadline in reservations[host.name]):
+                    blockers = [other for _, deadline, other in reservations[host.name]
+                                if deadline is None or task.est_h is None
+                                or task.est_h <= 0 or now + task.est_h * 3600 > deadline]
+                    if blockers and not gpu_lane_ok(task, host, group, usage[host.name], blockers,
+                                                    int(self.inv.get("gpu_lane_max_threads", 8))):
                         continue
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
@@ -1168,7 +1244,11 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
-                if eligible and task.quick:
+                if eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
+                    # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
+                    self.store.update("tasks", key, reason=f"waiting for the GPU on {eligible[0].name}"
+                                      + (f"; {note}" if note else ""))
+                elif eligible and task.quick:
                     # Quick tasks hold no reservation: their pool turns over within the time cap.
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
                                       f"{eligible[0].name} (quick pool)" + (f"; {note}" if note else ""))
@@ -1184,7 +1264,7 @@ class Daemon:
                         continue
                     host = reservable[0]
                     reservations.setdefault(host.name, []).append(
-                        (priority, self.reservation_start(task, host, live_mem, now)))
+                        (priority, self.reservation_start(task, host, live_mem, now), task))
                     self.store.update("tasks", key,
                                       reason=f"waiting for {task.threads} threads on {host.name} (reserved)"
                                       + (f"; {note}" if note else ""))
@@ -1193,15 +1273,20 @@ class Daemon:
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; unestimated/overdue tasks and external load stay charged."""
         running = []
+        paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
         for row in self.store.q("SELECT spec, grp, started, live FROM tasks WHERE state='running' AND host=?",
                                 host.name):
             other = Task.from_dict(json.loads(row["spec"]))
+            if paused_info(row):
+                paused.add(other, row["grp"])
+                paused.release(other, row["grp"])
+                continue
             # A frozen task's end is unknown (it holds its threads for everyone but a preemptor).
             end = (row["started"] + other.est_h * 3600 + frozen_seconds(row, now)
                    if row["started"] is not None and other.est_h and not frozen_info(row) else None)
             running.append((other, row["grp"], end if end is not None and end > now else None))
         for end in sorted({end for _, _, end in running if end is not None}):
-            remaining = Usage()
+            remaining = paused.copy()
             freed_mem = 0
             for other, group, finish in running:
                 if finish is None or finish > end:
@@ -1679,6 +1764,7 @@ class Daemon:
         self.collect_preflights()
         self.probe_hosts()
         self.poll_tasks()
+        self.watch_freezer()
         self.quick_timeouts()
         self.collect_stop_hooks()
         self.cadence()
@@ -1701,7 +1787,8 @@ class Daemon:
         self.probe_hosts()
         self.ec2.reconcile()
         self.poll_tasks(force=True)
-        self.preempt.reconcile()  # re-assert recorded freezes, thaw anything else
+        self.watch_freezer(force=True)  # adopt units frozen from outside as paused, before
+        self.preempt.reconcile()        # re-asserting recorded freezes and thawing anything else
 
     def run(self, until=None, tick=None):
         tick = tick if tick is not None else float(self.inv.get("tick_s", 2))

@@ -51,6 +51,8 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
+    gpu: bool = False                # needs the host's GPU: one GPU task per GPU slot (Host.gpus); a small
+                                     # one may pass CPU-only reservations (GPU lane, labkit/hosts.py)
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log

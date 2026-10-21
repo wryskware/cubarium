@@ -31,6 +31,8 @@ $L wait --any-new           # the one agent waiter: exits on any job end or appr
 $L wait --job ID            # exits when that job ends (0 done, 2 aborted/cancelled)
 $L cancel ID
 $L priority ID N [--preempt]  # change a job's priority; --preempt: may freeze lower work (Preemption)
+$L pause ID[/TASK]          # freeze running tasks and free their threads (Pause); a job also holds its pending tasks
+$L resume ID[/TASK]         # run them again now
 $L approve ec2 REQUEST --max-hours H --max-usd D [--type c6g.16xlarge]
 $L events -n 50             # tail of events.jsonl
 $L kinds                    # registered kinds
@@ -208,7 +210,12 @@ end to end with no core edit.
 
 - **command**: any headless argv with resources, the escape hatch. `binary = {commit,
   name}` adds a cached build as `{bin}`. A windowed `--gpu-target window` is refused unless
-  `hidden = true`.
+  `hidden = true`. `files = {local = "{job}/inputs/NAME"}` (or a list of local paths, staged
+  to `{job}/inputs/files/NAME`) stages files or dirs to a remote host as the batch kind stages
+  its inputs: argv names the local path (relative to the submitter's cwd, or absolute) and a
+  remote run gets the staged copy's path; a `.toml`'s relative include/path references come
+  along; local hosts use the files in place. `gpu = true` (also on cargo-test) takes the GPU slot
+  (GPU, under Placement).
 - **build**: `cargo build` of one target at one commit, cached as `binary:<commit>:<arch>:<target>`.
   It runs `labkit/snaprun.py` as a task. Other arches build natively on their host from a
   `source:<commit>` archive (EC2; untested against AWS).
@@ -367,6 +374,59 @@ so a frozen run's results do not change; it only finishes later.
   `freeze-failed`, `thaw-failed`, `preempt-expired`, `frozen-reconciled`, `priority-changed`.
 - Use it for short checks (minutes to an hour or so) that would otherwise wait hours behind
   long studies; never for long studies.
+
+### Pause
+
+Wrysk, 2026-10-20: he froze a running unit with `systemctl --user freeze` to free the desktop,
+labd still charged its 12 threads, and higher-priority GPU jobs waited ~4 h for idle capacity.
+Code: `labkit/preempt.py` (record, rule), `Daemon.pause_control` / `Daemon.watch_freezer`;
+tests: `tests/test_pause_gpu.py`.
+
+- **Commands.** `lab pause JOB` freezes the job's running tasks and holds its pending ones
+  (job spec `paused`); `lab pause JOB/TASK` freezes one running task. `lab resume` undoes either.
+  Same mechanism as preemption (cgroup freezer for systemd units, SIGSTOP for setsid). EC2 tasks
+  are refused (the host bills while they wait). A systemd task with `timeout_h` may be paused,
+  but its RuntimeMaxSec keeps counting (the `task-paused` event says so).
+- **Accounting.** A paused task gives its threads back to every task; its memory and GPU slot
+  stay charged (the process keeps them). The thaw pass never thaws it, `max_freeze_h` never
+  expires it, and paused time does not count towards `max_freeze_h`. Liveness, quick caps and
+  the stall timer treat it as frozen.
+- **From outside.** Every `[lab] freezer_poll_s` (10) labd reads `FreezerState` of its local
+  systemd units: a unit frozen from outside is recorded as paused (`by = "external"`), and a
+  recorded freeze or pause whose unit was thawed from outside is cleared. At start this runs
+  before the freeze reconcile, so a unit frozen while labd was down stays frozen and paused
+  instead of being thawed as an unrecorded freeze.
+- **Resume rule: run now and count it.** The task thaws at once and its threads are charged
+  again even if that oversubscribes the host; labd then starts nothing new there until the load
+  is back under the limit. Waiting for room instead could keep a task he resumed (and the memory
+  and GPU it holds) stopped for as long as whatever took its threads runs: the same fault in
+  reverse. labd's tasks run at idle priority, so a short oversubscription only time-slices
+  labd's own work. Exception: a task that a still-running preemptor had frozen returns to that
+  freeze and thaws when its room returns, as before the pause.
+- **State.** The preemption record in the task row's `live` JSON, plus `frozen.paused = {at, by}`
+  while paused and `paused_s` (earlier paused seconds); no schema change. Events: `task-paused`,
+  `task-resumed`, `pause-failed`, `job-paused`, `job-resumed`, and `task-thawed` on a thaw.
+  `lab status` marks `PAUSED`, and the hosts line counts paused tasks' freed threads.
+
+### GPU
+
+- **Slot.** `gpu = true` on a task needs a free GPU slot (`gpus` in a host's inventory; default
+  1 on a local host, 0 elsewhere). A running, frozen or paused GPU task holds its slot, so GPU
+  tasks never share a GPU. A task kept off every host only by a taken GPU waits as `waiting for
+  the GPU on HOST` and reserves no CPU threads.
+- **Lane.** A GPU task of at most `[lab] gpu_lane_max_threads` (8) threads that fits a host now
+  is not held back by that host's reservations when every reservation it would otherwise have
+  to respect is held by a CPU-only task that would fit beside the host's GPU tasks (this one
+  included) once labd's other work there has ended, by labd's capacity alone
+  (`hosts.gpu_lane_ok`). A reservation held by a waiting GPU task blocks it as before.
+- **Starvation bound.** A reserved CPU task always fits beside the host's GPU tasks, so no
+  stream of GPU work can hold it back: it starts at the latest once the CPU work running ahead
+  of it (and the reserved tasks ahead of it) has run, as without the lane. What the lane can
+  cost it is the time between the moment it would have fitted a partly drained host and the
+  moment the host has drained enough to take it beside the GPU tasks: bounded by the run of
+  the CPU tasks already running there, never by GPU arrivals. Outside load (which `fits` still
+  counts) is the exception: a reserved task that fits beside the GPU tasks only without it waits
+  for a GPU task to end, at most one GPU task per slot at a time.
 
 ## Execution, restart, reconcile
 

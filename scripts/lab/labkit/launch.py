@@ -197,6 +197,27 @@ class SystemdLauncher(Launcher):
         """-> {unit: nothing of it is frozen any more} (a unit that is gone counts as thawed)."""
         return self._freezer(entries, "thaw")
 
+    def freezer_states(self, entries):
+        """Read-only: {unit: (FreezerState, ActiveState)}, e.g. ("frozen", "active") for a unit
+        frozen from outside with `systemctl --user freeze`. A unit systemd does not know is absent."""
+        if not entries:
+            return {}
+        lines = []
+        for unit, _ in entries:
+            q = shlex.quote(f"{unit}.service")
+            lines.append(f"s=$(systemctl --user show -p FreezerState --value {q} 2>/dev/null); "
+                         f"a=$(systemctl --user show -p ActiveState --value {q} 2>/dev/null); "
+                         f'echo {shlex.quote(unit)} "${{s:-none}}" "${{a:-none}}"')
+        done = self.transport.run("\n".join(lines) + "\n", timeout=60)
+        if done.returncode:
+            raise RuntimeError(f"freezer states failed: {done.stderr.strip()[-300:]}")
+        result = {}
+        for line in done.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] != "none" and parts[2] not in ("none", "inactive"):
+                result[parts[0]] = (parts[1], parts[2])
+        return result
+
     def _freezer(self, entries, verb):
         if not entries:
             return {}
