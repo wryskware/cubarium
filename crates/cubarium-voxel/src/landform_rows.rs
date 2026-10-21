@@ -366,6 +366,7 @@ pub(crate) fn rows() -> Vec<Row> {
         .f("creek_slope_window_m", "m", p, (1.0, 8.0), "the stretch of course the creek's sizing reads its flattest slope over")
         .f("creek_slope_floor", "voxels per column", p, (0.02, 0.2), "the least slope the creek's sizing assumes")
         .f("creek_width_max_m", "m", p, (0.5, 2.0), "the widest flood bed the creek's sizing may cut")
+        .f("creek_inlet_apron_m", "m", n, (0.0, 4.0), "flat bed cut to its lowest reach below the overflow inlet, allowing its backwater and width to meet a whole-voxel crest; zero or a fixed width disables alignment")
         .f("creek_thalweg_m", "m", n, (0.0, 0.25), "how far the low-water thalweg sits under the edge of the creek's flood bed")
         .f("creek_bank_m", "m", p, (0.125, 0.75), "how far across the creek's bank climbs from the flood bed to its top")
         .f("creek_freeboard_m", "m", n, (0.25, 0.75), "how far both of the creek's banks stand over its bed at least")
