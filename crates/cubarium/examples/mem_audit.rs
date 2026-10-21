@@ -274,6 +274,88 @@ fn print_report(report: &Report, cells: usize, phase: &str, rss: usize, peak: us
         "NOTE capacities are allocations, not resident pages; map/ECS payloads are lower bounds; allocator, stacks, executable, schedules, driver and opaque controller heaps remain in the residual."
     );
     print_resident(report, phase, rss);
+    smaps(phase);
+}
+
+/// The process's resident pages by mapping (`/proc/self/smaps`): the brk heap, anonymous
+/// maps (big allocations, thread arenas, driver memory), device maps, libraries. Separates
+/// what the heap rows can see from what the GPU driver holds.
+fn smaps(phase: &str) {
+    let Ok(text) = std::fs::read_to_string("/proc/self/smaps") else {
+        println!("SMAPS {phase}: unreadable");
+        return;
+    };
+    let mut groups = BTreeMap::<String, (usize, usize, usize)>::new();
+    let mut name = String::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let first = parts.next().unwrap_or("");
+        if first.contains('-') && first.chars().next().is_some_and(|c| c.is_ascii_hexdigit()) {
+            let path = line.split_whitespace().nth(5).unwrap_or("");
+            name = if path.is_empty() {
+                "[anon]".to_string()
+            } else if path.ends_with(".so") || path.contains(".so.") {
+                "[libraries]".to_string()
+            } else {
+                path.to_string()
+            };
+            groups.entry(name.clone()).or_default().2 += 1;
+        } else if let Some(kb) = line.strip_prefix("Rss:") {
+            let kb: usize = kb.trim().trim_end_matches("kB").trim().parse().unwrap_or(0);
+            groups.entry(name.clone()).or_default().0 += kb * 1024;
+        } else if let Some(kb) = line.strip_prefix("Swap:") {
+            let kb: usize = kb.trim().trim_end_matches("kB").trim().parse().unwrap_or(0);
+            groups.entry(name.clone()).or_default().1 += kb * 1024;
+        }
+    }
+    let mut rows: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, (r, s, _))| r + s >= 1 << 20)
+        .collect();
+    rows.sort_by(|a, b| (b.1.0 + b.1.1).cmp(&(a.1.0 + a.1.1)));
+    for (name, (rss, swap, maps)) in rows {
+        println!("SMAPS\t{phase}\t{rss}\t{swap}\t{maps}\t{name}");
+    }
+}
+
+/// **Where founding's transient goes**: the founding's own big steps again, one at a time on
+/// the founded layers, each its own `MEM` stage (its peak over the RSS it started from).
+fn probes(
+    marks: &Marks,
+    world: &cubarium_voxel::World,
+    flora: &cubarium_voxel_flora::Flora,
+    fauna: &cubarium_voxel_fauna::Fauna,
+    layers: &LayerConfig,
+    counts: [usize; cubarium_voxel_fauna::Founder::COUNT],
+) {
+    use cubarium_voxel_fauna::{Founder, RouteGraph};
+    use cubarium_voxel_sim::habitat;
+    let margin = fauna.config().founding.clearance_margin_m;
+    marks.next("probe_idle");
+    for founder in Founder::ALL {
+        let phys = fauna.config().founder(founder);
+        marks.next(&format!("probe_route_graph_{founder:?}"));
+        let g = RouteGraph::for_founder(&world.view(), phys, margin);
+        drop(g);
+        marks.next(&format!("probe_route_map_{founder:?}"));
+        let m = habitat::judged_route_map(&world.view(), phys, margin);
+        drop(m);
+    }
+    marks.next("probe_support_sites");
+    drop(habitat::support_sites(world));
+    marks.next("probe_accept");
+    drop(habitat::accept(world, flora, fauna, counts));
+    marks.next("probe_reachability");
+    let _ = habitat::reachability(world, flora, fauna);
+    marks.next("probe_world_clone");
+    let mut probe = world.clone();
+    marks.next("probe_feasibility");
+    drop(cubarium_voxel_sim::found::feasibility(
+        &mut probe, layers, counts,
+    ));
+    marks.next("probe_drop");
+    drop(probe);
+    marks.next("probe_done");
 }
 
 /// What the device allocator holds (wgpu's Vulkan allocator report): every buffer and
@@ -391,6 +473,10 @@ fn main() -> Result<()> {
         "SAFE_CUT founding flora capacity bytes_released={}",
         flora.trim_capacity()
     );
+    smaps("founded");
+    if get("probes=").unwrap_or("off") == "on" {
+        probes(&marks, &world, &flora, &fauna, &layers, counts);
+    }
     marks.next("senses_and_sim");
     let mut senses = Senses::new();
     senses.settle(&world.view(), &flora.view());
