@@ -195,8 +195,9 @@ pub(crate) fn x_sorted(stands: &[Stand]) -> bool {
 
 
 /// A spatial picture used only while the controller stage reads its frozen roster.
-/// Outside that window every query returns the full roster. No cache survives an edit,
-/// movement, birth or death between stages.
+/// The first live body lane closes it before applying decisions: held lures can change
+/// without movement or a new tick. Outside the window every query returns the full roster.
+/// No cache survives an edit, movement, birth or death between stages.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BodyWindow {
     open: bool,

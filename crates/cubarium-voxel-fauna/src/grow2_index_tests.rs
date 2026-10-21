@@ -163,7 +163,6 @@ fn graze_mates_through_the_window_equal_the_scan_and_the_square() {
 /// write) with the tick and roster size unchanged; the lures read again in the same window
 /// must equal the scan of that state.
 #[test]
-#[ignore = "DEFECT (FAUNA-GROW-2, latent): the body window's lure rows are cut at its first read and miss a lure lit later in the same window"]
 fn a_lure_lit_inside_the_window_is_read_by_a_later_reader() {
     let world = clock_off(605);
     let view = world.view();
@@ -184,6 +183,67 @@ fn a_lure_lit_inside_the_window_is_read_by_a_later_reader() {
     let scan = light::lures(&fauna, &view);
     assert_eq!(scan.len(), 1, "fixture: the scan sees the lit lure");
     assert_eq!(got, scan, "the window's lures after the in-window write");
+}
+
+/// The apply and all serial decisions share one live lane. A second serial decision
+/// must see the first one's lure write even after an intervening light read.
+#[test]
+fn grow2_live_lane_lures_follow_each_serial_write() {
+    let world = clock_off(605);
+    let view = world.view();
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores::FULL);
+    {
+        let mut a = animal_mut(&mut fauna, lj);
+        a.state = State::Resting;
+        a.rest = None;
+        a.founder_state.lure = 0.0;
+    }
+    fauna.near_bodies.open();
+    assert!(light::lures(&fauna, &view).is_empty());
+    let (lit, dark, relit) = fauna.lane(|cx| {
+        let i = cx.animals.index_of(lj).unwrap();
+        cx.animals[i].founder_state.lure = 1.0;
+        let lit = light::lures(cx, &view);
+        cx.animals[i].founder_state.lure = 0.0;
+        let dark = light::lures(cx, &view);
+        cx.animals[i].founder_state.lure = 1.0;
+        (lit, dark, light::lures(cx, &view))
+    });
+    let scan = light::lures(&fauna, &view);
+    assert_eq!(scan.len(), 1, "fixture: the scan sees the lit lure");
+    assert_eq!(lit, scan, "the apply's lure write");
+    assert!(dark.is_empty(), "an earlier serial decision extinguished the lure");
+    assert_eq!(relit, scan, "a later serial decision lit it again");
+}
+
+/// Closing at the live boundary also protects both spatial bins if a lane changes them.
+#[test]
+fn grow2_live_lane_pose_and_site_reads_follow_writes() {
+    let world = clock_off(605);
+    let view = world.view();
+    let flora = Flora::new(FloraConfig::default());
+    let mut fauna = fresh(&world, &flora);
+    let bw = bellwing_at(&mut fauna, &world, 0.25, LANE_Z);
+    let mate = mover_at(&mut fauna, &world, 6.0, LANE_Z);
+    let me = mover_at(&mut fauna, &world, 0.25, LANE_Z);
+    let a = animal(&fauna, me);
+    fauna.near_bodies.open();
+    assert!(crate::near::graze_mates(&fauna, &view, &a, 0.5).is_empty());
+    let (loom, mates) = fauna.lane(|cx| {
+        let i = cx.animals.index_of(mate).unwrap();
+        cx.animals[i].pose.x = 0.75;
+        cx.animals[i].site.x = 3;
+        let observer = cx.animals[cx.animals.index_of(bw).unwrap()];
+        (
+            light::light_reading_of(cx, cx.percept(bw), &observer, &view, 1.0).unwrap(),
+            crate::near::graze_mates(cx, &view, &a, 0.5),
+        )
+    });
+    let scan = reading(&mut fauna, &view, bw, false);
+    assert!(scan.looming > 0.0, "fixture: the relocated mover looms");
+    assert_eq!(loom, scan, "the live pose bins answer as the scan");
+    assert_eq!(mates, vec![animal(&fauna, mate).site], "the live site bins see the relocated mate");
 }
 
 /// A soil plain at noon, watered to field capacity (lanternberries hang fruit).
