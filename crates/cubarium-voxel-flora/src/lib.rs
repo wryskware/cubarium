@@ -3418,6 +3418,13 @@ pub struct FloraConfig {
     /// eagerly on every support face at creation. [`Provision::Lazy`] by default, which is
     /// the only rule that existed before the replacement study and changes nothing.
     pub provision: Provision,
+    /// Fraction of a felled stand's woody tissue carried to the colony (dimensionless).
+    pub fell_wood_fraction: f64,
+    /// Fraction of a felled stand's woody tissue left as stump dead wood; the remaining
+    /// wood and all foliage, fruit, reserve and saved propagules become litter.
+    pub fell_dead_wood_fraction: f64,
+    /// Fate of seed banks returned with colony spoil (ride, rot, or vanish).
+    pub spoil_seeds: SpoilSeeds,
     /// **How often a banked site is tested**, seconds: germination, attrition
     /// and age are read at each site's own check, staggered across this period, and at the
     /// end of every shower — never in between. **30 s**, the fast end of the brief's
@@ -3672,6 +3679,9 @@ impl Default for FloraConfig {
             litter_energy_cap: 2.0,
             initial_mineral: 1.0,
             provision: Provision::Lazy,
+            fell_wood_fraction: 0.8,
+            fell_dead_wood_fraction: 0.2,
+            spoil_seeds: SpoilSeeds::Vanish,
             seed_check_s: 30.0,
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
@@ -4098,6 +4108,14 @@ pub struct FloraLedger {
     pub consumed_organic_out: f64,
     pub consumed_mineral_out: f64,
     pub consumed_energy_out: f64,
+    /// Stocks handed to the colony, distinct from wildlife consumption and exports.
+    pub colony_organic_out: f64,
+    pub colony_mineral_out: f64,
+    pub colony_energy_out: f64,
+    /// Stocks the colony returned, distinct from ordinary consumer deposits.
+    pub colony_organic_in: f64,
+    pub colony_mineral_in: f64,
+    pub colony_energy_in: f64,
     /// The same boundary, **entering**: what [`Flora::deposit`] put back as carrion or as
     /// litter — a consumer's corpse, or its droppings. Not `seeded_*`, which is material
     /// this layer created out of nothing for a founder or for a new site's pool: a deposit
@@ -4375,12 +4393,16 @@ impl FloraLedger {
             - self.respired_out
             - self.removed_organic_out
             - self.consumed_organic_out
+            + self.colony_organic_in
+            - self.colony_organic_out
     }
 
     pub fn expected_mineral(&self) -> f64 {
         self.seeded_mineral_in + self.deposited_mineral_in + self.seep_mineral_in
             - self.removed_mineral_out
             - self.consumed_mineral_out
+            + self.colony_mineral_in
+            - self.colony_mineral_out
     }
 
     pub fn expected_energy(&self) -> f64 {
@@ -4388,6 +4410,8 @@ impl FloraLedger {
             - self.heat_out
             - self.removed_energy_out
             - self.consumed_energy_out
+            + self.colony_energy_in
+            - self.colony_energy_out
     }
 }
 
@@ -4410,6 +4434,125 @@ pub struct Taken {
     /// The energy that was in it: the tissue's `energy_density` for foliage, and the dead
     /// pool's own retained energy pro rata for litter and dead wood.
     pub energy: f64,
+}
+
+/// Fate of seeds in returned spoil. Only the seed banks are affected; the rest of
+/// an excavated face always travels with the spoil. Until Q6 is answered, seeds vanish.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpoilSeeds {
+    Ride,
+    Rot,
+    #[default]
+    Vanish,
+}
+
+/// A fell's complete split. Only `wood` leaves the plant layer; `litter` and
+/// `dead_wood` are already set down at the stump. Their energy may shed heat there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Felled {
+    pub wood: Taken,
+    pub litter: Taken,
+    pub dead_wood: Taken,
+}
+
+/// An excavated face held by the colony. Living plants die into litter; film and
+/// seed banks retain their identity until return. No water is held here: the world
+/// owns pore and free water. Serializable for the colony's pending and carried stocks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DugParcel {
+    pub litter: Taken,
+    pub dead_wood: Taken,
+    pub carrion: Taken,
+    pub film: Taken,
+    pub mineral: f64,
+    pub seeds: Vec<SeedCohort>,
+    pub vine_seeds: Option<VineSeedLot>,
+    pub field_seeds: Vec<groundcover::SeedDensity>,
+}
+
+impl Taken {
+    fn add(&mut self, other: Taken) {
+        self.organic += other.organic;
+        self.mineral += other.mineral;
+        self.energy += other.energy;
+    }
+
+    fn valid(self) -> bool {
+        [self.organic, self.mineral, self.energy]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.0)
+    }
+}
+
+impl DugParcel {
+    fn seed_stock(&self, config: &FloraConfig) -> Taken {
+        let mut total = Taken::default();
+        for seed in &self.seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.species(seed.species).energy_density * seed.organic,
+            });
+        }
+        for seed in &self.field_seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.species(seed.species).energy_density * seed.organic,
+            });
+        }
+        if let Some(seed) = self.vine_seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.latticevine.energy_density * seed.organic,
+            });
+        }
+        total
+    }
+
+    /// All three currencies the colony owns in this parcel, including every seed bank.
+    pub fn total(&self, config: &FloraConfig) -> Taken {
+        let mut total = self.seed_stock(config);
+        for stock in [self.litter, self.dead_wood, self.carrion, self.film] {
+            total.add(stock);
+        }
+        total.mineral += self.mineral;
+        total
+    }
+
+    fn valid(&self, config: &FloraConfig) -> bool {
+        [
+            self.litter,
+            self.dead_wood,
+            self.carrion,
+            self.film,
+            self.total(config),
+        ]
+        .into_iter()
+        .all(Taken::valid)
+            && self.mineral.is_finite()
+            && self.mineral >= 0.0
+            && self.seeds.iter().all(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+            && self.field_seeds.iter().all(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+            && self.vine_seeds.is_none_or(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+    }
 }
 
 /// What a **layer-bounded** withdrawal took: the ledger entry, and the organic matter
@@ -7030,6 +7173,20 @@ impl Flora {
         self.ledger.consumed_mineral_out += taken.mineral;
         self.ledger.consumed_energy_out += taken.energy;
         taken
+    }
+
+    /// Reclassify exactly one `take_*` receipt as colony stock. Call once per receipt.
+    pub fn book_to_colony(&mut self, taken: Taken) {
+        self.ledger.consumed_organic_out -= taken.organic;
+        self.ledger.consumed_mineral_out -= taken.mineral;
+        self.ledger.consumed_energy_out -= taken.energy;
+        self.book_colony_out(taken);
+    }
+
+    fn book_colony_out(&mut self, taken: Taken) {
+        self.ledger.colony_organic_out += taken.organic;
+        self.ledger.colony_mineral_out += taken.mineral;
+        self.ledger.colony_energy_out += taken.energy;
     }
 
     /// **Re-book a withdrawal as an export** (HARVEST-PROBE,
