@@ -29,8 +29,8 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, fits, mem_available_gb, prefers_local,
-                    quick_timeout_h)
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, instance_groups,
+                    mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads
 from .store import TERMINAL, Events, Store, atomic_write, new_id
@@ -1303,7 +1303,7 @@ class Daemon:
             self.launch_failed(job_id, task.name, host.name, f"launch: {error}")
             return False
         self.events.emit("started", job=job_id, task=task.name, host=host.name,
-                         group=group if group >= 0 else None, unit=unit, launcher=launcher.name)
+                         group=event_group(group), unit=unit, launcher=launcher.name)
         return True
 
     def reconcile_start(self, row, rc, alive):
@@ -1478,8 +1478,11 @@ class Daemon:
         spec = dict(argv=[subst(a) for a in argv], cwd=subst(task.cwd) if task.cwd else out,
                     env=env, stdout=subst(task.stdout or "{out}/stdout.log"),
                     stderr=subst(task.stderr or "{out}/stderr.log"), lab_dir=lab,
-                    group=group if group >= 0 else None,
-                    cpus=host.groups[group] if host.kind == "local" and group >= 0 else None,
+                    group=group if isinstance(group, int) and group >= 0 else None,
+                    cpus=placement_cpus(host, group) if host.kind == "local" else None,
+                    instance_groups=instance_groups(task, group),
+                    instance_cpus=([host.groups[g] for g in instance_groups(task, group)]
+                                   if host.kind == "local" and instance_groups(task, group) else None),
                     idle=host.idle, rlimit_as_gb=task.rlimit_as_gb, run_study=run_study,
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":

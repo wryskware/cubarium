@@ -35,7 +35,9 @@ class Task:
     argv: list
     threads: int = 1
     mem_gb: float = 1.0
-    l3: bool = False                 # must run inside one shared-L3 group
+    l3: bool = False                 # each instance must run inside one shared-L3 group
+    instances: int = 1               # independent processes sharing `threads` equally (batch worlds);
+                                     # with l3, each instance gets a group, possibly different ones
     arch: str | None = None          # None: any; else x86_64 / aarch64
     hosts: list | None = None        # allowed host names (None: non-EC2 hosts; "ec2" opts in)
     local_only: bool = False
@@ -70,6 +72,8 @@ class Task:
             raise ValueError(f"task {self.name}: argv must be a nonempty list of strings")
         if self.threads < 1 or self.mem_gb < 0:
             raise ValueError(f"task {self.name}: threads >= 1 and mem_gb >= 0")
+        if self.instances < 1 or self.threads % self.instances:
+            raise ValueError(f"task {self.name}: instances >= 1 and threads a multiple of instances")
 
     def to_dict(self):
         return asdict(self)

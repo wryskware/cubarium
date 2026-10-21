@@ -3,6 +3,8 @@
     kind = "command"
     argv = ["target/release/examples/voxel_census", "1", "seed=3", "run={out}/run"]
     threads = 1          mem_gb = 2         l3 = true       est_h = 1.5
+    instances = 1        # independent processes splitting threads; with l3 each gets one group
+                         # (they may differ); LABD_INSTANCE_CPUS lists each one's CPUs, `;`-separated
     hosts = ["desktop"]  # or ["eidolon"], ["ec2"]; default: local hosts
     binary = { commit = "HEAD", name = "voxel_census" }   # optional: {bin} in argv
     liveness = { stall_min = 30, paths = ["run/status"] }
@@ -18,7 +20,7 @@ from pathlib import Path
 
 from ..core import Kind, SpecError, Task
 
-FIELDS = ("threads", "mem_gb", "l3", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
+FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
           "rlimit_as_gb", "inputs", "quick")
 WINDOWED = ("window",)

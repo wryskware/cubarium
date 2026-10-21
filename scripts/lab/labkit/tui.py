@@ -12,6 +12,7 @@ import textwrap
 import time
 import unicodedata
 
+from .hosts import group_label
 from .preempt import frozen_info
 from .store import TERMINAL, spool
 from .stops import rule_labels
@@ -192,7 +193,7 @@ class Workspace:
         for index, row in enumerate(mine):
             task = json.loads(row['spec'])
             frozen = ' · FROZEN' if frozen_info(row) else ''
-            location = f"{row['host'] or 'unassigned'}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
+            location = f"{row['host'] or 'unassigned'}:{group_label(row['grp'])}"
             lines += [('', 'text'),
                       (f"{'▸' if index == self.task_index else ' '} {row['name']} · {row['state']}{frozen}", tone(row['state'])),
                       (f"  {location} · {task.get('threads', 1)} threads · {task.get('mem_gb', 1):g} GB · {task.get('lane') or ('quick' if task.get('quick') else 'normal')}", 'muted'),

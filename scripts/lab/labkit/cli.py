@@ -12,10 +12,10 @@ import time
 import tomllib
 
 from . import budget
-from .core import Context, SpecError, load_kinds
+from .core import Context, SpecError, Task, load_kinds
 from .top import cmd_top
 from .ec2 import fill_label
-from .hosts import Inventory, lane
+from .hosts import Inventory, charges, group_label, lane
 from .preempt import frozen_info, frozen_seconds
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -120,7 +120,7 @@ def cmd_status(args, paths):
             if frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
-            print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
+            print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
                       "ORDER BY job, seq")
@@ -196,9 +196,9 @@ def print_hosts(store, paths, brief=False):
         groups = probe.get("groups") or host.groups or []
         per = []
         for index, group in enumerate(groups):
-            used = sum(json.loads(r["spec"])["threads"] for r in mine if r["grp"] == index)
+            used = sum(charges(Task.from_dict(json.loads(r["spec"])), r["grp"]).get(index, 0) for r in mine)
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
-            per.append(f"g{index} {used}/{cap}")
+            per.append(f"g{index} {used:g}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
         if frozen:
             notes += f"; {len(frozen)} frozen ({sum(json.loads(r['spec'])['threads'] for r in frozen)} threads)"
