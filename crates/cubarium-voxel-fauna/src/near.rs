@@ -192,3 +192,142 @@ pub(crate) fn stands_in_x_band(view: &VoxelView<'_>, stands: &[Stand], px: f64, 
 pub(crate) fn x_sorted(stands: &[Stand]) -> bool {
     stands.windows(2).all(|p| p[0].site.x <= p[1].site.x)
 }
+
+
+/// A spatial picture used only while the controller stage reads its frozen roster.
+/// Outside that window every query returns the full roster. No cache survives an edit,
+/// movement, birth or death between stages.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyWindow {
+    open: bool,
+    index: std::sync::OnceLock<BodyIndex>,
+}
+
+#[derive(Clone, Debug)]
+struct BodyIndex {
+    tick: u64,
+    count: usize,
+    wrap: cubarium_voxel::WrapM,
+    x: BinAxis,
+    z: BinAxis,
+    poses: rustc_hash::FxHashMap<(i64, i64), Vec<usize>>,
+    sites: rustc_hash::FxHashMap<(i64, i64), Vec<usize>>,
+    lures: Vec<usize>,
+}
+
+/// One axis of [`BodyIndex`]'s bins (WRAP-FAUNA-JOIN): a wrapping axis tiles its period
+/// exactly (no short seam bin) and folds every key and query onto it; a bounded axis (a
+/// ring's `z`) clamps to its extent.
+#[derive(Clone, Copy, Debug)]
+struct BinAxis {
+    period: f64,
+    cell: f64,
+    n: i64,
+}
+
+impl BinAxis {
+    fn new(period: f64, extent: f64, cell: f64) -> BinAxis {
+        if period > 0.0 && period.is_finite() {
+            let n = (period / 2.0).floor().max(1.0) as i64;
+            BinAxis { period, cell: period / n as f64, n }
+        } else {
+            BinAxis { period: 0.0, cell, n: (extent / cell).floor().max(0.0) as i64 + 1 }
+        }
+    }
+
+    fn key(self, v: f64) -> i64 {
+        if self.period > 0.0 {
+            ((v.rem_euclid(self.period) / self.cell).floor() as i64).min(self.n - 1)
+        } else {
+            ((v / self.cell).floor() as i64).clamp(0, self.n - 1)
+        }
+    }
+
+    /// The bins a query over `v - reach ..= v + reach` must read, each once: a bin of
+    /// padding on both sides against rounding at a bin edge.
+    fn span(self, v: f64, reach: f64) -> Vec<i64> {
+        let c0 = (((v - reach) / self.cell).floor() as i64).saturating_sub(1);
+        let c1 = (((v + reach) / self.cell).floor() as i64).saturating_add(1);
+        if self.period > 0.0 {
+            if c1.saturating_sub(c0) >= self.n - 1 { (0..self.n).collect() } else { (c0..=c1).map(|c| c.rem_euclid(self.n)).collect() }
+        } else {
+            (c0.clamp(0, self.n - 1)..=c1.clamp(0, self.n - 1)).collect()
+        }
+    }
+}
+
+impl BodyWindow {
+    pub(crate) fn open(&mut self) { self.open = true; self.index.take(); }
+    pub(crate) fn close(&mut self) { self.open = false; self.index.take(); }
+
+    fn get(&self, fauna: &crate::live::See<'_>, view: &VoxelView<'_>) -> Option<&BodyIndex> {
+        let wrap = view.config.wrap_m();
+        if !self.open || !(wrap.x_m > 0.0) || !wrap.x_m.is_finite() { return None; }
+        let ix = self.index.get_or_init(|| {
+            // Cache shape only: exact tiling of each wrapping axis avoids a short seam bucket.
+            let x = BinAxis::new(wrap.x_m, wrap.x_m, 0.0);
+            let z = BinAxis::new(wrap.z_m, wrap.depth_m, x.cell);
+            let mut poses = rustc_hash::FxHashMap::<_, Vec<usize>>::default();
+            let mut sites = rustc_hash::FxHashMap::<_, Vec<usize>>::default();
+            let mut lures = Vec::new();
+            let v = view.config.voxel_m;
+            let key = |px: f64, pz: f64| (x.key(px), z.key(pz));
+            for (i, a) in fauna.animals.iter().enumerate() {
+                poses.entry(key(a.pose.x, a.pose.z)).or_default().push(i);
+                sites.entry(key((f64::from(a.site.x) + 0.5) * v, (f64::from(a.site.z) + 0.5) * v)).or_default().push(i);
+                if a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0 { lures.push(i); }
+            }
+            BodyIndex { tick: fauna.tick, count: fauna.animals.len(), wrap, x, z, poses, sites, lures }
+        });
+        (ix.tick == fauna.tick && ix.count == fauna.animals.len() && ix.wrap == wrap).then_some(ix)
+    }
+}
+
+/// Conservative local body rows, in the original roster order, once each. A site query
+/// includes attached bodies too: the grazer's old crowd scan counted them. The bins wrap
+/// through [`cubarium_voxel::WrapM`]: `x` on every world, `z` too on a torus.
+pub(crate) fn body_candidates(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, x: f64, z: f64, reach: f64, sites: bool) -> Vec<usize> {
+    let fauna = fauna.see();
+    let all = || (0..fauna.animals.len()).collect();
+    if !(reach >= 0.0) || !reach.is_finite() || !x.is_finite() || !z.is_finite() { return all(); }
+    let Some(ix) = fauna.near_bodies.get(&fauna, view) else { return all() };
+    let bins = if sites { &ix.sites } else { &ix.poses };
+    let (cols, rows_z) = (ix.x.span(x, reach), ix.z.span(z, reach));
+    let mut rows = Vec::new();
+    for &r in &rows_z { for &c in &cols {
+        if let Some(bucket) = bins.get(&(c, r)) { rows.extend_from_slice(bucket); }
+    } }
+    rows.sort_unstable();
+    rows
+}
+
+pub(crate) fn lure_candidates(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<usize> {
+    let fauna = fauna.see();
+    match fauna.near_bodies.get(&fauna, view) {
+        Some(ix) => ix.lures.clone(),
+        None => (0..fauna.animals.len()).collect(),
+    }
+}
+
+
+/// The grazer's other lineage mates near the square it scores, in roster order.
+/// One extra column protects the broad phase against rounding at the square's edge.
+pub(crate) fn graze_mates(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &crate::Animal, reach: f64) -> Vec<cubarium_voxel_flora::Site> {
+    let fauna = fauna.see();
+    let v = view.config.voxel_m;
+    let reach = (reach / v).ceil() * v + v;
+    let centre = ((f64::from(a.site.x) + 0.5) * v, (f64::from(a.site.z) + 0.5) * v);
+    let wrap = view.config.wrap_m();
+    let local = |b: &&crate::Animal| {
+        let (dx, dz) = wrap.delta(centre, ((f64::from(b.site.x) + 0.5) * v, (f64::from(b.site.z) + 0.5) * v));
+        b.id != a.id && b.founder == a.founder && dx.abs() <= reach && dz.abs() <= reach
+    };
+    let rows = body_candidates(&fauna, view, centre.0, centre.1, reach, true);
+    let got: Vec<_> = rows.into_iter().map(|i| &fauna.animals[i]).filter(local).map(|b| b.site).collect();
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let scan: Vec<_> = fauna.animals.iter().filter(local).map(|b| b.site).collect();
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::GrazeMates, scan == got);
+    }
+    got
+}

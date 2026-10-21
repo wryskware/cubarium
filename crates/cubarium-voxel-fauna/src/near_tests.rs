@@ -572,3 +572,189 @@ fn the_crowd_equals_the_count_over_every_mate() {
         assert_eq!(got, want, "seed {seed}: width {width} depth {depth} at ({hx}, {hz}) reach {reach} mates {others:?}");
     }
 }
+
+
+#[test]
+fn grow2_body_queries_match_scans_after_movement_birth_death_and_edit() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    let world = plain(61, 16, 12);
+    let mut config = FaunaConfig::default();
+    config.founders[Founder::Browser.index()].senses.light_m = 0.0;
+    config.founders[Founder::Browser.index()].senses.loom_m = 2.0;
+    config.light.loom_tau_s = 0.0;
+    let mut fauna = Fauna::new(config);
+    assert!(fauna.apply(&world, Command::IntroduceFounder { x: 3, z: 3, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
+    let template = fauna.animals()[0];
+    for (i, (x, z)) in [(0.125, 0.125), (15.125, 0.125), (2.0, 2.0), (8.0, 1.5)].into_iter().enumerate() {
+        let mut a = template;
+        a.id = 100 + i as u64;
+        a.pose.x = x;
+        a.pose.z = z;
+        a.site.x = (x / V) as u32;
+        a.site.z = (z / V) as u32;
+        a.founder = Some(Founder::Lanternjaw);
+        a.speed_m_s = 1.0;
+        a.still_ticks = 0;
+        a.founder_state.lure = if i % 2 == 0 { 1.0 } else { 0.0 };
+        fauna.insert_body(a);
+    }
+    for edit in 0..4 {
+        // Movement and edits can happen in the same tick: closing the window, rather
+        // than a tick-only cache key, is what makes the next query current.
+        let observer = fauna.animals()[0];
+        let scan_light = crate::light::light_reading(&fauna, &observer, &world.view(), 1.0);
+        let scan_lures = crate::light::lures(&fauna, &world.view());
+        if edit == 0 { assert!(scan_light.unwrap().looming > 0.0, "fixture has a looming body"); }
+        fauna.near_bodies.open();
+        assert_eq!(crate::light::light_reading(&fauna, &observer, &world.view(), 1.0), scan_light);
+        assert_eq!(crate::light::lures(&fauna, &world.view()), scan_lures);
+        let grazer = fauna.animals()[1];
+        for reach in [0.5, 1.75, 20.0] {
+            let got = crate::near::graze_mates(&fauna, &world.view(), &grazer, reach);
+            let radius = (reach / V).ceil() * V + V;
+            let scan: Vec<_> = fauna.animals().iter().filter(|b| {
+                let (dx, dz) = crate::pose::wrapped_delta((f64::from(grazer.site.x) + 0.5) * V,
+                    (f64::from(grazer.site.z) + 0.5) * V, (f64::from(b.site.x) + 0.5) * V, (f64::from(b.site.z) + 0.5) * V, 61.0 * V);
+                b.id != grazer.id && b.founder == grazer.founder && dx.abs() <= radius && dz.abs() <= radius
+            }).map(|b| b.site).collect();
+            assert_eq!(got, scan);
+        }
+        for sites in [false, true] {
+            for (x, z, radius) in [(0.0, 0.125, 0.3), (15.0, 0.0, 1.0), (2.0, 2.0, 0.0), (3.0, 1.5, 30.0)] {
+                let inside = |a: &crate::Animal| {
+                    let (px, pz) = if sites { ((f64::from(a.site.x) + 0.5) * V, (f64::from(a.site.z) + 0.5) * V) } else { (a.pose.x, a.pose.z) };
+                    let (dx, dz) = crate::pose::wrapped_delta(x, z, px, pz, 61.0 * V);
+                    dx.abs() <= radius && dz.abs() <= radius
+                };
+                let rows = crate::near::body_candidates(&fauna, &world.view(), x, z, radius, sites);
+                let indexed: Vec<_> = rows.iter().copied().filter(|&i| inside(&fauna.animals()[i])).collect();
+                let scan: Vec<_> = fauna.animals().iter().enumerate().filter(|(_, a)| inside(a)).map(|(i, _)| i).collect();
+                assert_eq!(indexed, scan, "edit {edit}, site grid {sites}");
+                assert!(rows.windows(2).all(|r| r[0] < r[1]), "each row once, original tie order");
+            }
+        }
+        let lures = crate::near::lure_candidates(&fauna, &world.view());
+        let scan: Vec<_> = fauna.animals().iter().enumerate().filter(|(_, a)| a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0).map(|(i, _)| i).collect();
+        assert_eq!(lures, scan);
+        fauna.near_bodies.close();
+        match edit {
+            0 => { let mut a = fauna.body_mut(100); a.pose.x = 7.0; a.site.x = 28; a.founder_state.lure = 0.0; }
+            1 => { fauna.lane(|cx| cx.animals.retain(|a| a.id != 101)); }
+            2 => { let mut a = template; a.id = 200; fauna.insert_body(a); }
+            _ => {}
+        }
+        assert_eq!(crate::near::body_candidates(&fauna, &world.view(), 0.0, 0.0, 0.0, false), (0..fauna.animals().len()).collect::<Vec<_>>(), "outside a frozen window always read current rows");
+    }
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::Loom, cubarium_voxel::profile::oracle::Check::Lures, cubarium_voxel::profile::oracle::Check::GrazeMates]);
+}
+
+#[test]
+fn grow2_wall_and_flower_indices_follow_growth_withdrawal_removal_and_terrain_edit() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    use cubarium_voxel_flora::SpurPhase;
+    let mut rng = Mix(7);
+    let (mut world, mut flora) = covered(33, 9, &[
+        Pillar { x: 1, z: 3, top: 4, shelf: false },
+        Pillar { x: 31, z: 5, top: 4, shelf: false },
+    ], 1.0, &mut rng);
+    let check = |world: &World, flora: &Flora| {
+        let fv = flora.view();
+        for px in [0.0, 8.125] {
+            assert_eq!(crate::near::nearest_wall_faces(world.config(), &fv, px, 1.0, 0.0, 3.0, 2.0, 24),
+                crate::near::nearest_wall_faces_scan(world.config(), &fv, px, 1.0, 0.0, 3.0, 2.0, 24));
+        }
+        let indexed: Vec<_> = fv.cover.flowers_in_slots().map(|(i, c)| (i, c.face)).collect();
+        let scan: Vec<_> = fv.cover.iter().enumerate().filter(|(_, c)| c.in_flower()).map(|(i, c)| (i, c.face)).collect();
+        assert_eq!(indexed, scan);
+    };
+    check(&world, &flora); // Warm the indices before each kind of mutation.
+    let faces: Vec<_> = flora.view().cover.iter().map(|c| c.face).collect();
+    assert!(faces.len() >= 3);
+    for &face in faces.iter().take(3) { assert!(flora.set_spur(face, SpurPhase::Flower, 0.01)); }
+    check(&world, &flora);
+    assert!(flora.take_nectar(faces[0], 1.0).is_some());
+    assert!(flora.set_spur(faces[1], SpurPhase::Fruit, 0.02));
+    check(&world, &flora);
+    let owner = flora.view().cover.iter().find(|c| c.face.x == 31).unwrap().owner;
+    world.apply(WorldCommand::SetMaterial { x: 31, y: 5, z: 5, material: Material::Rock });
+    assert!(flora.cover_face(&world, owner, Face::new(31, 5, 5, FaceDir::NegX), 1.0));
+    check(&world, &flora);
+    let root = flora.view().cover.vines()[0].root;
+    assert_eq!(flora.clear_vines_at(root), 1); // Swap-remove slots under another vine.
+    check(&world, &flora);
+    world.apply(WorldCommand::SetMaterial { x: 31, y: 5, z: 5, material: Material::Air });
+    flora.step(&mut world);
+    check(&world, &flora);
+    let roots: Vec<_> = flora.view().cover.vines().iter().map(|v| v.root).collect();
+    for root in roots { flora.clear_vines_at(root); }
+    check(&world, &flora);
+    assert_eq!(flora.view().cover.face_count(), 0);
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::NestNear, cubarium_voxel::profile::oracle::Check::BeaconFlowers]);
+}
+
+#[test]
+fn grow2_fruit_queries_equal_scan_after_crop_growth_and_removal() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    use cubarium_voxel_flora::FaceLayer;
+    let mut world = plain(40, 20, 8);
+    let mut flora = Flora::new(FloraConfig::default());
+    for (x, species) in [(0, Plant::Lanternberry), (39, Plant::Lanternberry), (12, Plant::Vaulttree)] {
+        let wood = flora.config().species(species).wood_max;
+        assert!(flora.apply(&world, FloraCommand::Seed { x, z: 3, species, wood }));
+    }
+    let check = |flora: &Flora, world: &World| {
+        let fv = flora.view();
+        for p in [(0.0, 1.0, 0.875), (9.875, 2.0, 0.875), (3.125, 1.5, 0.875)] {
+            for only in [None, Some(None), Some(Some(Site { x: 39, y: 2, z: 3 }))] {
+                let got = crate::flight::fruit_in_reach(&world.view(), &fv, p, 1.0, only);
+                let scan = crate::flight::fruit_in_reach_among(&world.view(), &fv, p, 1.0, only, fv.stands.iter());
+                assert_eq!(got, scan);
+            }
+        }
+    };
+    // A hand-built view lets the test put fruit on two overlapping, tied crowns without
+    // waiting for a reproductive clock. The production query reads the actual stocks.
+    let mut stands = flora.view().stands.to_vec();
+    for st in &mut stands { st.fruit = 0.02; }
+    for edit in 0..4 {
+        let fv = cubarium_voxel_flora::FloraView { stands: &stands, ..flora.view() };
+        for only in [Some(None), Some(Some(Site { x: 0, y: 2, z: 3 })), None] {
+            for p in [(0.125, 1.0, 0.875), (0.125, 2.0, 0.875)] {
+                let got = crate::flight::fruit_in_reach(&world.view(), &fv, p, 1.0, only);
+                let scan = crate::flight::fruit_in_reach_among(&world.view(), &fv, p, 1.0, only, fv.stands.iter());
+                assert_eq!(got, scan, "fruit edit {edit}");
+                if edit == 0 && only.is_some() { assert!(got.is_some(), "fixture: fruit within reach"); }
+            }
+        }
+        match edit {
+            0 => { stands[0].fruit = 0.0; }
+            1 => { stands[1].wood *= 0.7; stands[1].profile_stage = flora.config().species(stands[1].species).profile_index(stands[1].wood) as u8; }
+            2 => { stands.remove(0); }
+            _ => {}
+        }
+    }
+    check(&flora, &world);
+    flora.step(&mut world);
+    check(&flora, &world);
+    flora.remove_stands(&[(Site { x: 0, y: 2, z: 3 }, FaceLayer::Plant)]);
+    check(&flora, &world);
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::FruitReach]);
+}
+
+
+#[cfg(feature = "profile")]
+fn grow2_oracle_report(checks: &[cubarium_voxel::profile::oracle::Check]) {
+    use cubarium_voxel::profile::oracle::read;
+    for &check in checks {
+        let [checked, diffs] = read(check);
+        eprintln!("grow2 oracle {}={checked}/{diffs}", check.name());
+        assert!(checked > 0, "fixture must exercise {}", check.name());
+        assert_eq!(diffs, 0, "{} oracle", check.name());
+    }
+}

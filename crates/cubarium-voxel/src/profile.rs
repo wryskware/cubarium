@@ -820,6 +820,11 @@ pub mod oracle {
         LarvaStand => "larva_stand",
         // A grazer's crowd on a face it scores (`film_faces`).
         GrazeCrowd => "graze_crowd",
+        BeaconFlowers => "beacon_flowers",
+        FruitReach => "fruit_reach",
+        Loom => "loom",
+        GrazeMates => "graze_mates",
+        Lures => "lures",
     }
 
     impl Check {

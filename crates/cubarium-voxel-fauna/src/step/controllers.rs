@@ -1342,13 +1342,7 @@ pub(super) fn graze_reflex<L: crate::own::Rules + ?Sized>(
         return None;
     }
     let roam = am.on_land && roam_hours(&fauna.layer(), &am, view, sky);
-    let others: Vec<Site> = fauna
-        .layer()
-        .animals
-        .iter()
-        .filter(|b| b.id != a.id && b.founder == Some(founder))
-        .map(|b| b.site)
-        .collect();
+    let others = crate::near::graze_mates(&fauna.layer(), view, a, am.graze_search_m);
     // SNAIL-STUCK: the richest faces first, to the first it can walk to.
     let faces = film_faces(view, &am, a, roam, k_site, &|s| fv.edible_film_at(s), &others, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.graze_search_m, 1.0)

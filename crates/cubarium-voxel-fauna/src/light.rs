@@ -973,9 +973,7 @@ pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -
     let c = view.config;
     let v = c.voxel_m;
     let depth = f64::from(c.depth) * v;
-    fauna
-        .animals
-        .iter()
+    let build = |rows: Vec<usize>| rows.into_iter().map(|i| &fauna.animals[i])
         .filter(|a| a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0)
         .filter_map(|a| {
             let (x, z, y) = lure_point(&fauna.config, a, v)?;
@@ -991,7 +989,14 @@ pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -
                 body: a.id,
             })
         })
-        .collect()
+        .collect::<Vec<Beacon>>();
+    let got = build(crate::near::lure_candidates(fauna, view));
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let scan: Vec<Beacon> = build((0..fauna.animals.len()).collect());
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::Lures, scan == got);
+    }
+    got
 }
 
 /// The bearing of `(dx, dz)` from `heading`, radians in `(−π, π]`, positive to the right.
@@ -1108,35 +1113,48 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
     let masks = fauna.config.light.lure_masks_loom;
     let lured = masks && drawn_to_lure_of(own);
     let striking_me = |o: &Animal| masks && o.strike.is_some_and(|s| s.prey == a.id && s.lure);
-    let mut loom: Option<(f64, f64)> = None;
-    if table.loom_m > 0.0 {
-        for o in &fauna.animals {
-            if o.id == a.id || o.founder == Some(founder) || o.attached.is_some() || !crate::moved_recently(&fauna.config.predation, o) {
-                continue;
-            }
-            if (lured && o.founder_state.lure > 0.0) || striking_me(o) {
-                continue;
-            }
-            let Some(og) = crate::body_of(&fauna.config, o) else { continue };
-            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
-            if dx.abs() > table.loom_m + og.length_m || dz.abs() > table.loom_m + og.length_m {
-                continue;
-            }
-            let dy = crate::perception::base_m(o, v) + 0.5 * og.height_m - eye.1;
-            let d = (dx * dx + dy * dy + dz * dz).sqrt();
-            // S3b: only a body closing in, to reach the eye within `loom_tau_s` (its ground
-            // velocity toward the eye; `dx, dz` run from the eye to it).
-            let tau = fauna.config.light.loom_tau_s;
-            let closing = || {
-                let h = (dx * dx + dz * dz).sqrt();
-                let (vx, vz) = (o.speed_m_s * o.pose.heading_rad.sin(), o.speed_m_s * o.pose.heading_rad.cos());
-                let toward = if h > 0.0 { -(vx * dx + vz * dz) / h } else { 0.0 };
-                toward > 0.0 && d < tau * toward
-            };
-            if d <= table.loom_m && (tau <= 0.0 || closing()) && loom.is_none_or(|(n, _)| d < n) {
-                loom = Some((d, bearing(a.pose.heading_rad, dx, dz)));
+    let pick_loom = |rows: &[usize]| {
+        let mut loom: Option<(f64, f64)> = None;
+        if table.loom_m > 0.0 {
+            for &i in rows {
+                let o = &fauna.animals[i];
+                if o.id == a.id || o.founder == Some(founder) || o.attached.is_some() || !crate::moved_recently(&fauna.config.predation, o) {
+                    continue;
+                }
+                if (lured && o.founder_state.lure > 0.0) || striking_me(o) {
+                    continue;
+                }
+                let Some(og) = crate::body_of(&fauna.config, o) else { continue };
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
+                if dx.abs() > table.loom_m + og.length_m || dz.abs() > table.loom_m + og.length_m {
+                    continue;
+                }
+                let dy = crate::perception::base_m(o, v) + 0.5 * og.height_m - eye.1;
+                let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                // S3b: only a body closing in, to reach the eye within `loom_tau_s` (its ground
+                // velocity toward the eye; `dx, dz` run from the eye to it).
+                let tau = fauna.config.light.loom_tau_s;
+                let closing = || {
+                    let h = (dx * dx + dz * dz).sqrt();
+                    let (vx, vz) = (o.speed_m_s * o.pose.heading_rad.sin(), o.speed_m_s * o.pose.heading_rad.cos());
+                    let toward = if h > 0.0 { -(vx * dx + vz * dz) / h } else { 0.0 };
+                    toward > 0.0 && d < tau * toward
+                };
+                if d <= table.loom_m && (tau <= 0.0 || closing()) && loom.is_none_or(|(n, _)| d < n) {
+                    loom = Some((d, bearing(a.pose.heading_rad, dx, dz)));
+                }
             }
         }
+        loom
+    };
+    let rows = if table.loom_m > 0.0 {
+        crate::near::body_candidates(fauna, view, a.pose.x, a.pose.z, table.loom_m, false)
+    } else { Vec::new() };
+    let loom = pick_loom(&rows);
+    #[cfg(feature = "profile")]
+    if table.loom_m > 0.0 && cubarium_voxel::profile::oracle::on() {
+        let scan = pick_loom(&(0..fauna.animals.len()).collect::<Vec<_>>());
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::Loom, scan == loom);
     }
     let due = light_due_of(fauna, own, a);
     let ambient = daylight.clamp(0.0, 1.0) * view.sky_visibility(eye.0.div_euclid(v) as i64, a.sense_layer(v), a.site.z);
