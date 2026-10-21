@@ -5,7 +5,8 @@
 //! packed arrays. A new species, stat or query needs no change here; only a new *kind* of
 //! visible state adds a field to the feed (and one line below).
 //!
-//! Nothing here blocks on a tick: founding, loading and saving run off Godot's thread and
+//! Edits and live colony/pick queries wait for a command point (at most five seconds);
+//! founding, loading and saving run off Godot's thread and
 //! report through `status()`, `candidates()` and `take_notices()`.
 //!
 //! Paths are filesystem paths: GDScript passes `ProjectSettings.globalize_path("user://…")`.
@@ -306,6 +307,20 @@ impl CubariumSession {
     #[func]
     fn command(&self, line: GString) {
         self.session.console(&line.to_string());
+    }
+
+    /// Apply a JSON object (Dictionary) at the next session command point; return its reply.
+    #[func]
+    fn edit(&self, json: Variant) -> Variant {
+        match self
+            .session
+            .edit(&to_json(&json), std::time::Duration::from_secs(5))
+        {
+            Ok(reply) => to_variant(&reply),
+            Err(error) => to_variant(&serde_json::json!({
+                "ok": false, "id": null, "count": 0, "error": error
+            })),
+        }
     }
 
     #[func]
