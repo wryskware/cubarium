@@ -240,15 +240,15 @@ fn water_counts(w: &WaterCounts, sun: &str) -> Vec<String> {
 /// WATER-FAR's levers, each a switch: the arm's two settings `a` (the lever on) and `b` (off),
 /// of [cull water chunks, extra's floors from the mesh, shade's floors from the mesh, shade's
 /// own 3rd/4th terms, (study) shade's borrowed floors]; the capture draws both in one run.
-/// `WATER_ON` is the defaults (WATER-FAR-FIX: the shade's floors off, a switch).
-const WATER_ON: [bool; 5] = [true, true, false, true, false];
+/// `WATER_ON` is the defaults (WATER-FAR-2: the shade's floors on again).
+const WATER_ON: [bool; 5] = [true, true, true, true, false];
 const WATER_OFF: [bool; 5] = [false; 5];
 const WATER_ARMS: [(&str, [bool; 5], [bool; 5]); 5] = [
-    ("water chunks culled per lap vs every chunk", WATER_ON, [false, true, false, true, false]),
+    ("water chunks culled per lap vs every chunk", WATER_ON, [false, true, true, true, false]),
     ("water extra's floors from the mesh vs shaded again", [true, true, false, false, false], [true, false, false, false, false]),
-    ("water shade's own 3rd/4th terms vs listed", WATER_ON, [true, true, false, false, false]),
-    ("SWITCH water shade's floors from the mesh too (off) vs the defaults", [true, true, true, true, false], WATER_ON),
-    ("STUDY water shade's borrowed floors vs listed", [true, true, true, true, true], [true, true, true, true, false]),
+    ("water shade's floors from the mesh + own 3rd/4th terms vs neither", WATER_ON, [true, true, false, false, false]),
+    ("water shade's floors from the mesh vs listed (own terms on)", WATER_ON, [true, true, false, true, false]),
+    ("STUDY water shade's borrowed floors vs listed", [true, true, true, true, true], WATER_ON),
 ];
 
 fn set_water(core: &mut RenderCore, s: [bool; 5]) {

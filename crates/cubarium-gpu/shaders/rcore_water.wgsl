@@ -509,8 +509,12 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     }
     RC_DEPTH = w.t * dot(d, cam.fwd.xyz);
     tr.hz = rcHaze(f32(ec.z) + 0.5);
-    if (w.mode == WM_SMOOTH) { return rcStreamTerms(o, d, w, mirror, tr); }
-    if (w.mode != WM_LIT) {
+    // WATER-FAR-3: one exit (no early return): on the RTX 5080 the terms this returned from an
+    // early return inside the mode's branch lost fields (a falling entry's ratio read 0 where
+    // the same call made again read the day's level) in a frame-to-frame varying set of pixels.
+    if (w.mode == WM_SMOOTH) {
+        tr = rcStreamTerms(o, d, w, mirror, tr);
+    } else if (w.mode != WM_LIT) {
         tr.hz = rcHaze(f32(ec.z));
         if (w.mode == WM_FALLING) {
             // A fall's streaks: the surface colour, a third of the face's texel columns,
@@ -522,8 +526,18 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
             // C: the streaks as thick as the sheet.
             if (rcStreamLook() == SL_SHEET) { tr.streak *= min(w.fallA, 0.999); }
         }
-        return tr;
+    } else {
+        tr = rcLitTerms(o, d, w, mirror, tr, p);
     }
+    return tr;
+}
+
+// `rcWaterTerms`' lit entry: the ladder's light at it, and on a lit top its film, mirror,
+// rings, foam and glints.
+fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms, p: vec3<f32>) -> RcTerms {
+    var tr = base;
+    let ec = w.ec;
+    let en = w.en;
     let top = en.y > 0;
     let v = at(ec.x, ec.y, ec.z);
     let fill = fillPxQ(i32(v.g));
@@ -541,39 +555,40 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     let glow = glowAt(p + nf * 0.5);
     let here = ladderLight(rcSky(open) * canopy, sun, glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
-    if (!top) { return tr; }
-    let film = rcThin(ec).x;
-    if (film <= 0.0) { return tr; }
-    tr.film = film;
-    let fl = flowAt(ec);
-    var glint = 0.0;
-    var n = rippleNormal(p.xz, fl.xy, &glint);
-    if (rcStreamLook() == SL_SMOOTH && solidAt(ec.x, ec.y - 1, ec.z)) {
-        // B: shallow running water's surface tilted by its fill height blended over the
-        // neighbouring columns (the slope of a step down the stream).
-        let own = f32(ec.y) + f32(fill) / f32(S);
-        let g = vec2(rcColumnSurface(ec.x + 1, ec.y, ec.z, own) - rcColumnSurface(ec.x - 1, ec.y, ec.z, own),
-                     rcColumnSurface(ec.x, ec.y, ec.z + 1, own) - rcColumnSurface(ec.x, ec.y, ec.z - 1, own)) * 0.5;
-        n = normalize(n + vec3(-g.x, 0.0, -g.y));
-    }
-    let cosi = clamp(-dot(d, n), 0.0, 1.0);
-    if (REFLECTIONS) {
-        tr.f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
-        tr.mo = p;
-        tr.mn = n;
-        tr.mclamp = 1.0;
-        tr.mdepth = w.t * dot(d, cam.fwd.xyz);
-        if (mirror) { tr.refl = rcReflect(p, rcMirrorRay(tr, d), tr.mdepth); }
-    }
-    if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
-        let ring = max(rcRainRing(p.xz, 0), rcRainRing(p.xz, 1));
-        tr.ring = film * clamp(u.waterM.z * ring, 0.0, 1.0);
-    }
-    if (u.waterM.x > 0.0) {
-        tr.foam = film * clamp(u.waterM.x * foamAt(ec, p, fill), 0.0, 1.0);
-    }
-    if (u.waterM.y > 0.0 && glint > 0.0 && sun > 0.0) {
-        tr.glint = film * clamp(u.waterM.y * glint * u.dayL.y, 0.0, 1.0);
+    var film = 0.0;
+    if (top) { film = rcThin(ec).x; }
+    if (film > 0.0) {
+        tr.film = film;
+        let fl = flowAt(ec);
+        var glint = 0.0;
+        var n = rippleNormal(p.xz, fl.xy, &glint);
+        if (rcStreamLook() == SL_SMOOTH && solidAt(ec.x, ec.y - 1, ec.z)) {
+            // B: shallow running water's surface tilted by its fill height blended over the
+            // neighbouring columns (the slope of a step down the stream).
+            let own = f32(ec.y) + f32(fill) / f32(S);
+            let g = vec2(rcColumnSurface(ec.x + 1, ec.y, ec.z, own) - rcColumnSurface(ec.x - 1, ec.y, ec.z, own),
+                         rcColumnSurface(ec.x, ec.y, ec.z + 1, own) - rcColumnSurface(ec.x, ec.y, ec.z - 1, own)) * 0.5;
+            n = normalize(n + vec3(-g.x, 0.0, -g.y));
+        }
+        let cosi = clamp(-dot(d, n), 0.0, 1.0);
+        if (REFLECTIONS) {
+            tr.f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
+            tr.mo = p;
+            tr.mn = n;
+            tr.mclamp = 1.0;
+            tr.mdepth = w.t * dot(d, cam.fwd.xyz);
+            if (mirror) { tr.refl = rcReflect(p, rcMirrorRay(tr, d), tr.mdepth); }
+        }
+        if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
+            let ring = max(rcRainRing(p.xz, 0), rcRainRing(p.xz, 1));
+            tr.ring = film * clamp(u.waterM.z * ring, 0.0, 1.0);
+        }
+        if (u.waterM.x > 0.0) {
+            tr.foam = film * clamp(u.waterM.x * foamAt(ec, p, fill), 0.0, 1.0);
+        }
+        if (u.waterM.y > 0.0 && glint > 0.0 && sun > 0.0) {
+            tr.glint = film * clamp(u.waterM.y * glint * u.dayL.y, 0.0, 1.0);
+        }
     }
     return tr;
 }

@@ -295,3 +295,35 @@ fn the_mesh_primarys_shared_blocks_match_the_shaders() {
         assert_eq!(global_size(&rtx, "msCap"), super::CAP_IMMEDIATES, "the hardware sun's extra pass's immediates (ms {ms})");
     }
 }
+
+// --- WATER-FAR-2-TESTS: the mesh's floor room -----------------------------------------------------
+
+/// **The floors buffer holds a 16-byte head and a 16-byte entry for every sample of every pixel,
+/// within the binding limit it is given.** Worked by hand from WATER-FAR-2's own numbers (133 MB
+/// at 1080p on 4 samples): room for every pixel when the limit allows it; past the limit, no
+/// more than the limit and whole entries only (the shader's array of vec4<u32> past the head),
+/// a limit one byte short of the whole leaving one sample's entry fewer; a tiny picture gets
+/// room for sixteen pixels (never a zero-sized binding). At wgpu's default binding limit (128
+/// MiB, the app device's) a 4K picture on 4 samples is capped to about a quarter of its pixels.
+/// Rejects room for a quarter of the pixels (WATER-FAR's), a buffer past the limit, a part entry.
+#[test]
+fn floor_bytes_room_for_every_pixel_within_the_binding_limit() {
+    use super::floor_bytes;
+    let hd = 1920u64 * 1080;
+    assert_eq!(floor_bytes(hd, 4, u64::MAX), 16 + 16 * 4 * hd);
+    assert_eq!(floor_bytes(hd, 4, u64::MAX), 132_710_416, "1080p on 4 samples");
+    assert_eq!(floor_bytes(hd, 1, u64::MAX), 16 + 16 * hd);
+    let whole = 16 + 16 * 4 * hd;
+    assert_eq!(floor_bytes(hd, 4, whole), whole, "a limit exactly the whole");
+    assert_eq!(floor_bytes(hd, 4, whole - 1), whole - 16, "a byte short: one sample's entry fewer");
+    for limit in [1u64 << 20, (1 << 20) + 7, 100_000_007] {
+        let b = floor_bytes(hd, 4, limit);
+        assert!(b <= limit && b % 16 == 0 && b > limit - 16, "limit {limit}: {b} bytes");
+    }
+    assert_eq!(floor_bytes(0, 4, u64::MAX), 16 + 16 * 4 * 16, "an empty picture: room for sixteen pixels");
+    assert_eq!(floor_bytes(5, 4, u64::MAX), 16 + 16 * 4 * 16);
+    let uhd = 3840u64 * 2160;
+    let capped = floor_bytes(uhd, 4, 128 << 20);
+    assert_eq!(capped, 128 << 20, "4K on 4 samples at the default binding limit is capped");
+    assert!((capped - 16) / 16 < 4 * uhd / 3, "4K: room for {} of {} samples", (capped - 16) / 16, 4 * uhd);
+}
