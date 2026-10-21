@@ -78,6 +78,8 @@ use bevy_tasks::{ComputeTaskPool, TaskPoolBuilder};
 
 use cubarium_voxel::water;
 use cubarium_voxel_colony::ColonyParam;
+/// The colony layer (colony P1 CONTRACT), for the hosts that read its marks and drive its dev ops.
+pub use cubarium_voxel_colony as colony;
 use cubarium_voxel_fauna::{Fauna, FaunaParam, Senses};
 use cubarium_voxel_flora::Flora;
 
@@ -832,6 +834,14 @@ impl Sim {
     /// ([`cubarium_voxel_colony::set_job`]). Between ticks only.
     pub fn set_colonist_job(&mut self, id: u64, job: cubarium_voxel_colony::Job) -> Result<(), String> {
         cubarium_voxel_colony::set_job(&mut self.fauna, id, job)
+    }
+
+    /// Colony P1 (CONTRACT, §2.7.5): **the newest published colony marks** — designations,
+    /// blueprint ghosts, pending cells, loose items, stores and workbenches — one immutable,
+    /// versioned value the Commit publishes when they change (version 0: none yet). The live
+    /// hook hands it to the snapshot beside the three views; it never dirties a brick.
+    pub fn colony_marks(&self) -> std::sync::Arc<cubarium_voxel_colony::ColonyMarks> {
+        cubarium_voxel_colony::marks(&self.fauna)
     }
 
     /// Which schedule [`Sim::step`] runs.

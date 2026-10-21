@@ -155,6 +155,13 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         return out;
     }
     let (w, d) = (f.world.config.width, f.world.config.depth);
+    // What another colonist's job already names (a dev op's job claims at its first plan, so
+    // its target is not yet in the claims): never handed to an idle one.
+    let busy: std::collections::BTreeSet<Target> = seats
+        .iter()
+        .filter(|s| s.job.kind != JobKind::Idle)
+        .flat_map(|s| s.job.target.into_iter().chain(s.job.designation.map(Target::Designation)))
+        .collect();
     for k in idle {
         let seat = &seats[k];
         if seat.fleeing || seat.body.state == cubarium_voxel_fauna::State::Asleep {
@@ -175,6 +182,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         out.searched += 1;
         let field = epoch.graph.distances(from, f.knobs.work_search_steps);
         let mut cands = candidates(f, state, seat, w, d);
+        cands.retain(|c| !busy.contains(&c.claim));
         cands.sort_by_key(|c| c.id);
         let mut best: Option<(u32, u64, usize)> = None;
         let mut unreachable = 0;

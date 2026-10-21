@@ -63,7 +63,13 @@ fn bio(food: BioFood, organic: f64) -> Stock {
     Stock::bio(food, Taken { organic, mineral: 0.0, energy: 0.0 })
 }
 
-/// Colonist `id` carrying 1.5 of wood as stock `stock`.
+/// Body `id`'s pose in the fixture's layer (the codec saves a colonist's pose with it).
+fn pose(id: u64) -> [f64; 3] {
+    let (fauna, _) = bare(&flat_world());
+    fauna.view().animal(id).map_or([1.5, 0.75, 1.0], |a| [a.pose.x, a.pose.y_m, a.pose.z])
+}
+
+/// Colonist `id` carrying 1.5 of wood as stock `stock`, at its body's pose.
 fn rec(id: u64, stock: u64) -> BodyRecord {
     BodyRecord {
         id,
@@ -71,7 +77,7 @@ fn rec(id: u64, stock: u64) -> BodyRecord {
         job: Job::idle(),
         carry: Carry { load: Some(Held { id: stock, stock: bio(BioFood::Wood, 1.5) }) },
         needs: Needs { hunger: 0.25, rest: 0.5, fear: 0.0 },
-        at: [1.5, 0.75, 1.0],
+        at: pose(id),
     }
 }
 
@@ -185,7 +191,7 @@ fn a_colonist_whose_body_is_gone_is_dropped_with_its_claims() {
     let state = cubarium_voxel_colony::state(&fauna);
     assert_eq!(state.claims.0.iter().map(|(t, by)| (*t, *by)).collect::<Vec<_>>(), vec![(Target::Item(1), fx.ids[1])], "its claim went with it");
     let orphan = state.items.get(8).expect("its carry lies loose");
-    assert_eq!((orphan.stock.stock.clone(), orphan.at), (bio(BioFood::Wood, 1.5), [1.5, 0.75, 1.0]), "where it was saved, whole");
+    assert_eq!((orphan.stock.stock.clone(), orphan.at), (bio(BioFood::Wood, 1.5), pose(9_999_999)), "where it was saved, whole");
     // What it saves now loads again with nothing dropped.
     let again = saved::decode_fauna(&fauna.save()).unwrap();
     assert_eq!(again.ecs().resource::<cubarium_voxel_colony::ColonyPass>().dropped_on_load, 0);
@@ -220,7 +226,7 @@ fn a_colony_state_that_breaks_its_rules_is_refused_before_anything_is_installed(
         ("a negative item stock", "a loose item", Box::new(|s| s.items.0[0].stock.stock = bio(BioFood::Fruit, -0.5))),
         ("an item at infinity", "item 1", Box::new(|s| s.items.0[0].at[1] = f64::INFINITY)),
         ("the next id not above every id", "next id", Box::new(|s| s.ids.next = 7)),
-        ("a store in no building", "building 7", Box::new(|s| s.stores.0[0].building = 7)),
+        ("a store in no building", "store 3", Box::new(|s| s.stores.0[0].building = 7)),
         ("a store holding one key twice", "key order", Box::new(|s| s.stores.0[0].lots[0].stock = bio(BioFood::Wood, 1.0))),
         ("a store's lots out of order", "key order", Box::new(|s| s.stores.0[0].lots.swap(0, 1))),
         ("a negative lot", "store 3", Box::new(|s| s.stores.0[0].lots[1].stock = bio(BioFood::Wood, -2.0))),

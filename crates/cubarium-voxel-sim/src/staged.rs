@@ -63,14 +63,49 @@ use crate::Sim;
 /// Ticks in a sim minute.
 pub const TICKS_PER_MIN: u64 = 60 * TICK_HZ as u64;
 
+/// **The colony's flows as the other layers book them** (colony P1 §2.2.8).
+pub mod flows {
+    use cubarium_voxel_flora::FloraView;
+
+    /// The plants' colony flows, organic, mineral and energy: `(to the colony, back from it)`
+    /// (FLORA-TAKE's `colony_*_out` and `colony_*_in`).
+    pub fn flora(view: &FloraView<'_>) -> ([f64; 3], [f64; 3]) {
+        let l = view.ledger;
+        ([l.colony_organic_out, l.colony_mineral_out, l.colony_energy_out], [l.colony_organic_in, l.colony_mineral_in, l.colony_energy_in])
+    }
+}
+
 /// **The ledgers' residuals**, each relative to its stock: water (stored against the
 /// world ledger's expectation), and organic, mineral and energy in the plant and animal
-/// layers against theirs.
+/// layers against theirs. Colony P1 (§2.2.8): the colony's own books, organic, mineral and
+/// energy (held against expected), its cells and water; and the three cross-layer equalities,
+/// each relative: the plants' `colony_*_out` against the colony's `from_flora`, the colony's
+/// `to_flora` against the plants' `colony_*_in`, the colony's `eaten_out` against the animals'
+/// `swallowed_colony`. Cells are counts, absolute: the colony's held cells against its flows,
+/// and each solid material's change in the world at the colony's writes against what its
+/// flows say. No sum mixes units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Residuals {
     pub water: f64,
     pub flora: [f64; 3],
     pub fauna: [f64; 3],
+    #[serde(default)]
+    pub colony: [f64; 3],
+    #[serde(default)]
+    pub colony_water: f64,
+    /// The worst cells residual, a count: held cells against the flows, and the world's change
+    /// against the flows, over every solid material.
+    #[serde(default)]
+    pub colony_cells: f64,
+    /// Plants' `colony_*_out` against the colony's `from_flora`.
+    #[serde(default)]
+    pub from_flora: [f64; 3],
+    /// The colony's `to_flora` against the plants' `colony_*_in`.
+    #[serde(default)]
+    pub to_flora: [f64; 3],
+    /// The colony's `eaten_out` against the animals' `swallowed_colony`.
+    #[serde(default)]
+    pub eaten: [f64; 3],
 }
 
 impl Residuals {
@@ -79,7 +114,23 @@ impl Residuals {
         let w = world.view();
         let fl = flora.view();
         let fa = fauna.view();
+        let tri = |t: cubarium_voxel_flora::Taken| [t.organic, t.mineral, t.energy];
+        let rel3 = |a: [f64; 3], b: [f64; 3]| [rel(a[0], b[0]), rel(a[1], b[1]), rel(a[2], b[2])];
+        let books = cubarium_voxel_colony::ledger(fauna);
+        let held = cubarium_voxel_colony::holdings(fauna, flora.config());
+        let (to_colony, from_colony) = flows::flora(&fl);
+        let solid = 1..cubarium_voxel_colony::ledger::MATERIAL_SLOTS;
+        let cells = solid
+            .map(|m| (held.cells[m] - books.expected_cells(m)).abs().max((books.world_delta[m] - books.flows_world_delta(m)).abs()))
+            .max()
+            .unwrap_or(0);
         Residuals {
+            colony: rel3(tri(held.taken), tri(books.expected())),
+            colony_water: rel(held.m3, books.expected_m3()),
+            colony_cells: cells as f64,
+            from_flora: rel3(to_colony, tri(books.from_flora)),
+            to_flora: rel3(tri(books.to_flora), from_colony),
+            eaten: rel3(tri(books.eaten_out), tri(fa.ledger.swallowed_colony)),
             water: rel(w.stored_m3(), w.ledger.expected_stored()),
             flora: [
                 rel(fl.organic(), fl.ledger.expected_organic()),
@@ -94,25 +145,50 @@ impl Residuals {
         }
     }
 
-    /// The largest residual, absolute.
-    pub fn worst(&self) -> f64 {
-        std::iter::once(self.water)
-            .chain(self.flora)
-            .chain(self.fauna)
-            .map(f64::abs)
-            .fold(0.0, f64::max)
+    /// Every relative residual, named, in a fixed order.
+    fn relative(&self) -> [(&'static str, f64); 20] {
+        let [fo, fm, fe] = self.flora;
+        let [ao, am, ae] = self.fauna;
+        let [co, cm, ce] = self.colony;
+        let [xo, xm, xe] = self.from_flora;
+        let [to, tm, te] = self.to_flora;
+        let [eo, em, ee] = self.eaten;
+        [
+            ("water", self.water),
+            ("flora organic", fo),
+            ("flora mineral", fm),
+            ("flora energy", fe),
+            ("fauna organic", ao),
+            ("fauna mineral", am),
+            ("fauna energy", ae),
+            ("colony organic", co),
+            ("colony mineral", cm),
+            ("colony energy", ce),
+            ("colony water", self.colony_water),
+            ("flora colony_out vs colony from_flora organic", xo),
+            ("flora colony_out vs colony from_flora mineral", xm),
+            ("flora colony_out vs colony from_flora energy", xe),
+            ("colony to_flora vs flora colony_in organic", to),
+            ("colony to_flora vs flora colony_in mineral", tm),
+            ("colony to_flora vs flora colony_in energy", te),
+            ("colony eaten_out vs fauna swallowed_colony organic", eo),
+            ("colony eaten_out vs fauna swallowed_colony mineral", em),
+            ("colony eaten_out vs fauna swallowed_colony energy", ee),
+        ]
     }
 
-    /// `None` when every residual is within `tol`, else which ledger is out and by how much.
+    /// The largest residual, absolute (the cells count among them: any cell off is a 1).
+    pub fn worst(&self) -> f64 {
+        self.relative().iter().map(|(_, r)| r.abs()).fold(self.colony_cells.abs(), f64::max)
+    }
+
+    /// `None` when every residual is within `tol` and the colony's cells close exactly, else
+    /// which ledger is out and by how much.
     pub fn out_of(&self, tol: f64) -> Option<String> {
-        let names = ["water", "flora organic", "flora mineral", "flora energy", "fauna organic", "fauna mineral", "fauna energy"];
-        let all = std::iter::once(self.water).chain(self.flora).chain(self.fauna);
-        let out: Vec<String> = names
-            .iter()
-            .zip(all)
-            .filter(|(_, r)| !(r.abs() <= tol))
-            .map(|(n, r)| format!("{n} residual {r:.2e}"))
-            .collect();
+        let mut out: Vec<String> = self.relative().iter().filter(|(_, r)| !(r.abs() <= tol)).map(|(n, r)| format!("{n} residual {r:.2e}")).collect();
+        if self.colony_cells != 0.0 {
+            out.push(format!("colony cells off by {}", self.colony_cells));
+        }
         (!out.is_empty()).then(|| format!("ledgers do not conserve ({} > {tol:.0e})", out.join(", ")))
     }
 }

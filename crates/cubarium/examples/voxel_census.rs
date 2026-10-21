@@ -150,6 +150,8 @@ mod census_drift;
 mod harvest;
 #[path = "support/colonists.rs"]
 mod colonists;
+#[path = "support/colony_quick.rs"]
+mod colony_quick;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -316,7 +318,7 @@ fn main() {
             ),
         edit: args.iter().find_map(|a| a.strip_prefix("edit=")).map(str::to_string),
         harvest_args: args.iter().filter(|a| a.starts_with("harvest=") || a.starts_with("harvest_out=")).cloned().collect(),
-        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=")).cloned().collect(),
+        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=") || a.starts_with("colony_quick=")).cloned().collect(),
         segment_kind: if staged::resumed(&args) {
             SegmentKind::Resume
         } else if args.iter().any(|a| a.starts_with("load=")) {
@@ -952,6 +954,8 @@ fn run(
         h.start(sim, minute0);
     }
     let mut colonists = colonists::Colonists::from_args(&timing.colonist_args, minute0, timing.segment_kind == SegmentKind::Resume);
+    // Colony P1 CONTRACT's quick (`colony_quick=1`, beside `colonists=`).
+    let mut colony_quick = colony_quick::Quick::from_args(&timing.colonist_args);
     if let Some(c) = colonists.as_mut() {
         c.adopt(sim, minute0);
     }
@@ -1001,6 +1005,9 @@ fn run(
         if let Some(c) = colonists.as_mut() {
             c.tick(sim);
         }
+        if let Some(q) = colony_quick.as_mut() {
+            q.tick(sim);
+        }
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
             if let Some(p) = shredder_probe.as_mut() { p.sample(sim); }
@@ -1038,6 +1045,9 @@ fn run(
             // COLONIST-BODY: the placement at its minute, then each colonist's row.
             if let Some(c) = colonists.as_mut() {
                 c.minute(sim, minute);
+            }
+            if let Some(q) = colony_quick.as_mut() {
+                q.minute(sim, minute);
             }
             print_row(minute, sim, ms, timing.patch_min);
             if minute % 60 == 0 {
@@ -1099,6 +1109,9 @@ fn run(
     weather.summary(sim);
     if let Some(c) = colonists.as_mut() {
         c.finish(sim, tick / TICKS_PER_MIN);
+    }
+    if let Some(q) = colony_quick.as_mut() {
+        q.finish(sim);
     }
     if let Some(p) = shredder_probe { p.report(sim); }
     spells.end(tick / TICKS_PER_MIN);

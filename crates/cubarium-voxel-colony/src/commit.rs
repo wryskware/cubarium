@@ -262,9 +262,9 @@ pub(crate) fn settle(state_cx: &mut CommitCx<'_>, mut op: Op, outcome: Outcome) 
     if let (Outcome::Rejected(_), Some(held)) = (outcome, op.stock.take()) {
         state_cx.give_back(op.colonist, held, op.at);
     }
-    debug_assert!(op.stock.is_none() || matches!(outcome, Outcome::Rejected(_)), "a committed op left its stock");
     if let Some(held) = op.stock.take() {
-        // A committed arm that left stock behind: it returns, nothing is lost.
+        // A committed arm that left stock behind (a fill's supply of more than one cell): it
+        // returns, nothing is lost.
         state_cx.give_back(op.colonist, held, op.at);
     }
     state_cx.state.receipts.0.insert(op.id, Receipt { op: op.id, colonist: op.colonist, tick: state_cx.tick, outcome });

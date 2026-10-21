@@ -295,8 +295,9 @@ fn a_take_colonist_lifted_and_restored_keeps_its_job_and_carry_and_takes_once() 
     let (w, f, ids) = layers(&[(4, 5), (14, 5)], false, |_, _| {});
     let mut sim = sim_of(w, f, 1, false, ScheduleMode::Live);
     let (a, b) = (ids[0], ids[1]);
+    // B joins only when it is given Y: an idle colonist beside a loose item and a store with
+    // room would be handed that haul by the assignment pass.
     sim.make_colonist(a).unwrap();
-    sim.make_colonist(b).unwrap();
     let (ab, bb) = (body(&sim, a).unwrap(), body(&sim, b).unwrap());
     // Two kinds, so X and Y never merge in one pair of hands.
     let x_load = bio(BioFood::Fruit, 1.25);
@@ -334,6 +335,7 @@ fn a_take_colonist_lifted_and_restored_keeps_its_job_and_carry_and_takes_once() 
     let before = colonist(sim.fauna(), a).unwrap();
     let lifted = sim.fauna_mut().lift_body(a).unwrap();
     assert!(claims(sim.fauna()).is_empty(), "the lift released A's claim");
+    sim.make_colonist(b).unwrap();
     sim.set_colonist_job(b, jy).unwrap();
     sim.step();
     assert_eq!(load(&sim, b), Some(y_load.clone()), "B took Y while A was held");
