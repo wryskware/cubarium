@@ -23,6 +23,7 @@ use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site, Sp
 const BW: Founder = Founder::Bellwing;
 const RING_M: f64 = 48.0 * VOXEL_M;
 /// Hungry enough to forage rather than lie down sated (a fixture value).
+#[cfg(feature = "profile")]
 const HUNGRY: StartingStores = StartingStores { body: 1.0, reserve: 0.4 };
 
 fn loom_config() -> FaunaConfig {
