@@ -98,6 +98,10 @@ pub(super) fn act(
     // ECS-S8a: the serial pass in a lane, on the components, in id order; then the riders.
     bodies.lane(fauna, |fauna| {
         let mut acted = acted;
+        // Colony P1 (J-WOOD-MEAT): the tick's strike intents, drained here — the first a hunter
+        // asked for, resolved at its turn in this id-order pass, so its strike starts, lands and
+        // is dodged in serial order with the wildlife's.
+        let intents = colony_intents(fauna);
         for (id, acted) in &mut acted {
             let id = *id;
             match acted.flush.take() {
@@ -115,6 +119,11 @@ pub(super) fn act(
                 continue;
             };
             act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted);
+            if let Some(&prey) = intents.get(&id)
+                && let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id)
+            {
+                colony_strike(fauna, i, view, prey);
+            }
         }
         carry_riders(fauna);
     });
@@ -422,7 +431,8 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
 
     // A carnivore's lit lure costs `lure_power` × its awake upkeep (predation §2.2). It
     // lures only while it wants food (repair 2 item 7): a fed hunter's lure is dark.
-    if let Some(h) = phys.active_hunter() {
+    // Colony P1 (J-WOOD-MEAT): a colonist's strike (a colony job's) owns the tick the same way.
+    if let Some(h) = crate::settlement::strike_hunter(&o.config, founder) {
         if !o.me.eating {
             o.me.founder_state.lure = 0.0;
         }
@@ -2483,8 +2493,7 @@ pub(super) fn pair_pool_with_fuel(a: &mut Animal, sc: &SpeciesConfig) -> f64 {
 /// Begin the common windup, used by walking and perched catchers.
 pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64) {
     let founder = fauna.animals[i].founder.expect("founder");
-    let phys = *fauna.config.founder(founder);
-    let h = phys.active_hunter().expect("a hunter");
+    let h = crate::settlement::strike_hunter(&fauna.config, founder).expect("a hunter");
     let lure = crate::light::drawn_to_lure(fauna, prey);
     let a = &mut fauna.animals[i];
     a.strike = Some(Strike {
@@ -2557,4 +2566,79 @@ pub(super) fn sp_miss_depart(fauna: &(impl crate::live::AsSee + ?Sized), a: &Ani
 pub(super) fn sp_miss_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SP_MISS_TAP").is_some())
+}
+
+// ------------------------------------------------------------------ colony strikes (J-WOOD-MEAT)
+
+/// **The tick's strike intents** (colony P1 CONTRACT's queue, [`crate::ecs::ExtLane::strike_intent`]),
+/// taken out of the core: the first each hunter asked for, by hunter. Empty in every world
+/// without colonists.
+fn colony_intents(fauna: &mut crate::live::Cx<'_>) -> std::collections::BTreeMap<u64, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for (hunter, prey) in std::mem::take(&mut fauna.strike_intents) {
+        out.entry(hunter).or_insert(prey);
+    }
+    out
+}
+
+/// **A colony job's strike intent resolved** (colony P1 §7.6, Astra 16): the colonist at `i`
+/// starts a strike on `prey` through the predators' own machine ([`start_strike`], then
+/// [`strike_tick`] on the ticks after: the windup, the cost at the thrust, the thrust under the
+/// step rule, the contact against where the prey is then, its guard, armour and dodge on a
+/// keyed draw, the recovery) — never a hit of its own. It starts only when the strike's
+/// capsule meets the prey now **and** along the thrust it would deliver (the wild hunter's
+/// test, [`prey_in_capsule`], for its one named prey), with no terrain between its hand and the
+/// prey's body (the colonist's own passage view: a door is open to it, a wall is not), the
+/// colonist free to strike (awake, on its feet, no strike or recovery running) and the prey a
+/// free body (not riding, climbing or anchored). Otherwise nothing happens: the intent was only
+/// asked. Returns whether a strike started.
+pub(super) fn colony_strike(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, prey: u64) -> bool {
+    let a = fauna.animals[i];
+    let Some(founder) = a.founder else { return false };
+    if founder != Founder::Colonist {
+        return false;
+    }
+    let Some(h) = crate::settlement::strike_hunter(&fauna.config, founder) else { return false };
+    if prey == a.id
+        || a.strike.is_some()
+        || a.state == State::Asleep
+        || a.attached.is_some()
+        || a.mobility.climb.is_some()
+        || a.mobility.falling
+    {
+        return false;
+    }
+    let Ok(j) = fauna.animals.binary_search_by_key(&prey, |p| p.id) else { return false };
+    let p = fauna.animals[j];
+    if p.attached.is_some() || p.mobility.climb.is_some() || crate::anchored(&p) || p.founder.is_none() {
+        return false;
+    }
+    let phys = *fauna.config.founder(founder);
+    let geometry = phys.body_at(a.body);
+    let jaw = jaw_of(a.pose.x, a.pose.z, a.pose.heading_rad, geometry.length_m, h.jaw_forward_length_fraction);
+    let reach = h.strike_reach_length_fraction * geometry.length_m;
+    let tip = (jaw.0 + reach * a.pose.heading_rad.sin(), jaw.1 + reach * a.pose.heading_rad.cos());
+    if !meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw, tip, &p) {
+        return false;
+    }
+    // The thrust it would deliver, predicted on a copy (the wild test's).
+    let mut end = a;
+    end.strike = Some(Strike { phase: StrikePhase::Lunge, ticks_left: crate::Hunter::ticks(h.lunge_s), prey, from_x: a.pose.x, from_z: a.pose.z, lure: false });
+    for _ in 0..crate::Hunter::ticks(h.lunge_s) {
+        advance_lunge(&fauna.config, view, &mut end, &phys, &h, &geometry);
+    }
+    let (from, to) = lunge_jaws(&end, &geometry, &h, (a.pose.x, a.pose.z));
+    if !meets_capsule(&fauna.config, view, &end, &geometry, &h, from, to, &p) {
+        return false;
+    }
+    // No terrain between the hand (at half its band) and the prey's middle.
+    let Some(pg) = crate::body_of(&fauna.config, &p) else { return false };
+    let hand_y = band_base(view, &a) + 0.5 * h.strike_height_m(&geometry);
+    let prey_y = p.pose.y_m + 0.5 * pg.height_m;
+    let own = crate::passage_view(view, founder.passes_doors());
+    if !crate::perception::line_clear(&own, a.id, (jaw.0, hand_y, jaw.1), (p.pose.x, prey_y, p.pose.z)) {
+        return false;
+    }
+    start_strike(fauna, i, prey);
+    true
 }

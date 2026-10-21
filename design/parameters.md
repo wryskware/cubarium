@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5946 rows)
+**`fauna.*`** (5962 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7413,6 +7413,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.store_z` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a store's footprint along z |
 | `fauna.settlement.dig.bench_x` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along x |
 | `fauna.settlement.dig.bench_z` | 1 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along z |
+| `fauna.settlement.wood_meat.fell_s` | 30.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at the stump before a stand is felled |
+| `fauna.settlement.wood_meat.wood_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
+| `fauna.settlement.wood_meat.butcher_s` | 10.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at a carcass before each cut of meat |
+| `fauna.settlement.wood_meat.meat_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: carrion a colonist cuts off a site's pool and carries at most |
+| `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
+| `fauna.settlement.wood_meat.chase_forward` | 1.0 | x cruise | (0, inf) |  | N | placeholder | COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows) |
+| `fauna.settlement.wood_meat.hunt_give_up_s` | 300.0 | s | (0, inf) |  | N | placeholder | COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again) |
+| `fauna.settlement.wood_meat.carcass_search_cells` | 4 | cells | [0, inf) |  | N | placeholder | COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill |
+| `fauna.settlement.wood_meat.strike.power` | 0.5 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
+| `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
+| `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |
+| `fauna.settlement.wood_meat.strike.hand_forward_length_fraction` | 0.5 | x length | [0, inf) |  | N | placeholder | COLONY P1: the colonist's hand, ahead of its centre |
+| `fauna.settlement.wood_meat.strike.windup_s` | 0.4 | s | (0, inf) |  | N | placeholder | COLONY P1: a colonist strike's windup (the strike machine's crouch) |
+| `fauna.settlement.wood_meat.strike.lunge_s` | 0.25 | s | (0, inf) |  | N | placeholder | COLONY P1: a colonist strike's thrust |
+| `fauna.settlement.wood_meat.strike.recovery_s` | 2.0 | s | [0, inf) |  | N | placeholder | COLONY P1: after a colonist's strike, no strike and half speed for this long |
+| `fauna.settlement.wood_meat.strike.cost_s` | 60.0 | s of awake upkeep | [0, inf) |  | N | placeholder | COLONY P1: a colonist strike's cost, paid at the thrust, hit or miss |
 | `fauna.predation.still_after_s` | 2.0 | s | [0, inf) | 0.5–10 | - | decision | a body is still once it has not moved this long |
 | `fauna.predation.still_speed_bl_per_s` | 0.1 | body lengths/s | [0, inf) | 0.02–0.5 | - | decision | ground speed that counts as moving |
 | `fauna.predation.still_threat_near_m` | 0.5 | m | [0, inf) | 0.1–2 | - | decision | a still threat reads as a threat inside this distance |

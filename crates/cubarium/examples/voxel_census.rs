@@ -154,6 +154,8 @@ mod colonists;
 mod colony_quick;
 #[path = "support/gather_quick.rs"]
 mod gather_quick;
+#[path = "support/wood_meat_quick.rs"]
+mod wood_meat_quick;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -960,6 +962,8 @@ fn run(
     let mut colony_quick = colony_quick::Quick::from_args(&timing.colonist_args);
     // J-GATHER's quick (`colony_quick=gather`).
     let mut gather_quick = gather_quick::Quick::from_args(&timing.colonist_args);
+    // J-WOOD-MEAT's quick (`colony_quick=wood_meat`).
+    let mut wood_meat_quick = wood_meat_quick::Quick::from_args(&timing.colonist_args);
     if let Some(c) = colonists.as_mut() {
         c.adopt(sim, minute0);
     }
@@ -1015,6 +1019,9 @@ fn run(
         if let Some(q) = gather_quick.as_mut() {
             q.tick(sim);
         }
+        if let Some(q) = wood_meat_quick.as_mut() {
+            q.tick(sim);
+        }
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
             if let Some(p) = shredder_probe.as_mut() { p.sample(sim); }
@@ -1057,6 +1064,9 @@ fn run(
                 q.minute(sim, minute);
             }
             if let Some(q) = gather_quick.as_mut() {
+                q.minute(sim, minute);
+            }
+            if let Some(q) = wood_meat_quick.as_mut() {
                 q.minute(sim, minute);
             }
             print_row(minute, sim, ms, timing.patch_min);
@@ -1124,6 +1134,9 @@ fn run(
         q.finish(sim);
     }
     if let Some(q) = gather_quick.as_mut() {
+        q.finish(sim);
+    }
+    if let Some(q) = wood_meat_quick.as_mut() {
         q.finish(sim);
     }
     if let Some(p) = shredder_probe { p.report(sim); }

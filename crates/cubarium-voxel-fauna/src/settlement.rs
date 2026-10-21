@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 #[path = "settlement_dig.rs"]
 mod dig;
 pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape};
+#[path = "settlement_wood_meat.rs"]
+mod wood_meat;
+pub use wood_meat::{saved_strike_hunter, strike_hunter, ColonistStrike, WoodMeatConfig};
 
 /// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +59,8 @@ pub struct SettlementConfig {
     pub sleep: SleepKnobs,
     /// Dig, dump and build (J-DIG-BUILD): work times, loads, costs and blueprint shapes.
     pub dig: DigBuildConfig,
+    /// Fell, hunt and butcher (J-WOOD-MEAT): work times, loads, the chase and the colonist's strike.
+    pub wood_meat: WoodMeatConfig,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -104,6 +109,7 @@ impl Default for SettlementConfig {
             gather: GatherKnobs::default(),
             sleep: SleepKnobs::default(),
             dig: DigBuildConfig::default(),
+            wood_meat: WoodMeatConfig::default(),
         }
     }
 }
