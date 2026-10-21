@@ -386,6 +386,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let textures_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms;
         let species = SpeciesFaces::of(&textures);
         let mut renderer = VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?;
+        // The particles' knobs from `[particles]`: every kind off unless its switch is on.
+        renderer.set_particle_look(cfg.particles.look());
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -870,7 +872,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_emit_cells(&cells);
             self.emit_cells = cells;
         }
-        let frame = self.packer.effects.frame(self.clock_s);
+        // The world's clock; the presenter times its emitters on the fauna layer's.
+        let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
         self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
     }

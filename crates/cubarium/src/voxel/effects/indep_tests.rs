@@ -2,7 +2,7 @@
 //! §2.5, Astra findings 1, 2, 6, 7), written from the plan, not from the implementation's
 //! output. Each test names the defect it catches.
 //!
-//! Fixtures use explicit knobs (`probe_lifetime_s`, `fade_s`, `max`), never the shipped
+//! Fixtures use explicit knobs (`colony.puff_life_s`, `event_fade_s`, `fade_s`, `max`), never the shipped
 //! defaults' numbers. Events are identified by their biter's place: biter `100 + k` stands at
 //! `x = k` voxels, so an emitter's anchor names the event it came from.
 
@@ -75,7 +75,16 @@ fn deterred(tick: u64, k: u64) -> ColonyEvent {
 
 /// Deterred feed only, with an explicit lifetime and fade.
 fn puffs(life_s: f64, fade_s: f32) -> Effects {
-    Effects::new(ParticleConfig { on: true, puff: true, probe_lifetime_s: life_s, ..ParticleConfig::default() }, fade_s)
+    Effects::new(
+        ParticleConfig {
+            on: true,
+            puff: true,
+            event_fade_s: fade_s,
+            colony: colony::ColonyFx { puff_life_s: life_s as f32, ..Default::default() },
+            ..ParticleConfig::default()
+        },
+        fade_s,
+    )
 }
 
 /// `(generation, emitters)` of the frame at `now`.
@@ -107,7 +116,7 @@ fn a_deterred_gives_one_emitter_kept_under_one_id_at_its_first_seen_place() {
     s.see(&mut fx, 20, &s.biters([3]), &ring, 1);
     let (g0, first) = packet(&mut fx, 20.5 / HZ);
     assert_eq!(first.len(), 1, "one emitter for one Deterred: {first:?}");
-    assert_eq!(first[0].kind, Kind::Probe, "P2 feeds Probes only");
+    assert_eq!(first[0].kind, Kind::Puff, "a Deterred feeds a puff (P3)");
     assert_eq!(anchor_x(&first[0]), 3, "anchored where the biter was seen");
     assert!((first[0].start_s - 20.0 / HZ).abs() < 1e-9, "start_s is the event's sim time");
 
@@ -276,7 +285,14 @@ fn a_long_event_stream_stays_bounded_and_keeps_admitting_new_events() {
     let (life, fade) = (5.0 / HZ, 0.1_f32);
     let s = scene();
     let mut fx = Effects::new(
-        ParticleConfig { on: true, puff: true, probe_lifetime_s: life, max: 32, ..ParticleConfig::default() },
+        ParticleConfig {
+            on: true,
+            puff: true,
+            event_fade_s: fade,
+            colony: colony::ColonyFx { puff_life_s: life as f32, ..Default::default() },
+            max: 32,
+            ..ParticleConfig::default()
+        },
         fade,
     );
     let animals = s.biters([0]);
@@ -445,7 +461,7 @@ fn snapshot_trails_equal_live_trails_with_larval_hosts() {
     let (sv, sf, sa) = mirror.views(&snap);
     assert_eq!(cubarium_voxel_fauna::colony::grounds(&sa, &sf, &sv), live, "snapshot grounds equal live grounds");
 
-    let cfg = ParticleConfig { on: true, trail: true, probe_lifetime_s: 1.0, ..ParticleConfig::default() };
+    let cfg = ParticleConfig { on: true, trail: true, ..ParticleConfig::default() };
     let (mut from_live, mut from_snap) = (Effects::new(cfg.clone(), 0.5), Effects::new(cfg, 0.5));
     from_live.observe(&world.view(), flora.view(), fauna.view(), Some(1));
     from_snap.observe(&sv, sf, sa, Some(1));

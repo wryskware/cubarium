@@ -30,6 +30,9 @@ use std::collections::HashMap;
 use super::camera::{CoreView, Mat4};
 use crate::particles::{Class, Emitter, EmitterId, Kind, Packet, PathId, Schedule};
 
+/// The colony kinds (COLONY-FX, slice P3): trails, puffs, swarms.
+pub mod colony;
+
 /// The drawing knobs (`[particles]`, §2.11). Presentation only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParticleLook {
@@ -42,6 +45,10 @@ pub struct ParticleLook {
     pub soft_share: f32,
     /// Sim seconds the budget multiplier takes from 0 to 1 (0: at once). `emit_fade_s`'s 2 s.
     pub fade_s: f32,
+    /// [`Class::Event`] emitters' own `fade_s`, when set (COLONY-FX): an event lives about a
+    /// second, so a 2 s ease would keep it dim for all its life. Its particles fade in by age,
+    /// so a short ease never pops. `None`: `fade_s`.
+    pub event_fade_s: Option<f32>,
     /// Voxels in front of the scene over which a particle fades out.
     pub soft_vox: f32,
     /// The largest drawn radius, pixels.
@@ -74,6 +81,7 @@ impl Default for ParticleLook {
             max: 1024,
             soft_share: 0.8,
             fade_s: 2.0,
+            event_fade_s: None,
             soft_vox: 0.5,
             max_px: 64.0,
             near_vox: 2.0,
@@ -147,7 +155,7 @@ pub struct ParticleBook {
     sim_s: Option<f64>,
     /// Sorted by id.
     entries: Vec<Entry>,
-    paths: HashMap<PathId, Vec<[f32; 3]>>,
+    paths: HashMap<PathId, colony::Path>,
     revision: u64,
     was_live: bool,
 }
@@ -254,7 +262,7 @@ impl ParticleBook {
         merged.retain(|e| now < e.end_of_life() && (e.admitted || e.retired_at.is_none()));
         self.entries = merged;
         for (id, pts) in packet.paths {
-            self.paths.entry(*id).or_insert_with(|| pts.to_vec());
+            self.paths.entry(*id).or_insert_with(|| colony::Path::new(pts));
         }
         let used: std::collections::HashSet<PathId> = self.entries.iter().filter_map(|e| e.e.path).collect();
         self.paths.retain(|id, _| used.contains(id));
@@ -288,12 +296,14 @@ impl ParticleBook {
                 changed = true;
             }
         }
-        let step = if look.fade_s > 0.0 { (dt / f64::from(look.fade_s)) as f32 } else { 1.0 };
+        let step_of = |fade_s: f32| if fade_s > 0.0 { (dt / f64::from(fade_s)) as f32 } else { 1.0 };
+        let (step, event_step) = (step_of(look.fade_s), step_of(look.event_fade_s.unwrap_or(look.fade_s)));
         for (e, fresh) in self.entries.iter_mut().zip(fresh) {
             // Admitted this frame: at 0 until the next.
             if !e.admitted || fresh {
                 continue;
             }
+            let step = if e.e.class == Class::Event { event_step } else { step };
             let b = if e.target > e.budget { (e.budget + step).min(e.target) } else { (e.budget - step).max(e.target) };
             changed |= b != e.budget;
             e.budget = b;
@@ -380,7 +390,8 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 const PROBE_TONES: [([f32; 3], f32, f32); 3] = [([0.85, 0.85, 0.8], 0.8, 0.0), ([1.6, 0.9, 0.35], 0.0, 1.0), ([0.06, 0.06, 0.08], 1.0, 0.0)];
 
 /// Particle `k` of `e` at `now` (births before `births_end`), times `gain`; `None` when dead.
-pub fn particle(e: &Emitter, k: u32, now: f64, births_end: f64, gain: f32) -> Option<Particle> {
+/// `path` is the emitter's, when it names one the book holds.
+pub fn particle(e: &Emitter, k: u32, now: f64, births_end: f64, gain: f32, path: Option<&colony::Path>) -> Option<Particle> {
     let (b, n, life) = birth(e, k, now, births_end)?;
     let age = ((now - b) as f32 / life.max(1e-6)).clamp(0.0, 1.0);
     match e.kind {
@@ -404,6 +415,7 @@ pub fn particle(e: &Emitter, k: u32, now: f64, births_end: f64, gain: f32) -> Op
                 bloom: rgb.map(|c| c * a * glow),
             })
         }
+        Kind::Puff | Kind::Swarm | Kind::Trail => colony::particle(e, k, n, b, life, now, path, gain),
         // Not drawn yet (their slices pick the look).
         _ => None,
     }
@@ -471,8 +483,9 @@ pub fn evaluate(book: &ParticleBook, view: &CoreView, dims: [f32; 3], out: &mut 
         let laps = super::super::mesh_core::laps(view, dims, e.e.bound_vox.max(0.0));
         let laps = (laps.start - 1)..(laps.end + 1);
         let births_end = e.births_end();
+        let path = e.e.path.and_then(|id| book.paths.get(&id));
         for k in 0..u32::from(e.e.count) {
-            let Some(p) = particle(&e.e, k, now, births_end, e.budget) else { continue };
+            let Some(p) = particle(&e.e, k, now, births_end, e.budget, path) else { continue };
             counts.alive += 1;
             for lap in laps.clone() {
                 let dx = lap as f32 * w;
@@ -824,7 +837,7 @@ mod tests {
         for k in 0..10 {
             for t in [0.3, 1.7, 5.25, 9.9] {
                 assert_eq!(birth(&a, k, t, f64::INFINITY), birth(&b, k, t, f64::INFINITY), "slot {k} at {t}");
-                assert_eq!(particle(&a, k, t, f64::INFINITY, 1.0), particle(&b, k, t, f64::INFINITY, 1.0));
+                assert_eq!(particle(&a, k, t, f64::INFINITY, 1.0, None), particle(&b, k, t, f64::INFINITY, 1.0, None));
             }
         }
     }
