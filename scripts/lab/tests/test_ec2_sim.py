@@ -269,7 +269,10 @@ cp "$source" "$CARGO_TARGET_DIR/release/examples/voxel_census"
             self.assertEqual(view.task.arch, "aarch64")
             self.assertIn(":aarch64:voxel_census", view.task.inputs[0])
             self.assertTrue((view.out / "census.csv").is_file())
-            self.assertTrue((view.out / "run/ckpt/m000020/minute").is_file())
+            # EC2 mirrors bring results; the early stage also asks for the checkpoint its
+            # continuation loads from home (fetch_checkpoints). A finished continuation needs none.
+            if view.task.meta["stage"] == "early":
+                self.assertTrue((view.out / "run/ckpt/m000020/minute").is_file())
             launch = json.loads((job.out / ".lab" / view.name / "launch.json").read_text())
             self.assertIn("/ec2root/artifacts/", launch["argv"][0])
         self.assertTrue((job.out / "preflight.log").is_file())

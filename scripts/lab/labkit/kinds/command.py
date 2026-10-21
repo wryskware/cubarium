@@ -22,7 +22,7 @@ from ..core import Kind, SpecError, Task
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
-          "rlimit_as_gb", "inputs", "quick")
+          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints")
 WINDOWED = ("window",)
 
 

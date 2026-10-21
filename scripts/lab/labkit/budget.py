@@ -6,7 +6,12 @@ Tables (store.SCHEMA; CREATE IF NOT EXISTS, so an old database gains them in pla
   ec2_grants  one row per authorization: when, USD and his words (a note is required)
   ec2_spend   one row per terminated instance: hours and estimated USD at its type's price
 
-Spent = ec2_spend rows + the running instance's cost so far. On first open of a database that
+  ec2_egress  one row per measured EC2 -> home transfer (rsync --stats bytes received; S3 is
+              in-region and free) or per billed amount entered with `lab budget transfer GB`
+
+Spent = ec2_spend rows + the running instance's cost so far + transfer. Transfer is priced per
+UTC calendar month: GB out beyond `[ec2] egress_free_gb_month` (AWS's 100 GB/month free tier)
+at `[ec2] egress_usd_gb` (0.09); GB = 1e9 bytes, a little above AWS's 2^30 count. On first open of a database that
 predates the table, `migrate` copies every past `host-down` (host ec2, with est_usd) from the
 event log once, keyed by event seq, so a second run adds nothing. Prices are the configured
 spot prices: estimates; the AWS bill is the truth.
@@ -20,6 +25,9 @@ from .store import read_events
 
 BACKFILLED = "budget:backfilled"
 LIVE = ("launching", "up", "down-failed")  # an instance exists and costs money
+EGRESS_USD_GB = 0.09        # [ec2] egress_usd_gb default: us-east-1 internet egress, first 10 TB
+EGRESS_FREE_GB_MONTH = 100  # [ec2] egress_free_gb_month default: AWS's free tier
+GB = 1e9
 EPS = 1e-9
 
 
@@ -56,6 +64,56 @@ def record_spend(store, instance, approval, ended, hours, usd, reason):
             "VALUES(?, ?, ?, ?, ?, ?, ?)", key, instance, approval, ended, hours, usd, reason)
 
 
+def record_transfer(store, at, instance, nbytes, what):
+    store.x("INSERT INTO ec2_egress(at, instance, bytes, what) VALUES(?, ?, ?, ?)", float(at), instance,
+            float(nbytes), what)
+
+
+def check_transfer(gb, note):
+    if not (isinstance(gb, (int, float)) and math.isfinite(gb) and gb > 0):
+        raise ValueError("a transfer entry needs a positive GB amount")
+    if not (note or "").strip():
+        raise ValueError("a transfer entry needs --note naming its source (e.g. the AWS bill)")
+
+
+def egress_config(cfg):
+    cfg = cfg or {}
+    return dict(usd_gb=float(cfg.get("egress_usd_gb", EGRESS_USD_GB)),
+                free_gb=float(cfg.get("egress_free_gb_month", EGRESS_FREE_GB_MONTH)))
+
+
+def month_of(at):
+    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m")
+
+
+def transfer_cost(rows, egress):
+    """Per UTC month: GB out, GB billed past the free allowance, USD. rows: dicts with at, bytes."""
+    months = {}
+    for row in rows:
+        month = month_of(row["at"])
+        months[month] = months.get(month, 0.0) + float(row["bytes"]) / GB
+    out = []
+    for month in sorted(months):
+        billed = max(0.0, months[month] - egress["free_gb"])
+        out.append(dict(month=month, gb=months[month], billed_gb=billed, usd=billed * egress["usd_gb"]))
+    return dict(months=out, gb=sum(m["gb"] for m in out), usd=sum(m["usd"] for m in out))
+
+
+def transfer_rows(store):
+    if not _has(store, "ec2_egress"):
+        return []
+    return [dict(r) for r in store.q("SELECT at, instance, bytes, what FROM ec2_egress ORDER BY at, id")]
+
+
+def transfer_now(store, cfg, now):
+    """This month's GB out and the price of the next GB (0 while inside the free allowance)."""
+    egress = egress_config(cfg)
+    month = month_of(now)
+    gb = sum(float(r["bytes"]) for r in transfer_rows(store) if month_of(r["at"]) == month) / GB
+    return dict(month=month, month_gb=gb, free_gb=egress["free_gb"],
+                usd_gb_now=egress["usd_gb"] if gb >= egress["free_gb"] else 0.0)
+
+
 def check_grant(usd, note):
     if not (isinstance(usd, (int, float)) and math.isfinite(usd) and usd > 0):
         raise ValueError("a budget grant needs a positive USD amount")
@@ -79,12 +137,17 @@ def _has(store, table):
     return store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", table) is not None
 
 
-def summary(store, ec2_state, price_of, now, events_path=None):
-    """Granted, spent (finished + running so far), committed and remaining, in USD.
+def summary(store, ec2_state, price_of, now, events_path=None, egress=None):
+    """Granted, spent (finished + running so far + transfer), committed and remaining, in USD.
 
-    price_of(type) -> spot USD/h or None. A read-only store that predates the tables reads
-    past spend from the event log instead (what `migrate` will copy on the daemon's start).
+    price_of(type) -> spot USD/h or None. egress: the [ec2] table (egress_usd_gb,
+    egress_free_gb_month). A read-only store that predates the tables reads past spend from
+    the event log instead (what `migrate` will copy on the daemon's start).
     """
+    egress = egress_config(egress)
+    rows = transfer_rows(store)
+    transfer = transfer_cost(rows, egress)
+    transfer.update(egress)
     if _has(store, "ec2_grants"):
         grants = [dict(r) for r in store.q("SELECT at, usd, note FROM ec2_grants ORDER BY at, id")]
     else:
@@ -104,17 +167,22 @@ def summary(store, ec2_state, price_of, now, events_path=None):
             price = price_of(s.get("type"))
         hours = max(0.0, (now - s["launched"]) / 3600)
         usd = hours * float(price or 0)
+        # This instance's share of transfer: what the month's bill would be without its bytes.
+        mine = [r for r in rows if s.get("instance") and r.get("instance") == s.get("instance")]
+        others = [r for r in rows if not (s.get("instance") and r.get("instance") == s.get("instance"))]
+        transfer_usd = transfer["usd"] - transfer_cost(others, egress)["usd"]
         running = dict(approval=s.get("approval"), type=s.get("type"), hours=hours, usd=usd,
-                       price_known=price is not None, max_usd=s.get("max_usd"))
-        committed = max(0.0, float(s.get("max_usd") or 0) - usd)
+                       price_known=price is not None, max_usd=s.get("max_usd"), transfer_usd=transfer_usd,
+                       transfer_gb=sum(float(r["bytes"]) for r in mine) / GB)
+        committed = max(0.0, float(s.get("max_usd") or 0) - usd - transfer_usd)
     elif s.get("state") == "approved":  # granted, launch in progress: the whole cap is held
         committed = float(s.get("max_usd") or 0)
     granted = sum(g["usd"] for g in grants)
     spent_done = sum(f["usd"] for f in finished)
-    spent = spent_done + (running["usd"] if running else 0.0)
+    spent = spent_done + (running["usd"] if running else 0.0) + transfer["usd"]
     return dict(granted=granted, spent=spent, spent_finished=spent_done, finished=finished,
                 running=running, committed=committed, remaining=granted - spent - committed,
-                grants=grants)
+                grants=grants, transfer=transfer)
 
 
 def check(budget, max_usd):
@@ -140,12 +208,21 @@ def report(budget):
     if running:
         price = "" if running["price_known"] else ", price unknown"
         spent_note += f" + running {running['type']} {running['hours']:.2f} h ${running['usd']:.2f}{price}"
+    if budget.get("transfer") and budget["transfer"]["usd"]:
+        spent_note += f" + transfer ${budget['transfer']['usd']:.2f}"
     lines.append(f"  granted    ${budget['granted']:8.2f}")
     lines.append(f"  spent      ${budget['spent']:8.2f}   ({spent_note})")
+    transfer = budget.get("transfer")
+    if transfer:
+        months = ", ".join(f"{m['month']} {m['gb']:.1f} GB" + (f" ({m['billed_gb']:.1f} billed)" if m["billed_gb"] else "")
+                           for m in transfer["months"]) or "none recorded"
+        lines.append(f"  transfer   ${transfer['usd']:8.2f}   (EC2 -> home: {months}; "
+                     f"{transfer['free_gb']:g} GB/month free, then ${transfer['usd_gb']:g}/GB)")
     commit_note = ""
     if running:
         commit_note = (f"   (approval {running['approval']}: max ${float(running['max_usd'] or 0):.2f} "
-                       f"less ${running['usd']:.2f} spent)")
+                       f"less ${running['usd']:.2f} spent"
+                       + (f" and ${running['transfer_usd']:.2f} transfer" if running.get("transfer_usd") else "") + ")")
     lines.append(f"  committed  ${budget['committed']:8.2f}{commit_note}")
     lines.append(f"  remaining  ${budget['remaining']:8.2f}")
     lines.append("grants:")

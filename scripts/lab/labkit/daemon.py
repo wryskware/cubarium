@@ -330,6 +330,12 @@ class Daemon:
                                  float(command.get("at") or self.clock()))
                     self.events.emit("budget-granted", usd=float(command["usd"]), note=command.get("note"),
                                      budget_left_usd=round(self.ec2.budget()["remaining"], 2))
+                elif command["op"] == "transfer":
+                    budget.check_transfer(float(command["gb"]), command.get("note"))
+                    budget.record_transfer(self.store, float(command.get("at") or self.clock()), None,
+                                           float(command["gb"]) * budget.GB, f"entered: {command['note']}")
+                    self.events.emit("budget-transfer", gb=float(command["gb"]), note=command.get("note"),
+                                     budget_left_usd=round(self.ec2.budget()["remaining"], 2))
                 elif command["op"] == "priority":
                     self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
                 elif command["op"] == "approve" and command.get("what") == "ec2":
@@ -829,27 +835,97 @@ class Daemon:
         view = job.tasks[row["name"]]
         return dict(host=host.name, transport=self.transports[host.name], remote=self.remote_out(host, job, view),
                     local=view.out, batch=view.task.meta.get("remote_paths", {}) if view.task.meta.get("batch") else None,
-                    lab=(self.lab_dir(row), job.out / ".lab" / view.name) if final else None)
+                    lab=(self.lab_dir(row), job.out / ".lab" / view.name) if final else None,
+                    ckpt=self.ckpt_policy(host, job, view.task, final))
+
+    def ckpt_policy(self, host, job, task, final):
+        """Which checkpoints a mirror brings home. None: everything (LAN hosts, unchanged).
+
+        EC2 egress is billed (2026-10-20: ~200 GB in a week, nearly all census checkpoints), so
+        an EC2 mirror is compressed and leaves `ckpt/` behind unless asked: `mode` "all" (the
+        task or job spec says fetch_checkpoints = true; and the progress mirrors of an instance
+        without S3, where home holds the only copy a spot loss leaves) or "filtered" with
+        `newest` (each run's newest complete checkpoint: a final mirror of fetch_checkpoints =
+        "newest") and `wanted` (a final mirror's listed checkpoint dirs). A blocking fetch
+        (loss, tail move, EC2 down) adds the newest, since the task may resume at home next."""
+        if host is None or host.kind != "ec2":
+            return None
+        want = task.fetch_checkpoints if task.fetch_checkpoints not in (None, False) \
+            else job.spec.get("fetch_checkpoints", False)
+        if want is True or want == "all":
+            return dict(mode="all")
+        if final:
+            return dict(mode="filtered", newest=want == "newest",
+                        wanted=[str(p) for p in want] if isinstance(want, (list, tuple)) else [])
+        if self.ec2.s3(host.name) is None:
+            return dict(mode="all")
+        return dict(mode="filtered", newest=False, wanted=[])
 
     @staticmethod
     def mirror(args):
-        """rsync a task's outputs home (only changed files); no store access, so a worker may run it."""
-        args["transport"].get(args["remote"], args["local"])
+        """rsync a task's outputs home (only changed files); no store access, so a worker may run it.
+
+        Returns dict(bytes=received over the wire (0 when unmeasured), seen={run_rel: name} of
+        the host's newest complete checkpoints, listed before the copy, or None when unlisted).
+        Listing first keeps S3 behind home's census: a checkpoint that completed before the
+        census was copied cannot be ahead of it."""
+        policy, transport = args.get("ckpt"), args["transport"]
+        moved, seen = 0, None
+        if policy is None:
+            transport.get(args["remote"], args["local"])
+        elif policy["mode"] == "all":
+            moved += transport.get(args["remote"], args["local"], compress=True) or 0
+        else:
+            done = transport.run(transfer.checkpoint_list_script(args["remote"], policy["wanted"]), timeout=120)
+            if done.returncode:
+                raise RuntimeError(f"checkpoint listing failed: {done.stderr.strip()[-300:]}")
+            listing = transfer.parse_checkpoint_list(done.stdout)
+            seen = listing["newest"]
+            moved += transport.get(args["remote"], args["local"], exclude=("ckpt/",), compress=True) or 0
+            dirs = set(listing["wanted"])
+            if policy["newest"]:
+                dirs |= {f"{rel}/ckpt/{name}" for rel, name in seen.items()}
+            if dirs:
+                moved += transport.get(args["remote"], args["local"], compress=True, paths=sorted(dirs)) or 0
         manifest_path = Path(args["local"]) / "batch/batch.json"
         if args["batch"] is not None and manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text())
             manifest["lab_paths"] = args["batch"]
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         if args["lab"]:
-            args["transport"].get(*args["lab"])
+            if policy is None:
+                transport.get(*args["lab"])
+            else:
+                moved += transport.get(*args["lab"], compress=True) or 0
+        return dict(bytes=moved, seen=seen)
+
+    def record_mirror(self, key, host_name, result, what, seen_valid=True):
+        """Daemon thread: count a mirror's egress (EC2 only) and remember the host's newest checkpoints."""
+        if not result:
+            return
+        try:
+            if result.get("bytes"):
+                host = self.host(host_name)
+                if host is not None and host.kind == "ec2":
+                    budget.record_transfer(self.store, self.clock(), self.ec2.s.get("instance"), result["bytes"],
+                                           f"{what} {key[0]}/{key[1]}")
+            if seen_valid and result.get("seen") is not None:
+                self.store.kv_set(f"ckptseen:{key[0]}:{key[1]}", result["seen"])
+        except Exception as error:  # noqa: BLE001 - accounting never fails a mirror
+            self.log(f"record mirror {key[0]}/{key[1]}: {type(error).__name__}: {error}")
 
     def fetch_task(self, row, final=False):
-        """Mirror outputs now (blocking): only a loss, a tail move and EC2 down use this."""
+        """Mirror outputs now (blocking): only a loss, a tail move and EC2 down use this. From
+        EC2 it brings each run's newest checkpoint too: the task may resume at home next."""
         self.fence_fetch(row)
         host = self.host(row["host"])
         if not host or host.kind == "local":
             return
-        self.mirror(self.mirror_args(row, final))
+        args = self.mirror_args(row, final)
+        if args.get("ckpt") and args["ckpt"]["mode"] == "filtered":
+            args["ckpt"] = dict(args["ckpt"], newest=True)
+        result = self.mirror(args)
+        self.record_mirror((row["job"], row["name"]), host.name, result, "fetch")
 
     def fence_fetch(self, row):
         """Invalidate earlier mirrors before another attempt takes ownership of the outputs."""
@@ -898,7 +974,7 @@ class Daemon:
         self.xfer.submit(self._fetch_worker, key, token, args)
 
     def _fetch_worker(self, key, token, args):
-        pushed, error = {}, None
+        pushed, error, moved = {}, None, None
         stage = None
         publish = []
         try:
@@ -915,19 +991,22 @@ class Daemon:
             if args["lab"]:
                 staged["lab"] = (args["lab"][0], stage / "lab")
                 publish.append((stage / "lab", Path(args["lab"][1])))
-            self.mirror(staged)
+            moved = self.mirror(staged)
             if staged.get("s3"):
-                pushed = self.push_checkpoints(staged)
+                pushed = self.push_checkpoints(staged, (moved or {}).get("seen"))
         except Exception as failure:  # noqa: BLE001
             error = f"{type(failure).__name__}: {failure}"
-        self.done.put(("fetch", key, token, args["host"], error, pushed, stage, publish))
+        self.done.put(("fetch", key, token, args["host"], error, pushed, stage, publish, moved))
 
     @staticmethod
-    def push_checkpoints(args):
-        """Copy each run's newest checkpoint that home just mirrored (so S3 is never ahead of
-        home's census) to S3 from the instance, unless S3 already has it."""
-        _, checkpoints, _ = transfer.resume_plan(args["local"])
-        items = [(rel, item[1]) for rel, item in sorted(checkpoints.items()) if args["known"].get(rel) != item[1]]
+    def push_checkpoints(args, seen=None):
+        """Copy each run's newest checkpoint to S3 from the instance (in-region), unless S3
+        already has it: the ones the host listed before this mirror (`seen`), else the ones
+        home just mirrored. Either way S3 is never ahead of home's census."""
+        if seen is None:
+            _, checkpoints, _ = transfer.resume_plan(args["local"])
+            seen = {rel: item[1] for rel, item in checkpoints.items()}
+        items = [(rel, name) for rel, name in sorted(seen.items()) if args["known"].get(rel) != name]
         if not items:
             return {}
         bucket, region = args["s3"]
@@ -935,12 +1014,15 @@ class Daemon:
                                                              args["remote"], items), timeout=args["timeout"])
         return transfer.parse_pushed(done.stdout)
 
-    def finish_fetch(self, key, token, host, error, pushed, stage, publish):
+    def finish_fetch(self, key, token, host, error, pushed, stage, publish, moved=None):
         valid = self.fetches.get(key) == token and self.fetch_epoch.get(key, 0) == token[4]
         if self.fetches.get(key) == token:
             del self.fetches[key]
         row = self.store.one("SELECT * FROM tasks WHERE job=? AND name=?", *key)
         valid = valid and row is not None and (row["started"], row["host"]) == (token[0], token[2])
+        # The bytes crossed the wire whether or not this attempt still owns the outputs.
+        self.record_mirror(key, host, moved, "final mirror" if token[1] else "mirror",
+                           seen_valid=valid and error is None)
         try:
             if not valid:
                 return

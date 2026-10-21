@@ -63,6 +63,9 @@ class Task:
     retries: int = 0
     produces: dict = field(default_factory=dict)    # artifact key -> path relative to outputs
     rlimit_as_gb: float | None = None
+    fetch_checkpoints: object = False  # EC2 only: checkpoints home too. False: results only (S3 keeps
+                                       # resume); "newest": each run's newest at the end; True/"all": every
+                                       # one, as mirrored; a list: these checkpoint dirs (relative to outputs)
     meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
