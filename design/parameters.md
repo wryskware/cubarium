@@ -33,7 +33,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.reentry_floor_head_m` | 0.0 | m above y=0 | [0, inf) |  | - | structural | water table at which the aquifer-fed stream stops |
 | `world.lake_drain_m2_per_s` | 0.0 | m3/s per m of head | [0, inf) |  | C | derived | lake floor joined to the aquifer: flow = k * (lake - table) |
 | `world.core.seep_per_pump` | 2.0 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (a 2 h season draws ~0.25 m off the wide world's table at 2) | the Core: groundwater seeping from the aquifer into its reservoir; in a dry season, the season's draw on the water table |
-| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded here); the storms' buffer |
+| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded empty); the storms' buffer |
 | `world.core.reservoir_cap_s` | 21600.0 | s of base flow | [0, inf) | 7200–43200 | C | budget:CORE-SEASON (set point + a 2 h season's seep at 2x with room) | the Core: the reservoir's capacity; the seep stops here |
 | `world.core.surge_per_pump` | 1.5 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (returns a season's store in ~1 h) | the Core: the return surge added outside a season while the reservoir stands over its set point |
 | `world.core.surge_band_s` | 300.0 | s of base flow | (0, inf) |  | N | numerics | the Core: the surge is full this far over the set point, in proportion below |
@@ -415,7 +415,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1183 rows)
+**`flora.*`** (1185 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1553,6 +1553,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
 | `flora.latticevine.seep_drinker` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
+| `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
+| `flora.transpiration_vpd_floor` | 0.05 | fraction of full transpiration | [0, 1] | 0–0.2 | C | literature: g_min a few % of g_max, Duursma et al. 2019 | VPD-TRANSPIRE: transpiration left in saturated air (cuticle and leaf warming) |
 | `flora.decomposition` | 0.001 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
 | `flora.litter_fragment_boost` | 0.25 | fraction | [0, inf) |  | - | placeholder | extra local microbial decay after shredder feeding |
 | `flora.litter_fragment_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | radius of shredder fragmentation |

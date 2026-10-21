@@ -3350,6 +3350,35 @@ pub struct FloraConfig {
     /// and this default applies. A config with an unknown field is refused
     /// (`deny_unknown_fields`).
     pub light_extinction_k: f64,
+    /// **Transpiration's air response (VPD-TRANSPIRE, Wrysk 2026-10-20: "i think you should
+    /// make the plant ecology change too").** Every plant's water demand — a stand's, a
+    /// ground-cover stock's, a vine's — is its soil-limited demand times
+    /// [`FloraConfig::transpiration_scale`] of the air's vapour-pressure deficit `D`:
+    ///
+    /// `f(D) = floor + (1 − floor) · min(1, D / transpiration_vpd_ref)`,
+    /// `D = max(0, 1 − RH) · C(T) / C(temperature_c)`,
+    ///
+    /// `D` being the deficit as a share of what the air holds at the climate's mean
+    /// temperature (the weather's own `C(T) = e^{cc_per_c (T − temperature_c)}` ramp, the
+    /// shape [`cubarium_voxel::weather::evaporation_scale`] gives open water). Leaf water loss
+    /// is conductance times deficit, `E = g · D` (Penman–Monteith; Jones 1992, *Plants and
+    /// Microclimate* §5.3), so at a fixed conductance it falls linearly to nothing as the
+    /// air saturates; above a moderate deficit the stomata close as `D` rises and `E`
+    /// levels off (Monteith 1995, *Plant Cell Environ.* 18:357; Oren et al. 1999, *Plant
+    /// Cell Environ.* 22:1515, `g_s` referenced at `D` = 1 kPa) — the plateau at 1, which
+    /// is the species' configured `transpiration_m3_per_s`.
+    ///
+    /// The cut is the air's, not the soil's: income, wilting and dormancy read the soil's
+    /// `μ` (a stand's and a stock's `moisture`) and a vine's share of its **cut** demand
+    /// met, so a plant in humid air over wet soil is fully watered, not drought-stressed.
+    ///
+    /// **0.3**: about 1 kPa at the 26 °C mean (`e_s` ≈ 3.4 kPa), the deficit Oren et al.
+    /// reference conductance at. The open budget has no air and keeps `f = 1`.
+    pub transpiration_vpd_ref: f64,
+    /// `floor`, the share of full transpiration left in saturated air: the cuticle's
+    /// minimum conductance (`g_min`, a few % of `g_max`; Duursma et al. 2019, *New Phytol.*
+    /// 221:693) and the deficit sunlit leaves keep by running warmer than the air. **0.05**.
+    pub transpiration_vpd_floor: f64,
     /// `k_d`: litter decomposition per second. Its organic matter is respired out of the
     /// system (`respired_out`, energy to heat) and its mineral is released to the site's
     /// pool at the same fraction.
@@ -3632,6 +3661,8 @@ impl Default for FloraConfig {
             siphonreed: SpeciesConfig::siphonreed(),
             latticevine: VineConfig::default(),
             light_extinction_k: 0.6,
+            transpiration_vpd_ref: 0.3,
+            transpiration_vpd_floor: 0.05,
             decomposition: 0.001,
             litter_fragment_boost: 0.25,
             litter_fragment_radius_m: 0.5,
@@ -3734,6 +3765,36 @@ impl FloraConfig {
     /// porosity ([`StandLayer::optical_depth`]).
     pub fn depth_per_stock_m2(&self, sc: &SpeciesConfig) -> f64 {
         self.light_extinction_k * sc.specific_leaf_area_m2_per_kg * sc.foliage_kg_per_unit
+    }
+
+    /// **Transpiration's air multiplier** `f(D)` at relative humidity `rh` and air
+    /// temperature `t_c` under `climate` ([`FloraConfig::transpiration_vpd_ref`]): the
+    /// floor at saturation (and above it), rising linearly with the vapour-pressure
+    /// deficit to 1 at the reference deficit, and 1 beyond. Always in `floor..=1`.
+    pub fn transpiration_scale(&self, climate: &cubarium_voxel::weather::Climate, rh: f64, t_c: f64) -> f64 {
+        let floor = self.transpiration_vpd_floor.clamp(0.0, 1.0);
+        let deficit =
+            (1.0 - rh).max(0.0) * (climate.cc_per_c * (t_c - climate.temperature_c)).exp();
+        let open = if self.transpiration_vpd_ref > 0.0 {
+            (deficit / self.transpiration_vpd_ref).min(1.0)
+        } else {
+            1.0
+        };
+        let f = floor + (1.0 - floor) * open;
+        if f.is_finite() { f.clamp(floor, 1.0) } else { 1.0 }
+    }
+
+    /// [`FloraConfig::transpiration_scale`] of the air `view` shows: its RH and
+    /// temperature. 1 under the open budget, which has no air.
+    pub fn transpiration_scale_of(&self, view: &VoxelView) -> f64 {
+        if !view.config.closed_water_budget {
+            return 1.0;
+        }
+        self.transpiration_scale(
+            &view.config.climate,
+            f64::from(view.weather.rh),
+            f64::from(view.weather.temperature_c),
+        )
     }
 
     pub fn rescaled_to(mut self, voxel_m: f64) -> FloraConfig {
