@@ -237,3 +237,14 @@ mod tests {
         assert_eq!(p.live(), MAX_STYLES);
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Palette {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "keys"), &self.keys);
+        r.vec(&child(path, "count"), &self.count);
+        r.vec(&child(path, "free"), &self.free);
+        crate::memory::map(r, &child(path, "map.payload_lower_bound"), &self.map);
+    }
+}

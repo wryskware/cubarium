@@ -34,6 +34,7 @@ mod taste_units_tests;
 
 mod body;
 mod controller;
+mod memory;
 mod encounter;
 mod knobs;
 mod hunt;
@@ -8105,3 +8106,32 @@ impl live::Apply<'_> {
     }
 
 }
+
+// All body/config fields are inline (the physiology table is Copy).
+cubarium_voxel::heap_struct!(Animal {});
+cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(FaunaConfig {});
+cubarium_voxel::heap_struct!(Founder {});
+crate::memory::owner!(FaunaCore {
+    vectors [anchored_aside, colony_events, clutches, seed_voids, pack_events, calls, packs]
+    maps [last_call]
+    fields [config, larvae, census_readout, controllers, grid_scratch, factories,
+        tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
+        beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
+});
+crate::memory::owner!(CensusReadout { vectors [predation] maps [] fields [] });
+crate::memory::owner!(RouteCache { vectors [deep] maps [] fields [terrain, graph, shaped, prev] });
+cubarium_voxel::heap_struct!(RouteL0Cache { l0 });
+cubarium_voxel::heap_struct!(RouteWaterCache { water });
+cubarium_voxel::heap_struct!(PackPath { graph, field, key });
+cubarium_voxel::heap_struct!(PupPath {
+    graph,
+    field,
+    key,
+    water
+});
+crate::memory::owner!(PupWater { vectors [chunks, nodes] maps [] fields [] });
+crate::memory::owner!(ActionTap { vectors [] maps [] fields [streams, decisions, teachers] });
+cubarium_voxel::heap_struct!(TapSample { observation });
+cubarium_voxel::heap_struct!(TapDecision { prep });
+cubarium_voxel::heap_struct!(Ledge {});

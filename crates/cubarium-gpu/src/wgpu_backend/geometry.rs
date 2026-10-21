@@ -1058,3 +1058,44 @@ impl Plants {
         pass.draw(0..3, 0..1);
     }
 }
+
+impl Figures {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.models"), &self.models);
+        crate::memory::vec(
+            visit,
+            &format!("{path}.model_recorded"),
+            &self.model_recorded,
+        );
+        crate::memory::vec(visit, &format!("{path}.buffers"), &self.buffers);
+        crate::memory::vec(visit, &format!("{path}.groups"), &self.groups);
+        self.packed.cpu_heap_bytes(&format!("{path}.packed"), visit);
+    }
+}
+
+impl Plants {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.staged"), &self.staged);
+        crate::memory::vec(visit, &format!("{path}.tips"), &self.tips);
+        crate::memory::vec(visit, &format!("{path}.drawn_tips"), &self.drawn_tips);
+        crate::memory::vec(visit, &format!("{path}.spare_tips"), &self.spare_tips);
+        crate::memory::vec(visit, &format!("{path}.cell_written"), &self.cell_written);
+        crate::memory::vec(visit, &format!("{path}.buffers"), &self.buffers);
+        crate::memory::vec(visit, &format!("{path}.groups"), &self.groups);
+        crate::memory::deque(visit, &format!("{path}.recorded_tips"), &self.recorded_tips);
+        for list in self.staged.iter().chain(std::iter::once(&self.drawn)) {
+            crate::memory::vec(visit, &format!("{path}.lists.cells"), &list.cells);
+            crate::memory::vec(visit, &format!("{path}.lists.plants"), &list.plants);
+        }
+        for v in self
+            .recorded_tips
+            .iter()
+            .flatten()
+            .chain(self.spare_tips.iter())
+        {
+            crate::memory::vec(visit, &format!("{path}.tips.items"), v);
+        }
+    }
+}

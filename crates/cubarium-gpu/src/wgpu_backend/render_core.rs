@@ -2241,3 +2241,15 @@ mod tests {
 
 #[cfg(test)]
 mod core_tests;
+
+impl RenderCore {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        if let Some(mesh) = &self.mesh {
+            mesh.cpu_heap_bytes(&format!("{path}.mesh"), visit);
+        }
+        if let MeshStale::Tiles(v) = &self.mesh_stale {
+            crate::memory::vec(visit, &format!("{path}.mesh_stale"), v);
+        }
+    }
+}

@@ -511,3 +511,5 @@ pub(crate) fn encode(
 #[cfg(test)]
 #[path = "places_tests.rs"]
 mod tests;
+
+cubarium_voxel::heap_struct!(QueryCaches { air, ledges });

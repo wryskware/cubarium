@@ -3295,3 +3295,17 @@ mod tests {
         );
     }
 }
+
+cubarium_voxel::heap_struct!(RouteGraph {
+    faces,
+    components,
+    index,
+    adj,
+    lines,
+    wet,
+    stamp
+});
+crate::memory::owner!(Csr { vectors [off, to] maps [] fields [] });
+crate::memory::owner!(NodeIndex { vectors [remap] maps [] fields [cols] });
+crate::memory::owner!(RouteTerrain { vectors [above, node_of] maps [] fields [shape] });
+crate::memory::owner!(RouteWater { vectors [faces, cells, col, wet, chunk_max] maps [index] fields [] });

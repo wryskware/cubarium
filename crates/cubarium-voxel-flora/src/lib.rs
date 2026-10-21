@@ -7155,3 +7155,104 @@ pub fn highest_support(view: &VoxelView<'_>, x: i64, z: u32) -> Option<Site> {
         z,
     })
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Flora {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "stands"), &self.stands);
+        r.vec(&child(p, "sky"), &self.sky);
+        r.vec(&child(p, "deliveries"), &self.deliveries);
+        r.vec(&child(p, "burrs"), &self.burrs);
+        r.vec(&child(p, "burr_marks"), &self.burr_marks);
+        r.vec(&child(p, "death_log"), &self.death_log);
+        self.config.heap_bytes(r, &child(p, "config"));
+        self.ground.heap_bytes(r, &child(p, "ground"));
+        self.cover.heap_bytes(r, &child(p, "cover"));
+        self.bank_wheel.heap_bytes(r, &child(p, "bank_wheel"));
+        self.attempts.heap_bytes(r, &child(p, "attempts"));
+        self.crowns.heap_bytes(r, &child(p, "crowns"));
+        self.drink.heap_bytes(r, &child(p, "drink"));
+        self.field.heap_bytes(r, &child(p, "field"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Ground {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "seeds"), &self.seeds);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for CrownCache {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "crowns"), &self.crowns);
+        r.vec(&child(p, "col_start"), &self.col_start);
+        r.vec(&child(p, "near"), &self.near);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for SpeciesConfig {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "overtop_covers"), &self.overtop_covers);
+        r.vec(&child(p, "foliage_state_below"), &self.foliage_state_below);
+        self.profile.heap_bytes(r, &child(p, "profile"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for FloraConfig {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.bloomcrown.heap_bytes(r, &child(p, "bloomcrown"));
+        self.umbrellafrond.heap_bytes(r, &child(p, "umbrellafrond"));
+        self.springturf.heap_bytes(r, &child(p, "springturf"));
+        self.stonecushion.heap_bytes(r, &child(p, "stonecushion"));
+        self.velvetpad.heap_bytes(r, &child(p, "velvetpad"));
+        self.glowcap.heap_bytes(r, &child(p, "glowcap"));
+        self.vaulttree.heap_bytes(r, &child(p, "vaulttree"));
+        self.lanternberry.heap_bytes(r, &child(p, "lanternberry"));
+        self.siphonreed.heap_bytes(r, &child(p, "siphonreed"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Stand {});
+
+cubarium_voxel::heap_struct!(Burr {});
+
+cubarium_voxel::heap_struct!(Site {});
+
+impl Flora {
+    /// Drop founding-time slack once, without changing any ecological state.
+    pub fn trim_capacity(&mut self) -> usize {
+        use cubarium_voxel::memory::trim_vec;
+        let mut saved = trim_vec(&mut self.stands) + trim_vec(&mut self.ground);
+        for ground in &mut self.ground { saved += trim_vec(&mut ground.seeds); }
+        saved + self.field.trim_capacity()
+    }
+}
+
+#[cfg(test)]
+mod memory_trim_tests {
+    use super::*;
+    #[test]
+    fn compacting_flora_preserves_ground_and_seed_state() {
+        let mut flora=Flora::new(FloraConfig::default());
+        let mut ground=Ground::new(Site{x:2,y:3,z:4},7.0);
+        ground.litter=2.0;
+        ground.seeds=Vec::with_capacity(16);
+        ground.seeds.push(SeedCohort{species:Species::Springturf,organic:1.0,mineral:0.1,bin_start_tick:0});
+        flora.ground=Vec::with_capacity(32);
+        flora.ground.push(ground);
+        let before=flora.ground.clone();
+        let saved=flora.trim_capacity();
+        assert_eq!(flora.ground,before);
+        assert!(saved>0);
+        assert_eq!(flora.trim_capacity(),0);
+    }
+}

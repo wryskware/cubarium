@@ -1049,3 +1049,9 @@ mod path_s2_tests;
 #[cfg(test)]
 #[path = "path_s3_tests.rs"]
 mod path_s3_tests;
+
+crate::memory::owner!(Columns { vectors [base] maps [] fields [chunks] });
+crate::memory::owner!(ChunkCols { vectors [col, ys, colof] maps [] fields [] });
+crate::memory::owner!(ChunkAnn { vectors [node, wide, steps, step_off, climbs, climb_off] maps [] fields [] });
+crate::memory::owner!(SharedL0 { vectors [order, lineages] maps [] fields [cols, ann] });
+crate::memory::owner!(RouteL0 { vectors [changed_at] maps [] fields [l0] });

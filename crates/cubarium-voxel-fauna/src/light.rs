@@ -1582,3 +1582,6 @@ pub(crate) fn drawn_to_lure_of(p: Option<&crate::Percept>) -> bool {
 #[cfg(test)]
 #[path = "beacon_live_tests.rs"]
 mod beacon_live_tests;
+
+crate::memory::owner!(Beacons { vectors [built, built_scent, sources, live, list, scent] maps [] fields [index] });
+crate::memory::owner!(BeaconNode { vectors [entries] maps [] fields [children] });

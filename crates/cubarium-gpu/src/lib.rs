@@ -15,6 +15,7 @@ pub mod cord;
 mod cord_tests;
 #[forbid(unsafe_code)]
 pub mod figures;
+pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod figures_order_tests;

@@ -448,3 +448,22 @@ impl Sleep {
         }
     }
 }
+
+#[cfg(not(target_arch = "nvptx64"))]
+impl Sleep {
+    /// Retained and live bytes per buffer, for host diagnostics.
+    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 10] {
+        [
+            ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
+            ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
+            ("anchor", self.anchor.capacity() * core::mem::size_of::<f64>(), self.anchor.len() * core::mem::size_of::<f64>()),
+            ("pending", self.pending.capacity() * core::mem::size_of::<u32>(), self.pending.len() * core::mem::size_of::<u32>()),
+            ("run", self.run.capacity() * core::mem::size_of::<u8>(), self.run.len() * core::mem::size_of::<u8>()),
+            ("drifted", self.drifted.capacity() * core::mem::size_of::<u8>(), self.drifted.len() * core::mem::size_of::<u8>()),
+            ("heads", self.heads.capacity() * core::mem::size_of::<u8>(), self.heads.len() * core::mem::size_of::<u8>()),
+            ("woke", self.woke.capacity() * core::mem::size_of::<u8>(), self.woke.len() * core::mem::size_of::<u8>()),
+            ("gave", self.gave.capacity() * core::mem::size_of::<u8>(), self.gave.len() * core::mem::size_of::<u8>()),
+            ("took", self.took.capacity() * core::mem::size_of::<u8>(), self.took.len() * core::mem::size_of::<u8>()),
+        ]
+    }
+}

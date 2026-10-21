@@ -1172,3 +1172,7 @@ impl CellOccupancy for LiveView<'_> {
             .map(|r| r.2)
     }
 }
+
+crate::memory::owner!(Bodies { vectors [count, slabs, next] maps [] fields [] });
+crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot] maps [] fields [] });
+crate::memory::owner!(LiveGrid { vectors [cells, stands, discs, ground, mask] maps [] fields [pools, flat, volume] });

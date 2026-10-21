@@ -2573,3 +2573,19 @@ mod class_tests;
 // DIG-PATH's slot reuse and the frame path's unwaited remesh (DIG-PATH-TESTS).
 #[cfg(test)]
 mod dig_path_tests;
+
+impl MeshCore {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.slots"), &self.slots);
+        crate::memory::vec(visit, &format!("{path}.cells"), &self.cells);
+        crate::memory::vec(visit, &format!("{path}.free"), &self.free);
+        self.solid.cpu_heap_bytes(&format!("{path}.solid"), visit);
+        for (a, b) in &self.cells {
+            crate::memory::vec(visit, &format!("{path}.cells.stamped"), a);
+            crate::memory::vec(visit, &format!("{path}.cells.stoppers"), b);
+        }
+        #[cfg(feature = "rtx")]
+        crate::memory::vec(visit, &format!("{path}.rt_dirty"), &self.rt_dirty);
+    }
+}

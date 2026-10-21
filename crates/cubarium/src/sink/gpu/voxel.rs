@@ -5271,3 +5271,175 @@ mod tests {
         assert!(seen.iter().all(|&s| s), "five windows of a five-tick sweep cover the grid");
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Delta {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "master"), &self.master);
+        r.vec(&child(path, "keyed"), &self.keyed);
+        r.vec(&child(path, "wet"), &self.wet);
+        r.vec(&child(path, "wet_cells"), &self.wet_cells);
+        r.vec(&child(path, "porous"), &self.porous);
+        r.vec(&child(path, "pore"), &self.pore);
+        r.vec(&child(path, "porous_at"), &self.porous_at);
+        r.vec(&child(path, "animals"), &self.animals);
+        r.vec(&child(path, "dirty"), &self.dirty);
+        r.vec(&child(path, "dirty_bits"), &self.dirty_bits);
+        r.vec(&child(path, "canopy_cols"), &self.canopy_cols);
+        r.vec(&child(path, "changed"), &self.changed);
+        r.vec(&child(path, "overflowed"), &self.overflowed);
+        r.vec(&child(path, "terrain_cells"), &self.terrain_cells);
+        r.vec(&child(path, "porous_spare"), &self.porous_spare);
+        r.vec(&child(path, "pore_spare"), &self.pore_spare);
+        r.vec(&child(path, "porous_at_spare"), &self.porous_at_spare);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Packer {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "figure_specs"), &self.figure_specs);
+        r.vec(&child(path, "figure_emitters"), &self.figure_emitters);
+        r.vec(&child(path, "specimens"), &self.specimens);
+        r.vec(&child(path, "plant_keys"), &self.plant_keys);
+        r.vec(&child(path, "animal_keys"), &self.animal_keys);
+        r.vec(&child(path, "roof"), &self.roof);
+        r.vec(&child(path, "roof_materials"), &self.roof_materials);
+        r.vec(&child(path, "glyphs"), &self.glyphs);
+        r.vec(&child(path, "overlay"), &self.overlay);
+        r.vec(&child(path, "vines"), &self.vines);
+        r.vec(&child(path, "vines_raw"), &self.vines_raw);
+        r.vec(&child(path, "candle_class"), &self.candle_class);
+        r.vec(&child(path, "ease_dirty"), &self.ease_dirty);
+        r.vec(&child(path, "ease_vine_holds"), &self.ease_vine_holds);
+        r.vec(&child(path, "ease_targets"), &self.ease_targets);
+        r.vec(&child(path, "switched"), &self.switched);
+        r.vec(&child(path, "vine_restarted"), &self.vine_restarted);
+        crate::memory::map(
+            r,
+            &child(path, "figure_cells.payload_lower_bound"),
+            &self.figure_cells,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "vine_at.payload_lower_bound"),
+            &self.vine_at,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "ease_holds.payload_lower_bound"),
+            &self.ease_holds,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "ease_fill.payload_lower_bound"),
+            &self.ease_fill,
+        );
+        self.figure_models
+            .heap_bytes(r, &child(path, "figure_models"));
+        self.stands.heap_bytes(r, &child(path, "stands"));
+        self.animals.heap_bytes(r, &child(path, "animals"));
+        self.palette.heap_bytes(r, &child(path, "palette"));
+        self.roof_snapshot
+            .heap_bytes(r, &child(path, "roof_snapshot"));
+        self.light.heap_bytes(r, &child(path, "light"));
+        self.plants.heap_bytes(r, &child(path, "plants"));
+        self.ease.heap_bytes(r, &child(path, "ease"));
+        self.style_fades.heap_bytes(r, &child(path, "style_fades"));
+        self.vine_fades.heap_bytes(r, &child(path, "vine_fades"));
+        self.delta.heap_bytes(r, &child(path, "delta"));
+        for value in self.figure_cells.values() {
+            if r.shared(std::sync::Arc::as_ptr(value)) {
+                r.vec(&child(path, "figure_cells.values"), value);
+            }
+        }
+        for spec in &self.figure_specs {
+            spec.heap_bytes(r, &child(path, "figure_specs.items"));
+        }
+        if let Some((_, _, columns)) = &self.tops_patch {
+            r.vec(&child(path, "tops_patch"), columns);
+        }
+        if let CoreTerrain::Boxes(bricks) = &self.core_terrain {
+            r.vec(&child(path, "core_terrain"), bricks);
+        }
+        r.vec(&child(path, "plane_notes"), &self.plane_notes);
+        for (_, _, _, boxes) in &self.plane_notes {
+            r.vec(&child(path, "plane_notes.boxes"), boxes);
+        }
+        if let Some(v) = &self.cover_override {
+            r.vec(&child(path, "cover_override"), v);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for LightPlanes {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "sky"), &self.sky);
+        r.vec(&child(path, "canopy_plane"), &self.canopy_plane);
+        r.vec(&child(path, "emitters"), &self.emitters);
+        r.vec(&child(path, "stand_emitters"), &self.stand_emitters);
+        r.vec(&child(path, "animal_emitters"), &self.animal_emitters);
+        r.vec(&child(path, "vine_emitters"), &self.vine_emitters);
+        crate::memory::set(
+            r,
+            &child(path, "stand_emitter_cells.payload_lower_bound"),
+            &self.stand_emitter_cells,
+        );
+        self.canopy.heap_bytes(r, &child(path, "canopy"));
+        self.glow.heap_bytes(r, &child(path, "glow"));
+        self.glow_set.heap_bytes(r, &child(path, "glow_set"));
+        self.worker.heap_bytes(r, &child(path, "worker"));
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for Behind {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.copier.heap_bytes(r, &child(path, "copier"));
+        self.snap.heap_bytes(r, &child(path, "snap"));
+    }
+}
+
+impl<T: SinkTarget> cubarium_voxel::memory::HeapBytes for VoxelGpuSink<T> {
+    /// Retained presenter and renderer CPU containers, deduplicating shared snapshots.
+    /// GPU driver state, worker-thread stacks and in-flight channel payloads remain
+    /// in the process RSS remainder. Mapped device upload storage is reported separately.
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.packer.heap_bytes(r, &child(path, "packer"));
+        self.mirror.heap_bytes(r, &child(path, "mirror"));
+        self.behind.heap_bytes(r, &child(path, "behind"));
+        self.tufts.heap_bytes(r, &child(path, "tufts"));
+        self.figure_track
+            .heap_bytes(r, &child(path, "figure_track"));
+        self.figure_pick.heap_bytes(r, &child(path, "figure_pick"));
+        r.vec(&child(path, "tops"), &self.tops.1);
+        r.vec(&child(path, "emit_cells"), &self.emit_cells);
+        r.vec(&child(path, "last_phases"), &self.last_phases);
+        self.renderer
+            .cpu_heap_bytes(&child(path, "renderer"), &mut |p, a, u| r.record(p, a, u));
+        if let Some((core, _)) = &self.core {
+            core.cpu_heap_bytes(&child(path, "core"), &mut |p, a, u| r.record(p, a, u));
+        }
+        if let Some(driver) = &self.sunvis {
+            driver.heap_bytes(r, &child(path, "sunvis"));
+        }
+    }
+}
+
+impl<T: SinkTarget> VoxelGpuSink<T> {
+    /// Explicit size of driver-owned mapped uploads; never added to Rust heap totals.
+    pub fn mapped_upload_bytes(&self) -> u64 {
+        self.renderer.mapped_upload_bytes()
+    }
+
+    /// Base device resources including mapped uploads; excludes geometry, bloom
+    /// and opaque driver allocations. This is explicitly a lower bound, not VRAM.
+    pub fn device_storage_lower_bound(&self) -> u64 {
+        self.renderer.device_storage_lower_bound()
+    }
+}

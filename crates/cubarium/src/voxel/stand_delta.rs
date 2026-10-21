@@ -847,3 +847,57 @@ fn resolve(s: &mut Stands) {
     inc.changed = changed;
     s.inc = Some(inc);
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Inc {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "claimants"), &self.claimants);
+        r.vec(&child(path, "free"), &self.free);
+        r.vec(&child(path, "k_of_slot"), &self.k_of_slot);
+        r.vec(&child(path, "changed"), &self.changed);
+        r.vec(&child(path, "dirty"), &self.dirty);
+        r.vec(&child(path, "ground"), &self.ground);
+        r.vec(&child(path, "film"), &self.film);
+        crate::memory::map(
+            r,
+            &child(path, "by_stand.payload_lower_bound"),
+            &self.by_stand,
+        );
+        crate::memory::map(r, &child(path, "marks.payload_lower_bound"), &self.marks);
+        crate::memory::map(
+            r,
+            &child(path, "cell_claims.payload_lower_bound"),
+            &self.cell_claims,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "style_ids.payload_lower_bound"),
+            &self.style_ids,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "stamp_pos.payload_lower_bound"),
+            &self.stamp_pos,
+        );
+        self.touch.heap_bytes(r, &child(path, "touch"));
+        for c in &self.claimants {
+            r.vec(&child(path, "claimants.claims"), &c.claims);
+        }
+        for v in self.cell_claims.values() {
+            r.vec(&child(path, "cell_claims.values"), v);
+        }
+        if let Some((_, reach)) = &self.reach {
+            r.vec(&child(path, "reach"), reach);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Touch {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "cells"), &self.cells);
+        r.vec(&child(path, "boxes"), &self.boxes);
+    }
+}
