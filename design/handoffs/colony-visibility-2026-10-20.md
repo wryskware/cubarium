@@ -27,8 +27,11 @@ of them: "i actually like all of those ideas combined".
   dies fades out.
 
 ## What the sim gives the renderer
-These are being built in package COLONY-SHOW (branch `colony-show`). See the brief at
-`runs/bw-colony/show/brief.md` for the exact interface.
+On main since 378d417c (package COLONY-SHOW; tests `colony_show_tests.rs`). The interface is in
+`crates/cubarium-voxel-fauna/src/colony.rs` (`grounds`, `Ground`, `Hunted`, `ColonyEvent`).
+- **To wire:** the GPU snapshot passes `colony_events: &[]` today
+  (`crates/cubarium/src/sink/gpu/snapshot.rs`). Copy the events into it when drawing starts.
+- `grounds` costs ~0.45 ms at 150 colonies × 300 hosts, so once per tick at 20 Hz is fine.
 - **`colony::grounds(&FaunaView, &FloraView, &VoxelView) -> Vec<Ground>`**: per colony, its id,
   home host, nest site, workers, and its territory. The territory is a list of hosts, each with
   its site and `kills_per_h`. It is a pure read with the same territories the hunt uses (trails
