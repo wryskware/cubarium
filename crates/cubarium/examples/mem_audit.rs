@@ -179,6 +179,67 @@ fn census(world: &cubarium_voxel::World) {
     );
 }
 
+/// Resident and swapped bytes of the pages under `[start, start + bytes)`, from
+/// `/proc/self/pagemap` (present bit 63, swapped bit 62; readable without privilege, frame
+/// numbers hidden). Addresses are numbers only.
+fn resident(
+    pagemap: &mut std::fs::File,
+    start: usize,
+    bytes: usize,
+) -> std::io::Result<(usize, usize)> {
+    use std::io::{Read, Seek, SeekFrom};
+    const PAGE: usize = 4096;
+    if bytes == 0 {
+        return Ok((0, 0));
+    }
+    let (first, last) = (start / PAGE, (start + bytes - 1) / PAGE);
+    pagemap.seek(SeekFrom::Start((first * 8) as u64))?;
+    let mut buf = vec![0u8; (last - first + 1) * 8];
+    pagemap.read_exact(&mut buf)?;
+    let (mut present, mut swapped) = (0usize, 0usize);
+    for entry in buf.chunks_exact(8) {
+        let v = u64::from_le_bytes(entry.try_into().expect("8 bytes"));
+        if (v >> 63) & 1 == 1 {
+            present += 1;
+        } else if (v >> 62) & 1 == 1 {
+            swapped += 1;
+        }
+    }
+    Ok((present * PAGE, swapped * PAGE))
+}
+
+/// Every big allocation's resident share (`RES` lines, by system after them): capacity is
+/// what was asked for, resident is what the pages written since hold (zeroed allocations
+/// are mapped lazily).
+fn print_resident(report: &Report, phase: &str, rss: usize) {
+    let Ok(mut pagemap) = std::fs::File::open("/proc/self/pagemap") else {
+        println!("RESIDENT {phase}: /proc/self/pagemap unreadable");
+        return;
+    };
+    let mut spans: Vec<_> = report.spans.iter().collect();
+    spans.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    println!("RESIDENT_TABLE {phase}: resident bytes; swapped bytes; capacity bytes; field");
+    let (mut total, mut res, mut swap) = (0usize, 0usize, 0usize);
+    let mut groups = BTreeMap::<String, (usize, usize)>::new();
+    for (name, start, bytes) in spans {
+        let (r, s) = resident(&mut pagemap, *start, *bytes).unwrap_or((0, 0));
+        println!("RES\t{r}\t{s}\t{bytes}\t{name}");
+        total += bytes;
+        res += r;
+        swap += s;
+        let key = name.split('.').take(2).collect::<Vec<_>>().join(".");
+        let g = groups.entry(key).or_default();
+        g.0 += r;
+        g.1 += bytes;
+    }
+    for (group, (r, bytes)) in groups {
+        println!("RES_SYSTEM\t{r}\t{bytes}\t{group}");
+    }
+    println!(
+        "RESIDENT_TOTAL {phase} spans_capacity={total} spans_resident={res} spans_swapped={swap} RSS={rss}"
+    );
+}
+
 fn print_report(report: &Report, cells: usize, phase: &str, rss: usize, peak: usize) {
     let mut rows: Vec<_> = report.rows.iter().collect();
     rows.sort_by(|a, b| b.1.allocated.cmp(&a.1.allocated).then_with(|| a.0.cmp(b.0)));
@@ -212,6 +273,7 @@ fn print_report(report: &Report, cells: usize, phase: &str, rss: usize, peak: us
     println!(
         "NOTE capacities are allocations, not resident pages; map/ECS payloads are lower bounds; allocator, stacks, executable, schedules, driver and opaque controller heaps remain in the residual."
     );
+    print_resident(report, phase, rss);
 }
 
 /// What the device allocator holds (wgpu's Vulkan allocator report): every buffer and

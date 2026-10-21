@@ -6225,8 +6225,28 @@ impl crate::memory::HeapBytes for SeepSites {
 }
 
 impl crate::memory::HeapBytes for ExchangeScratch {
+    /// The driver's dense buffers each as its own row (with its address range for a
+    /// resident reading); proposal lists and the pipes' column buffers as `other`.
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
-        r.record(p, self.bytes(), self.bytes());
+        use crate::memory::child;
+        let mut spans = Vec::new();
+        if let Some(s) = &self.serial {
+            spans.extend(s.scratch_spans());
+        }
+        #[cfg(feature = "parallel")]
+        if let Some(s) = &self.parallel {
+            spans.extend(s.scratch_spans());
+        }
+        let mut named = 0;
+        for (name, start, bytes) in spans {
+            if bytes > 0 {
+                r.record(&child(p, name), bytes, bytes);
+                r.span_at(&child(p, name), start, bytes);
+                named += bytes;
+            }
+        }
+        let other = self.bytes().saturating_sub(named);
+        r.record(&child(p, "other"), other, other);
     }
 }
 impl crate::memory::HeapBytes for SleepCache {
