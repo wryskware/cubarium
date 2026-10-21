@@ -1745,6 +1745,12 @@ impl World {
         self.water_sleep.state.stats
     }
 
+    /// Whether water column `(x, z)` slept at its last check (SLEEPING-WATER): its water
+    /// stands still and the exchange skips it. A diagnostic (WATER-PILE's depth readout).
+    pub fn water_column_asleep(&self, x: u32, z: u32) -> bool {
+        self.water_sleep.state.is_asleep(z as usize * self.config.width as usize + x as usize)
+    }
+
     /// A hash of the terrain alone: every cell's material, in index order, with the
     /// world's dimensions. Two worlds with the same terrain hash the same whatever their
     /// water, weather or tick; what a founding that must keep the picked terrain checks.

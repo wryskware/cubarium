@@ -12,6 +12,12 @@
 //! `OUT/hints-m{MIN}.json`, the raster pixels of the valley floor's densest film patch and of a
 //! lake shore where thin water meets the lake (for the compose's 4x zooms). stderr carries the
 //! film census: cells of free water on solid ground by depth.
+//!
+//! WATER-PILE (2026-10-20): the run line takes `threads=T` / `water_every=K` anywhere after
+//! the positionals (`cubarium_voxel_sim::experiment_args`), and stdout carries a depth readout
+//! per still minute ([`readout`]): the hill below the spire right of the pale mesa (raster x
+//! 1072-1312 at 4 px, world x 268-327; Wrysk's crop of the water-fade sheets), and the 20
+//! deepest surface-water columns above the lake.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -82,6 +88,90 @@ fn surface(v: &VoxelView<'_>, x: i64, z: i64) -> Option<(i64, f64)> {
         }
     }
     None
+}
+
+/// Column (x, z)'s surface water: the top wet cell, the depth in cells down to the ground,
+/// and the ground's top (the first solid cell's y + 1), if wet.
+fn standing(v: &VoxelView<'_>, x: i64, z: i64) -> Option<(i64, f64, i64)> {
+    let (y, depth) = surface(v, x, z)?;
+    let mut g = y;
+    while g >= 0 && !solid(v, x, g, z) {
+        g -= 1;
+    }
+    Some((y, depth, g + 1))
+}
+
+/// The hill site's world columns: raster x 1072-1312 at 4 px per voxel.
+const HILL_X: std::ops::Range<i64> = 268..328;
+
+/// WATER-PILE depth readout on stdout for one still minute.
+fn readout(sim: &Sim, minute: u64) {
+    let world = sim.world();
+    let v = world.view();
+    let (w, d) = (v.config.width as i64, v.config.depth as i64);
+    let vm = v.config.voxel_m;
+    let mut cols = Vec::new();
+    for z in 0..d {
+        for x in 0..w {
+            if let Some((y, depth, g)) = standing(&v, x, z) {
+                cols.push((x, z, y, depth, g));
+            }
+        }
+    }
+    // The lake's level: the commonest surface cell among columns at least two cells deep.
+    let mut hist = std::collections::BTreeMap::<i64, usize>::new();
+    for c in cols.iter().filter(|c| c.3 >= 2.0) {
+        *hist.entry(c.2).or_default() += 1;
+    }
+    let lake = hist.iter().max_by_key(|e| *e.1).map_or(-1, |e| *e.0);
+    let asleep = |x: i64, z: i64| if world.water_column_asleep(x as u32, z as u32) { "sleeps" } else { "flows" };
+    let spring = world.spring_cell();
+    println!(
+        "== m{minute} tick {} water_every {} | lake surface y {lake} ({} cols >= 2 cells deep) | raining {} | spring {:?} streaming {:.2e} m3/s | aquifer head {:.2} m",
+        world.tick(),
+        world.water_every(),
+        hist.get(&lake).copied().unwrap_or(0),
+        v.is_raining(),
+        spring,
+        world.weather().stream_m3_s(),
+        world.aquifer_head_m(),
+    );
+    let line = |c: &(i64, i64, i64, f64, i64)| {
+        let src = spring.map_or(String::new(), |(sx, sy, sz)| {
+            let dx = (c.0 - i64::from(sx)).rem_euclid(w).min((i64::from(sx) - c.0).rem_euclid(w));
+            format!(" | spring {dx}x {}z {}y away", (c.1 - i64::from(sz)).abs(), c.4 - i64::from(sy))
+        });
+        format!(
+            "  x {:3} z {:2} ground y {:3} ({:+} vs lake) | depth {:.3} m = {:.2} vox | {}{src}",
+            c.0, c.1, c.4, c.4 - lake, c.3 * vm, c.3, asleep(c.0, c.1)
+        )
+    };
+    let above: Vec<_> = cols.iter().filter(|c| c.4 > lake).collect();
+    let hill: Vec<_> = above.iter().filter(|c| HILL_X.contains(&c.0)).collect();
+    let deep_hill = hill.iter().filter(|c| c.3 >= 1.0).count();
+    let max_hill = hill.iter().map(|c| c.3).fold(0.0, f64::max);
+    println!(
+        "hill x {}-{}: {} wet columns above the lake, {} at >= 1 vox, max {:.3} m = {:.2} vox, asleep {}",
+        HILL_X.start,
+        HILL_X.end - 1,
+        hill.len(),
+        deep_hill,
+        max_hill * vm,
+        max_hill,
+        hill.iter().filter(|c| world.water_column_asleep(c.0 as u32, c.1 as u32)).count()
+    );
+    // The hill's profile: per 4-column x band, its wettest column.
+    for x0 in HILL_X.step_by(4) {
+        if let Some(c) = hill.iter().filter(|c| (x0..x0 + 4).contains(&c.0)).max_by(|a, b| a.3.total_cmp(&b.3)) {
+            println!("{}", line(c));
+        }
+    }
+    let mut top: Vec<_> = above.clone();
+    top.sort_by(|a, b| b.3.total_cmp(&a.3));
+    println!("deepest 20 surface-water columns above the lake ({} wet above it):", above.len());
+    for c in top.iter().take(20) {
+        println!("{}", line(c));
+    }
 }
 
 fn hints(sim: &Sim, p: &cubarium_gpu::voxel::VoxelParams, out: &Path, minute: u64) -> Result<()> {
@@ -164,16 +254,18 @@ fn hints(sim: &Sim, p: &cubarium_gpu::voxel::VoxelParams, out: &Path, minute: u6
 }
 
 fn main() -> Result<()> {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    cubarium_voxel_sim::experiment_args(&all);
+    let a: Vec<String> = all.iter().filter(|s| !s.contains('=')).cloned().collect();
     if a.len() < 5 {
-        bail!("water_fade_stills OUT CONFIG SEED PX MINUTES [THREADS]");
+        bail!("water_fade_stills OUT CONFIG SEED PX MINUTES [THREADS] [threads=T] [water_every=K]");
     }
     let out = PathBuf::from(&a[0]);
     let config = PathBuf::from(&a[1]);
     let seed: u64 = a[2].parse()?;
     let mut minutes: Vec<u64> = a[4].split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
     minutes.sort_unstable();
-    let threads: usize = a.get(5).map(|s| s.parse()).transpose()?.unwrap_or(4);
+    let threads: usize = a.get(5).map(|s| s.parse()).transpose()?.or_else(cubarium_voxel::thread_override).unwrap_or(4);
     let text = std::fs::read_to_string(&config).with_context(|| format!("{}", config.display()))?;
     let table: toml::Table = text.parse()?;
     let mut cfg: VoxelConfig = toml::Value::Table(table).try_into()?;
@@ -226,6 +318,7 @@ fn main() -> Result<()> {
         render(&mut sink_after, &sim, &out.join(format!("after/m{m}.png")))?;
         let p = sink_after.params();
         hints(&sim, &p, &out, m)?;
+        readout(&sim, m);
         eprintln!("m{m}: tick {} ({:.0} s)", sim.world().tick(), t0.elapsed().as_secs_f64());
     }
     eprintln!("done in {:.1} s", t0.elapsed().as_secs_f64());
