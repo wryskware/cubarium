@@ -47,6 +47,30 @@ pub(crate) fn rows() -> Vec<Row> {
         p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")
             .grade("N")
             .prov("numerics"),
+        p("pipes.manning_rock", "s/m^(1/3)", positive, "virtual pipes: Manning roughness of a face whose bed is rock or bedrock")
+            .grade("B")
+            .prov("measured"),
+        p("pipes.manning_soil", "s/m^(1/3)", positive, "virtual pipes: Manning roughness of a face whose bed is soil")
+            .grade("B")
+            .prov("measured"),
+        p("pipes.cfl", "Courant number", positive, "virtual pipes: the Courant number the hydraulic substep is split to, dt (|u| + sqrt(g h)) <= cfl * voxel_m")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.max_steps", "steps per substep", Range::at_least(1.0), "virtual pipes: the most pipe steps one hydraulic substep takes")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.theta", "weight", Range::closed(0.0, 1.0), "virtual pipes: flux-centring weight (1: Bates 2010 unmodified; below it a face's momentum mixes with its in-line neighbours')")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.froude_max", "Froude number", nonneg, "virtual pipes: the largest Froude number a face carries (0: no cap)")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.damping_per_s", "1/s", nonneg, "virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none)")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.spring_pool_columns", "columns", Range::at_least(1.0), "the standing-water columns round the spring its delivery is spread over each substep, nearest first")
+            .grade("N")
+            .prov("placeholder"),
         p("soil_layer_first_rows", "voxel rows", Range::at_least(1.0), "rows in a soil run's top bucket layer (the second has as many again)")
             .grade("N")
             .prov("numerics"),

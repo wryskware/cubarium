@@ -128,6 +128,10 @@ pub struct Config {
     /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
     /// skipped by the fall and the exchange until something changes it.
     pub water_sleep: WaterSleep,
+    /// **Virtual pipes** (PIPES, Wrysk 2026-10-20): `[world.pipes]`, the law that moves water
+    /// standing open to the sky between neighbouring columns (`cubarium_rules::water::pipes`,
+    /// `design/water-pipes-2026-10-20.md`).
+    pub pipes: Pipes,
     /// The fill a cell must hold for the water above it to count as **standing** on it:
     /// [`crate::VoxelView::standing_depth_m`]'s one threshold, a fraction of a cell. Half a
     /// cell: a pool's cells sit 0.87–0.96 full, a shower's falling column a third or less.
@@ -184,6 +188,72 @@ pub struct WaterSleep {
     pub rest_substeps: u32,
 }
 
+/// **Virtual pipes** (PIPES, Wrysk 2026-10-20: "yes option 1 pipes"): the surface water's
+/// law. Every face between two neighbouring columns' sky-open void runs carries a discharge
+/// per metre of face, `q` m²/s, that is kept from substep to substep and updated by the
+/// local-inertial rule with semi-implicit Manning friction (Bates, Horritt & Fewtrell 2010,
+/// *J. Hydrol.* 387, the LISFLOOD-FP "acceleration" solver): water keeps moving, a deeper
+/// stream carries more at the same slope, and a lake at rest has no force on it. Water
+/// under a roof keeps the local exchange (caves keep the old rule). Numbers, not ecology,
+/// except the roughness. `design/water-pipes-2026-10-20.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pipes {
+    /// The switch. Off, every face is the local exchange's, as before PIPES (and the spring
+    /// is delivered once at the end of the tick, into its one column).
+    pub enabled: bool,
+    /// **Manning roughness over rock and bedrock**, s/m^(1/3): the face's bed is the higher
+    /// of its two columns' floors. 0.035: rock cut, smooth and uniform to jagged and
+    /// irregular, 0.025–0.045 (Chow 1959, *Open-Channel Hydraulics*, table 5-6), its middle.
+    pub manning_rock: f64,
+    /// **Manning roughness over soil**, s/m^(1/3). 0.03: an earth channel, clean, winding,
+    /// no vegetation, 0.023–0.030 (Chow 1959, table 5-6), and bare soil under overland flow,
+    /// 0.010–0.032 (Engman 1986, *J. Irrig. Drain. Eng.* 112(1)), at their top.
+    pub manning_soil: f64,
+    /// The **Courant number** the hydraulic substep is split to: every exchange takes as many
+    /// pipe steps as `dt (|u| + sqrt(g h)) <= cfl · voxel_m` needs, over the fastest face and
+    /// the deepest awake column. 0.7, Bates et al. 2010's.
+    pub cfl: f64,
+    /// The most pipe steps one exchange takes; past it the step is longer than `cfl` asks.
+    pub max_steps: u32,
+    /// The **flux-centring weight** θ of de Almeida et al. 2012 (*Water Resour. Res.* 48,
+    /// W05528): the momentum a face carries in is `θ q + (1 − θ)` times the mean of the two
+    /// faces in line with it, a little numerical diffusion that damps the scheme's own
+    /// checkerboard in deep, nearly frictionless water. 1 is Bates et al.'s unmodified rule;
+    /// 0.9 is inside de Almeida's stable 0.7–1 and keeps the solution all but unchanged.
+    pub theta: f64,
+    /// The largest **Froude number** a face may carry, `|q| <= froude_max · h sqrt(g h)`; zero
+    /// is no cap. A cap at 1 would hold every face to critical flow, as a weir does; off, a
+    /// steep stream runs supercritical as the friction law lets it.
+    pub froude_max: f64,
+    /// **Damping of the water's momentum**, per second, beside the bed's friction: `q` relaxes
+    /// at this rate as well, so a disturbed lake levels in seconds instead of sloshing for
+    /// minutes (Wrysk 2026-10-20: lakes stay level, no wave physics). It is the drag the
+    /// Manning term does not give deep, slow water (its rate falls as `h^(-4/3)`), and it is
+    /// small beside that term in a thin fast stream (about 2 s⁻¹ at 2 cm and 1 m/s on rock).
+    /// Zero is Bates et al.'s rule.
+    pub damping_per_s: f64,
+    /// The **spring's pool**: how many columns of the standing water around the spring cell
+    /// its delivery is spread over, nearest first, each substep. 1 is the spring column alone.
+    pub spring_pool_columns: u32,
+}
+
+impl Default for Pipes {
+    fn default() -> Pipes {
+        Pipes {
+            enabled: true,
+            manning_rock: 0.035,
+            manning_soil: 0.03,
+            cfl: 0.7,
+            max_steps: 16,
+            theta: 1.0,
+            froude_max: 0.0,
+            damping_per_s: 1.0,
+            spring_pool_columns: 9,
+        }
+    }
+}
+
 impl Default for WaterSleep {
     fn default() -> WaterSleep {
         WaterSleep {
@@ -226,6 +296,7 @@ impl Default for Config {
             film_retention_rock_m: 0.002,
             film_retention_soil_m: 0.004,
             water_sleep: WaterSleep::default(),
+            pipes: Pipes::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
             ridge: crate::recipe::RidgeShape::default(),

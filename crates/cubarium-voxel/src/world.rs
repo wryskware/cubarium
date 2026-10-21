@@ -1035,6 +1035,13 @@ pub struct World {
     /// when no outlet marks it. Read once, by [`crate::hydrate::hydrate`].
     #[serde(default)]
     pub(crate) lake_datum_y: Option<u32>,
+    /// **The surface water's face discharges** (PIPES, [`crate::water::PipeFlow`]): what the
+    /// virtual pipes keep from substep to substep. State, saved (schema 26).
+    pub(crate) pipe_flow: crate::water::PipeFlow,
+    /// The spring's delivery so far this tick, m³ (PIPES: it is delivered every substep and
+    /// read once, at the tick's end, as the stream's rate). Zero between ticks.
+    #[serde(skip)]
+    pub(crate) spring_tick_m3: f64,
     /// **A cache, not state:** the void cells that hold free water — the active set the
     /// free-water phases iterate instead of the grid
     /// (`design/7_Research/voxel-tick-profile-2026-09-18.md`). Maintained by the store
@@ -1441,6 +1448,8 @@ impl World {
             spring_cell: None,
             lake_drain: Vec::new(),
             lake_datum_y: None,
+            pipe_flow: crate::water::PipeFlow::default(),
+            spring_tick_m3: 0.0,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -1512,6 +1521,8 @@ impl World {
             spring_cell: None,
             lake_drain: Vec::new(),
             lake_datum_y: None,
+            pipe_flow: crate::water::PipeFlow::default(),
+            spring_tick_m3: 0.0,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),

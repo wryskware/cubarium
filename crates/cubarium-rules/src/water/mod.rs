@@ -39,6 +39,8 @@ pub mod column;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
 #[cfg(not(target_arch = "nvptx64"))]
+pub mod pipes;
+#[cfg(not(target_arch = "nvptx64"))]
 pub mod sleep;
 
 /// The fraction of a head difference that crosses one face in one substep. Placeholder.
@@ -243,6 +245,11 @@ pub struct Field<'a, L = Stride> {
     /// ([`Params::retain_soil`] over soil, [`Params::retain_rock`] over any other solid).
     /// Empty: every floor is rock.
     pub soil: &'a [u128],
+    /// Per column, the lowest row of its sky-open void run, or `height` for none
+    /// (PIPES): a horizontal face whose row is in both columns' sky-open runs belongs to the
+    /// virtual pipes ([`pipes`](mod@pipes)), and this exchange makes no offer across it.
+    /// Empty: every face is this exchange's, the rule before PIPES.
+    pub sky: &'a [u32],
     /// Rows holding free water (`free > 0`).
     pub wet: &'a [u128],
     /// Wet rows that are full ([`is_full`]).
@@ -594,6 +601,10 @@ fn row_offers<L: Layout>(
         for face in 0..4 {
             let n = nb[face];
             if n == NONE || !f.layout.has(f.layout.column(f.void, n), y) {
+                continue;
+            }
+            // Both cells open to the sky: the face is the pipes' (PIPES).
+            if !f.sky.is_empty() && y >= f.sky[col] as usize && y >= f.sky[n] as usize {
                 continue;
             }
             let there = if f.layout.has(f.layout.column(f.wet, n), y) {

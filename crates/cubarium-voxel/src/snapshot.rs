@@ -46,12 +46,15 @@ use crate::{Config, World};
 /// **25: WATER-TABLE (b)** — the per-voxel pore store became soil buckets per (column, soil
 /// run, layer) (`World::soil`, which also carries the saturated rows `World::sat_rows` held).
 ///
+/// **26: PIPES** — `World::pipe_flow`, the virtual pipes' face discharges (and the speed the
+/// next exchange's Courant bound reads), joined the state.
+///
 /// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
 /// carries names, so an older save takes the new knob's default.
-pub const SCHEMA: u32 = 25;
+pub const SCHEMA: u32 = 26;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

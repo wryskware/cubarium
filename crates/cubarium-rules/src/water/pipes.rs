@@ -1,0 +1,685 @@
+//! **Virtual pipes** (PIPES, Wrysk 2026-10-20: "yes option 1 pipes"): the law that moves
+//! water standing open to the sky between neighbouring columns. Design note:
+//! `design/water-pipes-2026-10-20.md`; the review that asked for it:
+//! `design/7_Research/astra-water-flow-review-2026-10-20.md` (option B, the local-inertial
+//! variant).
+//!
+//! # State and geometry
+//!
+//! Each column's **sky-open void run** (the run whose top is the world's top row, from the
+//! host's `sky` floor) holds a **supported stack**: from its floor `b` up, the full cells,
+//! then the first cell that is not full. Its surface `η = s + free[s]` (cells above `y = 0`,
+//! `s` that cell's row) and its depth `η − b`. Water above `s` (a shower, a waterfall's
+//! falling cells) is **detached**: it falls and does not conduct.
+//!
+//! Every face between two columns' sky runs carries a **discharge per metre of face**, `q`
+//! m²/s, positive towards `+x` / `+z`. It is the state the rule keeps (`qx` for the face to
+//! the `+x` neighbour, `qz` to the `+z` one, per column).
+//!
+//! # One step (Bates, Horritt & Fewtrell 2010)
+//!
+//! With `z_f` the face's sill (the higher of the two floors), each side's surface clamped up
+//! to it (`η' = max(η, z_f)`: water below a sill does not see the face, and a free overfall
+//! sees the sill, not the pool far below), the flow depth `h_f = max(η'_a, η'_b) − z_f`, the
+//! slope `S = (η'_a − η'_b) / Δx` and the bed's Manning roughness `n`:
+//!
+//! ```text
+//! q ← (q + g h_f Δt S) / (1 + g Δt n² |q| / h_f^(7/3))
+//! ```
+//!
+//! — the local-inertial momentum equation with friction taken semi-implicitly, so friction
+//! can never reverse a flow. `q` then crosses as a volume `q Δx Δt` debited from the column
+//! upstream of it and credited to the one downstream, **the same number on both sides**.
+//! Water reaching a column whose surface stands below the sill enters it **at the sill row**
+//! and falls from there (a ledge's lip; the fall phase carries it down). Nothing is delivered
+//! twice: the local exchange makes no offer across a face these own
+//! ([`super::Field::sky`]).
+//!
+//! **Positivity** is a limiter, not a deletion: a column whose outflows in one step would
+//! take more than its water over the retention depth has every outflow scaled by the same
+//! factor, and the scaled `q` is what the face keeps.
+//!
+//! **Retention** (WATER-FILM): the bottom `retain` of each column's water, by its floor's
+//! material, is dead storage — it does not conduct ([`Surface`]'s available water excludes
+//! it), and a face whose flow runs off the upstream column's own floor conducts only the
+//! depth above it.
+//!
+//! **Lakes at rest** have `S = 0` on every face, so `q` stays exactly zero: level water is a
+//! fixed point, whatever the floor under it does (the scheme is well-balanced by building
+//! the slope from surfaces only).
+//!
+//! **Steps.** One call is one hydraulic substep of the tick, split into as many pipe steps as
+//! the Courant bound `Δt (|u| + sqrt(g h)) ≤ cfl · Δx` asks, over the fastest face of the last
+//! step and the deepest active column now ([`PipeParams::cfl`], [`PipeParams::max_steps`]).
+//!
+//! # Determinism and parallelism
+//!
+//! Four passes per step, each over columns and separated by a barrier: the **scan** (each
+//! column's surface), the **faces** (each column computes the two faces it owns from its own
+//! and its neighbours' scans), the **limiter** (each column from its four faces), the
+//! **apply** (each column from its four faces and its neighbours' limiters writes only its
+//! own cells and its own two faces). No value depends on which thread computed it or in what
+//! order, so the serial and pooled drivers agree **to the bit**.
+
+use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicU8, AtomicU32};
+
+use super::host::{Exec, F64s};
+use super::sleep::SleepPass;
+use super::{Grid, MASK_ROWS, has_row, is_full};
+use crate::math;
+
+/// Standard gravity, m/s². A physical constant, not a knob.
+pub const GRAVITY: f64 = 9.80665;
+
+/// The rule's numbers, in the units it computes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PipeParams {
+    /// The cell's edge, m: a face's width and the distance between column centres.
+    pub voxel_m: f64,
+    /// Manning's `n`, s/m^(1/3), over `[rock or bedrock or the world floor, soil]`.
+    pub manning: [f64; 2],
+    /// The retention depth, **cells**, over the same two floors (WATER-FILM).
+    pub retain: [f64; 2],
+    /// The Courant number a step is held to.
+    pub cfl: f64,
+    /// The most steps one call takes.
+    pub max_steps: u32,
+    /// De Almeida et al. 2012's flux-centring weight; 1 is Bates et al. 2010 unmodified.
+    pub theta: f64,
+    /// The largest Froude number a face carries; zero is no cap.
+    pub froude_max: f64,
+    /// Linear damping of a face's momentum, per second, beside friction (zero: none).
+    pub damping: f64,
+    /// Cells of head (and of volume per step): a face whose surfaces differ by no more than
+    /// this has no slope, and once its flow moves no more than this per step it stops
+    /// exactly (`Config::free_flow_deadband`, the same fixed point the local exchange has).
+    pub deadband: f64,
+}
+
+/// One side of a face, as the scan saw it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Side {
+    /// The floor of its sky run: the row its supported water starts at.
+    pub bed: u32,
+    /// Its surface, cells above `y = 0` (`bed` when dry).
+    pub eta: f64,
+    /// Its floor's material: 0 rock, bedrock or the world floor; 1 soil.
+    pub mat: u8,
+}
+
+/// **One face's step**: the new discharge per metre of face from `a` to `b`, m²/s, and the
+/// flow depth it was computed over, m (zero for a dry face). `q_old` is the face's own last
+/// discharge and `q_line` the mean of the two faces in line with it (θ-centring).
+#[inline]
+pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) -> (f64, f64) {
+    let zf = a.bed.max(b.bed) as f64;
+    let ea = a.eta.max(zf);
+    let eb = b.eta.max(zf);
+    let d = ea - eb;
+    let hf = ea.max(eb) - zf;
+    // The face's bed is the higher floor (the sill); on a level face, the upstream column's.
+    // Water running off the upstream column's own floor conducts only over its retention
+    // depth; water rising out of a deeper column over a sill has its film in the sill's
+    // column, which holds it as that column's own dead storage.
+    let a_up = d >= 0.0;
+    let (mat, sill_up) = if a.bed > b.bed {
+        (a.mat, a_up)
+    } else if b.bed > a.bed {
+        (b.mat, !a_up)
+    } else if a_up {
+        (a.mat, true)
+    } else {
+        (b.mat, true)
+    };
+    let hc = if sill_up { hf - p.retain[mat as usize] } else { hf };
+    if !(hc > 0.0) {
+        return (0.0, 0.0);
+    }
+    let h = hc * p.voxel_m;
+    // Surfaces in cells over a one-cell run: the slope, dimensionless.
+    let s = if d.abs() > p.deadband { d } else { 0.0 };
+    let qt = p.theta * q_old + (1.0 - p.theta) * q_line;
+    let n = p.manning[mat as usize];
+    let h73 = h * h * math::cbrt(h);
+    let mut q = (qt + GRAVITY * h * dt * s) / (1.0 + GRAVITY * dt * n * n * qt.abs() / h73 + p.damping * dt);
+    if s == 0.0 && q.abs() * dt / (p.voxel_m * p.voxel_m) <= p.deadband {
+        q = 0.0;
+    }
+    if p.froude_max > 0.0 {
+        let cap = p.froude_max * h * math::sqrt(GRAVITY * h);
+        q = q.clamp(-cap, cap);
+    }
+    // Only water standing above the sill crosses it, momentum or not: the column the flow
+    // leaves must hold some there, and one step takes no more than it holds there.
+    let from = if q > 0.0 { a.eta } else { b.eta };
+    let above = from - zf;
+    if !(above > 0.0) {
+        return (0.0, h);
+    }
+    let most = above * p.voxel_m * p.voxel_m / dt;
+    (q.clamp(-most, most), h)
+}
+
+/// **A column's supported stack**: the row of its surface cell (the first row at or above
+/// `bed` that is not full; `height` when the run is full to the ceiling) and its surface,
+/// cells. `None` for a column with no sky-open run (`bed >= height`). `wet` is the column's
+/// own mask words; `free` the world's fills.
+#[inline]
+pub fn stack(grid: Grid, col: usize, bed: u32, wet: &[u128], free: &[f64]) -> Option<(u32, f64)> {
+    let (plane, height) = (grid.plane(), grid.height);
+    let b = bed as usize;
+    if b >= height {
+        return None;
+    }
+    if !has_row(wet, b) {
+        return Some((bed, bed as f64));
+    }
+    let mut y = b;
+    while y < height && is_full(free[y * plane + col]) {
+        y += 1;
+    }
+    if y == height {
+        return Some((height as u32, height as f64));
+    }
+    Some((y as u32, y as f64 + free[y * plane + col]))
+}
+
+/// What the pipes read and write of a world's water: the fills in the world's index order,
+/// the wet set's per-column mask words (`grid.mask_words()` each, kept in step), the soil
+/// rows (empty: every floor rock), each column's sky-open floor (`height`: none), and the
+/// faces' discharges, m²/s, per column: `qx` to the `+x` neighbour (wrapping), `qz` to the
+/// `+z` one (zero at the last row).
+pub struct Surface<'a> {
+    pub grid: Grid,
+    pub free: &'a mut [f64],
+    pub wet: &'a mut [u128],
+    pub soil: &'a [u128],
+    pub sky: &'a [u32],
+    pub qx: &'a mut [f64],
+    pub qz: &'a mut [f64],
+}
+
+/// The per-column buffers the passes hand each other, sized on first use. Nothing here is
+/// state: every entry is written before it is read inside one step.
+#[derive(Clone, Default)]
+pub struct PipeScratch {
+    eta: Vec<f64>,
+    avail: Vec<f64>,
+    top: Vec<u32>,
+    mat: Vec<u8>,
+    on: Vec<u8>,
+    lam: Vec<f64>,
+    nx: Vec<f64>,
+    nz: Vec<f64>,
+}
+
+impl PipeScratch {
+    fn ensure(&mut self, plane: usize) {
+        if self.eta.len() != plane {
+            *self = PipeScratch {
+                eta: vec![0.0; plane],
+                avail: vec![0.0; plane],
+                top: vec![0; plane],
+                mat: vec![0; plane],
+                on: vec![0; plane],
+                lam: vec![1.0; plane],
+                nx: vec![0.0; plane],
+                nz: vec![0.0; plane],
+            };
+        }
+    }
+
+    /// Bytes of buffer held.
+    pub fn bytes(&self) -> usize {
+        8 * (self.eta.len() + self.avail.len() + self.lam.len() + self.nx.len() + self.nz.len())
+            + 4 * self.top.len()
+            + self.mat.len()
+            + self.on.len()
+    }
+}
+
+/// What one call did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PipeReport {
+    /// The change in the number of wet cells.
+    pub wet: isize,
+    /// Pipe steps taken.
+    pub steps: u32,
+    /// The fastest face of the last step, `|u| + sqrt(g h)`, m/s: the next call's Courant
+    /// bound reads it (the host keeps it with the faces).
+    pub speed: f64,
+    /// Water a column could not take because its sky run was full to the ceiling, `(column,
+    /// cells)`, for the host to place. Never debited from anywhere else twice: it was
+    /// debited once, upstream.
+    pub unplaced: Vec<(u32, f64)>,
+    /// Cells of water that crossed a face, summed over the steps.
+    pub moved: f64,
+}
+
+/// The grid's `+x` neighbour (wrapping) and `-x` neighbour of column `c`.
+#[inline(always)]
+fn east_west(width: usize, c: usize) -> (usize, usize) {
+    let x = c % width;
+    let e = if x + 1 == width { c + 1 - width } else { c + 1 };
+    let w = if x == 0 { c + width - 1 } else { c - 1 };
+    (e, w)
+}
+
+/// **One hydraulic substep of the pipes**, `dt` seconds, on `exec`. `speed` is the last
+/// call's [`PipeReport::speed`]. With `sleep` ([`super::sleep`]), a sleeping column takes
+/// part only if it is looked at (`heads`); any column that gives or takes water is marked
+/// (`gave`, `took`; `woke` for a sleeper), so a column with a face still flowing never
+/// counts as at rest.
+pub fn step(
+    exec: &Exec<'_>,
+    s: Surface<'_>,
+    sc: &mut PipeScratch,
+    p: &PipeParams,
+    dt: f64,
+    speed: f64,
+    mut sleep: Option<&mut SleepPass<'_>>,
+) -> PipeReport {
+    let grid = s.grid;
+    let plane = grid.plane();
+    let words = grid.mask_words();
+    assert!(
+        s.free.len() == grid.cells()
+            && s.wet.len() == plane * words
+            && (s.soil.is_empty() || s.soil.len() == plane * words)
+            && s.sky.len() == plane
+            && s.qx.len() == plane
+            && s.qz.len() == plane
+    );
+    sc.ensure(plane);
+    let Surface {
+        free,
+        wet,
+        soil,
+        sky,
+        qx,
+        qz,
+        ..
+    } = s;
+    let mut rep = PipeReport::default();
+    let deepest = scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
+    let fastest = speed.max(math::sqrt(GRAVITY * deepest * p.voxel_m));
+    let want = dt * fastest / (p.cfl * p.voxel_m);
+    let steps = if want > 1.0 {
+        (math::ceil(want) as u32).clamp(1, p.max_steps.max(1))
+    } else {
+        1
+    };
+    let sub = dt / f64::from(steps);
+    rep.steps = steps;
+    for k in 0..steps {
+        if k > 0 {
+            scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
+        }
+        let fast = faces(exec, grid, sky, &*qx, &*qz, sc, p, sub);
+        rep.speed = rep.speed.max(fast);
+        limit(exec, grid, sc, p, sub);
+        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep);
+    }
+    rep
+}
+
+/// **Scan**: every column's supported surface, its water over retention, its floor's
+/// material, and whether it takes part this step (it holds supported water or has a face
+/// flowing, and is awake or looked at). Returns the deepest active column's depth, cells.
+#[allow(clippy::too_many_arguments)]
+fn scan(
+    exec: &Exec<'_>,
+    grid: Grid,
+    free: &[f64],
+    wet: &[u128],
+    soil: &[u128],
+    sky: &[u32],
+    qx: &[f64],
+    qz: &[f64],
+    sc: &mut PipeScratch,
+    p: &PipeParams,
+    sleep: Option<&SleepPass<'_>>,
+) -> f64 {
+    let (plane, width, words) = (grid.plane(), grid.width, grid.mask_words());
+    let eta = F64s::new(&mut sc.eta);
+    let avail = F64s::new(&mut sc.avail);
+    let top: &[AtomicU32] = AtomicU32::from_mut_slice(&mut sc.top);
+    let mat: &[AtomicU8] = AtomicU8::from_mut_slice(&mut sc.mat);
+    let on: &[AtomicU8] = AtomicU8::from_mut_slice(&mut sc.on);
+    let parts = exec.columns(plane, |cols| {
+        let mut deepest = 0.0f64;
+        for c in cols {
+            let b = sky[c];
+            let Some((t, e)) = stack(grid, c, b, &wet[c * words..(c + 1) * words], free) else {
+                on[c].store(0, Relaxed);
+                continue;
+            };
+            let m = u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1));
+            let depth = e - b as f64;
+            let z = c / width;
+            let (_, w) = east_west(width, c);
+            let live = depth > 0.0 || qx[c] != 0.0 || qx[w] != 0.0 || qz[c] != 0.0 || (z > 0 && qz[c - width] != 0.0);
+            let allowed = sleep.is_none_or(|sp| sp.asleep[c] == 0 || sp.heads[c] != 0);
+            let active = live && allowed;
+            eta.store(c, e);
+            avail.store(c, (depth - p.retain[m as usize]).max(0.0));
+            top[c].store(t, Relaxed);
+            mat[c].store(m, Relaxed);
+            on[c].store(u8::from(active), Relaxed);
+            if active && depth > deepest {
+                deepest = depth;
+            }
+        }
+        deepest
+    });
+    parts.into_iter().fold(0.0, f64::max)
+}
+
+/// **Faces**: every column's two owned faces' new discharge (unlimited), zero where neither
+/// side takes part or either side has no sky run. Returns the fastest face's `|u| + sqrt(g h)`.
+#[allow(clippy::too_many_arguments)]
+fn faces(
+    exec: &Exec<'_>,
+    grid: Grid,
+    sky: &[u32],
+    qx: &[f64],
+    qz: &[f64],
+    sc: &mut PipeScratch,
+    p: &PipeParams,
+    dt: f64,
+) -> f64 {
+    let (plane, width, depth, height) = (grid.plane(), grid.width, grid.depth, grid.height as u32);
+    let PipeScratch {
+        eta, mat, on, nx, nz, ..
+    } = sc;
+    let (eta, mat, on): (&[f64], &[u8], &[u8]) = (eta, mat, on);
+    let nx = F64s::new(nx);
+    let nz = F64s::new(nz);
+    let side = |c: usize| Side {
+        bed: sky[c],
+        eta: eta[c],
+        mat: mat[c],
+    };
+    let speed = |q: f64, h: f64| if h > 0.0 { q.abs() / h + math::sqrt(GRAVITY * h) } else { 0.0 };
+    let parts = exec.columns(plane, |cols| {
+        let mut fastest = 0.0f64;
+        for c in cols {
+            let z = c / width;
+            let (e, w) = east_west(width, c);
+            let mut q = 0.0;
+            if width > 1 && (on[c] | on[e]) != 0 && sky[c] < height && sky[e] < height {
+                let (qn, h) = face(qx[c], line(qx[c], qx[w], qx[e]), side(c), side(e), dt, p);
+                q = qn;
+                fastest = fastest.max(speed(qn, h));
+            }
+            nx.store(c, q);
+            let mut q = 0.0;
+            if z + 1 < depth {
+                let n = c + width;
+                if (on[c] | on[n]) != 0 && sky[c] < height && sky[n] < height {
+                    let before = if z > 0 { qz[c - width] } else { qz[c] };
+                    let after = if z + 2 < depth { qz[n] } else { qz[c] };
+                    let (qn, h) = face(qz[c], line(qz[c], before, after), side(c), side(n), dt, p);
+                    q = qn;
+                    fastest = fastest.max(speed(qn, h));
+                }
+            }
+            nz.store(c, q);
+        }
+        fastest
+    });
+    parts.into_iter().fold(0.0, f64::max)
+}
+
+/// The mean of a face's two in-line neighbours for θ-centring, a neighbour that carries no
+/// flow (a wall, a dry face, a face past the last row) standing in as the face itself: the
+/// centring damps the scheme's own short waves inside moving water and never drags a face
+/// that runs alone (a sill, a lip, a channel's first face) towards rest.
+#[inline(always)]
+fn line(own: f64, before: f64, after: f64) -> f64 {
+    let b = if before != 0.0 { before } else { own };
+    let a = if after != 0.0 { after } else { own };
+    0.5 * (b + a)
+}
+
+/// **Limiter**: per column, the factor its outflows are scaled by so that one step never
+/// takes more than its water over retention.
+fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: f64) {
+    let (plane, width, depth) = (grid.plane(), grid.width, grid.depth);
+    let k = dt / (p.voxel_m * p.voxel_m);
+    let PipeScratch {
+        avail, nx, nz, lam, ..
+    } = sc;
+    let (avail, nx, nz): (&[f64], &[f64], &[f64]) = (avail, nx, nz);
+    let lam = F64s::new(lam);
+    exec.columns(plane, |cols| {
+        for c in cols {
+            let z = c / width;
+            let (_, w) = east_west(width, c);
+            let mut out = 0.0;
+            if nx[c] > 0.0 {
+                out += nx[c];
+            }
+            if nx[w] < 0.0 {
+                out -= nx[w];
+            }
+            if z + 1 < depth && nz[c] > 0.0 {
+                out += nz[c];
+            }
+            if z > 0 && nz[c - width] < 0.0 {
+                out -= nz[c - width];
+            }
+            let vol = out * k;
+            let l = if vol > avail[c] { avail[c] / vol } else { 1.0 };
+            lam.store(c, l);
+        }
+    });
+}
+
+/// One column's cells and wet words while it is applied.
+struct Column<'a, 'f> {
+    free: &'a F64s<'f>,
+    words: &'a mut [u128],
+    delta: isize,
+    plane: usize,
+    height: usize,
+    col: usize,
+}
+
+impl Column<'_, '_> {
+    #[inline]
+    fn set(&mut self, y: usize, old: f64, new: f64) {
+        self.free.store(y * self.plane + self.col, new);
+        if (old > 0.0) != (new > 0.0) {
+            let word = &mut self.words[y / MASK_ROWS];
+            let bit = 1u128 << (y % MASK_ROWS);
+            if new > 0.0 {
+                *word |= bit;
+                self.delta += 1;
+            } else {
+                *word &= !bit;
+                self.delta -= 1;
+            }
+        }
+    }
+
+    /// Add `amount` cells from row `from` upward, filling each cell to full; what does not
+    /// fit under the ceiling is returned.
+    fn add(&mut self, from: u32, amount: f64) -> f64 {
+        let mut left = amount;
+        let mut y = from as usize;
+        while left > 0.0 && y < self.height {
+            let f = self.free.load(y * self.plane + self.col);
+            let room = 1.0 - f;
+            if room > 0.0 {
+                let (t, new) = if left >= room { (room, 1.0) } else { (left, f + left) };
+                self.set(y, f, new);
+                left -= t;
+            }
+            y += 1;
+        }
+        left.max(0.0)
+    }
+
+    /// Take `amount` cells from row `from` downward to `bed`.
+    fn take(&mut self, from: u32, bed: u32, amount: f64) {
+        let mut left = amount;
+        let mut y = (from as usize).min(self.height - 1);
+        loop {
+            let f = self.free.load(y * self.plane + self.col);
+            if f > 0.0 {
+                let (t, new) = if left >= f { (f, 0.0) } else { (left, f - left) };
+                self.set(y, f, new);
+                left -= t;
+            }
+            if left <= 0.0 || y <= bed as usize {
+                break;
+            }
+            y -= 1;
+        }
+    }
+}
+
+/// **Apply**: every column's four faces, each limited by its upstream column's factor, as
+/// one net change to its supported stack plus the water arriving over a lip at its sill row;
+/// each column keeps its two owned faces' limited discharge.
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    exec: &Exec<'_>,
+    grid: Grid,
+    free: &mut [f64],
+    wet: &mut [u128],
+    sky: &[u32],
+    qx: &mut [f64],
+    qz: &mut [f64],
+    sc: &PipeScratch,
+    p: &PipeParams,
+    dt: f64,
+    sleep: Option<&mut SleepPass<'_>>,
+    rep: &mut PipeReport,
+) {
+    let (plane, width, depth, words, height) = (grid.plane(), grid.width, grid.depth, grid.mask_words(), grid.height);
+    let k = dt / (p.voxel_m * p.voxel_m);
+    let (eta, top, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
+    let free = F64s::new(free);
+    let qx = F64s::new(qx);
+    let qz = F64s::new(qz);
+    let marks = sleep.map(|sp| {
+        (
+            sp.asleep,
+            &*AtomicU8::from_mut_slice(&mut *sp.woke),
+            &*AtomicU8::from_mut_slice(&mut *sp.gave),
+            &*AtomicU8::from_mut_slice(&mut *sp.took),
+        )
+    });
+    let parts = exec.columns_with_one(plane, words, wet, |cols, wet| {
+        let mut delta = 0isize;
+        let mut moved = 0.0;
+        let mut unplaced = Vec::new();
+        for (j, c) in cols.enumerate() {
+            let z = c / width;
+            let (e, w) = east_west(width, c);
+            let mut out = 0.0;
+            let mut surf = 0.0;
+            let mut lips = [(0u32, 0.0f64); 4];
+            let mut nl = 0;
+            let inflow = |v: f64, from: usize, lips: &mut [(u32, f64); 4], nl: &mut usize, surf: &mut f64| {
+                let zf = sky[c].max(sky[from]);
+                if eta[c] >= zf as f64 {
+                    *surf += v;
+                } else {
+                    lips[*nl] = (zf, v);
+                    *nl += 1;
+                }
+            };
+            // The +x face, owned.
+            let q = nx[c];
+            let lim = if q > 0.0 { q * lam[c] } else if q < 0.0 { q * lam[e] } else { 0.0 };
+            if qx.load(c) != lim {
+                qx.store(c, lim);
+            }
+            if lim > 0.0 {
+                out += lim * k;
+            } else if lim < 0.0 {
+                inflow(-lim * k, e, &mut lips, &mut nl, &mut surf);
+            }
+            // The +z face, owned.
+            if z + 1 < depth {
+                let n = c + width;
+                let q = nz[c];
+                let lim = if q > 0.0 { q * lam[c] } else if q < 0.0 { q * lam[n] } else { 0.0 };
+                if qz.load(c) != lim {
+                    qz.store(c, lim);
+                }
+                if lim > 0.0 {
+                    out += lim * k;
+                } else if lim < 0.0 {
+                    inflow(-lim * k, n, &mut lips, &mut nl, &mut surf);
+                }
+            }
+            // The -x face, the western neighbour's: the same product it keeps.
+            let q = nx[w];
+            let lim = if q > 0.0 { q * lam[w] } else if q < 0.0 { q * lam[c] } else { 0.0 };
+            if lim > 0.0 {
+                inflow(lim * k, w, &mut lips, &mut nl, &mut surf);
+            } else if lim < 0.0 {
+                out -= lim * k;
+            }
+            // The -z face, the southern neighbour's.
+            if z > 0 {
+                let s = c - width;
+                let q = nz[s];
+                let lim = if q > 0.0 { q * lam[s] } else if q < 0.0 { q * lam[c] } else { 0.0 };
+                if lim > 0.0 {
+                    inflow(lim * k, s, &mut lips, &mut nl, &mut surf);
+                } else if lim < 0.0 {
+                    out -= lim * k;
+                }
+            }
+            if out == 0.0 && surf == 0.0 && nl == 0 {
+                continue;
+            }
+            let mut col = Column {
+                free: &free,
+                words: &mut wet[j * words..(j + 1) * words],
+                delta: 0,
+                plane,
+                height,
+                col: c,
+            };
+            let net = surf - out;
+            let mut left = 0.0;
+            if net > 0.0 {
+                left += col.add(top[c], net);
+            } else if net < 0.0 {
+                col.take(top[c], sky[c], -net);
+            }
+            for &(row, v) in &lips[..nl] {
+                left += col.add(row, v);
+            }
+            delta += col.delta;
+            moved += out;
+            if left > 0.0 {
+                unplaced.push((c as u32, left));
+            }
+            if let Some((asleep, woke, gave, took)) = &marks {
+                if out > 0.0 {
+                    gave[c].store(1, Relaxed);
+                }
+                if surf > 0.0 || nl > 0 {
+                    took[c].store(1, Relaxed);
+                }
+                if asleep[c] != 0 {
+                    woke[c].store(1, Relaxed);
+                }
+            }
+        }
+        (delta, moved, unplaced)
+    });
+    for (d, m, u) in parts {
+        rep.wet += d;
+        rep.moved += m;
+        rep.unplaced.extend(u);
+    }
+}

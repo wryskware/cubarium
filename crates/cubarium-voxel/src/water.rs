@@ -1391,6 +1391,8 @@ pub(crate) struct ExchangeScratch {
     /// asked for; the pool itself is the process's, only the buffers are the world's.
     #[cfg(feature = "parallel")]
     parallel: Option<Parallel>,
+    /// The virtual pipes' per-column buffers (PIPES).
+    pipes: cubarium_rules::water::pipes::PipeScratch,
 }
 
 impl ExchangeScratch {
@@ -1405,7 +1407,7 @@ impl ExchangeScratch {
         let parallel = self.parallel.as_ref().map_or(0, Parallel::scratch_bytes);
         #[cfg(not(feature = "parallel"))]
         let parallel = 0;
-        dense + serial + parallel
+        dense + serial + parallel + self.pipes.bytes()
     }
 }
 
@@ -1529,16 +1531,17 @@ fn exchange_inner(w: &mut World, threads: usize) {
         {
             held.parallel = Some(Parallel::new(threads));
         }
-        exchange_with(w, held.parallel.as_mut().expect("just made"));
+        let ExchangeScratch { parallel, pipes, .. } = &mut held;
+        exchange_run(w, parallel.as_mut().expect("just made"), pipes, threads);
         w.water_scratch = held;
         return;
     }
-    let _ = threads;
     #[cfg(feature = "parallel")]
     {
         held.parallel = None;
     }
-    exchange_with(w, held.serial.get_or_insert_with(Serial::default));
+    let ExchangeScratch { serial, pipes, .. } = &mut held;
+    exchange_run(w, serial.get_or_insert_with(Serial::default), pipes, threads);
     w.water_scratch = held;
 }
 
@@ -1568,8 +1571,30 @@ pub fn prepare_pool(threads: usize) {
 /// restructured per column: see `cubarium_rules::water`. It agrees with that path to
 /// rounding, not to the bit.
 pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
+    let mut pipes = std::mem::take(&mut w.water_scratch.pipes);
+    exchange_run(w, backend, &mut pipes, 1);
+    w.water_scratch.pipes = pipes;
+}
+
+/// [`exchange_with`]'s body, with the pipes' buffers and the thread count their passes run
+/// on ([`with_exec`]). With [`crate::Pipes::enabled`] (PIPES), one substep is: the spring's
+/// share of the tick ([`spring_substep`]); the local exchange, which then owns only the faces
+/// that are not between two sky-open cells (caves, cave mouths, and every downward offer);
+/// and the virtual pipes over the sky-open faces ([`pipes_phase`]). Sleeping columns see all
+/// three as one exchange.
+fn exchange_run(
+    w: &mut World,
+    backend: &mut dyn ExchangeBackend,
+    pipes: &mut cubarium_rules::water::pipes::PipeScratch,
+    threads: usize,
+) {
     ensure_sets(w);
+    let pipes_on = w.config.pipes.enabled;
+    let spring_cols = if pipes_on { spring_substep(w) } else { Vec::new() };
     if w.wet.len() == 0 {
+        if pipes_on {
+            w.pipe_flow.clear();
+        }
         return;
     }
     let (width, depth, height) = (
@@ -1598,21 +1623,38 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
     census_substep(w);
     // Sleeping columns, when this substep's fall checked them; otherwise every column runs.
     let sleeping = w.config.water_sleep.enabled && std::mem::take(&mut w.water_sleep.checked);
+    // The pipes first, straight after the fall: they read each column's supported stack, and
+    // the fall has just closed every gap in it. The local exchange after them may still draw a
+    // cave mouth's cell out from under a standing column; the next fall refills it before the
+    // pipes look again (a stack read through such a gap would see the column's water above it
+    // as falling, and a shaft over a cave would never level).
+    if pipes_on {
+        pipes_phase(w, pipes, threads, sleeping);
+        if sleeping {
+            for &c in &spring_cols {
+                w.water_sleep.state.took(c);
+            }
+        }
+    }
     let wet = w.wet.columns_mut().expect("water sets use column masks");
     let sp = sleep_params(&w.config);
+    // The pipes own every face between two sky-open cells; the exchange makes no offer there.
+    let sky: &[u32] = if pipes_on { &w.void_runs.sky_floor } else { &[] };
     let delta = if sleeping {
-        let mut pass = w.water_sleep.state.pass();
+        // The pipes cleared this substep's marks; the exchange adds its own to theirs.
+        let mut pass = if pipes_on { w.water_sleep.state.pass_more() } else { w.water_sleep.state.pass() };
         backend.exchange_sleeping(
             grid,
             &mut w.free,
             &w.void_runs.mask,
             &w.void_runs.soil,
+            sky,
             wet,
             &p,
             Some(&mut pass),
         )
     } else {
-        backend.exchange(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, wet, &p)
+        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None)
     };
     w.wet.adjust(delta);
     if sleeping {
@@ -1627,6 +1669,105 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
                 state.update(&exec, grid, layout, free, masks, void, &sp);
             }
         });
+    }
+}
+
+/// **The virtual pipes' state** (PIPES, [`cubarium_rules::water::pipes`]): every face's
+/// discharge per metre of face, m²/s, kept from substep to substep — `x[col]` across the
+/// face to the `+x` neighbour (wrapping), `z[col]` to the `+z` one — and the fastest face of
+/// the last pipe step, `|u| + sqrt(g h)` m/s, which the next exchange's Courant bound reads.
+/// Saved with the world (schema 26): the water's momentum is state, so a loaded world
+/// carries on exactly where it stopped. Empty until the first exchange sizes it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PipeFlow {
+    pub(crate) x: Vec<f64>,
+    pub(crate) z: Vec<f64>,
+    pub(crate) speed: f64,
+}
+
+impl PipeFlow {
+    /// Sized to `plane` columns; a different size starts every face at rest.
+    fn ensure(&mut self, plane: usize) {
+        if self.x.len() != plane || self.z.len() != plane {
+            self.x = vec![0.0; plane];
+            self.z = vec![0.0; plane];
+            self.speed = 0.0;
+        }
+    }
+
+    /// Every face at rest.
+    fn clear(&mut self) {
+        self.x.fill(0.0);
+        self.z.fill(0.0);
+        self.speed = 0.0;
+    }
+}
+
+/// The pipes' numbers from the world's config, in the rule's units.
+fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParams {
+    cubarium_rules::water::pipes::PipeParams {
+        voxel_m: c.voxel_m,
+        manning: [c.pipes.manning_rock, c.pipes.manning_soil],
+        retain: [c.film_retention_rock_m / c.voxel_m, c.film_retention_soil_m / c.voxel_m],
+        cfl: c.pipes.cfl,
+        max_steps: c.pipes.max_steps,
+        theta: c.pipes.theta,
+        froude_max: c.pipes.froude_max,
+        damping: c.pipes.damping_per_s,
+        deadband: c.free_flow_deadband,
+    }
+}
+
+/// **The virtual pipes' substep** (PIPES): one hydraulic substep of the tick, `water_dt /
+/// water_substeps` seconds, over every face between two sky-open columns, on `threads`
+/// ([`with_exec`]; the serial and pooled drivers agree to the bit). With `sleeping`, it
+/// reads the substep's sleep view and adds its own movement to the exchange's.
+fn pipes_phase(
+    w: &mut World,
+    scratch: &mut cubarium_rules::water::pipes::PipeScratch,
+    threads: usize,
+    sleeping: bool,
+) {
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let plane = grid.plane();
+    w.ensure_void_runs();
+    w.pipe_flow.ensure(plane);
+    let p = pipe_params(&w.config);
+    let dt = w.water_dt() / f64::from(w.config.water_substeps.max(1));
+    let speed = w.pipe_flow.speed;
+    let World {
+        free,
+        wet,
+        void_runs,
+        pipe_flow,
+        water_sleep,
+        ..
+    } = w;
+    let surface = cubarium_rules::water::pipes::Surface {
+        grid,
+        free,
+        wet: wet.columns_mut().expect("water sets use column masks"),
+        soil: &void_runs.soil,
+        sky: &void_runs.sky_floor,
+        qx: &mut pipe_flow.x,
+        qz: &mut pipe_flow.z,
+    };
+    let rep = with_exec(plane, threads, |exec| {
+        let mut pass = sleeping.then(|| water_sleep.state.pass());
+        cubarium_rules::water::pipes::step(&exec, surface, scratch, &p, dt, speed, pass.as_mut())
+    });
+    w.wet.adjust(rep.wet);
+    w.pipe_flow.speed = rep.speed;
+    // A column full to the ceiling: what it could not take goes to the nearest room, as a
+    // terrain edit's displaced water does. Debited once, upstream, so placed once here.
+    let height = w.config.height as usize;
+    for (col, cells) in rep.unplaced {
+        let from = (height - 1) * plane + col as usize;
+        spill_to_nearest_void(w, from, cells * voxel(w));
     }
 }
 
@@ -2584,19 +2725,46 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; 4], col: usize,
 /// One phase, not two, so `cubarium-voxel-sim`'s schedule stays the same chain of public
 /// phases as [`step`] without having to learn a new one. They are the same cell and the
 /// same emergence rule; only the store they draw on differs.
+///
+/// **With the virtual pipes** ([`crate::Pipes::enabled`]) both parts are delivered every
+/// substep instead, a substep's share at a time, by [`spring_substep`] inside the exchange,
+/// and spread over the spring's pool; this phase then only reads the tick's delivery back
+/// as the stream's rate.
 pub fn spring(w: &mut World) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Spring);
     crate::voxel_phase!(Spring, {
-        aquifer_seep(w);
-        reentry(w);
+        if w.config.pipes.enabled {
+            w.weather.stream_m3_s = std::mem::take(&mut w.spring_tick_m3) / w.water_dt();
+        } else {
+            aquifer_seep(w, 1.0);
+            reentry(w);
+        }
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
 }
 
-/// The head-driven part: water the aquifer pushes up while its table stands over the cell.
-fn aquifer_seep(w: &mut World) {
+/// **The spring's substep** (PIPES): `1 / water_substeps` of the tick's aquifer seep and
+/// stream, delivered now over the spring's pool ([`emerge_pool`]), so the source is a steady
+/// inflow the pipes carry away rather than a pulse at the end of the tick. Returns the
+/// columns it delivered into (a sleeper among them wakes).
+fn spring_substep(w: &mut World) -> Vec<usize> {
+    let frac = 1.0 / f64::from(w.config.water_substeps.max(1));
+    let mut cols = Vec::new();
+    aquifer_seep_into(w, frac, &mut cols);
+    let got = reentry_volume(w, frac, &mut cols);
+    w.spring_tick_m3 += got;
+    cols
+}
+
+/// The head-driven part: water the aquifer pushes up while its table stands over the cell,
+/// `frac` of a tick's worth.
+fn aquifer_seep(w: &mut World, frac: f64) {
+    aquifer_seep_into(w, frac, &mut Vec::new());
+}
+
+fn aquifer_seep_into(w: &mut World, frac: f64, cols: &mut Vec<usize>) {
     let Some((x, y, z)) = w.spring_cell else {
         return;
     };
@@ -2612,9 +2780,82 @@ fn aquifer_seep(w: &mut World) {
     if drive <= 0.0 {
         return;
     }
-    let want = (w.config.spring_k_m2_per_s * drive * w.water_dt()).min(w.aquifer_m3);
-    let got = emerge(w, (x, y, z), want);
+    let want = (w.config.spring_k_m2_per_s * drive * w.water_dt() * frac).min(w.aquifer_m3);
+    let got = spring_emerge(w, (x, y, z), want, cols);
     w.aquifer_m3 -= got;
+}
+
+/// The spring's delivery: into its pool with the pipes ([`emerge_pool`]), else [`emerge`]
+/// at the cell. What it actually placed.
+fn spring_emerge(w: &mut World, cell: (u32, u32, u32), want: f64, cols: &mut Vec<usize>) -> f64 {
+    if w.config.pipes.enabled {
+        emerge_pool(w, cell, want, cols)
+    } else {
+        emerge(w, cell, want)
+    }
+}
+
+/// **Water pushed out over the spring's pool** (PIPES): when the spring cell lies in its
+/// column's sky-open run and that column holds standing water, `want` is shared evenly over
+/// the pool — the spring column and the standing water joined to it over a submerged face
+/// (both surfaces above the face's sill), nearest first, at most
+/// [`crate::Pipes::spring_pool_columns`] columns — each share entering at its column's
+/// surface. A dry pool, or a spring under a roof, takes it all at the cell ([`emerge`]).
+/// Whatever a column could not take stays with the caller, as [`emerge`]'s does.
+fn emerge_pool(w: &mut World, (x, y, z): (u32, u32, u32), want: f64, cols: &mut Vec<usize>) -> f64 {
+    if !(want > 0.0) {
+        return 0.0;
+    }
+    w.ensure_void_runs();
+    begin(w);
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    let (plane, words) = (grid.plane(), grid.mask_words());
+    let col = z as usize * grid.width + x as usize;
+    let Some(masks) = w.wet.columns() else {
+        cols.push(col);
+        return emerge(w, (x, y, z), want);
+    };
+    let sky = &w.void_runs.sky_floor;
+    let surface = |c: usize| {
+        cubarium_rules::water::pipes::stack(grid, c, sky[c], &masks[c * words..(c + 1) * words], &w.free)
+    };
+    let standing = surface(col).filter(|&(_, eta)| y >= sky[col] && eta > f64::from(sky[col]));
+    let Some((top, eta0)) = standing else {
+        cols.push(col);
+        return emerge(w, (x, y, z), want);
+    };
+    let cap = w.config.pipes.spring_pool_columns.max(1) as usize;
+    let mut pool: Vec<(usize, u32)> = vec![(col, top)];
+    let mut eta = vec![eta0];
+    let mut k = 0;
+    while k < pool.len() && pool.len() < cap {
+        let (c, _) = pool[k];
+        for n in grid.neighbours(c) {
+            if n == cubarium_rules::water::NONE || pool.len() >= cap || pool.iter().any(|&(p, _)| p == n) {
+                continue;
+            }
+            let Some((t, e)) = surface(n) else { continue };
+            let sill = f64::from(sky[c].max(sky[n]));
+            if eta[k] > sill && e > sill {
+                pool.push((n, t));
+                eta.push(e);
+            }
+        }
+        k += 1;
+    }
+    let share = want / pool.len() as f64;
+    let mut got = 0.0;
+    for &(c, t) in &pool {
+        cols.push(c);
+        let (cx, cz) = ((c % grid.width) as u32, (c / grid.width) as u32);
+        let _ = plane;
+        got += emerge(w, (cx, t.min(w.config.height - 1), cz), share);
+    }
+    got
 }
 
 /// Water pushed out at a named cell, and what it actually took.
@@ -2655,16 +2896,21 @@ fn emerge(w: &mut World, (x, y, z): (u32, u32, u32), want: f64) -> f64 {
 /// term for term. The aquifer-driven [`spring`] is untouched and adds to it. Nothing here
 /// is rain, so `is_raining` does not see it. The open budget has no store and is ignored.
 pub fn reentry(w: &mut World) {
+    let got = reentry_volume(w, 1.0, &mut Vec::new());
+    w.weather.stream_m3_s = got / w.water_dt();
+}
+
+/// What [`reentry`] delivers over `frac` of a tick, booked; the volume, m³.
+fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
     {
-        w.weather.stream_m3_s = 0.0;
         if w.config.reentry_m3_per_s <= 0.0 {
-            return;
+            return 0.0;
         }
         let Some((x, y, z)) = w.spring_cell else {
-            return;
+            return 0.0;
         };
         if y >= w.config.height || z >= w.config.depth {
-            return;
+            return 0.0;
         }
         // **Groundwater**, when the world asks for it: the stream is the aquifer emerging,
         // an internal transfer the ledger has nothing to say about, and the weather keeps
@@ -2676,30 +2922,29 @@ pub fn reentry(w: &mut World) {
                 .aquifer_volume_for_head(w.config.reentry_floor_head_m);
             let spare = w.aquifer_m3 - floor;
             if spare <= 0.0 {
-                return;
+                return 0.0;
             }
-            let want = (stream_m3_per_s(w) * w.water_dt()).min(spare);
-            let got = emerge(w, (x, y, z), want);
+            let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
+            let got = spring_emerge(w, (x, y, z), want, cols);
             w.aquifer_m3 -= got;
-            w.weather.stream_m3_s = got / w.water_dt();
-            return;
+            return got;
         }
         if !w.config.closed_water_budget {
-            return;
+            return 0.0;
         }
         let floor = w.stream_floor_m3();
         let spare = w.atmosphere_m3 - floor;
         if spare <= 0.0 {
-            return;
+            return 0.0;
         }
-        let want = (stream_m3_per_s(w) * w.water_dt()).min(spare);
-        let got = emerge(w, (x, y, z), want);
-        w.weather.stream_m3_s = got / w.water_dt();
+        let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
+        let got = spring_emerge(w, (x, y, z), want, cols);
         if got > 0.0 {
             w.atmosphere_m3 -= got;
             w.ledger.atmosphere_out += got;
             w.ledger.reentry_in += got;
         }
+        got
     }
 }
 
@@ -3194,6 +3439,7 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
         free: &w.free,
         void: &w.void_runs.mask,
         soil: &w.void_runs.soil,
+        sky: &[],
         wet: &wet,
         full: &full,
         head: &head,
@@ -3416,6 +3662,9 @@ mod exchange_geometry_tests {
             depth: 1,
             voxel_m: 1.0,
             seed: 7,
+            // The local exchange alone (the exchange's geometry against its dense reference): it still moves every face the
+            // virtual pipes do not own (caves), and these pin its rule face by face (PIPES).
+            pipes: crate::Pipes { enabled: false, ..crate::Pipes::default() },
             ..Config::default()
         }
     }
@@ -4286,6 +4535,7 @@ mod exchange_geometry_tests {
             free: &w.free,
             void: &w.void_runs.mask,
             soil: &[],
+            sky: &[],
             wet: &wet,
             full: &full,
             head: &[],
@@ -4303,6 +4553,7 @@ mod exchange_geometry_tests {
                 free: field.free,
                 void: field.void,
                 soil: field.soil,
+                sky: field.sky,
                 wet: field.wet,
                 full: field.full,
                 head: field.head,
@@ -4337,6 +4588,9 @@ mod settle_tests {
                 ..crate::WaterSleep::default()
             },
             free_flow_deadband: 0.0,
+            // The local exchange alone (the exchange's own settling): it still moves every face the
+            // virtual pipes do not own (caves), and these pin its rule face by face (PIPES).
+            pipes: crate::Pipes { enabled: false, ..crate::Pipes::default() },
             ..Config::default()
         }
     }
@@ -4493,6 +4747,9 @@ mod spread_tests {
             free_flow_deadband: 0.0,
             film_retention_rock_m: 0.0,
             film_retention_soil_m: 0.0,
+            // The local exchange alone (the exchange's spreading depth): it still moves every face the
+            // virtual pipes do not own (caves), and these pin its rule face by face (PIPES).
+            pipes: crate::Pipes { enabled: false, ..crate::Pipes::default() },
             ..Config::default()
         }
     }
@@ -5702,6 +5959,9 @@ mod film_tests {
                 enabled: false,
                 ..crate::WaterSleep::default()
             },
+            // The local exchange alone (the dense and per-column exchanges' film retention): it still moves every face the
+            // virtual pipes do not own (caves), and these pin its rule face by face (PIPES).
+            pipes: crate::Pipes { enabled: false, ..crate::Pipes::default() },
             ..Config::default()
         }
     }

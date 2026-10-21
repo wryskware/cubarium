@@ -42,7 +42,7 @@ pub trait ExchangeBackend {
         wet: &mut [u128],
         p: &Params,
     ) -> isize {
-        self.exchange_sleeping(grid, free, void, soil, wet, p, None)
+        self.exchange_sleeping(grid, free, void, soil, &[], wet, p, None)
     }
 
     /// With sleeping columns ([`super::sleep`]): a column `sleep.asleep` marks makes no
@@ -58,6 +58,7 @@ pub trait ExchangeBackend {
         free: &mut [f64],
         void: &[u128],
         soil: &[u128],
+        sky: &[u32],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
@@ -173,13 +174,14 @@ impl ExchangeBackend for Serial {
         free: &mut [f64],
         void: &[u128],
         soil: &[u128],
+        sky: &[u32],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
     ) -> isize {
         by_layout!(
             grid,
-            serial_exchange(&mut self.sc, grid, free, void, soil, wet, p, sleep)
+            serial_exchange(&mut self.sc, grid, free, void, soil, sky, wet, p, sleep)
         )
     }
 }
@@ -191,6 +193,7 @@ fn serial_exchange<L: Layout>(
     free: &mut [f64],
     void: &[u128],
     soil: &[u128],
+    sky: &[u32],
     wet: &mut [u128],
     p: &Params,
     sleep: Option<&mut SleepPass<'_>>,
@@ -199,6 +202,7 @@ fn serial_exchange<L: Layout>(
     let plane = grid.plane();
     let words = layout.words();
     assert!(soil.is_empty() || soil.len() == plane * words);
+    assert!(sky.is_empty() || sky.len() == plane);
     let fresh = std::mem::take(&mut sc.fresh);
     let (asleep, heads_mask, mut out) = match sleep {
         Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
@@ -279,6 +283,7 @@ fn serial_exchange<L: Layout>(
         free,
         void,
         soil,
+        sky,
         wet: &*wet,
         full,
         head,
@@ -445,18 +450,18 @@ impl<'a> Exec<'a> {
 /// touches only its own column's cells, so the relaxed accesses never actually race; the
 /// atomics are what lets safe code say so.
 #[derive(Clone, Copy)]
-struct F64s<'a>(&'a [AtomicU64]);
+pub(super) struct F64s<'a>(&'a [AtomicU64]);
 
 impl<'a> F64s<'a> {
-    fn new(v: &'a mut [f64]) -> F64s<'a> {
+    pub(super) fn new(v: &'a mut [f64]) -> F64s<'a> {
         F64s(AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(v)))
     }
     #[inline(always)]
-    fn load(&self, i: usize) -> f64 {
+    pub(super) fn load(&self, i: usize) -> f64 {
         f64::from_bits(self.0[i].load(Relaxed))
     }
     #[inline(always)]
-    fn store(&self, i: usize, v: f64) {
+    pub(super) fn store(&self, i: usize, v: f64) {
         self.0[i].store(v.to_bits(), Relaxed)
     }
 }
@@ -831,7 +836,7 @@ impl Sets for WetWords<'_> {
 impl Exec<'_> {
     /// `f` over every column, in chunks, each handed its own columns' words of one set
     /// array; the chunks' results in column order.
-    fn columns_with_one<R: Send>(
+    pub(super) fn columns_with_one<R: Send>(
         &self,
         plane: usize,
         words: usize,
@@ -1295,11 +1300,12 @@ mod par {
             free: &mut [f64],
             void: &[u128],
             soil: &[u128],
+            sky: &[u32],
             wet: &mut [u128],
             p: &Params,
             sleep: Option<&mut SleepPass<'_>>,
         ) -> isize {
-            by_layout!(grid, parallel_exchange(self, grid, free, void, soil, wet, p, sleep))
+            by_layout!(grid, parallel_exchange(self, grid, free, void, soil, sky, wet, p, sleep))
         }
     }
 
@@ -1310,6 +1316,7 @@ mod par {
         free: &mut [f64],
         void: &[u128],
         soil: &[u128],
+        sky: &[u32],
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
@@ -1328,6 +1335,7 @@ mod par {
             free.len() == grid.cells() && void.len() == plane * words && wet.len() == plane * words
         );
         assert!(soil.is_empty() || soil.len() == plane * words);
+        assert!(sky.is_empty() || sky.len() == plane);
         assert!(
             u32::try_from(grid.cells()).is_ok(),
             "kept proposals index cells as u32"
@@ -1409,6 +1417,7 @@ mod par {
                 free,
                 void,
                 soil,
+                sky,
                 wet: &*wet,
                 full,
                 head,
