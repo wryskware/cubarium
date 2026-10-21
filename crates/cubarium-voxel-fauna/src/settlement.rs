@@ -1,0 +1,108 @@
+//! **The settler colony's numbers** (`fauna.settlement.*`; colony P1 CONTRACT,
+//! `design/colony-p1-plan-2026-10-21.md` §3.1, the plan's `colony.*` knobs).
+//!
+//! The colony layer (`cubarium-voxel-colony`) keeps its state in this layer's world and its save,
+//! so its knobs ride in this layer's config: saved with it, set with `--set fauna.settlement.…`,
+//! listed in `design/parameters.md`. Named `settlement` because `fauna.colony` is the tree-guard
+//! colony's table ([`crate::colony::ColonyTable`]). Nothing in this crate reads them: with no
+//! colonist in the world they reach nothing.
+//!
+//! Every value here is an **interim engineering default** (the plan's §8 questions are Wrysk's):
+//! the flush caps aim at the roadmap's ≤ ~100 ms edit hitch at most once a second (§2.1.4), the
+//! display units are a readable size for the UI, nothing more.
+
+use serde::{Deserialize, Serialize};
+
+/// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettlementConfig {
+    /// Seconds between terrain flushes: colony cell edits wait in a capped queue and are written
+    /// as one batch at most this often (plan §2.1.4), counted in sim ticks.
+    pub edit_period_s: f64,
+    /// Cells one flush writes at most; the rest wait (a visible backlog).
+    pub flush_max_cells: u32,
+    /// Dirty edit chunks (`cubarium_voxel::edit_log::chunk_of`) one flush touches at most.
+    pub flush_max_chunks: u32,
+    /// Seconds a cell op that would seal an animal waits (`Occupied`) before it is refused.
+    pub occupied_retry_s: f64,
+    /// Route fields (one per active destination) the colony keeps at most; the least recently
+    /// used is evicted first, ties by goal.
+    pub route_fields_max: u32,
+    /// Route steps the assignment pass searches outward from an idle colonist for work.
+    pub work_search_steps: u32,
+    /// Seconds an open designation nobody takes waits before it shows its most common reason.
+    pub blocked_after_s: f64,
+    /// Seconds a fleeing colonist keeps its job's reservations before releasing them.
+    pub yield_hold_s: f64,
+    /// Metres from a target a colonist works it from (horizontal, wrapped), and the most a
+    /// carry is set down or picked up from.
+    pub reach_m: f64,
+    /// Route steps ahead a travelling colonist steers at (`RouteGraph::pursue`).
+    pub pursue_steps: u32,
+    /// A dev-placed store's capacity, item units ([`SettlementConfig::units`]).
+    pub store_items: f64,
+    /// **Display units**: how much stock one item is, per item kind, in the stock's own unit
+    /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
+    /// The UI shows item units; the sim never does arithmetic in them except store capacity.
+    pub units: ItemUnits,
+}
+
+/// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ItemUnits {
+    /// Organic units in one fruit portion.
+    pub fruit: f64,
+    /// Organic units in one log.
+    pub wood: f64,
+    /// Cells in one stone.
+    pub stone: f64,
+    /// Organic units in one meat portion.
+    pub meat: f64,
+    /// Organic units in one meal.
+    pub meal: f64,
+    /// Cells in one load of spoil.
+    pub spoil: f64,
+    /// Cubic metres in one water load.
+    pub water: f64,
+}
+
+impl Default for ItemUnits {
+    fn default() -> ItemUnits {
+        ItemUnits { fruit: 0.5, wood: 2.0, stone: 8.0, meat: 1.0, meal: 1.0, spoil: 8.0, water: 0.01 }
+    }
+}
+
+impl Default for SettlementConfig {
+    fn default() -> SettlementConfig {
+        SettlementConfig {
+            edit_period_s: 1.0,
+            // An 8x8x2 dig (128 cells) is the readout's measured shape; 4 chunks bounds how
+            // spread one batch can be (plan §1, §2.1.4).
+            flush_max_cells: 128,
+            flush_max_chunks: 4,
+            occupied_retry_s: 10.0,
+            route_fields_max: 64,
+            work_search_steps: 320,
+            blocked_after_s: 30.0,
+            yield_hold_s: 60.0,
+            reach_m: 0.5,
+            pursue_steps: 8,
+            store_items: 40.0,
+            units: ItemUnits::default(),
+        }
+    }
+}
+
+impl SettlementConfig {
+    /// [`SettlementConfig::edit_period_s`] in ticks at `tick_hz`, at least one.
+    pub fn edit_period_ticks(&self, tick_hz: u32) -> u64 {
+        ((self.edit_period_s * f64::from(tick_hz)).round().max(1.0)) as u64
+    }
+
+    /// A seconds knob in ticks at `tick_hz` (rounded, not below zero).
+    pub fn ticks(s: f64, tick_hz: u32) -> u64 {
+        (s * f64::from(tick_hz)).round().max(0.0) as u64
+    }
+}

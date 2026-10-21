@@ -131,6 +131,9 @@ pub use registry::registry;
 mod senses;
 mod snapshot;
 pub mod ecs;
+/// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
+pub mod settlement;
+pub use settlement::{ItemUnits, SettlementConfig};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -2799,6 +2802,9 @@ pub struct FaunaConfig {
     /// **The tree-guard colony's numbers** (`fauna.colony.*`, [`colony::ColonyTable`]). Read
     /// only by colony bodies: with none in the world they reach nothing.
     pub colony: colony::ColonyTable,
+    /// **The settler colony's numbers** (`fauna.settlement.*`, colony P1 CONTRACT,
+    /// [`SettlementConfig`]): read only by the colony layer, never by this one.
+    pub settlement: SettlementConfig,
     /// The day's lines, the lifespan draw, the gut and the wall climb ([`LifeConfig`]).
     pub life: LifeConfig,
     /// The detritus cue field and the references the senses read through ([`CueConfig`]).
@@ -2923,6 +2929,7 @@ impl Default for FaunaConfig {
             parasite_switch_give_up_s: 600.0,
             predation: PredationConfig::default(),
             colony: colony::ColonyTable::default(),
+            settlement: SettlementConfig::default(),
             life: LifeConfig::default(),
             cue: CueConfig::default(),
             teachers: TeacherConfig::default(),
@@ -3950,6 +3957,14 @@ pub struct FaunaLedger {
     /// measured baseline).
     #[serde(default)]
     pub swallowed: Taken,
+    /// **Colony P1 (CONTRACT): the part of `swallowed` that came from colony stock** — a
+    /// colonist fed from a store at the colony's Commit (`ColonyLane::feed`). A labelled subset
+    /// of `swallowed` (booked there too, by the same `swallow`) and, unlike the rest of it, a
+    /// **boundary inflow**: the colony layer's stock is not this layer's, so it enters
+    /// [`FaunaLedger::expected_organic`] and its siblings, and equals the colony's `eaten_out`
+    /// to the bit (the staged audit's cross-layer equality).
+    #[serde(default)]
+    pub swallowed_colony: Taken,
     #[serde(default)]
     pub digested: Taken,
     #[serde(default)]
@@ -4165,20 +4180,20 @@ impl FaunaLedger {
     }
 
     pub fn expected_organic(&self) -> f64 {
-        self.introduced_organic_in + self.eaten_organic_in
+        self.introduced_organic_in + self.eaten_organic_in + self.swallowed_colony.organic
             - self.respired_out
             - self.deposited_organic_out
             - self.removed_organic_out
     }
 
     pub fn expected_mineral(&self) -> f64 {
-        self.introduced_mineral_in + self.eaten_mineral_in
+        self.introduced_mineral_in + self.eaten_mineral_in + self.swallowed_colony.mineral
             - self.deposited_mineral_out
             - self.removed_mineral_out
     }
 
     pub fn expected_energy(&self) -> f64 {
-        self.introduced_energy_in + self.eaten_energy_in
+        self.introduced_energy_in + self.eaten_energy_in + self.swallowed_colony.energy
             - self.heat_out
             - self.deposited_energy_out
             - self.removed_energy_out
@@ -4945,6 +4960,12 @@ pub struct FaunaCore {
     /// the bite (serial code). Read by no rule. Not saved: empty after a load.
     #[serde(skip)]
     colony_events: Vec<colony::ColonyEvent>,
+    /// **Colony P1 (CONTRACT): this tick's strike intents** ([`ecs::ExtLane::strike_intent`]):
+    /// `(hunter, prey)` a colony job asked for at its boundary, in the order asked (the
+    /// boundary's id order). The act drains them through the strike machine (J-WOOD-MEAT);
+    /// whatever is left is cleared at the end of the tick, so it is never saved.
+    #[serde(skip)]
+    pub(crate) strike_intents: Vec<(u64, u64)>,
 
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
@@ -6336,6 +6357,7 @@ impl FaunaCore {
             tick: 0,
             anchored_aside: Vec::new(),
             colony_events: Vec::new(),
+            strike_intents: Vec::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
             ledger: live::Books::new(FaunaLedger::default()),

@@ -12,7 +12,7 @@
 //! Tiny flat worlds, explicit values.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{colonist, Carry, Claims, Item, Load, Needs, Target};
+use cubarium_voxel_colony::{colonist, BioFood, ColonyState, Needs, Stock, Target};
 use cubarium_voxel_fauna::ecs::IdIndex;
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, Spot, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
@@ -69,16 +69,17 @@ fn load_up(sim: &mut Sim, id: u64) {
     let fauna = sim.fauna_mut();
     let e = fauna.ecs().resource::<IdIndex>().get(id).unwrap();
     let world = fauna.ecs_mut();
-    world.get_mut::<Carry>(e).unwrap().load = Some(Load { item: Item::Wood, kg: 1.5 });
     world.get_mut::<Needs>(e).unwrap().rest = 0.25;
+    let wood = Stock::bio(BioFood::Wood, cubarium_voxel_flora::Taken { organic: 1.5, mineral: 0.0, energy: 0.0 });
+    cubarium_voxel_colony::give_carry(fauna, id, wood).unwrap();
 }
 
 fn claims(f: &Fauna) -> BTreeMap<Target, u64> {
-    f.ecs().resource::<Claims>().0.clone()
+    f.ecs().resource::<ColonyState>().claims.0.clone()
 }
 
 fn set_claims(sim: &mut Sim, c: &[(Target, u64)]) {
-    sim.fauna_mut().ecs_mut().resource_mut::<Claims>().0 = c.iter().copied().collect();
+    sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>().claims.0 = c.iter().copied().collect();
 }
 
 /// The layer clones (no panic), and its save loads with the colony layer to the same claims.
@@ -167,7 +168,7 @@ fn a_lifted_colonist_comes_back_a_colonist() {
     assert!(colonist(sim.fauna(), id).is_none(), "held: off the layer");
     assert_eq!(claims(sim.fauna()), BTreeMap::from([(B, ids[2])]), "its claim released when it left");
     assert_eq!(sim.fauna_mut().restore(lifted), id);
-    assert_eq!(colonist(sim.fauna(), id), Some(want), "restore");
+    assert_eq!(colonist(sim.fauna(), id), Some(want.clone()), "restore");
     round_trips(sim.fauna(), "restore");
 
     let lifted = sim.fauna_mut().lift_body(id).unwrap();
@@ -175,17 +176,20 @@ fn a_lifted_colonist_comes_back_a_colonist() {
     let spot = Spot::Face(Site { x: at.x + 2, ..at });
     let back = sim.with_layers_mut(|w, _, fa| fa.set_down_body(w, lifted, spot).map_err(|e| e.1));
     assert_eq!(back.unwrap(), id);
-    assert_eq!(colonist(sim.fauna(), id), Some(want), "set down");
+    assert_eq!(colonist(sim.fauna(), id), Some(want.clone()), "set down");
     sim.step();
-    assert_eq!(colonist(sim.fauna(), id), Some(want), "set down, a tick on");
+    // Colony P1: the boundary rewrites the needs from the body each tick; the rest stays.
+    let on = colonist(sim.fauna(), id).expect("a colonist a tick on");
+    assert_eq!((on.0, on.1, on.2), (want.0, want.1, want.2.clone()), "set down, a tick on");
+    let want = (want.0, want.1, want.2, on.3);
 
     let lifted = sim.fauna_mut().lift_body(id).unwrap();
     let mut copy = sim.fauna().clone();
     copy.restore_copy(&lifted);
-    assert_eq!(colonist(&copy, id), Some(want), "restore copy");
+    assert_eq!(colonist(&copy, id), Some(want.clone()), "restore copy");
     let mut loaded = Fauna::load(&copy.save()).expect("the copy's save loads");
     cubarium_voxel_colony::install(&mut loaded).expect("with the colony layer");
-    assert_eq!(colonist(&loaded, id), Some(want), "restore copy → save → load");
+    assert_eq!(colonist(&loaded, id), Some(want.clone()), "restore copy → save → load");
     assert_eq!(colonist(&loaded, ids[2]), colonist(sim.fauna(), ids[2]), "the other colonist");
     sim.fauna_mut().restore(lifted);
     assert_eq!(colonist(sim.fauna(), id), Some(want));

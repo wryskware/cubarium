@@ -1,0 +1,324 @@
+//! **The colony boundary** (COLONY-BRIDGE; colony P1 §2.1.1): every colony job, at the one point
+//! of every driver — after the animals' reads and before their act, on every schedule and thread
+//! count.
+//!
+//! It keeps its rule — **plan, then one apply** — and gains three steps in front:
+//! 1. **needs**: each colonist's [`Needs`] read from its body;
+//! 2. **route preparation**: each colonist lineage's walking graph prepared once, against the
+//!    world the animals read this tick, as an immutable epoch (`crate::route`);
+//! 3. **the serial assignment pass** (`crate::assign`): idle colonists in id order take the
+//!    nearest reachable work, reserving as they go;
+//! 4. **the plans**: each colonist plans from the frozen view (the bodies as the act will start
+//!    from them, the plants as the boundary finds them, the colony's state and the route cache);
+//! 5. **one serial apply**, in `(colonist id, sequence)` order, in **one** animal-layer lane: held
+//!    actions on the bodies, claims, pick-ups into carries, job updates, and requests, which
+//!    become ops (`crate::ops`) committed at the tick's Commit.
+//!
+//! Nothing depends on the query's order or the thread count: the colonists are sorted by id, the
+//! ops numbered in apply order.
+
+use bevy_ecs::prelude::{Entity, With};
+use bevy_ecs::system::{Query, ResMut, SystemParam};
+use cubarium_voxel::{VoxelView, World};
+use cubarium_voxel_fauna::ecs::{AnimalId, ExtView};
+use cubarium_voxel_fauna::{Actions, Animal, FaunaConfig, FaunaParam, Founder, SettlementConfig};
+use cubarium_voxel_flora::Flora;
+
+use crate::assign::Target;
+use crate::designate::Blocked;
+use crate::jobs::{self, Job, Yield};
+use crate::needs;
+use crate::ops::{ColonyRequests, OpId, Request};
+use crate::route::{Goal, RouteCache, RouteEpoch, Travel};
+use crate::stock::StockId;
+use crate::{Carry, Colonist, ColonyPass, ColonyState, Needs};
+
+/// **The colony boundary's reads and writes**: the colonists' colony components and the colony's
+/// resources. It holds no animal component and no animal resource (the bodies come through the
+/// [`FaunaParam`] it is handed), so a system may take it beside [`FaunaParam`].
+#[derive(SystemParam)]
+pub struct ColonyParam<'w, 's> {
+    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs), With<Colonist>>,
+    state: ResMut<'w, ColonyState>,
+    requests: ResMut<'w, ColonyRequests>,
+    routes: ResMut<'w, RouteCache>,
+    pass: ResMut<'w, ColonyPass>,
+}
+
+/// One colonist's output of its plan, applied in `(colonist id, sequence)` order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Out {
+    /// Hold these actions on its body for this tick's act.
+    Hold(Actions),
+    /// Claim this target; a failed claim drops the rest of its outputs and its job.
+    Claim(Target),
+    /// Loose item `id` into its carry (it must hold the item's claim and have room).
+    PickUp(StockId),
+    /// Ask for a write: an op, committed at Commit. Its id is written to the job's `op`.
+    Request(Request),
+    /// Its op's receipt read (once).
+    Consume(OpId),
+    /// The job's new state (same kind and generation).
+    Job(Job),
+    /// Its job is done: idle, its claims and reservations released.
+    Done,
+    /// Why its job stopped.
+    Block(Blocked),
+    /// Its body flees: the job yields (§2.5.2).
+    Yield,
+    /// The flight is over: the job resumes.
+    Resume,
+    /// Ask the act to strike this animal (J-WOOD-MEAT).
+    #[allow(dead_code, reason = "the hunt job (J-WOOD-MEAT) is its first maker")]
+    Strike(u64),
+    /// Cancel its pending op.
+    #[allow(dead_code, reason = "the job slices' first maker (a dig abandoned, a build cancelled)")]
+    Cancel(OpId),
+}
+
+/// One colonist as the boundary found it.
+#[derive(Clone)]
+pub(crate) struct Seat {
+    pub id: u64,
+    pub entity: Entity,
+    pub job: Job,
+    pub carry: Carry,
+    pub body: Animal,
+    pub fleeing: bool,
+}
+
+/// **What every pass of the boundary reads**: the frozen bodies, the world and plants as the
+/// animals read them, the configs and the clock.
+pub(crate) struct Ctx<'a> {
+    pub view: ExtView<'a>,
+    pub world: VoxelView<'a>,
+    #[allow(dead_code, reason = "the gather and fell jobs read the stands through it")]
+    pub flora: &'a Flora,
+    pub config: &'a FaunaConfig,
+    pub knobs: &'a SettlementConfig,
+    pub tick: u64,
+    pub voxel_m: f64,
+    pub ring_m: f64,
+}
+
+/// **What a colonist's plan reads**: the context, the colony's state and the prepared routes.
+pub(crate) struct Frozen<'a> {
+    pub cx: &'a Ctx<'a>,
+    pub state: &'a ColonyState,
+    pub routes: &'a RouteCache,
+}
+
+impl<'a> std::ops::Deref for Frozen<'a> {
+    type Target = Ctx<'a>;
+    fn deref(&self) -> &Ctx<'a> {
+        self.cx
+    }
+}
+
+impl Frozen<'_> {
+    /// **One tick's travel toward `goal`** (§2.4): arrived within `arrive_m`; else along the
+    /// lineage's route field to the goal's approach face ([`cubarium_voxel_fauna::RouteGraph::pursue`]),
+    /// straight for the last step (at the approach face, or a body off its graph);
+    /// `RouteNotReady` with no epoch, `OutOfReach` with no approach face, `Unreachable` off the
+    /// field.
+    pub fn travel(&self, body: &Animal, goal: &Goal, arrive_m: f64) -> Travel {
+        if crate::route::within(body, goal.at, arrive_m, self.ring_m) {
+            return Travel::Arrived;
+        }
+        let straight = || match crate::route::steer(body, (goal.at[0], goal.at[2]), arrive_m, self.ring_m) {
+            Some(a) => Travel::Go(a),
+            None => Travel::Arrived,
+        };
+        let Some(founder) = body.founder else { return straight() };
+        let Some(epoch) = self.routes.epoch(founder) else { return Travel::Blocked(Blocked::RouteNotReady) };
+        let site = match self.routes.approach_of(founder, goal.key) {
+            None => return straight(),
+            Some(None) => return Travel::Blocked(Blocked::OutOfReach),
+            Some(Some(site)) => site,
+        };
+        let Some(field) = self.routes.field(founder, site) else { return straight() };
+        let Some(from) = crate::route::node_of(&epoch.graph, &self.world, self.config, body) else { return straight() };
+        if !field.contains_key(&from) {
+            return Travel::Blocked(Blocked::Unreachable);
+        }
+        match epoch.graph.pursue(field, from, (body.pose.x, body.pose.z), self.knobs.pursue_steps.max(1)) {
+            Some(j) => {
+                let c = epoch.graph.centre(j);
+                match crate::route::steer(body, c, 0.0, self.ring_m) {
+                    Some(a) => Travel::Go(a),
+                    None => straight(),
+                }
+            }
+            None => straight(),
+        }
+    }
+}
+
+impl ColonyParam<'_, '_> {
+    /// **The colony boundary** (module note). With no colonist it touches nothing of the animal
+    /// layer; with no output it opens no lane. `world` is the world the animals read this tick,
+    /// `flora` the plants as the boundary finds them.
+    pub fn boundary(&mut self, fauna: &mut FaunaParam, world: &World, flora: &Flora) {
+        let pass = &mut *self.pass;
+        *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, orphans_on_load: pass.orphans_on_load, ..ColonyPass::default() };
+        self.routes.begin();
+        let raw: Vec<(u64, Entity, Job, Carry)> = self.colonists.iter().map(|(e, id, job, carry, _)| (id.0, e, *job, carry.clone())).collect();
+        pass.colonists = raw.len() as u32;
+        if raw.is_empty() {
+            return;
+        }
+        let config = *fauna.core().config();
+        let tick = world.tick();
+        let wc = world.config();
+        let (voxel_m, ring_m) = (wc.voxel_m, f64::from(wc.width) * wc.voxel_m);
+        // 1. The seats, id order, and their needs.
+        let mut seats: Vec<Seat> = {
+            let view = fauna.ext_view();
+            let mut seats: Vec<Seat> = raw
+                .into_iter()
+                .filter_map(|(id, entity, job, carry)| {
+                    let body = *view.body(id)?;
+                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id) })
+                })
+                .collect();
+            seats.sort_unstable_by_key(|s| s.id);
+            seats
+        };
+        pass.eligible = seats.len() as u32;
+        for s in &seats {
+            if let Ok((_, _, _, _, mut n)) = self.colonists.get_mut(s.entity) {
+                *n = needs::of(&s.body, &config, s.fleeing);
+            }
+        }
+        // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
+        let work = !self.state.items.0.is_empty() || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open);
+        let mut lineages: Vec<Founder> =
+            seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || work).filter_map(|s| s.body.founder).collect();
+        lineages.sort_by_key(|f| f.index());
+        lineages.dedup();
+        for founder in lineages {
+            let r = fauna.ext_routes(world, founder);
+            self.routes.set_epoch(RouteEpoch { founder, key: r.key, graph: r.graph });
+        }
+        let view = fauna.ext_view();
+        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, ring_m };
+        // 3. The assignment pass.
+        let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
+        pass.assigned = assigned.jobs;
+        // 4. Goals prepared, then the plans.
+        for s in &seats {
+            let f = Frozen { cx: &cx, state: &self.state, routes: &self.routes };
+            if let (Some(goal), Some(founder)) = (jobs::goal(&f, s), s.body.founder) {
+                drop(f);
+                self.routes.prepare(founder, &goal, ring_m, config.settlement.route_fields_max as usize);
+            }
+        }
+        let plans: Vec<(Seat, Vec<Out>)> = {
+            let f = Frozen { cx: &cx, state: &self.state, routes: &self.routes };
+            seats
+                .into_iter()
+                .map(|seat| {
+                    let mut out = Vec::new();
+                    let body = seat.body;
+                    jobs::plan(&f, &seat, &body, &mut out);
+                    (seat, out)
+                })
+                .collect()
+        };
+        drop(cx);
+        let changed: Vec<&(Seat, Vec<Out>)> = plans.iter().collect();
+        let _ = changed;
+        // Assigned jobs are written even when the plan said nothing.
+        let any = plans.iter().any(|(_, out)| !out.is_empty()) || assigned.jobs > 0;
+        if !any {
+            return;
+        }
+        // 5. One serial apply.
+        let (state, requests, colonists) = (&mut *self.state, &mut *self.requests, &mut self.colonists);
+        let knobs = config.settlement;
+        fauna.ext_lane(|lane| {
+            for (seat, outs) in plans {
+                if lane.body(seat.id).is_none() {
+                    continue;
+                }
+                let Ok((_, _, mut job, mut carry, _)) = colonists.get_mut(seat.entity) else { continue };
+                // The assignment's job (the seat's, if it changed).
+                if *job != seat.job {
+                    *job = seat.job;
+                }
+                for out in outs {
+                    match out {
+                        Out::Hold(held) => {
+                            if lane.hold(seat.id, held) {
+                                pass.held += 1;
+                            }
+                        }
+                        Out::Claim(target) => {
+                            let stands = |a: u64| lane.body(a).is_some();
+                            if !crate::claim(state, &stands, target, seat.id) {
+                                pass.lost += 1;
+                                crate::release(state, seat.id);
+                                *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                                break;
+                            }
+                        }
+                        Out::PickUp(item) => {
+                            if crate::pick_up(state, &mut carry, item, seat.id) {
+                                pass.taken += 1;
+                            }
+                        }
+                        Out::Request(r) => {
+                            let p = lane.body(seat.id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]).unwrap_or([0.0; 3]);
+                            let id = crate::request(state, requests, &mut carry, Some((seat.id, job.generation)), r, p, tick);
+                            job.op = Some(id);
+                            pass.requested += 1;
+                        }
+                        Out::Consume(op) => {
+                            state.receipts.0.remove(&op);
+                        }
+                        Out::Job(next) => {
+                            if next.kind == job.kind && next.generation == job.generation {
+                                *job = next;
+                            }
+                        }
+                        Out::Done => {
+                            crate::release(state, seat.id);
+                            if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
+                                && d.status == crate::designate::Status::Claimed(seat.id)
+                            {
+                                d.status = crate::designate::Status::Open;
+                            }
+                            *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                        }
+                        Out::Block(why) => job.blocked = Some(why),
+                        Out::Yield => match job.yielded {
+                            None => job.yielded = Some(Yield { since: tick, released: false }),
+                            Some(y) if !y.released && tick.saturating_sub(y.since) >= SettlementConfig::ticks(knobs.yield_hold_s, cubarium_voxel_fauna::TICK_HZ) => {
+                                crate::release(state, seat.id);
+                                job.yielded = Some(Yield { released: true, ..y });
+                            }
+                            Some(_) => {}
+                        },
+                        Out::Resume => {
+                            let released = job.yielded.is_some_and(|y| y.released);
+                            job.yielded = None;
+                            if released
+                                && let Some(t) = job.target
+                                && !state.claims.take(t, seat.id)
+                            {
+                                *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                                break;
+                            }
+                        }
+                        Out::Strike(prey) => {
+                            lane.strike_intent(seat.id, prey);
+                        }
+                        Out::Cancel(op) => {
+                            crate::cancel_op(state, requests, &mut carry, op, tick);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}

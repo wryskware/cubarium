@@ -8,8 +8,9 @@
 //! - a claim already held is a reservation: a lower id asking later does not take it;
 //! - a colonist that may not take a job (an anchored body, set aside) is left alone: its job,
 //!   its claim and its held action stay as they were, and its claim still holds against others;
-//! - a lift and restore bring a `Take` colonist back with its job and carry, and a stock is
-//!   taken once;
+//! - a lift and restore bring a hauling colonist back with its job and carry, and a stock is
+//!   taken once (colony P1 CONTRACT: the haul job replaced the probe `Take`; a taker here hauls
+//!   to a store across the ring, and the mass counts what is stored);
 //! - a job's held action replaces the controller's choice for **that** tick's act (bodies with
 //!   controllers here, unlike `colony_bridge.rs`);
 //! - mass of the colony's items (loose + carried) is conserved through a carrier's death;
@@ -18,7 +19,7 @@
 //! Tiny flat dry worlds, no plants, explicit places.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{claims, colonist, items, place_item, ColonyPass, Item, Job, Load, Target};
+use cubarium_voxel_colony::{claims, colonist, items, place_item, place_store, BioFood, ColonyPass, Dest, Job, JobKind, Stock, Target};
 use cubarium_voxel_fauna::ecs::AnimalId;
 use cubarium_voxel_fauna::{Actions, Animal, Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
@@ -96,8 +97,35 @@ fn job(sim: &Sim, id: u64) -> Job {
     colonist(sim.fauna(), id).expect("a colonist").1
 }
 
-fn load(sim: &Sim, id: u64) -> Option<Load> {
-    colonist(sim.fauna(), id).expect("a colonist").2.load
+fn load(sim: &Sim, id: u64) -> Option<Stock> {
+    colonist(sim.fauna(), id).expect("a colonist").2.load.map(|h| h.stock)
+}
+
+/// `organic` of `food`, nothing else (a test's stock; the old probe's kilograms).
+fn bio(food: BioFood, organic: f64) -> Stock {
+    Stock::bio(food, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
+
+/// The store a taker hauls to: column (26, 10), across the ring from the bodies, roomy.
+fn far_store(sim: &mut Sim) -> u64 {
+    let at = [26.5 * VOXEL_M, 0.75, 10.5 * VOXEL_M];
+    place_store(sim.fauna_mut(), at, VOXEL_M, 1000.0).unwrap()
+}
+
+/// What the old probe `Take { item }` became: haul `item` to the far store.
+fn take(sim: &mut Sim, item: u64) -> Job {
+    let store = cubarium_voxel_colony::state(sim.fauna()).stores.0.first().map(|s| s.id);
+    let store = store.unwrap_or_else(|| far_store(sim));
+    Job::haul(item, Dest::Store(store))
+}
+
+/// Whether `job` hauls `item`.
+fn hauls(job: Job, item: u64) -> bool {
+    job.kind == JobKind::Haul && job.target == Some(Target::Item(item))
+}
+
+fn idle(job: Job) -> bool {
+    job.kind == JobKind::Idle
 }
 
 fn pass(sim: &mut Sim) -> ColonyPass {
@@ -105,7 +133,7 @@ fn pass(sim: &mut Sim) -> ColonyPass {
 }
 
 fn set_claim(sim: &mut Sim, target: Target, by: u64) {
-    sim.fauna_mut().ecs_mut().resource_mut::<cubarium_voxel_colony::Claims>().0.insert(target, by);
+    sim.fauna_mut().ecs_mut().resource_mut::<cubarium_voxel_colony::ColonyState>().claims.0.insert(target, by);
 }
 
 /// The colonists in the order the colony's query finds them.
@@ -115,11 +143,13 @@ fn query_order(sim: &mut Sim) -> Vec<u64> {
     q.iter(world).map(|id| id.0).collect()
 }
 
-/// Loose plus carried mass of the colony's items, kg (`ids`: the colonists that may carry).
+/// Loose plus carried plus stored quantity of the colony's items (`ids`: the colonists that may
+/// carry).
 fn mass(sim: &Sim, ids: &[u64]) -> f64 {
-    let loose: f64 = items(sim.fauna()).iter().map(|i| i.load.kg).sum();
-    let carried: f64 = ids.iter().filter_map(|&id| colonist(sim.fauna(), id)).filter_map(|c| c.2.load.map(|l| l.kg)).sum();
-    loose + carried
+    let loose: f64 = items(sim.fauna()).iter().map(|i| i.stock.stock.qty()).sum();
+    let carried: f64 = ids.iter().filter_map(|&id| colonist(sim.fauna(), id)).filter_map(|c| c.2.load.map(|h| h.stock.qty())).sum();
+    let stored: f64 = cubarium_voxel_colony::state(sim.fauna()).stores.0.iter().flat_map(|s| s.lots.iter()).map(|h| h.stock.qty()).sum();
+    loose + carried + stored
 }
 
 // ------------------------------------------------------------------ (id, seq) apply order
@@ -153,9 +183,10 @@ fn the_lower_id_wins_one_item_whatever_the_query_order_and_whoever_is_in_reach()
                 let hb = body(&sim, high).unwrap();
                 let at = if item_at_high { [hb.pose.x, hb.pose.y_m, hb.pose.z] } else { [hb.pose.x + 1.5, hb.pose.y_m, hb.pose.z] };
                 let kg = 0.625;
-                let item = place_item(sim.fauna_mut(), Load { item: Item::Stone, kg }, at).unwrap();
-                sim.set_colonist_job(low, Job::Take { item }).unwrap();
-                sim.set_colonist_job(high, Job::Take { item }).unwrap();
+                let item = place_item(sim.fauna_mut(), bio(BioFood::Wood, kg), at).unwrap();
+                let j = take(&mut sim, item);
+                sim.set_colonist_job(low, j).unwrap();
+                sim.set_colonist_job(high, j).unwrap();
                 if item_at_high {
                     orders.push(query_order(&mut sim));
                 }
@@ -164,8 +195,8 @@ fn the_lower_id_wins_one_item_whatever_the_query_order_and_whoever_is_in_reach()
                 sim.step();
                 assert_eq!(claims(sim.fauna()), vec![(Target::Item(item), low)], "{label}: the lower id holds the claim");
                 assert_eq!(items(sim.fauna()).len(), 1, "{label}: nobody took the item this tick");
-                assert_eq!(job(&sim, low), Job::Take { item }, "{label}: the winner keeps its job");
-                assert_eq!(job(&sim, high), Job::Idle, "{label}: the loser's job is dropped");
+                assert!(hauls(job(&sim, low), item), "{label}: the winner keeps its job");
+                assert!(idle(job(&sim, high)), "{label}: the loser's job is dropped");
                 assert_eq!((load(&sim, low), load(&sim, high)), (None, None), "{label}: empty hands");
                 assert_ne!(body(&sim, low).unwrap().founder_state.held, Actions::REST, "{label}: the winner walks to it");
                 let p = pass(&mut sim);
@@ -197,23 +228,24 @@ fn a_held_claim_holds_against_a_lower_id_asking_later() {
         sim.make_colonist(low).unwrap();
         sim.make_colonist(high).unwrap();
         let lb = body(&sim, low).unwrap();
-        let item = place_item(sim.fauna_mut(), Load { item: Item::Wood, kg: 2.0 }, [lb.pose.x, lb.pose.y_m, lb.pose.z]).unwrap();
-        sim.set_colonist_job(high, Job::Take { item }).unwrap();
+        let item = place_item(sim.fauna_mut(), bio(BioFood::Wood, 2.0), [lb.pose.x, lb.pose.y_m, lb.pose.z]).unwrap();
+        let j = take(&mut sim, item);
+        sim.set_colonist_job(high, j).unwrap();
         sim.step();
         assert_eq!(claims(sim.fauna()), vec![(Target::Item(item), high)], "{label}: fixture: the higher id claimed it");
 
-        sim.set_colonist_job(low, Job::Take { item }).unwrap();
+        sim.set_colonist_job(low, j).unwrap();
         sim.step();
         assert_eq!(claims(sim.fauna()), vec![(Target::Item(item), high)], "{label}: the claim stays the higher id's");
         assert_eq!(items(sim.fauna()).len(), 1, "{label}: the item stays loose");
-        assert_eq!((job(&sim, low), load(&sim, low)), (Job::Idle, None), "{label}: the later asker ends its job empty-handed");
-        assert_eq!(job(&sim, high), Job::Take { item }, "{label}: the holder keeps its job");
+        assert!(idle(job(&sim, low)) && load(&sim, low).is_none(), "{label}: the later asker ends its job empty-handed");
+        assert!(hauls(job(&sim, high), item), "{label}: the holder keeps its job");
     }
 }
 
 // ------------------------------------------------------------------ eligibility
 
-/// **An anchored colonist (set aside at the boundary) is left alone**: its `Take` job, its
+/// **An anchored colonist (set aside at the boundary) is left alone**: its haul, its
 /// claim and its held action stay as they were (not applied, not cleared), and its claim still
 /// holds against a free colonist beside it that asks for the same item in reach. Hand-worked:
 /// anchored A (lower id) at column 8, free B at column 9 (0.25 m away), the item under A.
@@ -231,19 +263,21 @@ fn an_anchored_colonist_keeps_its_job_and_claim_and_its_claim_holds() {
         sim.make_colonist(a).unwrap();
         sim.make_colonist(b).unwrap();
         let ab = body(&sim, a).unwrap();
-        let item = place_item(sim.fauna_mut(), Load { item: Item::Fruit, kg: 0.5 }, [ab.pose.x, ab.pose.y_m, ab.pose.z]).unwrap();
-        sim.set_colonist_job(a, Job::Take { item }).unwrap();
+        let item = place_item(sim.fauna_mut(), bio(BioFood::Fruit, 0.5), [ab.pose.x, ab.pose.y_m, ab.pose.z]).unwrap();
+        let j = take(&mut sim, item);
+        sim.set_colonist_job(a, j).unwrap();
         // A claimed it at an earlier boundary, before it was set aside (set_job releases claims).
         set_claim(&mut sim, Target::Item(item), a);
-        sim.set_colonist_job(b, Job::Take { item }).unwrap();
+        sim.set_colonist_job(b, j).unwrap();
+        let a_job = job(&sim, a);
 
         sim.step();
-        assert_eq!(job(&sim, a), Job::Take { item }, "{label}: the anchored colonist's job is not cleared");
+        assert_eq!(job(&sim, a), a_job, "{label}: the anchored colonist's job is not cleared");
         assert_eq!(load(&sim, a), None, "{label}: nor applied");
         assert_eq!(claims(sim.fauna()), vec![(Target::Item(item), a)], "{label}: its claim stays");
         assert_eq!(body(&sim, a).unwrap().founder_state.held, Actions::REST, "{label}: no action held on it");
         assert_eq!(items(sim.fauna()).len(), 1, "{label}: the item stays loose");
-        assert_eq!((job(&sim, b), load(&sim, b)), (Job::Idle, None), "{label}: the free one finds it claimed");
+        assert!(idle(job(&sim, b)) && load(&sim, b).is_none(), "{label}: the free one finds it claimed");
     }
 }
 
@@ -251,9 +285,9 @@ fn an_anchored_colonist_keeps_its_job_and_claim_and_its_claim_holds() {
 
 /// **A colonist lifted and restored comes back with its job and carry, and a stock is taken
 /// once.**
-/// - Carrying X with a `Take { Y }` job: back at its id with both; X does not reappear loose;
-///   the next tick its full hands end the job and Y stays loose.
-/// - Claiming Y on its way (`Take { Y }`, out of reach): the lift releases the claim; while it
+/// - Carrying X with a haul of Y (another kind): back at its id with both; X does not reappear
+///   loose; the next tick its full hands end the job and Y stays loose.
+/// - Claiming Y on its way (a haul of Y, out of reach): the lift releases the claim; while it
 ///   is held another colonist takes Y; restored with its job, it finds Y gone, ends its job
 ///   empty-handed. Only the other carries Y. Mass conserved throughout.
 #[test]
@@ -264,47 +298,50 @@ fn a_take_colonist_lifted_and_restored_keeps_its_job_and_carry_and_takes_once() 
     sim.make_colonist(a).unwrap();
     sim.make_colonist(b).unwrap();
     let (ab, bb) = (body(&sim, a).unwrap(), body(&sim, b).unwrap());
-    let x_load = Load { item: Item::Stone, kg: 1.25 };
-    let y_load = Load { item: Item::Wood, kg: 0.5 };
-    let x = place_item(sim.fauna_mut(), x_load, [ab.pose.x, ab.pose.y_m, ab.pose.z]).unwrap();
-    let y = place_item(sim.fauna_mut(), y_load, [bb.pose.x, bb.pose.y_m, bb.pose.z]).unwrap();
-    let total = x_load.kg + y_load.kg;
-    sim.set_colonist_job(a, Job::Take { item: x }).unwrap();
+    // Two kinds, so X and Y never merge in one pair of hands.
+    let x_load = bio(BioFood::Fruit, 1.25);
+    let y_load = bio(BioFood::Wood, 0.5);
+    let x = place_item(sim.fauna_mut(), x_load.clone(), [ab.pose.x, ab.pose.y_m, ab.pose.z]).unwrap();
+    let y = place_item(sim.fauna_mut(), y_load.clone(), [bb.pose.x, bb.pose.y_m, bb.pose.z]).unwrap();
+    let total = x_load.qty() + y_load.qty();
+    let jx = take(&mut sim, x);
+    sim.set_colonist_job(a, jx).unwrap();
     sim.step();
-    assert_eq!(load(&sim, a), Some(x_load), "fixture: A took X");
+    assert_eq!(load(&sim, a), Some(x_load.clone()), "fixture: A took X");
 
     // Carrying X, with a job on Y.
-    sim.set_colonist_job(a, Job::Take { item: y }).unwrap();
+    let jy = take(&mut sim, y);
+    sim.set_colonist_job(a, jy).unwrap();
     let before = colonist(sim.fauna(), a).unwrap();
     let lifted = sim.fauna_mut().lift_body(a).unwrap();
     assert!(colonist(sim.fauna(), a).is_none(), "held: off the layer");
     assert_eq!(sim.fauna_mut().restore(lifted), a, "back at its id");
     assert_eq!(colonist(sim.fauna(), a), Some(before), "its job and carry back intact");
-    assert_eq!(items(sim.fauna()).iter().map(|i| i.id).collect::<Vec<_>>(), vec![y], "X did not come back loose");
+    assert_eq!(items(sim.fauna()).iter().map(|i| i.stock.id).collect::<Vec<_>>(), vec![y], "X did not come back loose");
     assert_eq!(mass(&sim, &ids), total);
     sim.step();
-    assert_eq!((job(&sim, a), load(&sim, a)), (Job::Idle, Some(x_load)), "full hands end the job; X still carried");
-    assert_eq!(items(sim.fauna()).iter().map(|i| i.id).collect::<Vec<_>>(), vec![y], "Y stays loose");
+    assert!(idle(job(&sim, a)) && load(&sim, a) == Some(x_load), "full hands end the job; X still carried");
+    assert_eq!(items(sim.fauna()).iter().map(|i| i.stock.id).collect::<Vec<_>>(), vec![y], "Y stays loose");
     assert_eq!(mass(&sim, &ids), total);
 
     // Empty hands, on its way to Y with the claim.
     let e =sim.fauna().ecs().resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(a).unwrap();
     sim.fauna_mut().ecs_mut().get_mut::<cubarium_voxel_colony::Carry>(e).unwrap().load = None; // X put away (out of this scenario)
-    let total = y_load.kg;
-    sim.set_colonist_job(a, Job::Take { item: y }).unwrap();
+    let total = y_load.qty();
+    sim.set_colonist_job(a, jy).unwrap();
     sim.step();
     assert_eq!(claims(sim.fauna()), vec![(Target::Item(y), a)], "fixture: A claimed Y on its way");
     let before = colonist(sim.fauna(), a).unwrap();
     let lifted = sim.fauna_mut().lift_body(a).unwrap();
     assert!(claims(sim.fauna()).is_empty(), "the lift released A's claim");
-    sim.set_colonist_job(b, Job::Take { item: y }).unwrap();
+    sim.set_colonist_job(b, jy).unwrap();
     sim.step();
-    assert_eq!(load(&sim, b), Some(y_load), "B took Y while A was held");
+    assert_eq!(load(&sim, b), Some(y_load.clone()), "B took Y while A was held");
     assert_eq!(sim.fauna_mut().restore(lifted), a);
     assert_eq!(colonist(sim.fauna(), a), Some(before), "A back with its job and empty hands");
     assert_eq!(mass(&sim, &ids), total);
     sim.step();
-    assert_eq!((job(&sim, a), load(&sim, a)), (Job::Idle, None), "Y gone: A's job ends empty-handed");
+    assert!(idle(job(&sim, a)) && load(&sim, a).is_none(), "Y gone: A's job ends empty-handed");
     assert_eq!(load(&sim, b), Some(y_load), "B still holds Y: taken once");
     assert!(items(sim.fauna()).is_empty() && claims(sim.fauna()).is_empty());
     assert_eq!(mass(&sim, &ids), total);
@@ -332,7 +369,7 @@ fn a_job_replaces_the_controllers_choice_for_that_ticks_act() {
             let id = ids[0];
             sim.make_colonist(id).unwrap();
             if with_job {
-                sim.set_colonist_job(id, Job::WalkTo { x: 4, z: 10 }).unwrap();
+                sim.set_colonist_job(id, Job::walk_to(4, 10)).unwrap();
             }
             let start = body(&sim, id).unwrap();
             sim.step();
@@ -366,10 +403,11 @@ fn carrier(life: Option<u64>) -> (Sim, Vec<u64>, f64) {
     sim.make_colonist(ids[1]).unwrap();
     let a = body(&sim, ids[0]).unwrap();
     let kg = 0.75;
-    let item = place_item(sim.fauna_mut(), Load { item: Item::Meat, kg }, [a.pose.x, a.pose.y_m, a.pose.z]).unwrap();
-    sim.set_colonist_job(ids[0], Job::Take { item }).unwrap();
+    let item = place_item(sim.fauna_mut(), bio(BioFood::Meat, kg), [a.pose.x, a.pose.y_m, a.pose.z]).unwrap();
+    let j = take(&mut sim, item);
+    sim.set_colonist_job(ids[0], j).unwrap();
     sim.step();
-    assert_eq!(load(&sim, ids[0]), Some(Load { item: Item::Meat, kg }), "fixture: it carries the item");
+    assert_eq!(load(&sim, ids[0]), Some(bio(BioFood::Meat, kg)), "fixture: it carries the item");
     (sim, ids, kg)
 }
 

@@ -1,0 +1,87 @@
+{
+  "colonists": [
+    {
+      "id": 9001,
+      "job": "haul",
+      "phase": "deliver",
+      "blocked": null,
+      "carry": {
+        "id": 61,
+        "item": "wood",
+        "items": 1.5
+      },
+      "hunger": 0.25,
+      "rest": 0.0,
+      "fear": 0.0,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ]
+    },
+    {
+      "id": 9002,
+      "job": "dig",
+      "phase": "travel",
+      "blocked": "unreachable",
+      "carry": null,
+      "hunger": 0.5,
+      "rest": 0.0,
+      "fear": 0.5,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ]
+    }
+  ],
+  "designations": [
+    {
+      "id": 57,
+      "kind": "dig",
+      "status": "claimed",
+      "by": 9002,
+      "cells": 30,
+      "blocked": null
+    },
+    {
+      "id": 58,
+      "kind": "fell",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": "no_colonist_free"
+    }
+  ],
+  "stores": [
+    {
+      "id": 12,
+      "building": 11,
+      "capacity": 40.0,
+      "held_items": 7.0,
+      "lots": [
+        {
+          "id": 30,
+          "item": "fruit",
+          "items": 4.0
+        },
+        {
+          "id": 31,
+          "item": "stone",
+          "items": 3.0
+        }
+      ]
+    }
+  ],
+  "loose": [
+    {
+      "id": 64,
+      "item": "spoil",
+      "items": 0.375
+    }
+  ],
+  "backlog": {
+    "ops": 3,
+    "next_flush_tick": 72020
+  }
+}

@@ -370,6 +370,12 @@ pub enum TickPhase {
     /// (ECS-S1b: their entities spawned and despawned to match the roster, and the two
     /// left equal).
     Settle,
+    /// Colony P1 (CONTRACT): **the colony's Commit** ([`cubarium_voxel_colony::commit::commit`]),
+    /// after the barrier and before the clock and the observers, on every schedule: this
+    /// tick's requests (by op id), then — when due — the terrain flush, one batch through the
+    /// world's edit path; the receipts written, the marks published. A request made at a tick's
+    /// boundary commits in that tick's Commit, so a sampler sees it at that tick.
+    Commit,
     /// The world's tick counter moves here, after every phase that reads it.
     Advance,
     /// **Empty in this crate.** Where a caller's observers go: they run after the tick and
@@ -515,6 +521,7 @@ impl Sim {
                 TickPhase::Flora,
                 TickPhase::Fauna,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -541,6 +548,7 @@ impl Sim {
         tick.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut tick);
         tick.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        tick.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         tick.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(tick);
 
@@ -559,6 +567,7 @@ impl Sim {
                 TickPhase::Begin,
                 TickPhase::Water,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -599,6 +608,7 @@ impl Sim {
                 .before(TickPhase::Settle),
         );
         overlap.add_systems((sys_settle, sys_fauna_settle).chain().in_set(TickPhase::Settle));
+        overlap.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         overlap.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(overlap);
 
@@ -608,9 +618,10 @@ impl Sim {
         // it never moved.
         let mut stat = Schedule::new(StaticTick);
         stat.set_executor(SingleThreadedExecutor::new());
-        stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Advance, TickPhase::Sample).chain());
+        stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Commit, TickPhase::Advance, TickPhase::Sample).chain());
         add_fauna_split(&mut stat);
         stat.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        stat.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         stat.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(stat);
 
@@ -622,6 +633,7 @@ impl Sim {
                 TickPhase::Flora,
                 TickPhase::Fauna,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -630,6 +642,7 @@ impl Sim {
         frozen.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut frozen);
         frozen.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        frozen.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         frozen.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(frozen);
 
@@ -1119,20 +1132,35 @@ fn add_fauna_split(schedule: &mut Schedule) {
 
 /// COLONY-BRIDGE: the colony boundary on the chained, static and frozen-water schedules, over
 /// the world the animals read there (the live one).
-fn sys_colony_live(w: Res<VoxelWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
-    colony_boundary(&mut colony, &mut fauna, &w.0);
+fn sys_colony_live(w: Res<VoxelWorld>, flora: Res<FloraLayer>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &w.0, &flora.0);
 }
 
 /// COLONY-BRIDGE: the colony boundary on the overlapped tick's copied path, over the read copy
 /// the animals read there.
-fn sys_colony_lagged(lagged: Res<LaggedWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
-    colony_boundary(&mut colony, &mut fauna, &lagged.0);
+fn sys_colony_lagged(lagged: Res<LaggedWorld>, flora: Res<FloraLayer>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &lagged.0, &flora.0);
 }
 
 /// **The colony boundary, the one call every driver makes** (after the animals' reads, before
 /// their act): the systems above, and inline in [`serial_bio`].
-fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World) {
-    cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world) });
+fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World, flora: &Flora) {
+    cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world, flora) });
+}
+
+/// Colony P1 (CONTRACT): **the colony's Commit** ([`TickPhase::Commit`]): the live world and
+/// plants lent to [`cubarium_voxel_colony::commit::commit`] for the call (the same lending as
+/// [`Sim::with_layers_mut`]). With no colony state it returns at once.
+fn sys_colony_commit(ecs: &mut World) {
+    if !ecs.contains_resource::<cubarium_voxel_colony::ColonyState>() {
+        return;
+    }
+    let mut w = ecs.remove_resource::<VoxelWorld>().expect("the Sim holds its voxel world");
+    let mut fl = ecs.remove_resource::<FloraLayer>().expect("the Sim holds its plant layer");
+    // Profiled with the boundary (the voxel crate's phase list is not this slice's).
+    cubarium_voxel::voxel_phase!(Colony, { cubarium_voxel_colony::commit::commit(ecs, &mut w.0, &mut fl.0) });
+    ecs.insert_resource(w);
+    ecs.insert_resource(fl);
 }
 
 fn sys_fauna_reads(
@@ -1206,7 +1234,7 @@ fn serial_bio(
     // ECS-S9, COLONY-BRIDGE: the colony boundary, where `TickPhase::Colony` runs it on the
     // copied path (after the reads and the drink's plan, before the rest of the plant step
     // and the animals' writes).
-    colony_boundary(colony, fauna, world);
+    colony_boundary(colony, fauna, world, &flora.0);
     if let Some(step) = plant {
         flora.0.finish_planned(step, world, 1);
     }

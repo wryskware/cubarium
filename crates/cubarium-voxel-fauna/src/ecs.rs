@@ -642,6 +642,9 @@ impl FaunaParam<'_, '_> {
         cubarium_voxel::voxel_phase!(FaunaStep, {
             crate::step::finish(&mut self.core, &mut self.bodies, world, flora, tick.0)
         });
+        // Colony P1 (CONTRACT): the strike intents are this tick's; the act drained what it
+        // resolves (J-WOOD-MEAT), and nothing carries over or is saved.
+        self.core.strike_intents.clear();
     }
 
     /// **An extension's read of the bodies at its boundary** (COLONY-BRIDGE; Astra's Phase C
@@ -650,7 +653,19 @@ impl FaunaParam<'_, '_> {
     /// [`FaunaParam::read_tick`] and [`FaunaParam::finish_tick`]. A job plans from it.
     pub fn ext_view(&mut self) -> ExtView<'_> {
         self.bodies.to_frozen(&mut self.core);
-        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from() }
+        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from(), side: self.bodies.roster.side() }
+    }
+
+    /// **Colony P1 (CONTRACT, Astra 13): lineage `founder`'s walking route graph, prepared for an
+    /// extension's boundary** — through the layer's own cache ([`crate::Fauna::routes`]: built
+    /// lazily, kept across ticks, patched on terrain changes), against `world`, the world the
+    /// animals read this tick. With its key `(world id, solid version)`
+    /// ([`cubarium_voxel::VoxelView::solid_cache_key`]); a view with no key (terrain alone) has
+    /// none, and its graph is built afresh. Serial: one call per boundary, before the plans.
+    pub fn ext_routes(&mut self, world: &World, founder: crate::Founder) -> ExtRoutes {
+        let view = world.view();
+        let graph = self.core.routes(&view, founder);
+        ExtRoutes { key: view.solid_cache_key(), graph }
     }
 
     /// **An extension's serial apply on the bodies** (COLONY-BRIDGE): `f` in one lane over the
@@ -672,6 +687,16 @@ impl FaunaParam<'_, '_> {
 pub struct ExtView<'a> {
     rows: &'a [Animal],
     pending_from: u64,
+    side: &'a crate::side::SideTable,
+}
+
+/// **An extension's prepared route graph** ([`FaunaParam::ext_routes`]): one lineage's walking
+/// graph and the terrain it was read on.
+#[derive(Clone)]
+pub struct ExtRoutes {
+    /// `(world id, solid version)`, or `None` for a view with no terrain key.
+    pub key: Option<(u64, u64)>,
+    pub graph: std::sync::Arc<crate::RouteGraph>,
 }
 
 impl<'a> ExtView<'a> {
@@ -687,6 +712,13 @@ impl<'a> ExtView<'a> {
     /// id are `None`.
     pub fn body(&self, id: u64) -> Option<&'a Animal> {
         eligible(self.rows, id, self.pending_from)
+    }
+
+    /// Colony P1 (CONTRACT): whether body `id` is fleeing (its ground response's flight,
+    /// [`crate::Vigil::fleeing`], in the frozen side projection). `false` for a body with no
+    /// percept yet, or none.
+    pub fn fleeing(&self, id: u64) -> bool {
+        crate::side::SideSeen::frozen(self.side).percepts().get(&id).is_some_and(|p| p.vigil.fleeing)
     }
 }
 
@@ -728,6 +760,53 @@ impl ExtLane<'_, '_> {
         self.cx.animals[i].founder_state.held = held;
         true
     }
+
+    /// **Colony P1 (CONTRACT, Astra 16): ask the act to strike `prey` with `hunter`** this tick:
+    /// an intent in the tick's queue, which the act drains through the strike machine (its cost,
+    /// windup, lunge, contact, guard, dodge and recovery: J-WOOD-MEAT's resolution in
+    /// `step/act.rs`), never a hit. `false`, queueing nothing, when the hunter may not take a
+    /// job. The queue is the tick's: cleared at its end, never saved.
+    pub fn strike_intent(&mut self, hunter: u64, prey: u64) -> bool {
+        if hunter >= self.pending_from || self.cx.animals.index_of(hunter).is_none() {
+            return false;
+        }
+        self.cx.strike_intents.push((hunter, prey));
+        true
+    }
+}
+
+/// **The colony's handle on the bodies at its Commit** (colony P1 CONTRACT, [`colony_lane`]):
+/// after the barrier, between the tick's phases and its clock. It writes only what its methods
+/// name: food into a stomach.
+pub struct ColonyLane<'c, 'a> {
+    cx: &'c mut Cx<'a>,
+}
+
+impl ColonyLane<'_, '_> {
+    /// Body `id` as it stands now, when it is listed (else `None`).
+    pub fn body(&self, id: u64) -> Option<&Animal> {
+        self.cx.animals.index_of(id).map(|i| &self.cx.animals[i])
+    }
+
+    /// **Feed body `id` from colony stock** (Astra 15): at most what its stomach has room for
+    /// now (the stomach's capacity less what it holds: the bound a bite has, without the mouth's
+    /// rate), `amount` pro rata, into its `food` pool, booked `swallowed` and `swallowed_colony`
+    /// (the colony's boundary inflow). Returns what it took (zero for a body that is not listed
+    /// or has no lineage, or a full stomach); the caller keeps the rest with its owner.
+    pub fn feed(&mut self, id: u64, food: crate::Food, amount: crate::Taken) -> crate::Taken {
+        let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
+        crate::step::swallow_bounded(self.cx, i, food, amount)
+    }
+}
+
+/// **The colony's Commit lane** (colony P1 CONTRACT): `f` in one lane over the bodies of the
+/// owner's world `world` (the Sim's world), then the structural sync, so the frozen roster holds
+/// what it wrote before the tick's observers read it. Run between the barrier and the clock, or
+/// between ticks; never inside the animal tick.
+pub fn colony_lane<R>(world: &mut EcsWorld, f: impl FnOnce(&mut ColonyLane<'_, '_>) -> R) -> R {
+    let out = with_param(world, |p| p.bodies.lane(&mut p.core, |cx| f(&mut ColonyLane { cx })));
+    cubarium_voxel::voxel_phase!(FaunaSync, { sync_inner(world) });
+    out
 }
 
 /// The owner's [`SystemState`] for [`FaunaParam`], kept in its world.

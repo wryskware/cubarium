@@ -1,0 +1,322 @@
+//! **Claims, reservations and the serial assignment pass** (colony P1 §2.3.2–3; Astra 14).
+//!
+//! **Claims bind colonists only**: a colony reservation of a target (an item, a stand, a site,
+//! an animal), never a wildlife one. A claim is live: it goes when its claimant or its animal
+//! target leaves the layer. **Reservations** add quantities: how much of a target a colonist
+//! takes, and the store room its haul will fill, so a store never passes its capacity with
+//! inbound room reserved.
+//!
+//! **Assignment is one serial pass at the start of the boundary**, before any plan. Idle
+//! colonists go in id order; each takes the nearest open work by route distance that it can
+//! reach, found by one bounded search outward from it (`work_search_steps`, over the
+//! designations' chunk index and the loose items), never a field per candidate. Ties go to the
+//! lower designation (or item) id. What it reserves is written as it goes, so a later colonist
+//! sees it; the result is frozen and the per-body plans read it. Only kinds whose module is
+//! ready ([`crate::jobs::JobKind::ready`]) are handed out.
+
+use std::collections::BTreeMap;
+
+use cubarium_voxel_fauna::Founder;
+use serde::{Deserialize, Serialize};
+
+use crate::boundary::{Ctx, Seat};
+use crate::designate::{Blocked, DesignationKind, Status};
+use crate::jobs::{Dest, Job, JobKind, Phase};
+use crate::route::{Goal, GoalKey, RouteCache};
+use crate::stock::{Cell, StockId};
+use crate::ColonyState;
+
+/// What a job can claim, so two colonists never take the same target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    Animal(u64),
+    Plant(u64),
+    /// A loose item (its stock id).
+    Item(StockId),
+    /// A voxel, `[x, y, z]`.
+    Site(Cell),
+    /// A designation (one colonist works it at a time).
+    Designation(u64),
+}
+
+/// **The claims**: each target's claiming colonist (its animal id). Saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Claims(pub BTreeMap<Target, u64>);
+
+impl Claims {
+    /// Every claim colonist `by` holds released.
+    pub fn release_by(&mut self, by: u64) {
+        self.0.retain(|_, holder| *holder != by);
+    }
+
+    /// Every claim held by, or on, one of `ids` (rising) released.
+    pub fn release(&mut self, ids: &[u64]) {
+        let has = |id: u64| ids.binary_search(&id).is_ok();
+        self.0.retain(|t, by| !has(*by) && !matches!(*t, Target::Animal(a) if has(a)));
+    }
+
+    /// Claim `target` for `by` (it keeps one it holds). `false` when another holds it.
+    pub fn take(&mut self, target: Target, by: u64) -> bool {
+        match self.0.get(&target) {
+            Some(&holder) => holder == by,
+            None => {
+                self.0.insert(target, by);
+                true
+            }
+        }
+    }
+
+    pub fn holder(&self, target: Target) -> Option<u64> {
+        self.0.get(&target).copied()
+    }
+}
+
+/// **One colonist's reservation**: the quantity of its target it takes (its own unit) and the
+/// store room (item units) its delivery fills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reservation {
+    pub qty: f64,
+    pub store: Option<u64>,
+    pub room: f64,
+}
+
+/// **The reservations**, by colonist. Saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reservations(pub BTreeMap<u64, Reservation>);
+
+impl Reservations {
+    /// Item units reserved inbound to store `store`, by every colonist but `but`.
+    pub fn inbound(&self, store: u64, but: Option<u64>) -> f64 {
+        self.0.iter().filter(|(c, r)| r.store == Some(store) && Some(**c) != but).map(|(_, r)| r.room).sum()
+    }
+
+    pub fn release(&mut self, ids: &[u64]) {
+        self.0.retain(|c, _| ids.binary_search(c).is_err());
+    }
+}
+
+/// Store `store`'s free room for colonist `by`: its capacity less what it holds and what others
+/// reserved inbound.
+pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, units: &cubarium_voxel_fauna::ItemUnits) -> f64 {
+    let Some(s) = state.stores.get(store) else { return 0.0 };
+    s.capacity - s.held_items(units) - state.reservations.inbound(store, by)
+}
+
+/// The store a haul of `items` item units goes to: the nearest (horizontal, wrapped) with room,
+/// ties by id. `None` when no store has room.
+fn store_for(f: &Ctx<'_>, state: &ColonyState, at: [f64; 3], items: f64, by: u64) -> Option<u64> {
+    let units = &f.knobs.units;
+    state
+        .stores
+        .0
+        .iter()
+        .filter(|s| store_room(state, s.id, Some(by), units) + 1e-12 >= items)
+        .map(|s| {
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
+            (dx.hypot(dz), s.id)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
+/// A candidate's job and goal.
+struct Candidate {
+    /// Its tie-break id (designation or item).
+    id: u64,
+    job: Job,
+    goal: Goal,
+    reservation: Reservation,
+    claim: Target,
+}
+
+/// What the pass did (the boundary's record).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Assigned {
+    pub jobs: u32,
+    pub idle: u32,
+    pub searched: u32,
+}
+
+/// **The assignment pass** (module note): `seats` (id order) whose job is idle and who may work
+/// (standing, not fleeing, not asleep) each take their nearest reachable candidate; their new
+/// job is written into `seats` (the boundary writes it to the component). The claims and
+/// reservations go into `state` as it goes.
+pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
+    let mut out = Assigned::default();
+    let idle: Vec<usize> = (0..seats.len()).filter(|&k| seats[k].job.kind == JobKind::Idle).collect();
+    if idle.is_empty() {
+        return out;
+    }
+    let reach = f.knobs.reach_m;
+    let any_work = !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open);
+    if !any_work {
+        out.idle = idle.len() as u32;
+        return out;
+    }
+    let (w, d) = (f.world.config.width, f.world.config.depth);
+    for k in idle {
+        let seat = &seats[k];
+        if seat.fleeing || seat.body.state == cubarium_voxel_fauna::State::Asleep {
+            out.idle += 1;
+            continue;
+        }
+        let Some(founder) = seat.body.founder else { continue };
+        let Some(epoch) = routes.epoch(founder).cloned() else {
+            note(state, Blocked::RouteNotReady);
+            out.idle += 1;
+            continue;
+        };
+        let Some(from) = crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body) else {
+            note(state, Blocked::Unreachable);
+            out.idle += 1;
+            continue;
+        };
+        out.searched += 1;
+        let field = epoch.graph.distances(from, f.knobs.work_search_steps);
+        let mut cands = candidates(f, state, seat, w, d);
+        cands.sort_by_key(|c| c.id);
+        let mut best: Option<(u32, u64, usize)> = None;
+        let mut unreachable = 0;
+        for (ci, c) in cands.iter().enumerate() {
+            let Some(site) = routes.resolve(founder, &c.goal, f.ring_m) else {
+                unreachable += 1;
+                continue;
+            };
+            let Some(node) = epoch.graph.face(site) else { continue };
+            let Some(&steps) = field.get(&node) else {
+                unreachable += 1;
+                continue;
+            };
+            if best.is_none_or(|(s, id, _)| (steps, c.id) < (s, id)) {
+                best = Some((steps, c.id, ci));
+            }
+        }
+        let Some((_, _, ci)) = best else {
+            if unreachable > 0 {
+                note(state, Blocked::Unreachable);
+            }
+            out.idle += 1;
+            continue;
+        };
+        let c = cands.swap_remove(ci);
+        let by = seat.id;
+        if !state.claims.take(c.claim, by) {
+            out.idle += 1;
+            continue;
+        }
+        if let Some(dg) = c.job.designation
+            && let Some(des) = state.designations.get_mut(dg)
+        {
+            des.status = Status::Claimed(by);
+        }
+        if c.reservation != Reservation::default() {
+            state.reservations.0.insert(by, c.reservation);
+        }
+        let generation = seats[k].job.generation.wrapping_add(1);
+        seats[k].job = Job { generation, since: f.tick, ..c.job };
+        out.jobs += 1;
+        let _ = reach;
+    }
+    out
+}
+
+/// One count of `why` on every open designation (the most common shows after
+/// `blocked_after_s`).
+fn note(state: &mut ColonyState, why: Blocked) {
+    let ix = Blocked::ALL.iter().position(|b| *b == why).unwrap_or(0);
+    for d in state.designations.list.iter_mut().filter(|d| d.status == Status::Open) {
+        d.reasons[ix] = d.reasons[ix].saturating_add(1);
+    }
+}
+
+/// The work seat `seat` could take now: hauls of unclaimed loose items to a store with room,
+/// and the open designations near it whose kind is ready.
+fn candidates(f: &Ctx<'_>, state: &mut ColonyState, seat: &Seat, w: u32, d: u32) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let reach = f.knobs.reach_m;
+    if JobKind::Haul.ready() && seat.carry.load.is_none() {
+        for item in &state.items.0 {
+            if state.claims.holder(crate::assign::Target::Item(item.stock.id)).is_some() {
+                continue;
+            }
+            let items = item.stock.stock.items(&f.knobs.units);
+            let dest = match item.stock.stock.item() {
+                crate::stock::Item::Spoil => None,
+                _ => store_for(f, state, item.at, items, seat.id).map(Dest::Store),
+            };
+            let Some(dest) = dest else { continue };
+            let reservation = match dest {
+                Dest::Store(s) => Reservation { qty: item.stock.stock.qty(), store: Some(s), room: items },
+                _ => Reservation::default(),
+            };
+            out.push(Candidate {
+                id: item.stock.id,
+                job: Job::haul(item.stock.id, dest),
+                goal: Goal { key: GoalKey::Item(item.stock.id), at: item.at, reach_m: reach },
+                reservation,
+                claim: Target::Item(item.stock.id),
+            });
+        }
+    }
+    let cx = (seat.body.pose.x / f.voxel_m).floor().rem_euclid(f64::from(w)) as u32;
+    let cz = (seat.body.pose.z / f.voxel_m).floor().clamp(0.0, f64::from(d.saturating_sub(1))) as u32;
+    let near = state.designations.open_near(w, d, cx, cz, f.knobs.work_search_steps);
+    for id in near {
+        let Some(des) = state.designations.get(id) else { continue };
+        let kind = job_kind(&des.kind);
+        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() {
+            continue;
+        }
+        let Some(goal) = designation_goal(f, state, &des.kind) else { continue };
+        out.push(Candidate {
+            id,
+            job: Job { kind, phase: Phase::Travel, designation: Some(id), ..Job::default() },
+            goal,
+            reservation: Reservation::default(),
+            claim: Target::Designation(id),
+        });
+    }
+    let _ = Founder::Colonist;
+    out
+}
+
+/// The job kind that works a designation of `kind`.
+pub fn job_kind(kind: &DesignationKind) -> JobKind {
+    match kind {
+        DesignationKind::Fell { .. } => JobKind::Fell,
+        DesignationKind::Gather { .. } => JobKind::Gather,
+        DesignationKind::Hunt { .. } => JobKind::Hunt,
+        DesignationKind::Butcher { .. } => JobKind::Butcher,
+        DesignationKind::Dig { .. } | DesignationKind::Dump { .. } => JobKind::Dig,
+        DesignationKind::Build { .. } => JobKind::Build,
+        DesignationKind::Haul { .. } => JobKind::Haul,
+    }
+}
+
+/// Where a designation is worked from: its first site or cell (a job slice may refine its own).
+pub(crate) fn designation_goal(f: &Ctx<'_>, state: &ColonyState, kind: &DesignationKind) -> Option<Goal> {
+    let v = f.voxel_m;
+    let reach = f.knobs.reach_m;
+    let cell_goal = |c: Cell| Goal {
+        key: GoalKey::Cell(c),
+        at: [(f64::from(c[0]) + 0.5) * v, f64::from(c[1]) * v, (f64::from(c[2]) + 0.5) * v],
+        reach_m: reach,
+    };
+    match kind {
+        DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site } => Some(Goal {
+            key: GoalKey::Site(*site),
+            at: [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v],
+            reach_m: reach,
+        }),
+        DesignationKind::Gather { sites } => sites.first().map(|site| Goal {
+            key: GoalKey::Site(*site),
+            at: [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v],
+            reach_m: reach,
+        }),
+        DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => cells.first().map(|&c| cell_goal(c)),
+        DesignationKind::Build { blueprint } => state.buildings.get(*blueprint).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
+        DesignationKind::Hunt { animal } => f.view.body(*animal).map(|a| Goal { key: GoalKey::Animal(*animal), at: [a.pose.x, a.pose.y_m, a.pose.z], reach_m: reach }),
+        DesignationKind::Haul { .. } => None,
+    }
+}

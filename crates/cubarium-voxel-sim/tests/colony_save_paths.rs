@@ -9,11 +9,16 @@
 //! real save (the core's envelope is `save_core_only`'s bytes), so no layout is mirrored here.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{Carry, Item, Load, SAVE_NAME, colonist};
+use cubarium_voxel_colony::{SAVE_NAME, colonist};
 
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::saved;
+
+/// `organic` of wood, nothing else (a test's stock; the old probe's kilograms).
+fn wood(organic: f64) -> cubarium_voxel_colony::Stock {
+    cubarium_voxel_colony::Stock::bio(cubarium_voxel_colony::BioFood::Wood, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
 
 fn flat_world() -> World {
     let (w, d) = (24, 8);
@@ -43,8 +48,7 @@ fn with_colonist(world: &World) -> (Fauna, u64) {
     }
     let id = fauna.view().animals[1].id;
     cubarium_voxel_colony::make_colonist(&mut fauna, id).expect("a colonist");
-    let e = fauna.ecs().resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(id).expect("its entity");
-    fauna.ecs_mut().get_mut::<Carry>(e).expect("its carry").load = Some(Load { item: Item::Stone, kg: 3.0 });
+    cubarium_voxel_colony::give_carry(&mut fauna, id, wood(3.0)).expect("its carry");
     (fauna, id)
 }
 

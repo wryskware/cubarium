@@ -5,11 +5,15 @@
 //! count changes no number), never a recorded state. A tiny flat world, explicit seed.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{colonist, Carry, Item, Load};
-use cubarium_voxel_fauna::ecs::IdIndex;
+use cubarium_voxel_colony::colonist;
 use cubarium_voxel_fauna::{Activity, Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use cubarium_voxel_sim::{Sim, SimConfig};
+
+/// `organic` of wood, nothing else (a test's stock; the old probe's kilograms).
+fn wood(organic: f64) -> cubarium_voxel_colony::Stock {
+    cubarium_voxel_colony::Stock::bio(cubarium_voxel_colony::BioFood::Wood, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
 
 const VH: Founder = Founder::Chorister;
 
@@ -62,9 +66,7 @@ fn busy(threads: usize, overlap: bool) -> (Sim, u64) {
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
     let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), fauna, SimConfig { threads, overlap, water_every: 1 }, None);
     sim.make_colonist(browsers[0]).expect("a colonist");
-    let fauna = sim.fauna_mut();
-    let e = fauna.ecs().resource::<IdIndex>().get(browsers[0]).unwrap();
-    fauna.ecs_mut().get_mut::<Carry>(e).unwrap().load = Some(Load { item: Item::Stone, kg: 2.0 });
+    cubarium_voxel_colony::give_carry(sim.fauna_mut(), browsers[0], wood(2.0)).unwrap();
     (sim, browsers[0])
 }
 

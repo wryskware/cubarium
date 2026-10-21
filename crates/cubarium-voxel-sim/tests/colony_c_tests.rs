@@ -18,11 +18,16 @@
 //! `Vec<(String, Vec<u8>)>` after the envelope), checked before use.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{colonist, colonists, items, Carry, ColonyPass, Item, Load, Needs};
+use cubarium_voxel_colony::{colonist, colonists, items, ColonyPass, Needs};
 use cubarium_voxel_fauna::ecs::IdIndex;
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
+
+/// `organic` of wood, nothing else (a test's stock; the old probe's kilograms).
+fn wood(organic: f64) -> cubarium_voxel_colony::Stock {
+    cubarium_voxel_colony::Stock::bio(cubarium_voxel_colony::BioFood::Wood, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
 
 fn flat_world(w: u32, d: u32) -> World {
     let mut world = World::empty(VoxelConfig {
@@ -90,9 +95,8 @@ fn load_up(sim: &mut Sim, id: u64) {
     sim.make_colonist(id).unwrap();
     let fauna = sim.fauna_mut();
     let e = fauna.ecs().resource::<IdIndex>().get(id).unwrap();
-    let world = fauna.ecs_mut();
-    world.get_mut::<Carry>(e).unwrap().load = Some(Load { item: Item::Stone, kg: 2.5 });
-    world.get_mut::<Needs>(e).unwrap().fear = 0.5;
+    fauna.ecs_mut().get_mut::<Needs>(e).unwrap().fear = 0.5;
+    cubarium_voxel_colony::give_carry(fauna, id, wood(2.5)).unwrap();
 }
 
 // ------------------------------------------------------------------ the trailer
@@ -237,8 +241,8 @@ fn a_colonist_that_dies_leaves_no_colony_state() {
     assert_eq!(left, 0, "an entity still holds a Colonist");
     sim.step();
     assert_eq!(pass(&mut sim).colonists, 0);
-    let loose: Vec<Load> = items(sim.fauna()).iter().map(|i| i.load).collect();
-    assert_eq!(loose, vec![Load { item: Item::Stone, kg: 2.5 }], "its load set down, mass kept");
+    let loose: Vec<cubarium_voxel_colony::Stock> = items(sim.fauna()).iter().map(|i| i.stock.stock.clone()).collect();
+    assert_eq!(loose, vec![wood(2.5)], "its load set down, mass kept");
     assert!(cubarium_voxel_colony::claims(sim.fauna()).is_empty(), "no claim left");
     assert!(sim.fauna().save() != sim.fauna().save_core_only(), "the set-down load is colony state");
     assert!(sim.fauna().clone().save() == sim.fauna().save(), "a clone saves the same");
@@ -256,7 +260,7 @@ fn pending_colony_bytes_ride_clone_and_are_read_on_install() {
     assert!(copy.save() == save, "the clone saves the pending bytes");
     cubarium_voxel_colony::install(&mut copy).expect("the codec reads the pending bytes");
     assert_eq!(colonist(&copy, ids[1]), colonist(sim.fauna(), ids[1]));
-    assert_eq!(colonist(&copy, ids[1]).unwrap().2.load, Some(Load { item: Item::Stone, kg: 2.5 }));
+    assert_eq!(colonist(&copy, ids[1]).unwrap().2.load.map(|h| h.stock), Some(wood(2.5)));
     assert!(copy.save() == save);
 }
 
@@ -343,8 +347,8 @@ fn a_bare_load_refuses_a_lift_until_the_colony_codec_is_installed() {
     let before = colonist(&bare, ids[1]).expect("fixture: a colonist after the install");
     let held = bare.lift_body(ids[1]).unwrap();
     bare.restore(held);
-    assert_eq!(colonist(&bare, ids[1]), Some(before), "the lift lost colony state");
-    assert_eq!(before.2.load, Some(Load { item: Item::Stone, kg: 2.5 }), "fixture: it carries its load");
+    assert_eq!(colonist(&bare, ids[1]), Some(before.clone()), "the lift lost colony state");
+    assert_eq!(before.2.load.clone().map(|h| h.stock), Some(wood(2.5)), "fixture: it carries its load");
 }
 
 // ------------------------------------------------------------------ threads

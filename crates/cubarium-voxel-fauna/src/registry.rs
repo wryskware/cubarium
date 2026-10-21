@@ -827,6 +827,32 @@ fn knob_rows() -> Vec<Row> {
         // `found_per_host` (world founding per host, on by default) is a switch: no row.
     ]);
 
+    // `fauna.settlement.*` (colony P1 CONTRACT, `design/colony-p1-plan-2026-10-21.md` §3.1):
+    // the settler colony's numbers, read only by the colony layer. Interim engineering values.
+    let s = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.settlement.{path}"), unit, range, what).grade("N")
+    };
+    rows.extend([
+        s("edit_period_s", "s", pos, "COLONY P1: colony cell edits flush as one batch at most this often, on the tick clock"),
+        s("flush_max_cells", "cells", pos, "COLONY P1: cells one terrain flush writes at most (the rest wait: the backlog)"),
+        s("flush_max_chunks", "edit chunks", pos, "COLONY P1: dirty 32-column edit chunks one flush touches at most"),
+        s("occupied_retry_s", "s", nonneg, "COLONY P1: a cell op that would seal an animal waits this long (Occupied), then is refused"),
+        s("route_fields_max", "fields", pos, "COLONY P1: route fields kept for active destinations; least recently used evicted"),
+        s("work_search_steps", "route steps", pos, "COLONY P1: how far the assignment pass searches outward from an idle colonist for work"),
+        s("blocked_after_s", "s", nonneg, "COLONY P1: an open designation nobody takes shows its most common blocked reason after this"),
+        s("yield_hold_s", "s", nonneg, "COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them"),
+        s("reach_m", "m", pos, "COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up"),
+        s("pursue_steps", "route steps", pos, "COLONY P1: how far ahead along its route a travelling colonist steers"),
+        s("store_items", "item units", nonneg, "COLONY P1: a dev-placed store's capacity"),
+        s("units.fruit", "org-units per item", pos, "COLONY P1 display: organic units in one fruit portion"),
+        s("units.wood", "org-units per item", pos, "COLONY P1 display: organic units in one log"),
+        s("units.stone", "cells per item", pos, "COLONY P1 display: cells in one stone"),
+        s("units.meat", "org-units per item", pos, "COLONY P1 display: organic units in one meat portion"),
+        s("units.meal", "org-units per item", pos, "COLONY P1 display: organic units in one meal"),
+        s("units.spoil", "cells per item", pos, "COLONY P1 display: cells in one load of spoil"),
+        s("units.water", "m3 per item", pos, "COLONY P1 display: cubic metres in one water load"),
+    ]);
+
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.predation.{path}"), unit, range, what)

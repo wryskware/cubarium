@@ -1060,6 +1060,30 @@ pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: 
     settle_full(fauna, i);
 }
 
+/// **Colony P1 (CONTRACT): food from colony stock into body `i`'s stomach, bounded by its
+/// room** — [`swallow`] of what fits: the stomach's capacity less what it holds now (the bound
+/// [`gut_bite`] puts on a bite, without the mouth's rate or spill: the colonist is handed the
+/// food). What it takes is `t` pro rata ([`take_from_pool`]), booked `swallowed` (by `swallow`)
+/// and `swallowed_colony`, the colony's boundary inflow; the rest is `t` less it, left with
+/// its owner. A body with no lineage, or a full stomach, takes nothing. Returns what it took.
+pub(crate) fn swallow_bounded(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken) -> Taken {
+    let a = &fauna.animals[i];
+    let Some(f) = a.founder else { return Taken::default() };
+    let gut = fauna.config.founder(f).gut;
+    let room = (gut.capacity(a.body) - a.stomach.organic()).max(0.0);
+    let mut lot = t;
+    let took = take_from_pool(&mut lot, room);
+    if !(took.organic > 0.0) && !(took.mineral > 0.0) && !(took.energy > 0.0) {
+        return Taken::default();
+    }
+    let l = fauna.ledger_mut();
+    l.swallowed_colony.organic += took.organic;
+    l.swallowed_colony.mineral += took.mineral;
+    l.swallowed_colony.energy += took.energy;
+    swallow(fauna, i, food, took);
+    took
+}
+
 /// `organic` of raw food out of a pool, with its mineral and energy pro rata; the whole
 /// pool when that is all of it, so no float dust is left.
 pub(crate) fn take_from_pool(pool: &mut Taken, organic: f64) -> Taken {

@@ -240,7 +240,9 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 97: COLONIST-BODY — `Founder::Colonist` (every per-founder array, the ledger's and the
 //     departures', gains an entry: a state layout change). Schema-96 worlds are refused:
 //     always fresh. `Reproduction::breeds` is named config.
-pub const SCHEMA: u32 = 97;
+// 98: colony P1 CONTRACT — `FaunaLedger::swallowed_colony` (the colony's feeding inflow, a
+//     positional ledger field). Schema-97 worlds are refused: always fresh.
+pub const SCHEMA: u32 = 98;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

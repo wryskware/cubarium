@@ -59,7 +59,7 @@ fn spawn_colonist_places_a_grown_colonist_in_the_colony() {
     assert_eq!((a.site.x, a.site.z), (6, 6), "at the face asked");
     let (c, job, _, _) = colonist(sim.fauna(), id).expect("the colony's components");
     assert_eq!(c.colony, PLACEHOLDER_COLONY);
-    assert_eq!(job, Job::Idle);
+    assert_eq!(job, Job::idle());
     // A second spawn is a second member.
     let two = sim.spawn_colonist(At::Face { x: 12, y: SUPPORT_Y, z: 6 }, 0.0).unwrap();
     let mut members: Vec<u64> = colonists(sim.fauna()).iter().map(|c| c.0).collect();

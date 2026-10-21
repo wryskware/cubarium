@@ -1,0 +1,153 @@
+//! **The colony API's shared fixtures** (colony P1 §2.7.4; Astra 21): writes
+//! `game/tests/colony_fixtures/*.json` from the real serde types in
+//! `cubarium_voxel_colony::query` and `::marks`, so UI-SHELL's gdscript test and
+//! SESSION-COLONY's Rust test read the same shapes.
+//!
+//! - `edit_*.json`: one `{"colony": …}` edit each (a drag box across the seam, an elevated face,
+//!   a one-cell click, a slice, a blueprint on a side face, cancel, spawn, unlock);
+//! - `drags.json`: each drag fixture's inputs — the ring width, the two picked cells, the layer
+//!   and face — and the edit file it must yield ([`BoxSel::from_corners`]);
+//! - `reply_*.json`: the replies to an edit, `query("colony")` and `query("colonist", {id})`;
+//! - `marks.json`: one `ColonyMarks`.
+//!
+//! Every file is read back through its type and compared before the next is written, so a
+//! shape that does not round-trip fails loudly.
+//!
+//! `cargo run -p cubarium-voxel-colony --example colony_fixtures [-- <dir>]`
+
+use std::path::{Path, PathBuf};
+
+use cubarium_voxel_colony::BuildingKind;
+use cubarium_voxel_colony::marks::{BuildingMark, ColonyMarks, DesignationMark, GhostMark, ItemMark, PendingMark};
+use cubarium_voxel_colony::query::{
+    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, Layer, StockRow, StoreRow,
+};
+use cubarium_voxel_colony::stock::Item;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// The ring width the drag fixtures pick on (the wide world's).
+const WIDTH: i64 = 512;
+
+/// One drag: what the UI picked and the edit file it must yield.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Drag {
+    name: String,
+    width: i64,
+    kind: DesignateKind,
+    /// The first and last picked cells, `[x, y, z]` (x may be either side of the seam).
+    a: [i64; 3],
+    b: [i64; 3],
+    layer: Layer,
+    face: [i8; 3],
+    /// The `edit_*.json` it yields.
+    edit: String,
+}
+
+fn write<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(dir: &Path, name: &str, value: &T) -> anyhow::Result<()> {
+    let text = serde_json::to_string_pretty(value)? + "\n";
+    let back: T = serde_json::from_str(&text)?;
+    anyhow::ensure!(&back == value, "{name} does not round-trip: {back:?}");
+    std::fs::write(dir.join(name), text)?;
+    println!("wrote {}", dir.join(name).display());
+    Ok(())
+}
+
+fn designate(kind: DesignateKind, a: [i64; 3], b: [i64; 3], layer: Layer, face: [i8; 3]) -> EditEnvelope {
+    let bounds = BoxSel::from_corners(a, b, WIDTH);
+    bounds.validate().expect("a fixture box keeps its rules");
+    EditEnvelope { colony: ColonyEdit::Designate { kind, bounds, layer, face } }
+}
+
+fn main() -> anyhow::Result<()> {
+    let dir = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game/tests/colony_fixtures"));
+    std::fs::create_dir_all(&dir)?;
+
+    // The drags: each a designate edit from two picks.
+    let up = [0, 1, 0];
+    let drags = vec![
+        // Across the seam: from x 509 to x 2 is the short way round, one box x [509, 6].
+        Drag { name: "dig across the seam".into(), width: WIDTH, kind: DesignateKind::Dig, a: [509, 40, 100], b: [2, 40, 104], layer: Layer::Top, face: up, edit: "edit_designate_seam.json".into() },
+        // The same box dragged the other way: the same payload.
+        Drag { name: "dig across the seam, dragged back".into(), width: WIDTH, kind: DesignateKind::Dig, a: [2, 40, 104], b: [509, 40, 100], layer: Layer::Top, face: up, edit: "edit_designate_seam.json".into() },
+        // An elevated face: a cliff's top at y 72, a slice at the picked height.
+        Drag { name: "dig a slice on an elevated face".into(), width: WIDTH, kind: DesignateKind::Dig, a: [200, 72, 60], b: [205, 72, 58], layer: Layer::Slice, face: up, edit: "edit_designate_elevated.json".into() },
+        // A side face picked (its normal +x): a strip along the wall at the picked height.
+        Drag { name: "gather on a side face".into(), width: WIDTH, kind: DesignateKind::Gather, a: [130, 52, 20], b: [130, 52, 24], layer: Layer::Slice, face: [1, 0, 0], edit: "edit_designate_side.json".into() },
+        // One click: a box of one cell.
+        Drag { name: "fell by a click".into(), width: WIDTH, kind: DesignateKind::Fell, a: [77, 33, 41], b: [77, 33, 41], layer: Layer::Top, face: up, edit: "edit_designate_click.json".into() },
+    ];
+    for d in &drags {
+        write(&dir, &d.edit, &designate(d.kind, d.a, d.b, d.layer, d.face))?;
+    }
+    let seam = designate(DesignateKind::Dig, [509, 40, 100], [2, 40, 104], Layer::Top, up);
+    let ColonyEdit::Designate { bounds, .. } = &seam.colony else { unreachable!() };
+    anyhow::ensure!(bounds.x == [509, 6], "the seam box is {:?}", bounds.x);
+    anyhow::ensure!(bounds.columns(WIDTH as u32).iter().any(|&(x, _)| x == 0), "the seam box covers x 0");
+    write(&dir, "drags.json", &drags)?;
+
+    // The other edits.
+    write(&dir, "edit_blueprint.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Store, at: [140, 41, 96], face: up } })?;
+    write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0] } })?;
+    write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
+    write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: 6 } })?;
+    write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
+
+    // The replies.
+    write(&dir, "reply_edit_ok.json", &EditReply { ok: true, id: Some(57), count: 30, error: None })?;
+    write(&dir, "reply_edit_error.json", &EditReply { ok: false, id: None, count: 0, error: Some("box x length 0 is below 1".into()) })?;
+    let carry = StockRow { id: 61, item: Item::Wood, items: 1.5 };
+    let worker = ColonistRow {
+        id: 9001,
+        job: "haul".into(),
+        phase: "deliver".into(),
+        blocked: None,
+        carry: Some(carry),
+        hunger: 0.25,
+        rest: 0.0,
+        fear: 0.0,
+        at: [17.5, 5.25, 12.0],
+    };
+    let stuck = ColonistRow {
+        id: 9002,
+        job: "dig".into(),
+        phase: "travel".into(),
+        blocked: Some("unreachable".into()),
+        carry: None,
+        hunger: 0.5,
+        rest: 0.0,
+        fear: 0.5,
+        at: [63.875, 9.0, 0.125],
+    };
+    let colony = ColonyReply {
+        colonists: vec![worker.clone(), stuck],
+        designations: vec![
+            DesignationRow { id: 57, kind: "dig".into(), status: "claimed".into(), by: Some(9002), cells: 30, blocked: None },
+            DesignationRow { id: 58, kind: "fell".into(), status: "open".into(), by: None, cells: 1, blocked: Some("no_colonist_free".into()) },
+        ],
+        stores: vec![StoreRow {
+            id: 12,
+            building: 11,
+            capacity: 40.0,
+            held_items: 7.0,
+            lots: vec![StockRow { id: 30, item: Item::Fruit, items: 4.0 }, StockRow { id: 31, item: Item::Stone, items: 3.0 }],
+        }],
+        loose: vec![StockRow { id: 64, item: Item::Spoil, items: 0.375 }],
+        backlog: Backlog { ops: 3, next_flush_tick: 72_020 },
+    };
+    write(&dir, "reply_colony.json", &colony)?;
+    write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;
+
+    // The marks.
+    let marks = ColonyMarks {
+        version: 7,
+        designations: vec![DesignationMark { id: 57, kind: "dig".into(), status: "claimed".into(), cells: vec![[509, 40, 100], [510, 40, 100], [0, 40, 100]], blocked: None }],
+        ghosts: vec![GhostMark { building: 11, cell: [140, 41, 96], material: "wall".into(), supplied: false }],
+        pending: vec![PendingMark { op: 70, cell: [511, 40, 101], kind: "dig".into() }],
+        items: vec![ItemMark { id: 64, item: Item::Spoil, at: [63.875, 9.0, 0.125], items: 0.375 }],
+        stores: vec![BuildingMark { id: 11, kind: BuildingKind::Store, origin: [140, 41, 96], complete: true, held_items: 7.0, capacity: 40.0 }],
+        workbenches: Vec::new(),
+    };
+    write(&dir, "marks.json", &marks)?;
+    Ok(())
+}

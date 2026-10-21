@@ -1641,7 +1641,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5904 rows)
+**`fauna.*`** (5922 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7359,6 +7359,24 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.colony.bud_range_m` | 0.0 | m | [0, inf) |  | - | placeholder | COLONY: how far a bud may go (0: anywhere, nearest first) |
 | `fauna.colony.big_vine_leaf` | 0.5 | x full vaulttree crown foliage | [0, inf) |  | - | placeholder | COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown |
 | `fauna.colony.defend_cost` | 0.01 | workers per deterred bite | [0, inf) |  | - | placeholder | COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3) |
+| `fauna.settlement.edit_period_s` | 1.0 | s | (0, inf) |  | N | placeholder | COLONY P1: colony cell edits flush as one batch at most this often, on the tick clock |
+| `fauna.settlement.flush_max_cells` | 128 | cells | (0, inf) |  | N | placeholder | COLONY P1: cells one terrain flush writes at most (the rest wait: the backlog) |
+| `fauna.settlement.flush_max_chunks` | 4 | edit chunks | (0, inf) |  | N | placeholder | COLONY P1: dirty 32-column edit chunks one flush touches at most |
+| `fauna.settlement.occupied_retry_s` | 10.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a cell op that would seal an animal waits this long (Occupied), then is refused |
+| `fauna.settlement.route_fields_max` | 64 | fields | (0, inf) |  | N | placeholder | COLONY P1: route fields kept for active destinations; least recently used evicted |
+| `fauna.settlement.work_search_steps` | 320 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far the assignment pass searches outward from an idle colonist for work |
+| `fauna.settlement.blocked_after_s` | 30.0 | s | [0, inf) |  | N | placeholder | COLONY P1: an open designation nobody takes shows its most common blocked reason after this |
+| `fauna.settlement.yield_hold_s` | 60.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them |
+| `fauna.settlement.reach_m` | 0.5 | m | (0, inf) |  | N | placeholder | COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up |
+| `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
+| `fauna.settlement.store_items` | 40.0 | item units | [0, inf) |  | N | placeholder | COLONY P1: a dev-placed store's capacity |
+| `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
+| `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
+| `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |
+| `fauna.settlement.units.meat` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
+| `fauna.settlement.units.meal` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
+| `fauna.settlement.units.spoil` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one load of spoil |
+| `fauna.settlement.units.water` | 0.01 | m3 per item | (0, inf) |  | N | placeholder | COLONY P1 display: cubic metres in one water load |
 | `fauna.predation.still_after_s` | 2.0 | s | [0, inf) | 0.5–10 | - | decision | a body is still once it has not moved this long |
 | `fauna.predation.still_speed_bl_per_s` | 0.1 | body lengths/s | [0, inf) | 0.02–0.5 | - | decision | ground speed that counts as moving |
 | `fauna.predation.still_threat_near_m` | 0.5 | m | [0, inf) | 0.1–2 | - | decision | a still threat reads as a threat inside this distance |

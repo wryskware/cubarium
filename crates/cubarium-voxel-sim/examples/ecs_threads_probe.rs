@@ -23,7 +23,7 @@
 //! Headless; exits non-zero on a mismatch.
 use std::path::Path;
 
-use cubarium_voxel_colony::{Item, Job, Load};
+use cubarium_voxel_colony::{Dest, Job, Stock};
 use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_sim::params::Params;
 use cubarium_voxel_sim::{Arena, ArenaGrid, LayerConfig, ScheduleMode, Sim, SimConfig};
@@ -171,9 +171,10 @@ fn churn(sim: &mut Sim) -> Result<(), String> {
 }
 
 /// COLONY-BRIDGE: `n` founder bodies (free, not anchored, spread evenly through the id order)
-/// made colonists with probe jobs: every third walks to a column twelve to its east, the
-/// next takes a stone laid a voxel and a half east of it, the next goes after that same
-/// stone (one stock, two takers). Through the dev ops: the same at both thread counts.
+/// made colonists with jobs: every third walks to a column twelve to its east, the next hauls
+/// a stone laid a voxel and a half east of it to a store by the first colonist, the next goes
+/// after that same stone (one stock, two takers). Through the dev ops: the same at both thread
+/// counts.
 fn colonize(sim: &mut Sim, n: usize) -> Result<(), String> {
     let (width, v) = (sim.world().config().width, sim.world().config().voxel_m);
     let free: Vec<cubarium_voxel_fauna::Animal> =
@@ -182,18 +183,23 @@ fn colonize(sim: &mut Sim, n: usize) -> Result<(), String> {
         return Err(format!("colonists={n}: only {} free founder bodies", free.len()));
     }
     let mut last_item = None;
+    let mut store = None;
     for k in 0..n {
         let a = free[k * free.len() / n];
         sim.make_colonist(a.id)?;
+        let store = match store {
+            Some(s) => s,
+            None => *store.insert(cubarium_voxel_colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, 1000.0)?),
+        };
         let job = match k % 3 {
-            0 => Job::WalkTo { x: (a.site.x + 12) % width, z: a.site.z },
+            0 => Job::walk_to((a.site.x + 12) % width, a.site.z),
             1 => {
                 let at = [a.pose.x + 1.5 * v, a.pose.y_m, a.pose.z];
-                let item = cubarium_voxel_colony::place_item(sim.fauna_mut(), Load { item: Item::Stone, kg: 1.0 }, at)?;
+                let item = cubarium_voxel_colony::place_item(sim.fauna_mut(), Stock::cells(cubarium_voxel::Material::Rock, 1), at)?;
                 last_item = Some(item);
-                Job::Take { item }
+                Job::haul(item, Dest::Store(store))
             }
-            _ => last_item.map_or(Job::Idle, |item| Job::Take { item }),
+            _ => last_item.map_or(Job::idle(), |item| Job::haul(item, Dest::Store(store))),
         };
         sim.set_colonist_job(a.id, job)?;
     }

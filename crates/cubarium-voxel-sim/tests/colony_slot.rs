@@ -5,10 +5,15 @@
 //! state saves exactly the bytes it did before the slot existed. Tiny flat worlds.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{Carry, ColonyPass, Item, Job, Load, Needs, PLACEHOLDER_COLONY, colonist, colonists};
+use cubarium_voxel_colony::{Carry, ColonyPass, Job, Needs, PLACEHOLDER_COLONY, colonist, colonists};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
+
+/// `organic` of wood, nothing else (a test's stock; the old probe's kilograms).
+fn wood(organic: f64) -> cubarium_voxel_colony::Stock {
+    cubarium_voxel_colony::Stock::bio(cubarium_voxel_colony::BioFood::Wood, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
 
 fn flat_world(w: u32, d: u32) -> World {
     let mut world = World::empty(VoxelConfig {
@@ -59,7 +64,7 @@ fn make_colonist_takes_a_standing_founder_body_once() {
     assert!(sim.make_colonist(ids[1]).is_err(), "a colonist already");
     let (c, job, carry, needs) = colonist(sim.fauna(), ids[1]).expect("its components");
     assert_eq!(c.colony, PLACEHOLDER_COLONY);
-    assert_eq!((job, carry, needs), (Job::Idle, Carry::default(), Needs::default()));
+    assert_eq!((job, carry, needs), (Job::idle(), Carry::default(), Needs::default()));
     assert_eq!(colonists(sim.fauna()).iter().map(|c| c.0).collect::<Vec<_>>(), vec![ids[1]]);
     assert!(colonist(sim.fauna(), ids[0]).is_none());
 }
@@ -102,9 +107,8 @@ fn save_load_step_round_trip_keeps_the_colonist() {
     {
         let fauna = sim.fauna_mut();
         let e = fauna.ecs().resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(ids[3]).unwrap();
-        let world = fauna.ecs_mut();
-        world.get_mut::<Carry>(e).unwrap().load = Some(Load { item: Item::Wood, kg: 1.5 });
-        world.get_mut::<Needs>(e).unwrap().hunger = 0.25;
+        fauna.ecs_mut().get_mut::<Needs>(e).unwrap().hunger = 0.25;
+        cubarium_voxel_colony::give_carry(fauna, ids[3], wood(1.5)).unwrap();
     }
     for _ in 0..10 {
         sim.step();
@@ -120,7 +124,7 @@ fn save_load_step_round_trip_keeps_the_colonist() {
     .expect("the save loads");
     let mut loaded = Sim::new(world, flora, fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     assert_eq!(colonist(loaded.fauna(), ids[3]), colonist(sim.fauna(), ids[3]));
-    assert_eq!(colonist(loaded.fauna(), ids[3]).unwrap().2.load, Some(Load { item: Item::Wood, kg: 1.5 }));
+    assert_eq!(colonist(loaded.fauna(), ids[3]).unwrap().2.load.map(|h| h.stock), Some(wood(1.5)));
     assert_eq!(loaded.fauna().save(), saved, "the loaded layer saves the same bytes");
     // (A loaded world does not step on byte-equal to the unsaved one even without colonists:
     // controller session state is not saved. So the step checks the colonist, not the bytes.)
@@ -129,11 +133,14 @@ fn save_load_step_round_trip_keeps_the_colonist() {
         loaded.step();
     }
     assert_eq!(pass(&mut loaded).colonists, 1, "the loaded world's pass reads it");
-    assert_eq!(colonist(loaded.fauna(), ids[3]), kept, "the no-op pass leaves its components");
+    // Colony P1 (§2.5): the needs follow the body each boundary; the rest is the pass's to keep.
+    let head = |c: Option<(cubarium_voxel_colony::Colonist, Job, Carry, Needs)>| c.map(|c| (c.0, c.1, c.2));
+    assert_eq!(head(colonist(loaded.fauna(), ids[3])), head(kept.clone()), "the idle pass leaves its components");
+    let stepped = colonist(loaded.fauna(), ids[3]);
     let again = Fauna::load(&loaded.fauna().save()).unwrap();
     let mut again = again;
     cubarium_voxel_colony::install(&mut again).unwrap();
-    assert_eq!(colonist(&again, ids[3]), kept, "and it saves and loads again after stepping");
+    assert_eq!(colonist(&again, ids[3]), stepped, "and it saves and loads again after stepping");
 }
 
 #[test]

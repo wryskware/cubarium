@@ -1,0 +1,112 @@
+[
+  {
+    "name": "dig across the seam",
+    "width": 512,
+    "kind": "dig",
+    "a": [
+      509,
+      40,
+      100
+    ],
+    "b": [
+      2,
+      40,
+      104
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_seam.json"
+  },
+  {
+    "name": "dig across the seam, dragged back",
+    "width": 512,
+    "kind": "dig",
+    "a": [
+      2,
+      40,
+      104
+    ],
+    "b": [
+      509,
+      40,
+      100
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_seam.json"
+  },
+  {
+    "name": "dig a slice on an elevated face",
+    "width": 512,
+    "kind": "dig",
+    "a": [
+      200,
+      72,
+      60
+    ],
+    "b": [
+      205,
+      72,
+      58
+    ],
+    "layer": "slice",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_elevated.json"
+  },
+  {
+    "name": "gather on a side face",
+    "width": 512,
+    "kind": "gather",
+    "a": [
+      130,
+      52,
+      20
+    ],
+    "b": [
+      130,
+      52,
+      24
+    ],
+    "layer": "slice",
+    "face": [
+      1,
+      0,
+      0
+    ],
+    "edit": "edit_designate_side.json"
+  },
+  {
+    "name": "fell by a click",
+    "width": 512,
+    "kind": "fell",
+    "a": [
+      77,
+      33,
+      41
+    ],
+    "b": [
+      77,
+      33,
+      41
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_click.json"
+  }
+]

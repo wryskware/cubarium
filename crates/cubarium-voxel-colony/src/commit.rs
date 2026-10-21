@@ -1,0 +1,667 @@
+//! **The Commit phase** (colony P1 §2.1.3–4, §2.10; Astra 1, 3, 4, 20): where every colony
+//! write lands, after the barrier and before the clock and the observers, on every schedule.
+//!
+//! [`commit`] runs once a tick (`TickPhase::Commit`, the sim's exclusive `sys_colony_commit`):
+//! 1. **This tick's requests** ([`crate::ops::ColonyRequests`]), in op-id order — which is
+//!    `(colonist, sequence)` order — in one animal-layer lane (`colony_lane`), so a feed reaches
+//!    a stomach. Wildlife has eaten, drunk and been spawned or despawned already: the colony
+//!    takes what is left (§2.3.4).
+//! 2. **The terrain flush**: when terrain ops wait and the world's tick has reached
+//!    `next_flush_tick`, the queue is walked in op-id order and each op checked; at most
+//!    `flush_max_cells` cells in at most `flush_max_chunks` edit chunks go into **one**
+//!    `World::apply_batch`; the rest wait. The next flush is a period later, on the tick clock.
+//!
+//! **The transaction rule.** Each op is checked — its colonist still stands and still holds the
+//! job generation it asked under; its cell in range and of the material it expects; no animal
+//! in a cell turning solid (deferred, then refused after `occupied_retry_s`); no standing water
+//! in a cell being filled — and then applied **whole**: the world write, the debit and the
+//! credit together, and **one** receipt. A refused op's stock goes back to its colonist's hands
+//! if it stands with room, else loose at the op's site. `apply_batch` reports only aggregate
+//! counts and skips cells out of range, so the checks are made here, before the batch, and what
+//! the world actually did is read off it around the batch (`ColonyLedger::world_delta`).
+//!
+//! **What a dug face held is kept** (§2.11, Astra 7). Before a removal is written, the cell's
+//! face is excavated (FLORA-TAKE's `excavate`, booked the plants' `colony_*_out` and the
+//! colony's `from_flora`): the parcel rides with the cells stock. A fill excavates the face it
+//! covers and hands that parcel back onto the new top face (`return_from_colony`, through
+//! `deposit_recycled`). Every face the flush makes is marked exposed, so the plants' lazy
+//! provisioning never seeds mineral on it: a fresh hole is bare.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bevy_ecs::prelude::{Entity, With};
+use bevy_ecs::world::World as EcsWorld;
+use cubarium_voxel::edit_log::chunk_of;
+use cubarium_voxel::{CellEdit, Material, World};
+use cubarium_voxel_fauna::ecs::{AnimalId, ColonyLane, Roster};
+use cubarium_voxel_fauna::{FaunaConfig, FaunaCore, SettlementConfig, TICK_HZ};
+use cubarium_voxel_flora::{Flora, Site, Taken};
+
+use crate::jobs::{self, Job};
+use crate::ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Outcome, Receipt, Reject, Request};
+use crate::stock::{Cell, Held, Stock};
+use crate::{Carry, Colonist, ColonyState};
+
+/// The colonists' bodies as the Commit sees them.
+pub trait CommitBodies {
+    /// Body `id`'s position (metres `[x, y, z]`) when it stands.
+    fn at(&self, id: u64) -> Option<[f64; 3]>;
+    /// Feed body `id` from colony stock (zero outside the lane).
+    fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken;
+    /// Whether a body's disc and height are in cell `c` (the flush's occupancy check; never
+    /// inside the lane, which carries no terrain op).
+    fn occupied(&self, _c: Cell, _v: f64, _ring_m: f64) -> bool {
+        false
+    }
+}
+
+impl CommitBodies for ColonyLane<'_, '_> {
+    fn at(&self, id: u64) -> Option<[f64; 3]> {
+        self.body(id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z])
+    }
+
+    fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken {
+        ColonyLane::feed(self, id, food, amount)
+    }
+}
+
+/// One body's box for the occupancy check: its disc and its height.
+#[derive(Clone, Copy, Debug)]
+struct Occupant {
+    #[allow(dead_code, reason = "named in the occupancy deferral's debug output")]
+    id: u64,
+    x: f64,
+    z: f64,
+    y0: f64,
+    y1: f64,
+    r: f64,
+}
+
+/// The roster after the barrier: positions, and boxes for the occupancy check.
+struct RosterBodies {
+    at: BTreeMap<u64, [f64; 3]>,
+    boxes: Vec<Occupant>,
+}
+
+impl CommitBodies for RosterBodies {
+    fn at(&self, id: u64) -> Option<[f64; 3]> {
+        self.at.get(&id).copied()
+    }
+
+    fn feed(&mut self, _id: u64, _food: cubarium_voxel_fauna::Food, _amount: Taken) -> Taken {
+        Taken::default()
+    }
+
+    fn occupied(&self, c: Cell, v: f64, ring_m: f64) -> bool {
+        occupied(&self.boxes, c, v, ring_m)
+    }
+}
+
+/// **What a commit arm works with**: the world, the plants, the colony's state, the colonists'
+/// carries and job generations (taken off their components for the Commit), their bodies, the
+/// config and the tick.
+pub struct CommitCx<'a> {
+    pub world: &'a mut World,
+    pub flora: &'a mut Flora,
+    pub state: &'a mut ColonyState,
+    pub carries: &'a mut BTreeMap<u64, Carry>,
+    pub generations: &'a BTreeMap<u64, u32>,
+    pub bodies: &'a mut dyn CommitBodies,
+    pub config: &'a FaunaConfig,
+    pub tick: u64,
+}
+
+impl CommitCx<'_> {
+    pub fn knobs(&self) -> &SettlementConfig {
+        &self.config.settlement
+    }
+
+    fn ring_m(&self) -> f64 {
+        let c = self.world.config();
+        f64::from(c.width) * c.voxel_m
+    }
+
+    /// Whether colonist `by` (when there is one) stands within reach of `at`.
+    pub fn in_reach(&self, by: Option<u64>, at: [f64; 3]) -> bool {
+        let Some(by) = by else { return true };
+        let Some(p) = self.bodies.at(by) else { return false };
+        let reach = self.knobs().reach_m;
+        let (dx, dz) = crate::route::wrapped(p[0], p[2], at[0], at[2], self.ring_m());
+        dx.hypot(dz) <= reach * 1.5 + 1e-9 && (p[1] - at[1]).abs() <= 2.0 * reach.max(0.25) + 1e-9
+    }
+
+    /// **`held` back to an owner**: colonist `by`'s hands when it stands with room (empty, or
+    /// the same kind: merged), else a loose item at `at` (the stock keeps its id).
+    pub fn give_back(&mut self, by: Option<u64>, held: Held, at: [f64; 3]) -> StockOwner {
+        if let Some(by) = by
+            && self.bodies.at(by).is_some()
+            && let Some(carry) = self.carries.get_mut(&by)
+        {
+            match carry.load.as_mut() {
+                None => {
+                    let id = held.id;
+                    carry.load = Some(held);
+                    return StockOwner::Carry(id);
+                }
+                Some(h) if h.stock.key() == held.stock.key() => {
+                    let id = h.id;
+                    h.stock.merge(held.stock).expect("one key");
+                    return StockOwner::Carry(id);
+                }
+                Some(_) => {}
+            }
+        }
+        let id = held.id;
+        self.state.put_loose(held, at);
+        StockOwner::Loose(id)
+    }
+
+    /// A new stock id.
+    pub fn new_id(&mut self) -> u64 {
+        self.state.ids.take()
+    }
+}
+
+/// Where [`CommitCx::give_back`] put a stock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StockOwner {
+    Carry(u64),
+    Loose(u64),
+}
+
+impl StockOwner {
+    pub fn id(self) -> u64 {
+        match self {
+            StockOwner::Carry(id) | StockOwner::Loose(id) => id,
+        }
+    }
+}
+
+/// **The colony's Commit** (module note) on the Sim's world `ecs` (the animal layer's), with the
+/// voxel world and the plants taken out of it for the call.
+pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
+    let Some(mut state) = ecs.remove_resource::<ColonyState>() else { return };
+    let requests = ecs.get_resource_mut::<ColonyRequests>().map(|mut r| std::mem::take(&mut r.0)).unwrap_or_default();
+    let tick = world.tick();
+    let flush_due = !state.pending.queue.is_empty() && tick >= state.pending.next_flush_tick;
+    let mut pass = CommitPass { runs: ecs.get_resource::<CommitPass>().map_or(0, |p| p.runs) + 1, ..CommitPass::default() };
+    if requests.is_empty() && !flush_due {
+        pass.backlog = state.pending.queue.len() as u32;
+        ecs.insert_resource(state);
+        ecs.insert_resource(pass);
+        crate::marks::publish(ecs, world.config().voxel_m);
+        return;
+    }
+    let config = *ecs.resource::<FaunaCore>().config();
+    // The colonists' carries and generations, off their components for the Commit.
+    let mut entities: BTreeMap<u64, Entity> = BTreeMap::new();
+    let mut carries: BTreeMap<u64, Carry> = BTreeMap::new();
+    let mut generations: BTreeMap<u64, u32> = BTreeMap::new();
+    {
+        let mut q = ecs.query_filtered::<(Entity, &AnimalId, &Job, &mut Carry), With<Colonist>>();
+        for (e, id, job, mut carry) in q.iter_mut(ecs) {
+            entities.insert(id.0, e);
+            generations.insert(id.0, job.generation);
+            carries.insert(id.0, std::mem::take(&mut *carry));
+        }
+    }
+    if !requests.is_empty() {
+        cubarium_voxel_fauna::ecs::colony_lane(ecs, |lane| {
+            let mut cx = CommitCx { world, flora, state: &mut state, carries: &mut carries, generations: &generations, bodies: lane, config: &config, tick };
+            for id in requests {
+                commit_one(&mut cx, id, &mut pass);
+            }
+        });
+    }
+    if flush_due {
+        let mut bodies = roster_bodies(ecs, &config);
+        let mut cx = CommitCx { world, flora, state: &mut state, carries: &mut carries, generations: &generations, bodies: &mut bodies, config: &config, tick };
+        flush(&mut cx, &mut pass);
+    }
+    for (id, carry) in carries {
+        if let Some(&e) = entities.get(&id)
+            && let Some(mut c) = ecs.get_mut::<Carry>(e)
+        {
+            *c = carry;
+        }
+    }
+    pass.backlog = state.pending.queue.len() as u32;
+    ecs.insert_resource(state);
+    ecs.insert_resource(pass);
+    crate::marks::publish(ecs, world.config().voxel_m);
+}
+
+/// The roster's bodies, after the barrier: positions and boxes.
+fn roster_bodies(ecs: &EcsWorld, config: &FaunaConfig) -> RosterBodies {
+    let animals = ecs.resource::<Roster>().animals();
+    let mut at = BTreeMap::new();
+    let mut boxes = Vec::with_capacity(animals.len());
+    for a in animals {
+        at.insert(a.id, [a.pose.x, a.pose.y_m, a.pose.z]);
+        if let Some(b) = cubarium_voxel_fauna::body_of(config, a) {
+            boxes.push(Occupant { id: a.id, x: a.pose.x, z: a.pose.z, y0: a.pose.y_m, y1: a.pose.y_m + b.height_m, r: b.footprint_radius() });
+        }
+    }
+    RosterBodies { at, boxes }
+}
+
+/// The checks every op shares: its colonist stands and holds its generation.
+fn claimant_ok(cx: &CommitCx<'_>, op: &Op) -> Result<(), Reject> {
+    let Some(c) = op.colonist else { return Ok(()) };
+    if cx.bodies.at(c).is_none() {
+        return Err(Reject::ClaimantGone);
+    }
+    if cx.generations.get(&c) != Some(&op.generation) {
+        return Err(Reject::StaleJob);
+    }
+    Ok(())
+}
+
+/// **Settle `op`** with `outcome`: a refused op's stock back to an owner; one receipt.
+pub(crate) fn settle(state_cx: &mut CommitCx<'_>, mut op: Op, outcome: Outcome) {
+    if let (Outcome::Rejected(_), Some(held)) = (outcome, op.stock.take()) {
+        state_cx.give_back(op.colonist, held, op.at);
+    }
+    debug_assert!(op.stock.is_none() || matches!(outcome, Outcome::Rejected(_)), "a committed op left its stock");
+    if let Some(held) = op.stock.take() {
+        // A committed arm that left stock behind: it returns, nothing is lost.
+        state_cx.give_back(op.colonist, held, op.at);
+    }
+    state_cx.state.receipts.0.insert(op.id, Receipt { op: op.id, colonist: op.colonist, tick: state_cx.tick, outcome });
+}
+
+/// One non-terrain op: checked, applied whole or refused, its receipt written.
+fn commit_one(cx: &mut CommitCx<'_>, id: OpId, pass: &mut CommitPass) {
+    let Some(mut op) = cx.state.ops.0.remove(&id) else { return };
+    let outcome = match claimant_ok(cx, &op) {
+        Err(why) => Outcome::Rejected(why),
+        Ok(()) => dispatch(cx, &mut op),
+    };
+    match outcome {
+        Outcome::Committed(_) => pass.committed += 1,
+        Outcome::Rejected(_) => pass.rejected += 1,
+    }
+    settle(cx, op, outcome);
+}
+
+/// **The dispatcher**: one arm per [`Request`] variant. CONTRACT implements the stock moves
+/// (`SetDown`, `StoreIn`, `StoreOut`, `Feed`, `Supply`; the generic `Cell` op is the flush's);
+/// the rest are their job slices' (`jobs::<kind>::commit_*`).
+fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
+    match op.request.clone() {
+        Request::Take { .. } => jobs::gather::commit_take(cx, op),
+        Request::Fell { .. } => jobs::fell::commit_fell(cx, op),
+        Request::Butcher { .. } => jobs::butcher::commit_butcher(cx, op),
+        Request::Dig { .. } => jobs::dig::commit_dig(cx, op),
+        Request::Dump { .. } => jobs::dig::commit_dump(cx, op),
+        Request::Build { .. } => jobs::build::commit_build(cx, op),
+        Request::Return { .. } => jobs::dig::commit_return(cx, op),
+        Request::SetDown => set_down(cx, op),
+        Request::StoreIn { store } => store_in(cx, op, store),
+        Request::StoreOut { store, key, want } => store_out(cx, op, store, key, want),
+        Request::Feed { store, key } => feed(cx, op, store, key),
+        Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
+        // A cell op commits only in the flush.
+        Request::Cell { .. } => Outcome::Rejected(Reject::Unsupported),
+    }
+}
+
+fn set_down(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
+    let Some(held) = op.stock.take() else { return Outcome::Rejected(Reject::WrongStock) };
+    let taken = held.stock.taken(cx.flora.config());
+    let id = held.id;
+    cx.state.put_loose(held, op.at);
+    Outcome::Committed(Amounts { taken, stock: Some(id), ..Amounts::default() })
+}
+
+fn store_in(cx: &mut CommitCx<'_>, op: &mut Op, store: u64) -> Outcome {
+    let Some(at) = cx.state.stores.get(store).map(|s| s.at) else { return Outcome::Rejected(Reject::TargetGone) };
+    if !cx.in_reach(op.colonist, at) {
+        return Outcome::Rejected(Reject::OutOfReach);
+    }
+    let Some(held) = op.stock.as_ref() else { return Outcome::Rejected(Reject::WrongStock) };
+    let units = cx.knobs().units;
+    let items = held.stock.items(&units);
+    let room = crate::assign::store_room(cx.state, store, op.colonist, &units);
+    if items > room + 1e-9 {
+        return Outcome::Rejected(Reject::NoRoom);
+    }
+    let held = op.stock.take().expect("checked");
+    let taken = held.stock.taken(cx.flora.config());
+    let s = cx.state.stores.get_mut(store).expect("checked");
+    let key = held.stock.key();
+    let lot = match s.lots.binary_search_by_key(&key, |h| h.stock.key()) {
+        Ok(k) => {
+            s.lots[k].stock.merge(held.stock).expect("one key");
+            s.lots[k].id
+        }
+        Err(k) => {
+            let id = held.id;
+            s.lots.insert(k, held);
+            id
+        }
+    };
+    if let Some(c) = op.colonist {
+        cx.state.reservations.0.remove(&c);
+    }
+    Outcome::Committed(Amounts { taken, stock: Some(lot), ..Amounts::default() })
+}
+
+fn store_out(cx: &mut CommitCx<'_>, op: &mut Op, store: u64, key: crate::stock::LotKey, want: f64) -> Outcome {
+    let Some(s) = cx.state.stores.get(store) else { return Outcome::Rejected(Reject::TargetGone) };
+    let at = s.at;
+    if s.lot(key).is_none() {
+        return Outcome::Rejected(Reject::TargetGone);
+    }
+    if !cx.in_reach(op.colonist, at) {
+        return Outcome::Rejected(Reject::OutOfReach);
+    }
+    let Some(by) = op.colonist else { return Outcome::Rejected(Reject::ClaimantGone) };
+    if cx.carries.get(&by).and_then(|c| c.load.as_ref()).is_some_and(|h| h.stock.key() != key) {
+        return Outcome::Rejected(Reject::NoRoom);
+    }
+    let new_id = cx.state.ids.take();
+    let s = cx.state.stores.get_mut(store).expect("checked");
+    let k = s.lots.binary_search_by_key(&key, |h| h.stock.key()).expect("checked");
+    let Some(part) = s.lots[k].stock.split(want) else { return Outcome::Rejected(Reject::WrongStock) };
+    if s.lots[k].stock.is_empty() {
+        s.lots.remove(k);
+    }
+    let taken = part.taken(cx.flora.config());
+    let owner = cx.give_back(Some(by), Held { id: new_id, stock: part }, op.at);
+    Outcome::Committed(Amounts { taken, stock: Some(owner.id()), ..Amounts::default() })
+}
+
+fn feed(cx: &mut CommitCx<'_>, op: &mut Op, store: u64, key: crate::stock::LotKey) -> Outcome {
+    let Some(by) = op.colonist else { return Outcome::Rejected(Reject::ClaimantGone) };
+    let Some(s) = cx.state.stores.get(store) else { return Outcome::Rejected(Reject::TargetGone) };
+    let at = s.at;
+    let Some(lot) = s.lot(key) else { return Outcome::Rejected(Reject::NotFood) };
+    if !cx.in_reach(Some(by), at) {
+        return Outcome::Rejected(Reject::OutOfReach);
+    }
+    // The lot's class lots, in order: a bio lot is one; a meal its parts.
+    let parts: Vec<(usize, crate::stock::BioFood, Taken)> = match &lot.stock {
+        Stock::Bio { food, amount } => vec![(0, *food, *amount)],
+        Stock::Meal { parts, .. } => parts.iter().enumerate().map(|(i, l)| (i, l.food, l.amount)).collect(),
+        _ => Vec::new(),
+    };
+    if parts.iter().all(|(_, f, _)| f.gut().is_none()) {
+        return Outcome::Rejected(Reject::NotFood);
+    }
+    let mut took = Taken::default();
+    let mut eaten: Vec<(usize, Taken)> = Vec::new();
+    for (i, food, amount) in parts {
+        let Some(gut) = food.gut() else { continue };
+        let t = cx.bodies.feed(by, gut, amount);
+        if t.organic > 0.0 || t.mineral > 0.0 || t.energy > 0.0 {
+            took.organic += t.organic;
+            took.mineral += t.mineral;
+            took.energy += t.energy;
+            eaten.push((i, t));
+        }
+    }
+    if eaten.is_empty() {
+        return Outcome::Rejected(Reject::NoRoom);
+    }
+    // The lot less exactly what the stomach took (the fauna books the same numbers).
+    let sub = |a: &mut Taken, t: Taken| {
+        a.organic = (a.organic - t.organic).max(0.0);
+        a.mineral = (a.mineral - t.mineral).max(0.0);
+        a.energy = (a.energy - t.energy).max(0.0);
+    };
+    let s = cx.state.stores.get_mut(store).expect("checked");
+    let k = s.lots.binary_search_by_key(&key, |h| h.stock.key()).expect("checked");
+    match &mut s.lots[k].stock {
+        Stock::Bio { amount, .. } => sub(amount, eaten[0].1),
+        Stock::Meal { parts, .. } => {
+            for (i, t) in &eaten {
+                sub(&mut parts[*i].amount, *t);
+            }
+        }
+        _ => {}
+    }
+    if s.lots[k].stock.is_empty() {
+        s.lots.remove(k);
+    }
+    cx.state.ledger.eaten(took);
+    Outcome::Committed(Amounts { taken: took, ..Amounts::default() })
+}
+
+fn supply(cx: &mut CommitCx<'_>, op: &mut Op, blueprint: u64, cell: Cell) -> Outcome {
+    let v = cx.world.config().voxel_m;
+    let at = [(f64::from(cell[0]) + 0.5) * v, f64::from(cell[1]) * v, (f64::from(cell[2]) + 0.5) * v];
+    let Some(b) = cx.state.buildings.get(blueprint) else { return Outcome::Rejected(Reject::TargetGone) };
+    let Some(c) = b.cell(cell) else { return Outcome::Rejected(Reject::TargetGone) };
+    if c.built {
+        return Outcome::Rejected(Reject::TargetGone);
+    }
+    let Some(held) = op.stock.as_ref() else { return Outcome::Rejected(Reject::WrongStock) };
+    if c.need.is_some_and(|(key, _)| key != held.stock.key()) || c.stock.as_ref().is_some_and(|h| h.stock.key() != held.stock.key()) {
+        return Outcome::Rejected(Reject::WrongStock);
+    }
+    if !cx.in_reach(op.colonist, at) {
+        return Outcome::Rejected(Reject::OutOfReach);
+    }
+    let held = op.stock.take().expect("checked");
+    let taken = held.stock.taken(cx.flora.config());
+    let c = cx.state.buildings.get_mut(blueprint).and_then(|b| b.cell_mut(cell)).expect("checked");
+    let id = match c.stock.as_mut() {
+        Some(h) => {
+            h.stock.merge(held.stock).expect("one key");
+            h.id
+        }
+        None => {
+            let id = held.id;
+            c.stock = Some(held);
+            id
+        }
+    };
+    Outcome::Committed(Amounts { taken, stock: Some(id), ..Amounts::default() })
+}
+
+// ------------------------------------------------------------------ the terrain flush
+
+/// One terrain op accepted into this flush.
+struct Accepted {
+    op: Op,
+    cell: Cell,
+    expect: Material,
+    to: Material,
+}
+
+/// Whether an animal's disc and height are in cell `c` (x wrapping round a ring `ring_m`).
+/// (A colonist in a door cell will not block the door: the door material and its passage
+/// predicate are MAT-BUILT's and DOOR-ROUTE's; until they land every body blocks.)
+fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64) -> bool {
+    let (y0, y1) = (f64::from(c[1]) * v, f64::from(c[1] + 1) * v);
+    let (cx, cz) = ((f64::from(c[0]) + 0.5) * v, (f64::from(c[2]) + 0.5) * v);
+    boxes.iter().any(|b| {
+        if !(b.y0 < y1 && b.y1 > y0) {
+            return false;
+        }
+        let (dx, dz) = crate::route::wrapped(cx, cz, b.x, b.z, ring_m);
+        let (qx, qz) = ((dx.abs() - 0.5 * v).max(0.0), (dz.abs() - 0.5 * v).max(0.0));
+        qx.hypot(qz) < b.r
+    })
+}
+
+/// **The terrain flush** (module note).
+fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
+    let knobs = *cx.knobs();
+    let wc = cx.world.config().clone();
+    let (v, ring_m) = (wc.voxel_m, f64::from(wc.width) * wc.voxel_m);
+    let retry = SettlementConfig::ticks(knobs.occupied_retry_s, TICK_HZ);
+    let queue = cx.state.pending.queue.clone();
+    let mut accepted: Vec<Accepted> = Vec::new();
+    let mut refused: Vec<(Op, Reject)> = Vec::new();
+    let mut chunks: BTreeSet<u32> = BTreeSet::new();
+    for id in queue {
+        if accepted.len() as u32 >= knobs.flush_max_cells.max(1) {
+            break;
+        }
+        let Some(op) = cx.state.ops.0.get(&id).cloned() else { continue };
+        let Request::Cell { cell, expect, to } = op.request.clone() else {
+            // A job slice's terrain op (dig, dump, build): its own arm, at the flush.
+            let mut op = cx.state.ops.0.remove(&id).expect("listed");
+            cx.state.pending.dequeue(id);
+            let outcome = match claimant_ok(cx, &op) {
+                Err(why) => Outcome::Rejected(why),
+                Ok(()) => dispatch(cx, &mut op),
+            };
+            match outcome {
+                Outcome::Committed(_) => pass.committed += 1,
+                Outcome::Rejected(_) => pass.rejected += 1,
+            }
+            settle(cx, op, outcome);
+            continue;
+        };
+        let refuse = |why| Some(why);
+        let mut why = claimant_ok(cx, &op).err();
+        if why.is_none() && (cell[1] >= wc.height || cell[2] >= wc.depth || cell[0] >= wc.width) {
+            why = refuse(Reject::OutOfRange);
+        }
+        if why.is_none() && cx.world.view().material_at(i64::from(cell[0]), cell[1], cell[2]) != expect {
+            why = refuse(Reject::MaterialChanged);
+        }
+        if why.is_none() && to.is_solid() && cx.world.view().free_at(i64::from(cell[0]), cell[1], cell[2]) > 0.0 {
+            why = refuse(Reject::Flooded);
+        }
+        if why.is_none() && to.is_solid() && !op.stock.as_ref().is_some_and(|h| h.stock.cell_count().is_some_and(|(m, n)| m == to && n >= 1)) {
+            why = refuse(Reject::WrongStock);
+        }
+        if let Some(why) = why {
+            let op = cx.state.ops.0.remove(&id).expect("listed");
+            cx.state.pending.dequeue(id);
+            refused.push((op, why));
+            continue;
+        }
+        let chunk = chunk_of(&wc, wc.index(i64::from(cell[0]), cell[1], cell[2]));
+        if !chunks.contains(&chunk) && chunks.len() as u32 >= knobs.flush_max_chunks.max(1) {
+            continue;
+        }
+        // An animal in a cell turning solid: wait, then refuse.
+        if to.is_solid() && cx.bodies.occupied(cell, v, ring_m) {
+            let op = cx.state.ops.0.get_mut(&id).expect("listed");
+            let since = *op.deferred_since.get_or_insert(cx.tick);
+            if cx.tick.saturating_sub(since) >= retry {
+                let op = cx.state.ops.0.remove(&id).expect("listed");
+                cx.state.pending.dequeue(id);
+                refused.push((op, Reject::Occupied));
+            } else {
+                pass.deferred += 1;
+            }
+            continue;
+        }
+        chunks.insert(chunk);
+        let op = cx.state.ops.0.remove(&id).expect("listed");
+        cx.state.pending.dequeue(id);
+        accepted.push(Accepted { op, cell, expect, to });
+    }
+    for (op, why) in refused {
+        pass.rejected += 1;
+        settle(cx, op, Outcome::Rejected(why));
+    }
+    cx.state.pending.next_flush_tick = cx.tick + knobs.edit_period_ticks(TICK_HZ);
+    pass.flushed = true;
+    if accepted.is_empty() {
+        return;
+    }
+    pass.chunks = chunks.len() as u32;
+    pass.cells = accepted.len() as u32;
+    // Before the write: each removal's face excavated (its parcel rides with the cells); each
+    // fill's covered face excavated (handed back onto the new top after).
+    let site = |c: Cell| Site { x: c[0], y: c[1], z: c[2] };
+    let mut parcels: Vec<Option<cubarium_voxel_flora::DugParcel>> = Vec::with_capacity(accepted.len());
+    let mut covered: Vec<Option<(Site, cubarium_voxel_flora::DugParcel)>> = Vec::with_capacity(accepted.len());
+    for a in &accepted {
+        let p = a.expect.is_solid().then(|| cx.flora.excavate(site(a.cell)));
+        let below = (a.to.is_solid() && a.cell[1] > 0).then(|| [a.cell[0], a.cell[1] - 1, a.cell[2]]);
+        let c = below.filter(|b| cx.world.view().material_at(i64::from(b[0]), b[1], b[2]).is_solid()).map(|b| (site(b), cx.flora.excavate(site(b))));
+        for got in p.iter().chain(c.as_ref().map(|(_, p)| p)) {
+            cx.state.ledger.from_flora(got.total(cx.flora.config()));
+        }
+        parcels.push(p);
+        covered.push(c);
+    }
+    // The write, and what the world shows changed.
+    let before: Vec<Material> = accepted.iter().map(|a| cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1], a.cell[2])).collect();
+    let edits: Vec<CellEdit> = accepted.iter().map(|a| CellEdit { x: i64::from(a.cell[0]), y: a.cell[1], z: a.cell[2], material: a.to }).collect();
+    cx.world.apply_batch(&edits);
+    let mut exposed: Vec<Site> = Vec::new();
+    for (a, was) in accepted.iter().zip(&before) {
+        let now = cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1], a.cell[2]);
+        if now != *was {
+            cx.state.ledger.world_delta[*was as usize] -= 1;
+            cx.state.ledger.world_delta[now as usize] += 1;
+        }
+        let air_above = a.cell[1] + 1 >= wc.height || !cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1] + 1, a.cell[2]).is_solid();
+        if a.to.is_solid() && air_above {
+            exposed.push(site(a.cell));
+        }
+        if !a.to.is_solid() && a.cell[1] > 0 && cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1] - 1, a.cell[2]).is_solid() {
+            exposed.push(site([a.cell[0], a.cell[1] - 1, a.cell[2]]));
+        }
+    }
+    exposed.sort();
+    exposed.dedup();
+    cx.flora.expose(&exposed);
+    // The debits and credits, and one receipt each.
+    for ((a, parcel), cover) in accepted.into_iter().zip(parcels).zip(covered) {
+        let Accepted { mut op, cell, expect, to } = a;
+        let at = [(f64::from(cell[0]) + 0.5) * v, (f64::from(cell[1]) + 1.0) * v, (f64::from(cell[2]) + 0.5) * v];
+        let mut amounts = Amounts::default();
+        if to.is_solid() {
+            let held = op.stock.as_mut().expect("checked");
+            let one = held.stock.split(1.0).expect("checked: a cell of it");
+            if held.stock.is_empty() {
+                op.stock = None;
+            }
+            amounts.taken = one.taken(cx.flora.config());
+            // A placed cell's parcels (none in a plain cell) go back to the plants on its top.
+            if let Stock::Cells { parcels, .. } = one {
+                for p in parcels {
+                    hand_back(cx, &mut op, site(cell), p);
+                }
+            }
+            cx.state.ledger.cells_to_world[to as usize] += 1;
+            amounts.cells -= 1;
+        }
+        if let Some((_, p)) = cover {
+            // The covered face's life, onto the new top face.
+            hand_back(cx, &mut op, site(cell), p);
+        }
+        if expect.is_solid() {
+            let parcels: Vec<_> = parcel.into_iter().filter(|p| *p != cubarium_voxel_flora::DugParcel::default()).collect();
+            let stock = Stock::Cells { material: expect, count: 1, parcels };
+            amounts.taken = stock.taken(cx.flora.config());
+            let id = cx.new_id();
+            let owner = cx.give_back(op.colonist, Held { id, stock }, at);
+            cx.state.ledger.cells_from_world[expect as usize] += 1;
+            amounts.cells += 1;
+            amounts.stock = Some(owner.id());
+        }
+        pass.committed += 1;
+        settle(cx, op, Outcome::Committed(amounts));
+    }
+}
+
+/// `parcel` handed back to the plants at `site` (`return_from_colony`, booked `to_flora`); a
+/// refused one stays colony stock, loose on the site.
+fn hand_back(cx: &mut CommitCx<'_>, op: &mut Op, site: Site, parcel: cubarium_voxel_flora::DugParcel) {
+    if parcel == cubarium_voxel_flora::DugParcel::default() {
+        return;
+    }
+    let total = parcel.total(cx.flora.config());
+    match cx.flora.return_from_colony(site, parcel) {
+        Ok(()) => cx.state.ledger.to_flora(total),
+        Err(parcel) => {
+            let v = cx.world.config().voxel_m;
+            let id = cx.new_id();
+            let stock = Stock::Cells { material: Material::Soil, count: 0, parcels: vec![parcel] };
+            cx.state.put_loose(Held { id, stock }, [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v]);
+            let _ = op;
+        }
+    }
+}
+

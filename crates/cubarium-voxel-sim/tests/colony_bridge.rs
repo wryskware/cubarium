@@ -1,5 +1,6 @@
 //! COLONY-BRIDGE: the colony boundary's write bridge and its one scheduling point (Astra's
-//! Phase C review R1 and R2, tests 4 and 5), through the probe jobs.
+//! Phase C review R1 and R2, tests 4 and 5), through the walk probe and the haul job (colony P1
+//! CONTRACT: haul replaced the probe `Take`; a taker here hauls to a store across the ring).
 //!
 //! The rules under test, from the brief and the review, not from today's output:
 //! - a job's held action is the act's input **in the same tick**, on every driver (chained,
@@ -17,7 +18,7 @@
 
 use bevy_ecs::prelude::Component;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{claims, colonist, items, place_item, ColonyPass, Item, Job, Load, Target};
+use cubarium_voxel_colony::{claims, colonist, items, place_item, place_store, BioFood, ColonyPass, Dest, Job, JobKind, Stock, Target};
 use cubarium_voxel_fauna::ecs::{AnimalId, IdIndex};
 use cubarium_voxel_fauna::{Actions, Animal, Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Flora, FloraConfig};
@@ -70,6 +71,27 @@ fn sim_of(world: World, fauna: Fauna, threads: usize, overlap: bool, mode: Sched
     let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), fauna, SimConfig { threads, overlap, water_every: 1 }, None);
     sim.set_mode(mode);
     sim
+}
+
+/// `organic` of `food`, nothing else (a test's stock; the old probe's kilograms).
+fn bio(food: BioFood, organic: f64) -> Stock {
+    Stock::bio(food, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 })
+}
+
+/// The store a taker hauls to: column (26, 10), across the ring from the bodies, roomy.
+fn far_store(sim: &mut Sim) -> u64 {
+    let (x, z) = centre(26, 10);
+    place_store(sim.fauna_mut(), [x, 0.75, z], VOXEL_M, 1000.0).unwrap()
+}
+
+/// What the old probe `Take` became: haul `item` to `store`.
+fn take(store: u64, item: u64) -> Job {
+    Job::haul(item, Dest::Store(store))
+}
+
+/// What colony stores hold of everything, summed.
+fn stored(sim: &Sim) -> f64 {
+    cubarium_voxel_colony::state(sim.fauna()).stores.0.iter().flat_map(|s| s.lots.iter()).map(|h| h.stock.qty()).sum()
 }
 
 fn body(sim: &Sim, id: u64) -> Option<Animal> {
@@ -130,7 +152,7 @@ fn the_walk_probe_moves_its_colonist_in_the_same_tick_on_every_driver() {
         let (walker, bystander) = (ids[0], ids[1]);
         sim.make_colonist(walker).unwrap();
         sim.make_colonist(bystander).unwrap();
-        sim.set_colonist_job(walker, Job::WalkTo { x: target.0, z: target.1 }).unwrap();
+        sim.set_colonist_job(walker, Job::walk_to(target.0, target.1)).unwrap();
         let start = body(&sim, walker).unwrap();
         let still = body(&sim, bystander).unwrap();
         assert_eq!(start.founder_state.held, Actions::REST, "fixture: no controller holds an action");
@@ -154,7 +176,7 @@ fn the_walk_probe_moves_its_colonist_in_the_same_tick_on_every_driver() {
         let mut arrived = false;
         for _ in 0..1500 {
             sim.step();
-            if colonist(sim.fauna(), walker).unwrap().1 == Job::Idle {
+            if colonist(sim.fauna(), walker).unwrap().1.kind == JobKind::Idle {
                 arrived = true;
                 break;
             }
@@ -178,14 +200,15 @@ fn a_world_with_probe_jobs_is_the_same_at_one_thread_and_four() {
             for &id in &ids {
                 sim.make_colonist(id).unwrap();
             }
-            let item = place_item(sim.fauna_mut(), Load { item: Item::Wood, kg: 1.75 }, [2.0, 0.75, 1.6]).unwrap();
-            sim.set_colonist_job(ids[0], Job::Take { item }).unwrap();
-            sim.set_colonist_job(ids[1], Job::Take { item }).unwrap();
-            sim.set_colonist_job(ids[2], Job::WalkTo { x: 25, z: 9 }).unwrap();
+            let item = place_item(sim.fauna_mut(), bio(BioFood::Wood, 1.75), [2.0, 0.75, 1.6]).unwrap();
+            let store = far_store(&mut sim);
+            sim.set_colonist_job(ids[0], take(store, item)).unwrap();
+            sim.set_colonist_job(ids[1], take(store, item)).unwrap();
+            sim.set_colonist_job(ids[2], Job::walk_to(25, 9)).unwrap();
             let mut trace = Vec::new();
             for _ in 0..120 {
                 sim.step();
-                trace.push((format!("{:?}", sim.fauna().view().animals), items(sim.fauna()), claims(sim.fauna())));
+                trace.push((format!("{:?}", sim.fauna().view().animals), cubarium_voxel_colony::state(sim.fauna())));
             }
             (trace, sim.fauna().save())
         };
@@ -205,8 +228,9 @@ fn a_world_with_probe_jobs_is_the_same_at_one_thread_and_four() {
 fn ready_to_take(sim: &mut Sim, id: u64) -> u64 {
     sim.make_colonist(id).unwrap();
     let a = body(sim, id).unwrap();
-    let item = place_item(sim.fauna_mut(), Load { item: Item::Stone, kg: 3.0 }, [a.pose.x, a.pose.y_m, a.pose.z]).unwrap();
-    sim.set_colonist_job(id, Job::Take { item }).unwrap();
+    let item = place_item(sim.fauna_mut(), bio(BioFood::Wood, 3.0), [a.pose.x, a.pose.y_m, a.pose.z]).unwrap();
+    let store = far_store(sim);
+    sim.set_colonist_job(id, take(store, item)).unwrap();
     item
 }
 
@@ -231,7 +255,7 @@ fn a_body_unlisted_by_the_terrain_takes_no_job() {
                 sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(site.x), y: site.y, z: site.z, material: Material::Air });
             }
             sim.step();
-            let loose = items(sim.fauna()).iter().any(|i| i.id == item);
+            let loose = items(sim.fauna()).iter().any(|i| i.stock.id == item);
             if dig {
                 assert!(body(&sim, id).is_none(), "{label}: fixture: the terrain removed the body this tick");
                 assert!(loose, "{label}: the removed body took no item");
@@ -239,7 +263,7 @@ fn a_body_unlisted_by_the_terrain_takes_no_job() {
                 assert_eq!((pass(&mut sim).colonists, pass(&mut sim).eligible), (1, 0), "{label}: read, not eligible");
             } else {
                 assert!(!loose, "{label}: control: a standing colonist takes the item under it");
-                assert_eq!(colonist(sim.fauna(), id).unwrap().2.load, Some(Load { item: Item::Stone, kg: 3.0 }));
+                assert_eq!(colonist(sim.fauna(), id).unwrap().2.load.map(|h| h.stock), Some(bio(BioFood::Wood, 3.0)));
             }
         }
     }
@@ -262,7 +286,7 @@ fn an_anchored_body_takes_no_job() {
         let held = ready_to_take(&mut sim, ids[0]);
         let free = ready_to_take(&mut sim, ids[1]);
         sim.step();
-        let loose: Vec<u64> = items(sim.fauna()).iter().map(|i| i.id).collect();
+        let loose: Vec<u64> = items(sim.fauna()).iter().map(|i| i.stock.id).collect();
         assert!(loose.contains(&held), "{label}: the anchored colonist took no item");
         assert!(!loose.contains(&free), "{label}: the free one took its");
         assert!(claims(sim.fauna()).iter().all(|&(_, by)| by != ids[0]), "{label}: the anchored one claimed nothing");
@@ -272,11 +296,11 @@ fn an_anchored_body_takes_no_job() {
 
 // ------------------------------------------------------------------ one stock, two takers
 
-/// Total loose and carried mass of `item` kind, kg.
+/// Total loose, carried and stored quantity (one kind in these tests).
 fn mass(sim: &Sim, ids: &[u64]) -> f64 {
-    let loose: f64 = items(sim.fauna()).iter().map(|i| i.load.kg).sum();
-    let carried: f64 = ids.iter().filter_map(|&id| colonist(sim.fauna(), id)).filter_map(|c| c.2.load.map(|l| l.kg)).sum();
-    loose + carried
+    let loose: f64 = items(sim.fauna()).iter().map(|i| i.stock.stock.qty()).sum();
+    let carried: f64 = ids.iter().filter_map(|&id| colonist(sim.fauna(), id)).filter_map(|c| c.2.load.map(|h| h.stock.qty())).sum();
+    loose + carried + stored(sim)
 }
 
 /// **Two colonists after one item**: the lower id wins, the other's job ends with empty hands,
@@ -303,18 +327,19 @@ fn two_colonists_after_one_item_give_the_lower_id_and_conserve_its_mass() {
                 // Out of reach of both, nearer the higher id.
                 (b.pose.x + 6.0 * VOXEL_M, b.pose.z + 4.0 * VOXEL_M)
             };
-            let item = place_item(sim.fauna_mut(), Load { item: Item::Fruit, kg }, [x, a.pose.y_m, z]).unwrap();
-            sim.set_colonist_job(high, Job::Take { item }).unwrap();
-            sim.set_colonist_job(low, Job::Take { item }).unwrap();
+            let item = place_item(sim.fauna_mut(), bio(BioFood::Fruit, kg), [x, a.pose.y_m, z]).unwrap();
+            let store = far_store(&mut sim);
+            sim.set_colonist_job(high, take(store, item)).unwrap();
+            sim.set_colonist_job(low, take(store, item)).unwrap();
             let total = mass(&sim, &ids);
             assert_eq!(total, kg);
 
             sim.step();
-            assert_eq!(colonist(sim.fauna(), high).unwrap().1, Job::Idle, "{label}: the higher id lost and is idle");
+            assert_eq!(colonist(sim.fauna(), high).unwrap().1.kind, JobKind::Idle, "{label}: the higher id lost and is idle");
             assert_eq!(colonist(sim.fauna(), high).unwrap().2.load, None, "{label}: with empty hands");
             assert_eq!(pass(&mut sim).lost, 1, "{label}: one claim refused");
             if near {
-                assert_eq!(colonist(sim.fauna(), low).unwrap().2.load, Some(Load { item: Item::Fruit, kg }), "{label}: the lower id took it");
+                assert_eq!(colonist(sim.fauna(), low).unwrap().2.load.map(|h| h.stock), Some(bio(BioFood::Fruit, kg)), "{label}: the lower id took it");
                 assert!(claims(sim.fauna()).is_empty(), "{label}: the claim went with the item");
             } else {
                 assert_eq!(claims(sim.fauna()), vec![(Target::Item(item), low)], "{label}: the lower id holds the claim");
@@ -362,11 +387,12 @@ fn the_colonists_query_order_does_not_change_the_world() {
                 sim.make_colonist(id).unwrap();
             }
             let a = body(&sim, ids[1]).unwrap();
-            let item = place_item(sim.fauna_mut(), Load { item: Item::Meat, kg: 0.7 }, [a.pose.x + 0.1, a.pose.y_m, a.pose.z]).unwrap();
+            let item = place_item(sim.fauna_mut(), bio(BioFood::Meat, 0.7), [a.pose.x + 0.1, a.pose.y_m, a.pose.z]).unwrap();
+            let store = far_store(&mut sim);
             for &id in &ids[..3] {
-                sim.set_colonist_job(id, Job::Take { item }).unwrap();
+                sim.set_colonist_job(id, take(store, item)).unwrap();
             }
-            sim.set_colonist_job(ids[3], Job::WalkTo { x: 28, z: 10 }).unwrap();
+            sim.set_colonist_job(ids[3], Job::walk_to(28, 10)).unwrap();
             if shuffle {
                 // The lowest id's entity to the end (a swap-remove brings the last forward):
                 // a higher-id taker now comes first in the query.
@@ -379,18 +405,18 @@ fn the_colonists_query_order_does_not_change_the_world() {
             for _ in 0..60 {
                 sim.step();
             }
-            (order, sim.fauna().save(), format!("{:?}", sim.fauna().view().animals), items(sim.fauna()), claims(sim.fauna()))
+            (order, sim.fauna().save(), format!("{:?}", sim.fauna().view().animals), items(sim.fauna()), claims(sim.fauna()), cubarium_voxel_colony::state(sim.fauna()))
         };
         let (plain, moved) = (run(false), run(true));
         assert_ne!(plain.0, moved.0, "fixture: the query order differs ({:?} / {:?})", plain.0, moved.0);
-        assert!(plain.2 == moved.2 && plain.3 == moved.3 && plain.4 == moved.4, "threads {threads} overlap {overlap}: bodies or colony differ");
+        assert!(plain.2 == moved.2 && plain.3 == moved.3 && plain.4 == moved.4 && plain.5 == moved.5, "threads {threads} overlap {overlap}: bodies or colony differ");
         assert!(plain.1 == moved.1, "threads {threads} overlap {overlap}: the saves differ");
     }
 }
 
 // ------------------------------------------------------------------ saves
 
-/// **A probe job saves and loads with its colonist**: save → load → step equals step. (Both
+/// **A haul and a walk save and load with their colonists**: save → load → step equals step. (Both
 /// sides without controllers: the layer's own load, `decode_fauna`, brings none back.)
 #[test]
 fn save_load_step_with_a_probe_job_equals_step() {
@@ -399,9 +425,10 @@ fn save_load_step_with_a_probe_job_equals_step() {
     for &id in &ids {
         sim.make_colonist(id).unwrap();
     }
-    let item = place_item(sim.fauna_mut(), Load { item: Item::Wood, kg: 2.0 }, [5.0, 0.75, 2.0]).unwrap();
-    sim.set_colonist_job(ids[0], Job::Take { item }).unwrap();
-    sim.set_colonist_job(ids[1], Job::WalkTo { x: 22, z: 2 }).unwrap();
+    let item = place_item(sim.fauna_mut(), bio(BioFood::Wood, 2.0), [5.0, 0.75, 2.0]).unwrap();
+    let store = far_store(&mut sim);
+    sim.set_colonist_job(ids[0], take(store, item)).unwrap();
+    sim.set_colonist_job(ids[1], Job::walk_to(22, 2)).unwrap();
     for _ in 0..5 {
         sim.step();
     }
