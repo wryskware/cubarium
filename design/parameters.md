@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (439 rows)
+**`world.*`** (447 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -135,6 +135,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.soil.permeability_per_s` | 0.2 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.02–2 log | - | derived: a loam (voxel-plant-viability W) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.soil.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] | 0.45–0.8500000000000001 | - | derived: a loam (voxel-plant-viability W) | the share of the pores the material holds against gravity |
 | `world.materials.soil.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] | 0.13000000000000003–0.43000000000000005 | - | derived: a loam (voxel-plant-viability W) | the share of the pores held too tightly for roots to draw |
+| `world.materials.wall.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of a built cell that holds pore water |
+| `world.materials.wall.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.wall.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores the built cell holds against gravity |
+| `world.materials.wall.wilting_point` | 0.2 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.door.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of a built cell that holds pore water |
+| `world.materials.door.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: a sealed door, no pore space) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.door.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores the built cell holds against gravity |
+| `world.materials.door.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
