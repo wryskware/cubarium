@@ -171,6 +171,10 @@ episode limits; this resource allowance does not authorize unbounded searches
 or make ordinary tests larger. The voxel episode trainer is capped at 16 workers:
 measurements on this machine showed diminishing returns above that point.
 
+**Eidolon exception — Wrysk, 2026-10-20:** eidolon needs no CPU reserve. Its labd
+host budget may use all logical CPUs (`max_cpu_fraction = 1.0`, `reserve_cpus = 0`).
+Keep simulation tasks within one shared L3 group and account for other running jobs.
+
 ## Jobs go through labd — Wrysk, 2026-10-10
 
 Once `labd.service` runs (`scripts/lab/lab install`; design/lab-daemon.md), every sim, test

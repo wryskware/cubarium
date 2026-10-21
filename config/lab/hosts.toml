@@ -68,8 +68,9 @@ cpus = 24
 groups = "auto"             # probed from eidolon's own sysfs, never desktop numbers
 mem_gb = 62
 max_mem_gb = 48
-max_cpu_fraction = 0.9
-reserve_cpus = 2
+# Wrysk, 2026-10-20: eidolon needs no CPU reserve.
+max_cpu_fraction = 1.0
+reserve_cpus = 0
 idle = true
 external_load = true        # other eidolon jobs are respected via its loadavg
 launcher = "auto"
