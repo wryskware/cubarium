@@ -1138,6 +1138,10 @@ const SKY_EMPTY: u64 = u64::MAX;
 pub(crate) struct SkyMemo {
     /// Runtime identity for terrain-derived caches held by readers of this world.
     id: u64,
+    data: std::sync::Arc<SkyMemoData>,
+}
+
+struct SkyMemoData {
     version: std::sync::atomic::AtomicU64,
     slots: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>>,
     reset: std::sync::Mutex<()>,
@@ -1149,9 +1153,11 @@ impl Default for SkyMemo {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         SkyMemo {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            version: std::sync::atomic::AtomicU64::new(u64::MAX),
-            slots: std::sync::OnceLock::new(),
-            reset: std::sync::Mutex::new(()),
+            data: std::sync::Arc::new(SkyMemoData {
+                version: std::sync::atomic::AtomicU64::new(u64::MAX),
+                slots: std::sync::OnceLock::new(),
+                reset: std::sync::Mutex::new(()),
+            }),
         }
     }
 }
@@ -1181,6 +1187,42 @@ impl SkyMemo {
         self.id
     }
 
+    /// Share only after the lend has synchronized terrain. Keep the read world's
+    /// runtime identity: its external terrain caches still belong to that world.
+    pub(crate) fn share_from(&mut self, live: &Self) {
+        self.data = live.data.clone();
+    }
+
+    fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
+        self.data.slot(version, cells, i)
+    }
+
+    pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
+        // A read copy may still query the previous terrain concurrently. Detach before
+        // any invalidation, including a version mismatch that will clear lazily.
+        std::sync::Arc::make_mut(&mut self.data).follow(config, old, new, edits);
+    }
+}
+
+impl Clone for SkyMemoData {
+    fn clone(&self) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Snapshot the version and slots together: the other reader may still be
+        // performing its first lazy reset after the previous terrain edit.
+        let _held = self.reset.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slots = std::sync::OnceLock::new();
+        if let Some(old) = self.slots.get() {
+            let _ = slots.set(old.iter().map(|s| AtomicU64::new(s.load(Ordering::Relaxed))).collect());
+        }
+        Self {
+            version: AtomicU64::new(self.version.load(Ordering::Acquire)),
+            slots,
+            reset: std::sync::Mutex::new(()),
+        }
+    }
+}
+
+impl SkyMemoData {
     /// Cell `i`'s slot for terrain `version` in a world of `cells`, emptied first if the
     /// slots were filled at another version.
     fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
@@ -1213,7 +1255,7 @@ impl SkyMemo {
 /// global clear does.
 const SKY_LOCAL_SHARE: usize = 4;
 
-impl SkyMemo {
+impl SkyMemoData {
     /// **Bring the memo from terrain version `old` to `new` locally** (TERRAIN-EDITS): empty
     /// only the slots of the edits' sky cone ([`crate::edit_log::SkyCone`]) and keep every
     /// other. A memo not filled at `old` is left to its global clear on the next read, and so
@@ -2386,6 +2428,12 @@ impl crate::memory::HeapBytes for SolidColumns {
 
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for SkyMemo {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        self.data.heap_bytes(r, p);
+    }
+}
+
+impl crate::memory::HeapBytes for SkyMemoData {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
         self.slots.heap_bytes(r, &child(p, "slots"));
