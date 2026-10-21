@@ -1253,8 +1253,8 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
                                       f"{eligible[0].name} (quick pool)" + (f"; {note}" if note else ""))
                 elif eligible:
-                    # Only reserve capacity labd can eventually free. Outside memory has no
-                    # release estimate; holding all the CPUs for it would stall an idle host.
+                    # Only reserve capacity labd can eventually free. Outside memory and CPU
+                    # load have no release estimate; reserving for them would stall an idle host.
                     reservable = [h for h in eligible if h.kind != "local" or
                                   task.mem_gb <= live_mem + usage[h.name].mem - h.reserve_mem_gb]
                     if not reservable:
@@ -1262,7 +1262,15 @@ class Daemon:
                                           reason=f"waiting for {task.mem_gb:g} GB live memory on {eligible[0].name}"
                                           + (f"; {note}" if note else ""))
                         continue
-                    host = reservable[0]
+                    cpu_reservable = [h for h in reservable if fits(task, h, Usage()) is not None]
+                    if not cpu_reservable:
+                        host = reservable[0]
+                        self.store.update("tasks", key,
+                                          reason=f"waiting for outside load to drop on {host.name} "
+                                          f"({host.external_threads:g} threads busy outside labd)"
+                                          + (f"; {note}" if note else ""))
+                        continue
+                    host = cpu_reservable[0]
                     reservations.setdefault(host.name, []).append(
                         (priority, self.reservation_start(task, host, live_mem, now), task))
                     self.store.update("tasks", key,
