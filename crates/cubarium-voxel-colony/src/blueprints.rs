@@ -1,0 +1,223 @@
+//! **Blueprints as data** (colony P1 §2.6.3; J-DIG-BUILD): the store, the workbench and the
+//! shelter as cell templates, read off the knobs (`fauna.settlement.dig.*`), placed as a
+//! building record (`crate::buildings`) with its Build designations.
+//!
+//! - **The shelter**: a room `inner_x × inner_z` cells inside, walls one cell thick on the floor
+//!   face's level, `headroom` cells high, a roof one cell thick over the whole outer footprint,
+//!   and a doorway in the front wall (the low-z side), centred, `door_width` cells across
+//!   (0: the colonist's route disc across plus a cell) and the headroom high, filled with door
+//!   cells. A wall or roof cell costs `dig.wall`, a door cell `dig.door` (Wrysk's §8 Q3;
+//!   interim stone). Cells already solid where the template falls (a slope, a bank) are left
+//!   out: the ground is that part of the wall.
+//! - **The store** and **the workbench**: a footprint and, for the store, a capacity
+//!   (`store_items`). They build no cell (their look is MARKS' interim box), so a placed one is
+//!   complete at once and a store takes lots from then on.
+//!
+//! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
+//! then the door, so nothing is built in the air and the doorway stays open to the last.
+
+use cubarium_voxel::{Material, VoxelView};
+use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig};
+use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
+
+use crate::buildings::{Building, BuildingKind, SiteCell, Store};
+use crate::designate::{Designation, DesignationKind, Status};
+use crate::stock::{BioFood, Cell, LotKey};
+use crate::{ColonyState, PLACEHOLDER_COLONY};
+
+/// The lot a cost is paid in.
+pub fn lot_key(cost: BuildCost) -> LotKey {
+    match cost.stock {
+        BuildStock::Stone => LotKey::Cells(Material::Rock as u8),
+        BuildStock::Spoil => LotKey::Cells(Material::Soil as u8),
+        BuildStock::Wood => LotKey::Bio(BioFood::Wood),
+    }
+}
+
+/// A cost as a cell's need (none when it costs nothing).
+fn need(cost: BuildCost) -> Option<(LotKey, f64)> {
+    (cost.qty > 0.0).then(|| (lot_key(cost), cost.qty))
+}
+
+/// **A planned blueprint**: what [`place`] records. Its cells are sorted by cell, x wrapped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blueprint {
+    pub kind: BuildingKind,
+    /// The face its record is anchored at (`Building::origin`: where the assignment pass sends a
+    /// builder, and its mark): a footprint's low-x, low-z corner; a shelter's doorstep, the
+    /// floor face in front of its doorway, which its walls never cover.
+    pub origin: Cell,
+    pub cells: Vec<SiteCell>,
+    /// Where its store is worked from, metres (a store's footprint centre on the floor).
+    pub at: [f64; 3],
+}
+
+/// The doorway's width in cells: the knob, or the colonist's route disc across plus a cell.
+pub fn door_width(config: &FaunaConfig, voxel_m: f64) -> u32 {
+    let k = config.settlement.dig.shelter.door_width;
+    if k > 0 {
+        return k;
+    }
+    let disc = config.founder(Founder::Colonist).adult_width_m;
+    ((disc / voxel_m).ceil() as u32).max(1) + 1
+}
+
+/// **Plan a blueprint of `kind`** on floor face `origin` (a support face: its low-x, low-z
+/// corner), in `view`'s world: its cells from the knobs, those already solid left out, x wrapped,
+/// rows past the world's depth or height left out.
+pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &VoxelView<'_>) -> Blueprint {
+    let k: DigBuildConfig = config.settlement.dig;
+    let wc = view.config;
+    let v = wc.voxel_m;
+    let wrap = |x: i64| x.rem_euclid(i64::from(wc.width)) as u32;
+    let footprint = |nx: u32, nz: u32| {
+        [
+            (f64::from(origin[0]) + 0.5 * f64::from(nx)) * v,
+            (f64::from(origin[1]) + 1.0) * v,
+            (f64::from(origin[2]) + 0.5 * f64::from(nz)) * v,
+        ]
+    };
+    let mut cells: Vec<SiteCell> = Vec::new();
+    let at;
+    let mut anchor = origin;
+    match kind {
+        BuildingKind::Store => at = footprint(k.store_x.max(1), k.store_z.max(1)),
+        BuildingKind::Workbench => at = footprint(k.bench_x.max(1), k.bench_z.max(1)),
+        BuildingKind::Shelter => {
+            let s = k.shelter;
+            let (ox, oz) = (s.inner_x.max(1) + 2, s.inner_z.max(1) + 2);
+            let h = s.headroom.max(1);
+            let door = door_width(config, v).min(s.inner_x.max(1));
+            let door_x0 = 1 + (s.inner_x.max(1) - door) / 2;
+            at = footprint(ox, oz);
+            anchor = [wrap(i64::from(origin[0]) + i64::from(door_x0 + door / 2)), origin[1], origin[2].saturating_sub(1)];
+            let mut push = |dx: u32, dy: u32, dz: u32, material: Material, cost: BuildCost| {
+                let (y, z) = (origin[1] + dy, origin[2] + dz);
+                if y >= wc.height || z >= wc.depth {
+                    return;
+                }
+                let x = wrap(i64::from(origin[0]) + i64::from(dx));
+                if view.material_at(i64::from(x), y, z).is_solid() {
+                    return;
+                }
+                cells.push(SiteCell { cell: [x, y, z], material, need: need(cost), stock: None, built: false });
+            };
+            for dz in 0..oz {
+                for dx in 0..ox {
+                    let edge = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
+                    if edge {
+                        let doorway = dz == 0 && dx >= door_x0 && dx < door_x0 + door;
+                        for dy in 1..=h {
+                            if doorway {
+                                push(dx, dy, dz, Material::Door, k.door);
+                            } else {
+                                push(dx, dy, dz, Material::Wall, k.wall);
+                            }
+                        }
+                    }
+                    push(dx, h + 1, dz, Material::Wall, k.wall);
+                }
+            }
+        }
+    }
+    cells.sort_by_key(|c| c.cell);
+    cells.dedup_by_key(|c| c.cell);
+    Blueprint { kind, origin: anchor, cells, at }
+}
+
+/// **Place a planned blueprint** for the placeholder colony: the building record (its cells
+/// unbuilt and unsupplied), a store for a store, and `dig.crews` Build designations when it has
+/// cells to build (one colonist works each). Its building id. Between ticks only.
+pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
+    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let crews = fauna.config().settlement.dig.crews.max(1);
+    let capacity = fauna.config().settlement.store_items;
+    let tick = fauna.tick();
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    if bp.cells.windows(2).any(|w| w[0].cell == w[1].cell) {
+        return Err("a blueprint lists a cell twice".into());
+    }
+    let id = state.ids.take();
+    let complete = bp.cells.is_empty();
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None };
+    if bp.kind == BuildingKind::Store {
+        let sid = state.ids.take();
+        b.store = Some(sid);
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity, lots: Vec::new() });
+    }
+    state.buildings.0.push(b);
+    if !complete {
+        for _ in 0..crews {
+            let d = state.ids.take();
+            state.designations.push(Designation {
+                id: d,
+                colony: PLACEHOLDER_COLONY,
+                kind: DesignationKind::Build { blueprint: id },
+                status: Status::Open,
+                since: tick,
+                blocked: None,
+                reasons: [0; 12],
+            });
+        }
+    }
+    Ok(id)
+}
+
+/// **Cancel blueprint `building`** (§2.6.4): every unbuilt cell's supplied stock set down loose
+/// at its cell, its unbuilt cells and Build designations dropped. With no cell built the record
+/// goes; a part-built one stays as built (complete), keeping its embodied stock. Pending Build
+/// ops on it are refused at the flush (`TargetGone`). `voxel_m` is the world's voxel edge (the
+/// cells' centres, metres). Between ticks only.
+pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), String> {
+    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    let b = state.buildings.get_mut(building).ok_or_else(|| format!("no building {building}"))?;
+    let back = b.take_supplied(voxel_m);
+    b.cells.retain(|c| c.built);
+    b.complete = true;
+    let gone = b.cells.is_empty();
+    for (held, at) in back {
+        state.put_loose(held, at);
+    }
+    let ds: Vec<u64> = state
+        .designations
+        .list
+        .iter()
+        .filter(|d| matches!(d.kind, DesignationKind::Build { blueprint } if blueprint == building))
+        .map(|d| d.id)
+        .collect();
+    for d in ds {
+        state.designations.remove(d);
+        state.claims.0.remove(&crate::Target::Designation(d));
+    }
+    if gone {
+        let k = state.buildings.0.binary_search_by_key(&building, |b| b.id).expect("found above");
+        state.buildings.0.remove(k);
+    }
+    Ok(())
+}
+
+/// **The order a blueprint's cells are built in** (module note): walls course by course
+/// (rising y), the roof (its top course) with them by height, the door cells last; ties by
+/// `(z, x)`.
+pub fn build_order(c: &SiteCell) -> (bool, u32, u32, u32) {
+    (c.material == Material::Door, c.cell[1], c.cell[2], c.cell[0])
+}
+
+/// Whether blueprint cell `c` may be built now in `view`: a solid cell under it, or a solid cell
+/// beside it (a roof course grows in from its walls), never in the air.
+pub fn supported(view: &VoxelView<'_>, c: Cell) -> bool {
+    let wc = view.config;
+    if c[1] == 0 {
+        return true;
+    }
+    if view.material_at(i64::from(c[0]), c[1] - 1, c[2]).is_solid() {
+        return true;
+    }
+    let x = i64::from(c[0]);
+    let side = |dx: i64, dz: i64| {
+        let z = i64::from(c[2]) + dz;
+        z >= 0 && z < i64::from(wc.depth) && view.material_at(x + dx, c[1], z as u32).is_solid()
+    };
+    side(1, 0) || side(-1, 0) || side(0, 1) || side(0, -1)
+}

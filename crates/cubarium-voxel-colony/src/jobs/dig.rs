@@ -1,38 +1,751 @@
-//! **Dig and dump** (J-DIG-BUILD's): an approach face within reach, work per cell by knob, a `Dig` op that excavates the face; rock gives stone and soil spoil with its parcel; dump designations and `Dump` ops; `Return` hands a carry back to the plants.
+//! **Dig and dump** (J-DIG-BUILD; colony P1 §2.6, §2.10, §2.11): a colonist digs a Dig
+//! designation's cells one by one from a standing face within reach, and carries what it dug —
+//! **stone** (rock cells) to a store, **spoil** (soil cells, with the dug faces' life riding in
+//! their parcels) to a Dump designation's cells — then digs on.
 //!
-//! **A stub** (CONTRACT): it plans nothing, its commits are refused
-//! ([`Reject::Unsupported`]), and [`READY`] is `false`, so the assignment pass never hands it out.
-//! Its slice edits only this file.
+//! **Its machine** (one job works its designation until no cell of it is left to dig):
+//! 1. **Choose a cell** ([`next_cell`]): the highest still-solid cell of the designation (never
+//!    bedrock) with no op pending on it and a standing face within reach; ties by list order.
+//!    With hands full (`dig.load_cells`), or holding cells of another kind than the next one, it
+//!    delivers first.
+//! 2. **`Travel`** to the cell's standing face ([`stand_for`]: a route node within reach that is
+//!    not the cell itself — a body is never dug out from under — in the colonist's own walking
+//!    component), then **`Work`** there for the cell's time (`dig_rock_s`, `dig_soil_s`,
+//!    `dig_built_s` for a built wall or door), then a **`Dig`** op and **`Await`** its receipt.
+//!    The flush excavates the face first (FLORA-TAKE's `excavate`, booked `colony_*_out`), so
+//!    a dug soil cell's stock is the cell and its face's parcel; the stock lands in the hands.
+//! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil (and stone with no
+//!    store room) to the nearest free Dump cell (`Dump`, one cell an op, the rest coming back
+//!    to the hands, after `dump_s` of work at a standing face clear of the cell); with nowhere
+//!    to put it, set down where it stands (`SetDown`, a loose item).
+//!
+//! A refused op (`Occupied`, `MaterialChanged`, `OutOfReach`, …) counts against the cell; after
+//! `refusals_max` in a row the job gives up. The commit marks a Dig designation done when none
+//! of its cells is left to dig, a Dump designation when all its cells are filled. A colonist
+//! handed a Dump designation with nothing to dump holds `MissingMaterials` until
+//! `blocked_after_s`, then lets it go.
+//!
+//! **A dug body never vanishes**: the animal layer drops a body whose support face is dug away
+//! to the floor below (`fauna::step::begin::terrain`), and the job never stands on the cell it
+//! digs. A built cell dug back out returns its embodied stock (§2.6.4, no loss in P1).
+//!
+//! `Return` hands a carry back to the plants at a site (`return_from_colony`, through
+//! `deposit_recycled`): a cells stock's parcels, or a bio stock as litter, dead wood or carrion.
 
-use cubarium_voxel_fauna::Animal;
+use cubarium_voxel::Material;
+use cubarium_voxel_fauna::{Actions, Animal, Fauna, SettlementConfig, TICK_HZ};
+use cubarium_voxel_flora::{DugParcel, Site, Taken};
 
+use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
-use crate::route::Goal;
-use crate::commit::CommitCx;
-use crate::ops::{Op, Outcome, Reject};
+use crate::commit::{CommitCx, Shape, Written};
+use crate::designate::{Blocked, Designation, DesignationKind, Status};
+use crate::jobs::{Dest, Job, Phase, ARRIVE_VOXELS};
+use crate::ops::{Amounts, Op, Outcome, Reject, Request};
+use crate::route::{Goal, GoalKey, Travel};
+use crate::stock::{BioFood, Cell, Held, Stock};
+use crate::{ColonyState, PLACEHOLDER_COLONY};
 
 /// Whether this job plans and commits.
-pub const READY: bool = false;
+pub const READY: bool = true;
 
-/// Where it travels this tick.
-pub(crate) fn goal(_f: &Frozen<'_>, _me: &Seat) -> Option<Goal> {
-    None
+/// What the job waits on ([`Job::count`]'s low byte; the high bits count refusals in a row).
+const DIGGING: u32 = 0;
+const DELIVERING: u32 = 1;
+const SETTING_DOWN: u32 = 2;
+
+fn mode(job: &Job) -> u32 {
+    job.count & 0xff
 }
 
-/// What it does this tick.
-pub(crate) fn plan(_f: &Frozen<'_>, _me: &Seat, _body: &Animal, _out: &mut Vec<Out>) {}
-
-/// The `dig` op at Commit: checked and applied whole, or refused (its stock returns).
-pub(crate) fn commit_dig(_cx: &mut CommitCx<'_>, _op: &mut Op) -> Outcome {
-    Outcome::Rejected(Reject::Unsupported)
+fn refusals(job: &Job) -> u32 {
+    job.count >> 8
 }
 
-/// The `dump` op at Commit: checked and applied whole, or refused (its stock returns).
-pub(crate) fn commit_dump(_cx: &mut CommitCx<'_>, _op: &mut Op) -> Outcome {
-    Outcome::Rejected(Reject::Unsupported)
+fn with_mode(mut job: Job, m: u32) -> Job {
+    job.count = (job.count & !0xff) | m;
+    job
 }
 
-/// The `return` op at Commit: checked and applied whole, or refused (its stock returns).
-pub(crate) fn commit_return(_cx: &mut CommitCx<'_>, _op: &mut Op) -> Outcome {
-    Outcome::Rejected(Reject::Unsupported)
+fn with_refusals(mut job: Job, n: u32) -> Job {
+    job.count = (job.count & 0xff) | (n << 8);
+    job
+}
+
+// ------------------------------------------------------------------ standing faces
+
+/// What a standing face is for: digging a cell out, or filling one (a dump, a build), which
+/// needs the body clear of the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stand {
+    Dig,
+    Fill,
+}
+
+/// A cell's bottom centre, metres (what reach is measured to: the ops' and the commit's point).
+pub(crate) fn cell_point(c: Cell, v: f64) -> [f64; 3] {
+    [(f64::from(c[0]) + 0.5) * v, f64::from(c[1]) * v, (f64::from(c[2]) + 0.5) * v]
+}
+
+/// Whether a body of radius `r` and height `h` standing at `(x, y0, z)` (metres) is in cell `c`
+/// (the flush's occupancy rule).
+pub(crate) fn overlaps(c: Cell, v: f64, ring_m: f64, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
+    let (cy0, cy1) = (f64::from(c[1]) * v, f64::from(c[1] + 1) * v);
+    if !(y0 < cy1 && y0 + h > cy0) {
+        return false;
+    }
+    let (cx, cz) = ((f64::from(c[0]) + 0.5) * v, (f64::from(c[2]) + 0.5) * v);
+    let (dx, dz) = crate::route::wrapped(cx, cz, x, z, ring_m);
+    let (qx, qz) = ((dx.abs() - 0.5 * v).max(0.0), (dz.abs() - 0.5 * v).max(0.0));
+    qx.hypot(qz) < r
+}
+
+/// **The face colonist `body` stands on to work cell `c`** (`None`: none in reach): a node of
+/// its lineage's graph this epoch, its centre within `reach_m` of the cell's horizontally and
+/// its surface within twice that of the cell's bottom, in the body's own walking component, not
+/// the cell itself, not refused by `avoid`; for a fill, with the body standing there clear of
+/// the cell by an arrival's slack. The nearest, ties by the node's key.
+pub(crate) fn stand_for(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand, avoid: &dyn Fn(Site) -> bool) -> Option<Site> {
+    let founder = body.founder?;
+    let epoch = f.routes.epoch(founder)?;
+    let g = &epoch.graph;
+    let (v, reach) = (f.voxel_m, f.knobs.reach_m);
+    let b = f.config.founder(founder).body_at(body.body);
+    let (r, h) = (b.footprint_radius(), b.height_m);
+    let slack = ARRIVE_VOXELS * v;
+    let p = cell_point(c, v);
+    let mine = crate::route::node_of(g, &f.world, f.config, body).and_then(|i| g.component_of(g.faces[i]));
+    g.nodes_around((p[0], p[2]), reach)
+        .filter_map(|i| {
+            let face = g.faces[i];
+            if [face.x, face.y, face.z] == c || avoid(face) {
+                return None;
+            }
+            let (nx, nz) = g.centre(i);
+            let (dx, dz) = crate::route::wrapped(p[0], p[2], nx, nz, f.ring_m);
+            let d = dx.hypot(dz);
+            let surface = (f64::from(face.y) + 1.0) * v;
+            if d > reach || (surface - p[1]).abs() > 2.0 * reach.max(0.25) + 1e-9 {
+                return None;
+            }
+            if how == Stand::Fill && overlaps(c, v, f.ring_m, (nx, surface, nz), r + slack, h) {
+                return None;
+            }
+            if mine.is_some() && g.component_of(face) != mine {
+                return None;
+            }
+            Some((d, g.node_key(i), face))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, _, face)| face)
+}
+
+/// The travel goal of standing face `s`: its top centre, keyed by the face.
+pub(crate) fn stand_goal(s: Site, v: f64, reach_m: f64) -> Goal {
+    Goal { key: GoalKey::Site(s), at: [(f64::from(s.x) + 0.5) * v, (f64::from(s.y) + 1.0) * v, (f64::from(s.z) + 0.5) * v], reach_m }
+}
+
+/// Whether `body` is within reach of cell `c` (the commit's rule: 1.5 reach across, twice it in
+/// height, to the cell's bottom).
+pub(crate) fn reaches(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
+    let p = cell_point(c, f.voxel_m);
+    let reach = f.knobs.reach_m;
+    let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.ring_m);
+    dx.hypot(dz) <= 1.5 * reach && (body.pose.y_m - p[1]).abs() <= 2.0 * reach.max(0.25)
+}
+
+/// Whether `body` (as it stands) is in cell `c`.
+pub(crate) fn body_in(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
+    let Some(founder) = body.founder else { return false };
+    let b = f.config.founder(founder).body_at(body.body);
+    overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius(), b.height_m)
+}
+
+/// A refusal's reason, as the job's blocked reason.
+pub(crate) fn blocked_of(r: Reject) -> Blocked {
+    match r {
+        Reject::Occupied => Blocked::Occupied,
+        Reject::Flooded => Blocked::Flooded,
+        Reject::OutOfReach => Blocked::OutOfReach,
+        Reject::CellBusy => Blocked::ClaimedByAnother,
+        Reject::NoRoom => Blocked::NoStoreRoom,
+        Reject::WrongStock => Blocked::MissingMaterials,
+        _ => Blocked::TargetGone,
+    }
+}
+
+// ------------------------------------------------------------------ the plan
+
+/// Seconds of work to dig a cell of `m`.
+fn dig_seconds(f: &Frozen<'_>, m: Material) -> f64 {
+    let k = f.knobs.dig;
+    match m {
+        Material::Soil => k.dig_soil_s,
+        Material::Wall | Material::Door => k.dig_built_s,
+        _ => k.dig_rock_s,
+    }
+}
+
+/// Whether cell `c` is still to dig: solid, not bedrock, no op pending on it.
+fn diggable(f: &Frozen<'_>, c: Cell) -> bool {
+    let wc = f.world.config;
+    if c[1] >= wc.height || c[2] >= wc.depth {
+        return false;
+    }
+    let m = f.world.material_at(i64::from(c[0]), c[1], c[2]);
+    m.is_solid() && m != Material::Bedrock && !f.state.pending.by_cell.contains_key(&c)
+}
+
+/// **The next cell of `cells` to dig** and its standing face (module note).
+pub(crate) fn next_cell(f: &Frozen<'_>, body: &Animal, cells: &[Cell]) -> Option<(Cell, Site)> {
+    let mut order: Vec<(usize, Cell)> = cells.iter().copied().enumerate().filter(|(_, c)| diggable(f, *c)).collect();
+    order.sort_by_key(|(k, c)| (std::cmp::Reverse(c[1]), *k));
+    order.into_iter().find_map(|(_, c)| stand_for(f, body, c, Stand::Dig, &|_| false).map(|s| (c, s)))
+}
+
+/// The material cell `c` holds now.
+fn material(f: &Frozen<'_>, c: Cell) -> Material {
+    f.world.material_at(i64::from(c[0]), c[1], c[2])
+}
+
+/// **The nearest free Dump cell** and its standing face: an Air cell of any Dump designation
+/// with no standing water, a solid cell under it, no op pending, and a standing face clear of it.
+fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
+    let wc = f.world.config;
+    let mut best: Option<(f64, Cell, Site)> = None;
+    for d in &f.state.designations.list {
+        let DesignationKind::Dump { cells } = &d.kind else { continue };
+        if d.status == Status::Done {
+            continue;
+        }
+        for &c in cells {
+            if c[1] == 0 || c[1] >= wc.height || c[2] >= wc.depth || f.state.pending.by_cell.contains_key(&c) {
+                continue;
+            }
+            let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
+            if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() {
+                continue;
+            }
+            let p = cell_point(c, f.voxel_m);
+            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.ring_m);
+            let dist = dx.hypot(dz);
+            if best.as_ref().is_some_and(|(b, bc, _)| (*b, *bc) <= (dist, c)) {
+                continue;
+            }
+            if let Some(s) = stand_for(f, body, c, Stand::Fill, &|_| false) {
+                best = Some((dist, c, s));
+            }
+        }
+    }
+    best.map(|(_, c, s)| (c, s))
+}
+
+/// The nearest store with room for `held` (wrapped horizontal distance, ties by id).
+pub(crate) fn store_for(f: &Frozen<'_>, body: &Animal, held: &Held, by: u64) -> Option<u64> {
+    let units = &f.knobs.units;
+    let items = held.stock.items(units);
+    f.state
+        .stores
+        .0
+        .iter()
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), units) + 1e-12 >= items)
+        .map(|s| {
+            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, s.at[0], s.at[2], f.ring_m);
+            (dx.hypot(dz), s.id)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
+/// Where its travel goes this tick: the standing face of the cell it digs (`Travel`), or of
+/// the dump cell, or the store, it delivers to (`Deliver`).
+pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
+    let (v, reach) = (f.voxel_m, f.knobs.reach_m);
+    match me.job.phase {
+        Phase::Travel => match me.job.target {
+            Some(Target::Site(c)) => stand_for(f, &me.body, c, Stand::Dig, &|_| false).map(|s| stand_goal(s, v, reach)),
+            _ => None,
+        },
+        Phase::Deliver => match me.job.dest? {
+            Dest::Dump(c) => stand_for(f, &me.body, c, Stand::Fill, &|_| false).map(|s| stand_goal(s, v, reach)),
+            d => crate::jobs::haul::dest_goal(f, d),
+        },
+        _ => None,
+    }
+}
+
+/// What it does this tick (module note).
+pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    match job.phase {
+        Phase::Travel if matches!(job.target, Some(Target::Site(_))) => travel(f, me, body, out),
+        Phase::Work => work(f, me, body, out),
+        Phase::Deliver => deliver(f, me, body, out),
+        Phase::Await => wait(f, me, body, out),
+        _ => decide(f, me, body, job, out),
+    }
+}
+
+/// Whether the job has been stopped past `blocked_after_s` (since its phase began).
+fn stale(f: &Frozen<'_>, job: &Job) -> bool {
+    f.tick.saturating_sub(job.since) > SettlementConfig::ticks(f.knobs.blocked_after_s, TICK_HZ)
+}
+
+/// Hold still, say why, and give up past `blocked_after_s`.
+fn hold_blocked(f: &Frozen<'_>, job: &Job, why: Blocked, out: &mut Vec<Out>) {
+    out.push(Out::Hold(Actions::REST));
+    out.push(Out::Block(why));
+    if stale(f, job) {
+        out.push(Out::Done);
+    }
+}
+
+/// **The next step** from `job` (its designation and the hands as they are): deliver, dig the
+/// next cell, or finish.
+fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>) {
+    let Some(d) = job.designation.and_then(|d| f.state.designations.get(d)) else {
+        out.push(Out::Hold(Actions::REST));
+        out.push(Out::Done);
+        return;
+    };
+    let carry = me.carry.load.as_ref();
+    let load = f.knobs.dig.load_cells.max(1);
+    match &d.kind {
+        DesignationKind::Dig { cells } => {
+            let next = next_cell(f, body, cells);
+            let deliver_first = carry.is_some_and(|h| match (h.stock.cell_count(), next) {
+                (Some((_, n)), _) if n >= load => true,
+                (Some((m, _)), Some((c, _))) => m != material(f, c),
+                (Some(_), None) => true,
+                (None, _) => true,
+            });
+            if deliver_first {
+                start_delivery(f, me, body, job, out);
+                return;
+            }
+            let Some((c, _)) = next else {
+                if cells.iter().any(|&c| f.state.pending.by_cell.contains_key(&c)) {
+                    out.push(Out::Hold(Actions::REST));
+                    out.push(Out::Block(Blocked::WaitingToCommit));
+                } else if cells.iter().any(|&c| diggable(f, c)) {
+                    hold_blocked(f, &job, Blocked::OutOfReach, out);
+                } else {
+                    out.push(Out::Hold(Actions::REST));
+                    out.push(Out::Done);
+                }
+                return;
+            };
+            let mut next = job.at(Phase::Travel, f.tick);
+            next.target = Some(Target::Site(c));
+            next.dest = None;
+            next.progress = 0.0;
+            next.blocked = None;
+            let next = with_mode(next, DIGGING);
+            out.push(Out::Job(next));
+            let seat = Seat { job: next, ..me.clone() };
+            travel(f, &seat, body, out);
+        }
+        DesignationKind::Dump { .. } => {
+            if carry.is_some() {
+                start_delivery(f, me, body, job, out);
+            } else {
+                hold_blocked(f, &job, Blocked::MissingMaterials, out);
+            }
+        }
+        _ => {
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Done);
+        }
+    }
+}
+
+/// Choose where the hands' stock goes (module note) and set out, or set it down here.
+fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>) {
+    let Some(held) = me.carry.load.as_ref() else {
+        decide(f, me, body, with_mode(job, DIGGING), out);
+        return;
+    };
+    let stone = matches!(held.stock.cell_count(), Some((m, _)) if m != Material::Soil);
+    let store = if stone { store_for(f, body, held, me.id) } else { None };
+    let dest = match store {
+        Some(s) => Some(Dest::Store(s)),
+        None if held.stock.cell_count().is_some() => dump_cell(f, body).map(|(c, _)| Dest::Dump(c)),
+        None => store_for(f, body, held, me.id).map(Dest::Store),
+    };
+    let Some(dest) = dest else {
+        set_down(f, job, out);
+        return;
+    };
+    let mut next = job.at(Phase::Deliver, f.tick);
+    next.dest = Some(dest);
+    next.target = None;
+    next.progress = 0.0;
+    let next = with_mode(next, DELIVERING);
+    out.push(Out::Job(next));
+    deliver(f, &Seat { job: next, ..me.clone() }, body, out);
+}
+
+/// Set the hands' stock down where it stands, and wait on that.
+fn set_down(f: &Frozen<'_>, job: Job, out: &mut Vec<Out>) {
+    out.push(Out::Hold(Actions::REST));
+    out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SETTING_DOWN)));
+    out.push(Out::Request(Request::SetDown));
+}
+
+/// `Travel` to the dig cell's standing face; arrived, `Work`.
+fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(Target::Site(c)) = job.target else { return decide(f, me, body, job, out) };
+    if !diggable(f, c) {
+        return decide(f, me, body, job, out);
+    }
+    let Some(s) = stand_for(f, body, c, Stand::Dig, &|_| false) else {
+        return hold_blocked(f, &job, Blocked::OutOfReach, out);
+    };
+    let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
+    match f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) {
+        Travel::Arrived => {
+            out.push(Out::Hold(Actions::REST));
+            let mut next = job.at(Phase::Work, f.tick);
+            next.progress = 0.0;
+            next.blocked = None;
+            out.push(Out::Job(next));
+        }
+        Travel::Go(a) => out.push(Out::Hold(a)),
+        Travel::Blocked(why) => hold_blocked(f, &job, why, out),
+    }
+}
+
+/// `Work` the dig cell for its time, then ask for the `Dig`.
+fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    if job.dest.is_some() {
+        return work_dump(f, me, body, out);
+    }
+    let Some(Target::Site(c)) = job.target else { return decide(f, me, body, job, out) };
+    if !diggable(f, c) {
+        return decide(f, me, body, job, out);
+    }
+    if !reaches(f, body, c) || [body.site.x, body.site.y, body.site.z] == c {
+        let next = job.at(Phase::Travel, f.tick);
+        out.push(Out::Job(next));
+        return travel(f, &Seat { job: next, ..me.clone() }, body, out);
+    }
+    out.push(Out::Hold(Actions::REST));
+    let progress = job.progress + 1.0 / f64::from(TICK_HZ);
+    if progress + 1e-9 >= dig_seconds(f, material(f, c)) {
+        out.push(Out::Job(with_mode(Job { progress: 0.0, ..job.at(Phase::Await, f.tick) }, DIGGING)));
+        out.push(Out::Request(Request::Dig { cell: c }));
+    } else {
+        out.push(Out::Job(Job { progress, ..job }));
+    }
+}
+
+/// `Deliver` to a store (arrived: `StoreIn`) or a dump cell's standing face (arrived: `Work`
+/// for `dump_s`, then a `Dump`).
+fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    if me.carry.load.is_none() {
+        return decide(f, me, body, with_mode(job, DIGGING), out);
+    }
+    let Some(dest) = job.dest else { return start_delivery(f, me, body, job, out) };
+    let (goal, arrive) = match dest {
+        Dest::Dump(c) => {
+            let free = !material(f, c).is_solid() && !f.state.pending.by_cell.contains_key(&c);
+            let Some(s) = free.then(|| stand_for(f, body, c, Stand::Fill, &|_| false)).flatten() else {
+                return start_delivery(f, me, body, Job { dest: None, ..job }, out);
+            };
+            (stand_goal(s, f.voxel_m, f.knobs.reach_m), ARRIVE_VOXELS * f.voxel_m)
+        }
+        d => match crate::jobs::haul::dest_goal(f, d) {
+            Some(g) => (g, f.knobs.reach_m),
+            None => return start_delivery(f, me, body, Job { dest: None, ..job }, out),
+        },
+    };
+    match f.travel(body, &goal, arrive) {
+        Travel::Arrived => {
+            out.push(Out::Hold(Actions::REST));
+            match dest {
+                Dest::Dump(_) => out.push(Out::Job(Job { progress: 0.0, ..job.at(Phase::Work, f.tick) })),
+                Dest::Store(store) => {
+                    out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), DELIVERING)));
+                    out.push(Out::Request(Request::StoreIn { store }));
+                }
+                _ => set_down(f, job, out),
+            }
+        }
+        Travel::Go(a) => out.push(Out::Hold(a)),
+        Travel::Blocked(why) => {
+            hold_blocked(f, &job, why, out);
+        }
+    }
+}
+
+/// `Work` at a dump cell for `dump_s`, then ask for the `Dump`.
+fn work_dump(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(Dest::Dump(c)) = job.dest else { return start_delivery(f, me, body, job, out) };
+    if me.carry.load.is_none() {
+        return decide(f, me, body, with_mode(job, DIGGING), out);
+    }
+    if material(f, c).is_solid() || f.state.pending.by_cell.contains_key(&c) {
+        return start_delivery(f, me, body, Job { dest: None, ..job }, out);
+    }
+    if !reaches(f, body, c) || body_in(f, body, c) {
+        let next = job.at(Phase::Deliver, f.tick);
+        out.push(Out::Job(next));
+        return deliver(f, &Seat { job: next, ..me.clone() }, body, out);
+    }
+    out.push(Out::Hold(Actions::REST));
+    let progress = job.progress + 1.0 / f64::from(TICK_HZ);
+    if progress + 1e-9 >= f.knobs.dig.dump_s {
+        out.push(Out::Job(with_mode(Job { progress: 0.0, ..job.at(Phase::Await, f.tick) }, DELIVERING)));
+        out.push(Out::Request(Request::Dump { cell: c }));
+    } else {
+        out.push(Out::Job(Job { progress, ..job }));
+    }
+}
+
+/// `Await` its op's receipt (read once), then the next step.
+fn wait(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(op) = job.op else { return decide(f, me, body, with_mode(job, DIGGING), out) };
+    let Some(r) = f.state.receipts.0.get(&op) else {
+        out.push(Out::Hold(Actions::REST));
+        if f.state.ops.0.contains_key(&op) {
+            if f.state.pending.by_cell.values().any(|&o| o == op) {
+                out.push(Out::Block(Blocked::WaitingToCommit));
+            }
+        } else {
+            out.push(Out::Done);
+        }
+        return;
+    };
+    out.push(Out::Consume(op));
+    let next = Job { op: None, ..job };
+    match (r.outcome, mode(&job)) {
+        (_, SETTING_DOWN) => decide(f, me, body, with_mode(with_refusals(next, 0), DIGGING), out),
+        (Outcome::Committed(_), _) => decide(f, me, body, with_mode(with_refusals(Job { blocked: None, ..next }, 0), DIGGING), out),
+        (Outcome::Rejected(Reject::StaleJob | Reject::ClaimantGone), _) => {
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Done);
+        }
+        (Outcome::Rejected(why), m) => {
+            let n = refusals(&job) + 1;
+            let next = with_refusals(Job { blocked: Some(blocked_of(why)), ..next }, n);
+            if n >= f.knobs.dig.refusals_max.max(1) {
+                if me.carry.load.is_some() {
+                    set_down(f, next, out);
+                } else {
+                    out.push(Out::Hold(Actions::REST));
+                    out.push(Out::Block(blocked_of(why)));
+                    out.push(Out::Done);
+                }
+                return;
+            }
+            out.push(Out::Block(blocked_of(why)));
+            let next = Job { dest: if m == DELIVERING { None } else { next.dest }, ..next };
+            decide(f, me, body, with_mode(next, DIGGING), out);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the commit
+
+/// **A Dig or Dump op's write** (the flush's check, before the batch): a dig's cell must hold a
+/// solid that is not bedrock, a dump's stock must be cells of a solid; the claimant within reach
+/// of the cell.
+pub(crate) fn shape(cx: &CommitCx<'_>, op: &Op) -> Result<Shape, Reject> {
+    let v = cx.world.config().voxel_m;
+    let (cell, dig) = match op.request {
+        Request::Dig { cell } => (cell, true),
+        Request::Dump { cell } => (cell, false),
+        _ => return Err(Reject::Unsupported),
+    };
+    let wc = cx.world.config();
+    if cell[1] >= wc.height || cell[2] >= wc.depth || cell[0] >= wc.width {
+        return Err(Reject::OutOfRange);
+    }
+    if !cx.in_reach(op.colonist, cell_point(cell, v)) {
+        return Err(Reject::OutOfReach);
+    }
+    if dig {
+        let m = cx.world.view().material_at(i64::from(cell[0]), cell[1], cell[2]);
+        if !m.is_solid() || m == Material::Bedrock {
+            return Err(Reject::MaterialChanged);
+        }
+        return Ok(Shape { cell, expect: m, to: Material::Air });
+    }
+    match op.stock.as_ref().and_then(|h| h.stock.cell_count()) {
+        Some((m, n)) if n >= 1 && m.is_solid() => Ok(Shape { cell, expect: Material::Air, to: m }),
+        _ => Err(Reject::WrongStock),
+    }
+}
+
+/// **A Dig's credit side**: a natural cell is the generic removal (a cells stock with its face's
+/// parcel, into the hands); a building's built cell returns its embodied stock (booked
+/// `cells_unbuilt`), its face's parcel handed back to the plants below. A Dig designation with
+/// no cell left to dig is done.
+pub(crate) fn commit_dig(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
+    let c = w.cell;
+    let built = cx.state.buildings.0.iter().position(|b| b.cell(c).is_some_and(|s| s.built && s.material == w.was));
+    let amounts = match built {
+        Some(k) if !w.now.is_solid() => {
+            let v = cx.world.config().voxel_m;
+            let b = &mut cx.state.buildings.0[k];
+            b.complete = false;
+            let sc = b.cell_mut(c).expect("found above");
+            sc.built = false;
+            let embodied = sc.stock.take();
+            cx.state.ledger.cells_unbuilt[w.was as usize] += 1;
+            let mut amounts = Amounts { cells: 1, ..Amounts::default() };
+            if let Some(held) = embodied {
+                amounts.taken = held.stock.taken(cx.flora.config());
+                let at = [(f64::from(c[0]) + 0.5) * v, (f64::from(c[1]) + 1.0) * v, (f64::from(c[2]) + 0.5) * v];
+                amounts.stock = Some(cx.give_back(op.colonist, held, at).id());
+            }
+            if let Some(p) = w.parcel.clone() {
+                let below = if c[1] > 0 { [c[0], c[1] - 1, c[2]] } else { c };
+                crate::commit::hand_back(cx, op, Site { x: below[0], y: below[1], z: below[2] }, p);
+            }
+            amounts
+        }
+        _ => crate::commit::credit_cell(cx, op, w),
+    };
+    let wv = cx.world.view();
+    let left = |cells: &[Cell]| cells.iter().any(|&q| {
+        let m = wv.material_at(i64::from(q[0]), q[1], q[2]);
+        m.is_solid() && m != Material::Bedrock
+    });
+    for d in cx.state.designations.list.iter_mut() {
+        if let DesignationKind::Dig { cells } = &d.kind
+            && d.status != Status::Done
+            && cells.contains(&c)
+            && !left(cells)
+        {
+            d.status = Status::Done;
+        }
+    }
+    amounts
+}
+
+/// **A Dump's credit side**: the generic fill (one cell of the carried stock, its parcels back to
+/// the plants on the new top face; the rest back to the hands). A Dump designation with every
+/// cell filled is done.
+pub(crate) fn commit_dump(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
+    let amounts = crate::commit::credit_cell(cx, op, w);
+    let c = w.cell;
+    let wv = cx.world.view();
+    for d in cx.state.designations.list.iter_mut() {
+        if let DesignationKind::Dump { cells } = &d.kind
+            && d.status != Status::Done
+            && cells.contains(&c)
+            && cells.iter().all(|q| wv.material_at(i64::from(q[0]), q[1], q[2]).is_solid())
+        {
+            d.status = Status::Done;
+        }
+    }
+    amounts
+}
+
+/// The plants' parcel for a bio stock: fruit and meals as litter, wood as dead wood, meat as
+/// carrion.
+fn parcel_of(stock: &Stock) -> Option<DugParcel> {
+    let add = |a: &mut Taken, b: Taken| {
+        a.organic += b.organic;
+        a.mineral += b.mineral;
+        a.energy += b.energy;
+    };
+    let mut p = DugParcel::default();
+    match stock {
+        Stock::Bio { food: BioFood::Wood, amount } => p.dead_wood = *amount,
+        Stock::Bio { food: BioFood::Meat, amount } => p.carrion = *amount,
+        Stock::Bio { food: BioFood::Fruit, amount } => p.litter = *amount,
+        Stock::Meal { parts, .. } => parts.iter().for_each(|l| add(&mut p.litter, l.amount)),
+        _ => return None,
+    }
+    Some(p)
+}
+
+/// **The `Return` op** (not a terrain op: the tick's own Commit): the carry handed back to the
+/// plants at `site`, within reach of its top. A cells stock's parcels go (its cells stay, back
+/// to the hands); a bio stock goes whole as litter, dead wood or carrion. Refused by the plants:
+/// `Refused`, the stock back with its owner.
+pub(crate) fn commit_return(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
+    let Request::Return { site } = op.request else { return Outcome::Rejected(Reject::Unsupported) };
+    let v = cx.world.config().voxel_m;
+    let top = [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v];
+    if !cx.in_reach(op.colonist, top) {
+        return Outcome::Rejected(Reject::OutOfReach);
+    }
+    let Some(held) = op.stock.as_mut() else { return Outcome::Rejected(Reject::WrongStock) };
+    let parcels: Vec<DugParcel> = match &mut held.stock {
+        Stock::Cells { parcels, .. } if !parcels.is_empty() => std::mem::take(parcels),
+        s => match parcel_of(s) {
+            Some(p) => vec![p],
+            None => return Outcome::Rejected(Reject::WrongStock),
+        },
+    };
+    let whole_bio = !matches!(held.stock, Stock::Cells { .. });
+    let mut taken = Taken::default();
+    let mut refused: Vec<DugParcel> = Vec::new();
+    for p in parcels {
+        let t = p.total(cx.flora.config());
+        match cx.flora.return_from_colony(site, p) {
+            Ok(()) => {
+                cx.state.ledger.to_flora(t);
+                taken.organic += t.organic;
+                taken.mineral += t.mineral;
+                taken.energy += t.energy;
+            }
+            Err(p) => refused.push(p),
+        }
+    }
+    let held = op.stock.as_mut().expect("checked");
+    if whole_bio {
+        if refused.is_empty() {
+            op.stock = None;
+        } else {
+            return Outcome::Rejected(Reject::Refused);
+        }
+    } else if let Stock::Cells { parcels, count, .. } = &mut held.stock {
+        parcels.extend(refused);
+        if *count == 0 && parcels.is_empty() {
+            op.stock = None;
+        }
+    }
+    if taken == Taken::default() {
+        return Outcome::Rejected(Reject::Refused);
+    }
+    Outcome::Committed(Amounts { taken, ..Amounts::default() })
+}
+
+// ------------------------------------------------------------------ dev ops
+
+/// A designation of `kind` for the placeholder colony, open from now. Its id.
+fn designate(fauna: &mut Fauna, kind: DesignationKind) -> Result<u64, String> {
+    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let tick = fauna.tick();
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    let id = state.ids.take();
+    state.designations.push(Designation { id, colony: PLACEHOLDER_COLONY, kind, status: Status::Open, since: tick, blocked: None, reasons: [0; 12] });
+    Ok(id)
+}
+
+/// **Dev op: designate `cells` to dig** (x wrapped by the caller). One colonist works it at a
+/// time; split a big dig into several to put several to it. Its id. Between ticks only.
+pub fn designate_dig(fauna: &mut Fauna, cells: Vec<Cell>) -> Result<u64, String> {
+    if cells.is_empty() {
+        return Err("a dig of no cells".into());
+    }
+    designate(fauna, DesignationKind::Dig { cells })
+}
+
+/// **Dev op: designate `cells` as a dump** (filled with spoil, bottom up, by whoever carries
+/// some). Its id. Between ticks only.
+pub fn designate_dump(fauna: &mut Fauna, cells: Vec<Cell>) -> Result<u64, String> {
+    if cells.is_empty() {
+        return Err("a dump of no cells".into());
+    }
+    designate(fauna, DesignationKind::Dump { cells })
 }

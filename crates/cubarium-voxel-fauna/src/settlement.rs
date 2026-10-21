@@ -13,6 +13,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "settlement_dig.rs"]
+mod dig;
+pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape};
+
 /// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,6 +50,8 @@ pub struct SettlementConfig {
     /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
     /// The UI shows item units; the sim never does arithmetic in them except store capacity.
     pub units: ItemUnits,
+    /// Dig, dump and build (J-DIG-BUILD): work times, loads, costs and blueprint shapes.
+    pub dig: DigBuildConfig,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -91,6 +97,7 @@ impl Default for SettlementConfig {
             pursue_steps: 8,
             store_items: 40.0,
             units: ItemUnits::default(),
+            dig: DigBuildConfig::default(),
         }
     }
 }
