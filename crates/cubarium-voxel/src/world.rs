@@ -191,6 +191,14 @@ pub struct VoxelView<'a> {
     /// Empty while a world is being generated and on a world taller than
     /// [`SOLID_MASK_ROWS`], and every reader then takes the direct test over `material`.
     solid: &'a [u128],
+    /// DOOR-ROUTE: every column's cells that block a reader passing doors
+    /// ([`Material::blocks`]`(true)`: the solid bits with each door cleared), the world's
+    /// [`SolidColumns::open`]; empty while the world has never held a door (the bits are then
+    /// `solid` itself). What [`VoxelView::doors_open`] reads instead of `solid`.
+    open: &'a [u128],
+    /// DOOR-ROUTE: whether this view reads a door as void ([`VoxelView::doors_open`]): its
+    /// solid bits are `open`, and the direct test over `material` is [`Material::blocks`].
+    passes_doors: bool,
     /// The world's wet set — every void cell holding free water — when it is trusted
     /// (not between a load and the first step). Read through [`VoxelView::wet_cells`].
     wet: Option<&'a crate::sparse::CellSet>,
@@ -233,6 +241,44 @@ impl<'a> VoxelView<'a> {
     pub fn year(&self) -> Option<crate::weather::Year> {
         self.config.climate.year(&self.config.day, self.tick)
     }
+
+    /// **DOOR-ROUTE: this view as a lineage that passes doors reads it** (the colonist's):
+    /// every solidity query — [`VoxelView::is_solid`], [`VoxelView::is_support`], the column
+    /// queries, the wet-over-solid masks — answers by [`Material::blocks`]`(true)`, so a door
+    /// is void and every other cell what it is. Water, pore water, the versions and the edit
+    /// log are this view's. On a world that has never held a door it is this view, bit for
+    /// bit.
+    #[inline]
+    pub fn doors_open(&self) -> VoxelView<'a> {
+        let mut v = *self;
+        v.passes_doors = true;
+        if !self.open.is_empty() {
+            v.solid = self.open;
+        }
+        v
+    }
+
+    /// DOOR-ROUTE: whether this view reads a door as void ([`VoxelView::doors_open`]).
+    #[inline]
+    pub fn passes_doors(&self) -> bool {
+        self.passes_doors
+    }
+
+    /// DOOR-ROUTE: whether a door-passing reader may read this world differently from any
+    /// other: the world has held a door since its column bits were last rebuilt (or this
+    /// view keeps no bits, and cannot tell). False on a door-free world, where
+    /// [`VoxelView::doors_open`] reads exactly this view.
+    #[inline]
+    pub fn may_hold_doors(&self) -> bool {
+        !self.open.is_empty() || (self.solid.is_empty() && self.material.contains(&Material::Door))
+    }
+
+    /// Whether material `m` blocks this view's reader ([`Material::blocks`]): the direct
+    /// test the column bits stand for.
+    #[inline]
+    fn blocks(&self, m: Material) -> bool {
+        m.blocks(self.passes_doors)
+    }
 }
 
 impl<'a> VoxelView<'a> {
@@ -258,6 +304,8 @@ impl<'a> VoxelView<'a> {
             spring: None,
             weather: crate::weather::WeatherView::CLEAR_NOON,
             solid: &[],
+            open: &[],
+            passes_doors: false,
             wet: None,
             sky_memo: None,
             solid_log: None,
@@ -430,7 +478,7 @@ impl<'a> VoxelView<'a> {
     pub fn surface_y(&self, x: i64, z: u32) -> Option<u32> {
         (0..self.config.height)
             .rev()
-            .find(|&y| self.material_at(x, y, z).is_solid())
+            .find(|&y| self.blocks(self.material_at(x, y, z)))
     }
     /// Whether `(x, y, z)` is a **support face**: a solid voxel whose top face is
     /// exposed to void inside the world. Plants stand on these, never on a column's
@@ -461,8 +509,8 @@ impl<'a> VoxelView<'a> {
         let c = self.config;
         y + 1 < c.height
             && z < c.depth
-            && self.material_at(x, y, z).is_solid()
-            && !self.material_at(x, y + 1, z).is_solid()
+            && self.blocks(self.material_at(x, y, z))
+            && !self.blocks(self.material_at(x, y + 1, z))
     }
 
     /// Whether `(x, y, z)` is solid: `material_at(x, y, z).is_solid()` read from the
@@ -472,7 +520,7 @@ impl<'a> VoxelView<'a> {
         debug_assert!(y < self.config.height && z < self.config.depth);
         match self.solid_column(x, z) {
             Some(m) => (m >> y) & 1 == 1,
-            None => self.material_at(x, y, z).is_solid(),
+            None => self.blocks(self.material_at(x, y, z)),
         }
     }
 
@@ -490,7 +538,7 @@ impl<'a> VoxelView<'a> {
         }
         match self.solid_column(x, z) {
             Some(m) => m & row_range(lo, hi) != 0,
-            None => (lo..=hi).any(|y| self.material_at(x, y, z).is_solid()),
+            None => (lo..=hi).any(|y| self.blocks(self.material_at(x, y, z))),
         }
     }
 
@@ -1263,6 +1311,11 @@ fn one_tick() -> u32 {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SolidColumns {
     pub(crate) bits: Vec<u128>,
+    /// DOOR-ROUTE: the same bits by [`Material::blocks`]`(true)` — each door cleared — for a
+    /// reader that passes doors ([`VoxelView::doors_open`]). **Empty until the world holds a
+    /// door** (then `bits` stands for it), so a door-free world keeps no second copy and pays
+    /// one comparison per material write.
+    pub(crate) open: Vec<u128>,
 }
 
 /// A cache compares equal to anything: `material`, which `World`'s equality compares,
@@ -1277,18 +1330,37 @@ impl SolidColumns {
     /// Rebuild from `material` whole.
     fn rebuild(&mut self, config: &Config, material: &[Material]) {
         self.bits.clear();
+        self.open.clear();
         if config.height > SOLID_MASK_ROWS {
             return;
         }
         let plane = config.width as usize * config.depth as usize;
         self.bits.resize(plane, 0);
+        let mut doors = false;
         for (y, row) in material.chunks_exact(plane).enumerate() {
             for (col, m) in row.iter().enumerate() {
                 if m.is_solid() {
                     self.bits[col] |= 1u128 << y;
                 }
+                doors |= *m == Material::Door;
             }
         }
+        if doors {
+            self.open = self.bits.clone();
+            for (y, row) in material.chunks_exact(plane).enumerate() {
+                for (col, m) in row.iter().enumerate() {
+                    if *m == Material::Door {
+                        self.open[col] &= !(1u128 << y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// This cache made a copy of `other`'s (a lent copy following its live world).
+    pub(crate) fn copy_from(&mut self, other: &SolidColumns) {
+        self.bits.clone_from(&other.bits);
+        self.open.clone_from(&other.open);
     }
 
     /// Record one cell's new material: `i` is its `Config::index`. Nothing to do while
@@ -1304,6 +1376,18 @@ impl SolidColumns {
             self.bits[col] |= bit;
         } else {
             self.bits[col] &= !bit;
+        }
+        // DOOR-ROUTE: the door-open bits, from the first door on (until then they are `bits`).
+        if self.open.is_empty() {
+            if material != Material::Door {
+                return;
+            }
+            self.open = self.bits.clone();
+        }
+        if material.blocks(true) {
+            self.open[col] |= bit;
+        } else {
+            self.open[col] &= !bit;
         }
     }
 }
@@ -1692,6 +1776,8 @@ impl World {
             spring: self.spring_cell,
             weather: crate::weather::view(self),
             solid: &self.solid.bits,
+            open: &self.solid.open,
+            passes_doors: false,
             wet: (!self.wet.needs_rebuild(self.free.len())).then_some(&self.wet),
             sky_memo: Some(&self.sky_memo),
             solid_log: Some(&self.solid_log),

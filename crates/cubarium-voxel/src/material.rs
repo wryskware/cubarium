@@ -235,6 +235,21 @@ impl Material {
         }
     }
 
+    /// **DOOR-ROUTE: the passage predicate** — whether the cell blocks a reader that
+    /// `passes_doors` or not: void never blocks, solid always does, and a door blocks every
+    /// reader but one that passes doors (the colonist lineage alone). `blocks(false)` is
+    /// [`Material::is_solid`]. The one test a door-passing lineage's route graph (its L0 bits
+    /// and standable faces) and its motor read solidity by, through the door-open column
+    /// bits it builds (`VoxelView::doors_open`).
+    #[inline]
+    pub fn blocks(self, passes_doors: bool) -> bool {
+        match self.passage() {
+            Passage::Void => false,
+            Passage::Solid => true,
+            Passage::Door => !passes_doors,
+        }
+    }
+
     /// Whether the colony builds it: a wall or a door. Plants never establish on, in or
     /// against a built cell, and the generator never places one.
     #[inline]
