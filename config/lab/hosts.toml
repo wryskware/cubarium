@@ -15,6 +15,10 @@ quick_timeout_min = 15 # quick tasks (quick = true, `lab quick`) are killed past
 preempt_max_est_h = 2       # a preempting task needs 0 < est_h <= this: long work never freezes long work
 max_freeze_h = 3            # a task frozen this long in all is thawed regardless and never frozen again
 preempt_nearly_done_min = 15 # tasks with less known time left than this are frozen last
+freezer_poll_s = 10         # how often labd reads its local units' FreezerState: a unit frozen from
+                            # outside (systemctl --user freeze) counts as paused and frees its threads
+gpu_lane_max_threads = 8    # GPU lane: a gpu = true task this small passes CPU-only reservations it
+                            # cannot delay (labkit/hosts.py, gpu_lane_ok)
 # Transfers run in worker threads, never on the daemon loop (design/lab-daemon.md, Execution).
 upload_floor_mb_s = 0.5     # an upload may take upload_base_s + its bytes at this floor rate. Note:
                             # Wrysk's upload is under ~2.2 MB/s (2026-10-12); a fixed 600 s cut every
@@ -51,6 +55,7 @@ max_cpu_fraction = 0.9
 reserve_cpus = 4      # Wrysk's app / desktop
 build_overcommit_threads = 8 # shared extra threads for build / cargo-test only
 quick_overcommit_threads = 8 # separate extra threads for quick tasks only (Wrysk 2026-10-11)
+gpus = 1              # GPU slots: one gpu = true task at a time (the RTX 5080)
 reserve_mem_gb = 2    # live MemAvailable must keep this free after a placement (Wrysk 2026-10-12: 12 → 2)
 idle = true           # SCHED_IDLE + nice 19 for every task (= chrt -i 0 nice -n 19)
 external_load = true  # subtract load labd does not own (loadavg - labd's threads)
