@@ -455,6 +455,9 @@ mod colony_tests;
 #[path = "../colony_fix_tests.rs"]
 mod colony_fix_tests;
 #[cfg(test)]
+#[path = "../colony_show_tests.rs"]
+mod colony_show_tests;
+#[cfg(test)]
 #[path = "../capgnawer_tests.rs"]
 mod capgnawer_tests;
 #[cfg(test)]

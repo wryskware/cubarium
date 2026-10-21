@@ -4183,6 +4183,9 @@ pub struct FaunaView<'a> {
     /// The larva field (LARVA): young this layer owns on their hosts' leaves.
     pub larvae: &'a larva::LarvaField,
     pub ledger: &'a FaunaLedger,
+    /// The most recent colony moments (COLONY-SHOW), oldest first, at most
+    /// [`colony::COLONY_EVENT_CAP`]; presentation only, never saved (empty after a load).
+    pub colony_events: &'a [colony::ColonyEvent],
 }
 
 impl<'a> FaunaView<'a> {
@@ -4921,6 +4924,11 @@ pub struct FaunaCore {
     /// Empty between ticks and in every world without colonies. Not saved.
     #[serde(skip)]
     anchored_aside: Vec<Animal>,
+    /// **The colony moments for the presenter** (COLONY-SHOW, [`colony::ColonyEvent`]): the
+    /// most recent [`colony::COLONY_EVENT_CAP`], oldest first, written in the colony step and
+    /// the bite (serial code). Read by no rule. Not saved: empty after a load.
+    #[serde(skip)]
+    colony_events: Vec<colony::ColonyEvent>,
 
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
@@ -5736,6 +5744,17 @@ impl FaunaCore {
             clutches: &self.clutches,
             larvae: &self.larvae,
             ledger: &self.ledger,
+            colony_events: &self.colony_events,
+        }
+    }
+
+    /// Record a colony moment for the presenter (COLONY-SHOW), dropping the oldest past
+    /// [`colony::COLONY_EVENT_CAP`]. Serial code only (the colony step, the bite).
+    pub(crate) fn note_colony_event(&mut self, e: colony::ColonyEvent) {
+        self.colony_events.push(e);
+        let over = self.colony_events.len().saturating_sub(colony::COLONY_EVENT_CAP);
+        if over > 0 {
+            self.colony_events.drain(..over);
         }
     }
 
@@ -6300,6 +6319,7 @@ impl FaunaCore {
             world_geometry: None,
             tick: 0,
             anchored_aside: Vec::new(),
+            colony_events: Vec::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
             ledger: live::Books::new(FaunaLedger::default()),

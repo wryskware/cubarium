@@ -433,58 +433,149 @@ fn territories(
 /// focus 0 every `w` is 1: exactly the model's rule, the heuristic's default.
 fn hunts(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize, Vec<(LarvaHost, f64)>)> {
     let fauna = &fauna.see();
-    let Some((ring, v)) = fauna.world_geometry else { return Vec::new() };
-    let t = fauna.config.colony;
+    let Some(geometry) = fauna.world_geometry else { return Vec::new() };
+    hunt_core(&fauna.config, fauna.larvae.hosts(), || fauna.animals.iter(), fv, geometry, skip)
+        .into_iter()
+        .filter(|c| !c.reach.is_empty())
+        .map(|c| (c.index, c.reach.iter().map(|r| (r.host, r.h)).collect()))
+        .collect()
+}
+
+/// One host a colony hunts, as [`hunt_core`] reads it: its site, its larvae and the per-larva
+/// hazard per second.
+struct Reach {
+    host: LarvaHost,
+    site: Site,
+    larvae: f64,
+    h: f64,
+}
+
+/// One colony as [`hunt_core`] reads it: its place among the bodies, id, home, nest site,
+/// workers and the hosts it hunts, in host order (empty when its territory is).
+struct Hunt {
+    index: usize,
+    id: u64,
+    home: LarvaHost,
+    nest: Site,
+    workers: f64,
+    reach: Vec<Reach>,
+}
+
+/// **The one path [`hunts`] and [`grounds`] share** (COLONY-SHOW): every colony body not in
+/// `skip`, in body order, with its territory ([`territories`]) and hazards (the rule on
+/// [`hunts`]), on the world `(ring, voxel_m)`. A colony whose territory holds no larva host is
+/// listed with no reach.
+fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
+    config: &FaunaConfig,
+    larvae: impl Iterator<Item = (&'b LarvaHost, &'b crate::larva::HostLarvae)>,
+    animals: impl Fn() -> I,
+    fv: &FloraView<'_>,
+    (ring, v): (f64, f64),
+    skip: &BTreeSet<u64>,
+) -> Vec<Hunt> {
+    let t = config.colony;
     let a_s = t.attack_m2_per_h.max(0.0) / 3600.0;
     let th = t.handling_s.max(0.0);
-    let hosts: Vec<(LarvaHost, Site, f64)> = fauna.larvae.hosts().map(|(k, h)| (*k, h.site, h.count())).collect();
-    if hosts.is_empty() {
-        return Vec::new();
-    }
-    let vines = if fauna.animals.iter().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
+    let hosts: Vec<(LarvaHost, Site, f64)> = larvae.map(|(k, h)| (*k, h.site, h.count())).collect();
+    let vines = if !hosts.is_empty() && animals().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
         vine_leaf(fv)
     } else {
         BTreeMap::new()
     };
-    let nests: Vec<(u64, LarvaHost, Site)> = fauna
-        .animals
-        .iter()
+    let nests: Vec<(u64, LarvaHost, Site)> = animals()
         .filter(|a| is_colony(a) && !skip.contains(&a.id))
         .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
         .collect();
     let owner = territories(&nests, hosts.iter().map(|&(k, s, _)| (k, s)), &t, v, ring);
     let mut out = Vec::new();
-    for (i, a) in fauna.animals.iter().enumerate() {
+    for (i, a) in animals().enumerate() {
         let Some(Anchor { host: home }) = a.anchor else { continue };
         if !is_colony(a) || skip.contains(&a.id) {
             continue;
         }
-        let w = workers(&fauna.config, a);
-        let reach: Vec<(LarvaHost, f64, f64)> = hosts
+        let w = workers(config, a);
+        let mut hunt = Hunt { index: i, id: a.id, home, nest: a.site, workers: w, reach: Vec::new() };
+        let reach: Vec<(LarvaHost, Site, f64, f64)> = hosts
             .iter()
             .filter(|(k, _, _)| owner.get(k) == Some(&a.id))
-            .map(|&(k, _, n)| (k, if k == home { 1.0 } else { t.vine_efficiency.max(0.0) }, n))
+            .map(|&(k, s, n)| (k, s, if k == home { 1.0 } else { t.vine_efficiency.max(0.0) }, n))
             .collect();
         if reach.is_empty() {
+            out.push(hunt);
             continue;
         }
         let la = host_leaf(fv, &vines, home) * t.leaf_m2_per_foliage.max(0.0);
         let focus = if a.colony.focus.is_finite() { a.colony.focus.clamp(0.0, 1.0) } else { 0.0 };
-        let reach: Vec<(LarvaHost, f64, f64)> = match a.colony.focus_host {
+        let reach: Vec<(LarvaHost, Site, f64, f64)> = match a.colony.focus_host {
             Some(subject) if focus > 0.0 => {
                 let n = reach.len() as f64;
-                reach.iter().map(|&(k, eff, l)| (k, eff * ((1.0 - focus) + if k == subject { focus * n } else { 0.0 }), l)).collect()
+                reach
+                    .iter()
+                    .map(|&(k, s, eff, l)| (k, s, eff * ((1.0 - focus) + if k == subject { focus * n } else { 0.0 }), l))
+                    .collect()
             }
             _ => reach,
         };
-        let load: f64 = reach.iter().map(|&(_, eff, n)| eff * n).sum();
+        let load: f64 = reach.iter().map(|&(_, _, eff, n)| eff * n).sum();
         let denom = la + a_s * th * load;
-        let h: Vec<(LarvaHost, f64)> = reach
+        hunt.reach = reach
             .iter()
-            .map(|&(k, eff, _)| (k, if denom > 0.0 && w > 0.0 { eff * a_s * w / denom } else { 0.0 }))
+            .map(|&(k, s, eff, n)| Reach { host: k, site: s, larvae: n, h: if denom > 0.0 && w > 0.0 { eff * a_s * w / denom } else { 0.0 } })
             .collect();
-        out.push((i, h));
+        out.push(hunt);
     }
+    out
+}
+
+/// **One colony's ground, for the presenter** (COLONY-SHOW): its nest, its workers and its
+/// territory as the colony step hunts it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ground {
+    /// The colony body's id.
+    pub colony: u64,
+    pub home: LarvaHost,
+    /// The colony body's site (its anchor's).
+    pub nest: Site,
+    /// [`workers`].
+    pub workers: f64,
+    /// Its territory as [`hunts`] hunts it now: home first, then host order.
+    pub hosts: Vec<Hunted>,
+}
+
+/// One host in a colony's [`Ground`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hunted {
+    pub host: LarvaHost,
+    /// The larva host's site, as the larva field holds it.
+    pub site: Site,
+    /// What the colony takes there now, larvae per hour: the per-larva hazard × the host's
+    /// larvae × 3600.
+    pub kills_per_h: f64,
+}
+
+/// **Every colony's ground**, in colony id order: the same territories and hazards the next
+/// colony step's hunt would use (no colony skipped; geometry from `world`). A pure read.
+/// Cost: one pass over hosts × colonies for the territories, plus each colony's own reach.
+pub fn grounds(fauna: &crate::FaunaView<'_>, flora: &FloraView<'_>, world: &VoxelView<'_>) -> Vec<Ground> {
+    let v = world.config.voxel_m;
+    let geometry = (f64::from(world.config.width) * v, v);
+    let animals = fauna.animals;
+    let mut out: Vec<Ground> = hunt_core(fauna.config, fauna.larvae.hosts(), || animals.iter(), flora, geometry, &BTreeSet::new())
+        .into_iter()
+        .map(|c| {
+            let mut hosts: Vec<Hunted> = c
+                .reach
+                .iter()
+                .map(|r| Hunted { host: r.host, site: r.site, kills_per_h: r.h * r.larvae * 3600.0 })
+                .collect();
+            if let Some(k) = hosts.iter().position(|h| h.host == c.home) {
+                let home = hosts.remove(k);
+                hosts.insert(0, home);
+            }
+            Ground { colony: c.id, home: c.home, nest: c.nest, workers: c.workers, hosts }
+        })
+        .collect();
+    out.sort_by_key(|g| g.colony);
     out
 }
 
@@ -1208,6 +1299,10 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         d.temperament = crate::Temperament::NEUTRAL;
         d.anchor = Some(Anchor { host: to });
         d.mother = Some(mother);
+        if let Some(Anchor { host: from }) = a.anchor {
+            let tick = fauna.tick;
+            fauna.note_colony_event(ColonyEvent::Bud { tick, mother, daughter: d.id, from, to });
+        }
         newborns.push(d);
         guarded.insert(to);
         fauna.ledger_mut().colony.buds += 1;
@@ -1319,13 +1414,33 @@ pub(crate) fn guard_of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraVie
 
 /// **A foliage bite taken at a guarded stand** (COLONY C4): noted on the colony (its `Home`
 /// module's "browsers biting"), and a deterred one counted for its cost and the ledger.
-pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, k: usize, factor: f64) {
+/// A deterred one is also recorded for the presenter ([`ColonyEvent::Deterred`]); `biter` is
+/// the biting body's id.
+pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, k: usize, factor: f64, biter: u64) {
     let Some(a) = fauna.anchored_aside.get_mut(k) else { return };
     a.colony.bites = a.colony.bites.saturating_add(1);
     if factor < 1.0 {
         a.colony.deterred = a.colony.deterred.saturating_add(1);
+        let colony = a.id;
         fauna.ledger_mut().colony.bites_deterred += 1;
+        let tick = fauna.tick;
+        fauna.note_colony_event(ColonyEvent::Deterred { tick, colony, biter, factor });
     }
+}
+
+/// How many [`ColonyEvent`]s the layer keeps for the presenter; the oldest drop first.
+pub const COLONY_EVENT_CAP: usize = 256;
+
+/// **A colony moment the presenter draws** (COLONY-SHOW): presentation only, never saved and
+/// read by no rule, so no sim number depends on it. [`crate::FaunaView::colony_events`] holds
+/// the most recent [`COLONY_EVENT_CAP`], oldest first; a presenter keeps the last tick it read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColonyEvent {
+    /// A foliage bite at a colony's home stand shrunk by its defence (factor < 1, counted
+    /// where [`note_bite`] counts a deterred bite, including the fully deterred bite).
+    Deterred { tick: u64, colony: u64, biter: u64, factor: f64 },
+    /// A bud: the daughter is the new colony body's id as it stands in the world.
+    Bud { tick: u64, mother: u64, daughter: u64, from: LarvaHost, to: LarvaHost },
 }
 
 /// **The colonies at a glance** (COLONY C6, the census's colony columns, plan §7): counts and
