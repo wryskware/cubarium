@@ -234,6 +234,10 @@ impl FaunaCore {
     }
 
     fn stance(&self, view: &VoxelView<'_>, founder: Founder, body: f64, spot: Spot, heading: f64) -> Result<Stance, String> {
+        // DOOR-ROUTE: placed where its own lineage could stand (a doorway's floor for the
+        // colonist), by the predicate its motor and routes read.
+        let open = crate::passage_view(view, founder.passes_doors());
+        let view = &open;
         let phys = *self.config.founder(founder);
         let c = view.config;
         let v = c.voxel_m;

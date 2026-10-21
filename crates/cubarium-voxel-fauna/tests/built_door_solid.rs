@@ -13,8 +13,9 @@
 //!   doorway filled with rock, and splits or joins the two sides for a lineage that does not
 //!   climb as the doorway shuts or opens.
 //!
-//! The colonist's own passage through a door is DOOR-ROUTE's, a later slice; today a door is
-//! solid to it too, and it is checked here with the rest.
+//! The colonist's own passage through a door is DOOR-ROUTE's (`passes_doors`): it alone is
+//! left out of the door comparison (its wall comparison stays), and DOOR-ROUTE's own tests
+//! check that it walks through a door.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
@@ -122,7 +123,10 @@ fn every_founder_moves_against_a_door_exactly_as_against_rock() {
         let on_door = walk(&door, founder).expect("introduced on rock, so on the door world too");
         let on_wall = walk(&wall, founder).expect("introduced on rock, so on the wall world too");
         for (t, (r, (d, w))) in on_rock.iter().zip(on_door.iter().zip(&on_wall)).enumerate() {
-            assert_eq!(d, r, "{founder:?} tick {}: against a door it moved otherwise than against rock", t + 1);
+            // DOOR-ROUTE: the lineage that passes doors walks through this one.
+            if founder != Founder::Colonist {
+                assert_eq!(d, r, "{founder:?} tick {}: against a door it moved otherwise than against rock", t + 1);
+            }
             assert_eq!(w, r, "{founder:?} tick {}: against a wall it moved otherwise than against rock", t + 1);
         }
         compared.push(founder);

@@ -3595,6 +3595,11 @@ pub(crate) fn resolve_motion_in(
     held: Actions,
     water_rule: Option<WaterRule>,
 ) -> Motion {
+    // DOOR-ROUTE: the motor's solid test is the lineage's passage predicate, the one its
+    // route graph reads (`crate::passage_view`): a door is void to the colonist alone, and
+    // every sub-step, bisection and slide below reads this view.
+    let open = crate::passage_view(view, manifest.founder.passes_doors());
+    let view = &open;
     // A stranded body is not held to the margin (it would never move again).
     let water_rule = water_rule.filter(|rule| {
         pose.column(view.config.voxel_m, view.config.depth)
