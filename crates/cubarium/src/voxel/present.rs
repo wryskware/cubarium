@@ -141,6 +141,20 @@ pub const BEDROCK_SRGB: u32 = 0x001A_1038;
 pub const ROCK_SRGB: u32 = 0x002C_2070;
 /// Soil: the violet of the appearance doc's detritus, lifted enough to read as a layer.
 pub const SOIL_SRGB: u32 = 0x0059_206B;
+/// **Interim** built wall (colony P1 MAT-BUILT), until Wrysk picks the wall's look (plan §8
+/// Q3): the CPU diagnostic's flat colour, warm against the cool strata so a wall reads as made.
+/// The GPU path draws the look knob's candidate (`VoxelConfig::built`).
+pub const WALL_SRGB: u32 = 0x008A_5A3C;
+/// **Interim** built door: darker than the wall it sits in.
+pub const DOOR_SRGB: u32 = 0x004A_2A22;
+/// **Interim** base colours of the GPU's three wall candidates (`[built] wall`): timber
+/// planks (warm brown), dressed stone (a pale lavender grey), packed earth (ochre). None is
+/// decided (colony P1 plan §8 Q3).
+pub const WALL_LOOK_SRGB: [u32; 3] = [0x008A_5A3C, 0x0098_92A8, 0x00A8_7A40];
+/// **Interim** base colours of the three door candidates (`[built] door`): a board door
+/// (dark timber), a neon panel (deep indigo, its rim in the light's cyan), a hide curtain
+/// (dusky red-violet).
+pub const DOOR_LOOK_SRGB: [u32; 3] = [0x004A_2A22, 0x0016_0C3A, 0x006A_2A48];
 /// Deep free water: the producer ramp's low end.
 pub const WATER_DEEP_SRGB: u32 = 0x001E_2798;
 /// A free-water surface: the producer ramp's high end, the palette's brightest cyan.
@@ -217,6 +231,8 @@ struct Strata {
     bedrock: [f32; 3],
     rock: [f32; 3],
     soil: [f32; 3],
+    wall: [f32; 3],
+    door: [f32; 3],
     water_deep: [f32; 3],
     water_surface: [f32; 3],
     light: [f32; 3],
@@ -228,6 +244,8 @@ static STRATA: LazyLock<Strata> = LazyLock::new(|| Strata {
     bedrock: srgb_linear(BEDROCK_SRGB),
     rock: srgb_linear(ROCK_SRGB),
     soil: srgb_linear(SOIL_SRGB),
+    wall: srgb_linear(WALL_SRGB),
+    door: srgb_linear(DOOR_SRGB),
     water_deep: srgb_linear(WATER_DEEP_SRGB),
     water_surface: srgb_linear(WATER_SURFACE_SRGB),
     light: srgb_linear(LIGHT_SRGB),
@@ -246,6 +264,8 @@ fn strata_of(m: Material) -> [f32; 3] {
         Material::Bedrock => STRATA.bedrock,
         Material::Rock => STRATA.rock,
         Material::Soil => STRATA.soil,
+        Material::Wall => STRATA.wall,
+        Material::Door => STRATA.door,
     }
 }
 

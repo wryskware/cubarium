@@ -454,7 +454,12 @@ impl Config {
                     self.width, self.height, self.depth
                 )
             })?;
-        for (name, m) in [("rock", &self.materials.rock), ("soil", &self.materials.soil)] {
+        for (name, m) in [
+            ("rock", &self.materials.rock),
+            ("soil", &self.materials.soil),
+            ("wall", &self.materials.wall),
+            ("door", &self.materials.door),
+        ] {
             ensure!(
                 m.wilting_point <= m.field_capacity,
                 "world.materials.{name}.wilting_point {} is above its field_capacity {}",

@@ -268,5 +268,6 @@ fn params() -> VoxelParams {
         fog_motion: cubarium_gpu::weather::FogMotion::default(),
         plants: None,
         drape_cords: cubarium_gpu::cord::DrapeCords::OFF,
+        built: cubarium_gpu::voxel::BuiltLook::default(),
     }
 }
