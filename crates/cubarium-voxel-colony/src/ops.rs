@@ -211,8 +211,8 @@ pub struct PendingEdits {
     pub queue: Vec<OpId>,
     /// The cell each waiting op holds ([`Reject::CellBusy`]).
     pub by_cell: BTreeMap<Cell, OpId>,
-    /// The world tick at or after which the next flush may run: the last flush's tick plus the
-    /// period. Saved, so a reload flushes when the run that was never saved would.
+    /// The next tick divisible by the edit period. Saved for backlog reporting; Commit
+    /// checks the world's tick modulo the configured period, including after idle gaps.
     pub next_flush_tick: u64,
 }
 

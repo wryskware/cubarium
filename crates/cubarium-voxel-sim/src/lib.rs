@@ -506,6 +506,7 @@ impl Sim {
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
+        ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);

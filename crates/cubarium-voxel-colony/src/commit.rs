@@ -6,8 +6,8 @@
 //!    `(colonist, sequence)` order — in one animal-layer lane (`colony_lane`), so a feed reaches
 //!    a stomach. Wildlife has eaten, drunk and been spawned or despawned already: the colony
 //!    takes what is left (§2.3.4).
-//! 2. **The terrain flush**: when terrain ops wait and the world's tick has reached
-//!    `next_flush_tick`, the queue is walked in op-id order and each op checked; at most
+//! 2. **The terrain flush**: when terrain ops wait and the world's tick is divisible by
+//!    the edit period, the queue is walked in op-id order and each op checked; at most
 //!    `flush_max_cells` cells in at most `flush_max_chunks` edit chunks go into **one**
 //!    `World::apply_batch`; the rest wait. The next flush is a period later, on the tick clock.
 //!
@@ -183,7 +183,11 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
     let Some(mut state) = ecs.remove_resource::<ColonyState>() else { return };
     let requests = ecs.get_resource_mut::<ColonyRequests>().map(|mut r| std::mem::take(&mut r.0)).unwrap_or_default();
     let tick = world.tick();
-    let flush_due = !state.pending.queue.is_empty() && tick >= state.pending.next_flush_tick;
+    let period = ecs.resource::<FaunaCore>().config().settlement.edit_period_ticks(TICK_HZ);
+    let flush_due = !state.pending.queue.is_empty() && tick % period == 0;
+    if !state.is_empty() {
+        state.pending.next_flush_tick = tick + (period - tick % period);
+    }
     let mut pass = CommitPass { runs: ecs.get_resource::<CommitPass>().map_or(0, |p| p.runs) + 1, ..CommitPass::default() };
     if requests.is_empty() && !flush_due {
         pass.backlog = state.pending.queue.len() as u32;

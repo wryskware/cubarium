@@ -1,4 +1,4 @@
-//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 2, inside the animal
+//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 3, inside the animal
 //! layer's snapshot ([`SaveExt`]).
 //!
 //! It holds the colonists' components (each with its body's pose at save, where an orphaned
@@ -65,6 +65,7 @@ pub struct ColonySave {
     pub queue: Vec<OpId>,
     pub next_flush_tick: u64,
     pub ledger: ColonyLedger,
+    pub haul_blocked: std::collections::BTreeMap<u64, crate::designate::Blocked>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -125,6 +126,7 @@ impl ColonySave {
             queue: state.pending.queue.clone(),
             next_flush_tick: state.pending.next_flush_tick,
             ledger: state.ledger,
+            haul_blocked: state.haul_blocked.clone(),
             bodies,
         }
     }
@@ -346,6 +348,7 @@ impl ColonySave {
             receipts: Receipts(self.receipts.into_iter().map(|r| (r.op, r)).collect()),
             pending,
             ledger: self.ledger,
+            haul_blocked: self.haul_blocked,
         };
         (state, self.bodies)
     }

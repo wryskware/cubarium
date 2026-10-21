@@ -89,6 +89,12 @@ pub struct RouteCounters {
     pub approaches: u64,
 }
 
+struct HaulDestination {
+    source: Site,
+    stores: Vec<(u64, [f64; 3])>,
+    result: Result<u64, Blocked>,
+}
+
 struct Field {
     dist: FxHashMap<usize, u32>,
     used: u64,
@@ -100,7 +106,8 @@ pub struct RouteCache {
     epochs: BTreeMap<usize, RouteEpoch>,
     /// The lineages prepared this boundary.
     ready: std::collections::BTreeSet<usize>,
-    approach: BTreeMap<(usize, GoalKey), Option<Site>>,
+    approach: BTreeMap<(usize, GoalKey), (Goal, Option<Site>)>,
+    haul_destinations: BTreeMap<(usize, u64), HaulDestination>,
     fields: BTreeMap<(usize, Site), Field>,
     clock: u64,
     pub counters: RouteCounters,
@@ -162,6 +169,7 @@ impl RouteCache {
         if moved {
             self.approach.retain(|(f, _), _| *f != k);
             self.fields.retain(|(f, _), _| *f != k);
+            self.haul_destinations.retain(|(f, _), _| *f != k);
             self.counters.invalidations += 1;
         }
         let fresh = !self.epochs.contains_key(&k) || moved;
@@ -229,20 +237,62 @@ impl RouteCache {
     pub fn resolve(&mut self, founder: Founder, goal: &Goal, ring_m: f64) -> Option<Site> {
         let k = founder.index();
         let graph = self.epoch(founder)?.graph.clone();
-        *self.approach.entry((k, goal.key)).or_insert_with(|| {
-            self.counters.approaches += 1;
-            approach(&graph, goal, ring_m)
-        })
+        if let Some((old, site)) = self.approach.get(&(k, goal.key))
+            && old == goal
+        {
+            return *site;
+        }
+        self.counters.approaches += 1;
+        let site = approach(&graph, goal, ring_m);
+        self.approach.insert((k, goal.key), (*goal, site));
+        site
     }
 
     /// The approach face prepared for `goal`: `None` not prepared, `Some(None)` none in reach.
     pub fn approach_of(&self, founder: Founder, key: GoalKey) -> Option<Option<Site>> {
-        self.approach.get(&(founder.index(), key)).copied()
+        self.approach.get(&(founder.index(), key)).map(|(_, site)| *site)
     }
 
     /// The field to approach face `site` for lineage `founder`, if built.
     pub fn field(&self, founder: Founder, site: Site) -> Option<&FxHashMap<usize, u32>> {
         self.fields.get(&(founder.index(), site)).map(|f| &f.dist)
+    }
+
+    /// Nearest store by delivery route from the item's approach face, ties by store id.
+    /// Both successful and failed choices stay cached until the epoch, item face or eligible
+    /// stores change. Fields share the movement cache and its configured bound.
+    pub fn haul_store(&mut self, founder: Founder, item: u64, source: Site, stores: Vec<(u64, [f64; 3])>, reach: f64, ring_m: f64, max_fields: usize) -> Result<u64, Blocked> {
+        let key = (founder.index(), item);
+        if let Some(cached) = self.haul_destinations.get(&key)
+            && cached.source == source
+            && cached.stores == stores
+        {
+            return cached.result;
+        }
+        let epoch = self.epoch(founder).ok_or(Blocked::RouteNotReady)?.clone();
+        let from = epoch.graph.face(source).ok_or(Blocked::Unreachable)?;
+        let mut best: Option<(u32, u64)> = None;
+        for &(id, at) in &stores {
+            let goal = Goal { key: GoalKey::Store(id), at, reach_m: reach };
+            self.prepare(founder, &goal, ring_m, max_fields);
+            let Some(site) = self.resolve(founder, &goal, ring_m) else {
+                continue;
+            };
+            let Some(steps) = self.field(founder, site).and_then(|f| f.get(&from)).copied() else {
+                continue;
+            };
+            if best.is_none_or(|b| (steps, id) < b) {
+                best = Some((steps, id));
+            }
+        }
+        let result = best.map(|(_, id)| id).ok_or(if stores.is_empty() { Blocked::NoStoreRoom } else { Blocked::NoReachableStore });
+        self.haul_destinations.insert(key, HaulDestination { source, stores, result });
+        result
+    }
+
+    /// Drop choices for items no longer loose, bounding this derived cache to live work.
+    pub fn retain_hauls(&mut self, items: &crate::Items) {
+        self.haul_destinations.retain(|(_, id), _| items.get(*id).is_some());
     }
 
     /// The fields held, `(lineage index, goal face)`, in key order (tests, counters).

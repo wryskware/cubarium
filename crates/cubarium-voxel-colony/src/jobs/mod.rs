@@ -201,6 +201,8 @@ pub struct Job {
     pub yielded: Option<Yield>,
     /// Why it stopped, when it did.
     pub blocked: Option<Blocked>,
+    /// Start of the current uninterrupted block, independent of the phase clock.
+    pub blocked_since: Option<u64>,
 }
 
 impl Job {
@@ -229,6 +231,8 @@ impl Job {
     pub fn at(mut self, phase: Phase, tick: u64) -> Job {
         self.phase = phase;
         self.since = tick;
+        self.blocked = None;
+        self.blocked_since = None;
         self
     }
 }

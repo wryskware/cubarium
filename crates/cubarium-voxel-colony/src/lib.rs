@@ -16,7 +16,7 @@
 //! - [`ledger`]: the colony's books, for the staged audit;
 //! - [`ops`]: requests, ops, receipts and the terrain queue (the transaction rule);
 //! - [`commit`]: the Commit phase's dispatcher and the terrain flush;
-//! - [`codec`]: the save (`COLONY_SCHEMA` 2), validated before any write;
+//! - [`codec`]: the save (`COLONY_SCHEMA` 3), validated before any write;
 //! - [`designate`], [`assign`], [`route`], [`needs`], [`buildings`]: designations and blocked
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
@@ -73,7 +73,8 @@ pub const SAVE_NAME: &str = "colony";
 /// The colony save's own layout tag. Another is refused: always fresh, never migrate.
 /// 2: colony P1 CONTRACT — stocks with one owner each, ops, receipts, designations, buildings,
 /// the terrain queue and the ledger (schema-1 saves are refused).
-pub const COLONY_SCHEMA: u32 = 2;
+/// 3: continuous blocked duration, no-reachable-store reason, modulo flush clock.
+pub const COLONY_SCHEMA: u32 = 3;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;
@@ -168,6 +169,8 @@ pub struct ColonyState {
     pub receipts: Receipts,
     pub pending: PendingEdits,
     pub ledger: ColonyLedger,
+    /// Implicit haul diagnostics, refreshed by assignment.
+    pub haul_blocked: std::collections::BTreeMap<StockId, designate::Blocked>,
 }
 
 impl ColonyState {
@@ -270,13 +273,12 @@ pub(crate) fn request(
     carry: &mut Carry,
     by: Option<(u64, u32)>,
     mut request: Request,
+    width: u32,
     at: [f64; 3],
     tick: u64,
 ) -> OpId {
     let id = state.ids.take();
-    if let Some(cell) = request.cell() {
-        canonical_cell(&mut request, cell);
-    }
+    canonical_request(&mut request, width);
     let fill = matches!(request, Request::Cell { to, .. } if to.is_solid());
     let stock = if request.takes_carry() || fill { carry.load.take() } else { None };
     let (colonist, generation) = by.map_or((None, 0), |(c, g)| (Some(c), g));
@@ -297,8 +299,39 @@ pub(crate) fn request(
     id
 }
 
-/// A request's cell as given (the dev ops wrap it; the boundary's are canonical already).
-fn canonical_cell(_request: &mut Request, _cell: Cell) {}
+/// World dimensions for between-ticks colony tools. Installed by the sim, never saved.
+#[derive(Resource, Clone, Copy)]
+pub struct Geometry {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+impl Geometry {
+    pub fn new(config: &cubarium_voxel::Config) -> Self {
+        Self { width: config.width, height: config.height, depth: config.depth }
+    }
+
+    fn cell(self, mut cell: Cell) -> Result<Cell, String> {
+        if self.width == 0 || cell[1] >= self.height || cell[2] >= self.depth {
+            return Err(format!("cell {cell:?} is out of range"));
+        }
+        cell[0] %= self.width;
+        Ok(cell)
+    }
+}
+
+fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
+    fauna.ecs().get_resource::<Geometry>().copied().ok_or_else(|| "colony tools need the world's Geometry resource".into())
+}
+
+fn canonical_request(request: &mut Request, width: u32) {
+    match request {
+        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } => cell[0] %= width.max(1),
+        Request::Take { site, .. } | Request::Butcher { site } | Request::Return { site } => site.x %= width.max(1),
+        _ => {}
+    }
+}
 
 /// **Cancel op `op` before it commits**: out of the queue, its stock back to `carry` (when given
 /// and with room) or loose at the op's site, one receipt (`Cancelled`). `false` when it is not
@@ -383,7 +416,19 @@ pub fn make_colonist(fauna: &mut Fauna, id: u64) -> Result<(), String> {
 
 /// **Dev op: set colonist `id`'s job** (a probe, a haul, or idle); not gameplay. Its generation
 /// rises; the claims and reservations it held go with the job it had. Between ticks only.
-pub fn set_job(fauna: &mut Fauna, id: u64, job: Job) -> Result<(), String> {
+pub fn set_job(fauna: &mut Fauna, id: u64, mut job: Job) -> Result<(), String> {
+    if let Some(Target::Site(cell)) = &mut job.target {
+        *cell = geometry(fauna)?.cell(*cell)?;
+    }
+    if let Some(dest) = &mut job.dest {
+        match dest {
+            jobs::Dest::Blueprint { cell, .. } | jobs::Dest::Dump(cell) => *cell = geometry(fauna)?.cell(*cell)?,
+            jobs::Dest::Column { x, z } => {
+                *x = geometry(fauna)?.cell([*x, 0, *z])?[0];
+            }
+            _ => {}
+        }
+    }
     install(fauna).map_err(|e| format!("{e:#}"))?;
     fauna.reconcile();
     let tick = fauna.tick();
@@ -452,8 +497,15 @@ fn grant(ledger: &mut ColonyLedger, stock: &Stock, taken: cubarium_voxel_flora::
 /// blueprint; none: complete at once), for the placeholder colony; a store building gets a store
 /// of `capacity` item units at the origin. Its id. Between ticks only.
 pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells: Vec<SiteCell>, capacity: f64) -> Result<u64, String> {
-    let voxel_m = fauna.ecs().get_resource::<cubarium_voxel_fauna::ecs::Roster>().map(|_| ()).map_or(0.125, |_| 0.125);
-    let _ = voxel_m;
+    let geometry = geometry(fauna)?;
+    let origin = geometry.cell(origin)?;
+    let cells = cells
+        .into_iter()
+        .map(|mut c| {
+            c.cell = geometry.cell(c.cell)?;
+            Ok(c)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut state = state_mut(fauna)?;
     let id = state.ids.take();
     let mut cells = cells;
@@ -493,6 +545,7 @@ pub fn place_store(fauna: &mut Fauna, at: [f64; 3], voxel_m: f64, capacity: f64)
 pub fn request_cell(fauna: &mut Fauna, cell: Cell, expect: Material, to: Material, supply: Option<StockId>) -> Result<OpId, String> {
     install(fauna).map_err(|e| format!("{e:#}"))?;
     let tick = fauna.tick();
+    let width = geometry(fauna)?.width;
     let world = fauna.ecs_mut();
     world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, ColonyRequests>| {
         let mut state = world.resource_mut::<ColonyState>();
@@ -504,7 +557,7 @@ pub fn request_cell(fauna: &mut Fauna, cell: Cell, expect: Material, to: Materia
             carry.load = Some(item.stock);
         }
         let r = Request::Cell { cell, expect, to };
-        let id = request(&mut state, &mut requests, &mut carry, None, r, at, tick);
+        let id = request(&mut state, &mut requests, &mut carry, None, r, width, at, tick);
         if let Some(back) = carry.load.take() {
             state.put_loose(back, at);
         }
@@ -518,8 +571,9 @@ pub fn cancel(fauna: &mut Fauna, op: OpId) -> Result<(), String> {
     install(fauna).map_err(|e| format!("{e:#}"))?;
     let tick = fauna.tick();
     let world = fauna.ecs_mut();
-    let colonist = world.resource::<ColonyState>().ops.0.get(&op).ok_or_else(|| format!("op {op} is not pending"))?.colonist;
-    let entity = colonist.and_then(|c| world.resource::<IdIndex>().get(c));
+    let pending = world.resource::<ColonyState>().ops.0.get(&op).ok_or_else(|| format!("op {op} is not pending"))?;
+    let (colonist, at) = (pending.colonist, pending.at);
+    let entity = colonist.and_then(|c| world.resource::<IdIndex>().get(c)).filter(|&e| world.get::<Carry>(e).is_some());
     let mut carry = entity.and_then(|e| world.get_mut::<Carry>(e).map(|mut c| std::mem::take(&mut *c))).unwrap_or_default();
     world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, ColonyRequests>| {
         cancel_op(&mut world.resource_mut::<ColonyState>(), &mut requests, &mut carry, op, tick);
@@ -528,7 +582,6 @@ pub fn cancel(fauna: &mut Fauna, op: OpId) -> Result<(), String> {
         Some(e) => *world.get_mut::<Carry>(e).expect("taken above") = carry,
         None => {
             if let Some(held) = carry.load.take() {
-                let at = [0.0; 3];
                 world.resource_mut::<ColonyState>().put_loose(held, at);
             }
         }
