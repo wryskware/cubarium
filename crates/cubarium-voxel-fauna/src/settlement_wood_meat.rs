@@ -1,0 +1,143 @@
+//! **Fell, hunt and butcher numbers** (`fauna.settlement.wood_meat.*`; colony P1 J-WOOD-MEAT,
+//! `design/colony-p1-plan-2026-10-21.md` §2.3.5, §7.6, §3 J-WOOD-MEAT).
+//!
+//! Read by the colony layer's fell, hunt and butcher jobs (`cubarium-voxel-colony`'s
+//! `jobs::fell`, `jobs::hunt`, `jobs::butcher`), and — the strike only — by this layer's act,
+//! which runs a colonist's strike through the predators' own machine (`step/act.rs`: windup,
+//! cost, lunge, contact, guard and armour, dodge, recovery). Every value is an **interim
+//! engineering default**, nothing measured or tuned:
+//! - the work times are a readable pace at the display's 1× (a tree felled in half a minute, a
+//!   load of meat cut in ten seconds);
+//! - the strike is a 1 m body's thrust with a hand-held reach about twice its 0.25 m box length,
+//!   a little slower to wind up than the lanternjaw's lunge and cheaper (it is an arm, not a
+//!   whole-body lunge), and about two thirds as strong per unit of size; a grown frondgrazer
+//!   then takes a handful of landed hits.
+
+use serde::{Deserialize, Serialize};
+
+/// **A colonist's strike** (the predators' [`crate::Hunter`] fields a colony strike reads):
+/// the colonist lineage hunts nothing by its own rules (`hunter: None`), so its strike's table
+/// lives here and is used only for a strike a colony job asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColonistStrike {
+    /// A landed hit adds `power × (S_colonist / S_prey) × (1 − the prey's armour)` to its wound.
+    pub power: f64,
+    /// The strike's reach ahead of the hand, × the colonist's current length.
+    pub reach_length_fraction: f64,
+    /// The hand's band `[0, band_height_fraction × height]` over its standing surface.
+    pub band_height_fraction: f64,
+    /// The hand's point: this × its current length ahead of its centre.
+    pub hand_forward_length_fraction: f64,
+    /// The three phases, seconds: the windup, the thrust and the recovery (no strike, half speed).
+    pub windup_s: f64,
+    pub lunge_s: f64,
+    pub recovery_s: f64,
+    /// The strike's cost, seconds of its awake upkeep, paid at the thrust, hit or miss.
+    pub cost_s: f64,
+}
+
+impl Default for ColonistStrike {
+    fn default() -> ColonistStrike {
+        ColonistStrike {
+            power: 0.5,
+            reach_length_fraction: 2.0,
+            band_height_fraction: 0.9,
+            hand_forward_length_fraction: 0.5,
+            windup_s: 0.4,
+            lunge_s: 0.25,
+            recovery_s: 2.0,
+            cost_s: 60.0,
+        }
+    }
+}
+
+impl ColonistStrike {
+    /// The strike as the predators' machine reads it: on no prey list and with no size window
+    /// (the player designates what is hunted; the job names its prey), no lure, no rearing
+    /// reach, and a thrust that meets only its prey.
+    pub fn hunter(&self) -> crate::Hunter {
+        crate::Hunter {
+            prey: [false; crate::Founder::COUNT],
+            strike_power: self.power,
+            prey_max_ratio: f64::INFINITY,
+            strike_reach_length_fraction: self.reach_length_fraction,
+            jaw_band_height_fraction: self.band_height_fraction,
+            vertical_reach_m: 0.0,
+            jaw_forward_length_fraction: self.hand_forward_length_fraction,
+            strike_warning_scale: 1.0,
+            windup_s: self.windup_s,
+            lunge_s: self.lunge_s,
+            recovery_s: self.recovery_s,
+            strike_cost_s: self.cost_s,
+            lure_power: 0.0,
+            prey_weight: [1.0; crate::Founder::COUNT],
+            prey_juveniles_only: [false; crate::Founder::COUNT],
+            prey_ashore_only: [false; crate::Founder::COUNT],
+            lunge_blocks: false,
+        }
+    }
+}
+
+/// **Fell, hunt and butcher** ([`crate::SettlementConfig::wood_meat`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WoodMeatConfig {
+    /// Seconds of work at the stump before a stand is felled.
+    pub fell_s: f64,
+    /// Organic units of wood in one loose load a felled stand's wood is laid down in at the
+    /// stump (the haul job carries each to a store).
+    pub wood_load: f64,
+    /// Seconds of work at a carcass before each cut of meat.
+    pub butcher_s: f64,
+    /// Organic units of meat (carrion off the site's pool) a colonist cuts and carries at most.
+    pub meat_load: f64,
+    /// Metres from its prey within which a hunter faces it, closes straight and asks the act for
+    /// a strike each tick (beyond it, it follows its route to the prey).
+    pub strike_ask_m: f64,
+    /// A hunter's forward effort while it chases (1: cruise; above 1 a sprint, while its gait
+    /// allows).
+    pub chase_forward: f64,
+    /// Seconds a hunt runs before the hunter gives it up (the designation opens again).
+    pub hunt_give_up_s: f64,
+    /// Cells round the prey's last-seen support face searched for its carcass after the kill
+    /// (horizontally; twice this in height).
+    pub carcass_search_cells: u32,
+    /// The colonist's strike.
+    pub strike: ColonistStrike,
+}
+
+impl Default for WoodMeatConfig {
+    fn default() -> WoodMeatConfig {
+        WoodMeatConfig {
+            fell_s: 30.0,
+            wood_load: 4.0,
+            butcher_s: 10.0,
+            meat_load: 4.0,
+            strike_ask_m: 1.5,
+            chase_forward: 1.0,
+            hunt_give_up_s: 300.0,
+            carcass_search_cells: 4,
+            strike: ColonistStrike::default(),
+        }
+    }
+}
+
+/// **The strike table a body strikes with**: its lineage's own (an active hunter's), else, for
+/// the colonist lineage, the settlement's colony strike (a strike only a colony job asks for).
+/// What the act and the save read, so a colonist's strike runs the one machine.
+pub fn strike_hunter(config: &crate::FaunaConfig, founder: crate::Founder) -> Option<crate::Hunter> {
+    config
+        .founder(founder)
+        .active_hunter()
+        .or_else(|| (founder == crate::Founder::Colonist).then(|| config.settlement.wood_meat.strike.hunter()))
+}
+
+/// [`strike_hunter`] for a saved strike's bounds: its lineage's table whether or not it is
+/// active now, else the colony strike's.
+pub fn saved_strike_hunter(config: &crate::FaunaConfig, founder: crate::Founder) -> Option<crate::Hunter> {
+    config
+        .founder(founder)
+        .hunter
+        .or_else(|| (founder == crate::Founder::Colonist).then(|| config.settlement.wood_meat.strike.hunter()))
+}

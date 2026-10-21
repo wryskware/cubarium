@@ -552,7 +552,7 @@ fn validate(fauna: &Fauna) -> Result<(), String> {
         if let Some(st) = a.strike {
             let hunter = a
                 .founder
-                .and_then(|f| fauna.config().founder(f).hunter)
+                .and_then(|f| crate::settlement::saved_strike_hunter(fauna.config(), f))
                 .ok_or_else(|| format!("animal #{} is striking and is no hunter", a.id))?;
             let most = match st.phase {
                 crate::StrikePhase::Windup => crate::Hunter::ticks(hunter.windup_s),

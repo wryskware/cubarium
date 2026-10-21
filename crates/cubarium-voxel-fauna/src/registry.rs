@@ -852,6 +852,26 @@ fn knob_rows() -> Vec<Row> {
         s("units.spoil", "cells per item", pos, "COLONY P1 display: cells in one load of spoil"),
         s("units.water", "m3 per item", pos, "COLONY P1 display: cubic metres in one water load"),
     ]);
+    // `fauna.settlement.wood_meat.*` (colony P1 J-WOOD-MEAT): fell, hunt and butcher, and the
+    // colonist's strike through the predators' machine. Interim values.
+    rows.extend([
+        s("wood_meat.fell_s", "s", nonneg, "COLONY P1: work at the stump before a stand is felled"),
+        s("wood_meat.wood_load", "org-units", pos, "COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this"),
+        s("wood_meat.butcher_s", "s", nonneg, "COLONY P1: work at a carcass before each cut of meat"),
+        s("wood_meat.meat_load", "org-units", pos, "COLONY P1: carrion a colonist cuts off a site's pool and carries at most"),
+        s("wood_meat.strike_ask_m", "m", pos, "COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike"),
+        s("wood_meat.chase_forward", "x cruise", pos, "COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows)"),
+        s("wood_meat.hunt_give_up_s", "s", pos, "COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again)"),
+        s("wood_meat.carcass_search_cells", "cells", nonneg, "COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill"),
+        s("wood_meat.strike.power", "wound per hit", nonneg, "COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour)"),
+        s("wood_meat.strike.reach_length_fraction", "x length", pos, "COLONY P1: a colonist's strike reach ahead of its hand"),
+        s("wood_meat.strike.band_height_fraction", "x height", pos, "COLONY P1: the colonist's strike band over its standing surface"),
+        s("wood_meat.strike.hand_forward_length_fraction", "x length", nonneg, "COLONY P1: the colonist's hand, ahead of its centre"),
+        s("wood_meat.strike.windup_s", "s", pos, "COLONY P1: a colonist strike's windup (the strike machine's crouch)"),
+        s("wood_meat.strike.lunge_s", "s", pos, "COLONY P1: a colonist strike's thrust"),
+        s("wood_meat.strike.recovery_s", "s", nonneg, "COLONY P1: after a colonist's strike, no strike and half speed for this long"),
+        s("wood_meat.strike.cost_s", "s of awake upkeep", nonneg, "COLONY P1: a colonist strike's cost, paid at the thrust, hit or miss"),
+    ]);
 
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {

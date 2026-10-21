@@ -13,6 +13,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "settlement_wood_meat.rs"]
+mod wood_meat;
+pub use wood_meat::{saved_strike_hunter, strike_hunter, ColonistStrike, WoodMeatConfig};
+
 /// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,6 +50,8 @@ pub struct SettlementConfig {
     /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
     /// The UI shows item units; the sim never does arithmetic in them except store capacity.
     pub units: ItemUnits,
+    /// Fell, hunt and butcher (J-WOOD-MEAT): work times, loads, the chase and the colonist's strike.
+    pub wood_meat: WoodMeatConfig,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -91,6 +97,7 @@ impl Default for SettlementConfig {
             pursue_steps: 8,
             store_items: 40.0,
             units: ItemUnits::default(),
+            wood_meat: WoodMeatConfig::default(),
         }
     }
 }
