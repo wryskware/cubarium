@@ -1038,7 +1038,8 @@ fn animals_stamp_their_founder_model_by_size_bin_and_fall_back_to_cells_of() {
             | Founder::Bellwing
             | Founder::Seedporter
             | Founder::Chorister
-            | Founder::Colony => {
+            | Founder::Colony
+            | Founder::Colonist => {
                 let mut seen = BTreeSet::new();
                 for (cell, _) in cells_of(animal, av.config, 0, voxel_m) {
                     if cell.y >= c.height || cell.z >= c.depth {

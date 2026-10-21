@@ -99,6 +99,9 @@ pub fn herding_of(founder: Founder) -> Herding {
         // a sated one goes with the family when it walks on.
         Founder::Loftstrider => Herding { comfort_m: 6.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: true },
         Founder::Seedporter => Herding { comfort_m: 4.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: false },
+        // COLONIST-BODY: settlers keep together as the seedporter's troop does on the ground:
+        // within 4 m (four heights, a quarter of its sight), half its turn, a minute's memory.
+        Founder::Colonist => Herding { comfort_m: 4.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: false },
         _ => Herding::default(),
     }
 }

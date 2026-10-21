@@ -159,6 +159,17 @@ pub fn lineage_named(s: &str) -> Option<Founder> {
     Founder::ALL.into_iter().find(|f| f.name() == s || f.role() == s || format!("{f:?}").to_ascii_lowercase() == s)
 }
 
+/// **COLONIST-BODY: a colonist body joins the colony.** Every edit that places a body of the
+/// colonist lineage (a god tool's place or populate, a scenario's `[[place]]`) attaches the
+/// colony layer's components to it ([`cubarium_voxel_colony::make_colonist`]: the placeholder
+/// colony), so no colonist stands outside the colony. Any other placement is left as it is.
+fn join_colony(fauna: &mut Fauna, founder: Founder, placed: &Placed) -> Result<(), String> {
+    match (founder, placed) {
+        (Founder::Colonist, Placed::Body { id, .. }) => cubarium_voxel_colony::make_colonist(fauna, *id),
+        _ => Ok(()),
+    }
+}
+
 /// The edit API over a world and its two layers, borrowed for the edits.
 pub struct Edit<'a> {
     pub world: &'a World,
@@ -242,11 +253,15 @@ impl<'a> Edit<'a> {
         }
         if let At::Point { x_m, y_m, z_m, aloft: true } = at {
             let pose = cubarium_voxel_fauna::Pose { x: x_m, z: z_m, y_m, heading_rad: spec.heading_rad };
-            return self.fauna.place_body(self.world, self.flora, founder, Spot::Aloft(pose), spec);
+            let placed = self.fauna.place_body(self.world, self.flora, founder, Spot::Aloft(pose), spec)?;
+            join_colony(self.fauna, founder, &placed)?;
+            return Ok(placed);
         }
         let faces = self.faces_for(at)?;
         let (world, flora, fauna) = (self.world, &*self.flora, &mut *self.fauna);
-        Self::first_ok(faces, |s| fauna.place_body(world, flora, founder, Spot::Face(s), spec))
+        let placed = Self::first_ok(faces, |s| fauna.place_body(world, flora, founder, Spot::Face(s), spec))?;
+        join_colony(self.fauna, founder, &placed)?;
+        Ok(placed)
     }
 
     /// **Place a tree-guard colony** (COLONY C3, `design/colony-plan-2026-10-18.md` §4): on the
@@ -636,7 +651,11 @@ impl<'a> Edit<'a> {
                 }
                 let k = pack_size.map_or(1, |k| k.min(n - placed));
                 let first = BodySpec { group: if pack_size.is_some() { Group::New } else { spec.group }, ..spec };
-                match self.fauna.place_body(self.world, self.flora, founder, Spot::Face(s), first) {
+                match self
+                    .fauna
+                    .place_body(self.world, self.flora, founder, Spot::Face(s), first)
+                    .and_then(|p| join_colony(self.fauna, founder, &p).map(|()| p))
+                {
                     Ok(p) => {
                         taken.push(s);
                         placed += 1;

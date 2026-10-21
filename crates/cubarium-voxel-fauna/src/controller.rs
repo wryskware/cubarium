@@ -840,6 +840,10 @@ pub fn heuristic(founder: Founder, teachers: TeacherConfig) -> Box<dyn Controlle
         Founder::Chorister => Box::new(PackHunter::with_config(teachers)),
         // COLONY C5: the colony's keeper (colony plan §5).
         Founder::Colony => Box::new(ColonyKeeper::with_config(teachers)),
+        // COLONIST-BODY: the seedporter's fruit forager on the colonist's layout (the same
+        // modules): it walks to the fruit it sees and picks it; a carcass under its hands is
+        // food too. It never climbs a stem: the body has no glider, so a stem is a wall.
+        Founder::Colonist => Box::new(FruitForager::for_founder(Founder::Colonist, teachers)),
     }
 }
 
@@ -1418,7 +1422,13 @@ pub struct FruitForager {
 impl FruitForager {
     /// The seedporter's forager on `cfg` (a world's [`crate::FaunaConfig::teachers`]).
     pub fn with_config(cfg: TeacherConfig) -> FruitForager {
-        let manifest = Founder::Seedporter.manifest();
+        FruitForager::for_founder(Founder::Seedporter, cfg)
+    }
+
+    /// The forager on `founder`'s own manifest: a lineage with the seedporter's layout (a
+    /// `Self`, a fruit `Taste(1)` and a fruit-counting cone; COLONIST-BODY: the colonist).
+    pub fn for_founder(founder: Founder, cfg: TeacherConfig) -> FruitForager {
+        let manifest = founder.manifest();
         FruitForager {
             cfg,
             wander_bias: 1.0,

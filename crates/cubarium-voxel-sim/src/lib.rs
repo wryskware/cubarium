@@ -801,6 +801,20 @@ impl Sim {
         cubarium_voxel_colony::make_colonist(&mut self.fauna, id)
     }
 
+    /// **Dev op (COLONIST-BODY): place a new colonist** — a body of the colonist lineage
+    /// ([`cubarium_voxel_fauna::Founder::Colonist`]), grown, its reserve and stomach full — at
+    /// `at` (as [`crate::edit::Edit::place_animal`] snaps it), a member of the placeholder
+    /// colony ([`cubarium_voxel_colony::make_colonist`]). It makes matter (a god tool's, booked
+    /// `introduced_*_in`), so it is never gameplay. Its id, or why not (nothing changed).
+    /// Between ticks only.
+    pub fn spawn_colonist(&mut self, at: crate::edit::At, heading_rad: f64) -> Result<u64, String> {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(1.0), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
+        match self.edit(|e| e.place_animal(cubarium_voxel_fauna::Founder::Colonist, at, spec))? {
+            cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
+            other => Err(format!("a colonist placement made {other:?}")),
+        }
+    }
+
     /// **Dev op (COLONY-BRIDGE): set colonist `id`'s job** — a probe, not gameplay
     /// ([`cubarium_voxel_colony::set_job`]). Between ticks only.
     pub fn set_colonist_job(&mut self, id: u64, job: cubarium_voxel_colony::Job) -> Result<(), String> {

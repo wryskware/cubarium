@@ -2095,10 +2095,20 @@ pub struct Reproduction {
     /// escrow is open. 1 is no raise.
     #[serde(default = "default_gestation_upkeep_factor")]
     pub gestation_upkeep_factor: f64,
+    /// **Switch: it breeds by the animal rule** (COLONIST-BODY). On for every lineage but the
+    /// colonist, whose colony's people are the colony layer's (later): off, no body of the
+    /// lineage is ever eligible to conceive or lay (its surplus counter stays at zero).
+    /// A switch, so no registry row.
+    #[serde(default = "yes_breeds")]
+    pub breeds: bool,
 }
 
 fn default_gestation_upkeep_factor() -> f64 {
     1.0
+}
+
+fn yes_breeds() -> bool {
+    true
 }
 
 fn default_young_per_birth() -> u32 {
@@ -2251,6 +2261,7 @@ impl Reproduction {
         breeding_phase: 0.0,
         breeding_window: 0.0,
         gestation_upkeep_factor: 1.0,
+        breeds: true,
     };
 
     /// The littershredder's egg placeholders.
@@ -2296,6 +2307,7 @@ impl Reproduction {
         breeding_phase: 0.0,
         breeding_window: 0.0,
         gestation_upkeep_factor: 1.0,
+        breeds: true,
     };
 
     /// The lanternjaw's **dormant egg bank** (§2.13), revised for **many offspring, low
@@ -2346,6 +2358,7 @@ impl Reproduction {
         breeding_phase: 0.0,
         breeding_window: 0.0,
         gestation_upkeep_factor: 1.0,
+        breeds: true,
     };
 
     /// What the **smallest** offspring package costs the parent's reserve, the price
@@ -2876,6 +2889,9 @@ pub fn gut_mass_factor(founder: Founder) -> f64 {
         // COLONY C1: the colony's placeholder table is written at its live mass (a worker's
         // organic, `fauna.colony.worker_organic`), so its shipped scale is 1.
         Founder::Colony => 1.0 / COMMON_MASS_SCALE,
+        // COLONIST-BODY: the frondgrazer's, so a colonist (built from the grazer by mass,
+        // [`crate::COLONIST_MASS_RATIO`]) holds the grazer's org-units per kilogram.
+        Founder::Colonist => 300.0,
     }
 }
 

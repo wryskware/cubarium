@@ -1,0 +1,9 @@
+# COLONIST-BODY probe (voxel_census colonists=THIS): six colonists placed by the god tool
+# (Sim::spawn_colonist: grown, reserve and stomach full) on dry land 0.5-6 m from the lake's
+# open water at sim minute 30, at least 1 m apart, in the placement's own seeded order.
+seed = 1
+at_min = 30
+count = 6
+min_m = 0.5
+max_m = 6.0
+spacing_m = 1.0

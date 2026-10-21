@@ -134,7 +134,9 @@ pub fn rest_of(founder: Founder) -> RestTable {
     match founder {
         Founder::Loftstrider => RestTable { rush_over_cruise: 1.2, bed_scent: 1.0, bed_search_s: 30.0, ..light },
         Founder::Chorister => light,
-        Founder::Blind | Founder::Capgnawer | Founder::Browser | Founder::Seedporter => pause(founder),
+        // COLONIST-BODY: a paced walker like the grazer and the seedporter; it sleeps by its
+        // rhythm (the night), deeply.
+        Founder::Blind | Founder::Capgnawer | Founder::Browser | Founder::Seedporter | Founder::Colonist => pause(founder),
         Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => d,
     }
 }
