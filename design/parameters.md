@@ -17,6 +17,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
 | `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
+| `world.film_retention_rock_m` | 0.002 | m | [0, inf) |  | B | measured | free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none) |
+| `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |

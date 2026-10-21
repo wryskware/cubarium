@@ -35,6 +35,12 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_flow_deadband", "cells of head", nonneg, "the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero")
             .grade("N")
             .prov("numerics"),
+        p("film_retention_rock_m", "m", nonneg, "free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none)")
+            .grade("B")
+            .prov("measured"),
+        p("film_retention_soil_m", "m", nonneg, "free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none)")
+            .grade("B")
+            .prov("measured"),
         p("water_sleep.eps", "cells of water", nonneg, "sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes")
             .grade("N")
             .prov("numerics"),

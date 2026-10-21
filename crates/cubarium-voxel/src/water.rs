@@ -204,6 +204,11 @@ use cubarium_rules::water::{FLOW_PER_SUBSTEP, ROOM_EPS};
 /// 135 k and 125 k at ten and a hundred times it). The next decade is also where the
 /// shipped `small` landform's spring-route fixture fails, because what it counts at the
 /// spring is invisible spray; see the package C commit.
+///
+/// Since WATER-FILM a cell standing on a floor keeps far more than this — the floor's
+/// retention depth, millimetres (`Config::film_retention_rock_m` / `_soil_m`,
+/// `cubarium_rules::water::Params::retain`) — so this threshold now decides only for water
+/// over void: hanging and falling cells, and a cell over water that is not full.
 const MIN_SPREAD_DEPTH_M: f64 = 1.25e-7;
 
 // ---------------------------------------------------------------- store primitives
@@ -845,6 +850,28 @@ pub(crate) struct SleepCache {
     threads: usize,
 }
 
+/// Wake the sleeping water column of cell `i` and its four neighbours before the next fall: a
+/// terrain change the solidity record does not carry (a solid-to-solid soil edit).
+pub(crate) fn wake_column(w: &mut World, i: usize) {
+    let grid = cubarium_rules::water::Grid {
+        width: w.config.width as usize,
+        depth: w.config.depth as usize,
+        height: w.config.height as usize,
+    };
+    w.water_sleep.wake_column(grid, i % grid.plane());
+}
+
+impl SleepCache {
+    fn wake_column(&mut self, grid: cubarium_rules::water::Grid, col: usize) {
+        self.state.wake(col);
+        for n in grid.neighbours(col) {
+            if n != cubarium_rules::water::NONE {
+                self.state.wake(n);
+            }
+        }
+    }
+}
+
 impl PartialEq for SleepCache {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -866,8 +893,9 @@ fn sleep_params(c: &Config) -> cubarium_rules::water::sleep::SleepParams {
 
 /// **The sleeping columns' start of a substep, before its fall** (SLEEPING-WATER): wake the
 /// columns of any solidity flip since the last substep and their neighbours (every column when
-/// the edit log cannot say which), and whatever else the host asked. Returns whether the fall
-/// and the next exchange sleep; with the switch off it wakes everything and returns `false`.
+/// the edit log cannot say which), plus queued floor-material changes and other host wakes.
+/// Returns whether the fall and the next exchange sleep; with the switch off it wakes
+/// everything and returns `false`.
 fn sleep_begin(w: &mut World) -> bool {
     let cache = &mut w.water_sleep;
     cache.checked = false;
@@ -891,13 +919,7 @@ fn sleep_begin(w: &mut World) -> bool {
             // proposal could find, and what a dry neighbour's floor offers.
             Some(cells) => {
                 for i in cells {
-                    let col = i % plane;
-                    cache.state.wake(col);
-                    for n in grid.neighbours(col) {
-                        if n != cubarium_rules::water::NONE {
-                            cache.state.wake(n);
-                        }
-                    }
+                    cache.wake_column(grid, i % plane);
                 }
             }
             None => cache.state.reset(),
@@ -1569,6 +1591,8 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
         deadband: w.config.free_flow_deadband,
+        retain_rock: w.config.film_retention_rock_m / w.config.voxel_m,
+        retain_soil: w.config.film_retention_soil_m / w.config.voxel_m,
     };
     #[cfg(feature = "profile")]
     census_substep(w);
@@ -1578,9 +1602,17 @@ pub fn exchange_with(w: &mut World, backend: &mut dyn ExchangeBackend) {
     let sp = sleep_params(&w.config);
     let delta = if sleeping {
         let mut pass = w.water_sleep.state.pass();
-        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, wet, &p, Some(&mut pass))
+        backend.exchange_sleeping(
+            grid,
+            &mut w.free,
+            &w.void_runs.mask,
+            &w.void_runs.soil,
+            wet,
+            &p,
+            Some(&mut pass),
+        )
     } else {
-        backend.exchange(grid, &mut w.free, &w.void_runs.mask, wet, &p)
+        backend.exchange(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, wet, &p)
     };
     w.wet.adjust(delta);
     if sleeping {
@@ -1684,6 +1716,9 @@ fn exchange_dense(w: &mut World) {
     let deadband = w.config.free_flow_deadband;
     // The spreading depth in this world's cell units (package C).
     let min_spread = MIN_SPREAD_DEPTH_M / w.config.voxel_m;
+    // The floors' retention depths in cell units (WATER-FILM).
+    let retain_rock = w.config.film_retention_rock_m / w.config.voxel_m;
+    let retain_soil = w.config.film_retention_soil_m / w.config.voxel_m;
     // The void-run geometry the scan needs is terrain-only, so it is built once per
     // terrain version and not per substep.
     w.ensure_void_runs();
@@ -1863,7 +1898,21 @@ fn exchange_dense(w: &mut World) {
             //
             // A giver shallower than the spreading depth offers across none of them
             // (package C): it keeps its water, and still offers downward below.
-            let horizontal = if have < min_spread { 0 } else { 4 };
+            //
+            // And neither does a giver at or under its floor's **retention depth**
+            // (WATER-FILM, `cubarium_rules::water::Params::retain`): a cell standing on solid
+            // keeps that much against horizontal flow and gives only the excess.
+            let keep = if y == 0 || w.material[i - plane].is_solid() {
+                if y > 0 && w.material[i - plane] == Material::Soil {
+                    retain_soil
+                } else {
+                    retain_rock
+                }
+            } else {
+                0.0
+            };
+            let horizontal = if have < min_spread || have <= keep { 0 } else { 4 };
+            let have = if horizontal > 0 { have - keep } else { have };
             for face in 0..horizontal {
                 let nb = sc.nbr[col][face];
                 if nb == u32::MAX {
@@ -3144,6 +3193,7 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
         layout,
         free: &w.free,
         void: &w.void_runs.mask,
+        soil: &w.void_runs.soil,
         wet: &wet,
         full: &full,
         head: &head,
@@ -3153,6 +3203,8 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
         deadband: w.config.free_flow_deadband,
+        retain_rock: w.config.film_retention_rock_m / w.config.voxel_m,
+        retain_soil: w.config.film_retention_soil_m / w.config.voxel_m,
     };
     let mut out = Vec::new();
     for col in 0..plane {
@@ -4152,8 +4204,13 @@ mod exchange_geometry_tests {
     #[test]
     fn a_hollow_stack_does_not_push_its_bottom_film_up_a_dry_neighbour() {
         // Column 0 holds the stack, column 1 is dry, column 2 is rock to the top so the
-        // stack has exactly one horizontal neighbour.
-        let mut w = World::empty(cfg(3, 8));
+        // stack has exactly one horizontal neighbour. No film retention (WATER-FILM): its
+        // 2 mm would hold this 1 m fixture's millimetre bottom film by itself.
+        let mut w = World::empty(Config {
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
+            ..cfg(3, 8)
+        });
         for y in 1..8 {
             w.apply(Command::SetMaterial {
                 x: 2,
@@ -4228,6 +4285,7 @@ mod exchange_geometry_tests {
             layout: cubarium_rules::water::Stride(height.div_ceil(MASK_ROWS)),
             free: &w.free,
             void: &w.void_runs.mask,
+            soil: &[],
             wet: &wet,
             full: &full,
             head: &[],
@@ -4244,6 +4302,7 @@ mod exchange_geometry_tests {
                 layout: cubarium_rules::water::One,
                 free: field.free,
                 void: field.void,
+                soil: field.soil,
                 wet: field.wet,
                 full: field.full,
                 head: field.head,
@@ -4429,8 +4488,11 @@ mod spread_tests {
             voxel_m: 1.0,
             seed: 7,
             // Package C alone: the deadband (SLEEPING-WATER-R2, a millionth of a cell) would
-            // hold back films just above this 1 m fixture's spreading depth by itself.
+            // hold back films just above this 1 m fixture's spreading depth by itself, and
+            // so would the floors' film retention (WATER-FILM, millimetres).
             free_flow_deadband: 0.0,
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
             ..Config::default()
         }
     }
@@ -5615,3 +5677,116 @@ mod scratch_tests {
 #[cfg(test)]
 #[path = "water_seep_record_tests.rs"]
 mod seep_record_tests;
+
+/// WATER-FILM (independent tests): the dense reference exchange and the per-column rules
+/// exchange apply the same film retention — films just under, at and just over the rock
+/// and soil depths, on bedrock, rock and soil floors — to rounding.
+#[cfg(test)]
+mod film_tests {
+    use super::{exchange, exchange_dense};
+    use crate::{Command, Config, Material, World};
+
+    /// Rock 1/16, soil 1/8: films around both depths are a few 1/128 steps apart.
+    fn cfg(height: u32) -> Config {
+        Config {
+            width: 24,
+            depth: 2,
+            height,
+            voxel_m: 1.0,
+            seed: 7,
+            free_flow_deadband: 1.0 / (1u64 << 20) as f64,
+            free_transfer_cap: 0.0,
+            film_retention_rock_m: 0.0625,
+            film_retention_soil_m: 0.125,
+            water_sleep: crate::WaterSleep {
+                enabled: false,
+                ..crate::WaterSleep::default()
+            },
+            ..Config::default()
+        }
+    }
+
+    /// Floors at `base + (x % 3)` (bedrock when that is row 0), soil on even columns and
+    /// rock on odd ones; films from 1/128 under rock's depth to 1/128 over soil's, and a
+    /// deep column every 8 that feeds the films beside it.
+    fn films(height: u32, base: u32) -> World {
+        let mut w = World::empty(cfg(height));
+        let step = 1.0 / 128.0;
+        let amounts: [f64; 8] = [
+            0.0625 - step,
+            0.0625,
+            0.0625 + step,
+            0.125 - step,
+            0.125,
+            0.125 + step,
+            0.0,
+            2.5,
+        ];
+        for z in 0..2u32 {
+            for x in 0..24i64 {
+                let floor = base + (x % 3) as u32;
+                for y in 1..=floor {
+                    let m = if y == floor && x % 2 == 0 {
+                        Material::Soil
+                    } else {
+                        Material::Rock
+                    };
+                    w.apply(Command::SetMaterial {
+                        x,
+                        y,
+                        z,
+                        material: m,
+                    });
+                }
+                let mut left = amounts[(x as usize + 3 * z as usize) % 8];
+                let mut y = floor + 1;
+                while left > 0.0 {
+                    let got = w.apply(Command::AddWater {
+                        x,
+                        y,
+                        z,
+                        volume_m3: left.min(1.0),
+                    });
+                    left -= got;
+                    y += 1;
+                }
+            }
+        }
+        w
+    }
+
+    /// The two exchanges stay within 1e-9 of each other for 150 substeps (the precedent's
+    /// rounding bound, `the_rules_exchange_follows_the_dense_path_within_rounding`), in a
+    /// one-word world and in one 136 rows tall with the floors at rows 126–128, so films and
+    /// their floors straddle the word boundary; and the films really traded (the comparison
+    /// is not between two still worlds).
+    #[test]
+    fn the_dense_and_rules_exchanges_retain_films_alike() {
+        for (height, base) in [(8u32, 0u32), (136, 126)] {
+            let mut rules = films(height, base);
+            let mut reference = rules.clone();
+            let start = rules.free.clone();
+            for step in 0..150 {
+                exchange(&mut rules, 1);
+                exchange_dense(&mut reference);
+                let worst = rules
+                    .free
+                    .iter()
+                    .zip(&reference.free)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst <= 1e-9,
+                    "height {height} step {step}: the paths differ by {worst}"
+                );
+            }
+            let moved = rules
+                .free
+                .iter()
+                .zip(&start)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(moved > 20, "height {height}: only {moved} cells changed");
+        }
+    }
+}

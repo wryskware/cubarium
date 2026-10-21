@@ -1295,6 +1295,9 @@ pub(crate) struct VoidRuns {
     /// This is the same geometry as `runs`, in a form the water exchange can query
     /// without filling a dense per-cell displacement table every substep.
     pub(crate) mask: Vec<u128>,
+    /// One bit per soil row, laid out as [`Self::mask`]: which retention depth a floor
+    /// holds in the water exchange (WATER-FILM, `cubarium_rules::water::Params::retain`).
+    pub(crate) soil: Vec<u128>,
     /// Per column: the lowest row of the run that is open to the sky — the run whose top
     /// is the world's top row — or `height` when the top cell itself is solid and the
     /// sky meets nothing it can wet. Rain and evaporation read it instead of walking every
@@ -1313,6 +1316,7 @@ impl Default for VoidRuns {
             offset: Vec::new(),
             runs: Vec::new(),
             mask: Vec::new(),
+            soil: Vec::new(),
             sky_floor: Vec::new(),
             version: 0,
             dirty: true,
@@ -1880,6 +1884,13 @@ impl World {
     /// terrain write ends in ([`World::apply_batch`], [`crate::generate::repair_isolated`]).
     pub(crate) fn commit_terrain(&mut self, edits: &mut [crate::edit_log::Edit]) -> Committed {
         let flips = edits.iter().filter(|e| e.flips()).count();
+        // A solid-to-solid soil change alters a floor's retention and roughness without a
+        // solidity flip, which is all the sleeping water's own wake reads (WATER-FILM).
+        for e in edits.iter() {
+            if !e.flips() && (e.was == Material::Soil) != (e.now == Material::Soil) {
+                crate::water::wake_column(self, e.cell as usize);
+            }
+        }
         if !edits.is_empty() {
             let old = self.terrain_version;
             self.terrain_version += 1;
@@ -1985,23 +1996,30 @@ impl World {
             offset,
             runs,
             mask,
+            soil,
             sky_floor,
             ..
         } = &mut self.void_runs;
         runs.clear();
         offset.clear();
         mask.clear();
+        soil.clear();
         sky_floor.clear();
         offset.reserve(plane + 1);
         sky_floor.reserve(plane);
         let words = height.div_ceil(MASK_ROWS);
         mask.resize(plane * words, 0);
+        soil.resize(plane * words, 0);
         for col in 0..plane {
             offset.push(runs.len() as u32);
             let mut floor = height as u32;
             let mut y = 0usize;
             while y < height {
-                if self.material[y * plane + col].is_solid() {
+                let m = self.material[y * plane + col];
+                if m.is_solid() {
+                    if m == Material::Soil {
+                        soil[col * words + y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                    }
                     y += 1;
                     continue;
                 }
@@ -2046,11 +2064,14 @@ impl World {
         let Some(edits) = self.solid_log.edits_since(self.void_runs.version, self.terrain_version) else {
             return false;
         };
-        let mut cols: Vec<usize> = edits.filter(|e| e.flips()).map(|e| e.cell as usize % plane).collect();
+        // A solidity flip moves runs; a solid-to-solid soil change moves only the soil mask
+        // (WATER-FILM's retention, the pipes' bed roughness), and is walked again too.
+        let soil_flip = |e: &crate::edit_log::Edit| (e.was == Material::Soil) != (e.now == Material::Soil);
+        let mut cols: Vec<usize> = edits.filter(|e| e.flips() || soil_flip(e)).map(|e| e.cell as usize % plane).collect();
         cols.sort_unstable();
         cols.dedup();
         let vr = &mut self.void_runs;
-        if cols.len() * VOID_RUNS_LOCAL_SHARE > plane || vr.offset.len() != plane + 1 {
+        if cols.len() * VOID_RUNS_LOCAL_SHARE > plane || vr.offset.len() != plane + 1 || vr.soil.len() != vr.mask.len() {
             return false;
         }
         let words = height.div_ceil(MASK_ROWS);
@@ -2062,9 +2083,15 @@ impl World {
             let mut floor = height as u32;
             let mask = &mut vr.mask[col * words..(col + 1) * words];
             mask.fill(0);
+            let soil = &mut vr.soil[col * words..(col + 1) * words];
+            soil.fill(0);
             let mut y = 0usize;
             while y < height {
-                if self.material[y * plane + col].is_solid() {
+                let m = self.material[y * plane + col];
+                if m.is_solid() {
+                    if m == Material::Soil {
+                        soil[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                    }
                     y += 1;
                     continue;
                 }
