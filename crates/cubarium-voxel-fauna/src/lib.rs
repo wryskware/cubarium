@@ -5054,6 +5054,10 @@ pub struct FaunaCore {
     /// difference panics ([`Fauna::set_route_field_check`]). Session state: not saved.
     #[serde(skip)]
     route_field_check: bool,
+    /// PATH-EXPORT: how a terrain change reaches the lineages' route graphs
+    /// ([`Fauna::set_route_export`]). Session state: not saved.
+    #[serde(skip)]
+    route_export: RouteExport,
     /// Independent derived caches for observational place queries.
     #[serde(skip)]
     pub(crate) place_queries: places::QueryCaches,
@@ -5462,6 +5466,93 @@ impl RouteCache {
     }
 }
 
+/// **PATH-EXPORT: a lineage's graph carried across a terrain change, before its versions**
+/// ([`prepare_splice`], [`Fauna::finish_splice`]).
+pub(crate) struct Prepared {
+    terrain: encounter::RouteTerrain,
+    deep: Vec<u32>,
+    graph: encounter::RouteGraph,
+    /// PATH-S5's change set ([`encounter::RouteTerrain::changes_from`]'s, read off the splice).
+    dirty: Vec<usize>,
+    moved: Option<Vec<u32>>,
+    /// Whether it is the graph before ([`encounter::RouteGraph::differs_from`] finding
+    /// nothing), and then whether on the same terrain graph ([`encounter::RouteGraph::same_shape`]).
+    same: bool,
+    shape_same: bool,
+    /// Wall seconds: the terrain splice, the water, the components, the change set, the compare.
+    times: [f64; 5],
+}
+
+/// **PATH-EXPORT: lineage slot `slot`'s graph carried from `old` (its cache, on an earlier
+/// terrain of this world) to `l0`'s terrain**, the flips `cells` between: its terrain graph
+/// spliced ([`encounter::RouteTerrain::spliced`]), its water read off this tick's shared read
+/// `water` (as the next check would), its live graph's components repaired where the change
+/// is ([`encounter::RouteGraph::spliced`]; labelled whole past the local bound), and its
+/// change set and compare with the graph before read off the splice. Pure: it reads its
+/// inputs alone, so lineages carry side by side ([`Fauna::warm_routes`]).
+fn prepare_splice(view: &VoxelView<'_>, l0: &route_l0::RouteL0, slot: usize, old: &RouteCache, water: &encounter::RouteWater, cells: &[usize]) -> Option<Prepared> {
+    let mut times = [0.0; 5];
+    let t = std::time::Instant::now();
+    let (mut terrain, sp) = l0.spliced(view, slot, &old.terrain, cells)?;
+    times[0] = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    terrain.bind(water);
+    let mut deep = Vec::new();
+    if terrain.wade_m() >= 0.0 {
+        terrain.resolve(water);
+        terrain.deep_nodes(water, &mut deep);
+    } else {
+        let mut keep = Vec::new();
+        terrain.wadeable(view, &mut keep);
+        deep.extend((0..keep.len() as u32).filter(|&k| !keep[k as usize]));
+    }
+    times[1] = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let from = old.shaped.as_ref().unwrap_or(&old.graph);
+    let (graph, clean_flips) = match from.spliced(terrain.shape_graph(), &sp, &deep) {
+        Some((g, _, flips)) => (g, Some(flips)),
+        None => {
+            let mut keep = vec![true; terrain.len()];
+            for &k in &deep {
+                keep[k as usize] = false;
+            }
+            (terrain.graph(&keep), None)
+        }
+    };
+    times[2] = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let mut dirty = Vec::new();
+    let moved = terrain.changes_spliced(&old.terrain, &sp, &old.deep, &deep, &mut dirty);
+    times[3] = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let same = match clean_flips {
+        Some(flips) => from.same_across(&graph, &sp, flips),
+        None => old.graph.differs_from(&graph).is_none(),
+    };
+    let shape_same = same && if old.shaped.is_none() { from.same_shape_across(&graph, &sp) } else { old.graph.same_shape(&graph) };
+    times[4] = t.elapsed().as_secs_f64();
+    Some(Prepared { terrain, deep, graph, dirty, moved, same, shape_same, times })
+}
+
+/// **The shared water read for `now`** ([`encounter::RouteWater::read`]), once a tick, past
+/// the shallowest wade depth of all: read again unless this tick's covers `wade`.
+fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut RouteStats, view: &VoxelView<'_>, now: (u64, u64), wade: f64) {
+    if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
+        let wades = || config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
+        let over = wades().fold(wade, f64::min);
+        // PATH-S4: depths summed only past the deepest finite wade.
+        let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
+        std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
+        w.read = Some(now);
+        stats.water_reads += 1;
+        stats.water_wet += w.water.wet_len() as u64;
+    }
+}
+
 /// **PATH-S2: the shared L0 of the current terrain** ([`route_l0::SharedL0`]) every
 /// lineage's terrain graph is read off ([`Fauna::routes`]). PATH-S3: kept current across
 /// terrain edits ([`route_l0::RouteL0`]: patched chunk by chunk, rebuilt whole as the plan's
@@ -5494,6 +5585,22 @@ pub(crate) struct RouteWaterCache {
     key: (u64, u64),
     water: std::sync::Arc<encounter::RouteWater>,
     read: Option<(u64, u64)>,
+}
+
+/// **PATH-EXPORT: how a terrain change reaches the lineages' route graphs**
+/// ([`Fauna::set_route_export`]). Every mode hands out the same graphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RouteExport {
+    /// Local: the shared L0 retested only near the flips, each lineage's graph carried across
+    /// the change (`encounter::route_splice`).
+    #[default]
+    Local,
+    /// The path before PATH-EXPORT: the L0's dirty chunks retested whole, each changed
+    /// lineage's graph read off it whole and labelled whole (the readout's before arm).
+    Global,
+    /// Local, and every carried graph, its versions and its compare checked against the
+    /// whole path's; a difference panics.
+    Check,
 }
 
 /// ROUTE-GRAPH's readout ([`Fauna::route_stats`]): counts and wall seconds.
@@ -5543,6 +5650,21 @@ pub struct RouteStats {
     /// PATH-S5: the wall seconds spent finding what a terrain change changed in each graph
     /// ([`encounter::RouteTerrain::changes_from`], the versions' cost).
     pub stamp_s: f64,
+    /// PATH-EXPORT: the terrain-change rebuild split (wall seconds): the shared water face
+    /// list made afresh ([`encounter::RouteWater::new`]); each changed lineage's terrain graph
+    /// read off the L0 ([`route_l0::RouteL0::terrain`]); binding terrain graphs to the water
+    /// (kept lineages too); the wadeability and component labelling of the live graph; and
+    /// the compare with the graph before ([`encounter::RouteGraph::differs_from`]).
+    pub water_new_s: f64,
+    pub export_s: f64,
+    /// PATH-EXPORT: of `bind_s`, the shared water read a carried graph takes for its tick
+    /// (the read the next check would take).
+    pub water_read_s: f64,
+    /// PATH-EXPORT: of the terrain graphs built, the ones carried across a change.
+    pub terrain_spliced: u64,
+    pub bind_s: f64,
+    pub label_s: f64,
+    pub compare_s: f64,
 }
 
 /// PATH-S5's readout for one route-field cache ([`RouteStats`]): what it served and searched.
@@ -5840,12 +5962,12 @@ impl FaunaCore {
             self.sync_route_l0(view, founder, key);
             let l = self.route_l0.as_ref().expect("synced above");
             if l.slots[founder.index()].is_some_and(|s| l.l0.unchanged_since(s, was)) {
-                if self.route_water.as_ref().is_none_or(|w| w.key != key) {
-                    self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
-                }
+                self.ensure_route_water(view, key);
                 let w = self.route_water.as_ref().expect("made above");
                 let c = self.pack_routes.get_mut(&founder.index()).expect("found above");
+                let t = std::time::Instant::now();
                 std::sync::Arc::make_mut(&mut c.terrain).bind(&w.water);
+                self.route_stats.bind_s += t.elapsed().as_secs_f64();
                 c.terrain_key = key;
                 // Read its water afresh below, as after any terrain change.
                 c.checked = (u64::MAX, u64::MAX);
@@ -5864,24 +5986,11 @@ impl FaunaCore {
             let wade = c.terrain.wade_m();
             let mut flips: Vec<(u32, bool)> = Vec::new();
             if wade >= 0.0 && let Some(w) = self.route_water.as_mut().filter(|w| w.key == key) {
-                // The shared read, once a tick, past the shallowest wade depth of all.
-                if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
-                    let wades = || self.config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
-                    let over = wades().fold(wade, f64::min);
-                    // PATH-S4: depths summed only past the deepest finite wade.
-                    let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
-                    #[cfg(feature = "profile")]
-                    let at = std::time::Instant::now();
-                    std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
-                    #[cfg(feature = "profile")]
-                    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
-                    w.read = Some(now);
-                    stats.water_reads += 1;
-                    stats.water_wet += w.water.wet_len() as u64;
-                }
+                read_route_water(w, &self.config, stats, view, now, wade);
                 #[cfg(feature = "profile")]
                 let at = std::time::Instant::now();
                 let mut deep = Vec::new();
+                std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
                 c.terrain.deep_nodes(&w.water, &mut deep);
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
@@ -5940,17 +6049,27 @@ impl FaunaCore {
             return c.graph.clone();
         }
         let t0 = std::time::Instant::now();
-        if self.route_water.as_ref().is_none_or(|w| w.key != key) {
-            self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(encounter::RouteWater::new(view)), read: None });
+        self.ensure_route_water(view, key);
+        // PATH-EXPORT: a lineage with a graph on an earlier terrain of this world carries it
+        // across the change where it can (re-read off the L0 only near the flips).
+        if self.route_export != RouteExport::Global {
+            self.sync_route_l0(view, founder, key);
+            if let Some(graph) = self.splice_routes(view, founder, key, now, t0) {
+                return graph;
+            }
         }
         let mut terrain = self.walking_terrain_on_l0(view, founder, key);
+        let t = std::time::Instant::now();
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
         }
+        self.route_stats.bind_s += t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
         let mut keep = Vec::new();
         terrain.wadeable(view, &mut keep);
         let deep: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
         let mut graph = terrain.graph(&keep);
+        self.route_stats.label_s += t.elapsed().as_secs_f64();
         // PATH-S5: its versions, from the graph before on the terrain before (the chunks
         // whose nodes, rows or masks changed bumped; a new numbering when the nodes moved), or
         // fresh.
@@ -5970,6 +6089,7 @@ impl FaunaCore {
         self.route_stats.stamp_s += t_stamp.elapsed().as_secs_f64();
         let mut graph = std::sync::Arc::new(graph);
         let mut shaped = None;
+        let t = std::time::Instant::now();
         // A terrain change that leaves this lineage's graph as it was keeps its Arc, so the
         // fields keyed on it stay. PATH-S4: on another terrain graph (the change was under
         // its masked nodes) the new graph is kept beside it, in the numbering the next water
@@ -5983,6 +6103,7 @@ impl FaunaCore {
             graph = old.graph.clone();
         }
         let stats = &mut self.route_stats;
+        stats.compare_s += t.elapsed().as_secs_f64();
         stats.terrain_builds += 1;
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
@@ -5999,7 +6120,218 @@ impl FaunaCore {
         self.sync_route_l0(view, founder, key);
         let l = self.route_l0.as_ref().expect("synced above");
         let slot = l.slots[founder.index()].expect("annotated above");
-        l.l0.terrain(view, slot, self.config.founder(founder))
+        let t = std::time::Instant::now();
+        let terrain = l.l0.terrain(view, slot, self.config.founder(founder));
+        self.route_stats.export_s += t.elapsed().as_secs_f64();
+        terrain
+    }
+
+    /// The shared water face list for the terrain keyed `key`, made if it is not yet: carried
+    /// from the list before when the edit log lists the flips since (PATH-EXPORT: only the
+    /// flipped columns re-read), else read whole.
+    fn ensure_route_water(&mut self, view: &VoxelView<'_>, key: (u64, u64)) {
+        if self.route_water.as_ref().is_some_and(|w| w.key == key) {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let carried = (self.route_export != RouteExport::Global)
+            .then(|| self.route_water.as_ref().filter(|w| w.key.0 == key.0))
+            .flatten()
+            .and_then(|w| {
+                let cells: Vec<usize> = view.solid_changes_since(w.key.1)?.collect();
+                w.water.spliced(view, &cells)
+            });
+        let water = match carried {
+            Some(water) => {
+                if self.route_export == RouteExport::Check {
+                    assert!(water.same_faces(&encounter::RouteWater::new(view)), "PATH-EXPORT: the carried water face list differs from a fresh one");
+                }
+                water
+            }
+            None => encounter::RouteWater::new(view),
+        };
+        self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(water), read: None });
+        self.route_stats.water_new_s += t.elapsed().as_secs_f64();
+    }
+
+    /// **PATH-EXPORT: lineage `founder`'s graph carried across the terrain change to `key`**
+    /// (`encounter::route_splice`): [`prepare_splice`]'s carried graph finished here
+    /// ([`Fauna::finish_splice`]). `None` when it cannot be carried (no graph before on this
+    /// world, an overflowed log, a change too large): the whole path. The L0 must be synced
+    /// to `key`.
+    fn splice_routes(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64), now: (u64, u64), t0: std::time::Instant) -> Option<std::sync::Arc<encounter::RouteGraph>> {
+        let input = self.splice_input(view, founder, key)?;
+        let wade = self.pack_routes.get(&founder.index()).expect("an input has a graph before").terrain.wade_m();
+        if wade >= 0.0 {
+            let t = std::time::Instant::now();
+            let w = self.route_water.as_mut().filter(|w| w.key == key).expect("made above");
+            read_route_water(w, &self.config, &mut self.route_stats, view, now, wade);
+            self.route_stats.water_read_s += t.elapsed().as_secs_f64();
+        }
+        let p = {
+            let l = self.route_l0.as_ref().expect("synced");
+            let w = self.route_water.as_ref().expect("made above");
+            prepare_splice(view, &l.l0, input.0, self.pack_routes.get(&founder.index()).expect("found"), &w.water, &input.1)?
+        };
+        Some(self.finish_splice(view, founder, key, now, p, t0))
+    }
+
+    /// PATH-EXPORT: lineage `founder`'s slot and the flips since its graph before, when that
+    /// graph can be carried to `key` (one before on this world, the log not overflowed, the
+    /// L0 synced and the lineage in it).
+    fn splice_input(&self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64)) -> Option<(usize, Vec<usize>)> {
+        let old = self.pack_routes.get(&founder.index()).filter(|o| o.terrain_key.0 == key.0 && o.terrain_key != key)?;
+        let l = self.route_l0.as_ref().filter(|l| l.l0.key() == Some(key))?;
+        let slot = l.slots[founder.index()]?;
+        let cells: Vec<usize> = view.solid_changes_since(old.terrain_key.1)?.collect();
+        Some((slot, cells))
+    }
+
+    /// **PATH-EXPORT: a carried graph finished**: checked against the whole path under
+    /// `RouteExport::Check`, stamped with its versions (PATH-S5, in the order the lineages ask,
+    /// as the whole path stamps them), kept as the graph before when it is the same graph, and
+    /// cached.
+    fn finish_splice(&mut self, view: &VoxelView<'_>, founder: Founder, key: (u64, u64), now: (u64, u64), p: Prepared, t0: std::time::Instant) -> std::sync::Arc<encounter::RouteGraph> {
+        let Prepared { terrain, deep, mut graph, dirty, moved, same, shape_same, times } = p;
+        let old = self.pack_routes.get(&founder.index()).expect("a carried graph has one before");
+        if self.route_export == RouteExport::Check {
+            let l = self.route_l0.as_ref().expect("synced");
+            let slot = l.slots[founder.index()].expect("in the L0");
+            let whole = l.l0.terrain(view, slot, self.config.founder(founder));
+            if let Some(why) = terrain.differs_in_arrays(&whole) {
+                panic!("PATH-EXPORT: {founder:?}'s spliced terrain graph differs from the whole export: {why}");
+            }
+            let mut keep = Vec::new();
+            terrain.wadeable(view, &mut keep);
+            let fresh = terrain.graph(&keep);
+            let mask: Vec<u32> = (0..keep.len() as u32).filter(|&k| !keep[k as usize]).collect();
+            assert_eq!(mask, deep, "PATH-EXPORT: {founder:?}'s deep nodes from the water read differ from wadeable's");
+            if let Some(why) = graph.differs_from(&fresh).or_else(|| graph.labels_differ()) {
+                panic!("PATH-EXPORT: {founder:?}'s spliced live graph differs from a fresh labelling: {why}");
+            }
+            let mut want = Vec::new();
+            let moved_want = terrain.changes_from(&old.terrain, &old.deep, &deep, &mut want).expect("comparable graphs");
+            let (mut a, mut b) = (dirty.clone(), want);
+            a.sort_unstable();
+            a.dedup();
+            b.sort_unstable();
+            b.dedup();
+            assert!(a == b && moved == moved_want, "PATH-EXPORT: {founder:?}'s spliced change set differs from changes_from's");
+            assert_eq!(same, old.graph.differs_from(&graph).is_none(), "PATH-EXPORT: {founder:?}'s spliced compare differs from differs_from's");
+            if same {
+                assert_eq!(shape_same, old.graph.same_shape(&graph), "PATH-EXPORT: {founder:?}'s spliced shape compare differs from same_shape's");
+            }
+        }
+        // PATH-S5: its versions, read off the splice.
+        let t_stamp = std::time::Instant::now();
+        let from = old.shaped.as_ref().unwrap_or(&old.graph);
+        let stamp = match from.stamp.clone() {
+            Some(st) => st.derived(&mut self.route_versions, dirty, moved.map(Into::into)),
+            None => encounter::route_ver::Stamp::fresh(&mut self.route_versions, view.config.width, view.config.depth),
+        };
+        graph.stamp = Some(std::sync::Arc::new(stamp));
+        // The same graph as before keeps its Arc (`Fauna::routes`).
+        let mut graph = std::sync::Arc::new(graph);
+        let mut shaped = None;
+        if same {
+            if !shape_same {
+                shaped = Some(graph.clone());
+            }
+            graph = old.graph.clone();
+        }
+        let stats = &mut self.route_stats;
+        stats.export_s += times[0];
+        stats.bind_s += times[1];
+        stats.label_s += times[2];
+        stats.stamp_s += times[3] + t_stamp.elapsed().as_secs_f64();
+        stats.compare_s += times[4];
+        stats.terrain_builds += 1;
+        stats.terrain_spliced += 1;
+        stats.terrain_s += t0.elapsed().as_secs_f64();
+        stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
+        let terrain = std::sync::Arc::new(terrain);
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
+        graph
+    }
+
+    /// **PATH-EXPORT: every lineage in `founders` brought to `view`'s terrain**, as
+    /// [`Fauna::routes`] for each in turn would, the lineages whose graphs a terrain change
+    /// carries ([`prepare_splice`]) carried side by side on the compute pool. Each carried
+    /// graph is a pure function of its graph before, the shared L0 and this tick's water
+    /// read, so the pool changes nothing they hold; they are finished (stamped, cached) in
+    /// `founders`' order, as the calls in turn finish them.
+    pub(crate) fn warm_routes(&mut self, view: &VoxelView<'_>, founders: &[Founder]) {
+        let threads = self.pool_threads.max(1);
+        let Some(key) = view.solid_cache_key().filter(|_| threads > 1 && self.route_export != RouteExport::Global) else {
+            for &f in founders {
+                let _ = self.routes(view, f);
+            }
+            return;
+        };
+        let now = (view.tick, self.tick);
+        let t0 = std::time::Instant::now();
+        // The shared state the calls in turn would bring up first: the L0 (each stale
+        // lineage synced in turn), the water face list and this tick's read.
+        let stale: Vec<Founder> = founders.iter().copied().filter(|f| self.pack_routes.get(&f.index()).is_some_and(|c| c.terrain_key != key)).collect();
+        if stale.len() < 2 {
+            for &f in founders {
+                let _ = self.routes(view, f);
+            }
+            return;
+        }
+        for &f in &stale {
+            self.sync_route_l0(view, f, key);
+        }
+        let carried: Vec<(Founder, usize, Vec<usize>)> = stale
+            .iter()
+            .filter(|f| {
+                let l = self.route_l0.as_ref().expect("synced");
+                let was = self.pack_routes[&f.index()].terrain_key;
+                !l.slots[f.index()].is_some_and(|s| l.l0.unchanged_since(s, was))
+            })
+            .filter_map(|&f| self.splice_input(view, f, key).map(|(slot, cells)| (f, slot, cells)))
+            .collect();
+        if carried.len() < 2 {
+            for &f in founders {
+                let _ = self.routes(view, f);
+            }
+            return;
+        }
+        self.ensure_route_water(view, key);
+        if let Some(wade) = carried.iter().map(|(f, _, _)| self.pack_routes[&f.index()].terrain.wade_m()).find(|&w| w >= 0.0) {
+            let t = std::time::Instant::now();
+            let w = self.route_water.as_mut().expect("made above");
+            read_route_water(w, &self.config, &mut self.route_stats, view, now, wade);
+            self.route_stats.water_read_s += t.elapsed().as_secs_f64();
+        }
+        let prepared: Vec<Option<Prepared>> = {
+            let l0 = &self.route_l0.as_ref().expect("synced").l0;
+            let water = &*self.route_water.as_ref().expect("made above").water;
+            let caches = &self.pack_routes;
+            let jobs: Vec<crate::par::Job<'_, Option<Prepared>>> = carried
+                .iter()
+                .map(|(f, slot, cells)| -> crate::par::Job<'_, Option<Prepared>> {
+                    let old = &caches[&f.index()];
+                    let slot = *slot;
+                    Box::new(move || prepare_splice(view, l0, slot, old, water, cells))
+                })
+                .collect();
+            crate::par::run(threads, jobs)
+        };
+        let mut ready: Vec<(Founder, Prepared)> = carried.iter().map(|c| c.0).zip(prepared).filter_map(|(f, p)| p.map(|p| (f, p))).collect();
+        for &f in founders {
+            match ready.iter().position(|(g, _)| *g == f) {
+                Some(at) => {
+                    let (_, p) = ready.swap_remove(at);
+                    let _ = self.finish_splice(view, f, key, now, p, t0);
+                }
+                None => {
+                    let _ = self.routes(view, f);
+                }
+            }
+        }
     }
 
     /// **The shared L0 brought to the terrain keyed `key`, annotated for `founder`.**
@@ -6015,12 +6347,16 @@ impl FaunaCore {
         let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY);
         let bit = 1u32 << founder.index();
         let stats = &mut self.route_stats;
+        // PATH-EXPORT: the patch on the pool, retesting only near the flips (the whole-chunk
+        // retest is the before arm's).
+        let global = self.route_export == RouteExport::Global;
+        let (threads, near) = (if global { 1 } else { self.pool_threads.max(1) }, !global);
         let stale = self.route_l0.as_ref().is_none_or(|l| l.l0.key() != Some(key));
         if stale {
             let t0 = std::time::Instant::now();
             let patched = self.route_l0.as_mut().is_some_and(|l| {
                 let limit = l.l0.chunk_count() / route_l0::GLOBAL_FRACTION_DENOM;
-                match l.l0.patch(view, 1, limit) {
+                match l.l0.patch(view, threads, limit, near) {
                     Ok(u) => {
                         if let RouteUpdate::Local { chunks, .. } = u {
                             stats.l0_patches += 1;
@@ -6058,6 +6394,20 @@ impl FaunaCore {
     /// graphs have cost this session.
     pub fn route_stats(&self) -> RouteStats {
         self.route_stats
+    }
+
+    /// **PATH-EXPORT's probe** (the `route_dig_cost` example): lineage `founder`'s walking
+    /// route graph as the animals read it ([`Fauna::routes`]).
+    #[doc(hidden)]
+    pub fn probe_routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
+        self.routes(view, founder)
+    }
+
+    /// **PATH-EXPORT's probe**: every lineage in `founders` brought to `view`'s terrain in one
+    /// batch, as a step's warm brings them ([`Fauna::warm_routes`]).
+    #[doc(hidden)]
+    pub fn probe_warm_routes(&mut self, view: &VoxelView<'_>, founders: &[Founder]) {
+        self.warm_routes(view, founders);
     }
 
     /// **PATH-S5: a cached route field** — `id`'s in cache `which`, the steps from node `goal`
@@ -6290,6 +6640,18 @@ impl FaunaCore {
         self.route_field_check = on;
     }
 
+    /// **PATH-EXPORT's switch**: how a terrain change reaches the lineages' route graphs
+    /// ([`RouteExport`]).
+    pub fn set_route_export(&mut self, mode: RouteExport) {
+        self.route_export = mode;
+    }
+
+    /// The compute pool's threads for work outside a step (a probe's): a step sets its own.
+    #[doc(hidden)]
+    pub fn set_pool_threads(&mut self, threads: usize) {
+        self.pool_threads = threads.max(1);
+    }
+
     /// The open air under `flight`'s band, rebuilt from `view` when older than its
     /// `egg_air_refresh_s` (or never built).
     /// FAUNA-PAR: the open air [`Fauna::open_air`] would hand out now without a rebuild.
@@ -6345,6 +6707,7 @@ impl FaunaCore {
             route_stats: RouteStats::default(),
             route_versions: Default::default(),
             route_field_check: false,
+            route_export: RouteExport::default(),
             route_water: None,
             open_air: None,
             pack_paths: FxHashMap::default(),

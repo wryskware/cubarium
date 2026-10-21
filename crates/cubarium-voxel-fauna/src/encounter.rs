@@ -631,6 +631,9 @@ pub mod route_wet;
 #[path = "route_ver.rs"]
 pub(crate) mod route_ver;
 
+#[path = "route_splice.rs"]
+pub(crate) mod route_splice;
+
 /// **PATH-S7: the route searches' scratch**: per thread, arrays indexed by node that the
 /// bounded searches ([`RouteGraph::distances`], [`RouteGraph::path`],
 /// [`RouteGraph::reaches`]) reuse in place of hash maps. A node's entries count only while
@@ -823,9 +826,13 @@ pub struct RouteTerrain {
     /// The adult's wade depth, metres.
     wade: f64,
     /// Each [`RouteWater`] face's node (`u32::MAX`: none), once bound to it
-    /// ([`RouteTerrain::bind`]).
+    /// ([`RouteTerrain::bind`]); PATH-EXPORT: [`UNSEEN`] until a read lists the face
+    /// ([`RouteTerrain::resolve`]), so a bind costs no lookup per face.
     node_of: Vec<u32>,
 }
+
+/// PATH-EXPORT: a [`RouteWater`] face whose node a bound terrain graph has not looked up yet.
+const UNSEEN: u32 = u32::MAX - 1;
 
 /// **ROUTE-GRAPH: the water standing on the support faces**, read once a tick for every
 /// lineage's walking graph ([`RouteTerrain::deep_nodes`]). Every node of every lineage's
@@ -839,7 +846,6 @@ pub struct RouteWater {
     cells: Vec<usize>,
     /// Column `c`'s faces are `col[c]..col[c + 1]`.
     col: Vec<u32>,
-    index: FxHashMap<Site, u32>,
     /// The faces under water deeper than `over` at the last read, with that depth, metres.
     wet: Vec<(u32, f64)>,
     over: f64,
@@ -870,10 +876,56 @@ impl RouteWater {
                 col.push(faces.len() as u32);
             }
         }
-        let index = faces.iter().enumerate().map(|(u, &f)| (f, u as u32)).collect();
         let chunks_x = route_ver::chunks_across(c.width);
         let chunk_max = vec![0.0; route_ver::chunk_count(c.width, c.depth)];
-        RouteWater { faces, cells, col, index, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, chunk_max, chunks_x }
+        RouteWater { faces, cells, col, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, chunk_max, chunks_x }
+    }
+
+    /// **PATH-EXPORT: this face list carried to `view`'s terrain**, the flips `cells` since
+    /// (every cell whose solidity changed): [`RouteWater::new`]'s list, only the flipped
+    /// columns re-read (a face's support reads its own column alone). No water read yet.
+    /// `None` when it is another map's.
+    pub(crate) fn spliced(&self, view: &VoxelView<'_>, cells: &[usize]) -> Option<RouteWater> {
+        let c = view.config;
+        let (w, plane) = (c.width as usize, c.width as usize * c.depth as usize);
+        if self.col.len() != plane + 1 {
+            return None;
+        }
+        let mut flipped: Vec<usize> = cells.iter().map(|&cell| {
+            let (x, _, z) = c.coords(cell);
+            z as usize * w + x as usize
+        }).collect();
+        flipped.sort_unstable();
+        flipped.dedup();
+        let (mut faces, mut cells_over) = (Vec::with_capacity(self.faces.len() + 64), Vec::with_capacity(self.faces.len() + 64));
+        let mut col: Vec<u32> = Vec::with_capacity(plane + 1);
+        col.push(0);
+        let copy = |from: usize, to: usize, faces: &mut Vec<Site>, cells_over: &mut Vec<usize>, col: &mut Vec<u32>| {
+            let (s0, s1) = (self.col[from] as usize, self.col[to] as usize);
+            let base = faces.len() as u32;
+            faces.extend_from_slice(&self.faces[s0..s1]);
+            cells_over.extend_from_slice(&self.cells[s0..s1]);
+            col.extend(self.col[from + 1..=to].iter().map(|&o| o - s0 as u32 + base));
+        };
+        let mut prev = 0;
+        for &fc in &flipped {
+            copy(prev, fc, &mut faces, &mut cells_over, &mut col);
+            let (x, z) = ((fc % w) as u32, (fc / w) as u32);
+            for y in view.supports_in_column(i64::from(x), z) {
+                faces.push(Site { x, y, z });
+                cells_over.push(c.index(i64::from(x), y + 1, z));
+            }
+            col.push(faces.len() as u32);
+            prev = fc + 1;
+        }
+        copy(prev, plane, &mut faces, &mut cells_over, &mut col);
+        let chunk_max = vec![0.0; self.chunk_max.len()];
+        Some(RouteWater { faces, cells: cells_over, col, wet: Vec::new(), over: f64::INFINITY, cap: f64::INFINITY, chunk_max, chunks_x: self.chunks_x })
+    }
+
+    /// PATH-EXPORT's check: whether `other` lists the same faces, cells and columns.
+    pub(crate) fn same_faces(&self, other: &RouteWater) -> bool {
+        self.faces == other.faces && self.cells == other.cells && self.col == other.col
     }
 
     /// Read the water: every face under water deeper than `over` metres, with its depth
@@ -1113,12 +1165,30 @@ impl RouteTerrain {
 
     /// Bind it to `water`'s faces, read off the same terrain: [`RouteTerrain::deep_nodes`]
     /// reads its nodes off `water`'s reads.
+    ///
+    /// PATH-EXPORT: each face's node is looked up when a read first lists the face
+    /// ([`RouteTerrain::resolve`], or on the fly by [`RouteTerrain::deep_nodes`]), not here.
     pub fn bind(&mut self, water: &RouteWater) {
-        self.node_of = vec![u32::MAX; water.faces.len()];
-        for (k, f) in self.shape.faces.iter().enumerate() {
-            let u = *water.index.get(f).expect("every node is a support face");
-            self.node_of[u as usize] = k as u32;
+        self.node_of.clear();
+        self.node_of.resize(water.faces.len(), UNSEEN);
+    }
+
+    /// PATH-EXPORT: the node of every face `water`'s last read listed deeper than the adult
+    /// wades looked up and kept (bound, [`RouteTerrain::bind`]), so
+    /// [`RouteTerrain::deep_nodes`] reads them off.
+    pub fn resolve(&mut self, water: &RouteWater) {
+        let wade = self.wade;
+        for &(u, _) in water.wet.iter().filter(|&&(_, d)| d > wade) {
+            let k = &mut self.node_of[u as usize];
+            if *k == UNSEEN {
+                *k = self.shape.face(water.faces[u as usize]).map_or(u32::MAX, |i| i as u32);
+            }
         }
+    }
+
+    /// PATH-EXPORT: its terrain graph (every node, none masked).
+    pub(crate) fn shape_graph(&self) -> &RouteGraph {
+        &self.shape
     }
 
     /// **PATH-S5: what changed from terrain graph `old` to this one**, each with the nodes its
@@ -1192,7 +1262,11 @@ impl RouteTerrain {
         if self.wade == f64::INFINITY {
             return;
         }
-        out.extend(water.wet.iter().filter(|&&(_, d)| d > self.wade).map(|&(u, _)| self.node_of[u as usize]).filter(|&k| k != u32::MAX));
+        let node = |u: u32| match self.node_of[u as usize] {
+            UNSEEN => self.shape.face(water.faces[u as usize]).map_or(u32::MAX, |i| i as u32),
+            k => k,
+        };
+        out.extend(water.wet.iter().filter(|&&(_, d)| d > self.wade).map(|&(u, _)| node(u)).filter(|&k| k != u32::MAX));
         out.sort_unstable();
     }
 
@@ -1469,8 +1543,15 @@ impl RouteGraph {
     /// `raw`'s nodes and edges behind `Arc`s, nothing masked and no component labelled yet
     /// (PATH-S4: [`RouteTerrain`]'s shape, which its live graphs share).
     fn unlabelled(raw: RawGraph) -> RouteGraph {
+        let sorted = raw.faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1]));
+        Self::unlabelled_sorted(raw, sorted)
+    }
+
+    /// [`RouteGraph::unlabelled`], whether its nodes ascend in key order known (PATH-EXPORT:
+    /// a splice keeps them in order).
+    fn unlabelled_sorted(raw: RawGraph, sorted: bool) -> RouteGraph {
         let RawGraph { faces, index, adj, lines, climb, width, depth, voxel_m } = raw;
-        let sorted = faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1]));
+        debug_assert_eq!(sorted, faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "the nodes' order as given");
         let live = faces.len();
         let components = route_wet::label(&[], &Csr { off: vec![0], to: Vec::new() }, None, width).0;
         RouteGraph {

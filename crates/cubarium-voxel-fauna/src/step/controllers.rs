@@ -320,11 +320,9 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
             seen[f.index()] = true;
         }
     }
-    for f in Founder::ALL {
-        if seen[f.index()] && fauna.config.founder(f).flight.is_none() {
-            let _ = fauna.routes(view, f);
-        }
-    }
+    // PATH-EXPORT: in one batch, so the lineages a terrain change carries carry side by side.
+    let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
+    fauna.warm_routes(view, &walking);
     crate::light::warm_beacons(fauna, view, fv, &seen);
     for f in Founder::ALL {
         if !seen[f.index()] {
