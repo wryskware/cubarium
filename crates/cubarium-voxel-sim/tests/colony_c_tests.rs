@@ -97,6 +97,10 @@ fn load_up(sim: &mut Sim, id: u64) {
     let e = fauna.ecs().resource::<IdIndex>().get(id).unwrap();
     fauna.ecs_mut().get_mut::<Needs>(e).unwrap().fear = 0.5;
     cubarium_voxel_colony::give_carry(fauna, id, wood(2.5)).unwrap();
+    // Keep this lifecycle/save fixture in a body-driven phase: an idle carrier now
+    // starts a delivery (or sets its load down), which is tested in colony_gather.
+    use cubarium_voxel_colony::{Job, JobKind, Phase};
+    cubarium_voxel_colony::set_job(fauna, id, Job { kind: JobKind::Haul, phase: Phase::Drinking, ..Job::default() }).unwrap();
 }
 
 // ------------------------------------------------------------------ the trailer

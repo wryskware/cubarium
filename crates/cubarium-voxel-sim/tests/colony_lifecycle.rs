@@ -72,6 +72,10 @@ fn load_up(sim: &mut Sim, id: u64) {
     world.get_mut::<Needs>(e).unwrap().rest = 0.25;
     let wood = Stock::bio(BioFood::Wood, cubarium_voxel_flora::Taken { organic: 1.5, mineral: 0.0, energy: 0.0 });
     cubarium_voxel_colony::give_carry(fauna, id, wood).unwrap();
+    // Keep this lifecycle/save fixture in a body-driven phase: an idle carrier now
+    // starts a delivery (or sets its load down), which is tested in colony_gather.
+    use cubarium_voxel_colony::{Job, JobKind, Phase};
+    cubarium_voxel_colony::set_job(fauna, id, Job { kind: JobKind::Haul, phase: Phase::Drinking, ..Job::default() }).unwrap();
 }
 
 fn claims(f: &Fauna) -> BTreeMap<Target, u64> {

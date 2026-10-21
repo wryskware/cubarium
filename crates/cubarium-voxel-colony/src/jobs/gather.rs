@@ -511,7 +511,7 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, sites: Vec<Site>) -> R
         status: crate::designate::Status::Open,
         since: tick,
         blocked: None,
-        reasons: [0; 12],
+        reasons: [0; Blocked::ALL.len()],
     });
     Ok(id)
 }

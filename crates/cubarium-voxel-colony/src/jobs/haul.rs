@@ -20,6 +20,7 @@ use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
 
 use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
+use crate::designate::Blocked;
 use crate::jobs::{Dest, Phase};
 use crate::ops::{Outcome, Request};
 use crate::route::{Goal, GoalKey, Travel};
@@ -101,6 +102,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             }
             let Some(dest) = job.dest else {
                 set_down(f, me, out);
+                out.push(Out::Block(Blocked::NoReachableStore));
                 return;
             };
             let Some(goal) = dest_goal(f, dest) else {
@@ -146,6 +148,10 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         Outcome::Rejected(_) => set_down(f, me, out),
                     }
                 }
+            }
+            // Keep the explanation through the SetDown receipt and onto the idle job.
+            if job.count == SETTING_DOWN && job.blocked == Some(Blocked::NoReachableStore) {
+                out.push(Out::Block(Blocked::NoReachableStore));
             }
         }
         _ => out.push(Out::Done),

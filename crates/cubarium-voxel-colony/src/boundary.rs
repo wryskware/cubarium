@@ -198,7 +198,7 @@ impl ColonyParam<'_, '_> {
             || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open)
             || jobs::eat::needs_work(&self.state);
         let mut lineages: Vec<Founder> =
-            seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || work).filter_map(|s| s.body.founder).collect();
+            seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
         lineages.dedup();
         for founder in lineages {

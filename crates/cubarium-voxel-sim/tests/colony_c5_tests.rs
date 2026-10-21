@@ -80,6 +80,10 @@ fn enlist(sim: &mut Sim, id: u64) {
     let e = fauna.ecs().resource::<IdIndex>().get(id).unwrap();
     fauna.ecs_mut().get_mut::<Needs>(e).unwrap().rest = (id as f64 + 1.0) / 100.0;
     cubarium_voxel_colony::give_carry(fauna, id, wood(id as f64 + 0.5)).unwrap();
+    // Keep this lifecycle/save fixture in a body-driven phase: an idle carrier now
+    // starts a delivery (or sets its load down), which is tested in colony_gather.
+    use cubarium_voxel_colony::{Job, JobKind, Phase};
+    cubarium_voxel_colony::set_job(fauna, id, Job { kind: JobKind::Haul, phase: Phase::Drinking, ..Job::default() }).unwrap();
 }
 
 fn claims(f: &Fauna) -> BTreeMap<Target, u64> {

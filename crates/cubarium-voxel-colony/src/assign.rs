@@ -133,7 +133,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     if idle.is_empty() {
         return out;
     }
-    let any_work = !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state);
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state);
     if !any_work {
         out.idle = idle.len() as u32;
         return out;
@@ -158,6 +158,42 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             out.idle += 1;
             continue;
         };
+        // Hands already holding stock go home before needs or fresh work. This also
+        // recovers a load whose previous job was dropped or lost its resume claim.
+        if let Some(load) = &seat.carry.load {
+            let items = load.stock.items(&f.knobs.units);
+            let stores = state.stores.0.iter()
+                .filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items)
+                .map(|s| (s.id, s.at)).collect();
+            let dest = crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
+                .ok_or(Blocked::NoReachableStore)
+                .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
+                    f.knobs.reach_m, f.ring_m, f.knobs.route_fields_max as usize));
+            crate::release(state, seat.id);
+            let mut job = Job {
+                kind: JobKind::Haul, phase: Phase::Deliver,
+                generation: seat.job.generation.wrapping_add(1), since: f.tick,
+                ..Job::default()
+            };
+            match dest {
+                Ok(store) => {
+                    job.dest = Some(Dest::Store(store));
+                    job.target = Some(Target::Item(load.id));
+                    state.claims.take(Target::Item(load.id), seat.id);
+                    state.reservations.0.insert(seat.id, Reservation {
+                        qty: load.stock.qty(), store: Some(store), room: items,
+                    });
+                }
+                Err(_) => {
+                    // A destinationless delivery uses haul's transactional SetDown.
+                    job.blocked = Some(Blocked::NoReachableStore);
+                    job.blocked_since = Some(f.tick);
+                }
+            }
+            seats[k].job = job;
+            out.jobs += 1;
+            continue;
+        }
         let Some(from) = crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body) else {
             note(state, Blocked::Unreachable);
             out.idle += 1;

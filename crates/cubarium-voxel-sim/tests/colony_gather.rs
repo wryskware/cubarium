@@ -13,8 +13,7 @@
 //! - **sleep**: only with a complete shelter it can reach; awake while the hour holds, back to
 //!   it; the hour past, done;
 //! - **a flight** whose hold ran out (claims released) resumes with its load and stores it;
-//!   the ignored repro at the end (a DEFECT note) is a resume that loses its re-claim and
-//!   leaves its colonist idle with the load for good.
+//!   a failed resume re-claim and a dev-dropped job both deliver their orphaned loads.
 //!
 //! Tiny flat dry worlds on the static schedule (no plant step, so a pool holds still between
 //! ticks), controller-less bodies (they stand still unless a job holds an action), explicit
@@ -696,21 +695,12 @@ fn a_flight_whose_hold_ran_out_resumes_with_its_load_and_stores_it() {
     assert!(stored_at.is_some(), "A's load and the log reached the store: stored {:?}, A carries {:?}, A's job {:?}", lot(&sim, store, BioFood::Wood), carry(&sim, a), job(&sim, a));
 }
 
-// ------------------------------------------------------------------ defect repros (ignored)
+// ------------------------------------------------------------------ idle carriers
 
-/// **DEFECT (confirms the implementer's flag on one reachable path): a colonist whose resume
-/// finds its claim taken goes idle holding its load, and nothing ever stores it.** Two gather
-/// designations name one site; colonists A and B each work one, each with a wood load, both
-/// fleeing past their hold (claims released). On resume the boundary re-claims each job's
-/// `target`, which for a gather is `Target::Site(cell)` — the same cell for both. A (lower id)
-/// takes it; B's re-claim fails, so B's job drops to idle with the load still in its hands,
-/// and an idle colonist with a load is never given work (the haul serves only empty hands and
-/// loose items), so B's load never reaches the store with room beside it (§2.5.2: "it resumes
-/// from its saved phase"; §2.2.2: every stock has an owner that moves it on). Expected: both
-/// loads stored. Run with `--run-ignored only`.
+/// Two gathers share a site and resume after releasing their claims. The loser of the
+/// site re-claim still takes its own load home through the general idle-carrier path.
 #[test]
-#[ignore = "DEFECT: a failed resume re-claim drops a carrying colonist to idle with its load forever"]
-fn defect_a_failed_resume_reclaim_leaves_a_carrier_idle_with_its_load_forever() {
+fn a_failed_resume_reclaim_still_takes_the_carriers_load_home() {
     let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 5, true), (6, 7, true)], config(knobs(2.0)));
     let (a, b) = (ids[0], ids[1]);
     let site = Site { x: 10, y: TOP, z: 6 };
@@ -725,6 +715,7 @@ fn defect_a_failed_resume_reclaim_leaves_a_carrier_idle_with_its_load_forever() 
     }
     for _ in 0..800 {
         sim.step();
+        closes(&sim, "failed resume re-claim");
         if carry(&sim, a).is_none() && carry(&sim, b).is_none() {
             break;
         }
@@ -736,4 +727,119 @@ fn defect_a_failed_resume_reclaim_leaves_a_carrier_idle_with_its_load_forever() 
         job(&sim, b),
         lot(&sim, store, BioFood::Wood)
     );
+    assert!(carry(&sim, a).is_none());
+    assert!(state(&sim).items.0.is_empty(), "the loads reached the store, not the ground");
+    let gathered = flora_to_colony(&sim);
+    assert!(close3(lot(&sim, store, BioFood::Wood), [gathered[0] + 2.0, gathered[1] + 0.02, gathered[2] + 20.0]));
+}
+
+/// Dropping a job through the dev API must not strand its stock, even with no designation
+/// or loose item left to make the assignment pass run.
+#[test]
+fn a_dev_dropped_job_takes_its_carried_load_home() {
+    let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, true)], config(knobs(2.0)));
+    let me = ids[0];
+    let store = colony::place_store(sim.fauna_mut(), ground(10, 6), V, 2.0).unwrap();
+    let parcel = Taken { organic: 1.0, mineral: 0.01, energy: 10.0 };
+    colony::give_carry(sim.fauna_mut(), me, Stock::bio(BioFood::Wood, parcel)).unwrap();
+    sim.set_colonist_job(me, Job::walk_to(20, 6)).unwrap();
+    sim.set_colonist_job(me, Job::idle()).unwrap();
+    sim.step();
+    assert_eq!(job(&sim, me).kind, JobKind::Haul);
+    assert_eq!(job(&sim, me).dest, Some(Dest::Store(store)));
+    for _ in 0..200 {
+        sim.step();
+        closes(&sim, "dev-dropped carry");
+        if job(&sim, me).kind == JobKind::Idle && carry(&sim, me).is_none() { break; }
+    }
+    assert!(carry(&sim, me).is_none());
+    assert!(close3(lot(&sim, store, BioFood::Wood), tri(parcel)));
+    assert!(state(&sim).items.0.is_empty());
+    assert!(state(&sim).reservations.0.is_empty());
+}
+
+/// No store (or no room) means the load becomes a loose item at the carrier's position;
+/// adding room later lets the ordinary loose-item haul finish it without losing stock.
+#[test]
+fn an_idle_carrier_without_store_room_sets_down_then_hauls_when_room_appears() {
+    for capacity in [None, Some(0.5)] {
+        let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, true)], config(knobs(2.0)));
+        let me = ids[0];
+        if let Some(capacity) = capacity {
+            colony::place_store(sim.fauna_mut(), ground(10, 6), V, capacity).unwrap();
+        }
+        let parcel = Taken { organic: 1.0, mineral: 0.01, energy: 10.0 };
+        colony::give_carry(sim.fauna_mut(), me, Stock::bio(BioFood::Wood, parcel)).unwrap();
+        let body = *sim.fauna().view().animal(me).unwrap();
+        sim.step();
+        closes(&sim, "set down");
+        assert!(carry(&sim, me).is_none());
+        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoReachableStore));
+        let loose = state(&sim).items.0;
+        assert_eq!(loose.len(), 1);
+        assert_eq!(loose[0].at, [body.pose.x, body.pose.y_m, body.pose.z]);
+        assert!(close3(tri(loose[0].stock.stock.taken(&FloraConfig::default())), tri(parcel)));
+        sim.step();
+        assert_eq!(job(&sim, me).kind, JobKind::Idle);
+        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoReachableStore));
+        let store = colony::place_store(sim.fauna_mut(), ground(10, 6), V, 2.0).unwrap();
+        for _ in 0..200 {
+            sim.step();
+            closes(&sim, "haul set-down load");
+            if close3(lot(&sim, store, BioFood::Wood), tri(parcel)) { break; }
+        }
+        assert!(close3(lot(&sim, store, BioFood::Wood), tri(parcel)));
+        assert!(state(&sim).items.0.is_empty());
+    }
+}
+
+/// The direct route wins over a closer store across a wall. Its last room goes to the
+/// lower id; the second carrier reserves the detour store instead of overbooking it.
+#[test]
+fn idle_carriers_rank_stores_by_route_and_reserve_room_before_other_work() {
+    let (mut sim, ids) = colony_sim(flat_world(64), Flora::new(FloraConfig::default()), &[(8, 2, true), (8, 2, true)], config(knobs(2.0)));
+    for z in 0..10 {
+        for y in TOP + 1..=TOP + 3 {
+            sim.world_mut().apply(WorldCommand::SetMaterial { x: 12, y, z, material: Material::Rock });
+        }
+    }
+    let detour = colony::place_store(sim.fauna_mut(), ground(14, 2), V, 1.0).unwrap();
+    let direct = colony::place_store(sim.fauna_mut(), ground(4, 8), V, 1.0).unwrap();
+    let site = Site { x: 8, y: TOP, z: 2 };
+    sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::DeadWood, organic: 1.0, mineral: 0.01, energy: 10.0 });
+    let designation = gather::designate(sim.fauna_mut(), vec![site]).unwrap();
+    for &id in &ids {
+        colony::give_carry(sim.fauna_mut(), id, Stock::bio(BioFood::Wood, Taken { organic: 1.0, mineral: 0.01, energy: 10.0 })).unwrap();
+    }
+    sim.step();
+    assert_eq!(job(&sim, ids[0]).dest, Some(Dest::Store(direct)));
+    assert_eq!(job(&sim, ids[1]).dest, Some(Dest::Store(detour)));
+    for &id in &ids { assert_eq!(job(&sim, id).kind, JobKind::Haul); }
+    assert_eq!(holds_designation(&sim, designation), None, "carried loads precede gathering");
+    let s = state(&sim);
+    assert_eq!(s.reservations.inbound(direct, None), 1.0);
+    assert_eq!(s.reservations.inbound(detour, None), 1.0);
+    closes(&sim, "carrier reservations");
+}
+
+#[test]
+fn an_idle_carrier_sets_down_when_the_only_store_is_unreachable() {
+    let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, true)], config(knobs(2.0)));
+    let me = ids[0];
+    // Two full-depth walls partition the wrapped strip into disconnected regions.
+    for x in [12, 24] {
+        for z in 0..DEPTH {
+            for y in TOP + 1..8 {
+                sim.world_mut().apply(WorldCommand::SetMaterial { x, y, z, material: Material::Rock });
+            }
+        }
+    }
+    let store = colony::place_store(sim.fauna_mut(), ground(18, 6), V, 10.0).unwrap();
+    colony::give_carry(sim.fauna_mut(), me, Stock::bio(BioFood::Wood, Taken { organic: 1.0, mineral: 0.01, energy: 10.0 })).unwrap();
+    sim.step();
+    assert!(carry(&sim, me).is_none());
+    assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoReachableStore));
+    assert_eq!(state(&sim).items.0.len(), 1);
+    assert_eq!(lot(&sim, store, BioFood::Wood), [0.0; 3]);
+    closes(&sim, "unreachable store");
 }

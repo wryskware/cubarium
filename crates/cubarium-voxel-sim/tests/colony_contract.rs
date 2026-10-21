@@ -24,7 +24,7 @@ use colony::stock::Lot;
 use colony::{BioFood, BuildingKind, Carry, ColonyRequests, ColonyState, Dest, Held, Job, JobKind, LotKey, Op, OpId, Outcome, Phase, Reject, Request, SiteCell, Stock, Target};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony as colony;
-use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, SettlementConfig, StartingStores, TICK_HZ};
+use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder, SettlementConfig, TICK_HZ};
 use cubarium_voxel_flora::{DugParcel, Flora, FloraConfig, Taken};
 use cubarium_voxel_sim::staged::Residuals;
 use cubarium_voxel_sim::{FrozenWaterTick, ScheduleMode, Sim, SimConfig, TickPhase, VoxelWorld};
@@ -65,12 +65,22 @@ fn knobs(period: u64, retry: u64) -> SettlementConfig {
 /// Browser founder bodies at columns `at`, through the layer's document, so they come back
 /// **without controllers** (they hold rest unless a job holds an action).
 fn layers(width: u32, at: &[(i64, u32)], settlement: SettlementConfig) -> (World, Fauna, Vec<u64>) {
+    // Assignment fixtures need workers free of hunger; J-GATHER gives needs priority.
+    layers_with_fullness(width, at, settlement, 1.0)
+}
+
+fn layers_with_fullness(width: u32, at: &[(i64, u32)], settlement: SettlementConfig, fullness: f64) -> (World, Fauna, Vec<u64>) {
     let world = flat_world(width);
     let mut fauna = Fauna::new(FaunaConfig { settlement, ..FaunaConfig::default() });
     let mut ids = Vec::new();
     for &(x, z) in at {
-        assert!(fauna.apply(&world, FaunaCommand::IntroduceFounder { x, z, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-        ids.push(fauna.view().animals.iter().map(|a| a.id).max().unwrap());
+        use cubarium_voxel_fauna::{BodySpec, Placed, Spot};
+        let spec = BodySpec { fullness: Some(fullness), ..BodySpec::default() };
+        match fauna.place_body(&world, &Flora::new(FloraConfig::default()), Founder::Browser,
+            Spot::Face(cubarium_voxel_flora::Site { x: x as u32, y: TOP, z }), spec) {
+            Ok(Placed::Body { id, .. }) => ids.push(id),
+            other => panic!("fixture: a body with explicit fullness: {other:?}"),
+        }
     }
     let doc = serde_json::to_value(&fauna).expect("the layer as a document");
     let mut fauna: Fauna = serde_json::from_value(doc).expect("the document reads");
@@ -821,8 +831,10 @@ fn three_idle_colonists_two_equidistant_hauls_distinct_targets_ties_to_the_lower
 /// A colonist at a store holding a large fruit lot (hauled there on tick 1), then fed from it by
 /// two `Feed` ops in one Commit. `(sim, colonist, store, the two ops, the lot before)`.
 fn fed() -> (Sim, u64, u64, [OpId; 2], Taken) {
-    let (mut sim, ids) = colony_sim(32, &[(6, 6)], SettlementConfig::default(), ScheduleMode::Static);
+    let (world, fauna, ids) = layers_with_fullness(32, &[(6, 6)], SettlementConfig::default(), 0.0);
+    let mut sim = sim_of(world, fauna, 1, false, ScheduleMode::Static);
     let me = ids[0];
+    sim.make_colonist(me).unwrap();
     let a = sim.fauna().view().animal(me).copied().unwrap();
     let capacity = sim.fauna().config().founder(Founder::Browser).gut.capacity(a.body);
     assert!(a.stomach.total().organic < 0.5 * capacity, "fixture: room in the stomach");
@@ -831,6 +843,8 @@ fn fed() -> (Sim, u64, u64, [OpId; 2], Taken) {
     sim.step();
     sim.step();
     assert!(close(stored(&sim), lot.organic) && job(&sim, me).kind == JobKind::Idle, "fixture: the lot is stored and the haul done");
+    // The injected ops belong to a stable generation; automatic eating must not replace it.
+    sim.set_colonist_job(me, Job { kind: JobKind::Haul, phase: Phase::Drinking, ..Job::default() }).unwrap();
     let feed = Request::Feed { store, key: LotKey::Bio(BioFood::Fruit) };
     let ops = [inject(&mut sim, me, feed.clone(), None), inject(&mut sim, me, feed, None)];
     (sim, me, store, ops, lot)
@@ -845,10 +859,6 @@ fn fed() -> (Sim, u64, u64, [OpId; 2], Taken) {
 #[test]
 fn a_feed_takes_at_most_the_stomachs_room_books_both_sides_and_a_refusal_keeps_the_lot() {
     let (mut sim, me, store, [first, second], lot) = fed();
-    let capacity = {
-        let a = sim.fauna().view().animal(me).copied().unwrap();
-        sim.fauna().config().founder(Founder::Browser).gut.capacity(a.body)
-    };
     let (sw0, swc0) = (sim.fauna().view().ledger.swallowed, sim.fauna().view().ledger.swallowed_colony);
     let eaten0 = colony::ledger(sim.fauna()).eaten_out;
     sim.step();
@@ -857,6 +867,9 @@ fn a_feed_takes_at_most_the_stomachs_room_books_both_sides_and_a_refusal_keeps_t
     let took = a.taken;
     assert_eq!(s.receipts.0.get(&second).map(|r| r.outcome), Some(Outcome::Rejected(Reject::NoRoom)), "the second finds the stomach full");
     let after = sim.fauna().view().animal(me).copied().unwrap();
+    // Maintenance precedes Commit and can change body size: use the gut capacity at
+    // the transfer, not the preceding tick's capacity.
+    let capacity = sim.fauna().config().founder(Founder::Browser).gut.capacity(after.body);
     let stomach = after.stomach.total().organic;
     assert!(stomach <= capacity * (1.0 + 1e-12), "never past the stomach's capacity ({stomach} > {capacity})");
     assert!(close(stomach, capacity), "a lot ten stomachs deep fills it to the brim ({stomach} vs {capacity})");

@@ -109,6 +109,10 @@ fn save_load_step_round_trip_keeps_the_colonist() {
         let e = fauna.ecs().resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(ids[3]).unwrap();
         fauna.ecs_mut().get_mut::<Needs>(e).unwrap().hunger = 0.25;
         cubarium_voxel_colony::give_carry(fauna, ids[3], wood(1.5)).unwrap();
+        // Keep this lifecycle/save fixture in a body-driven phase: an idle carrier now
+        // starts a delivery (or sets its load down), which is tested in colony_gather.
+        use cubarium_voxel_colony::{Job, JobKind, Phase};
+        cubarium_voxel_colony::set_job(fauna, ids[3], Job { kind: JobKind::Haul, phase: Phase::Drinking, ..Job::default() }).unwrap();
     }
     for _ in 0..10 {
         sim.step();
