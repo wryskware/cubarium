@@ -1025,3 +1025,237 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
         assert_eq!(cubarium_voxel_flora::snapshot::encode(back), cubarium_voxel_flora::snapshot::encode(&flora));
     }
 }
+
+fn colony_fixture(name: &str) -> Value {
+    let path = manifest_dir()
+        .join("../../game/tests/colony_fixtures")
+        .join(name);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// A hand-built, paused world. Fixture coordinates are translated onto this small plain;
+/// their original wrapped intervals are separately checked against drags.json below.
+fn colony_session() -> Session {
+    use cubarium_voxel::{Config, Material, World};
+    let mut world = World::empty(Config {
+        width: 32,
+        height: 16,
+        depth: 12,
+        voxel_m: 0.25,
+        ..Default::default()
+    });
+    for z in 0..12 {
+        for x in 0..32 {
+            world.apply(cubarium_voxel::Command::SetMaterial {
+                x,
+                y: 1,
+                z,
+                material: Material::Soil,
+            });
+        }
+    }
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    flora
+        .place_plant(
+            &world,
+            cubarium_voxel_flora::Species::Vaulttree,
+            cubarium_voxel_flora::Site { x: 4, y: 1, z: 4 },
+            cubarium_voxel_flora::PlantStage::Mature,
+        )
+        .unwrap();
+    let session = Session::new(SessionOptions {
+        feed: false,
+        exec: SimParams {
+            threads: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    session.install(crate::Prepared {
+        world,
+        flora,
+        fauna: cubarium_voxel_fauna::Fauna::new(Default::default()),
+        label: "colony API fixture".into(),
+        exec: SimParams {
+            threads: 1,
+            ..Default::default()
+        },
+    });
+    session.command(Command::Pause);
+    // This read is a FIFO barrier after install/pause, no tick or polling required.
+    session.query("colony", &Value::Null).unwrap();
+    session
+}
+
+fn colony_edit(session: &Session, edit: Value) -> cubarium_voxel_sim::colony::query::EditReply {
+    let reply = session.edit(&edit, Duration::from_secs(5)).unwrap();
+    let typed =
+        serde_json::from_value::<cubarium_voxel_sim::colony::query::EditReply>(reply.clone())
+            .unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), reply);
+    typed
+}
+
+#[test]
+fn colony_contract_fixtures_parse_and_drags_preserve_the_seam() {
+    use cubarium_voxel_sim::colony::query::*;
+    let dir = manifest_dir().join("../../game/tests/colony_fixtures");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name().to_string_lossy().into_owned();
+        let v = colony_fixture(&name);
+        let back = if name.starts_with("edit_") {
+            serde_json::to_value(serde_json::from_value::<EditEnvelope>(v.clone()).unwrap())
+                .unwrap()
+        } else if name.starts_with("reply_edit_") {
+            serde_json::to_value(serde_json::from_value::<EditReply>(v.clone()).unwrap()).unwrap()
+        } else if name == "reply_colony.json" {
+            serde_json::to_value(serde_json::from_value::<ColonyReply>(v.clone()).unwrap()).unwrap()
+        } else if name == "reply_colonist.json" {
+            serde_json::to_value(serde_json::from_value::<ColonistReply>(v.clone()).unwrap())
+                .unwrap()
+        } else if name == "marks.json" {
+            serde_json::to_value(
+                serde_json::from_value::<cubarium_voxel_sim::colony::ColonyMarks>(v.clone())
+                    .unwrap(),
+            )
+            .unwrap()
+        } else {
+            continue;
+        };
+        assert_eq!(back, v, "{name}");
+    }
+    for drag in colony_fixture("drags.json").as_array().unwrap() {
+        let a = serde_json::from_value(drag["a"].clone()).unwrap();
+        let b = serde_json::from_value(drag["b"].clone()).unwrap();
+        let width = drag["width"].as_i64().unwrap();
+        let edit: EditEnvelope =
+            serde_json::from_value(colony_fixture(drag["edit"].as_str().unwrap())).unwrap();
+        let ColonyEdit::Designate { bounds, .. } = edit.colony else {
+            panic!("designation")
+        };
+        assert_eq!(BoxSel::from_corners(a, b, width), bounds);
+    }
+}
+
+#[test]
+fn colony_fixture_edits_reach_the_paused_session_and_queries() {
+    use cubarium_voxel_sim::colony::query::*;
+    let session = colony_session();
+    for name in [
+        "edit_designate_seam.json",
+        "edit_designate_elevated.json",
+        "edit_designate_side.json",
+        "edit_designate_click.json",
+    ] {
+        let mut edit = colony_fixture(name);
+        let seam = name.contains("seam");
+        edit["colony"]["box"] = if seam {
+            json!({"x": [30, 6], "y": [1, 1], "z": [4, 8]})
+        } else {
+            json!({"x": [4, 1], "y": [1, 1], "z": [4, 4]})
+        };
+        let reply = colony_edit(&session, edit);
+        assert!(reply.ok, "{name}: {reply:?}");
+        assert_eq!(reply.count, if seam { 30 } else { 1 });
+        let colony: ColonyReply =
+            serde_json::from_value(session.query("colony", &Value::Null).unwrap()).unwrap();
+        let designation = colony
+            .designations
+            .iter()
+            .find(|d| Some(d.id) == reply.id)
+            .unwrap();
+        assert_eq!(designation.cells, reply.count);
+        let mut cancel = colony_fixture("edit_cancel.json");
+        cancel["colony"]["id"] = json!(reply.id.unwrap());
+        assert!(colony_edit(&session, cancel).ok);
+        assert!(
+            session.query("colony", &Value::Null).unwrap()["designations"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut spawn = colony_fixture("edit_spawn.json");
+    spawn["colony"]["at"] = json!([5.0, 0.5, 1.0]);
+    let spawned = colony_edit(&session, spawn);
+    assert!(spawned.ok, "{spawned:?}");
+    assert_eq!(
+        spawned.count,
+        colony_fixture("edit_spawn.json")["colony"]["n"]
+            .as_u64()
+            .unwrap() as u32
+    );
+    let colony: ColonyReply =
+        serde_json::from_value(session.query("colony", &Value::Null).unwrap()).unwrap();
+    assert_eq!(colony.colonists.len(), spawned.count as usize);
+    for row in colony.colonists {
+        let detail: ColonistReply =
+            serde_json::from_value(session.query("colonist", &json!({"id": row.id})).unwrap())
+                .unwrap();
+        assert_eq!(detail.colonist, row);
+    }
+    // Templates and unlock state belong to other slices; the API must not fake a success.
+    for name in [
+        "edit_blueprint.json",
+        "edit_blueprint_side.json",
+        "edit_unlock.json",
+    ] {
+        let mut edit = colony_fixture(name);
+        if edit["colony"]["op"] == "blueprint" {
+            edit["colony"]["at"] = json!([4, 1, 4]);
+        }
+        let reply = colony_edit(&session, edit);
+        assert!(!reply.ok && reply.error.is_some(), "{name}: {reply:?}");
+        assert_eq!(reply.count, 0);
+    }
+}
+
+#[test]
+fn colony_malformed_payloads_are_refused_without_applying_anything() {
+    let session = colony_session();
+    let before = session.query("colony", &Value::Null).unwrap();
+    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}});
+    let mut invalid = vec![
+        json!({"colony": null}),
+        json!({"colony": {"op": "bogus"}}),
+        json!({"colony": {"op": "spawn", "at": [1, 1, 1], "n": 0}}),
+        json!({"colony": {"op": "spawn", "at": [1, 1, 1], "n": -1}}),
+        json!({"colony": {"op": "cancel", "id": "1"}}),
+    ];
+    for (pointer, value) in [
+        ("/colony/box/x", json!([30, 33])),
+        ("/colony/box/x", json!([0, 0])),
+        ("/colony/box/y", json!([1, 2])),
+        ("/colony/box/z", json!([1, 12])),
+        ("/colony/face", json!([1, 1, 0])),
+        ("/colony/face", json!([-128, 0, 0])),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        invalid.push(bad);
+    }
+    let mut extra = valid.clone();
+    extra["op"] = json!("place");
+    invalid.push(extra);
+    let mut extra = valid.clone();
+    extra["colony"]["unexpected"] = json!(true);
+    invalid.push(extra);
+    for bad in invalid {
+        let reply = colony_edit(&session, bad.clone());
+        assert!(
+            !reply.ok && reply.error.as_ref().is_some_and(|s| !s.is_empty()),
+            "{bad}: {reply:?}"
+        );
+        assert_eq!((reply.id, reply.count), (None, 0));
+        assert_eq!(
+            session.query("colony", &Value::Null).unwrap(),
+            before,
+            "{bad}"
+        );
+    }
+    assert!(session.query("colonist", &json!({"id": -1})).is_err());
+    assert!(session.query("colonist", &json!({"id": 999})).is_err());
+    session.close();
+    assert!(session.query("colony", &Value::Null).is_err());
+    assert!(!colony_edit(&session, valid).ok);
+}
