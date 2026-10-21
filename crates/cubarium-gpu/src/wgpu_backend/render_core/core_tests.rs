@@ -1418,3 +1418,6 @@ mod astra_tests;
 // FAR-512's split passes, the plants' hardware sun, animal lap culling, the counters
 // (FAR-512-TESTS).
 mod far_split;
+
+// MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
+mod built;

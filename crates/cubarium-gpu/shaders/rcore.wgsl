@@ -535,7 +535,7 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     } else {
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
-    var body = blockBody(v, faceBase(m, slot, xw, c.y, c.z, select(0, 1, !side), f.du, tdv));
+    var body = blockBody(v, faceBase(v, m, slot, xw, c.y, c.z, select(0, 1, !side), f.du, tdv));
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, c.z, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
