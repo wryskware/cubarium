@@ -255,3 +255,5 @@ fn expired(e: &Emitter, now: f64, fade_s: f32) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod indep_tests;
