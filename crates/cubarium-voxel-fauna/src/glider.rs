@@ -131,6 +131,13 @@ pub(crate) fn glider_fruit_in_reach(
         ) => Some(site),
         _ => None,
     };
+    if a.mobility.mode == MobilityMode::Perched
+        && let Some(site) = held
+        && let Some(stand) = fv.stand_at(site)
+        && stand.fruit > 0.0
+    {
+        return Some((Bloom::Stand(site), stand.fruit));
+    }
     let (p, reach) = fruit_mouth(a, phys);
     flight::fruit_in_reach(view, fv, p, reach, held.map(Some))
 }
