@@ -31,6 +31,7 @@
 
 pub mod camera;
 pub mod life;
+pub mod particles;
 #[cfg(feature = "rtx")]
 pub mod rtx;
 pub mod sky;

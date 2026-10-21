@@ -1,23 +1,25 @@
-//! The free camera's particles (RENDER-FX-PLAN, `design/render-particles-2026-10-21.md` §3):
-//! the emitter records a presenter hands the renderer each frame. Particles hold no state:
-//! each one is a pure function of its emitter and the frame clock, worked out in the vertex
-//! shader (`shaders/rcore_particles.wgsl`). The renderer owns the slot allocation, the
-//! budget trim and the LOD collapse; the presenter owns each emitter's existence, place,
-//! time and eased weight.
+//! The free camera's particles (RENDER-FX-PLAN, `design/render-particles-2026-10-21.md` §3, revised
+//! after Astra's review): the packet a presenter hands the renderer each frame. Particles hold no
+//! state: each one is a pure function of its emitter, its slot and its age in sim seconds,
+//! evaluated on the CPU into quad instances the render core draws.
+//!
+//! **Who owns what (§3.2).** The presenter owns which emitters exist, their ids, schedules, times,
+//! anchor, path and ecological `weight`. The renderer owns admission, the budget and retirement: an
+//! emitter left out of a packet stops its births at that packet's `sim_s` and its particles finish
+//! their life; the renderer's own budget multiplier starts at 0 on admission and eases with a finite
+//! end; trimming never changes `count` or a surviving slot's phase.
 
-/// What an emitter draws: its motion law and its look table.
+/// What an emitter draws: its motion law and its look table. The lightning bolt is not one: it
+/// stays in `atmos` (`shaders/rcore_sky.wgsl` `skBolt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// The lightning bolt (slice P1): a box over the strike's bounds. The renderer makes
-    /// this emitter itself from `Weather.last_strike`; a presenter never sends one.
-    Bolt,
-    /// A test and timing kind no default draws: specks wandering in a small box.
+    /// A test and timing kind no default draws: specks wandering in a box.
     Probe,
     /// A burst from a point (the deterred bite).
     Puff,
-    /// A drift along an arc from `origin` to `to` (the bud swarm).
+    /// A drift along an arc from the anchor to `to` (the bud swarm).
     Swarm,
-    /// Specks running along a polyline (colony worker trails).
+    /// Specks running along a path (colony worker trails).
     Trail,
     /// A plume at a point (spray at the foot of falls).
     Mist,
@@ -25,50 +27,70 @@ pub enum Kind {
     Mote,
 }
 
-/// The budget's trim order: over the soft cap, the lowest class fades first.
+/// The budget's classes. Trimmed first: `Ambient`, then `Stream`, then `Event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    /// One sim event: a puff, a swarm, the bolt. Trimmed last.
     Event,
-    /// Continuous along a path or at a place: trails, mist.
     Stream,
-    /// Atmosphere: motes. Trimmed first.
     Ambient,
 }
 
-impl Kind {
-    /// The kind's budget class (§2.8).
-    pub fn class(self) -> Class {
-        match self {
-            Kind::Bolt | Kind::Puff | Kind::Swarm | Kind::Probe => Class::Event,
-            Kind::Trail | Kind::Mist => Class::Stream,
-            Kind::Mote => Class::Ambient,
-        }
-    }
+/// Presenter-assigned, stable for the emitter's life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EmitterId(pub u64);
+
+/// A path's points never change under one id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PathId(pub u32);
+
+/// When an emitter's slots are born.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Schedule {
+    /// One cohort born at `start_s`.
+    Once { life_s: f32 },
+    /// Slot k is reborn every period, its phase from (seed, k) only.
+    Repeat { period_s: f32, life_s: f32 },
 }
 
-/// One emitter, as the presenter sends it each frame ([`crate::VoxelRenderer::set_particles`]).
-#[derive(Clone, Debug, PartialEq)]
+/// One emitter, as the presenter sends it in every packet while it exists.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emitter {
+    pub id: EmitterId,
     pub kind: Kind,
-    /// A hash of the event's identity (tick, colony and biter ids, a strike's seed): the
-    /// same event draws the same particles on every replay.
+    pub class: Class,
+    /// Look randomness only, never identity.
     pub seed: u32,
-    /// Sim seconds.
+    pub schedule: Schedule,
+    /// Unwrapped sim seconds: births begin.
     pub start_s: f64,
-    /// Sim seconds; `f64::INFINITY` while live.
-    pub end_s: f64,
-    /// 0..1, eased by the presenter on the frame clock. Multiplies every particle's alpha.
+    /// Births stop; particles alive then finish their life. `None` while emitting.
+    pub stop_s: Option<f64>,
+    /// The presenter's ecological weight 0..1, analytic in sim time.
     pub weight: f32,
-    /// World voxels, unwrapped (`x` may pass the ring's width).
-    pub origin: [f32; 3],
-    /// A swarm's target, a puff's direction.
+    /// World voxels (x along the ring, y up, z depth), canonical lap `0 <= x < W`.
+    pub anchor: [f32; 3],
+    /// Per kind, relative to the anchor: a swarm's target point, a puff's direction.
     pub to: [f32; 3],
-    /// Into the polyline buffer (trails).
-    pub path: std::ops::Range<u32>,
-    /// Slots asked for.
+    /// Trails: points relative to the anchor, continuous across `x = W`.
+    pub path: Option<PathId>,
+    /// Slots asked for; slot k's phase and seed depend on (seed, k) only.
     pub count: u16,
     pub size_vox: f32,
+    /// A conservative radius round the anchor: path, motion and particle support.
+    pub bound_vox: f32,
     /// An index into the kind's look table.
     pub tone: u8,
+}
+
+/// Everything the presenter says about the particles this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Packet<'a> {
+    /// Changes on load, world switch or seek: the renderer clears everything.
+    pub generation: u64,
+    /// Unwrapped sim seconds this frame (held while paused).
+    pub sim_s: f64,
+    /// The complete set, sorted by id.
+    pub emitters: &'a [Emitter],
+    /// Every path an emitter in the set references.
+    pub paths: &'a [(PathId, &'a [[f32; 3]])],
 }
