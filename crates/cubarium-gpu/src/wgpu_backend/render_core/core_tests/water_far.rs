@@ -479,3 +479,284 @@ fn the_shade_with_lent_floors_and_own_terms_draws_within_parity_of_neither() {
     rig.no_errors();
 }
 
+// --- WATER-FAR-2-TESTS ---------------------------------------------------------------------------
+//
+// Independent checks of WATER-FAR-2: a listed pixel's floor entry is its place in the mesh's
+// list (so a still view at the defaults draws the same frames, also with more lenders than
+// WATER-FAR's quarter room); the defaults are every lever on (extra pass's floors, shade's
+// floors, own terms) with the borrowed-floor study off; a pixel only the levers keep in the
+// shade walks each entry's water (both levers within the parity rule of neither, beside side
+// faces, the slicer's cut and pillars); pixels no lever can touch are byte for byte the same.
+// Oracles: the levers off on the same hand-built world and view, the frame drawn again, and the
+// counters' documented meanings. `floor_bytes` is checked on the CPU (`mesh_core/class_tests.rs`).
+
+/// The lake's floor, hole and pillars (no water of [`lake`]'s), with water over the whole strip
+/// to z 18 two cells deep except a shallow bay (x 6..16, z 4..14, one cell, surface at y 3):
+/// the deep water's side faces stand a cell over the bay along its four edges.
+fn stepped() -> Scene {
+    let mut s = lake_over(0..0, 0..0);
+    for z in 0..18 {
+        for x in 0..W {
+            let bay = (6..16).contains(&x) && (4..14).contains(&z);
+            for y in if bay { 2..3 } else { 2..4 } {
+                wet(&mut s, x, y, z, 255);
+            }
+        }
+    }
+    s
+}
+
+/// Water over the whole strip to z 18 with its surface at y 4 everywhere; under x 0..20 no floor
+/// at all (nothing under the water but the void, so no floor there for the mesh to lend) and
+/// the columns a cell or two deep by cell (y 3..4 or 2..4, checkered), so a pixel across two
+/// cells there has entries whose walks differ; under x 20..40 the lake's floor and two pillars.
+fn void_slab() -> Scene {
+    let mut s = Scene::empty();
+    for z in 0..D {
+        for x in 20..W {
+            s.solid(x, 0, z, DARK);
+            s.solid(x, 1, z, if (x + z) % 2 == 0 { DARK } else { PALE });
+        }
+    }
+    for z in 0..18 {
+        for x in 0..W {
+            let low = if x < 20 && (x + z) % 2 == 1 { 3 } else { 2 };
+            for y in low..4 {
+                wet(&mut s, x, y, z, 255);
+            }
+        }
+    }
+    for (x, z) in [(30, 12), (24, 5)] {
+        for y in 2..7 {
+            s.solid(x, y, z, PALE);
+        }
+    }
+    s
+}
+
+/// `s` with the lake's hole floored again (the slicer's cut over the hole is the DEFECT test
+/// below).
+fn hole_filled(mut s: Scene) -> Scene {
+    for z in 6..9 {
+        for x in 24..27 {
+            s.solid(x, 0, z, DARK);
+            s.solid(x, 1, z, if (x + z) % 2 == 0 { DARK } else { PALE });
+        }
+    }
+    s
+}
+
+/// Neither lever in the every-pixel shade (the extra pass's floors on: exact).
+fn neither_lever(core: &mut RenderCore) {
+    core.set_water_floors(true, false);
+    core.set_water_own_terms(false);
+}
+
+/// Both levers in the every-pixel shade: its lent floors and its own terms.
+fn both_levers(core: &mut RenderCore) {
+    core.set_water_floors(true, true);
+    core.set_water_own_terms(true);
+}
+
+/// **A still view at the defaults draws the same water frame after frame, with the lenders
+/// asking past WATER-FAR's room (a quarter of the pixels' samples).** A core whose water
+/// switches were never set, the whole-ring lake with reflections, far straight down and far
+/// oblique across the seam: the lenders ask more than a quarter of the room and no more than
+/// all of it, and three more frames each equal the first, colour and water depth, byte for byte.
+/// Rejects a floor entry handed out in the mesh threads' order where the room runs short (which
+/// pixels the shade draws then changes frame to frame: WATER-FAR-TESTS' shimmer), and a
+/// default whose shade takes floors only some frames.
+#[test]
+fn a_still_view_at_the_defaults_draws_the_same_frames_with_lenders_past_the_old_room() {
+    let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
+    let look = far_look();
+    for (what, view) in far_views().into_iter().take(2) {
+        let (first, n) = counted(&rig, &mut core, &view, look);
+        let w = &n.water;
+        assert!(4 * w.floor_want > w.floor_room && w.floor_want <= w.floor_room, "{what}: the lenders should ask past a quarter of the room and within it: {w:?}");
+        assert!(water_px(&first).len() > 1000, "{what}: water at only {} pixels", water_px(&first).len());
+        for i in 0..3 {
+            let next = frame(&rig, &mut core, &view, look, PIC);
+            same_water(&next, &first, &format!("{what}: frame {} against the first", i + 2));
+        }
+    }
+    rig.no_errors();
+}
+
+/// **The water's switches default to every lever on (the extra pass's lent floors, the shade's
+/// lent floors, the shade's own terms) and the borrowed-floor study off.** The whole-ring lake
+/// far and oblique across the seam: a core whose switches were never set draws, byte for byte
+/// and counter for counter, what one with exactly those switches set draws; turning each lever
+/// off shows it was on (the shade's floors off lists more pixels for their floors; own terms off
+/// lists pixels for their terms, none listed so at the defaults; the extra pass's floors off
+/// shades more floors there). Rejects a default with any lever off or the study on (the study
+/// on is checked to change the picture in the cap-borrowed test above). No tuned number.
+#[test]
+fn the_water_switches_default_to_every_lever_on_and_the_borrowed_study_off() {
+    let Some((rig, mut core, _)) = lake_rig(false, ShadeCap::OFF) else { return };
+    let look = far_look();
+    let (_, view) = far_views().swap_remove(1);
+    let (default, d) = counted(&rig, &mut core, &view, look);
+    both_levers(&mut core);
+    core.set_water_borrowed_floors(false);
+    let (set, s) = counted(&rig, &mut core, &view, look);
+    same_water(&set, &default, "the defaults against every lever set on and the study set off");
+    let lists = |n: &WorkCounts| (n.water.listed_keys, n.water.listed_floor, n.water.listed_terms, n.water.x_floors, n.water.floor_want);
+    assert_eq!(lists(&s), lists(&d), "the defaults' counters against the switches set");
+    core.set_water_floors(true, false);
+    let (_, no_shade) = counted(&rig, &mut core, &view, look);
+    assert!(no_shade.water.listed_floor > d.water.listed_floor, "the shade's floors off listed no more pixels for their floors ({} vs {}): off by default?", no_shade.water.listed_floor, d.water.listed_floor);
+    both_levers(&mut core);
+    core.set_water_own_terms(false);
+    let (_, no_own) = counted(&rig, &mut core, &view, look);
+    assert_eq!(d.water.listed_terms, 0, "the defaults listed pixels for their terms: own terms off by default? {:?}", d.water);
+    assert!(no_own.water.listed_terms > 0, "own terms off listed no pixel for its terms: the check is idle");
+    core.set_water_own_terms(true);
+    core.set_water_floors(false, true);
+    let (_, no_extra) = counted(&rig, &mut core, &view, look);
+    assert!(no_extra.water.x_floors > d.water.x_floors, "the extra pass's floors off shaded no more floors there ({} vs {}): off by default?", no_extra.water.x_floors, d.water.x_floors);
+    rig.no_errors();
+}
+
+/// **Both levers together draw within the parity rule of neither, by the deep water's side
+/// faces, the slicer's cut face and pillars.** With reflections: the stepped lake far and
+/// oblique over its bay (side faces a cell tall), low in perspective over the bay's corner and a
+/// pillar, and the whole-ring lake, its hole floored, far and oblique cut at level 2 (the
+/// slicer's cut through the water and the pillars, the near end's cut face at the void; the cut
+/// over the hole is the DEFECT test below). Rule: mean at most 0.3 of 255
+/// and p99 at most 4 over the water's pixels (the file's parity rule for the mean, the brief's
+/// tighter p99; the levers move pixels from the extra pass to the shade, which walks each entry
+/// as the extra pass does but takes the shade's own mirrors and its sums' order, so not exact).
+/// Not idle: the levers take at least one water pixel in a hundred out of the list in each
+/// view. Rejects a lever pixel composed with its first entry's walk for every sample (D2: mean
+/// 0.92, p99 13 on the far lake before WATER-FAR-2), an entry walked from the wrong sample's
+/// ray or to the wrong end, and a lever pixel whose entry walk met no water drawn by the shade.
+#[test]
+fn both_levers_draw_within_parity_of_neither_by_side_faces_cut_faces_and_pillars() {
+    let cut = CoreView { slice: Some(2), ..CoreCamera::orthographic([0.5, 3.0, 9.0], 160.0, 40.0, 34.0).view(PIC) };
+    let scenes: [(Scene, Vec<(&str, CoreView)>); 2] = [
+        (stepped(), vec![
+            ("stepped, far oblique over the bay", CoreCamera::orthographic([11.0, 3.0, 9.0], 160.0, 40.0, 30.0).view(PIC)),
+            ("stepped, low over the bay's corner", CoreCamera::perspective([16.0, 3.0, 13.0], 220.0, 25.0, 45.0, 22.0).view(PIC)),
+        ]),
+        (hole_filled(lake()), vec![("lake (hole filled) cut at level 2, far oblique", cut)]),
+    ];
+    let look = far_look();
+    let mut rows = Vec::new();
+    for (scene, views) in scenes {
+        let Some((rig, mut core, _)) = scene_rig(scene, true, ShadeCap::OFF) else { return };
+        for (what, view) in views {
+            neither_lever(&mut core);
+            let (neither, n0) = counted(&rig, &mut core, &view, look);
+            both_levers(&mut core);
+            let (both, n1) = counted(&rig, &mut core, &view, look);
+            let (mean, p99, n) = parity(&both, &neither);
+            let moved = listed(&n0).saturating_sub(listed(&n1));
+            eprintln!("{what}: mean {mean:.3}, p99 {p99}, water px {n}, listed {} -> {}, floor_want {}", listed(&n0), listed(&n1), n1.water.floor_want);
+            assert!(n > 500, "{what}: water at only {n} pixels");
+            assert!(100 * moved as usize >= n, "{what}: the levers took only {moved} of {n} water pixels out of the list: idle");
+            assert_eq!(n1.water.pixels, n1.water.shaded + listed(&n1), "{what}: both levers, the counters do not add up: {:?}", n1.water);
+            assert_eq!(listed(&n1), n1.water.x_pixels, "{what}: listed pixels = the extra pass's: {:?}", n1.water);
+            rows.push((what, mean, p99));
+        }
+        rig.no_errors();
+    }
+    let bad: Vec<_> = rows.iter().filter(|(_, mean, p99)| *mean > 0.3 || *p99 > 4).collect();
+    assert!(bad.is_empty(), "both levers vs neither outside the rule (mean <= 0.3, p99 <= 4): {bad:?} (all: {rows:?})");
+}
+
+/// **The shade's lent floors leave every pixel with nothing to lend byte for byte the same.**
+/// The void slab (no floor under half of it, so a pixel there whose whole 3 x 3 neighbourhood
+/// sees the void behind its water has no floor the mesh could lend, and its two depths of
+/// column make a pixel across two cells walk differently per entry) far straight down, own
+/// terms off and on (the same in both arms): the shade's floors on against off.
+/// Every such pixel is byte-identical and keeps its water depth; the lever is not idle (it
+/// lists fewer pixels for their floors on the floored half). Rejects per-entry walks keyed to
+/// the switch rather than to the pixel (every pixel across two cells walking each entry once
+/// the lever is on), and a lent floor read for a pixel with the void behind it.
+#[test]
+fn the_shade_floors_leave_pixels_with_nothing_to_lend_byte_identical() {
+    let Some((rig, mut core, _)) = scene_rig(void_slab(), false, ShadeCap::OFF) else { return };
+    let look = far_look();
+    let (w, h) = (PIC.0 as usize, PIC.1 as usize);
+    // Straight down: every sample of a pixel over the void sees the void (oblique, a sample may
+    // see the floored half through the water while the pixel's centre sees the void).
+    let views = [("far, straight down", CoreCamera::orthographic([20.0, 3.0, 9.0], 0.0, 90.0, 40.0).view(PIC))];
+    let mut fewer = false;
+    for (what, view) in &views {
+        for own in [false, true] {
+            core.set_water_own_terms(own);
+            core.set_water_floors(true, false);
+            let (off, n_off) = counted(&rig, &mut core, view, look);
+            core.set_water_floors(true, true);
+            let (on, n_on) = counted(&rig, &mut core, view, look);
+            fewer |= n_on.water.listed_floor < n_off.water.listed_floor;
+            let void = |a: &Wet, p: usize| face(a.surface[p]) == 7;
+            let lone: Vec<usize> = (0..w * h)
+                .filter(|&p| {
+                    let (x, y) = (p % w, p / w);
+                    x > 0 && y > 0 && x + 1 < w && y + 1 < h && off.depth[p] < NONE && on.depth[p] < NONE
+                        && (0..9).all(|k| { let q = (y + k / 3 - 1) * w + x + k % 3 - 1; void(&off, q) && void(&on, q) })
+                })
+                .collect();
+            let differ: Vec<usize> = lone.iter().copied().filter(|&p| step(&on.rgba, &off.rgba, p) > 0 || on.depth[p].to_bits() != off.depth[p].to_bits()).collect();
+            eprintln!("{what}, own terms {own}: {} void pixels, {} differ; listed floor {} -> {}", lone.len(), differ.len(), n_off.water.listed_floor, n_on.water.listed_floor);
+            assert!(lone.len() > 300, "{what}, own terms {own}: only {} water pixels with the void behind", lone.len());
+            assert!(differ.is_empty(), "{what}, own terms {own}: the shade's floors changed {} of {} pixels with nothing to lend (first {:?}, by {})", differ.len(), lone.len(), differ.first(), differ.first().map_or(0, |&p| step(&on.rgba, &off.rgba, p)));
+        }
+    }
+    assert!(fewer, "the shade's floors listed no fewer pixels for their floors in any view: the lever is idle");
+    rig.no_errors();
+}
+
+/// **The shade's levers draw within the parity rule of neither over water with air or the void
+/// beneath it.** Two cases, no reflections: a pond (the lake's water over x 20..32, z 3..12
+/// only, round the hole at x 24..27, z 6..9) far and oblique, cut at level 2 (the water one cell
+/// deep, its cut surface at y 3 over the hole's empty cells), both levers; and the void slab
+/// (water over the void under x 0..20, a cell or two deep by cell, so its shallow cells hang
+/// over air) far and oblique, own terms alone and both levers. Rule as above (mean <= 0.3,
+/// p99 <= 4 of 255 over the water's pixels).
+///
+/// DEFECT (WATER-FAR-2-TESTS, 2026-10-20): pond cut over the hole, both levers: mean 3.18, p99
+/// 98, up to 164 (the same 21 px in the whole-ring lake cut at 2: mean 0.69, p99 6; every one a
+/// ray through the cut surface over the hole; the levers draw the floor there nearly dry, e.g.
+/// 61,61,61 where neither draws 170,186,203). Void slab: own terms alone mean 17.3, p99 171,
+/// 473 px past 8; both levers mean 19.1, p99 171; the shade's floors alone mean 0.02, p99 0.
+/// With the slab's void half floored (the shallow cells then hang over an air cell): own terms
+/// alone mean 1.12, p99 53; both mean 13.0, p99 119. Flat water two deep over the void: own
+/// terms p99 10, both p99 13, max 111. Fine with the hole floored or the lake uncut (mean
+/// 0.02). So it is the own terms (WATER-FAR, on by default since then) on water with air or
+/// the void beneath (falling water, in the walk's terms), made worse with the shade's floors
+/// on; not WATER-FAR-2's per-entry walk: with it dropped (`ownWalks` false) every case is as
+/// bad or worse (void slab own mean 18.5, cut lake both 62 px past 8). Frames are byte-stable
+/// and a fresh core's first frame shows the same pixels (no stale `msFloorAt` entry). Minimal
+/// repro: this test.
+#[test]
+#[ignore = "DEFECT: the shade's own terms (and both levers) far from the extra pass over water with air beneath"]
+fn the_shade_levers_draw_within_parity_of_neither_over_water_with_air_beneath() {
+    let look = far_look();
+    let cut = CoreView { slice: Some(2), ..CoreCamera::orthographic([0.5, 3.0, 9.0], 160.0, 40.0, 34.0).view(PIC) };
+    let oblique = CoreCamera::orthographic([12.0, 3.0, 9.0], 160.0, 40.0, 30.0).view(PIC);
+    let cases = [
+        ("pond cut at 2 over the hole, both levers", lake_over(20..32, 3..12), cut, true),
+        ("void slab oblique, own terms alone", void_slab(), oblique, false),
+        ("void slab oblique, both levers", void_slab(), oblique, true),
+    ];
+    let mut rows = Vec::new();
+    for (what, scene, view, floors) in cases {
+        let Some((rig, mut core, _)) = scene_rig(scene, false, ShadeCap::OFF) else { return };
+        neither_lever(&mut core);
+        let neither = frame(&rig, &mut core, &view, look, PIC);
+        core.set_water_floors(true, floors);
+        core.set_water_own_terms(true);
+        let lever = frame(&rig, &mut core, &view, look, PIC);
+        let (mean, p99, n) = parity(&lever, &neither);
+        let worst = (0..lever.depth.len()).map(|p| step(&lever.rgba, &neither.rgba, p)).max().unwrap_or(0);
+        assert!(n > 300, "{what}: water at only {n} pixels");
+        rows.push((what, mean, p99, worst, n));
+        rig.no_errors();
+    }
+    eprintln!("lever vs neither (mean, p99, worst, water px): {rows:?}");
+    let bad: Vec<_> = rows.iter().filter(|r| r.1 > 0.3 || r.2 > 4).collect();
+    assert!(bad.is_empty(), "outside the rule: {bad:?}");
+}
