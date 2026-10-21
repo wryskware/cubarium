@@ -134,6 +134,8 @@ struct FaunaPart {
     tick: u64,
     animals: Vec<Animal>,
     clutches: Vec<Clutch>,
+    larvae: cubarium_voxel_fauna::larva::LarvaField,
+    colony_events: Vec<cubarium_voxel_fauna::colony::ColonyEvent>,
     ledger: FaunaLedger,
 }
 
@@ -169,6 +171,8 @@ impl Default for PackSnapshot {
                 tick: 0,
                 animals: Vec::new(),
                 clutches: Vec::new(),
+                larvae: Default::default(),
+                colony_events: Vec::new(),
                 ledger: FaunaLedger::default(),
             },
             wet: Vec::new(),
@@ -474,6 +478,9 @@ impl SnapshotCopier {
         a.clutches.clear();
         a.clutches.extend_from_slice(fauna.clutches);
         a.ledger = *fauna.ledger;
+        a.larvae.clone_from(fauna.larvae);
+        a.colony_events.clear();
+        a.colony_events.extend_from_slice(fauna.colony_events);
 
         snap.applied = false;
         snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;
@@ -657,11 +664,10 @@ impl Mirror {
             tick: a.tick,
             animals: &a.animals,
             clutches: &a.clutches,
-            // Larvae are undrawn (LARVA: "a for now, art later").
-            larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
+            // The effects presenter needs the hosts for colony grounds.
+            larvae: &a.larvae,
             ledger: &a.ledger,
-            // COLONY-SHOW: colony moments are not copied yet (undrawn; the renderer lane's).
-            colony_events: &[],
+            colony_events: &a.colony_events,
         };
         (view, flora, fauna)
     }

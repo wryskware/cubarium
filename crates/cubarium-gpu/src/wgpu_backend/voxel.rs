@@ -98,6 +98,8 @@ pub struct VoxelRenderer {
     curve_gain: Vec<f32>,
     emit_cells: Vec<EmitCell>,
     emit_scratch: Vec<[u32; 4]>,
+    particle_emitters: Vec<crate::particles::Emitter>,
+    particle_path: Vec<[f32; 3]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
     weather_ease: crate::weather::WeatherEase,
@@ -278,6 +280,14 @@ impl VoxelRenderer {
                 self.version += 1;
             }
         }
+    }
+
+    /// Store the P2 feed without drawing; P1 supplies the particle pass.
+    pub fn set_particles(&mut self, emitters: &[crate::particles::Emitter], path: &[[f32; 3]]) {
+        self.particle_emitters.clear();
+        self.particle_emitters.extend_from_slice(emitters);
+        self.particle_path.clear();
+        self.particle_path.extend_from_slice(path);
     }
 
     /// This frame's emitting cells (GLOW-EASE, [`EmitCell`]): each draws its own colour and
@@ -1008,6 +1018,8 @@ impl VoxelRenderer {
             curve_gain: vec![],
             emit_cells: vec![],
             emit_scratch: vec![],
+            particle_emitters: vec![],
+            particle_path: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
             weather_ease: Default::default(),
