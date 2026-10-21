@@ -99,7 +99,10 @@ pub struct VoxelRenderer {
     emit_cells: Vec<EmitCell>,
     emit_scratch: Vec<[u32; 4]>,
     particle_emitters: Vec<crate::particles::Emitter>,
-    particle_path: Vec<[f32; 3]>,
+    particle_paths: Vec<(crate::particles::PathId, Vec<[f32; 3]>)>,
+    particle_generation: u64,
+    particle_sim_s: f64,
+    particle_revision: u64,
     clock: FrameClock,
     weather: crate::weather::Weather,
     weather_ease: crate::weather::WeatherEase,
@@ -282,12 +285,28 @@ impl VoxelRenderer {
         }
     }
 
-    /// Store the P2 feed without drawing; P1 supplies the particle pass.
-    pub fn set_particles(&mut self, emitters: &[crate::particles::Emitter], path: &[[f32; 3]]) {
+    /// Store the complete §3 packet without drawing; P1 supplies the particle pass.
+    pub fn set_particles(&mut self, packet: &crate::particles::Packet<'_>) {
+        let paths_changed = self.particle_paths.len() != packet.paths.len()
+            || self.particle_paths.iter().zip(packet.paths).any(|((id, points), (new_id, new_points))|
+                id != new_id || points.as_slice() != *new_points);
+        if (!self.particle_emitters.is_empty() || !packet.emitters.is_empty())
+            && (self.particle_generation != packet.generation
+                || self.particle_sim_s != packet.sim_s
+                || self.particle_emitters != packet.emitters || paths_changed)
+        {
+            self.particle_revision = self.particle_revision.wrapping_add(1);
+        }
+        self.particle_generation = packet.generation;
+        self.particle_sim_s = packet.sim_s;
         self.particle_emitters.clear();
-        self.particle_emitters.extend_from_slice(emitters);
-        self.particle_path.clear();
-        self.particle_path.extend_from_slice(path);
+        self.particle_emitters.extend_from_slice(packet.emitters);
+        self.particle_paths.clear();
+        self.particle_paths.extend(packet.paths.iter().map(|(id, points)| (*id, points.to_vec())));
+    }
+
+    pub fn particle_revision(&self) -> u64 {
+        self.particle_revision
     }
 
     /// This frame's emitting cells (GLOW-EASE, [`EmitCell`]): each draws its own colour and
@@ -1019,7 +1038,10 @@ impl VoxelRenderer {
             emit_cells: vec![],
             emit_scratch: vec![],
             particle_emitters: vec![],
-            particle_path: vec![],
+            particle_paths: vec![],
+            particle_generation: 0,
+            particle_sim_s: 0.0,
+            particle_revision: 0,
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
             weather_ease: Default::default(),

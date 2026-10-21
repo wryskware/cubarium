@@ -1,6 +1,6 @@
 //! Colony event and territory adapters. Probe tones: puff 0, swarm 1, trail 2.
 use super::{Effects, Identity};
-use cubarium_gpu::particles::{Emitter, Kind};
+use cubarium_gpu::particles::{Class, Emitter, EmitterId, Kind, Schedule};
 use cubarium_voxel::{TICK_HZ, VoxelView};
 use cubarium_voxel_fauna::{
     FaunaView,
@@ -35,24 +35,49 @@ fn host(host: LarvaHost, fauna: FaunaView<'_>, flora: FloraView<'_>) -> Option<[
             LarvaHost::Vine(id) => flora.cover.vine(id).map(|v| site(v.root)),
         })
 }
-fn unwrap_to(origin: [f32; 3], mut to: [f32; 3], width: f32) -> [f32; 3] {
+/// Relative displacement on the shortest continuous lap; the anchor stays canonical.
+pub(super) fn relative(anchor: [f32; 3], to: [f32; 3], width: f32) -> [f32; 3] {
+    let mut delta = std::array::from_fn(|i| to[i] - anchor[i]);
     if width > 0.0 {
-        to[0] = origin[0] + (to[0] - origin[0] + width * 0.5).rem_euclid(width) - width * 0.5;
+        delta[0] = (delta[0] + width * 0.5).rem_euclid(width) - width * 0.5;
     }
-    to
+    delta
 }
-fn probe(seed: u32, start_s: f64, end_s: f64, origin: [f32; 3], to: [f32; 3], tone: u8) -> Emitter {
+fn probe(
+    seed: u32,
+    start_s: f64,
+    life_s: f32,
+    anchor: [f32; 3],
+    to: [f32; 3],
+    tone: u8,
+) -> Emitter {
     Emitter {
+        id: EmitterId(0),
         kind: Kind::Probe,
+        class: if tone == 2 {
+            Class::Stream
+        } else {
+            Class::Event
+        },
         seed,
+        schedule: if tone == 2 {
+            Schedule::Repeat {
+                period_s: life_s,
+                life_s,
+            }
+        } else {
+            Schedule::Once { life_s }
+        },
         start_s,
-        end_s,
+        stop_s: None,
         weight: 0.0,
-        origin,
+        anchor,
         to,
-        path: 0..0,
+        path: None,
         count: 1,
         size_vox: 1.0,
+        // P2 Probes only occupy the anchor/endpoint support. P3 expands this for motion.
+        bound_vox: to.iter().map(|x| x * x).sum::<f32>().sqrt() + 1.0,
         tone,
     }
 }
@@ -65,6 +90,10 @@ pub(super) fn observe(
     previous: Option<u64>,
 ) {
     let now = seconds(fauna.tick);
+    let life_s = fx.config.probe_lifetime_s as f32;
+    if !life_s.is_finite() || life_s <= 0.0 {
+        return;
+    }
     for event in fauna.colony_events {
         let (tick, a, b, tone) = match *event {
             ColonyEvent::Deterred {
@@ -81,7 +110,7 @@ pub(super) fn observe(
             } if fx.config.swarm => (tick, mother, daughter, 1),
             _ => continue,
         };
-        let end = seconds(tick) + fx.config.probe_lifetime_s;
+        let end = seconds(tick) + f64::from(life_s);
         if tick > fauna.tick || previous.is_some_and(|t| tick <= t) || end <= now {
             continue;
         }
@@ -91,27 +120,35 @@ pub(super) fn observe(
                     continue;
                 };
                 let v = world.config.voxel_m;
+                // Events have ids, not historical poses. Capture the first observed
+                // position once; after skipped snapshots this approximates the event site.
                 let p = [
-                    (animal.pose.x / v) as f32,
+                    ((animal.pose.x / v) as f32).rem_euclid(world.config.width as f32),
                     (animal.pose.y_m / v) as f32,
                     (animal.pose.z / v) as f32,
                 ];
-                (p, p)
+                (p, [0.0; 3])
             }
             ColonyEvent::Bud { from, to, .. } => {
                 let (Some(from), Some(to)) = (host(from, fauna, flora), host(to, fauna, flora))
                 else {
                     continue;
                 };
-                (from, unwrap_to(from, to, world.config.width as f32))
+                (from, relative(from, to, world.config.width as f32))
             }
         };
-        fx.admit(
-            probe(seed(tick, a, b, tone), seconds(tick), end, origin, to, tone),
-            Identity::Event,
-            Vec::new(),
-            now,
+        let mut emitter = probe(
+            seed(tick, a, b, tone),
+            seconds(tick),
+            life_s,
+            origin,
+            to,
+            tone,
         );
+        // Once emits only at start_s. Timestamp its ecological fade before the cohort
+        // expires; stop_s still means births stop, never that living particles vanish.
+        emitter.stop_s = Some(end - f64::from(fx.fade_s.max(0.0)).min(f64::from(life_s) * 0.5));
+        fx.admit(emitter, Identity::Event, Vec::new());
     }
     if !fx.config.trail {
         return;
@@ -123,24 +160,16 @@ pub(super) fn observe(
     for ground in colony::grounds(&fauna, &flora, world) {
         for hunted in ground.hosts {
             let origin = site(ground.nest);
-            let to = unwrap_to(origin, site(hunted.site), world.config.width as f32);
+            let to = relative(origin, site(hunted.site), world.config.width as f32);
             // P3 supplies the selected nest/trunk/ground/host route and density.
             let b = match hunted.host {
                 LarvaHost::Stand(id) => id,
                 LarvaHost::Vine(id) => id,
             };
             fx.admit(
-                probe(
-                    seed(0, ground.colony, b, 2),
-                    now,
-                    f64::INFINITY,
-                    origin,
-                    to,
-                    2,
-                ),
+                probe(seed(0, ground.colony, b, 2), now, life_s, origin, to, 2),
                 Identity::Trail(ground.colony, hunted.host),
-                vec![origin, to],
-                now,
+                vec![[0.0; 3], to],
             );
         }
     }

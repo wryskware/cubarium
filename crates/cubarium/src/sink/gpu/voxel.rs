@@ -865,8 +865,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_emit_cells(&cells);
             self.emit_cells = cells;
         }
-        let (emitters, path) = self.packer.effects.frame(self.clock_s);
-        self.renderer.set_particles(emitters, path);
+        let frame = self.packer.effects.frame(self.clock_s);
+        self.renderer.set_particles(&frame.packet());
         self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
     }
 

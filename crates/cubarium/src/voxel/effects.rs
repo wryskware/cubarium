@@ -1,7 +1,7 @@
-//! Tick-owned particle memory, with weights advanced only by the frame clock.
-//! All feeds are opt-in Probes until their looks are selected (render-particles P2).
-use cubarium_gpu::particles::Emitter;
-use cubarium_voxel::VoxelView;
+//! Tick-owned emitter history; weights are analytic in unwrapped simulation time.
+//! All feeds are opt-in Probes until Wrysk selects their looks (render-particles §3/P2).
+use cubarium_gpu::particles::{Emitter, EmitterId, Packet, PathId, Schedule};
+use cubarium_voxel::{TICK_HZ, VoxelView};
 use cubarium_voxel_fauna::FaunaView;
 use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
@@ -12,13 +12,12 @@ mod colony;
 #[serde(default)]
 pub struct ParticleConfig {
     pub on: bool,
-    /// Maximum retained emitter records; admission starts at zero weight.
+    /// Maximum retained presenter descriptors; the renderer owns its instance budget.
     pub max: usize,
     /// Soft intersection depth in world voxels (consumed by the particle core).
     pub soft_vox: f32,
     /// Maximum screen radius in pixels (consumed by the particle core).
     pub max_px: f32,
-    pub bolt: bool,
     pub puff: bool,
     pub swarm: bool,
     pub trail: bool,
@@ -34,7 +33,6 @@ impl Default for ParticleConfig {
             max: 1024,
             soft_vox: 1.0,
             max_px: 64.0,
-            bolt: false,
             puff: false,
             swarm: false,
             trail: false,
@@ -55,9 +53,24 @@ struct Held {
     identity: Identity,
     points: Vec<[f32; 3]>,
     wanted: bool,
-    retired: bool,
-    // An emitter cannot gain weight for frame time preceding its admission.
-    admitted_s: f64,
+}
+
+/// A borrowed complete frame. Paths own no geometry and are sorted by immutable id.
+pub struct Frame<'a> {
+    generation: u64,
+    sim_s: f64,
+    emitters: &'a [Emitter],
+    paths: Vec<(PathId, &'a [[f32; 3]])>,
+}
+impl Frame<'_> {
+    pub fn packet(&self) -> Packet<'_> {
+        Packet {
+            generation: self.generation,
+            sim_s: self.sim_s,
+            emitters: self.emitters,
+            paths: &self.paths,
+        }
+    }
 }
 
 pub struct Effects {
@@ -65,10 +78,12 @@ pub struct Effects {
     fade_s: f32,
     last_tick: Option<u64>,
     world: Option<u64>,
-    frame_s: Option<f64>,
+    // Local epoch derived from snapshot world identity, also changed by a same-world seek.
+    generation: u64,
+    next_emitter: u64,
+    next_path: u32,
     held: Vec<Held>,
     emitters: Vec<Emitter>,
-    path: Vec<[f32; 3]>,
     #[cfg(test)]
     grounds_calls: usize,
 }
@@ -84,17 +99,19 @@ impl Effects {
             fade_s,
             last_tick: None,
             world: None,
-            frame_s: None,
+            generation: 0,
+            next_emitter: 0,
+            next_path: 0,
             held: Vec::new(),
             emitters: Vec::new(),
-            path: Vec::new(),
             #[cfg(test)]
             grounds_calls: 0,
         }
     }
 
-    /// Read each observed tick once. A new world or rewind retires the previous feed;
-    /// only still-live events actually present in the new view can be admitted.
+    /// Consume a snapshot once, including the entire same-tick event group before moving
+    /// the cursor. Ring gaps use only retained events, never inferred missing history.
+    /// Loads carry no events; a world change or rewind is a cold start, not a crossfade.
     pub fn observe(
         &mut self,
         world: &VoxelView<'_>,
@@ -102,100 +119,137 @@ impl Effects {
         fauna: FaunaView<'_>,
         world_id: Option<u64>,
     ) {
-        let reset = self.world != world_id || self.last_tick.is_some_and(|t| fauna.tick < t);
-        if reset {
-            for h in &mut self.held {
-                h.retired = true;
-            }
+        if self.last_tick.is_none()
+            || self.world != world_id
+            || self.last_tick.is_some_and(|t| fauna.tick < t)
+        {
+            self.held.clear();
+            self.emitters.clear();
             self.last_tick = None;
+            self.generation = self.generation.wrapping_add(1);
+            self.next_emitter = 0;
+            self.next_path = 0;
         }
         self.world = world_id;
         if self.last_tick == Some(fauna.tick) {
             return;
         }
         let previous = self.last_tick;
-        self.last_tick = Some(fauna.tick);
+        let now = fauna.tick as f64 / f64::from(TICK_HZ);
+        let fade_s = self.fade_s;
+        self.held.retain(|h| !expired(&h.emitter, now, fade_s));
         for h in &mut self.held {
             h.wanted = false;
         }
-        if !self.config.on {
-            return;
+        if self.config.on {
+            colony::observe(self, world, flora, fauna, previous);
         }
-        colony::observe(self, world, flora, fauna, previous);
+        for h in &mut self.held {
+            let enabled = self.config.on
+                && match h.identity {
+                    Identity::Event => {
+                        if h.emitter.tone == 0 {
+                            self.config.puff
+                        } else {
+                            self.config.swarm
+                        }
+                    }
+                    Identity::Trail(..) => self.config.trail && h.wanted,
+                };
+            if !enabled {
+                h.emitter.stop_s = Some(h.emitter.stop_s.map_or(now, |s| s.min(now)));
+            }
+        }
+        self.last_tick = Some(fauna.tick);
     }
 
-    fn admit(&mut self, emitter: Emitter, identity: Identity, points: Vec<[f32; 3]>, now: f64) {
+    fn admit(&mut self, mut emitter: Emitter, identity: Identity, points: Vec<[f32; 3]>) {
         if identity != Identity::Event {
             if let Some(h) = self
                 .held
                 .iter_mut()
-                .find(|h| !h.retired && h.identity == identity)
+                .find(|h| h.identity == identity && h.emitter.stop_s.is_none())
             {
-                // Keep this live stream's time and weight, updating its geometry only.
-                h.emitter.origin = emitter.origin;
-                h.emitter.to = emitter.to;
-                h.points = points;
-                h.wanted = true;
-                return;
+                if h.emitter.anchor == emitter.anchor
+                    && h.emitter.to == emitter.to
+                    && h.points == points
+                {
+                    h.wanted = true;
+                    return;
+                }
+                // A path's points never change under one id. Stop the old stream and
+                // allocate a fresh emitter/path; the renderer retains retiring geometry.
+                h.emitter.stop_s = Some(emitter.start_s);
             }
         }
-        // Never evict a visible record: deny a new, zero-weight emitter at the bound.
+        // Deny new records at the memory bound. The renderer owns fading/budget retirement.
         if self.held.len() >= self.config.max {
             return;
+        }
+        emitter.id = EmitterId(self.next_emitter);
+        self.next_emitter += 1;
+        if !points.is_empty() {
+            emitter.path = Some(PathId(self.next_path));
+            self.next_path += 1;
         }
         self.held.push(Held {
             emitter,
             identity,
             points,
             wanted: true,
-            retired: false,
-            admitted_s: now,
         });
     }
 
-    /// Sim seconds including the frame fraction: pausing holds weights, and rewinding
-    /// advances none. Removing or expiring a feed fades it to zero before retirement.
-    pub fn frame(&mut self, now: f64) -> (&[Emitter], &[[f32; 3]]) {
-        let previous = self.frame_s.replace(now).unwrap_or(now);
-        for h in &mut self.held {
-            if now < previous {
-                h.admitted_s = h.admitted_s.min(now);
-            }
-            let dt = (now - previous.max(h.admitted_s)).max(0.0) as f32;
-            let live = !h.retired
-                && self.config.on
-                && now < h.emitter.end_s
-                && match h.identity {
-                    Identity::Event => match h.emitter.tone {
-                        0 => self.config.puff,
-                        _ => self.config.swarm,
-                    },
-                    Identity::Trail(..) => self.config.trail && h.wanted,
-                };
-            let target = if live { 1.0 } else { 0.0 };
-            let step = if self.fade_s > 0.0 {
-                dt / self.fade_s
-            } else if dt > 0.0 {
-                1.0
-            } else {
-                0.0
-            };
-            h.emitter.weight += (target - h.emitter.weight).clamp(-step, step);
-            if !live {
-                h.retired = true;
-            }
-        }
-        self.held.retain(|h| !h.retired || h.emitter.weight > 0.0);
+    /// Build the COMPLETE set at this sim time. No frame delta or accumulated easing:
+    /// pauses and different render cadences give identical packets at the same sim_s.
+    /// Omission retires an emitter in P1; P2 never sends a delete instruction.
+    pub fn frame(&mut self, now: f64) -> Frame<'_> {
         self.emitters.clear();
-        self.path.clear();
+        let mut paths = Vec::new();
         for h in &self.held {
+            if expired(&h.emitter, now, self.fade_s) {
+                continue;
+            }
             let mut emitter = h.emitter.clone();
-            let start = self.path.len() as u32;
-            self.path.extend_from_slice(&h.points);
-            emitter.path = start..self.path.len() as u32;
+            emitter.weight = weight(&emitter, now, self.fade_s);
+            if let Some(id) = emitter.path {
+                paths.push((id, h.points.as_slice()));
+            }
             self.emitters.push(emitter);
         }
-        (&self.emitters, &self.path)
+        // Monotonic ids and stable retain preserve order without a per-frame sort.
+        Frame {
+            generation: self.generation,
+            sim_s: now,
+            emitters: &self.emitters,
+            paths,
+        }
+    }
+}
+
+fn rise(start_s: f64, now: f64, fade_s: f32) -> f32 {
+    if now <= start_s {
+        0.0
+    } else if fade_s > 0.0 {
+        ((now - start_s) / f64::from(fade_s)).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    }
+}
+fn weight(e: &Emitter, now: f64, fade_s: f32) -> f32 {
+    match e.stop_s {
+        Some(stop) if now >= stop => {
+            rise(e.start_s, stop, fade_s) * (1.0 - rise(stop, now, fade_s))
+        }
+        _ => rise(e.start_s, now, fade_s),
+    }
+}
+fn expired(e: &Emitter, now: f64, fade_s: f32) -> bool {
+    match e.schedule {
+        Schedule::Once { life_s } => now >= e.start_s + f64::from(life_s),
+        Schedule::Repeat { .. } => e
+            .stop_s
+            .is_some_and(|s| now >= s + f64::from(fade_s.max(0.0))),
     }
 }
 
