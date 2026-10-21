@@ -377,7 +377,6 @@ fn a_pool_shares_across_the_ring_seam() {
 /// water under a roof beside it (the members absorb their drift, so the exchange never looks;
 /// the edge check sees only the dry roof over the cave): the lake piles up, the cave stays.
 #[test]
-#[ignore = "DEFECT (LAKE-SLEEP-TESTS): a fed sleeping pool never shares into the flooded cave beside it"]
 fn a_sleeping_lake_beside_a_flooded_cave_keeps_level_with_it() {
     let mut w = World::empty(cfg(7, 8, 1, lake_sleep(POOL)));
     wall(&mut w, 0, 0);

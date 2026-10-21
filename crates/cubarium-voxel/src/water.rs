@@ -1745,7 +1745,9 @@ fn exchange_run(
             } = w;
             let ground = cubarium_rules::water::sleep::PoolGround {
                 sky: &void_runs.sky_floor,
+                void: &void_runs.mask,
                 soil: &void_runs.soil,
+                exchange: &p,
                 retain,
                 hold,
             };

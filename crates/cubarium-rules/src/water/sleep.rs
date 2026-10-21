@@ -97,19 +97,22 @@ pub struct SleepParams {
     /// pool's mean by more than this wakes instead of sharing it ([`Sleep::share`]). Zero: no
     /// pools.
     pub pool_wake: f64,
-    /// Cells of head: a pool member on its pool's edge whose surface stands off a neighbour
-    /// outside the pool by more than this, over a face that would conduct, wakes (the pipes'
-    /// waking head: the still head times the wake factor).
+    /// Cells of head: a pool member whose surface stands off a neighbour outside the pool,
+    /// or a roofed cell beside it, by more than this over a face that would conduct wakes
+    /// (the pipes' waking head: the still head times the wake factor).
     pub edge_head: f64,
 }
 
 /// What [`Sleep::share`] reads of the world besides its water: each column's sky-open floor
-/// (`height`: none), the soil rows (empty: every floor rock), and the retention depth over
-/// `[rock, soil]` and the held film, cells — the water a member must keep.
+/// (`height`: none), the void and soil rows (empty soil: every floor rock), the local
+/// exchange's parameters, and the retention depth over `[rock, soil]` and the held film,
+/// cells — the water a member must keep.
 #[derive(Clone, Copy)]
 pub struct PoolGround<'a> {
     pub sky: &'a [u32],
+    pub void: &'a [u128],
     pub soil: &'a [u128],
+    pub exchange: &'a super::Params,
     pub retain: [f64; 2],
     pub hold: f64,
 }
@@ -635,8 +638,9 @@ impl Sleep {
     /// more than `pool_wake` (a pour, a dig, a big drink: something the pipes should spread,
     /// not the share), when the share would take it below its retention and held film, or —
     /// on its pool's edge, unless the exchange looked at it — when its surface stands off a
-    /// neighbour outside the pool by more than `edge_head` over a face that would conduct (a
-    /// pool risen over a dry sill spills). A column that fell asleep this substep joins the
+    /// neighbour outside the pool or a roofed cell by more than `edge_head` over a face that
+    /// would conduct (a pool risen over a dry sill spills, and a cave beside it follows).
+    /// A column that fell asleep this substep joins the
     /// pools of its neighbours at once (merging them) or starts its own. Returns the change in
     /// the number of wet cells. Every sum is taken in member order on one thread, so any
     /// driver shares the same water.
@@ -966,16 +970,25 @@ fn floor_of(grid: Grid, col: usize, g: &PoolGround<'_>) -> f64 {
     g.retain[usize::from(soil)] + g.hold.max(0.0)
 }
 
-/// Whether pool member `col`, surface `eta`, stands off a sky-open neighbour outside its pool
+/// Whether pool member `col`, surface `eta`, stands off a neighbour's sky-open water outside
+/// its pool or a roofed cell beside it
 /// by more than `edge` cells over a face that would conduct: both surfaces clamped up to the
 /// face's sill, the difference over `edge`, and the higher one over the sill by more than the
-/// sill column's floor of water. A dry neighbour's surface is its floor.
+/// sill column's floor of water. A dry sky-open neighbour's surface is its floor. Below its
+/// sky-open run, check the local exchange's void faces too: a cave's head is the water beside
+/// the member, not the dry sky-open floor above its roof.
 #[allow(clippy::too_many_arguments)]
 fn off_edge(grid: Grid, col: usize, eta: f64, pool_of: &[u32], wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64) -> bool {
     let words = grid.mask_words();
     let height = grid.height as u32;
     for n in grid.neighbours(col) {
-        if n == NONE || pool_of[n] == pool_of[col] || g.sky[n] >= height {
+        if n == NONE {
+            continue;
+        }
+        if off_local_edge(grid, col, n, eta, wet, free, g, edge) {
+            return true;
+        }
+        if pool_of[n] == pool_of[col] || g.sky[n] >= height {
             continue;
         }
         let bn = g.sky[n];
@@ -988,6 +1001,132 @@ fn off_edge(grid: Grid, col: usize, eta: f64, pool_of: &[u32], wet: &[u128], fre
         }
     }
     false
+}
+
+/// The local exchange owns a face when either cell is roofed. A pool member's cells are
+/// sky-open, so only the neighbour's rows below its sky floor need checking. Read each
+/// contacting stack's head just as the exchange does, and require a giver above retention
+/// and spreading depth and room in the receiver's void run. Waking changes no water; the
+/// ordinary exchange handles the transfer on the next substep.
+#[allow(clippy::too_many_arguments)]
+fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64) -> bool {
+    let words = grid.mask_words();
+    let neighbour_void = grid.column(g.void, n);
+    let neighbour_wet = grid.column(wet, n);
+    let field = super::Field {
+        grid,
+        layout: super::Stride(words),
+        free,
+        void: g.void,
+        soil: g.soil,
+        sky: g.sky,
+        wet,
+        full: &[],
+        head: &[],
+        drive: &[],
+    };
+    let end = (eta.ceil() as usize).min(g.sky[n] as usize).min(grid.height);
+    for y in g.sky[col] as usize..end {
+        if !has_row(neighbour_void, y) {
+            continue;
+        }
+        let (top, there) = super::pipes::stack(grid, n, y as u32, neighbour_wet, free).expect("row below height");
+        if (eta - there).abs() <= edge.max(g.exchange.deadband) {
+            continue;
+        }
+        let giver = if eta > there { col } else { n };
+        let have = free[y * grid.plane() + giver];
+        if have < g.exchange.min_spread || have <= g.exchange.retain(&field, giver, y) {
+            continue;
+        }
+        // The member has room above its surface. The neighbour might instead be full
+        // right up to a solid roof: its apparent lower head cannot receive an offer.
+        if giver == n || ((top as usize) < grid.height && has_row(neighbour_void, top as usize)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod lake_sleep_edge_tests {
+    use super::*;
+
+    /// A mouth above the lake's floor, including across a mask-word boundary. The roof
+    /// may have a dry sky-open run above it or may reach the world's ceiling.
+    #[test]
+    fn local_faces_wake_on_head_only_when_the_exchange_can_conduct() {
+        let edge = 2e-4;
+        for base in [0, 125] {
+            let grid = Grid { width: 2, depth: 1, height: base + 9 };
+            let mut free = vec![0.0; grid.cells()];
+            let mut wet = vec![0; grid.plane() * grid.mask_words()];
+            let mut void = wet.clone();
+            let mut set = |col: usize, y: usize, fill: f64| {
+                void[grid.mask_index(col, y)] |= 1 << (y % 128);
+                if fill > 0.0 {
+                    wet[grid.mask_index(col, y)] |= 1 << (y % 128);
+                    free[y * grid.plane() + col] = fill;
+                }
+            };
+            for y in base + 2..grid.height {
+                set(0, y, if y < base + 4 { 1.0 } else if y == base + 4 { 0.5 } else { 0.0 });
+            }
+            for y in base + 3..=base + 5 {
+                set(1, y, if y == base + 3 { 1.0 } else if y == base + 4 { 0.5 } else { 0.0 });
+            }
+            let p = super::super::Params {
+                min_spread: 1e-7, transfer_cap: 0.0, deadband: 1e-9,
+                retain_rock: 0.01, retain_soil: 0.02,
+            };
+            for roof_top in [base + 7, grid.height] {
+                let sky = [(base + 2) as u32, roof_top as u32];
+                let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
+                let off = |free: &[f64]| {
+                    let eta = (base + 4) as f64 + free[(base + 4) * grid.plane()];
+                    off_edge(grid, 0, eta, &[0, NO_POOL], &wet, free, &g, edge)
+                };
+                let lake_top = (base + 4) * grid.plane();
+                free[lake_top] = 0.5;
+                assert!(!off(&free), "level cave, base {base}");
+                free[lake_top] = 0.5 + edge / 2.0;
+                assert!(!off(&free), "below waking head");
+                free[lake_top] = 0.5 + 4.0 * edge;
+                assert!(off(&free), "lake must spill through the elevated mouth");
+                free[lake_top] = 0.5 - 4.0 * edge;
+                assert!(off(&free), "cave must feed the lake");
+            }
+            // A completely flooded, sealed receiver cannot accept the lake's water.
+            for y in base + 3..=base + 5 {
+                free[y * grid.plane() + 1] = 1.0;
+                wet[grid.mask_index(1, y)] |= 1 << (y % 128);
+            }
+            for y in base + 2..=base + 6 {
+                free[y * grid.plane()] = 1.0;
+                wet[grid.mask_index(0, y)] |= 1 << (y % 128);
+            }
+            let sky = [(base + 2) as u32, grid.height as u32];
+            let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
+            assert!(!off_edge(grid, 0, (base + 7) as f64, &[0, NO_POOL], &wet, &free, &g, edge));
+
+            // The sky-open water above the roof can belong to the same pool. Sharing
+            // that water still must not hide a dry cave below it from the lake's side.
+            for y in base + 3..=base + 5 {
+                free[y * grid.plane() + 1] = 0.0;
+                wet[grid.mask_index(1, y)] &= !(1 << (y % 128));
+            }
+            for col in 0..2 {
+                for y in base + 7..=base + 8 {
+                    void[grid.mask_index(col, y)] |= 1 << (y % 128);
+                    wet[grid.mask_index(col, y)] |= 1 << (y % 128);
+                    free[y * grid.plane() + col] = if y == base + 7 { 1.0 } else { 0.5 };
+                }
+            }
+            let sky = [(base + 2) as u32, (base + 7) as u32];
+            let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
+            assert!(off_edge(grid, 0, base as f64 + 8.5, &[0, 0], &wet, &free, &g, edge));
+        }
+    }
 }
 
 /// Add `amount` cells to column `col` from row `from` up, each cell to full; returns the change
