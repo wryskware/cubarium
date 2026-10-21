@@ -164,7 +164,7 @@ impl ColonyParam<'_, '_> {
         self.routes.begin();
         let raw: Vec<(u64, Entity, Job, Carry)> = self.colonists.iter().map(|(e, id, job, carry, _)| (id.0, e, *job, carry.clone())).collect();
         pass.colonists = raw.len() as u32;
-        if raw.is_empty() {
+        if raw.is_empty() && self.state.designations.list.is_empty() {
             return;
         }
         let config = *fauna.core().config();

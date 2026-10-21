@@ -152,6 +152,19 @@ pub struct Designation {
     pub reasons: [u32; 12],
 }
 
+impl Designation {
+    /// Close missing-target work, retaining its terminal reason for queries and notices.
+    pub(crate) fn target_gone(&mut self) {
+        if self.status == Status::Done {
+            return;
+        }
+        self.status = Status::Done;
+        self.blocked = Some(Blocked::TargetGone);
+        let ix = Blocked::ALL.iter().position(|b| *b == Blocked::TargetGone).expect("target gone reason");
+        self.reasons[ix] = self.reasons[ix].saturating_add(1);
+    }
+}
+
 /// **The designations**, sorted by id (resource; saved), and the per-chunk index (derived).
 #[derive(Resource, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Designations {

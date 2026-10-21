@@ -143,6 +143,20 @@ pub struct Assigned {
 /// job is written into `seats` (the boundary writes it to the component). The claims and
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
+    // Validate before the idle/route gates: missing targets cannot supply an assignment goal.
+    for designation in &mut state.designations.list {
+        if designation.status != Status::Open {
+            continue;
+        }
+        let gone = match designation.kind {
+            DesignationKind::Hunt { animal } => f.view.bodies().binary_search_by_key(&animal, |a| a.id).is_err(),
+            DesignationKind::Fell { stand, site } => !f.flora.view().stand_at(site).is_some_and(|s| s.id == stand),
+            _ => false,
+        };
+        if gone {
+            designation.target_gone();
+        }
+    }
     let mut out = Assigned::default();
     let idle: Vec<usize> = (0..seats.len()).filter(|&k| seats[k].job.kind == JobKind::Idle).collect();
     if idle.is_empty() {
