@@ -13,7 +13,7 @@ import time
 import unicodedata
 
 from .hosts import group_label
-from .preempt import frozen_info
+from .preempt import frozen_info, paused_info
 from .store import TERMINAL, spool
 from .stops import rule_labels
 from .top import Progress, duration
@@ -192,7 +192,7 @@ class Workspace:
         lines += [(label, 'warn') for label in rule_labels(spec)]
         for index, row in enumerate(mine):
             task = json.loads(row['spec'])
-            frozen = ' · FROZEN' if frozen_info(row) else ''
+            frozen = ' · PAUSED' if paused_info(row) else ' · FROZEN' if frozen_info(row) else ''
             location = f"{row['host'] or 'unassigned'}:{group_label(row['grp'])}"
             lines += [('', 'text'),
                       (f"{'▸' if index == self.task_index else ' '} {row['name']} · {row['state']}{frozen}", tone(row['state'])),

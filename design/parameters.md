@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (438 rows)
+**`world.*`** (439 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -393,6 +393,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.creek_slope_window_m` | (absent) | m | (0, inf) | 1–8 | - | placeholder | the stretch of course the creek's sizing reads its flattest slope over |
 | `world.landform.terrarium.creek_slope_floor` | (absent) | voxels per column | (0, inf) | 0.02–0.2 | - | placeholder | the least slope the creek's sizing assumes |
 | `world.landform.terrarium.creek_width_max_m` | (absent) | m | (0, inf) | 0.5–2 | - | placeholder | the widest flood bed the creek's sizing may cut |
+| `world.landform.terrarium.creek_inlet_apron_m` | (absent) | m | [0, inf) | 0–4 | - | placeholder | flat bed cut to its lowest reach below the overflow inlet, allowing its backwater and width to meet a whole-voxel crest; zero or a fixed width disables alignment |
 | `world.landform.terrarium.creek_thalweg_m` | (absent) | m | [0, inf) | 0–0.25 | - | placeholder | how far the low-water thalweg sits under the edge of the creek's flood bed |
 | `world.landform.terrarium.creek_bank_m` | (absent) | m | (0, inf) | 0.125–0.75 | - | placeholder | how far across the creek's bank climbs from the flood bed to its top |
 | `world.landform.terrarium.creek_freeboard_m` | (absent) | m | [0, inf) | 0.25–0.75 | - | placeholder | how far both of the creek's banks stand over its bed at least |
@@ -401,7 +402,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.plunge_fall_m` | (absent) | m | (0, inf) | 0.5–3 | - | placeholder | the least fall that gets a plunge pool at its foot |
 | `world.landform.terrarium.plunge_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | a plunge pool's radius around the ring |
 | `world.landform.terrarium.plunge_depth_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | a plunge pool's depth |
-| `world.landform.terrarium.overflow_margin_m` | (absent) | m | [0, inf) | 0–0.125 | - | placeholder | extra height above the capacity-law design-flood surface before the overflow spills (rounded upward to a voxel boundary) |
+| `world.landform.terrarium.overflow_margin_m` | (absent) | m | [0, inf) | 0–0.125 | - | placeholder | extra height above the design flood's surface (the pipes' steady law) before the overflow spills (rounded upward to a voxel boundary) |
 | `world.landform.terrarium.overflow_inlet_share.*` | (absent) | share of the course | [0, 1] | 0–1 | - | placeholder | where along the creek the overflow may leave it, when no plunge pool is its inlet |
 | `world.landform.terrarium.overflow_width_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | the overflow's trough, bank to bank |
 | `world.landform.terrarium.overflow_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the overflow runs |
@@ -447,7 +448,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1185 rows)
+**`flora.*`** (1188 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1594,6 +1595,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.wood_decomposition` | 0.0001 | /s | [0, inf) | yes | C | placeholder | k_w: dead-wood decomposition |
 | `flora.carrion_decomposition` | 0.00028 | /s | [0, inf) | yes | A | placeholder | k_c: carrion decomposition |
 | `flora.litter_energy_cap` | 2.0 | energy per org-unit | [0, inf) |  | C | placeholder | retained energy cap per unit of litter |
+| `flora.fell_wood_fraction` | 0.8 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: wood carried to the colony |
+| `flora.fell_dead_wood_fraction` | 0.2 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: stump left as dead wood; together with fell_wood_fraction at most one |
+| `flora.spoil_seeds` | (absent) | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
 | `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | the plant clock: one plant step per this many world ticks |

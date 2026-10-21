@@ -82,7 +82,9 @@ use cubarium_voxel::World;
 // 44: GROUNDCOVER-2 — `CoverStock::parcel`, `GroundCover::seeds` (the field species'
 //     seed density), `FloraLedger::{cover_removed, cover_runner, cover_seeded,
 //     field_seed_decayed}`: a state layout change. No new knobs.
-pub const SCHEMA: u32 = 44;
+// 45: FLORA-TAKE — FloraLedger::colony_*_{in,out}, separate colony boundary
+//     flows (positional state layout). Felling and spoil-seed knobs are named config.
+pub const SCHEMA: u32 = 45;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

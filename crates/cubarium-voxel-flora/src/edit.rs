@@ -338,3 +338,558 @@ impl FaceLayer {
         }
     }
 }
+
+impl Flora {
+    /// Fell one stand between ticks. The complete split sums to its original stocks;
+    /// only the carried wood is booked to the colony. Missing ids change nothing.
+    pub fn fell_stand(&mut self, id: u64) -> Option<crate::Felled> {
+        let i = self.stands.iter().position(|s| s.id == id)?;
+        let stand = self.stands.remove(i);
+        let organic = stand.material();
+        let density = self.config.species(stand.species).energy_density;
+        let part = |amount| crate::Taken {
+            organic: amount,
+            mineral: stand.mineral * (amount / organic),
+            energy: density * amount,
+        };
+        let wood = part(stand.wood * self.config.fell_wood_fraction);
+        let remaining = crate::Taken {
+            organic: organic - wood.organic,
+            mineral: stand.mineral - wood.mineral,
+            energy: density * organic - wood.energy,
+        };
+        let dead_organic =
+            (stand.wood * self.config.fell_dead_wood_fraction).min(remaining.organic);
+        let share = if remaining.organic > 0.0 {
+            dead_organic / remaining.organic
+        } else {
+            0.0
+        };
+        let dead_wood = crate::Taken {
+            organic: dead_organic,
+            mineral: remaining.mineral * share,
+            energy: remaining.energy * share,
+        };
+        let litter = crate::Taken {
+            organic: remaining.organic - dead_wood.organic,
+            mineral: remaining.mineral - dead_wood.mineral,
+            energy: remaining.energy - dead_wood.energy,
+        };
+        // These two deposits are an internal transfer, not a colony return.
+        for (kind, stock) in [
+            (crate::DepositKind::Litter, litter),
+            (crate::DepositKind::DeadWood, dead_wood),
+        ] {
+            self.return_pool(stand.site, kind, stock);
+        }
+        self.book_colony_out(wood);
+        self.refresh_crowns(None);
+        Some(crate::Felled {
+            wood,
+            litter,
+            dead_wood,
+        })
+    }
+
+    /// Transfer a site's entire inventory to colony spoil before its terrain is dug.
+    /// Stands, rooted vines and cover die into litter. Water stays owned by the world.
+    /// An empty site returns an empty parcel and books nothing.
+    pub fn excavate(&mut self, site: Site) -> crate::DugParcel {
+        use crate::{DugParcel, Taken};
+        let mut parcel = DugParcel::default();
+        for s in self.stands.drain(crate::on_site(&self.stands, site)) {
+            parcel.litter.add(Taken {
+                organic: s.material(),
+                mineral: s.mineral,
+                energy: self.config.species(s.species).energy_density * s.material(),
+            });
+        }
+        if let Ok(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
+            let g = self.ground.remove(i);
+            parcel.litter.add(Taken {
+                organic: g.litter,
+                mineral: g.litter_mineral,
+                energy: g.litter_energy,
+            });
+            parcel.dead_wood = Taken {
+                organic: g.dead_wood,
+                mineral: g.dead_wood_mineral,
+                energy: g.dead_wood_energy,
+            };
+            parcel.carrion = Taken {
+                organic: g.carrion,
+                mineral: g.carrion_mineral,
+                energy: g.carrion_energy,
+            };
+            parcel.film = Taken {
+                organic: g.film,
+                mineral: g.film_mineral,
+                energy: g.film_energy,
+            };
+            parcel.mineral = g.mineral;
+            parcel.seeds = g.seeds;
+            parcel.vine_seeds = g.vine_seeds;
+        }
+        // Reuse the cover/vine removal paths so derived geometry and access caches
+        // are invalidated too; move their boundary booking into this parcel.
+        let ledger = std::mem::take(&mut self.ledger);
+        crate::groundcover::clear(&self.config, &mut self.field, &mut self.ledger, site);
+        self.clear_vines_at(site);
+        let removed = std::mem::replace(&mut self.ledger, ledger);
+        parcel.litter.add(Taken {
+            organic: removed.removed_organic_out,
+            mineral: removed.removed_mineral_out,
+            energy: removed.removed_energy_out,
+        });
+        for species in Species::ALL {
+            self.ledger.cover_removed[species.index()] += removed.cover_removed[species.index()];
+        }
+        self.field.seeds.retain(|seed| {
+            if seed.site != site {
+                return true;
+            }
+            parcel.field_seeds.push(*seed);
+            false
+        });
+        self.book_colony_out(parcel.total(&self.config));
+        self.bank_wheel.clear();
+        self.refresh_crowns(None);
+        parcel
+    }
+
+    /// Mark newly exposed/dump support faces at the terrain flush, preventing later
+    /// lazy provisioning from creating mineral. Existing entries keep their stocks.
+    /// The caller supplies canonical support sites from the committed world edit.
+    pub fn expose(&mut self, sites: &[Site]) {
+        for &site in sites {
+            if let Err(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
+                self.ground.insert(i, Ground::new(site, 0.0));
+            }
+        }
+    }
+
+    /// Return owned spoil to a face already marked by `expose`. The caller validates
+    /// terrain at Commit; an unexposed destination or invalid stock refuses the whole
+    /// parcel without any mutation. Empty parcels are valid. On refusal ownership is
+    /// returned in `Err`; on success the colony books the parcel's complete `total`.
+    pub fn return_from_colony(
+        &mut self,
+        site: Site,
+        parcel: crate::DugParcel,
+    ) -> Result<(), crate::DugParcel> {
+        use crate::{DepositKind, SpoilSeeds, Taken};
+        if self.ground.binary_search_by_key(&site, |g| g.site).is_err()
+            || !parcel.valid(&self.config)
+        {
+            return Err(parcel);
+        }
+        let total = parcel.total(&self.config);
+        let seed_stock = parcel.seed_stock(&self.config);
+        for (kind, stock) in [
+            (DepositKind::Litter, parcel.litter),
+            (DepositKind::Litter, parcel.film),
+            (DepositKind::DeadWood, parcel.dead_wood),
+            (DepositKind::Carrion, parcel.carrion),
+            (
+                DepositKind::Litter,
+                Taken {
+                    mineral: parcel.mineral,
+                    ..Taken::default()
+                },
+            ),
+        ] {
+            self.return_pool(site, kind, stock);
+        }
+        match self.config.spoil_seeds {
+            SpoilSeeds::Vanish => {
+                self.ledger.removed_organic_out += seed_stock.organic;
+                self.ledger.removed_mineral_out += seed_stock.mineral;
+                self.ledger.removed_energy_out += seed_stock.energy;
+            }
+            SpoilSeeds::Rot => self.return_pool(site, DepositKind::Litter, seed_stock),
+            SpoilSeeds::Ride => {
+                let gi = self
+                    .ground
+                    .binary_search_by_key(&site, |g| g.site)
+                    .expect("exposed site");
+                let ground = &mut self.ground[gi];
+                for seed in parcel.seeds {
+                    let key = (seed.species, seed.bin_start_tick);
+                    match ground
+                        .seeds
+                        .binary_search_by_key(&key, |s| (s.species, s.bin_start_tick))
+                    {
+                        Ok(i) => {
+                            ground.seeds[i].organic += seed.organic;
+                            ground.seeds[i].mineral += seed.mineral;
+                        }
+                        Err(i) => ground.seeds.insert(i, seed),
+                    }
+                }
+                if let Some(seed) = parcel.vine_seeds {
+                    if let Some(held) = &mut ground.vine_seeds {
+                        held.organic += seed.organic;
+                        held.mineral += seed.mineral;
+                        held.landed_tick = held.landed_tick.min(seed.landed_tick);
+                    } else {
+                        ground.vine_seeds = Some(seed);
+                    }
+                }
+                for seed in parcel.field_seeds {
+                    crate::groundcover_spread::add_seed(
+                        &mut self.field,
+                        site,
+                        seed.species,
+                        seed.organic,
+                        seed.mineral,
+                    );
+                }
+                seeds::schedule(self, site);
+            }
+        }
+        self.ledger.colony_organic_in += total.organic;
+        self.ledger.colony_mineral_in += total.mineral;
+        self.ledger.colony_energy_in += total.energy;
+        Ok(())
+    }
+
+    // deposit_recycled supplies the ordinary pool rules (including heat from the
+    // litter cap); this helper leaves the boundary booking to its caller.
+    fn return_pool(&mut self, site: Site, kind: crate::DepositKind, stock: crate::Taken) {
+        if stock == crate::Taken::default() {
+            return;
+        }
+        let before = [
+            self.ledger.deposited_organic_in,
+            self.ledger.deposited_mineral_in,
+            self.ledger.deposited_energy_in,
+        ];
+        let accepted = self.deposit_recycled(
+            site,
+            crate::Deposit {
+                kind,
+                organic: stock.organic,
+                mineral: stock.mineral,
+                energy: stock.energy,
+            },
+        );
+        assert!(accepted, "a prevalidated colony pool must be accepted");
+        self.ledger.deposited_organic_in = before[0];
+        self.ledger.deposited_mineral_in = before[1];
+        self.ledger.deposited_energy_in = before[2];
+    }
+}
+
+#[cfg(test)]
+mod flora_take_tests {
+    use super::*;
+    use crate::{Command, Deposit, DepositKind, FloraConfig, SpoilSeeds, Taken};
+    use cubarium_voxel::{Command as WorldCommand, Config, Material};
+
+    const SITE: Site = Site { x: 1, y: 2, z: 1 };
+    const DUMP: Site = Site { x: 2, y: 2, z: 1 };
+
+    fn fixture(seeds: SpoilSeeds) -> (World, Flora) {
+        let mut world = World::empty(Config {
+            width: 4,
+            depth: 4,
+            height: 8,
+            ..Config::default()
+        });
+        for site in [SITE, DUMP] {
+            world.apply(WorldCommand::SetMaterial {
+                x: i64::from(site.x),
+                y: site.y,
+                z: site.z,
+                material: Material::Soil,
+            });
+            world.apply(WorldCommand::AddWater {
+                x: i64::from(site.x),
+                y: site.y,
+                z: site.z,
+                volume_m3: 0.001,
+            });
+        }
+        let mut flora = Flora::new(FloraConfig {
+            spoil_seeds: seeds,
+            ..FloraConfig::default()
+        });
+        flora.expose(&[SITE, DUMP]);
+        (world, flora)
+    }
+
+    fn close(a: f64, b: f64) {
+        assert!(
+            (a - b).abs() <= 1e-10 * (1.0 + a.abs() + b.abs()),
+            "{a} != {b}"
+        );
+    }
+
+    fn closes(flora: &Flora) {
+        let view = flora.view();
+        close(view.organic(), view.ledger.expected_organic());
+        close(view.mineral(), view.ledger.expected_mineral());
+        close(view.energy(), view.ledger.expected_energy());
+    }
+
+    fn stocks(flora: &Flora) -> Taken {
+        let view = flora.view();
+        Taken {
+            organic: view.organic(),
+            mineral: view.mineral(),
+            energy: view.energy(),
+        }
+    }
+
+    fn same(a: Taken, b: Taken) {
+        close(a.organic, b.organic);
+        close(a.mineral, b.mineral);
+        close(a.energy, b.energy);
+    }
+
+    fn populated() -> (World, Flora) {
+        let (world, mut flora) = fixture(SpoilSeeds::Ride);
+        assert!(flora.apply(
+            &world,
+            Command::Seed {
+                x: 1,
+                z: 1,
+                species: Species::Vaulttree,
+                wood: flora.config.vaulttree.wood_max
+            }
+        ));
+        for kind in [
+            DepositKind::Carrion,
+            DepositKind::Litter,
+            DepositKind::DeadWood,
+        ] {
+            assert!(flora.deposit_recycled(
+                SITE,
+                Deposit {
+                    kind,
+                    organic: 0.6,
+                    mineral: 0.03,
+                    energy: 0.7
+                }
+            ));
+        }
+        assert!(flora.deposit_seeds(
+            SITE,
+            Species::Vaulttree,
+            0.02,
+            0.004,
+            flora.config.vaulttree.energy_density * 0.02
+        ));
+        assert!(flora.deposit_vine_seeds(
+            SITE,
+            0.03,
+            0.005,
+            flora.config.latticevine.energy_density * 0.03
+        ));
+        let gi = flora
+            .ground
+            .binary_search_by_key(&SITE, |g| g.site)
+            .unwrap();
+        let g = &mut flora.ground[gi];
+        g.mineral += 0.04;
+        g.film = 0.05;
+        g.film_mineral = 0.006;
+        g.film_energy = 0.07;
+        flora.ledger.seeded_organic_in += g.film;
+        flora.ledger.seeded_mineral_in += 0.04 + g.film_mineral;
+        flora.ledger.seeded_energy_in += g.film_energy;
+        closes(&flora);
+        (world, flora)
+    }
+
+    #[test]
+    fn fell_three_parts_sum_to_stand_and_only_wood_leaves() {
+        let (world, mut flora) = fixture(SpoilSeeds::Ride);
+        flora.config.fell_wood_fraction = 0.5;
+        flora.config.fell_dead_wood_fraction = 0.25;
+        assert!(flora.apply(
+            &world,
+            Command::Seed {
+                x: 1,
+                z: 1,
+                species: Species::Vaulttree,
+                wood: flora.config.vaulttree.wood_max
+            }
+        ));
+        let stand = flora.stands[0];
+        let before = stocks(&flora);
+        let split = flora.fell_stand(stand.id).unwrap();
+        let mut sum = split.wood;
+        sum.add(split.litter);
+        sum.add(split.dead_wood);
+        same(sum, before);
+        close(
+            split.wood.organic,
+            stand.wood * flora.config.fell_wood_fraction,
+        );
+        close(
+            split.dead_wood.organic,
+            stand.wood * flora.config.fell_dead_wood_fraction,
+        );
+        let l = &flora.ledger;
+        same(
+            split.wood,
+            Taken {
+                organic: l.colony_organic_out,
+                mineral: l.colony_mineral_out,
+                energy: l.colony_energy_out,
+            },
+        );
+        assert_eq!(l.consumed_organic_out, 0.0);
+        assert_eq!(l.deposited_organic_in, 0.0);
+        assert!(flora.fell_stand(stand.id).is_none());
+        closes(&flora);
+    }
+
+    #[test]
+    fn wet_face_excavated_and_returned_conserves_every_currency_without_new_mineral() {
+        let (_world, mut flora) = populated();
+        let before = stocks(&flora);
+        let seeded = flora.ledger.seeded_mineral_in;
+        let heat = flora.ledger.heat_out;
+        let parcel = flora.excavate(SITE);
+        same(parcel.total(flora.config()), before);
+        closes(&flora);
+        assert!(flora.stands_at(SITE).is_empty());
+        assert!(flora.view().ground_at(SITE).is_none());
+        flora.return_from_colony(DUMP, parcel).unwrap();
+        let after = stocks(&flora);
+        close(after.organic, before.organic);
+        close(after.mineral, before.mineral);
+        close(after.energy + flora.ledger.heat_out - heat, before.energy);
+        close(flora.ledger.seeded_mineral_in, seeded);
+        assert_eq!(
+            flora.ledger.colony_organic_in,
+            flora.ledger.colony_organic_out
+        );
+        assert_eq!(flora.view().ground_at(DUMP).unwrap().seeds.len(), 1);
+        assert!(flora.view().ground_at(DUMP).unwrap().vine_seeds.is_some());
+        closes(&flora);
+    }
+
+    #[test]
+    fn refused_return_keeps_the_entire_parcel_and_changes_nothing() {
+        let (_world, mut flora) = populated();
+        let parcel = flora.excavate(SITE);
+        let before = crate::snapshot::encode(&flora);
+        let total = parcel.total(flora.config());
+        let parcel = flora.return_from_colony(SITE, parcel).unwrap_err();
+        same(parcel.total(flora.config()), total);
+        assert_eq!(crate::snapshot::encode(&flora), before);
+        flora.expose(&[SITE]);
+        flora.return_from_colony(SITE, parcel).unwrap();
+        closes(&flora);
+    }
+
+    #[test]
+    fn prune_after_excavate_books_nothing_more_for_the_site() {
+        let (mut world, mut flora) = populated();
+        let _parcel = flora.excavate(SITE);
+        let before = [
+            flora.ledger.removed_organic_out,
+            flora.ledger.removed_mineral_out,
+            flora.ledger.removed_energy_out,
+        ];
+        world.apply(WorldCommand::SetMaterial {
+            x: 1,
+            y: 2,
+            z: 1,
+            material: Material::Air,
+        });
+        flora.step(&mut world);
+        assert_eq!(
+            [
+                flora.ledger.removed_organic_out,
+                flora.ledger.removed_mineral_out,
+                flora.ledger.removed_energy_out
+            ],
+            before
+        );
+        closes(&flora);
+    }
+
+    #[test]
+    fn field_cover_and_seed_density_travel_with_spoil_and_exposure_stays_unseeded() {
+        let (mut world, mut flora) = fixture(SpoilSeeds::Ride);
+        flora.config.groundcover_field = true;
+        let seeded = flora.ledger.seeded_mineral_in;
+        assert!(flora.apply(
+            &world,
+            Command::Seed {
+                x: 1,
+                z: 1,
+                species: Species::Springturf,
+                wood: flora.config.springturf.wood_max
+            }
+        ));
+        // Founding imports its own tissue mineral, but no initial site mineral.
+        close(
+            flora.ledger.seeded_mineral_in - seeded,
+            flora.field.cells[0].stocks[0].mineral,
+        );
+        assert!(flora.deposit_seeds(
+            SITE,
+            Species::Springturf,
+            0.02,
+            0.003,
+            flora.config.springturf.energy_density * 0.02
+        ));
+        let before = stocks(&flora);
+        let parcel = flora.excavate(SITE);
+        same(parcel.total(flora.config()), before);
+        assert!(flora.field.cells.is_empty());
+        assert!(flora.field.seeds.is_empty());
+        assert_eq!(parcel.field_seeds.len(), 1);
+        closes(&flora);
+        world.apply(WorldCommand::SetMaterial {
+            x: 1,
+            y: 2,
+            z: 1,
+            material: Material::Air,
+        });
+        let removed = flora.ledger.removed_organic_out;
+        flora.step(&mut world);
+        close(flora.ledger.removed_organic_out, removed);
+        flora.return_from_colony(DUMP, parcel).unwrap();
+        assert!(flora.field.seeds.iter().all(|s| s.site == DUMP));
+        closes(&flora);
+    }
+
+    #[test]
+    fn seed_fates_and_take_reclassification_keep_the_ledger_closed() {
+        for fate in [SpoilSeeds::Ride, SpoilSeeds::Rot, SpoilSeeds::Vanish] {
+            let (_world, mut flora) = populated();
+            flora.config.spoil_seeds = fate;
+            let parcel = flora.excavate(SITE);
+            let seed_stock = parcel.seed_stock(flora.config());
+            let total = parcel.total(flora.config());
+            flora.return_from_colony(DUMP, parcel).unwrap();
+            let ground = flora.view().ground_at(DUMP).unwrap().clone();
+            assert_eq!(ground.seeds.is_empty(), fate != SpoilSeeds::Ride);
+            let after = stocks(&flora);
+            close(
+                after.organic,
+                total.organic
+                    - if fate == SpoilSeeds::Vanish {
+                        seed_stock.organic
+                    } else {
+                        0.0
+                    },
+            );
+            closes(&flora);
+            let take = flora.take_carrion(DUMP, 0.1).unwrap();
+            let removed = flora.ledger.removed_organic_out;
+            let before = flora.ledger.colony_organic_out;
+            flora.book_to_colony(take);
+            close(flora.ledger.colony_organic_out, before + take.organic);
+            close(flora.ledger.consumed_organic_out, 0.0);
+            close(flora.ledger.removed_organic_out, removed);
+            closes(&flora);
+        }
+    }
+}

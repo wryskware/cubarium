@@ -27,6 +27,7 @@ mod session;
 pub mod store;
 pub mod view_state;
 pub mod vitals;
+pub mod watch;
 
 #[cfg(test)]
 mod feed_tests;
@@ -34,6 +35,8 @@ mod feed_tests;
 mod guide_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};

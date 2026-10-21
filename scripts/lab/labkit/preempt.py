@@ -18,6 +18,24 @@ State lives in the task row's `live` JSON, so a restart keeps it and old readers
 A frozen task stays `running`. Its memory stays charged everywhere. Its threads stay charged for
 every task except a preempting task of higher priority than it, so no other work can take the
 threads it is waiting to get back, and jobs that do not opt in see exactly the old capacity.
+
+Pause (`lab pause JOB|JOB/TASK`, `lab resume ...`; Wrysk 2026-10-20: a unit he froze with
+`systemctl --user freeze` kept its 12 threads charged for hours): the same freeze record with a
+`paused` entry, so every frozen-clock rule (liveness, quick caps, frozen_s, restart re-assert)
+applies unchanged:
+  live.frozen.paused = {"at": epoch, "by": "lab pause" | "external"}   while paused
+  live.paused_s      = seconds paused in earlier pauses of this attempt
+A paused task gives its threads back to every task (memory and GPU slot stay charged), is never
+thawed by the thaw pass and never expires at max_freeze_h; its paused time does not count towards
+max_freeze_h. A unit frozen from outside (FreezerState, `Daemon.watch_freezer`) is recorded as
+paused by "external"; one thawed from outside is resumed. Pausing a task frozen by a preemptor adds
+the entry to its record. Resume rule: the task runs again at once and its threads are charged
+again even when that oversubscribes the host; labd then starts nothing new there until the load
+falls back under the limit. Waiting for room instead could keep a task Wrysk resumed (and the
+memory and GPU it holds) stopped for as long as the work placed in its threads runs, the same
+fault in reverse; labd's tasks run at idle priority, so a short oversubscription only time-slices
+labd's own work. The one exception: a task still frozen by a running preemptor goes back to that
+freeze and thaws when the preemptor's room returns, as before the pause.
 """
 
 import json
@@ -40,6 +58,26 @@ def live_of(row):
 
 def frozen_info(row):
     return live_of(row).get("frozen")
+
+
+def paused_info(row):
+    frozen = frozen_info(row)
+    return frozen.get("paused") if isinstance(frozen, dict) else None
+
+
+def paused_seconds(row, now):
+    """All the time this attempt has spent paused, including a pause still in progress."""
+    live = live_of(row)
+    total = float(live.get("paused_s", 0) or 0)
+    paused = paused_info(row)
+    if paused:
+        total += max(0.0, now - paused["at"])
+    return total
+
+
+def preempt_seconds(row, now):
+    """Time frozen by preemptors only: what [lab] max_freeze_h bounds."""
+    return max(0.0, frozen_seconds(row, now) - paused_seconds(row, now))
 
 
 def frozen_seconds(row, now):
@@ -121,7 +159,7 @@ class Preemption:
         """Load frozen tasks per host once per schedule pass."""
         self.frozen = {}
         for row in self.running():
-            if frozen_info(row):
+            if frozen_info(row) and not paused_info(row):   # a paused task's threads are free already
                 task = Task.from_dict(json.loads(row["spec"]))
                 self.frozen.setdefault(row["host"], []).append(
                     (self.priority(row, task), task, row["grp"], (row["job"], row["name"])))
@@ -158,7 +196,7 @@ class Preemption:
                 continue
             live = live_of(row)
             info = live.get("frozen")
-            if not info or self.priority(row, Task.from_dict(json.loads(row["spec"]))) >= priority:
+            if not info or info.get("paused") or self.priority(row, Task.from_dict(json.loads(row["spec"]))) >= priority:
                 continue
             if not self.active(info.get("by")):
                 info["by"] = list(key)
@@ -185,7 +223,7 @@ class Preemption:
             return "preemptible = false"
         if row["launcher"] == "systemd" and task.timeout_h:
             return "systemd timeout"
-        if frozen_seconds(row, now) >= self.max_freeze_s:
+        if preempt_seconds(row, now) >= self.max_freeze_s:
             return "frozen long enough"
         return None
 
@@ -313,7 +351,6 @@ class Preemption:
         except Exception as error:  # noqa: BLE001
             self.d.log(f"thaw on {host.name}: {error}")
             results = {}
-        now = self.d.clock()
         out = {}
         for row, reason in items:
             ok = bool(results.get(row["unit"]))
@@ -321,18 +358,100 @@ class Preemption:
             if not ok:
                 self.d.events.emit("thaw-failed", job=row["job"], task=row["name"], host=host.name, reason=reason)
                 continue
-            current = self.d.store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
-            live = live_of(current) if current else {}
-            info = live.pop("frozen", None)
-            seconds = max(0.0, now - info["at"]) if info else 0.0
-            live["frozen_s"] = float(live.get("frozen_s", 0) or 0) + seconds
-            if "since" in live:
-                live["since"] += seconds  # the stall timer did not run while frozen
-            if current:
-                self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
-            self.d.events.emit("task-thawed", job=row["job"], task=row["name"], host=host.name, reason=reason,
-                               frozen_s=round(seconds, 1), by_job=(info or {}).get("by", [None])[0])
+            self.clear(row, host.name, reason)
         return out
+
+    def clear(self, row, host_name, reason):
+        """Drop a thawed task's freeze record: its frozen (and paused) time moves to frozen_s
+        (and paused_s), and the stall timer's `since` moves on by it."""
+        now = self.d.clock()
+        current = self.d.store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
+        live = live_of(current) if current else {}
+        info = live.pop("frozen", None)
+        seconds = max(0.0, now - info["at"]) if info else 0.0
+        live["frozen_s"] = float(live.get("frozen_s", 0) or 0) + seconds
+        if info and info.get("paused"):
+            live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - info["paused"]["at"])
+        if "since" in live:
+            live["since"] += seconds  # the stall timer did not run while frozen
+        if current:
+            self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
+        self.d.events.emit("task-thawed", job=row["job"], task=row["name"], host=host_name, reason=reason,
+                           frozen_s=round(seconds, 1), by_job=((info or {}).get("by") or [None])[0])
+
+    # ------------------------------------------------------------------ pause and resume
+    def pause(self, row, by="lab pause"):
+        """Pause a running task: record, then freeze (by "external": the unit is frozen already).
+        Returns a short note, or raises ValueError when the task cannot be paused."""
+        key = dict(job=row["job"], name=row["name"])
+        host = self.d.host(row["host"])
+        launcher = self.d.launchers.get(row["host"])
+        if paused_info(row):
+            return "already paused"
+        if by != "external":
+            if host is None or host.kind == "ec2":
+                raise ValueError(f"{row['job']}/{row['name']}: EC2 tasks are not paused (the host bills while "
+                                 "they wait); cancel instead")
+            if launcher is None or not hasattr(launcher, "freeze") or not row["unit"]:
+                raise ValueError(f"{row['job']}/{row['name']}: its launcher cannot freeze")
+        now = self.d.clock()
+        live = live_of(row)
+        info = live.get("frozen")
+        preempted = bool(info)
+        if not info:
+            info = dict(at=now, by=None, reason=f"paused ({by})")
+        info["paused"] = dict(at=now, by=by)
+        live["frozen"] = info
+        self.d.store.update("tasks", key, live=json.dumps(live))
+        if not preempted and by != "external":
+            try:
+                ok = bool(launcher.freeze([(row["unit"], self.d.lab_dir(row))]).get(row["unit"]))
+            except Exception as error:  # noqa: BLE001
+                self.d.log(f"pause {row['job']}/{row['name']}: {error}")
+                ok = False
+            if not ok:
+                # A failed freeze may be half done: thaw, then clear the record.
+                self.thaw(host, [(self.d.store.one("SELECT * FROM tasks WHERE job=? AND name=?", *key.values()),
+                                  "pause abandoned: the freeze failed")])
+                self.d.events.emit("pause-failed", job=row["job"], task=row["name"], host=row["host"])
+                raise ValueError(f"{row['job']}/{row['name']}: the freeze failed")
+        task = Task.from_dict(json.loads(row["spec"]))
+        note = "within a preemption freeze" if preempted else "frozen"
+        if row["launcher"] == "systemd" and task.timeout_h and not task.quick:
+            note += f"; its unit's RuntimeMaxSec ({task.timeout_h:g} h) keeps counting while paused"
+        self.d.events.emit("task-paused", job=row["job"], task=row["name"], host=row["host"], by=by,
+                           threads=task.threads, note=note)
+        return note
+
+    def resume(self, row, by="lab resume"):
+        """Resume a paused task (the rule is in this module's docstring). by "external": the unit
+        was thawed from outside, so only the record goes."""
+        if not paused_info(row):
+            return "not paused"
+        host = self.d.host(row["host"])
+        info = frozen_info(row)
+        task = Task.from_dict(json.loads(row["spec"]))
+        if by == "external":
+            self.clear(row, row["host"], "thawed from outside")
+            note = "thawed from outside"
+        elif self.active(info.get("by")):
+            now = self.d.clock()
+            live = live_of(row)
+            paused = live["frozen"].pop("paused")
+            live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - paused["at"])
+            self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
+            by_task = info["by"]
+            note = f"still frozen by {by_task[0]}/{by_task[1]}; it thaws when that task's room returns"
+        else:
+            if host is None or row["host"] not in self.d.launchers:
+                raise ValueError(f"{row['job']}/{row['name']}: host {row['host']} is not known")
+            results = self.thaw(host, [(row, "resumed")])
+            if not results.get((row["job"], row["name"])):
+                raise ValueError(f"{row['job']}/{row['name']}: the thaw failed; retry `lab resume`")
+            note = "running"
+        self.d.events.emit("task-resumed", job=row["job"], task=row["name"], host=row["host"], by=by,
+                           threads=task.threads, note=note)
+        return note
 
     def thaw_pass(self, usage_of):
         """Thaw frozen tasks in priority order (then the longest frozen first) when they fit again:
@@ -340,7 +459,7 @@ class Preemption:
         own tasks only once it has ended (a frozen task is a paused running task). A task frozen
         for [lab] max_freeze_h in all thaws regardless, and the job that froze it is told."""
         now = self.d.clock()
-        rows = [row for row in self.running() if frozen_info(row)]
+        rows = [row for row in self.running() if frozen_info(row) and not paused_info(row)]   # paused: only resume
         if not rows:
             return
         real = usage_of()
@@ -359,8 +478,8 @@ class Preemption:
             task = tasks[row["job"], row["name"]]
             info = frozen_info(row)
             claimed = self.active(info.get("by"))
-            if frozen_seconds(row, now) >= self.max_freeze_s:
-                reason = f"max freeze: frozen {frozen_seconds(row, now) / 3600:.1f} h ([lab] max_freeze_h)"
+            if preempt_seconds(row, now) >= self.max_freeze_s:
+                reason = f"max freeze: frozen {preempt_seconds(row, now) / 3600:.1f} h ([lab] max_freeze_h)"
                 expired[row["job"], row["name"]] = (info.get("by") or [None, None], reason)
             else:
                 external = host.external_threads if (host.external_load and claimed) else 0

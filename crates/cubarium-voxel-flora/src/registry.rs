@@ -411,6 +411,9 @@ fn rows() -> Vec<Row> {
         r("flora.wood_decomposition", "/s", nonneg, "k_w: dead-wood decomposition").evolve().log().grade("C"),
         r("flora.carrion_decomposition", "/s", nonneg, "k_c: carrion decomposition").evolve().log().grade("A"),
         r("flora.litter_energy_cap", "energy per org-unit", nonneg, "retained energy cap per unit of litter").grade("C"),
+        r("flora.fell_wood_fraction", "fraction of woody tissue", fraction, "felling: wood carried to the colony"),
+        r("flora.fell_dead_wood_fraction", "fraction of woody tissue", fraction, "felling: stump left as dead wood; together with fell_wood_fraction at most one"),
+        r("flora.spoil_seeds", "ride / rot / vanish", Range::any(), "seed banks returned with colony spoil: sprout, become litter, or leave the world").optional(),
         r("flora.initial_mineral", "mineral per site", nonneg, "mineral a site is provisioned with").evolve().log().grade("D"),
         r("flora.seed_check_s", "s", nonneg, "how often a banked site is tested").grade("N").prov("numerics"),
         r("flora.step_every", "ticks", Range::at_least(1.0), "the plant clock: one plant step per this many world ticks")
@@ -476,6 +479,9 @@ fn rows() -> Vec<Row> {
 /// The cross-field rules no single row can state: the anatomy, the propagule split, a
 /// newborn that is alive, the latticevine's water and spread thresholds.
 pub(crate) fn cross_rules(c: &FloraConfig) -> Result<(), String> {
+    if c.fell_wood_fraction + c.fell_dead_wood_fraction > 1.0 {
+        return Err("flora.fell_wood_fraction + flora.fell_dead_wood_fraction must be at most one".into());
+    }
     for s in Species::ALL {
         species_rules(&format!("flora.{}", s.name()), c.species(s))?;
     }

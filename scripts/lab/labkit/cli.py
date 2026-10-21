@@ -16,7 +16,7 @@ from .core import Context, SpecError, Task, load_kinds
 from .top import cmd_top
 from .ec2 import fill_label
 from .hosts import Inventory, charges, group_label, lane
-from .preempt import frozen_info, frozen_seconds
+from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
 
@@ -117,7 +117,10 @@ def cmd_status(args, paths):
             eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
             frozen = frozen_info(row)
             note = ""
-            if frozen:
+            if frozen and frozen.get("paused"):
+                paused = frozen["paused"]
+                note = f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
+            elif frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
@@ -214,8 +217,12 @@ def print_hosts(store, paths, brief=False):
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
             per.append(f"g{index} {used:g}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
-        if frozen:
-            notes += f"; {len(frozen)} frozen ({sum(json.loads(r['spec'])['threads'] for r in frozen)} threads)"
+        held = [r for r in frozen if not paused_info(r)]
+        paused = [r for r in frozen if paused_info(r)]
+        if held:
+            notes += f"; {len(held)} frozen ({sum(json.loads(r['spec'])['threads'] for r in held)} threads)"
+        if paused:
+            notes += f"; {len(paused)} paused ({sum(json.loads(r['spec'])['threads'] for r in paused)} threads freed)"
         if probe.get("launcher"):
             notes += f"; launcher {probe['launcher']}"
         if probe.get("load") is not None:
@@ -246,6 +253,30 @@ def cmd_hosts(args, paths):
 def cmd_cancel(args, paths):
     spool(paths, "control", dict(op="cancel", job=args.job), f"{time.time():.6f}-cancel")
     print(f"cancel queued for {args.job}")
+
+
+def cmd_pause(args, paths):
+    """Freeze a job's running tasks (and hold its pending ones) or one task; their threads go back
+    to other work, their memory and GPU stay held. `lab resume` runs them again at once."""
+    pause_spool(args, paths, "pause")
+
+
+def cmd_resume(args, paths):
+    pause_spool(args, paths, "resume")
+
+
+def pause_spool(args, paths, op):
+    job_id, _, name = args.target.partition("/")
+    store = Store(paths, readonly=True)
+    row = store.one("SELECT state FROM jobs WHERE id=?", job_id)
+    if row is None:
+        raise SpecError(f"no job {job_id}")
+    if row["state"] in TERMINAL:
+        raise SpecError(f"job {job_id} already ended ({row['state']})")
+    if name and store.one("SELECT name FROM tasks WHERE job=? AND name=?", job_id, name) is None:
+        raise SpecError(f"no task {args.target}")
+    spool(paths, "control", dict(op=op, target=args.target), f"{time.time():.6f}-{op}")
+    print(f"{op} queued for {args.target} (`lab events --job {job_id}` shows the result)")
 
 
 def cmd_priority(args, paths):
@@ -425,6 +456,12 @@ def main(argv=None):
     group = p.add_mutually_exclusive_group()
     group.add_argument("--preempt", action="store_true")
     group.add_argument("--no-preempt", action="store_true")
+    p = sub.add_parser("pause", help="lab pause JOB|JOB/TASK: freeze running tasks (systemd freezer / SIGSTOP) "
+                       "and free their threads for other work; a job pause also holds its pending tasks")
+    p.add_argument("target")
+    p = sub.add_parser("resume", help="lab resume JOB|JOB/TASK: run paused tasks again now (their threads are "
+                       "charged again even if that oversubscribes the host)")
+    p.add_argument("target")
     p = sub.add_parser("approve", help="lab approve ec2 ID --max-hours H --max-usd D [--type T]")
     p.add_argument("what")
     p.add_argument("id")

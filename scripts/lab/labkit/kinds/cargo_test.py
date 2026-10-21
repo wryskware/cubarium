@@ -5,6 +5,7 @@
     commit = "working"     # or a ref / sha
     command = ["cargo", "nextest", "run", "--workspace", "--exclude", "cubarium-gpu"]
     profile = "debug"      # which target/<profile> to seed by reflink
+    gpu = true             # the suite uses the GPU (one GPU task at a time per GPU; labkit/hosts.py)
 """
 
 from ..core import Kind, SpecError, Task
@@ -38,7 +39,7 @@ class CargoTest(Kind):
                   "--", *spec["command"]]
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
                      hosts=spec.get("hosts"), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
-                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1),
+                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=bool(spec.get("gpu", False)),
                      env={"CARGO_BUILD_JOBS": str(spec["threads"])},
                      meta=dict(tree=str(trees / spec["commit"][:16]), kind="cargo-test"))]
 

@@ -753,17 +753,10 @@ enum Basin {
     Dry,
     /// A pool of whole cells in a bedrock basin, stepped 30 ticks with no rain: at rest.
     Settled,
-    /// Water running over a lip beside the site and falling off it: a spout over the lip
-    /// fed for three ticks (by then a flow-through film a fifth of a cell deep on the lip,
-    /// the landed water running off to the floor below), then a column of cells 0.3 full
-    /// over the film, as a shower leaves one mid-fall (the standing-depth note's
-    /// `0.11 / 0.25 / 0.37 …`). The world is not stepped after the column is placed.
-    ///
-    /// Measured on today's solver: the film's bottom cell is 0.19 full and
-    /// `water_depth_m` reads the lip at 0.27 m. Any reader that stops at unsupported water
-    /// sees at most that bottom cell, about 0.05 m; the fixture therefore assumes
-    /// `water_depth_min_m` is a pool's depth and not a rain film's (bloomcrown's
-    /// `drown_depth_m` doc is the precedent: 0.05 m means a pool).
+    /// A shallow film on an open lip, with a detached shower column above it. Build
+    /// the fills directly: a spout fed for three ticks leaves a supported stack under
+    /// the pipes, rather than the thin runoff film it left under the old exchange.
+    /// The world is not stepped after the column is placed.
     Transit,
 }
 
@@ -788,10 +781,9 @@ fn bank(basin: Basin) -> (World, Site, Site) {
     assert!(min > 0.0, "siphonreed needs standing water");
     let k = ((2.0 * min / voxel_m).ceil() as u32).max(2);
     let column = (2.0 * min / (0.3 * voxel_m)).ceil() as u32;
-    let spout = column + 5;
     let mut w = World::empty(VoxelConfig {
         width: 8,
-        height: (spout + 2).max(k + 3),
+        height: (column + 7).max(k + 3),
         depth: 1,
         voxel_m,
         seed: 31,
@@ -833,17 +825,16 @@ fn bank(basin: Basin) -> (World, Site, Site) {
         }
         Basin::Transit => {
             solid(&mut w, 3, 1);
-            for _ in 0..3 {
-                w.apply(WorldCommand::AddWater {
-                    x: 3,
-                    y: spout,
-                    z: 0,
-                    volume_m3: 0.5 * cell,
-                });
-                w.step();
-            }
-            // The column falling onto the film: every cell above the film's bottom one
-            // topped up to 0.3 full.
+            // A shallow runoff film, below both the reed's depth requirement and
+            // the fill needed to support the shower. The water above it is falling;
+            // it must fool water_depth_m without becoming a supported pool.
+            let film_m = 0.5 * min.min(w.config().standing_support_fill * voxel_m);
+            w.apply(WorldCommand::AddWater {
+                x: 3,
+                y: 2,
+                z: 0,
+                volume_m3: film_m / voxel_m * cell,
+            });
             for y in 3..3 + column {
                 let free = w.view().free_at(3, y, 0);
                 w.apply(WorldCommand::AddWater {
