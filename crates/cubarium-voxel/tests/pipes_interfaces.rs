@@ -53,6 +53,7 @@ fn cfg(width: u32, height: u32, depth: u32, voxel_m: f64, retention_m: f64) -> C
             enabled: false,
             eps: 1e-3,
             rest_substeps: 4,
+            ..WaterSleep::default()
         },
         pipes: pipes(),
         ..Config::default()

@@ -26,11 +26,18 @@ const REST: u32 = 4;
 /// how long the run is changed, not what it must reach.
 const RELEVEL: usize = 1200;
 
+/// The sleeping rule these tests pin is the one a column outside any pool keeps (LAKE-SLEEP's
+/// still faces and pools off: every flow stirs, no pools), so they set those knobs to zero.
+/// LAKE-SLEEP's own tests are in `water_lake_sleep.rs`.
 fn sleep_on() -> WaterSleep {
     WaterSleep {
         enabled: true,
         eps: EPS,
         rest_substeps: REST,
+        still_head_cells: 0.0,
+        still_speed_m_per_s: 0.0,
+        wake_factor: 1.0,
+        pool_wake_cells: 0.0,
     }
 }
 

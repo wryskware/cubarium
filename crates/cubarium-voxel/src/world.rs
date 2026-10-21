@@ -1804,6 +1804,18 @@ impl World {
         self.water_sleep.state.stats
     }
 
+    /// The virtual pipes' face discharges, m²/s (PIPES): per column, across its face to the
+    /// `+x` neighbour and to the `+z` one, and each column's sky-open floor row (`height`:
+    /// none). Empty before the first exchange. A diagnostic for probes.
+    pub fn pipe_faces(&self) -> (&[f64], &[f64], &[u32]) {
+        (&self.pipe_flow.x, &self.pipe_flow.z, &self.void_runs.sky_floor)
+    }
+
+    /// Whether column `col`'s water is asleep (SLEEPING-WATER). A diagnostic.
+    pub fn water_column_asleep(&self, col: usize) -> bool {
+        self.water_sleep.state.is_asleep(col)
+    }
+
     /// A hash of the terrain alone: every cell's material, in index order, with the
     /// world's dimensions. Two worlds with the same terrain hash the same whatever their
     /// water, weather or tick; what a founding that must keep the picked terrain checks.

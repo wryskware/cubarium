@@ -193,7 +193,10 @@ pub struct WaterSleep {
     /// submerged cells, water at rest is already cheap to step (its offers stop at the drop
     /// test), the terrarium lakes carry a real through-flow (the stream in, the floor drain
     /// and seeps out), and on the wide and 512 worlds sleeping saved nothing (it cost up to a
-    /// tenth more).
+    /// tenth more). LAKE-SLEEP (2026-10-21) lets a through-flow lake sleep (still faces,
+    /// pools; `cubarium_rules::water::sleep`): on the wide world 78 % of wet column-substeps
+    /// asleep against ~6 %, the water step about a sixth faster than awake on a loaded
+    /// desktop. The switch stays off until that is measured on a quiet host.
     pub enabled: bool,
     /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
     /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
@@ -201,6 +204,28 @@ pub struct WaterSleep {
     pub eps: f64,
     /// Substeps in a row a column must stay at rest before it sleeps.
     pub rest_substeps: u32,
+    /// **Still water** (LAKE-SLEEP), cells of head: a sky-open face whose surfaces differ by no
+    /// more than this, carrying water no faster than [`WaterSleep::still_speed_m_per_s`], is
+    /// still. Water crossing a still face neither keeps a column awake nor wakes a sleeper: a
+    /// lake carrying its inflow to its floor drain at micrometres of head is at rest. Zero with
+    /// the speed zero: every face that moves water stirs, the rule before LAKE-SLEEP.
+    pub still_head_cells: f64,
+    /// Metres per second, depth-averaged: the fastest a still face carries water.
+    pub still_speed_m_per_s: f64,
+    /// How many times the still head and speed a face must pass to wake a sleeper (at least
+    /// 1). Without it a column on the edge of still sleeps and wakes every few substeps, and
+    /// each wake restarts its faces' flow and stirs its neighbours (measured on the wide
+    /// world: factor 1, 17 % of the lake's column-substeps asleep and every lake column
+    /// flipping ten times a 100 ticks; factor 2, 78 % and about once).
+    pub wake_factor: f64,
+    /// **Sleeping pools** (LAKE-SLEEP), cells of water: asleep sky-open columns joined over
+    /// submerged faces form a pool, and every change that reaches a pool's columns between
+    /// substeps (evaporation, seepage, the lake drain, rain, water across a still face) is
+    /// shared over the pool, so it rises and falls as one body and stays as level as it fell
+    /// asleep. A member whose own change differs from its pool's mean by more than this (a
+    /// pour, a dig, a big drink) wakes and keeps its change; so does one the share would take
+    /// down to its retention and held film. Zero: no pools, the rule before LAKE-SLEEP.
+    pub pool_wake_cells: f64,
 }
 
 /// **Virtual pipes** (PIPES, Wrysk 2026-10-20: "yes option 1 pipes"): the surface water's
@@ -345,6 +370,10 @@ impl Default for WaterSleep {
             enabled: false,
             eps: 1e-6,
             rest_substeps: 8,
+            still_head_cells: 1e-4,
+            still_speed_m_per_s: 1e-3,
+            wake_factor: 2.0,
+            pool_wake_cells: 1e-2,
         }
     }
 }
