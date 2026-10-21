@@ -262,6 +262,10 @@ pub const MAX_GLYPHS: usize = 64;
 
 /// Plant part classes, as the texel's `part` field carries them.
 pub const PART_NONE: u8 = 0;
+/// A built wall's kind in its terrain texel's style byte ([`VoxelTexel::pack_built`]).
+pub const BUILT_WALL: u8 = 1;
+/// A built door's kind.
+pub const BUILT_DOOR: u8 = 2;
 pub const PART_TRUNK: u8 = 1;
 pub const PART_CROWN: u8 = 2;
 pub const PART_CROWN_HEART: u8 = 3;
@@ -714,6 +718,27 @@ impl VoxelTexel {
         Self::pack_glyph(material, part, 0, free, dry, pore, style)
     }
 
+    /// A built cell (colony P1, MAT-BUILT): `material` is `Material as u8`. The texel has two
+    /// material bits, so a wall (4) or a door (5) packs as rock's code (2) — solid, edged and
+    /// lit as terrain — with its kind in the style byte ([`BUILT_WALL`], [`BUILT_DOOR`]),
+    /// which a terrain texel with no part leaves unread. Any other material packs as
+    /// [`VoxelTexel::pack_glyph`] does. `style` is kept for a cell with a part in it.
+    pub fn pack_built(material: u8, part: u8, glyph: u8, free: f32, dry: bool, pore: f32, style: u8) -> VoxelTexel {
+        match material {
+            4 | 5 if part == PART_NONE && glyph == 0 => {
+                Self::pack_glyph(2, part, 0, free, dry, pore, if material == 4 { BUILT_WALL } else { BUILT_DOOR })
+            }
+            4 | 5 => Self::pack_glyph(2, part, glyph, free, dry, pore, style),
+            m => Self::pack_glyph(m, part, glyph, free, dry, pore, style),
+        }
+    }
+
+    /// A built terrain texel's kind: [`BUILT_WALL`], [`BUILT_DOOR`] or `0` (natural ground,
+    /// or a cell with a part in it), as the shaders' `builtOf` reads it.
+    pub fn built(self) -> u8 {
+        if self.0[0] & 0x1F == 2 && (self.0[3] == BUILT_WALL || self.0[3] == BUILT_DOOR) { self.0[3] } else { 0 }
+    }
+
     #[inline]
     pub fn pack_glyph(
         material: u8,
@@ -1003,6 +1028,42 @@ pub struct VoxelParams {
     ///
     /// [`DrapeCords::OFF`]: crate::cord::DrapeCords::OFF
     pub drape_cords: crate::cord::DrapeCords,
+    /// **The built cells' looks** (colony P1, MAT-BUILT): each built material's base colour
+    /// and which interim pattern it wears. Interim until Wrysk picks (plan §8 Q3).
+    pub built: BuiltLook,
+}
+
+/// **How a built wall and a built door are drawn** (colony P1, MAT-BUILT). Interim until
+/// Wrysk picks: each candidate pattern is named in [`BuiltLook::WALL_LOOKS`] and
+/// [`BuiltLook::DOOR_LOOKS`], and its base colour comes from the presenter's constants
+/// (`crates/cubarium/src/voxel/present.rs`), like every other colour here.
+///
+/// A built cell rides in its texel as rock's material code with its kind in the style byte
+/// ([`VoxelTexel::pack_built`]): solid, edged and lit as terrain, coloured by this.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct BuiltLook {
+    /// The wall's base colour, linear light.
+    pub wall: [f32; 3],
+    /// Which wall pattern (an index into [`BuiltLook::WALL_LOOKS`]).
+    pub wall_look: u32,
+    /// The door's base colour, linear light.
+    pub door: [f32; 3],
+    /// Which door pattern (an index into [`BuiltLook::DOOR_LOOKS`]).
+    pub door_look: u32,
+}
+
+impl BuiltLook {
+    /// The interim wall patterns, by index, as `rcore`/`voxel`'s `builtTexel` draws them.
+    pub const WALL_LOOKS: [&'static str; 3] = ["timber planks", "dressed stone", "packed earth"];
+    /// The interim door patterns, by index.
+    pub const DOOR_LOOKS: [&'static str; 3] = ["board door", "neon panel", "hide curtain"];
+
+    /// The uniform's two rows: colour and pattern index each.
+    pub(crate) fn rows(&self) -> [[f32; 4]; 2] {
+        let w = self.wall_look.min(Self::WALL_LOOKS.len() as u32 - 1) as f32;
+        let d = self.door_look.min(Self::DOOR_LOOKS.len() as u32 - 1) as f32;
+        [[self.wall[0], self.wall[1], self.wall[2], w], [self.door[0], self.door[1], self.door[2], d]]
+    }
 }
 
 /// Texels per style in the style texture: wood, crown, heart, emit.
@@ -1311,6 +1372,7 @@ impl VoxelParams {
             fog_m: self.fog_motion.uniform(),
             rain_h: [look.rain_haze[0], look.rain_haze[1], look.rain_haze[2], 0.0],
             camera: [0, self.raster_h as i32, 0, 0],
+            built: self.built.rows(),
         }
     }
 }
@@ -1464,6 +1526,8 @@ pub(crate) struct VoxelUniforms {
     /// [`crate::weather::Look::rain_haze`]).
     pub(crate) rain_h: [f32; 4],
     pub(crate) camera: [i32; 4],
+    /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`.
+    pub(crate) built: [[f32; 4]; 2],
 }
 
 /// The most cells a highlight names one by one; a larger body is highlighted by its box.
@@ -2376,6 +2440,7 @@ pub(crate) mod tests {
             fog_motion: crate::weather::FogMotion::default(),
             plants: None,
             drape_cords: crate::cord::DrapeCords::OFF,
+            built: BuiltLook::default(),
         }
     }
 

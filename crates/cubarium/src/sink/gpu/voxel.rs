@@ -3686,7 +3686,7 @@ fn texel_of(
     } else {
         0.0
     };
-    VoxelTexel::pack_glyph(
+    VoxelTexel::pack_built(
         m as u8,
         part,
         glyph,
@@ -3888,6 +3888,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         plants: (cfg.figures.plants == PlantDraw::Models).then(|| cfg.plants.motion()),
         drape_cords: cfg.drape.renderer(),
+        built: cfg.built.look(),
     }
 }
 
@@ -4263,7 +4264,7 @@ mod tests {
                     } else {
                         0.0
                     };
-                    let mut t = VoxelTexel::pack_glyph(
+                    let mut t = VoxelTexel::pack_built(
                         m as u8,
                         part,
                         glyph,

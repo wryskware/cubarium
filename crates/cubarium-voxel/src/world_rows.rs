@@ -352,6 +352,24 @@ pub(crate) fn rows() -> Vec<Row> {
                 .search((wp - 0.15_f64).max(0.02), (wp + 0.15_f64).min(0.9)),
         ]);
     }
+    // Colony P1 MAT-BUILT: the built materials' water rules. Interim until Wrysk picks what
+    // walls are built from (plan §8 Q3); the door is sealed by default. Not searched: what a
+    // wall is made of is his call, not an ecological fit.
+    for (mat, prov) in [
+        ("wall", "placeholder (interim: rock's crevice numbers until colony P1 Q3)"),
+        ("door", "placeholder (interim: a sealed door, no pore space)"),
+    ] {
+        let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
+            p(&format!("materials.{mat}.{field}"), unit, range, what).prov(prov)
+        };
+        let unit_range = Range::closed(0.0, 1.0);
+        rows.extend([
+            m("pore_capacity", "fraction of voxel volume", unit_range, "the share of a built cell that holds pore water"),
+            m("permeability_per_s", "fraction of pore capacity per s on a 0.25 m cell", nonneg, "how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m)"),
+            m("field_capacity", "fraction of pore capacity", unit_range, "the share of the pores the built cell holds against gravity"),
+            m("wilting_point", "fraction of pore capacity", unit_range, "the share of the pores held too tightly for roots to draw (no root reaches a built cell)"),
+        ]);
+    }
     for mode in ["drizzle", "shower", "downpour"] {
         let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
             p(&format!("climate.{mode}.{field}"), unit, range, what).prov("tuned")

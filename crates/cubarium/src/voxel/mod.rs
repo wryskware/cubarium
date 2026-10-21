@@ -231,6 +231,9 @@ pub struct VoxelConfig {
     pub pack: PackConfig,
     /// **The vaulttree's drapes as thin cords** (`[drape]`, DRAPE-CORD): GPU renderer only.
     pub drape: DrapeConfig,
+    /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
+    /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
+    pub built: BuiltConfig,
     /// **The observatory** (`crates/cubarium-observatory`): serve the running world's
     /// stats and the companion dashboard over HTTP at this address, e.g.
     /// `"127.0.0.1:7878"` (this machine only) or `"0.0.0.0:7878"` (the LAN; no auth).
@@ -270,6 +273,7 @@ impl Default for VoxelConfig {
             foliage_fade_s: stand::FOLIAGE_FADE_S,
             pack: PackConfig::default(),
             drape: DrapeConfig::default(),
+            built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
         }
@@ -379,6 +383,38 @@ impl Default for PackConfig {
 /// wave_octaves = 3    # sines summed, each ~half the period and half the amplitude
 /// wave_ratios = "jittered" # "octave": exactly 1:2:4; "jittered": ~1:2.3:4.6, per strand
 /// ```
+/// `[built]`: **how built walls and doors are drawn** (colony P1, MAT-BUILT). Every
+/// candidate is **interim**: none is decided until Wrysk picks one (plan §8 Q3), and the
+/// sheet `art/gen/runs/mat-built-2026-10-22/wall-looks.png` shows them side by side.
+///
+/// ```toml
+/// [built]
+/// wall = 0   # 0 timber planks, 1 dressed stone, 2 packed earth
+/// door = 0   # 0 board door, 1 neon panel, 2 hide curtain
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuiltConfig {
+    /// The wall's candidate (`cubarium_gpu::voxel::BuiltLook::WALL_LOOKS`).
+    pub wall: u32,
+    /// The door's candidate (`cubarium_gpu::voxel::BuiltLook::DOOR_LOOKS`).
+    pub door: u32,
+}
+
+impl BuiltConfig {
+    /// The renderer's [`cubarium_gpu::voxel::BuiltLook`]: each candidate's own base colour
+    /// ([`present::WALL_LOOK_SRGB`], [`present::DOOR_LOOK_SRGB`]) and its pattern.
+    pub fn look(&self) -> cubarium_gpu::voxel::BuiltLook {
+        let pick = |table: &[u32; 3], i: u32| crate::present::srgb_linear(table[(i as usize).min(table.len() - 1)]);
+        cubarium_gpu::voxel::BuiltLook {
+            wall: pick(&present::WALL_LOOK_SRGB, self.wall),
+            wall_look: self.wall,
+            door: pick(&present::DOOR_LOOK_SRGB, self.door),
+            door_look: self.door,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DrapeConfig {
