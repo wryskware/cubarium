@@ -660,6 +660,8 @@ impl Mirror {
             // Larvae are undrawn (LARVA: "a for now, art later").
             larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
             ledger: &a.ledger,
+            // COLONY-SHOW: colony moments are not copied yet (undrawn; the renderer lane's).
+            colony_events: &[],
         };
         (view, flora, fauna)
     }

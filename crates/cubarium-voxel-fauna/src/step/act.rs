@@ -2123,7 +2123,8 @@ pub(super) fn founder_feed(
         {
             let (open_strip, open_handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, 1.0);
             if gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * open_strip * open_handling, stock) > 0.0 {
-                crate::colony::note_bite(fauna, k, factor);
+                let biter = fauna.animals[i].id;
+                crate::colony::note_bite(fauna, k, factor, biter);
             }
         }
         return false;
@@ -2197,7 +2198,8 @@ pub(super) fn founder_feed(
         return false;
     };
     if let Some((k, factor)) = guard {
-        crate::colony::note_bite(fauna, k, factor);
+        let biter = fauna.animals[i].id;
+        crate::colony::note_bite(fauna, k, factor, biter);
     }
     if food == Food::Foliage
         && let Some(plant) = plant
