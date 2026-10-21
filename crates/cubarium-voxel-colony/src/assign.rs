@@ -148,7 +148,6 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     if idle.is_empty() {
         return out;
     }
-    let reach = f.knobs.reach_m;
     let any_work = !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open);
     if !any_work {
         out.idle = idle.len() as u32;
@@ -224,7 +223,6 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         let generation = seats[k].job.generation.wrapping_add(1);
         seats[k].job = Job { generation, since: f.tick, ..c.job };
         out.jobs += 1;
-        let _ = reach;
     }
     out
 }

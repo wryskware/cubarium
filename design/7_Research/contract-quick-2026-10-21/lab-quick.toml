@@ -1,0 +1,18 @@
+# Colony P1 CONTRACT quick: wide world seed 1, six colonists placed at minute 2 (COLONIST-BODY's
+# spawn), colony_quick=1 (a store, granted items hauled to it, a dig line and fills through the
+# terrain queue), followed to minute 22 (20 sim-min with colonists). Staged, so every boundary
+# also checks the ledgers (staged::Residuals, with the colony's books and the cross-layer
+# equalities). Read the colony_quick: lines in the task's stderr; the end prints PASS/FAIL lines.
+kind = "command"
+name = "contract-quick-wide"
+argv = ["{bin}", "0.37", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/contract/config/desktop/terrarium-wide.toml", "seed=1", "threads=4", "colonists=/home/wrysk/wryskware/cubarium/.claude/worktrees/contract/design/7_Research/contract-quick-2026-10-21/colonists.toml", "colonists_out={out}/colonists.csv", "colony_quick=1", "run={out}/run", "check_min=3", "segment_min=20", "keep=1"]
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/contract", commit = "1e7e73d73fbe9f22bca4047966f4bac1f3fdd2e6", name = "voxel_census" }
+threads = 4
+mem_gb = 8
+l3 = true
+hosts = ["desktop"]
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"
+liveness = { stall_min = 30, paths = ["run/status"] }
+est_h = 0.6
+timeout_h = 2

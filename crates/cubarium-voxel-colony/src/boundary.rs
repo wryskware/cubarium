@@ -226,8 +226,6 @@ impl ColonyParam<'_, '_> {
                 .collect()
         };
         drop(cx);
-        let changed: Vec<&(Seat, Vec<Out>)> = plans.iter().collect();
-        let _ = changed;
         // Assigned jobs are written even when the plan said nothing.
         let any = plans.iter().any(|(_, out)| !out.is_empty()) || assigned.jobs > 0;
         if !any {

@@ -156,12 +156,14 @@ impl Quick {
         let stored: f64 = self.store.and_then(|s| state.stores.get(s)).map_or(0.0, |s| s.held_items(&units));
         let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
         let rc = colony::route_counters(sim.fauna());
+        let marks = sim.colony_marks();
         let t = &self.totals;
         let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
         format!(
             "committed={} rejected={} flushes={} cells={} deferred={} max_cells={} max_chunks={} backlog={} assigned={} picked_up={} requested={} \
              stored_items={stored:.3} loose={} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} eaten={:.2e} cells_off={} \
-             graph_nodes={} graph_edges={} graph_bytes={} fields={} field_bytes={} field_builds={} evictions={} invalidations={} approaches={}",
+             graph_nodes={} graph_edges={} graph_bytes={} fields={} field_bytes={} field_builds={} evictions={} invalidations={} approaches={} \
+             marks_version={} marks_items={} marks_pending={} marks_stores={}",
             t.committed,
             t.rejected,
             t.flushes,
@@ -188,6 +190,10 @@ impl Quick {
             rc.evictions,
             rc.invalidations,
             rc.approaches,
+            marks.version,
+            marks.items.len(),
+            marks.pending.len(),
+            marks.stores.len(),
         )
     }
 
