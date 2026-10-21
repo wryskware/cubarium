@@ -55,7 +55,8 @@ impl VitalsRun {
         let c = sim.world().config();
         let ring_m = f64::from(c.width) * c.voxel_m;
         let minute = Self::minute_of(sim.world().tick());
-        let recorder = vitals::Recorder::new(config.options(), ring_m, segment, sim.fauna(), minute);
+        let mut recorder = vitals::Recorder::new(config.options(), ring_m, segment, sim.fauna(), minute);
+        recorder.set_voxel_m(c.voxel_m);
         let mut run = VitalsRun { recorder, every: every.max(1), ns: 0, peak_ns: 0 };
         let first = run.rows(sim, minute);
         run.ns += at.elapsed().as_nanos() as u64;

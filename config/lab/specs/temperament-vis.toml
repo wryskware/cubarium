@@ -1,0 +1,42 @@
+# TEMPER-VIS (design/temperament-2026-10-18.md, call 7: make it visible, lightly): three arms
+# on one commit, the dials off, as shipped (+/-40%) and at +/-80%, with each body's kin_m,
+# flee_start_m and flee_onsets in vitals/life.csv, the direct reads of what social (group pull)
+# and bold (flight distances, hunker entry) act on. The off arm is the null band and the
+# baseline every other arm's config diff is checked against.
+#
+# Read: python3 -I scripts/studies/trait-behaviour-read.py runs/lab/<job> (continuation/<arm>/s*/vitals/
+# life.csv; Spearman per score x behaviour, |rho| >= 2/sqrt(n) marked; per-arm means of kin_m
+# and flee_start_m); populations and kills as temperament-ab's read.
+name = "temperament-vis"
+kind = "ab"
+priority = -5
+config_path = "config/desktop/terrarium-wide.toml"
+expect = [
+    "fauna.founders.loftstrider.temperament.amplitude.bold",
+    "fauna.founders.loftstrider.temperament.amplitude.social",
+    "fauna.founders.loftstrider.temperament.amplitude.restless",
+    "fauna.founders.chorister.temperament.amplitude.bold",
+    "fauna.founders.frondgrazer.temperament.amplitude.restless",
+]
+expect_metric = ["asleep_frondgrazer", "asleep_loftstrider", "asleep_seedporter", "strikes"]
+seeds = "1-8"
+hours = 2
+threads = 3
+early_minute = 20
+est_h = 3
+hosts = ["desktop", "eidolon"]
+
+[arms.off]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temper-vis"
+commit = "f74be105ded2e827cd1f83953d4cfc7ec2badd1a"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temper-vis/config/studies/temperament-ab/terrarium-wide-off.toml"
+
+[arms.on40]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temper-vis"
+commit = "f74be105ded2e827cd1f83953d4cfc7ec2badd1a"
+# no config: the spec's config_path, the wide terrarium as shipped (amplitude 0.4)
+
+[arms.on80]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temper-vis"
+commit = "f74be105ded2e827cd1f83953d4cfc7ec2badd1a"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/temper-vis/config/studies/temperament-vis/terrarium-wide-80.toml"
