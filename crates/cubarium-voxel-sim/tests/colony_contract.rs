@@ -13,21 +13,17 @@
 //! - **route epoch** moves with the solid version only; **assignment** is serial, nearest by
 //!   route, ties to the lower id; **audit** equalities; **marks** versions; **feeding** bounds.
 //!
-//! The `#[ignore]`d tests at the end are defect repros (each with a DEFECT note): run them with
-//! `--run-ignored only`.
+//! The standing-body dig repro remains ignored for the dig/build implementation slice.
 //!
 //! Tiny flat dry worlds, no plants, controller-less bodies (they stand still unless a job holds
 //! an action), explicit settlement knobs where a timing matters.
 
 use bevy_ecs::prelude::{Query, Res, ResMut, Resource};
 use bevy_ecs::schedule::IntoScheduleConfigs;
+use colony::stock::Lot;
+use colony::{BioFood, BuildingKind, Carry, ColonyRequests, ColonyState, Dest, Held, Job, JobKind, LotKey, Op, OpId, Outcome, Phase, Reject, Request, SiteCell, Stock, Target};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony as colony;
-use colony::stock::Lot;
-use colony::{
-    BioFood, BuildingKind, Carry, ColonyRequests, ColonyState, Dest, Held, Job, JobKind, LotKey, Op, OpId, Outcome, Phase, Reject, Request, SiteCell, Stock,
-    Target,
-};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, SettlementConfig, StartingStores, TICK_HZ};
 use cubarium_voxel_flora::{DugParcel, Flora, FloraConfig, Taken};
 use cubarium_voxel_sim::staged::Residuals;
@@ -381,7 +377,7 @@ fn a_cancelled_fill_returns_its_supply_to_its_site_and_never_places() {
     let s = state(&sim);
     let back = s.items.get(supply).expect("the supply is loose again, under its own id");
     assert_eq!(back.stock.stock, Stock::cells(Material::Rock, 1));
-    // Where it lies is the ignored repro `defect_cancel_sets_the_supply_down_at_the_ops_site_not_the_origin`.
+    assert_eq!(state(&sim).items.get(supply).unwrap().at, lay);
     assert_eq!(colony::take_receipt(sim.fauna_mut(), op).map(|r| r.outcome), Some(Outcome::Rejected(Reject::Cancelled)));
     for _ in 0..25 {
         sim.step();
@@ -520,6 +516,7 @@ fn the_flush_writes_capped_batches_in_op_order_a_period_apart() {
         sim.step();
         let p = colony::commit_pass(sim.fauna());
         if p.flushed {
+            assert_eq!(t % period, 0);
             backlog.push(p.backlog);
         }
         for (k, c) in cells.iter().enumerate() {
@@ -695,7 +692,7 @@ fn a_save_mid_haul_with_a_pending_op_and_a_supplied_blueprint_continues_as_if_ne
     let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, cell, vec![SiteCell { cell, material: Material::Soil, need, stock: None, built: false }], 0.0).unwrap();
     let sid = colony::give_carry(sim.fauna_mut(), builder, Stock::cells(Material::Soil, 1)).unwrap();
     sim.set_colonist_job(builder, Job::haul(sid, Dest::Blueprint { building, cell }).at(Phase::Deliver, 0)).unwrap();
-    // A first dig flushes at once and starts the clock; the second waits for the next flush.
+    // Tick zero is a flush boundary; the second dig waits for the next divisible tick.
     colony::request_cell(sim.fauna_mut(), [20, TOP, 1], Material::Soil, Material::Air, None).unwrap();
     for _ in 0..4 {
         sim.step();
@@ -779,7 +776,7 @@ fn an_unreachable_target_with_a_prepared_graph_is_unreachable_not_route_not_read
             status: colony::Status::Open,
             since: 0,
             blocked: None,
-            reasons: [0; 12],
+            reasons: [0; colony::designate::Blocked::ALL.len()],
         });
     }
     for _ in 0..3 {
@@ -932,7 +929,7 @@ fn marks_version_moves_only_on_committed_change_and_a_flushed_cell_leaves_pendin
     colony::request_cell(sim.fauna_mut(), [2, TOP, 2], Material::Soil, Material::Air, None).unwrap();
     sim.step();
     let v1 = sim.colony_marks().version;
-    assert!(v1 > 0, "the first dig's spoil is drawn");
+    assert!(v1 > 0, "the first dig's pending mark is drawn");
     for _ in 0..2 {
         sim.step();
     }
@@ -971,15 +968,10 @@ fn marks_version_moves_only_on_committed_change_and_a_flushed_cell_leaves_pendin
     assert!(ghost.supplied, "supplied in the marks of the commit that supplied it");
 }
 
-// ------------------------------------------------------------------ defect repros (ignored)
+// ------------------------------------------------------------------ regression repros
 
-/// DEFECT (CONTRACT-TESTS): **`request_cell` does not wrap x**, though its doc and §2.10.1 say
-/// an op's cell is canonical with x wrapped (`canonical_cell` in `colony/lib.rs` is a no-op).
-/// A fill of `[x + width, y, z]` while `[x, y, z]` has a pending op is not refused `CellBusy`:
-/// it is queued as a second op on the same physical cell and refused `OutOfRange` at the flush.
 #[test]
-#[ignore = "DEFECT: request_cell does not wrap x; an alias of a pending cell escapes CellBusy"]
-fn defect_a_wrapped_alias_of_a_pending_cell_is_cell_busy() {
+fn a_wrapped_alias_of_a_pending_cell_is_cell_busy() {
     let (mut sim, _) = colony_sim(32, &[], knobs(10, 20), ScheduleMode::Static);
     sim.step();
     colony::request_cell(sim.fauna_mut(), [9, TOP, 4], Material::Soil, Material::Air, None).unwrap();
@@ -987,14 +979,8 @@ fn defect_a_wrapped_alias_of_a_pending_cell_is_cell_busy() {
     assert_eq!(colony::take_receipt(sim.fauna_mut(), alias).map(|r| r.outcome), Some(Outcome::Rejected(Reject::CellBusy)), "the same cell, x wrapped");
 }
 
-/// DEFECT (CONTRACT-TESTS): **the dev op `cancel` sets a job-less op's stock down at the world's
-/// origin** (`colony/lib.rs` `cancel`: with no colonist entity the returned carry is put loose at
-/// `[0, 0, 0]`), not at the op's site (§2.10.2: "loose at the op's site"). The quick's fills and
-/// any tool cancel go through it. Same assertion as the non-ignored cancel test's site check,
-/// kept here as the minimal repro.
 #[test]
-#[ignore = "DEFECT: cancel() puts a job-less op's stock at the origin, not the op's site"]
-fn defect_cancel_sets_the_supply_down_at_the_ops_site_not_the_origin() {
+fn cancel_sets_the_supply_down_at_the_ops_site_not_the_origin() {
     let (mut sim, _) = colony_sim(32, &[], knobs(10, 20), ScheduleMode::Static);
     sim.step();
     let lay = ground(5, 5);
@@ -1028,18 +1014,8 @@ fn defect_a_dig_under_a_standing_colonist_does_not_remove_it() {
     assert!(sim.fauna().view().animal(ids[0]).is_some(), "the colonist still stands (removed count {removed})");
 }
 
-/// DEFECT (CONTRACT-TESTS; the quick's minutes 4–9: `assigned` and `picked_up` +10 a minute,
-/// `stored_items` flat): **haul thrash.** The assignment pass checks only that the item is
-/// reachable and that some store has room (`store_for` picks the nearest by straight-line
-/// distance, never by route), so a haul whose store cannot be reached is handed out; `Deliver`
-/// stays `Blocked`, after `blocked_after_s` it sets the load down (a committed `SetDown`), the
-/// item is loose and unclaimed again, and the next pass hands the same haul out again, forever.
-/// Here the store stands inside a walled box no walker gets into; over five blocked periods the item should
-/// be picked up at most once (the plan's §2.3.2: the nearest work "it can reach"; §2.3.6 shows
-/// the reason instead).
 #[test]
-#[ignore = "DEFECT: a haul to an unreachable store is re-assigned and re-picked every blocked_after_s"]
-fn defect_a_haul_to_an_unreachable_store_is_not_picked_up_over_and_over() {
+fn a_haul_to_an_unreachable_store_is_not_picked_up_over_and_over() {
     let blocked = 20u64;
     let settlement = SettlementConfig { blocked_after_s: blocked as f64 / f64::from(TICK_HZ), ..SettlementConfig::default() };
     let (mut sim, _) = colony_sim(32, &[(6, 6)], settlement, ScheduleMode::Static);
@@ -1055,4 +1031,131 @@ fn defect_a_haul_to_an_unreachable_store_is_not_picked_up_over_and_over() {
     }
     assert_eq!(stored(&sim), 0.0, "fixture: the store {store} is never reached");
     assert!(picked <= 1 && assigned <= 1, "picked up {picked} times, assigned {assigned} times");
+}
+
+#[test]
+fn a_first_flush_after_idle_waits_for_a_divisible_tick() {
+    let period = 7;
+    let (mut sim, _) = colony_sim(32, &[], knobs(period, 20), ScheduleMode::Static);
+    for _ in 0..3 {
+        sim.step();
+    }
+    let cell = [9, TOP, 4];
+    let op = colony::request_cell(sim.fauna_mut(), [cell[0] + 64, cell[1], cell[2]], Material::Soil, Material::Air, None).unwrap();
+    while sim.world().tick() < period {
+        sim.step();
+        assert!(!colony::commit_pass(sim.fauna()).flushed);
+        assert_eq!(material(&sim, cell), Material::Soil);
+    }
+    sim.step();
+    let receipt = colony::take_receipt(sim.fauna_mut(), op).unwrap();
+    assert_eq!(receipt.tick, period);
+    assert!(matches!(receipt.outcome, Outcome::Committed(_)));
+    assert_eq!(material(&sim, cell), Material::Air);
+    let bad = colony::request_cell(sim.fauna_mut(), [41, 6, 4], Material::Air, Material::Air, None).unwrap();
+    for _ in 0..period {
+        sim.step();
+    }
+    assert_eq!(colony::take_receipt(sim.fauna_mut(), bad).unwrap().outcome, Outcome::Rejected(Reject::OutOfRange));
+}
+
+#[test]
+fn haul_destination_uses_route_distance_instead_of_straight_distance() {
+    let (mut sim, ids) = colony_sim(64, &[(8, 2)], knobs(10, 20), ScheduleMode::Static);
+    for z in 0..10 {
+        for y in TOP + 1..=TOP + 3 {
+            sim.world_mut().apply(WorldCommand::SetMaterial { x: 12, y, z, material: Material::Rock });
+        }
+    }
+    let detour = colony::place_store(sim.fauna_mut(), ground(14, 2), VOXEL_M, 1000.0).unwrap();
+    let direct = colony::place_store(sim.fauna_mut(), ground(4, 8), VOXEL_M, 1000.0).unwrap();
+    colony::place_item(sim.fauna_mut(), bio(BioFood::Wood, 2.0, 0.0, 0.0), ground(8, 2)).unwrap();
+    sim.step();
+    assert_eq!(job(&sim, ids[0]).dest, Some(Dest::Store(direct)), "the nearer store {detour} needs a longer route round the wall");
+}
+
+#[test]
+fn a_failed_haul_destination_retries_when_stores_or_the_route_epoch_change() {
+    for new_store in [false, true] {
+        let (mut sim, ids) = colony_sim(32, &[(6, 6)], knobs(10, 20), ScheduleMode::Static);
+        walled_box(&mut sim, 18, 6);
+        let closed = colony::place_store(sim.fauna_mut(), ground(18, 6), VOXEL_M, 1000.0).unwrap();
+        let item = colony::place_item(sim.fauna_mut(), bio(BioFood::Wood, 2.0, 0.0, 0.0), ground(8, 6)).unwrap();
+        sim.step();
+        assert_eq!(job(&sim, ids[0]).kind, JobKind::Idle);
+        assert_eq!(state(&sim).haul_blocked.get(&item), Some(&colony::designate::Blocked::NoReachableStore));
+        assert!(sim.colony_marks().designations.iter().any(|d| d.id == item && d.blocked.as_deref() == Some("no_reachable_store")));
+        let builds = colony::route_counters(sim.fauna()).field_builds;
+        sim.step();
+        assert_eq!(colony::route_counters(sim.fauna()).field_builds, builds, "a failed destination stays cached");
+        let dest = if new_store {
+            colony::place_store(sim.fauna_mut(), ground(4, 6), VOXEL_M, 1000.0).unwrap()
+        } else {
+            for z in 3..=9 {
+                for y in TOP + 1..=TOP + 3 {
+                    sim.world_mut().apply(WorldCommand::SetMaterial { x: 15, y, z, material: Material::Air });
+                }
+            }
+            closed
+        };
+        sim.step();
+        assert_eq!(job(&sim, ids[0]).dest, Some(Dest::Store(dest)));
+        assert!(!state(&sim).haul_blocked.contains_key(&item));
+    }
+}
+
+#[test]
+fn a_brief_block_on_an_old_haul_keeps_the_load_and_unblocking_resets_the_timer() {
+    let blocked = 4;
+    let settlement = SettlementConfig { blocked_after_s: blocked as f64 / f64::from(TICK_HZ), ..knobs(10, 20) };
+    let (mut sim, ids) = colony_sim(32, &[(6, 6)], settlement, ScheduleMode::Static);
+    walled_box(&mut sim, 18, 6);
+    let store = colony::place_store(sim.fauna_mut(), ground(18, 6), VOXEL_M, 1000.0).unwrap();
+    for _ in 0..12 {
+        sim.step();
+    }
+    let item = colony::give_carry(sim.fauna_mut(), ids[0], bio(BioFood::Wood, 2.0, 0.0, 0.0)).unwrap();
+    sim.set_colonist_job(ids[0], Job::haul(item, Dest::Store(store)).at(Phase::Deliver, 0)).unwrap();
+    {
+        let ecs = sim.fauna_mut().ecs_mut();
+        for mut job in ecs.query::<&mut Job>().iter_mut(ecs) {
+            job.since = 0;
+        }
+    }
+    let start = sim.world().tick();
+    sim.step();
+    assert_eq!(job(&sim, ids[0]).blocked_since, Some(start));
+    assert!(job(&sim, ids[0]).op.is_none());
+    assert!(carry(&sim, ids[0]).is_some(), "phase age must not trigger a set-down");
+    state_mut(&mut sim).stores.get_mut(store).unwrap().at = ground(2, 6);
+    sim.step();
+    assert_eq!(job(&sim, ids[0]).blocked_since, None);
+    assert_eq!(job(&sim, ids[0]).blocked, None);
+    state_mut(&mut sim).stores.get_mut(store).unwrap().at = ground(18, 6);
+    let restart = sim.world().tick();
+    sim.step();
+    assert_eq!(job(&sim, ids[0]).blocked_since, Some(restart));
+    assert!(carry(&sim, ids[0]).is_some());
+    for _ in 0..blocked + 2 {
+        sim.step();
+    }
+    assert!(carry(&sim, ids[0]).is_none(), "a continuous long block eventually sets down");
+}
+
+#[test]
+fn building_and_job_cells_wrap_before_indexing_or_lookup() {
+    let (mut sim, ids) = colony_sim(32, &[(8, 6)], knobs(10, 20), ScheduleMode::Static);
+    let cell = [8, TOP + 1, 6];
+    let alias = [cell[0] + 32, cell[1], cell[2]];
+    let make_cell = |cell| SiteCell { cell, material: Material::Rock, need: Some((LotKey::Cells(Material::Rock as u8), 1.0)), stock: None, built: false };
+    assert!(colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, alias, vec![make_cell(cell), make_cell(alias)], 0.0).is_err());
+    let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, alias, vec![make_cell(alias)], 0.0).unwrap();
+    let b = state(&sim).buildings.get(building).unwrap().clone();
+    assert_eq!(b.origin, cell);
+    assert_eq!(b.cells[0].cell, cell);
+    let item = colony::give_carry(sim.fauna_mut(), ids[0], Stock::cells(Material::Rock, 1)).unwrap();
+    sim.set_colonist_job(ids[0], Job::haul(item, Dest::Blueprint { building, cell: alias }).at(Phase::Deliver, 0)).unwrap();
+    sim.step();
+    assert!(state(&sim).buildings.get(building).unwrap().cells[0].stock.is_some());
+    assert!(colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, [8, 6, 6], Vec::new(), 0.0).is_err());
 }

@@ -19,12 +19,12 @@ use std::collections::BTreeMap;
 use cubarium_voxel_fauna::Founder;
 use serde::{Deserialize, Serialize};
 
+use crate::ColonyState;
 use crate::boundary::{Ctx, Seat};
 use crate::designate::{Blocked, DesignationKind, Status};
 use crate::jobs::{Dest, Job, JobKind, Phase};
 use crate::route::{Goal, GoalKey, RouteCache};
 use crate::stock::{Cell, StockId};
-use crate::ColonyState;
 
 /// What a job can claim, so two colonists never take the same target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -103,23 +103,6 @@ pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, units: &cuba
     s.capacity - s.held_items(units) - state.reservations.inbound(store, by)
 }
 
-/// The store a haul of `items` item units goes to: the nearest (horizontal, wrapped) with room,
-/// ties by id. `None` when no store has room.
-fn store_for(f: &Ctx<'_>, state: &ColonyState, at: [f64; 3], items: f64, by: u64) -> Option<u64> {
-    let units = &f.knobs.units;
-    state
-        .stores
-        .0
-        .iter()
-        .filter(|s| store_room(state, s.id, Some(by), units) + 1e-12 >= items)
-        .map(|s| {
-            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
-            (dx.hypot(dz), s.id)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(_, id)| id)
-}
-
 /// A candidate's job and goal.
 struct Candidate {
     /// Its tie-break id (designation or item).
@@ -144,6 +127,8 @@ pub struct Assigned {
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
     let mut out = Assigned::default();
+    state.haul_blocked.retain(|id, _| state.items.get(*id).is_some());
+    routes.retain_hauls(&state.items);
     let idle: Vec<usize> = (0..seats.len()).filter(|&k| seats[k].job.kind == JobKind::Idle).collect();
     if idle.is_empty() {
         return out;
@@ -180,7 +165,9 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         };
         out.searched += 1;
         let field = epoch.graph.distances(from, f.knobs.work_search_steps);
-        let mut cands = candidates(f, state, seat, w, d);
+        let mut cands = candidates(f, state, routes, &field, seat, w, d);
+        let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
+        for why in failures { note(state, why); }
         cands.retain(|c| !busy.contains(&c.claim));
         cands.sort_by_key(|c| c.id);
         let mut best: Option<(u32, u64, usize)> = None;
@@ -238,7 +225,7 @@ fn note(state: &mut ColonyState, why: Blocked) {
 
 /// The work seat `seat` could take now: hauls of unclaimed loose items to a store with room,
 /// and the open designations near it whose kind is ready.
-fn candidates(f: &Ctx<'_>, state: &mut ColonyState, seat: &Seat, w: u32, d: u32) -> Vec<Candidate> {
+fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, w: u32, d: u32) -> Vec<Candidate> {
     let mut out = Vec::new();
     let reach = f.knobs.reach_m;
     if JobKind::Haul.ready() && seat.carry.load.is_none() {
@@ -247,11 +234,31 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, seat: &Seat, w: u32, d: u32)
                 continue;
             }
             let items = item.stock.stock.items(&f.knobs.units);
-            let dest = match item.stock.stock.item() {
-                crate::stock::Item::Spoil => None,
-                _ => store_for(f, state, item.at, items, seat.id).map(Dest::Store),
+            if item.stock.stock.item() == crate::stock::Item::Spoil {
+                continue;
+            }
+            let Some(founder) = seat.body.founder else {
+                continue;
             };
-            let Some(dest) = dest else { continue };
+            let goal = Goal { key: GoalKey::Item(item.stock.id), at: item.at, reach_m: reach };
+            let dest = match routes.resolve(founder, &goal, f.ring_m) {
+                None => Err(Blocked::OutOfReach),
+                Some(source) if routes.epoch(founder).and_then(|e| e.graph.face(source)).is_none_or(|node| !field.contains_key(&node)) => Err(Blocked::Unreachable),
+                Some(source) => {
+                    let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
+                    routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize)
+                }
+            };
+            let dest = match dest {
+                Ok(store) => {
+                    state.haul_blocked.remove(&item.stock.id);
+                    Dest::Store(store)
+                }
+                Err(why) => {
+                    state.haul_blocked.insert(item.stock.id, why);
+                    continue;
+                }
+            };
             let reservation = match dest {
                 Dest::Store(s) => Reservation { qty: item.stock.stock.qty(), store: Some(s), room: items },
                 _ => Reservation::default(),

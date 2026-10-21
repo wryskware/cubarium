@@ -244,6 +244,11 @@ impl ColonyParam<'_, '_> {
                 if *job != seat.job {
                     *job = seat.job;
                 }
+                // An unblocked plan ends the continuous blocked interval, including a yield.
+                if !outs.iter().any(|o| matches!(o, Out::Block(_))) {
+                    job.blocked = None;
+                    job.blocked_since = None;
+                }
                 for out in outs {
                     match out {
                         Out::Hold(held) => {
@@ -267,7 +272,7 @@ impl ColonyParam<'_, '_> {
                         }
                         Out::Request(r) => {
                             let p = lane.body(seat.id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]).unwrap_or([0.0; 3]);
-                            let id = crate::request(state, requests, &mut carry, Some((seat.id, job.generation)), r, p, tick);
+                            let id = crate::request(state, requests, &mut carry, Some((seat.id, job.generation)), r, world.config().width, p, tick);
                             job.op = Some(id);
                             pass.requested += 1;
                         }
@@ -288,7 +293,10 @@ impl ColonyParam<'_, '_> {
                             }
                             *job = Job::idle().with_generation(job.generation.wrapping_add(1));
                         }
-                        Out::Block(why) => job.blocked = Some(why),
+                        Out::Block(why) => {
+                            job.blocked = Some(why);
+                            job.blocked_since.get_or_insert(tick);
+                        }
                         Out::Yield => match job.yielded {
                             None => job.yielded = Some(Yield { since: tick, released: false }),
                             Some(y) if !y.released && tick.saturating_sub(y.since) >= SettlementConfig::ticks(knobs.yield_hold_s, cubarium_voxel_fauna::TICK_HZ) => {

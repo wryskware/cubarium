@@ -89,6 +89,7 @@ pub enum Blocked {
     NoColonistFree,
     ClaimedByAnother,
     NoStoreRoom,
+    NoReachableStore,
     MissingMaterials,
     TargetGone,
     /// No approach face within reach.
@@ -104,12 +105,13 @@ pub enum Blocked {
 }
 
 impl Blocked {
-    pub const ALL: [Blocked; 12] = [
+    pub const ALL: [Blocked; 13] = [
         Blocked::Unreachable,
         Blocked::RouteNotReady,
         Blocked::NoColonistFree,
         Blocked::ClaimedByAnother,
         Blocked::NoStoreRoom,
+        Blocked::NoReachableStore,
         Blocked::MissingMaterials,
         Blocked::TargetGone,
         Blocked::OutOfReach,
@@ -126,6 +128,7 @@ impl Blocked {
             Blocked::NoColonistFree => "no_colonist_free",
             Blocked::ClaimedByAnother => "claimed_by_another",
             Blocked::NoStoreRoom => "no_store_room",
+            Blocked::NoReachableStore => "no_reachable_store",
             Blocked::MissingMaterials => "missing_materials",
             Blocked::TargetGone => "target_gone",
             Blocked::OutOfReach => "out_of_reach",
@@ -149,7 +152,7 @@ pub struct Designation {
     /// The most common reason nobody took it, once nobody has for `blocked_after_s`.
     pub blocked: Option<Blocked>,
     /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order.
-    pub reasons: [u32; 12],
+    pub reasons: [u32; 13],
 }
 
 /// **The designations**, sorted by id (resource; saved), and the per-chunk index (derived).

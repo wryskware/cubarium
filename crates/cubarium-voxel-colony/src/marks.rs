@@ -17,10 +17,10 @@ use bevy_ecs::prelude::Resource;
 use bevy_ecs::world::World as EcsWorld;
 use serde::{Deserialize, Serialize};
 
+use crate::ColonyState;
 use crate::buildings::BuildingKind;
 use crate::designate::Status;
 use crate::stock::{Cell, Item};
-use crate::ColonyState;
 
 /// One designation's mark: its kind, status and cells (a stand's or a face's site as its cell).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,7 +104,7 @@ pub struct PublishedMarks(pub Arc<ColonyMarks>);
 pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m: f64) -> ColonyMarks {
     let _ = voxel_m;
     let site_cell = |s: &cubarium_voxel_flora::Site| [s.x, s.y, s.z];
-    let designations = state
+    let mut designations: Vec<DesignationMark> = state
         .designations
         .list
         .iter()
@@ -125,6 +125,14 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
             DesignationMark { id: d.id, kind: d.kind.name().into(), status: status.into(), cells, blocked: d.blocked.map(|b| b.name().into()) }
         })
         .collect();
+    designations.extend(state.haul_blocked.iter().map(|(&id, why)| DesignationMark {
+        id,
+        kind: "haul".into(),
+        status: "open".into(),
+        cells: Vec::new(),
+        blocked: Some(why.name().into()),
+    }));
+    designations.sort_by_key(|d| d.id);
     let mut ghosts = Vec::new();
     let mut stores = Vec::new();
     let mut workbenches = Vec::new();

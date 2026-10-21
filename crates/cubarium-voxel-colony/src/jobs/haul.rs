@@ -59,7 +59,7 @@ pub(crate) fn dest_goal(f: &Frozen<'_>, dest: Dest) -> Option<Goal> {
 pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let job = me.job;
     let reach = f.knobs.reach_m;
-    let blocked_too_long = || f.tick.saturating_sub(job.since) > SettlementConfig::ticks(f.knobs.blocked_after_s, TICK_HZ);
+    let blocked_too_long = || job.blocked_since.is_some_and(|since| f.tick.saturating_sub(since) > SettlementConfig::ticks(f.knobs.blocked_after_s, TICK_HZ));
     match job.phase {
         Phase::Travel => {
             let Some(Target::Item(id)) = job.target else {

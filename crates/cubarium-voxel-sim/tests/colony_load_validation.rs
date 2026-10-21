@@ -17,8 +17,8 @@ use cubarium_voxel_colony::{
     BioFood, Building, BuildingKind, Buildings, Carry, Colonist, ColonyIds, ColonyLedger, ColonyState, Held, Items, Job, LooseItem, Needs, PLACEHOLDER_COLONY,
     Reservation, SAVE_NAME, Stock, Store, Stores, Target, colonist, colonists,
 };
-use cubarium_voxel_flora::Taken;
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
+use cubarium_voxel_flora::Taken;
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::{Sim, SimConfig, saved};
 
@@ -108,6 +108,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         queue: Vec::new(),
         next_flush_tick: 0,
         ledger: ColonyLedger::default(),
+        haul_blocked: Default::default(),
     }
 }
 
