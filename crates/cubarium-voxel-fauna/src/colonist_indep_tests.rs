@@ -330,15 +330,7 @@ fn a_colonist_takes_no_fruit_beyond_its_reach() {
 /// it; a colonist stands against the wall's far face. With the wall cut away, from the same spot, its hands reach the crown's edge cells
 /// and it picks (the case can tell); with the wall there, those cells are inside rock and it
 /// picks nothing.
-///
-/// DEFECT (COLONIST-BODY-TESTS, 2026-10-21): it picks the whole crop through the rock. The
-/// hand reach (`glider::glider_fruit_in_reach`'s hand-picker branch) is
-/// `flight::fruit_in_reach`: a straight-line box distance from the body's middle to each
-/// foliage cell of a fruiting crown, with no test of the terrain between or of the cell
-/// being in rock. The plants grow the crown's disc into the wall's columns, so a colonist
-/// against the wall's far face is within reach of cells inside it. Run by name to see it.
 #[test]
-#[ignore = "DEFECT: hand reach picks fruit through rock (see the note)"]
 fn a_colonist_does_not_pick_fruit_through_rock() {
     // The crown's east span, read off an unwalled stand of the same kind (the wall's width).
     let span = {
@@ -371,6 +363,94 @@ fn a_colonist_does_not_pick_fruit_through_rock() {
     };
     assert!(pick(false) > 0.0, "fixture: without the wall it reaches the crown from there");
     assert_eq!(pick(true), 0.0, "with rock {span} cells thick between, it picks nothing out of it");
+}
+
+/// A perched seedporter uses the same blocked reach, with an open-wall control.
+#[test]
+fn a_seedporter_perched_behind_rock_takes_no_fruit() {
+    // The crown's east span, read off an unwalled stand of the same kind (the wall's width).
+    let span = {
+        let mut world = noon_plain(24);
+        let mut flora = Flora::new(fruit_flora());
+        let site = fruiting(&mut flora, &mut world, 8, 4, 60);
+        let h = hands(&Fauna::new(FaunaConfig::default())).2;
+        crown_east_span_and_dy(&flora, site, SURFACE_M + 0.5 * h).0
+    };
+    assert!(
+        span >= 1,
+        "fixture: a crown wider than its trunk's column (span {span})"
+    );
+    let pick = |wall: bool| {
+        let mut world = noon_plain(24);
+        // The wall stands first; the stand is seeded and grows beside it, by the plants' rules.
+        if wall {
+            for z in 0..8 {
+                for x in 9..=8 + span {
+                    for y in SURFACE_Y + 1..=SURFACE_Y + 12 {
+                        world.apply(WorldCommand::SetMaterial {
+                            x,
+                            y,
+                            z,
+                            material: Material::Rock,
+                        });
+                    }
+                }
+            }
+        }
+        let mut flora = Flora::new(fruit_flora());
+        let site = fruiting(&mut flora, &mut world, 8, 4, 60);
+        let mut config = FaunaConfig::default();
+        config.founders[SP.index()].active = Activity::Always;
+        let mut fauna = Fauna::new(config);
+        let phys = *fauna.config.founder(SP);
+        let g = phys.body_at(phys.core.body_max);
+        let r = g.footprint_radius();
+        let far_face = (f64::from(site.x) + 1.0 + span as f64) * V;
+        let id = introduce(&mut fauna, &world, SP, HUNGRY);
+        let cell = flora
+            .view()
+            .layers_at(site)
+            .find(|l| l.foliage_index.is_some())
+            .unwrap()
+            .cell;
+        {
+            let mut a = fauna.body_mut(id);
+            a.pose = Pose {
+                x: far_face + r + 1e-3,
+                z: (f64::from(site.z) + 0.5) * V,
+                y_m: (cell + 1) as f64 * V,
+                heading_rad: EAST,
+            };
+            a.mobility.mode = crate::MobilityMode::Perched;
+            a.mobility.falling = false;
+            a.mobility.perch = Some(crate::Perch {
+                kind: crate::PerchKind::CrownTop,
+                anchor: crate::PerchAnchor::Stand { site, layer: 0 },
+            });
+        }
+        assert!(fauna.set_controller(
+            id,
+            Box::new(Scripted::new(vec![Actions {
+                forward: 0.0,
+                turn: 0.0,
+                feed: 1.0
+            }]))
+        ));
+        let before = stand_fruit(&flora, site);
+        for _ in 0..60 {
+            fauna.step_with(&world, &mut flora, 1);
+        }
+        before - stand_fruit(&flora, site)
+    };
+    assert!(
+        pick(false) > 0.0,
+        "fixture: without the wall it reaches the crown from there"
+    );
+    assert_eq!(
+        pick(true),
+        0.0,
+        "with rock {span} cells thick between, it picks nothing out of it"
+    );
 }
 
 /// **One crown, two eaters, one tick**: a colonist at the crown's edge and a seedporter
