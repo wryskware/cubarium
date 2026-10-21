@@ -1764,7 +1764,7 @@ impl PipeFlow {
 }
 
 /// The pipes' numbers from the world's config, in the rule's units.
-fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParams {
+pub(crate) fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParams {
     cubarium_rules::water::pipes::PipeParams {
         voxel_m: c.voxel_m,
         manning: [c.pipes.manning_rock, c.pipes.manning_soil],

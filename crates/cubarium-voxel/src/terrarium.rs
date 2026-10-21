@@ -32,10 +32,11 @@
 //! pool on a high plateau, the one whose course scores best — how far it falls, how much
 //! of it the camera sees, its waterfalls, how far round the ring it runs — and follows a
 //! channel cut down to the lake. It is groundwater, the aquifer coming up at the spring,
-//! so the weather keeps its own water. The **creek** is cut wide enough to carry it
-//! ([`channel_capacity_m3_per_s`]: in this water a channel carries by its width, not its
-//! depth), with banks standing over the downpour's backwater — raised as a levee where the
-//! ground beside falls away — and a **plunge pool** under a high fall. An **overflow**
+//! so the weather keeps its own water. The **creek** is cut wide enough to carry it with the
+//! water at its banks' top ([`channel_capacity_m3_per_s`]: the virtual pipes' steady law,
+//! Manning's over the bed's roughness, so a channel carries by its depth and slope as well as
+//! its width), its banks raised as a levee where the ground beside falls away, and a **plunge
+//! pool** under a high fall. An **overflow**
 //! leaves the pool (or the head of the creek's flattest stretch) over a sill and runs its
 //! own low line to the lake: dry at base flow, running when a downpour swells the creek
 //! (CREEK, 2026-10-19). The finish applies the
@@ -54,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use crate::generate::{Budget, Heightfield, LakeDatum, repair_isolated};
 use crate::noise::{ring_cells, ring_noise, smoothstep};
 use crate::recipe::{Erosion, Water};
+use cubarium_rules::water::pipes;
 use crate::{Config, Material, World};
 
 /// What a terrarium is built from, in metres unless said otherwise. Ranges are
@@ -235,15 +237,16 @@ pub struct Terrarium {
     /// ground it runs, graded into the worn heightfield with even banks.
     pub stream_width_m: f64,
     pub stream_depth_m: f64,
-    /// **The creek sized from its flow** (CREEK, 2026-10-19). A channel in this world's water
-    /// carries, per column of its width, what one face passes a substep: `FLOW_PER_SUBSTEP`
-    /// times the surface's fall per column, however deep the water stands
-    /// ([`channel_capacity_m3_per_s`]), so its width is what carries a flow, and its depth
-    /// only the backwater above a flat stretch. The flood bed is sized to carry the stream at
-    /// `1 + storm_stream_gain · creek_flood_share` of its base rate (the downpour swell, the
-    /// rest left to the overflow), over the flattest `creek_slope_window_m` of its course,
-    /// never assuming a slope under `creek_slope_floor` voxels per column, `stream_width_m`
-    /// at the least and `creek_width_max_m` at the most.
+    /// **The creek sized from its flow** (CREEK, 2026-10-19; under the pipes, CREEK-PIPES
+    /// 2026-10-21). A channel in this world's water carries, per column of its width, the
+    /// virtual pipes' steady discharge: Manning's `h^(5/3) √S / n` over the bed's roughness,
+    /// held back by the momentum damping where it is deep ([`channel_capacity_m3_per_s`]). The
+    /// flood bed is sized to carry the stream at `1 + storm_stream_gain · creek_flood_share` of
+    /// its base rate (the downpour swell, the rest left to the overflow) with the water at its
+    /// banks' top (`creek_freeboard_m` over the thalweg, so `creek_freeboard_m −
+    /// creek_thalweg_m` over the flood bed's edge), over the flattest `creek_slope_window_m` of
+    /// its course, never assuming a slope under `creek_slope_floor` voxels per column,
+    /// `stream_width_m` at the least and `creek_width_max_m` at the most.
     pub creek_flood_share: f64,
     pub creek_slope_window_m: f64,
     pub creek_slope_floor: f64,
@@ -273,8 +276,9 @@ pub struct Terrarium {
     /// `overflow_clear_m` from the creek and pays `overflow_near_cost` per column nearer.
     /// `overflow = false` cuts none.
     pub overflow: bool,
-    /// Extra metres above the capacity-law design-flood surface before spilling, rounded
-    /// upward to the next voxel boundary. Zero uses the design flood alone.
+    /// Extra metres above the design flood's surface at the inlet (worked up from the lake by
+    /// the pipes' steady law) before spilling, rounded upward to the next voxel boundary. Zero
+    /// uses the design flood alone.
     #[serde(alias = "overflow_sill_m")]
     pub overflow_margin_m: f64,
     pub overflow_inlet_share: [f64; 2],
@@ -2404,24 +2408,29 @@ fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
     best.map(|c| c.path)
 }
 
-/// **What a channel carries** in this world's water, m³/s: `width` columns of water whose
-/// surface falls `slope` voxels per column, at `substeps` exchange substeps a tick.
+/// **What a channel carries** under the virtual pipes, m³/s: `width` columns of water standing
+/// `depth_m` deep on a bed of `bed` (soil, or anything else: rock) that falls `slope` voxels
+/// per column, in steady uniform flow.
 ///
-/// The exchange moves `FLOW_PER_SUBSTEP` of a head difference across a face each substep,
-/// and a stack of water sends across one face what its best single row would (package P),
-/// so a column passes the same downstream however deep it stands: a channel's capacity is
-/// its **width** times its surface slope, and depth buys only the backwater a flat stretch
-/// needs before it carries. This is the live tick's (`water_every` 1): a coarse training
-/// world exchanges once in `water_every` ticks and carries that much less.
-pub fn channel_capacity_m3_per_s(width: f64, slope: f64, voxel_m: f64, substeps: u32) -> f64 {
-    let per_second = f64::from(substeps.max(1)) * f64::from(crate::TICK_HZ);
-    width * cubarium_rules::water::FLOW_PER_SUBSTEP * slope * per_second * voxel_m.powi(3)
+/// Every face across the flow carries the pipes' steady discharge per metre of face
+/// ([`cubarium_rules::water::pipes::steady`]): Manning's `h^(5/3) √S / n` over the depth that
+/// conducts (the water over its retention), held back by the momentum damping where the water
+/// is deep, with `n`, the retention, the damping and the held film all the world's
+/// (`Config::pipes`, `film_retention_*_m`, `film_hold_m`). So a channel carries by its depth
+/// as well as its width and slope: twice the depth carries more than twice the flow (2^(5/3),
+/// some three times, where friction alone holds it).
+/// One column of width is one face, `voxel_m` across. No substep or water fidelity enters it.
+pub fn channel_capacity_m3_per_s(width: f64, slope: f64, depth_m: f64, bed: Material, c: &Config) -> f64 {
+    let p = crate::water::pipe_params(c);
+    let m = usize::from(bed == Material::Soil);
+    let conducting = depth_m - p.retain[m] * c.voxel_m;
+    width * c.voxel_m * cubarium_rules::water::pipes::steady(conducting, slope, p.manning[m], &p)
 }
 
-/// The columns of width that carry `flow_m3_per_s` down a surface falling `slope` voxels
-/// per column: [`channel_capacity_m3_per_s`] turned round.
-pub fn channel_width_for(flow_m3_per_s: f64, slope: f64, voxel_m: f64, substeps: u32) -> f64 {
-    flow_m3_per_s / channel_capacity_m3_per_s(1.0, slope.max(1e-6), voxel_m, substeps)
+/// The columns of width that carry `flow_m3_per_s` at `depth_m` down a bed falling `slope`
+/// voxels per column: [`channel_capacity_m3_per_s`] turned round (it is linear in width).
+pub fn channel_width_for(flow_m3_per_s: f64, slope: f64, depth_m: f64, bed: Material, c: &Config) -> f64 {
+    flow_m3_per_s / channel_capacity_m3_per_s(1.0, slope.max(1e-6), depth_m, bed, c).max(1e-12)
 }
 
 /// The flattest fall of the bed along `course` over any `window` columns, voxels per column,
@@ -2452,14 +2461,16 @@ fn flattest_slope(b: &Build, top: &[f64], course: &[(i64, i32)], window: usize) 
 
 /// Half the creek's flood bed, columns: wide enough to carry the stream's design flow
 /// ([`Terrarium::creek_flood_share`] of the downpour swell over its base rate) down its
-/// flattest stretch, between `stream_width_m` and `creek_width_max_m`.
+/// flattest stretch with the water at the banks' top ([`Section::bankfull`]), over the soil
+/// the finish lays on every open floor, between `stream_width_m` and `creek_width_max_m`.
 fn creek_half(b: &mut Build, top: &[f64], course: &[(i64, i32)]) -> f64 {
     let vm = b.c.voxel_m;
     let window = (b.t.creek_slope_window_m / vm).round().max(1.0) as usize;
     let slope = flattest_slope(b, top, course, window).max(b.t.creek_slope_floor);
     b.report.creek_slope = slope;
     let design = creek_design_flow(b);
-    let width = channel_width_for(design, slope, vm, b.c.water_substeps);
+    let bankfull = Section::creek(b, 1.0).bankfull() * vm;
+    let width = channel_width_for(design, slope, bankfull, Material::Soil, b.c);
     let (lo, hi) = (b.t.stream_width_m / vm, (b.t.creek_width_max_m / vm).max(b.t.stream_width_m / vm));
     (width.clamp(lo, hi) / 2.0).max(1.0)
 }
@@ -2470,23 +2481,67 @@ fn creek_design_flow(b: &Build) -> f64 {
         * (1.0 + b.c.climate.storm_stream_gain * b.t.creek_flood_share)
 }
 
-/// Work upstream from the downstream control: each reach needs Q / (width * exchange)
-/// voxels of surface fall per column. On a flat this accumulates backwater; at a fall
-/// the bed's first open row controls instead. A plunge bowl is controlled by its outlet
-/// further downstream, not by the channel pass's incoming bed. The sill opens above this surface
-/// plus the optional margin, so a whole-voxel sill cannot open below the design flood.
-fn flood_sill(b: &Build, course: &[(i64, i32)], inlet: usize, width: f64, bed: impl Fn(usize) -> f64) -> i32 {
-    let slope = creek_design_flow(b) / channel_capacity_m3_per_s(width, 1.0, b.c.voxel_m, b.c.water_substeps);
-    let mut surface = b.water_y as f64;
+/// The design flood's surface at the inlet, as the row the overflow's sill tops out at.
+///
+/// Work upstream from the lake, face by face, with the pipes' own steady law
+/// ([`cubarium_rules::water::pipes::steady`]): each reach's surface is the one at which its
+/// `width` faces carry the design flow ([`creek_design_flow`]) to the reach below, over the
+/// face's sill (the higher of the two floors), with the slope from the two surfaces and the
+/// depth over the sill. At a fall the reach below stands under the sill, so the surface is the
+/// brink's; on a flat each reach stands a little over the next, the backwater; out of a plunge
+/// bowl (`bed` gives its outlet's floor, or a deeper one) the water rises over the outlet's
+/// sill. `bed(k)` is the top solid row under the course at `k` and `bed_mat` its material. The
+/// sill opens above this surface plus the optional margin, rounded up to the next whole voxel,
+/// so a whole-voxel sill cannot open below the design flood.
+fn flood_sill(b: &Build, course: &[(i64, i32)], inlet: usize, width: f64, bed_mat: Material, bed: impl Fn(usize) -> f64) -> i32 {
+    let p = crate::water::pipe_params(b.c);
+    let m = usize::from(bed_mat == Material::Soil);
+    let (n, retain, vm) = (p.manning[m], p.retain[m], b.c.voxel_m);
+    // The design flow per metre of face.
+    let q = creek_design_flow(b) / (width.max(1.0) * vm);
+    // The surface (cells) at which one face from a column floored at `floor` carries `q` to
+    // a reach below standing at `down` over a floor at `floor_down` (`None`: the lake).
+    let surface_for = |floor: f64, down: Option<(f64, f64)>, lake: f64, len: f64| -> f64 {
+        let (sill, below, off_own_floor) = match down {
+            None => (floor, lake.max(floor), true),
+            Some((fd, eta)) => {
+                let sill = floor.max(fd);
+                (sill, eta.max(sill), floor >= fd)
+            }
+        };
+        let keep = if off_own_floor { retain } else { 0.0 };
+        let carried = |eta: f64| pipes::steady((eta - sill - keep) * vm, (eta - below) / len, n, &p);
+        let lo = below.max(sill);
+        if !(q > 0.0) {
+            return lo.max(floor);
+        }
+        let mut hi = lo + 1.0;
+        while carried(hi) < q && hi - lo < f64::from(b.g.h) {
+            hi = lo + 2.0 * (hi - lo);
+        }
+        let mut lo = lo;
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            if carried(mid) < q { lo = mid } else { hi = mid }
+        }
+        hi.max(floor)
+    };
+    let lake_surface = b.water_y as f64;
+    let mut surface = lake_surface;
+    let mut down: Option<(f64, f64)> = None;
     for k in (inlet..course.len()).rev() {
         let (x, z) = course[k];
         if b.lake[(z as i64 * b.g.w + x.rem_euclid(b.g.w)) as usize] {
+            surface = lake_surface;
+            down = None;
             continue;
         }
         let len = course.get(k + 1).map_or(1.0, |&(nx, nz)| if nx != x && nz != z { 1.4 } else { 1.0 });
-        surface = surface.max(bed(k) + 1.0) + slope * len;
+        let floor = bed(k) + 1.0;
+        surface = surface_for(floor, down, lake_surface, len);
+        down = Some((floor, surface));
     }
-    ((surface + b.t.overflow_margin_m / b.c.voxel_m - 1e-9).ceil() as i32 - 1).clamp(2, b.g.h - 3)
+    ((surface + b.t.overflow_margin_m / vm - 1e-9).ceil() as i32 - 1).clamp(2, b.g.h - 3)
 }
 
 /// A channel's cross-section, voxels: the bed `depth` under the course's ground; a flood bed
@@ -2522,6 +2577,14 @@ impl Section {
             bank: (b.t.creek_bank_m / vm).max(1.0),
             freeboard: (b.t.creek_freeboard_m / vm).max(depth),
         }
+    }
+    /// The **bankfull depth**, voxels: how deep the water stands over the edge of the flood bed
+    /// when it reaches the banks' top, `freeboard` over the thalweg. Deeper, it spreads up the
+    /// banks and out; the thalweg's extra depth down the middle is left as margin (a bed graded
+    /// down to whole voxels stands its water deeper at the foot of each step than on its mean
+    /// slope).
+    fn bankfull(&self) -> f64 {
+        (self.freeboard - self.thalweg).max(0.0)
     }
     /// How far over the bed the ground is graded `r` columns from the thalweg: the flood
     /// bed, then the bank, then (raising only) the levee's outer face.
@@ -2658,7 +2721,7 @@ fn overflow_route(b: &Build, top: &[f64], course: &[(i64, i32)], creek: &Section
     // The sill, over the bed the creek runs at there (its pool's notch, a row under the
     // brim, when the inlet is a plunge pool).
     let notch = if pool > 0.0 { ground(inlet) - 1.0 } else { ground(inlet) };
-    let sill = flood_sill(b, course, inlet, 2.0 * creek.half, |k| if k == inlet { notch } else { ground(k) }) as f64;
+    let sill = flood_sill(b, course, inlet, 2.0 * creek.half, Material::Soil, |k| if k == inlet { notch } else { ground(k) }) as f64;
     // Distance from the creek, columns.
     let dist: Vec<f64> = (0..n)
         .map(|i| {
@@ -2848,7 +2911,7 @@ fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
     {
         let k = inlet.expect("an overflow has a creek inlet");
         let width = b.report.creek_width_m / b.c.voxel_m;
-        let sill = flood_sill(b, &path, k, width, |j| {
+        let sill = flood_sill(b, &path, k, width, Material::Soil, |j| {
             let (x, z) = path[j];
             ((1..h).find(|&y| !b.g.solid(x, y, z)).unwrap_or(h) - 1) as f64
         });
@@ -3402,32 +3465,75 @@ mod creek_tests {
 
     #[test]
     fn channel_capacity_follows_width_and_slope_and_the_width_for_a_flow_inverts_it() {
-        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
-        // Worked by hand from the law in the brief: a face passes half its head drop a
-        // substep, four substeps a tick, 20 ticks a second, a 0.125 m cell holds 1/512 m³:
-        // 0.5 x 4 x 20 / 512 = 0.078125 m³/s per column of width per voxel of fall a column.
-        assert!(close(channel_capacity_m3_per_s(1.0, 1.0, 0.125, 4), 0.078125));
+        let close = |a: f64, b: f64, tol: f64| (a - b).abs() <= tol * b.abs();
+        // Friction alone (no damping, no retention, no held film): Manning per metre of face,
+        // q = h^(5/3) √S / n. One column (0.125 m of face), a voxel deep (h = 0.125 m, so
+        // h^(5/3) = 2^-5 = 1/32), S = 1/4 (√S = 1/2), rock n = 0.035:
+        // 0.125 · (1/32) · (1/2) / 0.035 = 1 / (512 · 0.035) = 0.0558035714... m³/s.
+        let bare = Config {
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
+            film_hold_m: 0.0,
+            pipes: crate::config::Pipes { damping_per_s: 0.0, ..Default::default() },
+            ..cfg(8, 8, 8)
+        };
+        assert!(close(channel_capacity_m3_per_s(1.0, 0.25, 0.125, Material::Rock, &bare), 1.0 / (512.0 * 0.035), 1e-12));
+        // Soil is smoother (n = 0.03): the same water carries 0.035 / 0.03 times as much.
+        assert!(close(
+            channel_capacity_m3_per_s(1.0, 0.25, 0.125, Material::Soil, &bare),
+            1.0 / (512.0 * 0.03),
+            1e-12
+        ));
+        // Manning's exponents: four times the slope carries twice; twice the depth 2^(5/3).
+        let q = channel_capacity_m3_per_s(1.0, 0.25, 0.125, Material::Rock, &bare);
+        assert!(close(channel_capacity_m3_per_s(1.0, 1.0, 0.125, Material::Rock, &bare), 2.0 * q, 1e-12));
+        assert!(close(channel_capacity_m3_per_s(1.0, 0.25, 0.25, Material::Rock, &bare), 2f64.powf(5.0 / 3.0) * q, 1e-12));
+        // With the world's damping (1/s, full from 0.05 m) and rock's 2 mm retention: the
+        // conducting depth is h = 0.123 m, h^(7/3) = 0.0075239, friction g n² / h^(7/3) =
+        // 9.80665 · 0.001225 / 0.0075239 = 1.59666 /s per m²/s, drive g h S = 9.80665 · 0.123 ·
+        // 0.25 = 0.301554; the steady q solves 1.59666 q² + 1 · q = 0.301554, q = 0.222506
+        // m²/s, and one column carries 0.125 · 0.222506 = 0.0278132 m³/s: half what friction
+        // alone lets through.
+        let c = cfg(8, 8, 8);
+        assert!(close(channel_capacity_m3_per_s(1.0, 0.25, 0.125, Material::Rock, &c), 0.0278132, 1e-5));
         for vm in [0.125, 0.25] {
-            for sub in [1, 4] {
+            let c = Config { voxel_m: vm, ..cfg(8, 8, 8) };
+            for bed in [Material::Rock, Material::Soil] {
                 for w in [0.5, 1.0, 3.0, 8.0] {
                     for s in [0.05, 0.125, 0.5, 1.0] {
-                        let q = channel_capacity_m3_per_s(w, s, vm, sub);
-                        assert!(q.is_finite() && q > 0.0, "{w} {s} {vm} {sub}: {q}");
-                        let back = channel_width_for(q, s, vm, sub);
-                        assert!(close(back, w), "width for its own capacity: {back} vs {w}");
-                        // Width carries, and so does slope; depth is not an input at all.
-                        assert!(close(channel_capacity_m3_per_s(2.0 * w, s, vm, sub), 2.0 * q));
-                        assert!(close(channel_capacity_m3_per_s(w, 2.0 * s, vm, sub), 2.0 * q));
-                        // Twice the substeps exchange twice as often.
-                        assert!(close(channel_capacity_m3_per_s(w, s, vm, 2 * sub), 2.0 * q));
-                        // A cell twice the size moves eight times the volume per column.
-                        assert!(close(channel_capacity_m3_per_s(w, s, 2.0 * vm, sub), 8.0 * q));
+                        for h in [0.05, 0.125, 0.375] {
+                            let q = channel_capacity_m3_per_s(w, s, h, bed, &c);
+                            assert!(q.is_finite() && q > 0.0, "{w} {s} {h} {vm}: {q}");
+                            let back = channel_width_for(q, s, h, bed, &c);
+                            assert!(close(back, w, 1e-12), "width for its own capacity: {back} vs {w}");
+                            // Width carries in proportion; slope and depth carry more.
+                            assert!(close(channel_capacity_m3_per_s(2.0 * w, s, h, bed, &c), 2.0 * q, 1e-12));
+                            assert!(channel_capacity_m3_per_s(w, 2.0 * s, h, bed, &c) > q);
+                            assert!(channel_capacity_m3_per_s(w, s, 2.0 * h, bed, &c) > q);
+                        }
                     }
                 }
             }
         }
-        assert_eq!(channel_capacity_m3_per_s(3.0, 0.0, 0.125, 4), 0.0, "a flat surface carries nothing");
-        assert!(channel_width_for(0.01, 0.0, 0.125, 4).is_finite(), "a flat course still gets a finite width");
+        assert_eq!(channel_capacity_m3_per_s(3.0, 0.0, 0.125, Material::Rock, &c), 0.0, "a flat surface carries nothing");
+        assert_eq!(channel_capacity_m3_per_s(3.0, 0.25, 0.001, Material::Rock, &c), 0.0, "nor does the retention");
+        assert!(channel_width_for(0.01, 0.0, 0.125, Material::Rock, &c).is_finite(), "a flat course still gets a finite width");
+    }
+
+    /// The law is the pipes' own: a face already carrying [`pipes::steady`]'s discharge, with
+    /// its in-line neighbours carrying the same, is left carrying it by a step of the solver.
+    #[test]
+    fn the_steady_discharge_is_the_face_laws_fixed_point() {
+        let p = crate::water::pipe_params(&cfg(8, 8, 8));
+        for (h_cells, s, mat) in [(0.3, 0.05, 0u8), (1.0, 0.125, 1), (2.5, 0.25, 0), (4.0, 0.5, 1)] {
+            let keep = p.retain[mat as usize];
+            let a = pipes::Side { bed: 10, eta: 10.0 + keep + h_cells, mat };
+            let b = pipes::Side { bed: 10, eta: a.eta - s, mat };
+            let q = pipes::steady(h_cells * p.voxel_m, s, p.manning[mat as usize], &p);
+            assert!(q > 0.0);
+            let (next, _) = pipes::face(q, q, a, b, 1e-3, &p);
+            assert!((next - q).abs() <= 1e-12 * q, "h {h_cells} s {s}: steady {q}, a step leaves {next}");
+        }
     }
 
     // --- 2. the section on a cross-slope -------------------------------------------------------
@@ -3556,9 +3662,11 @@ mod creek_tests {
         // The flattest four columns fall an eighth of a voxel each.
         let (_, slope) = sized_half(0.01, 0.5, false);
         assert_eq!(slope, 0.125);
-        // At that slope a column carries 0.078125 / 8 m³/s (the law, by hand); the design
-        // flow is the base times 1 + 4 x 0.5 = 3. Five columns' worth: half of 5.
-        let per_col = 0.078125 * 0.125;
+        // At that slope a column carries what the law gives with the water at the banks'
+        // top, two voxels over the flood bed's edge (freeboard 3 over a 1-voxel thalweg), on
+        // the soil the finish lays there; the design flow is the base times 1 + 4 x 0.5 = 3.
+        // Five columns' worth: half of 5.
+        let per_col = channel_capacity_m3_per_s(1.0, 0.125, 2.0 * VM, Material::Soil, &cfg(32, 48, 24));
         let q5 = 5.0 * per_col / 3.0;
         let (half, _) = sized_half(q5, 0.5, false);
         assert!((half - 2.5).abs() < 1e-9, "five columns' flow: half {half}");
@@ -3725,7 +3833,7 @@ mod creek_tests {
                     let k = r.inlet.expect("an inlet");
                     let n = r.course.len() as f64;
                     assert!(k >= (0.15 * n) as usize && k <= (0.75 * n) as usize, "{tag}: inlet {k} of {n}");
-                    let expected = flood_sill(&r.b, &r.course, k, 2.0 * half, |j| {
+                    let expected = flood_sill(&r.b, &r.course, k, 2.0 * half, Material::Soil, |j| {
                         let (x, z) = r.course[j];
                         bed_row(g, x, z) as f64
                     });
@@ -3900,27 +4008,45 @@ mod creek_tests {
         (came, left_by_sink, outside)
     }
 
+
     #[test]
     fn a_channel_sized_by_the_law_carries_its_flow_and_a_narrower_one_overtops() {
         let slope = 1.0 / 8.0;
-        // Four columns' worth at the live tick, by the law; the width the law asks for it.
-        let q = channel_capacity_m3_per_s(4.0, slope, VM, 4);
-        let width = channel_width_for(q, slope, VM, 4).round() as i64;
+        // Four columns' worth by the law, a voxel and a half deep over the rock: half the
+        // three-voxel walls, the rest freeboard for the steps (a bed that falls a whole voxel at
+        // a time stands its water deeper at the foot of each step than on its mean slope) and
+        // for the trench's head, where the feed arrives at rest and stands up until it moves.
+        // The width the law asks for it.
+        let c = cfg(12, 20, 40);
+        let q = channel_capacity_m3_per_s(4.0, slope, 1.5 * VM, Material::Rock, &c);
+        let width = channel_width_for(q, slope, 1.5 * VM, Material::Rock, &c).round() as i64;
         assert_eq!(width, 4);
         let (came, out, outside) = trench(width, q, 2400);
         assert!(out >= 0.98 * came && came > 0.0, "the sized trench passed {out} of {came} m³");
         assert_eq!(outside, 0.0, "the sized trench overtopped its walls");
-        // Half as wide, the same flow: twice what the law says it carries. Its backwater has
-        // three voxels to rise in before the walls; the solver's own surface slope stays
-        // the bed's, so it overtops.
+        // Half as wide, the same flow: each face must carry twice as much, which takes more
+        // than half as deep again (h grows as q^(3/5) under friction alone, nearer q itself
+        // where the damping holds deep water back): over the three-voxel walls, so it overtops.
         let (_, _, outside) = trench(width / 2, q, 2400);
         assert!(outside > 1.0, "a trench half the width carried twice its capacity ({outside} cells outside)");
     }
 
     #[test]
     fn the_sill_tracks_design_flow_width_backwater_and_its_margin() {
-        let c = Config { climate: crate::weather::Climate { storm_stream_gain: 2.0, ..Config::default().climate }, ..cfg(24, 24, 8) };
-        let q = channel_capacity_m3_per_s(4.0, 0.25, VM, c.water_substeps);
+        // Friction alone, so the profile can be worked by hand: per metre of face q =
+        // (h vm)^(5/3) √S / n over rock (n 0.035), vm 0.125.
+        let c = Config {
+            film_retention_rock_m: 0.0,
+            film_retention_soil_m: 0.0,
+            film_hold_m: 0.0,
+            pipes: crate::config::Pipes { damping_per_s: 0.0, ..Default::default() },
+            climate: crate::weather::Climate { storm_stream_gain: 2.0, ..Config::default().climate },
+            ..cfg(24, 24, 8)
+        };
+        // The design flow (base q / 2, swollen by 1 + 2 x 0.5): four columns' worth whose free
+        // outfall stands 1.5 voxels deep (across the brink face the slope is that depth over
+        // one column).
+        let q = channel_capacity_m3_per_s(4.0, 1.5, 1.5 * VM, Material::Rock, &c);
         let t = Terrarium {
             water: crate::recipe::Water { reentry_m3_per_s: q / 2.0, ..Terrarium::SMALL.water },
             creek_flood_share: 0.5,
@@ -3928,17 +4054,26 @@ mod creek_tests {
             ..Terrarium::SMALL
         };
         let b = Build::new(&c, &t);
-        let course: Vec<_> = (2..10).map(|x| (x, 4)).collect();
-        // Eight flat reaches at slope Q / C = 1/4: surface 5 + 8/4 = 7.
-        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 6);
-        assert_eq!(flood_sill(&b, &course, 4, 4.0, |_| 4.0), 5);
-        assert_eq!(flood_sill(&b, &course, 0, 8.0, |_| 4.0), 5);
+        // Eight flat reaches on a bed at row 4 (the water from row 5), the last over a free
+        // outfall. Worked upstream (each reach's surface η the one whose depth η − 5 and fall
+        // to the next reach carry q, solved by hand to 3 places):
+        //   four columns, head to outfall: 8.206 8.086 7.951 7.794 7.605 7.367 7.039 6.500
+        //   (the outfall 1.5 over the floor); the head gives sill row 8, the fifth reach row 7;
+        //   eight columns (half the q per face): the head at 7.328 (row 7);
+        //   twice the flow on four: the head at 9.414 (row 9);
+        //   a voxel's margin over 8.206: 9.206 (row 9).
+        assert_eq!(flood_sill(&b, &course(), 0, 4.0, Material::Rock, |_| 4.0), 8);
+        assert_eq!(flood_sill(&b, &course(), 4, 4.0, Material::Rock, |_| 4.0), 7);
+        assert_eq!(flood_sill(&b, &course(), 0, 8.0, Material::Rock, |_| 4.0), 7);
         let margin = Terrarium { overflow_margin_m: VM, ..t };
         let b = Build::new(&c, &margin);
-        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 7);
+        assert_eq!(flood_sill(&b, &course(), 0, 4.0, Material::Rock, |_| 4.0), 9);
         let more = Terrarium { water: crate::recipe::Water { reentry_m3_per_s: q, ..t.water }, ..t };
         let b = Build::new(&c, &more);
-        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 8);
+        assert_eq!(flood_sill(&b, &course(), 0, 4.0, Material::Rock, |_| 4.0), 9);
+        fn course() -> Vec<(i64, i32)> {
+            (2..10).map(|x| (x, 4)).collect()
+        }
     }
 
     #[test]
@@ -3965,7 +4100,9 @@ mod creek_tests {
     /// Use the same capacity rule and sill repair as generated terrain.
     fn flood_fixture() -> (World, Vec<(i64, i32)>, i32, f64) {
         let c = Config { water_substeps: 1, ..cfg(24, 18, 8) };
-        let design = channel_capacity_m3_per_s(5.0, 0.75, VM, c.water_substeps);
+        // The flow whose free outfall stands 0.75 voxel deep: across the face into the drained
+        // lake the slope is that depth over one column.
+        let design = channel_capacity_m3_per_s(5.0, 0.75, 0.75 * VM, Material::Rock, &c);
         let mut t = Terrarium {
             water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },
             creek_flood_share: 0.5,
@@ -3993,7 +4130,7 @@ mod creek_tests {
                 b.lake[col(b.g.w, x, z)] = z <= 2 && ((4..=8).contains(&x) || x >= 14);
             }
         }
-        let sill = flood_sill(&b, &creek, 0, 5.0, |k| bed(creek[k].1) as f64);
+        let sill = flood_sill(&b, &creek, 0, 5.0, Material::Rock, |k| bed(creek[k].1) as f64);
         let mut unlipped = vec![false; b.lake.len()];
         for z in 0..=3 {
             for x in 4..=8 { unlipped[col(b.g.w, x, z)] = true; }
@@ -4283,7 +4420,7 @@ mod creek_tests {
     /// a lake of its own at x 22..=26: 21 columns, over twice the original's.
     fn flood_fixture_round_the_seam() -> (World, Vec<(i64, i32)>, i32, f64) {
         let c = Config { water_substeps: 1, ..cfg(32, 18, 8) };
-        let design = channel_capacity_m3_per_s(5.0, 0.75, VM, c.water_substeps);
+        let design = channel_capacity_m3_per_s(5.0, 0.75, 0.75 * VM, Material::Rock, &c);
         let mut t = Terrarium {
             water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },
             creek_flood_share: 0.5,
@@ -4309,7 +4446,7 @@ mod creek_tests {
                 b.lake[col(b.g.w, x, z)] = z <= 2 && ((12..=16).contains(&x) || (22..=26).contains(&x));
             }
         }
-        let sill = flood_sill(&b, &creek, 0, 5.0, |_| 4.0);
+        let sill = flood_sill(&b, &creek, 0, 5.0, Material::Rock, |_| 4.0);
         let mut unlipped = vec![false; b.lake.len()];
         for z in 0..=3 {
             for x in 12..=16 { unlipped[col(b.g.w, x, z)] = true; }
