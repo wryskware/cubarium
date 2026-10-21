@@ -105,7 +105,7 @@ pub fn species_table() -> Value {
             "wounded": feed::FLAG_WOUNDED,
             "starving": feed::FLAG_STARVING,
         },
-        "materials": ["air", "bedrock", "rock", "soil"],
+        "materials": cubarium_voxel::Material::ALL.map(cubarium_voxel::Material::name),
         "plant_ripe_at": view_state::RIPE_AT,
         "mark_kinds": feed::MARK_KINDS,
         "decay_states": feed::DECAY_STATES,

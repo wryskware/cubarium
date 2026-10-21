@@ -788,20 +788,16 @@ pub fn fall(w: &mut World, threads: usize) {
 // ---------------------------------------------------------------- the column phases
 
 /// Every material, in the order of its discriminant: what [`grounds`] is indexed by.
-const MATERIALS: [Material; 4] = [
-    Material::Air,
-    Material::Bedrock,
-    Material::Rock,
-    Material::Soil,
-];
+const MATERIALS: [Material; 6] = Material::ALL;
 const _: () = {
     assert!(Material::Air as usize == 0 && Material::Bedrock as usize == 1);
     assert!(Material::Rock as usize == 2 && Material::Soil as usize == 3);
+    assert!(Material::Wall as usize == 4 && Material::Door as usize == 5);
 };
 
 /// What the column phases read about each material, with every flux over `dt`: the
 /// per-column rules' view of [`Material`] and [`pore_flux_m3`].
-fn grounds(c: &Config, dt: f64) -> [Ground; 4] {
+fn grounds(c: &Config, dt: f64) -> [Ground; 6] {
     MATERIALS.map(|m| Ground {
         solid: m.is_solid(),
         bedrock: m == Material::Bedrock,
@@ -2740,7 +2736,7 @@ pub fn drain(w: &mut World, threads: usize) {
 
 /// [`drain`] of one run (local slot `r` of chunk column `j`, world column `col`): what the
 /// aquifer gained and the change in wet cells.
-fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; 4], col: usize, j: usize, r: usize) -> (f64, isize) {
+fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()], col: usize, j: usize, r: usize) -> (f64, isize) {
     let (geo, mats) = (b.geo, b.mats);
     let run = b.chunk.slots[r].run;
     if mats.permeability_per_s(run.material) <= 0.0 {
@@ -6225,8 +6221,28 @@ impl crate::memory::HeapBytes for SeepSites {
 }
 
 impl crate::memory::HeapBytes for ExchangeScratch {
+    /// The driver's dense buffers each as its own row (with its address range for a
+    /// resident reading); proposal lists and the pipes' column buffers as `other`.
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
-        r.record(p, self.bytes(), self.bytes());
+        use crate::memory::child;
+        let mut spans = Vec::new();
+        if let Some(s) = &self.serial {
+            spans.extend(s.scratch_spans());
+        }
+        #[cfg(feature = "parallel")]
+        if let Some(s) = &self.parallel {
+            spans.extend(s.scratch_spans());
+        }
+        let mut named = 0;
+        for (name, start, bytes) in spans {
+            if bytes > 0 {
+                r.record(&child(p, name), bytes, bytes);
+                r.span_at(&child(p, name), start, bytes);
+                named += bytes;
+            }
+        }
+        let other = self.bytes().saturating_sub(named);
+        r.record(&child(p, "other"), other, other);
     }
 }
 impl crate::memory::HeapBytes for SleepCache {

@@ -94,6 +94,9 @@ struct VoxelScene {
     // far slower than `rainK`, so the veil gathers and thins rather than switching).
     rainH: vec4<f32>,
     camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2), -
+    // MAT-BUILT (colony P1): the built cells' looks, interim until Wrysk picks (§8 Q3).
+    wallC: vec4<f32>,         // the wall's base colour; w: its pattern (0 planks, 1 dressed stone, 2 packed earth)
+    doorC: vec4<f32>,         // the door's base colour; w: its pattern (0 boards, 1 neon panel, 2 hide curtain)
 }
 
 @group(0) @binding(0) var<uniform> u: VoxelScene;
@@ -354,6 +357,90 @@ fn vineTexel(v: vec4<u32>, x: i32, y: i32, z: i32, dx: i32, dy: i32) -> vec4<f32
 
 // --- colour ---------------------------------------------------------------------------
 
+// MAT-BUILT: a built wall (1) or door (2) packs as rock's material code with no part, its
+// kind in the style byte (`VoxelTexel::pack_built`); 0 for every other texel.
+fn builtOf(v: vec4<u32>) -> i32 {
+    return select(0, i32(v.a), (v.r & 31u) == 2u && (v.a == 1u || v.a == 2u));
+}
+
+fn bHash(a: i32, b: i32, c: i32) -> f32 {
+    return f32(cellHash(a, b, c, 41) & 1023u) / 1023.0;
+}
+
+// A built face's colour at face texel (dx, dy) of cell (x, y, z): `salt` 0 a side (dy 0 its
+// top row, S rows), 1 a top (RISE rows). Patterns run in world voxels so they continue from
+// cell to cell: along a side `x + z` (a front face's x, a side face's z), up it y. INTERIM
+// candidates for Wrysk's pick (plan §8 Q3), none decided.
+fn builtTexel(b: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+    let rows = select(S, RISE, salt == 1);
+    let fu = (f32(dx) + 0.5) / f32(S);
+    let fv = (f32(dy) + 0.5) / f32(rows);
+    // h along the face, up the height (a side) or into the depth (a top).
+    var h = f32(x + z) + fu;
+    var up = f32(y) + 1.0 - fv;
+    if (salt == 1) { h = f32(x) + fu; up = f32(z) + fv; }
+    let px = 1.0 / f32(S);   // one face texel, in voxels
+    if (b == 1) {
+        let base = u.wallC.rgb;
+        let look = i32(u.wallC.w + 0.5);
+        if (look == 0) {
+            // Timber: plank courses a voxel high, butt joints staggered every 8 voxels (a
+            // metre), a dark seam under each course, each plank its own tone.
+            let course = i32(floor(up));
+            let off = f32((course * 3) % 8);
+            let plank = i32(floor((h + off) / 8.0));
+            let seam = fract(up) < px || fract((h + off) / 8.0) * 8.0 < px;
+            let tone = 0.82 + 0.3 * bHash(course, plank, 1);
+            let grain = 0.96 + 0.08 * bHash(course, i32(floor(h * f32(S))), 2);
+            return select(base * tone * grain, base * 0.42, seam);
+        }
+        if (look == 1) {
+            // Dressed stone: courses two voxels high, blocks three long in running bond, a
+            // pale mortar line.
+            let course = i32(floor(up / 2.0));
+            let shift = select(0.0, 1.5, (course & 1) == 1);
+            let block = i32(floor((h + shift) / 3.0));
+            let joint = fract(up / 2.0) * 2.0 < px || fract((h + shift) / 3.0) * 3.0 < px;
+            let tone = 0.88 + 0.2 * bHash(course, block, 3);
+            return select(base * tone, mix(base, vec3(1.0), 0.35), joint);
+        }
+        // Packed earth: rammed layers, a band every half voxel or so, gently wavy, no seams.
+        let wave = 0.12 * sin(h * 0.9 + f32(y) * 0.3);
+        let band = i32(floor((up + wave) * 2.2));
+        let tone = 0.8 + 0.28 * bHash(band, 0, 4);
+        let speck = 0.95 + 0.1 * bHash(i32(floor(h * f32(S))), i32(floor(up * f32(S))), 5);
+        return base * tone * speck;
+    }
+    let base = u.doorC.rgb;
+    let look = i32(u.doorC.w + 0.5);
+    if (look == 0) {
+        // Boards: vertical, a voxel wide, dark seams, a cross ledge every third row.
+        let board = i32(floor(h));
+        let seam = fract(h) < px;
+        let ledge = (((y % 3) + 3) % 3) == 1 && fract(up) > 0.3 && fract(up) < 0.7;
+        let tone = 0.85 + 0.25 * bHash(board, 0, 6);
+        if (seam) { return base * 0.45; }
+        return select(base * tone, base * tone * 0.7, ledge);
+    }
+    if (look == 1) {
+        // Neon panel: a dark inset with seams of the light's cyan round panels two voxels
+        // wide and four high.
+        let ph = h / 2.0;
+        let pv = up / 4.0;
+        let e = min(min(fract(ph), 1.0 - fract(ph)) * 2.0, min(fract(pv), 1.0 - fract(pv)) * 4.0);
+        let rim = e < 1.5 * px;
+        return select(base, mix(base, u.lightC.rgb, 0.7), rim);
+    }
+    // Hide curtain: soft vertical folds, two tones, a little sag.
+    let fold = 0.5 + 0.5 * sin(6.2831853 * (h * 1.5 + 0.08 * sin(up * 2.0)));
+    return base * (0.72 + 0.4 * fold);
+}
+
+// A built cell's flat colour (where no face texel is at hand: a reflected underside).
+fn builtFlat(b: i32) -> vec3<f32> {
+    return select(u.doorC.rgb, u.wallC.rgb, b == 1);
+}
+
 fn strataOf(m: i32) -> vec3<f32> {
     if (m == 0) { return u.skyC.rgb; }
     if (m == 1) { return u.bedrockC.rgb; }
@@ -507,7 +594,9 @@ fn plantLit(c: vec3<f32>, shade: f32) -> vec3<f32> {
 
 // A solid face's colour before wetness and light: its texture's texel where the slot is
 // present, the material's strata colour where it is not.
-fn faceBase(m: i32, slot: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+fn faceBase(v: vec4<u32>, m: i32, slot: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+    let b = builtOf(v);
+    if (b != 0) { return builtTexel(b, x, y, z, salt, dx, dy); }
     if (!texOn(slot)) { return strataOf(m); }
     return srgbToLinear(faceTexel(slot, x, y, z, salt, dx, dy).rgb);
 }

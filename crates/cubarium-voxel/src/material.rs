@@ -12,6 +12,31 @@ pub enum Material {
     Rock = 2,
     /// Soil: solid to bodies, holds pore water, lets water infiltrate and drain.
     Soil = 3,
+    /// **A built wall** (colony P1, MAT-BUILT): solid to bodies, light, sky and routes like
+    /// rock, with its own pore numbers (`[world.materials.wall]`). Plants never root on it.
+    /// Only the colony builds it; the generator never places it.
+    Wall = 4,
+    /// **A built door** (colony P1, MAT-BUILT): solid by default — to water, light, scent,
+    /// every body's motor and every lineage's routes — with its own pore numbers
+    /// (`[world.materials.door]`). Its [`Passage`] class is [`Passage::Door`], so the one
+    /// lineage a later slice lets through can tell it from a wall by one predicate; nothing
+    /// else reads it differently. Plants never root on it. The generator never places it.
+    Door = 5,
+}
+
+/// **A cell's passage class**: what a terrain edit changes for routes and motion. The terrain
+/// change record counts an edit as a flip when this changes
+/// ([`crate::edit_log::Edit::flips`]), so Air↔Door and Door↔Wall/Rock/Soil all move the
+/// solid version and every warm route graph patches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Passage {
+    /// Open space: air.
+    Void,
+    /// Shut to every body and every route.
+    Solid,
+    /// Solid to everything, as [`Passage::Solid`] is, except to whatever a later slice's
+    /// passage predicate lets through it.
+    Door,
 }
 
 /// The cell the material constants were authored on.
@@ -88,9 +113,17 @@ impl MaterialProps {
         field_capacity: 0.65,
         wilting_point: 0.28,
     };
+    /// **Interim** built wall, until Wrysk picks what walls are built from (colony P1 plan
+    /// §8 Q3: timber, dressed stone or packed earth). Rock's crevice numbers, so a wall
+    /// passes water as little as the rock it stands in; Q3's answer is a knob change.
+    pub const WALL: MaterialProps = MaterialProps::ROCK;
+    /// **Interim** built door: sealed, no pore space and no flow, so water stands against a
+    /// shut door as against bedrock.
+    pub const DOOR: MaterialProps = MaterialProps::NONE;
 }
 
-/// `[world.materials]`: what the two porous materials hold and how fast they pass water.
+/// `[world.materials]`: what the porous and the built materials hold and how fast they pass
+/// water.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Materials {
@@ -98,6 +131,10 @@ pub struct Materials {
     pub rock: MaterialProps,
     /// Soil.
     pub soil: MaterialProps,
+    /// A built wall's water rule (interim until §8 Q3; [`MaterialProps::WALL`]).
+    pub wall: MaterialProps,
+    /// A built door's water rule (interim; [`MaterialProps::DOOR`], sealed).
+    pub door: MaterialProps,
 }
 
 impl Materials {
@@ -105,6 +142,8 @@ impl Materials {
     pub const DEFAULT: Materials = Materials {
         rock: MaterialProps::ROCK,
         soil: MaterialProps::SOIL,
+        wall: MaterialProps::WALL,
+        door: MaterialProps::DOOR,
     };
 
     /// One material's numbers (`Air` and `Bedrock` have none).
@@ -114,6 +153,8 @@ impl Materials {
             Material::Air | Material::Bedrock => &MaterialProps::NONE,
             Material::Rock => &self.rock,
             Material::Soil => &self.soil,
+            Material::Wall => &self.wall,
+            Material::Door => &self.door,
         }
     }
 
@@ -170,8 +211,67 @@ impl Default for Materials {
 }
 
 impl Material {
+    /// Every material, in the order of its discriminant.
+    pub const ALL: [Material; 6] = [
+        Material::Air,
+        Material::Bedrock,
+        Material::Rock,
+        Material::Soil,
+        Material::Wall,
+        Material::Door,
+    ];
+
     pub fn is_solid(self) -> bool {
         !matches!(self, Material::Air)
+    }
+
+    /// The cell's [`Passage`] class. A door is solid ([`Material::is_solid`]) and its own class.
+    #[inline]
+    pub fn passage(self) -> Passage {
+        match self {
+            Material::Air => Passage::Void,
+            Material::Bedrock | Material::Rock | Material::Soil | Material::Wall => Passage::Solid,
+            Material::Door => Passage::Door,
+        }
+    }
+
+    /// **DOOR-ROUTE: the passage predicate** — whether the cell blocks a reader that
+    /// `passes_doors` or not: void never blocks, solid always does, and a door blocks every
+    /// reader but one that passes doors (the colonist lineage alone). `blocks(false)` is
+    /// [`Material::is_solid`]. The one test a door-passing lineage's route graph (its L0 bits
+    /// and standable faces) and its motor read solidity by, through the door-open column
+    /// bits it builds (`VoxelView::doors_open`).
+    #[inline]
+    pub fn blocks(self, passes_doors: bool) -> bool {
+        match self.passage() {
+            Passage::Void => false,
+            Passage::Solid => true,
+            Passage::Door => !passes_doors,
+        }
+    }
+
+    /// Whether the colony builds it: a wall or a door. Plants never establish on, in or
+    /// against a built cell, and the generator never places one.
+    #[inline]
+    pub fn is_built(self) -> bool {
+        matches!(self, Material::Wall | Material::Door)
+    }
+
+    /// Its lower-case name, as the console, the session's API and `game/README.md` spell it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Air => "air",
+            Material::Bedrock => "bedrock",
+            Material::Rock => "rock",
+            Material::Soil => "soil",
+            Material::Wall => "wall",
+            Material::Door => "door",
+        }
+    }
+
+    /// The material [`Material::name`] spells, if any.
+    pub fn from_name(name: &str) -> Option<Material> {
+        Material::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 
@@ -179,12 +279,7 @@ impl Material {
 mod tests {
     use super::*;
 
-    const ALL: [Material; 4] = [
-        Material::Air,
-        Material::Bedrock,
-        Material::Rock,
-        Material::Soil,
-    ];
+    const ALL: [Material; 6] = Material::ALL;
 
     /// Every material that holds water holds some of it against gravity, and roots can
     /// draw some of what it holds: `0 < wilting_point < field_capacity < 1`.

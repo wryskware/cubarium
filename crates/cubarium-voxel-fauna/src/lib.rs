@@ -5625,6 +5625,26 @@ pub(crate) struct RouteWaterCache {
     read: Option<(u64, u64)>,
 }
 
+impl Founder {
+    /// **DOOR-ROUTE: the route rule's `passes_doors`** — whether this lineage walks through a
+    /// door: the colonist alone. Its route graph (L0 bits, standable faces) and its motor
+    /// read solidity off [`passage_view`]; every other lineage meets a door as a wall.
+    #[inline]
+    pub fn passes_doors(self) -> bool {
+        matches!(self, Founder::Colonist)
+    }
+}
+
+/// **DOOR-ROUTE: the view a lineage reads solidity off** — `view` with doors void
+/// ([`VoxelView::doors_open`], by [`cubarium_voxel::Material::blocks`]) when it
+/// `passes_doors`, `view` itself otherwise. The one predicate the door-passing lineage's
+/// routes ([`route_l0`], [`encounter::RouteMap`]), its motor
+/// (`body::resolve_motion_in`), its placement and its step-1 support test share.
+#[inline]
+pub fn passage_view<'a>(view: &VoxelView<'a>, passes_doors: bool) -> VoxelView<'a> {
+    if passes_doors { view.doors_open() } else { *view }
+}
+
 /// **PATH-EXPORT: how a terrain change reaches the lineages' route graphs**
 /// ([`Fauna::set_route_export`]). Every mode hands out the same graphs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5980,7 +6000,7 @@ impl FaunaCore {
         let now = (view.tick, self.tick);
         let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
-            return std::sync::Arc::new(self.config.walking_graph(view, &phys));
+            return std::sync::Arc::new(self.config.walking_graph(&passage_view(view, founder.passes_doors()), &phys));
         };
         #[cfg(feature = "profile")]
         let _reader_timer = self
@@ -6382,7 +6402,7 @@ impl FaunaCore {
         let v = view.config.voxel_m;
         let (clear, line) = (self.config.route_clearance_m, self.config.route_line_clearance_m);
         let config = &self.config;
-        let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY);
+        let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY).passing_doors(f.passes_doors());
         let bit = 1u32 << founder.index();
         let stats = &mut self.route_stats;
         // PATH-EXPORT: the patch on the pool, retesting only near the flips (the whole-chunk

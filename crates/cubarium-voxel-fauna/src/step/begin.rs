@@ -121,22 +121,19 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
 
 /// Step 1: an animal standing on what is no longer a support face leaves the world.
 pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
-    if fauna
-        .animals
-        .iter()
-        .all(|a| view.is_support(i64::from(a.site.x), a.site.y, a.site.z))
-    {
+    // DOOR-ROUTE: a body stands on a support face as its own lineage reads the terrain
+    // (`crate::passage_view`): the floor under a doorway holds the colonist, whose motor
+    // walks it, and no one else.
+    let open = view.doors_open();
+    let supported = |a: &Animal| {
+        let v = if a.founder.is_some_and(crate::Founder::passes_doors) { &open } else { view };
+        v.is_support(i64::from(a.site.x), a.site.y, a.site.z)
+    };
+    if fauna.animals.iter().all(supported) {
         return;
     }
-    let gone: Vec<Animal> = fauna
-        .animals
-        .iter()
-        .filter(|a| !view.is_support(i64::from(a.site.x), a.site.y, a.site.z))
-        .copied()
-        .collect();
-    fauna
-        .animals
-        .retain(|a| view.is_support(i64::from(a.site.x), a.site.y, a.site.z));
+    let gone: Vec<Animal> = fauna.animals.iter().filter(|a| !supported(a)).copied().collect();
+    fauna.animals.retain(supported);
     for a in &gone {
         // As with a death: the body left the world, so its controller does too.
         fauna.controllers.take(a.id);
