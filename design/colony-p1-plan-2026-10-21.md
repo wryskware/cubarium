@@ -31,6 +31,10 @@ at `aa3e741c`.
   - Workstations and stores are entities pinned to a cell, with a per-chunk index of points of interest.
   - The bevy ECS holds the colony layer.
 - **Q9.** A Timberborn-style free camera, smooth and antialiased, with today's edge rules.
+- **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
+  three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
+  builds tonight. This plan treats them as three map types, one per world (each asteroid is its own
+  micro world).
 - **Defaults he didn't veto.** Indirect control (designations). No eco-health score or forecast meter.
 - **Standing rules.**
   - Every colony number is a serde field with a registry row.
@@ -89,7 +93,7 @@ UI-LIVE.
 2. The first job set and the UI flow.
 3. What the shelter walls are made of, and their look.
 4. The colonist's placeholder look (COLONIST-ROUGH).
-5. The square-map terrain rules (SC2).
+5. A look review of each square map type (SC2), one type at a time.
 
 ## 1. What exists, and what P1 needs
 
@@ -266,7 +270,7 @@ UI-LIVE.
   Its read feeds §8 Q1. **CORE branches after its code merges**, because both touch `colony/lib.rs` and `sim/lib.rs`. The probe's read can come later.
 - **PATH-EXPORT.** Local route export. Wide ≤ 20 ms and 512² ≤ 40 ms per 8×8×2 dig is its target. DOOR-ROUTE waits for it (`fauna/encounter.rs`).
 - **LIVE-512.** Its blocker list feeds §4.
-- **SC2-STUDY.** Its sheets feed §8 Q5.
+- **SC2-STUDY.** It builds the three square map types as study options. Its sheets feed §8 Q5.
 - **RENDER-FX-PLAN.** The particle slices. MARKS merges after their core.
 - **The rest:** LAKE-SLEEP, WATER-SHADE-JOBS, FAUNA-GROW-2.
 
@@ -343,7 +347,7 @@ UI-LIVE.
 
 | Package | Lane | Starts | Note |
 | --- | --- | --- | --- |
-| **SC2-GEN** | Opus high | after §8 Q5 | Promote the picked study generator to an option: 256² first, then 512²; several smaller springs feeding a river and lake system (roadmap §8, water on big maps) |
+| **SC2-GEN** | Opus high | after SC2-STUDY; tuning after §8 Q5 | **Three map types**, chosen per world (central massif, crater round a lake, tilted plateau), promoted from the study flag to a world option. Each is built and tuned at 256² first, then at 512². Several smaller springs feed a river and lake system (roadmap §8, water on big maps). The colony picks its site on whichever type the world has. If he later narrows the set, a type drops without reworking the others |
 | **S8-QUERY** | Opus, effort xhigh | after PATH-EXPORT | L1/L2 queries for unbounded trips (pathfinding plan §0, S8). Colonists' long trips on 512² need it |
 | **SC1-REST** | Opus high | Friday | Local scent graph, root boxes and litter graph on a dig (`fauna/scent.rs`, flora). Off P1's colony files. Merges before P4 |
 | **FOUND-512** | Opus medium | after LIVE-512's read | Founding takes 207–248 s at 512² (`…/readout/cost-512.txt` header); profile it and cut the largest phase (placing 56 s, lake rest 52 s) |
@@ -419,7 +423,7 @@ The order is what each blocks soonest:
 - Q2 is needed before UI-SHELL starts on Thursday.
 - Q3 sets MAT-BUILT's physics and palette and J-DIG-BUILD's costs on Friday.
 - Q4 changes only the picture.
-- Q5 blocks only P4's SC2-GEN.
+- Q5 blocks only the tuning of P4's SC2-GEN.
 
 ### Q1. How much does a colonist eat?
 
@@ -543,32 +547,44 @@ from the wildlife at a glance.
 **The question:** "Which block-out should the colonists wear for now: A plain, B big head, or C suit
 and pack (or none until an art pass)?"
 
-### Q5. Terrain rules for square maps (SC2)
+### Q5. A look review of each square map type (SC2)
 
 **What's going on.**
-- **The rule to replace.** The landform rule ("terrain never occludes terrain, peaks at the far edge")
-  was written for a strip under a fixed camera.
-- **The study.** Tonight's SC2-STUDY builds three square 256² candidates behind a study flag, each
+- **His leaning.** He said "my guess is that we'll want to keep all three generators". That is a
+  leaning, not a final call, so the plan builds all three as map types, one per world: each asteroid
+  is its own micro world.
+- **The rule they replace.** The landform rule ("terrain never occludes terrain, peaks at the far
+  edge") was written for a strip under a fixed camera.
+- **What exists after tonight.** SC2-STUDY builds the three types at 256² behind a study flag, each
   founded and run for 20 sim-min.
-- **The sheets.** Each candidate gets overviews from four sides, a low oblique and a top-down map,
-  plus orbit MP4s if they come cheap. They go in
+- **The sheets.** Each type gets overviews from four sides, a low oblique and a top-down map, plus
+  orbit MP4s if they come cheap. They go in
   `/home/wrysk/wryskware/cubarium/art/gen/runs/sc2-study-2026-10-21/`, with founding time, walkable
   share, water share and habitat areas for each.
+- **The review is three short questions**, one type per message, in this order:
+  1. the central massif (the Core's spring high in the middle, valleys running out to low rims,
+     several smaller lakes);
+  2. the crater (a ring of peaks round one central basin lake, springs on the inner walls);
+  3. the tilted plateau (highlands along one side, falling to a lowland river and lake; today's rule
+     widened to a square).
 
-**Options, and what he'd see:**
-- **A. A central massif.** The Core's spring high in the middle, valleys running out to low rims,
-  several smaller lakes.
-- **B. A crater.** A ring of peaks round one central basin lake, springs on the inner walls.
-- **C. A tilted plateau.** Highlands along one side, falling to a lowland river and lake. It is
-  today's rule widened to a square.
+**Options for each type, and what he'd see:**
+- **A. Keep it as built.** SC2-GEN tunes it at 256², then builds it at 512² unchanged in shape.
+- **B. Keep it, with the changes he names.** For example, lower rims, a wider lake or gentler
+  valleys. SC2-GEN makes them, and he sees a new sheet of that type before 512².
+- **C. Set it aside for now.** It stays a study option, and the other types go ahead without it.
 
-**My recommendation, provisional until he has seen the sheets: A.**
-- **P4's exit:** valleys draining outward give separate catchments, and P4's exit needs those ("a
-  crash stays local").
-- **The lore:** the Core sits where the lore puts it, and its smaller springs feed larger rivers, as
-  he asked for big maps.
+**My recommendation.** A or B for each, matching his leaning. Before each question, I check that type
+against the things a colony needs, and bring him only what fails:
+- the type's lake, groves, cliffs, caves and meadow all exist at a usable size;
+- water settles and plants take within the 20 sim-min;
+- from the free camera, no ridge hides most of the map from every side.
 
-**The question:** "Which of the three square maps should the 512² generator grow from?"
+The massif goes first because its outward valleys give separate catchments, which P4's exit needs
+("a crash stays local").
+
+**The question, per type:** "Here is the [type] from four sides and from above. Keep it as it is
+(A), keep it with changes (B, which?), or set it aside for now (C)?"
 
 ## 9. Risks
 
