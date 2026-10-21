@@ -214,12 +214,13 @@ fn a_remove_and_a_lost_support_face_book_a_removal_and_not_a_death() {
     assert_eq!(split(&fauna), (0, 0, 1));
     assert_eq!(fauna.view().ledger.deaths, 0);
 
-    // Dig the second one's floor out from under it: step 1 of the tick takes the body.
+    // Cover the second one's floor (J-DIG-BUILD: dug out from under it, a body falls to the
+    // floor below instead): step 1 of the tick takes the body.
     world.apply(WorldCommand::SetMaterial {
         x: 3,
-        y: 2,
+        y: 3,
         z: 0,
-        material: Material::Air,
+        material: Material::Soil,
     });
     fauna.step(&world, &mut flora);
 

@@ -749,3 +749,22 @@ pub fn designate_dump(fauna: &mut Fauna, cells: Vec<Cell>) -> Result<u64, String
     }
     designate(fauna, DesignationKind::Dump { cells })
 }
+
+/// **Dev op: a job-less terrain or stock op** (`Dig`, `Dump`, `Build`, `Return`; tests, the cost
+/// readout and the quick): `request` from no colonist at `at` (metres), moving `stock` into the
+/// op when the request takes a carry. Its op id (a `CellBusy` is refused at once, in its
+/// receipt, the stock laid loose at `at`). Between ticks only.
+pub fn request_op(fauna: &mut Fauna, request: Request, stock: Option<Held>, at: [f64; 3]) -> Result<crate::ops::OpId, String> {
+    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let tick = fauna.tick();
+    let world = fauna.ecs_mut();
+    Ok(world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, crate::ops::ColonyRequests>| {
+        let mut state = world.resource_mut::<ColonyState>();
+        let mut carry = crate::Carry { load: stock };
+        let id = crate::request(&mut state, &mut requests, &mut carry, None, request, at, tick);
+        if let Some(back) = carry.load.take() {
+            state.put_loose(back, at);
+        }
+        id
+    }))
+}

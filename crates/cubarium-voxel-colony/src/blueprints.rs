@@ -221,3 +221,37 @@ pub fn supported(view: &VoxelView<'_>, c: Cell) -> bool {
     };
     side(1, 0) || side(-1, 0) || side(0, 1) || side(0, -1)
 }
+
+/// **Dev op: supply every unbuilt cell of `building` with its cost**, granted (booked
+/// `granted_in`, cells `cells_granted_in`: a god tool's stock, never gameplay; the cost readout
+/// and tests). Between ticks only.
+pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
+    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let flora = cubarium_voxel_flora::FloraConfig::default();
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    let n = state.buildings.get(building).ok_or_else(|| format!("no building {building}"))?.cells.len();
+    let mut supplied = 0;
+    for k in 0..n {
+        let c = &state.buildings.get(building).expect("found").cells[k];
+        let (Some((key, qty)), false, None) = (c.need, c.built, c.stock.as_ref()) else { continue };
+        let stock = match key {
+            LotKey::Cells(m) => crate::Stock::cells(material_of(m), qty.ceil() as u32),
+            LotKey::Bio(food) => crate::Stock::bio(food, cubarium_voxel_flora::Taken { organic: qty, mineral: 0.0, energy: 0.0 }),
+            _ => continue,
+        };
+        let t = stock.taken(&flora);
+        state.ledger.grant(t);
+        if let Some((m, n)) = stock.cell_count() {
+            state.ledger.cells_granted_in[m as usize] += u64::from(n);
+        }
+        let id = state.ids.take();
+        state.buildings.get_mut(building).expect("found").cells[k].stock = Some(crate::Held { id, stock });
+        supplied += 1;
+    }
+    Ok(supplied)
+}
+
+/// The material with code `m` (`Material as u8`).
+fn material_of(m: u8) -> Material {
+    [Material::Air, Material::Bedrock, Material::Rock, Material::Soil, Material::Wall, Material::Door].get(m as usize).copied().unwrap_or(Material::Rock)
+}
