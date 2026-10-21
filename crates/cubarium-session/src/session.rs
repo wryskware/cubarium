@@ -229,7 +229,7 @@ enum ToReader {
     },
     Closed,
     Feed { chunks: Vec<ChunkData>, frame: Option<Arc<Frame>>, events: Vec<LifeEvent> },
-    Publication(Box<Snapshot>),
+    Publication(Box<Snapshot>, Vec<crate::watch::PlantSite>),
     /// The field guide's table from the running world's config ([`crate::guide`]): after a
     /// reset, and again after a console line (which may change the config).
     Guide(Box<Value>),
@@ -255,6 +255,7 @@ struct Hub {
     dropped_events: u64,
     notices: VecDeque<Notice>,
     guide: Option<Value>,
+    watches: crate::watch::WatchBook,
 }
 
 impl Hub {
@@ -275,6 +276,7 @@ impl Hub {
             dropped_events: 0,
             notices: VecDeque::new(),
             guide: None,
+            watches: crate::watch::WatchBook::default(),
         }
     }
 }
@@ -983,6 +985,44 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Replace watch policy; existing observations are discarded so periods never mix.
+    pub fn set_watch_config(&self, config: crate::watch::WatchConfig) -> Result<(), String> {
+        self.shared
+            .hub
+            .lock()
+            .map_err(|_| "the session hub is poisoned")?
+            .watches
+            .configure(config)
+    }
+
+    /// Hook for future stores: the caller supplies the surroundings in metres.
+    /// Use a stable store key; unregister it when the store is removed.
+    pub fn watch_store(
+        &self,
+        key: &str,
+        bounds: crate::watch::PatchBox,
+        label: &str,
+    ) -> Result<(), String> {
+        let mut h = self
+            .shared
+            .hub
+            .lock()
+            .map_err(|_| "the session hub is poisoned")?;
+        let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+        h.watches
+            .register(format!("store:{key}"), bounds, label.into(), true, &snap)
+    }
+
+    pub fn unwatch_store(&self, key: &str) -> Result<(), String> {
+        self.shared
+            .hub
+            .lock()
+            .map_err(|_| "the session hub is poisoned")?
+            .watches
+            .remove(&format!("store:{key}"));
+        Ok(())
+    }
+
     /// **A query** over the latest published snapshot, as a serde value:
     /// `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`,
     /// `animal` (`{"id": N}`: the body and its life history), `history`
@@ -991,9 +1031,18 @@ impl Session {
     /// (the landform and climate presets a [`WorldSpec`] can name), `vitals`
     /// (`{"since": minute}` optional: the study recorder's per-minute rows, [`VitalsRing`]),
     /// `guide` (the field guide's per-species facts from the running world's config,
-    /// [`crate::guide`]).
+    /// [`crate::guide`]), `patch` (`{box: {min: [x,y,z], max: [x,y,z]}, label?: string}`,
+    /// metres). Querying a patch watches it until eviction or world replacement. Its
+    /// stocks use organic material units; `other_eaters_seen` counts samples with each
+    /// lineage present over the comparison hour, not unique animals or proven meals.
+    /// `change_1h` is null until a comparison row exists.
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
+            "patch" => {
+                let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
+                let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+                return h.watches.patch(args, &snap);
+            }
             "species" => return Ok(crate::species_table()),
             "presets" => return Ok(crate::params::preset_table()),
             "status" => return Ok(to(&self.status())),
@@ -1054,7 +1103,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick"
+                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch"
                 ));
             }
         })
@@ -1411,7 +1460,8 @@ impl Loop {
             // into the life book; what a publication still carries (the bodies standing
             // when the record began) goes the same way, with the next feed.
             r.events.extend(p.events);
-            let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot)));
+            let plants = crate::watch::plant_sites(flora, world.config().voxel_m);
+            let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot), plants));
         }
     }
 
@@ -1688,6 +1738,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 }
                 h.generation = generation;
                 h.snapshot = None;
+                h.watches.clear();
                 h.book = LifeBook::default();
                 h.history = History::new(history);
                 h.vitals = VitalsRing::new(vitals);
@@ -1705,6 +1756,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
             }
             ToReader::Closed => {
                 h.snapshot = None;
+                h.watches.clear();
                 h.guide = None;
                 h.chunks.clear();
                 h.frame = None;
@@ -1733,7 +1785,13 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
             }
             ToReader::Vitals(m) => h.vitals.push(*m),
             ToReader::Guide(g) => h.guide = Some(*g),
-            ToReader::Publication(s) => {
+            ToReader::Publication(s, plants) => {
+                for text in h.watches.publish(&s, plants) {
+                    h.notices.push_back(Notice::say("colony", text));
+                    while h.notices.len() > 256 {
+                        h.notices.pop_front();
+                    }
+                }
                 let sample = Sample::of(&s.clock, &s.populations, &s.environment);
                 h.history.offer(sample);
                 h.snapshot = Some(Arc::from(s));
@@ -2229,5 +2287,121 @@ mod surface_union_tests {
         assert!(view.chunks[0].marks.is_empty(), "empty list clears the earlier mark");
         assert_eq!(view.chunks[1].marks.len(), 1, "the other chunk was retained");
         assert!(session.take_view().chunks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod watch_session_tests {
+    use super::*;
+    use crate::watch::{PatchBox, PlantSite, WatchConfig};
+
+    fn deliver(session: &Session, messages: Vec<ToReader>) {
+        let (tx, rx) = mpsc::channel();
+        for message in messages {
+            tx.send(message).unwrap();
+        }
+        drop(tx);
+        ingest_main(rx, &session.shared, 8);
+    }
+
+    #[test]
+    fn patch_query_publications_notices_store_hooks_and_close() {
+        let session = Session::new(SessionOptions {
+            feed: false,
+            ..Default::default()
+        });
+        let mut config = WatchConfig::default();
+        config.sample_period_s = 1.0;
+        config.comparison_s = 4.0;
+        config.absent_s = 8.0;
+        config.retention_s = 12.0;
+        config.habitual_hours = 1;
+        config.habitual_min_hours = 1;
+        config.max_boxes = 2;
+        config.stock_fraction = 0.25;
+        session.set_watch_config(config).unwrap();
+        let world = World::empty(cubarium_voxel::Config {
+            width: 8,
+            height: 4,
+            depth: 2,
+            ..Default::default()
+        });
+        let flora = Flora::new(Default::default());
+        let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let mut observer = Observer::new("patch query test", Cadence::default());
+        let mut snap = observer
+            .publish(
+                &world,
+                &flora,
+                &fauna,
+                Controls {
+                    speed: 1.0,
+                    paused: true,
+                    min_speed: MIN_SPEED,
+                    max_speed: MAX_SPEED,
+                },
+                Instant::now(),
+            )
+            .snapshot;
+        let plants = |stock| {
+            vec![
+                PlantSite {
+                    at: [0.0; 3],
+                    species: "vaulttree",
+                    pools: [stock, 0.0, 0.0, 0.0, 0.0],
+                },
+                PlantSite {
+                    at: [1.0; 3],
+                    species: "vaulttree",
+                    pools: [1000.0, 0.0, 0.0, 0.0, 0.0],
+                },
+            ]
+        };
+        deliver(
+            &session,
+            vec![ToReader::Publication(Box::new(snap.clone()), plants(12.0))],
+        );
+        let bounds = PatchBox {
+            min: [0.0; 3],
+            max: [1.0; 3],
+        };
+        let args = json!({"box": bounds, "label": "east grove"});
+        let q = session.query("patch", &args).unwrap();
+        assert_eq!(q["stock_now"]["vaulttree"]["organic"], 12.0);
+        assert!(q["change_1h"].is_null());
+        session.watch_store("food", bounds, "food store").unwrap();
+        session.watch_store("food", bounds, "food store").unwrap();
+        // The selected patch and the stable store key coexist; repeated queries and
+        // repeated registrations do not restart their history or consume more slots.
+        session.query("patch", &args).unwrap();
+        for t in 1..=5 {
+            snap.clock.sim_elapsed_s = t as f64;
+            deliver(
+                &session,
+                vec![ToReader::Publication(Box::new(snap.clone()), plants(1.0))],
+            );
+        }
+        let q = session.query("patch", &args).unwrap();
+        assert_eq!(q["stock_now"]["vaulttree"]["organic"], 1.0);
+        assert_eq!(q["change_1h"]["vaulttree"]["organic"], 0.0);
+        let notices = session.take_notices();
+        assert_eq!(
+            notices.len(),
+            2,
+            "one notice per watched box, with no repeated event"
+        );
+        assert!(notices.iter().all(|n| n.kind == "colony"));
+        assert!(notices.iter().any(|n| n.text.contains("east grove")));
+        session.unwatch_store("food").unwrap();
+        deliver(&session, vec![ToReader::Closed]);
+        assert!(session.query("patch", &args).is_err());
+        deliver(
+            &session,
+            vec![ToReader::Publication(Box::new(snap), plants(6.0))],
+        );
+        let q = session.query("patch", &args).unwrap();
+        assert_eq!(q["samples"], 1);
+        assert!(q["change_1h"].is_null());
+        assert_eq!(q["stock_now"]["vaulttree"]["organic"], 6.0);
     }
 }

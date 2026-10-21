@@ -27,6 +27,7 @@ mod session;
 pub mod store;
 pub mod view_state;
 pub mod vitals;
+pub mod watch;
 
 #[cfg(test)]
 mod feed_tests;
