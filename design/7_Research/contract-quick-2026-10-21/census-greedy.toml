@@ -1,0 +1,39 @@
+# Scenario inputs, not ecological defaults. colony=THIS adds settlement_* to census stdout.
+# No grants recur: replenishment must come through real jobs. On CONTRACT only haul is ready.
+[spawn]
+at_min = 0
+count = 6
+center_m = [40.0, 10.0]
+radius_m = 6.0
+spacing_m = 1.0
+
+[store]
+offset_m = [0.0, 0.0]
+capacity_items = 100.0
+
+[rule]
+kind = "greedy"
+radius_m = 8.0
+max_orders_per_min = 6
+max_open_orders = 24
+targets = { fruit = 12.0, wood = 12.0, stone = 12.0 }
+
+# A one-time haul fixture, explicitly booked granted_in. These are raw stock units,
+# unlike the target/store fields (item units via fauna.settlement.units).
+[[grant]]
+at_min = 0
+offset_m = [0.0, 0.0]
+stock = { bio = { food = "fruit", amount = { organic = 0.5, mineral = 0.0, energy = 0.0 } } }
+
+[[grant]]
+at_min = 0
+offset_m = [0.0, 0.0]
+stock = { cells = { material = "Rock", count = 3, parcels = [] } }
+
+# Optional blueprint format (absolute cells; an interim template supplied by the caller):
+# [[blueprint]]
+# at_min = 1
+# kind = "workbench"                    # store | workbench | shelter
+# origin = [320, 80, 80]
+# capacity_items = 0.0
+# cells = [{ cell = [320, 80, 80], material = "Wall", key = { cells = 2 }, qty = 1.0 }]

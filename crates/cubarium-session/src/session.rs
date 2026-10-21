@@ -1989,7 +1989,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
                     status: colony::Status::Open,
                     since: tick,
                     blocked: None,
-                    reasons: [0; 12],
+                    reasons: [0; colony::Blocked::ALL.len()],
                 });
             }
             Ok((first, count))
