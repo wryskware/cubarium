@@ -266,6 +266,7 @@ fn sleeping_pipes_end_where_awake_pipes_do() {
                 enabled,
                 eps: EPS,
                 rest_substeps: 4,
+                ..WaterSleep::default()
             },
             free_flow_deadband: 1.0 / (1u64 << 20) as f64,
             ..cfg(12, 8, 1, 0.125)

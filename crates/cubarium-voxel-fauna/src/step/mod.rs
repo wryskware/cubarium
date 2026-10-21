@@ -610,6 +610,9 @@ mod testpass_vigil_tests;
 #[path = "../colonist_tests.rs"]
 mod colonist_tests;
 #[cfg(test)]
+#[path = "../colonist_indep_tests.rs"]
+mod colonist_indep_tests;
+#[cfg(test)]
 #[path = "../testpass_pack_tests.rs"]
 mod testpass_pack_tests;
 #[cfg(test)]

@@ -228,3 +228,16 @@ pub(crate) fn renumber(now: &RouteGraph, goal: usize, want: usize, field: &FxHas
     }
     Some(out)
 }
+
+cubarium_voxel::heap_struct!(Stamp { chunks, remap });
+impl cubarium_voxel::memory::HeapBytes for FieldKey {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        if let Self::Bounded { touched, .. } = self {
+            cubarium_voxel::memory::HeapBytes::heap_bytes(
+                touched,
+                r,
+                &cubarium_voxel::memory::child(p, "touched"),
+            );
+        }
+    }
+}

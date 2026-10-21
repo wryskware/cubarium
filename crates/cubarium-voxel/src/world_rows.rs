@@ -50,6 +50,18 @@ pub(crate) fn rows() -> Vec<Row> {
         p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")
             .grade("N")
             .prov("numerics"),
+        p("water_sleep.still_head_cells", "cells of head", nonneg, "sleeping water: a sky-open face whose surfaces differ by no more than this (and no faster than still_speed_m_per_s) is still; water across it neither keeps a column awake nor wakes a sleeper (0 with the speed 0: every flow stirs)")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.still_speed_m_per_s", "m/s", nonneg, "sleeping water: the fastest depth-averaged flow a still face carries")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.wake_factor", "x the still thresholds", Range::at_least(1.0), "sleeping water: how many times the still head and speed a face must pass to wake a sleeper (hysteresis)")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.pool_wake_cells", "cells of water", Range::closed(0.0, 0.5), "sleeping water: asleep sky-open columns joined over submerged faces share every change as one pool; a member whose own change differs from the pool's mean by more than this wakes (0: no pools)")
+            .grade("N")
+            .prov("numerics"),
         p("pipes.manning_rock", "s/m^(1/3)", positive, "virtual pipes: Manning roughness of a face whose bed is rock or bedrock")
             .grade("B")
             .prov("measured"),

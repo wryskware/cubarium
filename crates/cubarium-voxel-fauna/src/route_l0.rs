@@ -35,6 +35,9 @@ use crate::body::{StepLimits, has_headroom};
 /// A chunk's side in columns.
 pub(crate) const CHUNK: u32 = 32;
 
+/// PATH-EXPORT: the rows of a chunk one patch job retests (a work split, not a knob).
+const BAND_ROWS: u32 = 4;
+
 /// The most lineages one L0 annotates (one bit each).
 pub(crate) const MAX_LINEAGES: usize = 16;
 
@@ -193,6 +196,29 @@ impl Columns {
     pub(crate) fn bytes(&self) -> usize {
         self.chunks.iter().map(|c| c.col.capacity() * 4 + c.ys.capacity() * 4 + c.colof.capacity() * 2).sum::<usize>()
             + self.base.capacity() * 4
+    }
+
+    /// The ring's width and the map's depth, in columns.
+    pub(crate) fn dims(&self) -> (u32, u32) {
+        (self.width, self.depth)
+    }
+
+    /// PATH-EXPORT: chunk `k`'s first flat id, each local column's first face (`col`, one
+    /// more entry) and its faces' layers (`ys`).
+    pub(crate) fn chunk_faces(&self, k: usize) -> (u32, &[u32], &[u32]) {
+        let ch = &self.chunks[k];
+        (self.base[k], &ch.col, &ch.ys)
+    }
+
+    /// Whether chunk `k` is the same chunk (one `Arc`) in `self` and `other`.
+    pub(crate) fn same_chunk(&self, other: &Columns, k: usize) -> bool {
+        Arc::ptr_eq(&self.chunks[k], &other.chunks[k])
+    }
+
+    /// The column `(x, z)` of chunk `k`'s local column `c`.
+    pub(crate) fn column_at(&self, k: usize, c: u32) -> (u32, u32) {
+        let ch = &self.chunks[k];
+        (ch.x0 + c % ch.w, ch.z0 + c / ch.w)
     }
 }
 
@@ -448,6 +474,31 @@ impl SharedL0 {
         Some((0..dirty.len()).filter(|&k| dirty[k]).collect())
     }
 
+    /// **PATH-EXPORT: per column, the lineages whose tests there can read a flipped cell**: a
+    /// `width × depth` map (`z · width + x`) of slot bits, lineage `s`'s bit on every column
+    /// within its [`Lineage::reach`] (wrapped in x) of a flipped cell's column. Every node
+    /// test and every edge test of a lineage owned outside its columns reads no flipped cell
+    /// ([`SharedL0::dirty_chunks`]'s argument, column by column and lineage by lineage).
+    pub(crate) fn near_columns(&self, config: &cubarium_voxel::Config, cells: &[usize]) -> Vec<u16> {
+        let mut near = vec![0u16; (config.width * config.depth) as usize];
+        let mut by_reach: Vec<(u32, u16)> = Vec::new();
+        for (s, l) in self.lineages.iter().enumerate() {
+            let r = l.reach(self.voxel_m);
+            match by_reach.iter_mut().find(|e| e.0 == r) {
+                Some(e) => e.1 |= 1 << s,
+                None => by_reach.push((r, 1 << s)),
+            }
+        }
+        for (r, bits) in by_reach {
+            for (m, on) in near.iter_mut().zip(near_map(config, cells, r)) {
+                if on {
+                    *m |= bits;
+                }
+            }
+        }
+        near
+    }
+
     /// **PATH-S3: rebuild chunks `dirty`** (sorted, as [`SharedL0::dirty_chunks`] gives them)
     /// from `view`'s terrain, for every lineage annotated: their columns, then their node
     /// bits, then the edges their faces own, as [`SharedL0::new`] and
@@ -458,7 +509,11 @@ impl SharedL0 {
     ///
     /// `dirty` must cover every chunk the flips since this L0's terrain dirty
     /// ([`SharedL0::dirty_chunks`]), or the L0 no longer equals a fresh build.
-    pub(crate) fn rebuild_chunks(&mut self, view: &VoxelView<'_>, dirty: &[usize], threads: usize) -> u16 {
+    ///
+    /// PATH-EXPORT: with `near` ([`SharedL0::near_columns`] of those flips), only the faces of
+    /// the columns it marks are tested afresh in each rebuilt chunk and the rest copied, so a
+    /// dig retests its own neighbourhood, not its chunks whole; `None` retests them whole.
+    pub(crate) fn rebuild_chunks(&mut self, view: &VoxelView<'_>, dirty: &[usize], near: Option<&[u16]>, threads: usize) -> u16 {
         let c = view.config;
         assert_eq!(c.voxel_m.to_bits(), self.voxel_m.to_bits(), "the L0's terrain");
         debug_assert!(dirty.windows(2).all(|p| p[0] < p[1]), "dirty chunks sorted");
@@ -483,11 +538,42 @@ impl SharedL0 {
         }
         let all: Vec<(usize, Lineage)> = self.lineages.iter().copied().enumerate().collect();
         // Nodes (each chunk's own faces), then edges (which read the neighbours' nodes).
+        // PATH-EXPORT: with `near`, each chunk in bands of rows, so a dig's few chunks spread
+        // over the pool; every band's results come back in order.
+        let bands: Vec<(usize, std::ops::Range<u32>)> = dirty
+            .iter()
+            .flat_map(|&k| {
+                let ch = &self.cols.chunks[k];
+                let rows = (ch.col.len() as u32 - 1) / ch.w;
+                let per = if near.is_some() { BAND_ROWS } else { rows.max(1) };
+                (0..rows.div_ceil(per)).map(move |b| (k, b * per * ch.w..((b + 1) * per).min(rows) * ch.w))
+            })
+            .collect();
         let parts = {
-            let (cols, all) = (&*self.cols, &all);
-            let jobs: Vec<crate::par::Job<'_, (Vec<u16>, Vec<u16>)>> =
-                dirty.iter().map(|&k| -> crate::par::Job<'_, (Vec<u16>, Vec<u16>)> { Box::new(move || nodes_of(view, cols, k, all)) }).collect();
-            crate::par::run(threads, jobs)
+            let (cols, old_cols, ann, all) = (&*self.cols, &*old_cols, &self.ann, &all);
+            let jobs: Vec<crate::par::Job<'_, (Vec<u16>, Vec<u16>)>> = bands
+                .iter()
+                .map(|(k, cr)| -> crate::par::Job<'_, (Vec<u16>, Vec<u16>)> {
+                    let (k, cr) = (*k, cr.clone());
+                    Box::new(move || match near {
+                        Some(near) => nodes_near(view, cols, k, all, near, (&old_cols.chunks[k], &ann[k]), cr),
+                        None => nodes_of(view, cols, k, all),
+                    })
+                })
+                .collect();
+            let mut by_chunk: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(dirty.len());
+            let mut last = usize::MAX;
+            for ((k, _), (node, wide)) in bands.iter().zip(crate::par::run(threads, jobs)) {
+                if *k != last {
+                    by_chunk.push((node, wide));
+                    last = *k;
+                } else {
+                    let e = by_chunk.last_mut().expect("a chunk");
+                    e.0.extend(node);
+                    e.1.extend(wide);
+                }
+            }
+            by_chunk
         };
         let mut old_ann = Vec::with_capacity(dirty.len());
         for (&k, (node, wide)) in dirty.iter().zip(parts) {
@@ -496,10 +582,31 @@ impl SharedL0 {
             old_ann.push(std::mem::replace(&mut self.ann[k], fresh));
         }
         let parts = {
-            let (cols, ann, all) = (&*self.cols, &self.ann, &all);
-            let jobs: Vec<crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)>> =
-                dirty.iter().map(|&k| -> crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)> { Box::new(move || edges_of(view, cols, ann, k, all)) }).collect();
-            crate::par::run(threads, jobs)
+            let (cols, old_cols, ann, all, old_ann, is_dirty) = (&*self.cols, &*old_cols, &self.ann, &all, &old_ann, &is_dirty);
+            let index_of = |k: usize| dirty.binary_search(&k).expect("a dirty chunk");
+            let jobs: Vec<crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)>> = bands
+                .iter()
+                .map(|(k, cr)| -> crate::par::Job<'_, (Vec<Edge>, Vec<Edge>)> {
+                    let (k, cr, i) = (*k, cr.clone(), index_of(*k));
+                    Box::new(move || match near {
+                        Some(near) => edges_near(view, cols, ann, k, all, near, &old_ann[i], old_cols, is_dirty, cr),
+                        None => edges_of(view, cols, ann, k, all),
+                    })
+                })
+                .collect();
+            let mut by_chunk: Vec<(Vec<Edge>, Vec<Edge>)> = Vec::with_capacity(dirty.len());
+            let mut last = usize::MAX;
+            for ((k, _), (steps, climbs)) in bands.iter().zip(crate::par::run(threads, jobs)) {
+                if *k != last {
+                    by_chunk.push((steps, climbs));
+                    last = *k;
+                } else {
+                    let e = by_chunk.last_mut().expect("a chunk");
+                    e.0.extend(steps);
+                    e.1.extend(climbs);
+                }
+            }
+            by_chunk
         };
         for (&k, (steps, climbs)) in dirty.iter().zip(parts) {
             let a = &mut self.ann[k];
@@ -528,12 +635,12 @@ impl SharedL0 {
             a.steps.iter_mut().for_each(renumber);
             a.climbs.iter_mut().for_each(renumber);
         }
-        // Which slots changed, by site.
+        // Which slots changed, by site (with `near`, only its columns can have).
         let mut changed = 0u16;
         for (i, &k) in dirty.iter().enumerate() {
             for slot in 0..self.lineages.len() {
                 let bit = 1u16 << slot;
-                if changed & bit == 0 && slot_view(&old_cols, &old_ann[i], k, bit) != slot_view(&self.cols, &self.ann[k], k, bit) {
+                if changed & bit == 0 && slot_view(&old_cols, &old_ann[i], k, bit, near) != slot_view(&self.cols, &self.ann[k], k, bit, near) {
                     changed |= bit;
                 }
             }
@@ -579,6 +686,92 @@ impl SharedL0 {
 
     fn flat(&self, k: u32, local: u32) -> u32 {
         self.cols.base[k as usize] + local
+    }
+
+    /// The column table.
+    pub(crate) fn columns(&self) -> &Arc<Columns> {
+        &self.cols
+    }
+
+    /// Into `out`, column `(x, z)`'s faces that are nodes of lineage `slot`, ascending.
+    pub(crate) fn column_nodes(&self, x: u32, z: u32, slot: usize, out: &mut Vec<Site>) {
+        let cols = &*self.cols;
+        if x >= cols.width || z >= cols.depth {
+            return;
+        }
+        let (k, c) = cols.locate(x, z);
+        let ch = &cols.chunks[k];
+        for l in ch.column(c) {
+            if self.ann[k].node[l as usize] & 1 << slot != 0 {
+                out.push(Site { x, y: ch.ys[l as usize], z });
+            }
+        }
+    }
+
+    /// **PATH-EXPORT: face `f`'s row in lineage `slot`'s graph, as faces** (its lines' row
+    /// with `line`), in the order [`SharedL0::export`] pushes it: every edge it has, step
+    /// edges then climbs, each band by [`crate::encounter::row_entry_key`]. Into `out` as
+    /// (the far face, whether a climb). `f` must be a node of the lineage and the ring at
+    /// least 3 columns wide (its `+x` and `-x` neighbours apart).
+    pub(crate) fn row_of(&self, f: Site, slot: usize, line: bool, out: &mut Vec<(Site, bool)>) {
+        out.clear();
+        let bit = 1u16 << slot;
+        let cols = &*self.cols;
+        let (w, d) = (cols.width, cols.depth);
+        let pick = |e: &Edge| if line { e.line & bit != 0 } else { e.mask & bit != 0 };
+        let Some(g) = cols.get(f) else { return };
+        let (k, c) = cols.locate(f.x, f.z);
+        let l = g - cols.base[k];
+        let site = |fk: u32, far: u32| cols.chunks[fk as usize].site(far);
+        let a = &self.ann[k];
+        // Owned step edges, then step edges owned by the -x and -z neighbours' faces.
+        let mut steps: Vec<(Site, bool)> = Vec::new();
+        for e in &a.steps[a.step_off[l as usize] as usize..a.step_off[l as usize + 1] as usize] {
+            if pick(e) {
+                steps.push((site(e.far_chunk, e.far), false));
+            }
+        }
+        let _ = c;
+        let into = |ox: u32, oz: u32, dirs: &[u8], climb: bool, out: &mut Vec<(Site, bool)>| {
+            let (ok, oc) = cols.locate(ox, oz);
+            let oa = &self.ann[ok];
+            for p in cols.chunks[ok].column(oc) {
+                let es = if climb {
+                    &oa.climbs[oa.climb_off[p as usize] as usize..oa.climb_off[p as usize + 1] as usize]
+                } else {
+                    &oa.steps[oa.step_off[p as usize] as usize..oa.step_off[p as usize + 1] as usize]
+                };
+                for e in es {
+                    if dirs.contains(&e.dir) && e.far_chunk as usize == k && e.far == l && pick(e) {
+                        out.push((cols.chunks[ok].site(p), climb));
+                    }
+                }
+            }
+        };
+        into((f.x + w - 1) % w, f.z, &[0], false, &mut steps);
+        if f.z > 0 {
+            into(f.x, f.z - 1, &[1], false, &mut steps);
+        }
+        let key = |climb: bool| move |e: &(Site, bool)| crate::encounter::row_entry_key(f, e.0, w, climb);
+        steps.sort_unstable_by_key(key(false));
+        // Climbs from it as the foot, then onto it as the top from each neighbour's feet.
+        let mut climbs: Vec<(Site, bool)> = Vec::new();
+        for e in &a.climbs[a.climb_off[l as usize] as usize..a.climb_off[l as usize + 1] as usize] {
+            if pick(e) {
+                climbs.push((site(e.far_chunk, e.far), true));
+            }
+        }
+        for (dir, &(dx, dz)) in WALL_DIRS.iter().enumerate() {
+            let oz = i64::from(f.z) - dz;
+            if oz < 0 || oz >= i64::from(d) {
+                continue;
+            }
+            let ox = (i64::from(f.x) - dx).rem_euclid(i64::from(w)) as u32;
+            into(ox, oz as u32, &[dir as u8], true, &mut climbs);
+        }
+        climbs.sort_unstable_by_key(key(true));
+        out.extend(steps);
+        out.extend(climbs);
     }
 
     /// **Lineage `slot`'s graph** (module docs): nodes in key order, rows in the monolithic
@@ -760,7 +953,9 @@ impl RouteL0 {
     /// **Bring it to `view`'s terrain by patching** (module docs, [`RouteL0`]): `Ok` when it
     /// was current or the patch did it (at most `limit` chunks), `Err` why it must be
     /// rebuilt whole (and it is left as it was).
-    pub(crate) fn patch(&mut self, view: &VoxelView<'_>, threads: usize, limit: usize) -> Result<RouteUpdate, Rebuild> {
+    /// PATH-EXPORT: with `near`, only the flips' neighbourhood is retested in the chunks they
+    /// dirty ([`SharedL0::rebuild_chunks`]); without, the chunks whole (the path before).
+    pub(crate) fn patch(&mut self, view: &VoxelView<'_>, threads: usize, limit: usize, near: bool) -> Result<RouteUpdate, Rebuild> {
         let now = view.solid_cache_key().ok_or(Rebuild::NoKey)?;
         let was = self.key.ok_or(Rebuild::NoKey)?;
         if was == now {
@@ -769,9 +964,11 @@ impl RouteL0 {
         if was.0 != now.0 {
             return Err(Rebuild::World);
         }
-        let cells = view.solid_changes_since(was.1).ok_or(Rebuild::Overflow)?;
-        let dirty = self.l0.dirty_chunks(view.config, cells, limit).ok_or(Rebuild::Spread)?;
-        let changed = self.l0.rebuild_chunks(view, &dirty, threads);
+        let cells: Vec<usize> = view.solid_changes_since(was.1).ok_or(Rebuild::Overflow)?.collect();
+        let dirty = self.l0.dirty_chunks(view.config, cells.iter().copied(), limit).ok_or(Rebuild::Spread)?;
+        // PATH-EXPORT: only the flips' neighbourhood retested in the chunks they dirty.
+        let near = near.then(|| self.l0.near_columns(view.config, &cells));
+        let changed = self.l0.rebuild_chunks(view, &dirty, near.as_deref(), threads);
         for (slot, at) in self.changed_at.iter_mut().enumerate() {
             if changed & 1 << slot != 0 {
                 *at = now.1;
@@ -784,7 +981,7 @@ impl RouteL0 {
     /// **Bring it to `view`'s terrain**: patched when it can be with at most `limit` chunks
     /// dirty, rebuilt whole (same lineages, on the pool when `threads > 1`) otherwise.
     pub fn update_with_limit(&mut self, view: &VoxelView<'_>, threads: usize, limit: usize) -> RouteUpdate {
-        match self.patch(view, threads, limit) {
+        match self.patch(view, threads, limit, true) {
             Ok(u) => u,
             Err(why) => {
                 let lineages = self.l0.lineages().to_vec();
@@ -808,6 +1005,14 @@ impl RouteL0 {
             && self.changed_at.get(slot).is_some_and(|&at| at <= key.1)
     }
 
+    /// **PATH-EXPORT: slot `slot`'s terrain graph carried from `old`** (its graph on an
+    /// earlier terrain of this world, before the flips `cells`), or `None`
+    /// ([`crate::RouteTerrain::spliced`]).
+    pub(crate) fn spliced(&self, view: &VoxelView<'_>, slot: usize, old: &crate::RouteTerrain, cells: &[usize]) -> Option<(crate::RouteTerrain, crate::encounter::route_splice::Splice)> {
+        debug_assert_eq!(view.solid_cache_key(), self.key, "the L0's terrain");
+        old.spliced(view, &self.l0, slot, cells)
+    }
+
     /// **Slot `slot`'s terrain graph** ([`crate::RouteTerrain::for_walking`]'s, node for node),
     /// for `phys`' adult's wade depth. `view` must be the terrain it reflects.
     pub fn terrain(&self, view: &VoxelView<'_>, slot: usize, phys: &crate::FounderPhysiology) -> crate::RouteTerrain {
@@ -820,33 +1025,86 @@ impl RouteL0 {
 /// `RouteGraph::raw` node tests (standable: support, the water, headroom; inside the depth
 /// edges; the disc clear at its centre) and, on a node, the line disc's.
 fn nodes_of(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Lineage)]) -> (Vec<u16>, Vec<u16>) {
-    let c = view.config;
-    let v = c.voxel_m;
     let ch = &cols.chunks[k];
     let n = ch.len() as usize;
     let (mut node, mut wide) = (vec![0u16; n], vec![0u16; n]);
     for local in 0..ch.len() {
-        let f = ch.site(local);
-        let (x, cx, cz) = (i64::from(f.x), (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
-        let mut water: Option<f64> = None;
-        for &(slot, l) in new {
-            if !(cz + 1e-9 >= l.r0 && cz <= f64::from(c.depth) * v - l.r0 + 1e-9) {
-                continue;
-            }
-            // `standable_faces`' water test; a depth is never past an infinite wade.
-            if l.wade < f64::INFINITY && *water.get_or_insert_with(|| view.water_depth_m(x, f.y, f.z)) > l.wade {
-                continue;
-            }
-            if !has_headroom(view, x, f.y, f.z, l.room) {
-                continue;
-            }
-            if !crate::body::pose_clear(view, cx, cz, f.y, l.r, l.room, l.step) {
-                continue;
-            }
-            node[local as usize] |= 1 << slot;
-            if l.r_line.is_none_or(|rl| crate::body::pose_clear(view, cx, cz, f.y, rl, l.room, l.step)) {
-                wide[local as usize] |= 1 << slot;
-            }
+        (node[local as usize], wide[local as usize]) = node_bits(view, ch.site(local), new);
+    }
+    (node, wide)
+}
+
+/// Face `f`'s node and line bits for the lineages `new` ([`nodes_of`]).
+fn node_bits(view: &VoxelView<'_>, f: Site, new: &[(usize, Lineage)]) -> (u16, u16) {
+    let c = view.config;
+    let v = c.voxel_m;
+    let (mut node, mut wide) = (0u16, 0u16);
+    let (x, cx, cz) = (i64::from(f.x), (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
+    let mut water: Option<f64> = None;
+    for &(slot, l) in new {
+        if !(cz + 1e-9 >= l.r0 && cz <= f64::from(c.depth) * v - l.r0 + 1e-9) {
+            continue;
+        }
+        // `standable_faces`' water test; a depth is never past an infinite wade.
+        if l.wade < f64::INFINITY && *water.get_or_insert_with(|| view.water_depth_m(x, f.y, f.z)) > l.wade {
+            continue;
+        }
+        if !has_headroom(view, x, f.y, f.z, l.room) {
+            continue;
+        }
+        if !crate::body::pose_clear(view, cx, cz, f.y, l.r, l.room, l.step) {
+            continue;
+        }
+        node |= 1 << slot;
+        if l.r_line.is_none_or(|rl| crate::body::pose_clear(view, cx, cz, f.y, rl, l.room, l.step)) {
+            wide |= 1 << slot;
+        }
+    }
+    (node, wide)
+}
+
+/// **PATH-EXPORT: chunk `k`'s node and line bits rebuilt only near the flips**: the faces of
+/// the columns `near` marks (`z · width + x`) tested afresh, every other face's bits copied
+/// from `old` (the chunk before; those columns' faces are its faces, unflipped). Exact for
+/// the reason [`SharedL0::dirty_chunks`] is: a face's node tests read only columns within
+/// its lineage's reach of it.
+fn nodes_near(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Lineage)], near: &[u16], old: (&ChunkCols, &ChunkAnn), cr: std::ops::Range<u32>) -> (Vec<u16>, Vec<u16>) {
+    let ch = &cols.chunks[k];
+    let width = cols.width;
+    // This band's faces, from its first column's first.
+    let f0 = ch.col[cr.start as usize];
+    let n = (ch.col[cr.end as usize] - f0) as usize;
+    let (mut node, mut wide) = (vec![0u16; n], vec![0u16; n]);
+    let mut sub: Vec<(usize, Lineage)> = Vec::new();
+    for c in cr {
+        let (x, z) = (ch.x0 + c % ch.w, ch.z0 + c / ch.w);
+        let r = ch.column(c);
+        let m = near[(z * width + x) as usize];
+        let (b0, b1) = ((r.start - f0) as usize, (r.end - f0) as usize);
+        if m == 0 {
+            let o = old.0.column(c);
+            debug_assert_eq!(o.len(), r.len(), "an unflipped column keeps its faces");
+            node[b0..b1].copy_from_slice(&old.1.node[o.start as usize..o.end as usize]);
+            wide[b0..b1].copy_from_slice(&old.1.wide[o.start as usize..o.end as usize]);
+            continue;
+        }
+        sub.clear();
+        sub.extend(new.iter().filter(|(s, _)| m & 1 << s != 0));
+        // A flipped column's faces are new; any other's are the old column's, whose bits the
+        // lineages not retested here keep.
+        let o = old.0.column(c);
+        let same = o.len() == r.len() && o.clone().zip(r.clone()).all(|(a, b)| old.0.ys[a as usize] == ch.ys[b as usize]);
+        for local in r.clone() {
+            let (fresh, fresh_wide) = node_bits(view, ch.site(local), &sub);
+            let (keep, keep_wide) = if same {
+                let a = (o.start + (local - r.start)) as usize;
+                (old.1.node[a] & !m, old.1.wide[a] & !m)
+            } else {
+                debug_assert!(new.iter().all(|(s, _)| m & 1 << s != 0), "a flipped column is retested for every lineage");
+                (0, 0)
+            };
+            node[(local - f0) as usize] = fresh | keep;
+            wide[(local - f0) as usize] = fresh_wide | keep_wide;
         }
     }
     (node, wide)
@@ -858,18 +1116,115 @@ fn nodes_of(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Linea
 /// walks it both ways), and a climber's walls (`wall_ascent`), as `RouteGraph::raw` tests
 /// them.
 fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, new: &[(usize, Lineage)]) -> (Vec<Edge>, Vec<Edge>) {
+    let ch = &cols.chunks[k];
+    let (mut steps, mut climbs) = (Vec::new(), Vec::new());
+    let mut cands: Vec<(u32, u32, u16, u16)> = Vec::new();
+    for p in 0..ch.len() {
+        edges_owned(view, cols, ann, k, p, new, &mut steps, &mut climbs, &mut cands);
+    }
+    (steps, climbs)
+}
+
+/// **PATH-EXPORT: chunk `k`'s edges rebuilt only near the flips**: the edges owned by faces of
+/// the columns `near` marks tested afresh ([`edges_owned`]), every other face's copied from
+/// `old` (the chunk before, its columns' faces renumbered to this chunk's local indices, a
+/// far end in a rebuilt chunk `is_dirty` renumbered by site in `old_cols`). Exact as
+/// [`SharedL0::dirty_chunks`] is: an edge's tests read only columns within its lineage's
+/// reach of its owner.
+#[allow(clippy::too_many_arguments)]
+fn edges_near(
+    view: &VoxelView<'_>,
+    cols: &Columns,
+    ann: &[ChunkAnn],
+    k: usize,
+    new: &[(usize, Lineage)],
+    near: &[u16],
+    old: &ChunkAnn,
+    old_cols: &Columns,
+    is_dirty: &[bool],
+    cr: std::ops::Range<u32>,
+) -> (Vec<Edge>, Vec<Edge>) {
+    let ch = &cols.chunks[k];
+    let och = &old_cols.chunks[k];
+    let width = cols.width;
+    let (mut steps, mut climbs) = (Vec::new(), Vec::new());
+    let mut cands: Vec<(u32, u32, u16, u16)> = Vec::new();
+    let far_of = |e: &Edge| -> u32 {
+        let fk = e.far_chunk as usize;
+        if is_dirty[fk] {
+            let o = &old_cols.chunks[fk];
+            let c = u32::from(o.colof[e.far as usize]);
+            cols.chunks[fk].find(c, o.ys[e.far as usize]).expect("a kept edge's far face is a face still")
+        } else {
+            e.far
+        }
+    };
+    let mut sub: Vec<(usize, Lineage)> = Vec::new();
+    let (mut fresh_steps, mut fresh_climbs) = (Vec::new(), Vec::new());
+    for c in cr {
+        let (x, z) = (ch.x0 + c % ch.w, ch.z0 + c / ch.w);
+        let r = ch.column(c);
+        let m = near[(z * width + x) as usize];
+        let o = och.column(c);
+        // The old column's edges, owner renumbered, for the lineages not retested here (a
+        // flipped column is retested for every lineage, so its old faces never carry over).
+        let kept = |op: u32, p: u32, steps: &mut Vec<Edge>, climbs: &mut Vec<Edge>| {
+            let os = &old.steps[old.step_off[op as usize] as usize..old.step_off[op as usize + 1] as usize];
+            let oc = &old.climbs[old.climb_off[op as usize] as usize..old.climb_off[op as usize + 1] as usize];
+            let keep = |e: &Edge| (e.mask & !m != 0).then(|| Edge { owner: p, far: far_of(e), mask: e.mask & !m, line: e.line & !m, ..*e });
+            steps.extend(os.iter().filter_map(keep));
+            climbs.extend(oc.iter().filter_map(keep));
+        };
+        if m == 0 {
+            for (op, p) in o.zip(r) {
+                kept(op, p, &mut steps, &mut climbs);
+            }
+            continue;
+        }
+        sub.clear();
+        sub.extend(new.iter().filter(|(s, _)| m & 1 << s != 0));
+        let all = sub.len() == new.len();
+        for (i, p) in r.enumerate() {
+            if all {
+                edges_owned(view, cols, ann, k, p, &sub, &mut steps, &mut climbs, &mut cands);
+                continue;
+            }
+            fresh_steps.clear();
+            fresh_climbs.clear();
+            edges_owned(view, cols, ann, k, p, &sub, &mut fresh_steps, &mut fresh_climbs, &mut cands);
+            let (mut old_steps, mut old_climbs) = (Vec::new(), Vec::new());
+            kept(o.start + i as u32, p, &mut old_steps, &mut old_climbs);
+            steps.extend(merge(old_steps, std::mem::take(&mut fresh_steps)));
+            climbs.extend(merge(old_climbs, std::mem::take(&mut fresh_climbs)));
+        }
+    }
+    (steps, climbs)
+}
+
+/// The edges face `p` of chunk `k` owns for the lineages `new` ([`edges_of`]), pushed onto
+/// `steps` and `climbs` in key order.
+#[allow(clippy::too_many_arguments)]
+fn edges_owned(
+    view: &VoxelView<'_>,
+    cols: &Columns,
+    ann: &[ChunkAnn],
+    k: usize,
+    p: u32,
+    new: &[(usize, Lineage)],
+    steps: &mut Vec<Edge>,
+    climbs: &mut Vec<Edge>,
+    cands: &mut Vec<(u32, u32, u16, u16)>,
+) {
     let c = view.config;
     let v = c.voxel_m;
     let ch = &cols.chunks[k];
     let a = &ann[k];
     let new_bits: u16 = new.iter().fold(0, |m, &(s, _)| m | 1 << s);
     let by_slot = |s: usize| new.iter().find(|&&(t, _)| t == s).map(|&(_, l)| l).expect("a new slot");
-    let (mut steps, mut climbs) = (Vec::new(), Vec::new());
-    let mut cands: Vec<(u32, u32, u16, u16)> = Vec::new();
-    for p in 0..ch.len() {
+    {
         let pn = a.node[p as usize] & new_bits;
         if pn == 0 {
-            continue;
+            return;
         }
         let f = ch.site(p);
         let pw = a.wide[p as usize];
@@ -940,7 +1295,7 @@ fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, ne
         }
         let walls = pn & new.iter().filter(|(_, l)| l.walls).fold(0, |m, &(s, _)| m | 1 << s);
         if walls == 0 {
-            continue;
+            return;
         }
         for (dir, &d) in WALL_DIRS.iter().enumerate() {
             cands.clear();
@@ -979,7 +1334,6 @@ fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, ne
             climbs.extend(cands.iter().map(|&(fk, q, mask, line)| Edge { owner: p, far_chunk: fk, far: q, dir: dir as u8, mask, line }));
         }
     }
-    (steps, climbs)
 }
 
 /// What chunk `k`'s annotation (`a`, its faces in `cols`) gives lineage `bit`, by site: its
@@ -987,18 +1341,76 @@ fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, ne
 /// bit), step edges then climbs, in key order. Two annotations of one chunk that give a
 /// lineage equal views give it the same graph there (PATH-S3's change test).
 #[allow(clippy::type_complexity)]
-fn slot_view(cols: &Columns, a: &ChunkAnn, k: usize, bit: u16) -> (Vec<(Site, bool)>, Vec<(Site, u8, Site, bool)>) {
+fn slot_view(cols: &Columns, a: &ChunkAnn, k: usize, bit: u16, near: Option<&[u16]>) -> (Vec<(Site, bool)>, Vec<(Site, u8, Site, bool)>) {
     let ch = &cols.chunks[k];
-    let nodes = (0..ch.len()).filter(|&l| a.node[l as usize] & bit != 0).map(|l| (ch.site(l), a.wide[l as usize] & bit != 0)).collect();
+    let w = cols.width;
+    let at = |l: u32| near.is_none_or(|m| {
+        let c = u32::from(ch.colof[l as usize]);
+        m[((ch.z0 + c / ch.w) * w + ch.x0 + c % ch.w) as usize] & bit != 0
+    });
+    let nodes = (0..ch.len()).filter(|&l| a.node[l as usize] & bit != 0 && at(l)).map(|l| (ch.site(l), a.wide[l as usize] & bit != 0)).collect();
     let edges = a
         .steps
         .iter()
         .map(|e| (e, false))
         .chain(a.climbs.iter().map(|e| (e, true)))
-        .filter(|(e, _)| e.mask & bit != 0)
+        .filter(|(e, _)| e.mask & bit != 0 && at(e.owner))
         .map(|(e, climb)| (ch.site(e.owner), e.dir + if climb { 2 } else { 0 }, cols.chunks[e.far_chunk as usize].site(e.far), e.line & bit != 0))
         .collect();
     (nodes, edges)
+}
+
+/// The columns within `r` (Chebyshev, wrapped in x) of a column of `cells`: a
+/// `width × depth` map (`z · width + x`).
+pub(crate) fn near_map(config: &cubarium_voxel::Config, cells: &[usize], r: u32) -> Vec<bool> {
+    let (w, d) = (config.width, config.depth);
+    let mut near = vec![false; (w * d) as usize];
+    let mut columns: Vec<(u32, u32)> = cells.iter().map(|&cell| {
+        let (x, _, z) = config.coords(cell);
+        (z, x as u32)
+    }).collect();
+    columns.sort_unstable();
+    columns.dedup();
+    let r = i64::from(r);
+    for (z, x) in columns {
+        for zz in i64::from(z) - r..=i64::from(z) + r {
+            if zz < 0 || zz >= i64::from(d) {
+                continue;
+            }
+            let row = zz as usize * w as usize;
+            if 2 * r + 1 >= i64::from(w) {
+                near[row..row + w as usize].fill(true);
+                continue;
+            }
+            for xx in i64::from(x) - r..=i64::from(x) + r {
+                near[row + xx.rem_euclid(i64::from(w)) as usize] = true;
+            }
+        }
+    }
+    near
+}
+
+/// [`near_map`], and its columns as a list `(x, z)`, by row then column.
+pub(crate) fn near_list(config: &cubarium_voxel::Config, cells: &[usize], r: u32) -> (Vec<bool>, Vec<(u32, u32)>) {
+    let near = near_map(config, cells, r);
+    let (w, d) = (config.width as usize, config.depth as usize);
+    let (mut z0, mut z1) = (d, 0usize);
+    for &cell in cells {
+        let (_, _, z) = config.coords(cell);
+        z0 = z0.min(z as usize);
+        z1 = z1.max(z as usize);
+    }
+    let mut list = Vec::new();
+    if z0 <= z1 {
+        for z in z0.saturating_sub(r as usize)..=(z1 + r as usize).min(d - 1) {
+            for x in 0..w {
+                if near[z * w + x] {
+                    list.push((x as u32, z as u32));
+                }
+            }
+        }
+    }
+    (near, list)
 }
 
 /// Two edge lists sorted by key, one list: an edge in both carries both's bits.
@@ -1049,3 +1461,9 @@ mod path_s2_tests;
 #[cfg(test)]
 #[path = "path_s3_tests.rs"]
 mod path_s3_tests;
+
+crate::memory::owner!(Columns { vectors [base] maps [] fields [chunks] });
+crate::memory::owner!(ChunkCols { vectors [col, ys, colof] maps [] fields [] });
+crate::memory::owner!(ChunkAnn { vectors [node, wide, steps, step_off, climbs, climb_off] maps [] fields [] });
+crate::memory::owner!(SharedL0 { vectors [order, lineages] maps [] fields [cols, ann] });
+crate::memory::owner!(RouteL0 { vectors [changed_at] maps [] fields [l0] });

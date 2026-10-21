@@ -375,3 +375,25 @@ impl VineFades {
 #[cfg(test)]
 #[path = "colour_fade_tests.rs"]
 mod tests;
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for StyleFades {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        crate::memory::map(r, &child(path, "ramps.payload_lower_bound"), &self.ramps);
+        crate::memory::map(r, &child(path, "waits.payload_lower_bound"), &self.waits);
+        crate::memory::set(
+            r,
+            &child(path, "started.payload_lower_bound"),
+            &self.started,
+        );
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for VineFades {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        crate::memory::map(r, &child(path, "ramps.payload_lower_bound"), &self.ramps);
+    }
+}

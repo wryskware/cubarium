@@ -21,11 +21,18 @@ const REST: u32 = 4;
 /// Cells: what "the same water" means between two runs of one world (the claim is ~1e-12).
 const SAME: f64 = 1e-12;
 
+/// SLEEPING-WATER-R2's exactness is the rule a sleeper outside any pool keeps, with
+/// LAKE-SLEEP's still faces and pools off (every flow stirs, no pools); these tests pin it, so
+/// they set those knobs to zero. LAKE-SLEEP's own tests are in `water_lake_sleep.rs`.
 fn asleep_ok() -> WaterSleep {
     WaterSleep {
         enabled: true,
         eps: EPS,
         rest_substeps: REST,
+        still_head_cells: 0.0,
+        still_speed_m_per_s: 0.0,
+        wake_factor: 1.0,
+        pool_wake_cells: 0.0,
     }
 }
 

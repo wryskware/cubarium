@@ -648,3 +648,5 @@ pub fn sensed_alarm(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, now:
     let fresh = 2 * fauna.config.perception.stagger_ticks();
     heard(fauna, a.id).iter().filter(|r| usize::from(r.kind) == k && r.tick + fresh >= now).max_by_key(|r| r.tick).copied()
 }
+
+crate::memory::owner!(Heard { vectors [records] maps [] fields [] });

@@ -3355,3 +3355,10 @@ pub(crate) fn film_emission(view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site
 #[cfg(test)]
 #[path = "senses_record_tests.rs"]
 mod record_tests;
+
+crate::memory::owner!(Connectivity { vectors [col_start, cell, y, neighbors] maps [] fields [] });
+crate::memory::owner!(DetritusField { vectors [value, active, seen, emit, prime, work] maps [] fields [graph] });
+crate::memory::owner!(Senses { vectors [] maps [chem_trend] fields [field, fungal, film, cone, light] });
+crate::memory::owner!(LightMemo { vectors [col_start, faces] maps [] fields [] });
+crate::memory::owner!(ConeOccupancy { vectors [cells, pools, bodies] maps [] fields [] });
+crate::memory::owner!(HeldCone { vectors [stands, ground, claims] maps [] fields [occ] });

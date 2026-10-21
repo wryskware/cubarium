@@ -790,7 +790,7 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64)>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64)>,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -1359,7 +1359,9 @@ impl Shared {
             *f = Some(st.sink.figure_pick());
         }
         let version = st.sink.renderer.content_version();
-        let key = (cam, fs.size, fs.look, version);
+        // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
+        // not `version`, which also owns the upload).
+        let key = (cam, fs.size, fs.look, version, st.sink.renderer.particle_revision());
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size: fs.size });
         if st.free_drawn != Some(key) {
             let upload = st.free_uploaded != Some(version);

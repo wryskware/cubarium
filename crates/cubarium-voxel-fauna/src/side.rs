@@ -365,6 +365,15 @@ macro_rules! side_table {
             $(pub(crate) $m: SideMap<$v>,)*
         }
 
+        impl cubarium_voxel::memory::HeapBytes for SideTable {
+            fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+                use cubarium_voxel::memory::child;
+                $(crate::memory::map(r, &child(p, stringify!($sm)), &self.$sm.map);)*
+                $(crate::memory::map(r, &child(p, stringify!($m)), &self.$m.map);)*
+                self.owned_heaps(r, p);
+            }
+        }
+
         /// **A body's side state** (module note): one slot per kind, `None` where it has none.
         /// On every body entity ([`crate::ecs::AnimalId`] requires it).
         #[derive(Component, Clone, Debug, Default)]
@@ -620,4 +629,85 @@ impl SideTable {
 /// The bit of kind `ix`.
 pub(crate) const fn bit(ix: Ix) -> Kinds {
     1 << ix as u32
+}
+
+// Only these kinds own allocations. The macro above accounts every map's backing
+// payload, including kinds whose values contain only inline state.
+impl SideTable {
+    fn owned_heaps(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::{HeapBytes as _, child};
+        macro_rules! nested {
+            ($($field:ident),*) => {$ (
+                for value in self.$field.values() {
+                    value.heap_bytes(r, &child(p, stringify!($field)));
+                }
+            )*};
+        }
+        nested!(
+            tree_checks,
+            heard,
+            walk_shun,
+            wading,
+            rove,
+            brain_memory,
+            hunt_paths
+        );
+        for value in self.kickers_seen.values() {
+            r.vec(&child(p, "kickers_seen"), value);
+        }
+    }
+}
+impl cubarium_voxel::memory::HeapBytes for Sides {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        macro_rules! nested {
+            ($($field:ident),*) => {$ (
+                self.$field.heap_bytes(r, &child(p, stringify!($field)));
+            )*};
+        }
+        nested!(
+            tree_checks,
+            heard,
+            walk_shun,
+            wading,
+            rove,
+            brain_memory,
+            hunt_paths
+        );
+        if let Some(value) = &self.kickers_seen {
+            r.vec(&child(p, "kickers_seen"), value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use cubarium_voxel::memory::{HeapBytes, Report};
+
+    #[test]
+    fn projection_and_component_buffers_are_separate_allocations() {
+        let mut values = Vec::with_capacity(11);
+        values.push((3u64, 5u64));
+        let component = Sides {
+            walk_shun: Some(values),
+            ..Sides::default()
+        };
+        let mut projection = SideTable::default();
+        projection
+            .walk_shun
+            .map
+            .insert(7, component.walk_shun.clone().unwrap());
+        let bytes = (component.walk_shun.as_ref().unwrap().capacity()
+            + projection.walk_shun.map[&7].capacity())
+            * std::mem::size_of::<(u64, u64)>();
+        let mut report = Report::default();
+        component.heap_bytes(&mut report, "side");
+        projection.heap_bytes(&mut report, "side");
+        assert_eq!(report.rows["side.walk_shun"].allocated, bytes);
+        assert_eq!(
+            report.rows["side.walk_shun"].used,
+            2 * std::mem::size_of::<(u64, u64)>()
+        );
+    }
 }

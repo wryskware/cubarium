@@ -1027,3 +1027,13 @@ mod tests {
         assert!((s.total_m3(m) - before).abs() < 1e-15, "a fall moves nothing");
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for Soil {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "col_start"), &self.col_start);
+        r.vec(&child(p, "col_len"), &self.col_len);
+        r.vec(&child(p, "slots"), &self.slots);
+    }
+}

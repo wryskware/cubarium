@@ -1251,8 +1251,9 @@ mod tests {
     use super::census::{self, Tag};
     use crate::{Command, Config, Material, World, water};
 
-    /// A bedrock floor, a soil cell, a two-cell column of water beside a dry cell and a
-    /// film on the soil, under evaporation: every kind of change the census attributes.
+    /// A bedrock floor, a soil cell, a two-cell column of water beside a dry cell, a drop over
+    /// dry air and a film on the soil, under evaporation: every kind of change the census
+    /// attributes.
     fn pond() -> World {
         let mut w = World::empty(Config {
             width: 4,
@@ -1269,7 +1270,9 @@ mod tests {
             z: 0,
             material: Material::Soil,
         });
-        for (x, y, volume_m3) in [(0, 1, 1.0), (0, 2, 0.5), (3, 2, 1e-6)] {
+        // The drop at (2, 3) falls through dry air: the pipes keep the full column at x 0 from
+        // making room under its top cell within three ticks, so the column alone shows no fall.
+        for (x, y, volume_m3) in [(0, 1, 1.0), (0, 2, 0.5), (2, 3, 0.25), (3, 2, 1e-6)] {
             w.apply(Command::AddWater {
                 x,
                 y,

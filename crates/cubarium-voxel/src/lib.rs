@@ -121,3 +121,6 @@ pub use world::{
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick.
 pub const DT: f64 = 1.0 / TICK_HZ as f64;
+
+/// Read-only retained heap diagnostics.
+pub mod memory;

@@ -225,3 +225,5 @@ fn by_plane(
         f(y, d, s);
     }
 }
+
+crate::heap_struct!(WaterLend {wet_then, wet_now, any, rows, edited});

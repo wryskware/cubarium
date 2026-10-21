@@ -70,6 +70,19 @@ impl<T: Clone> CowVec<T> {
         CowVec { len, chunks }
     }
 
+    /// PATH-EXPORT: the vector of `len` items `f(0..len)`, written straight into its chunks.
+    pub(crate) fn from_fn(len: usize, mut f: impl FnMut(usize) -> T) -> CowVec<T> {
+        let chunks = (0..len.div_ceil(CHUNK_LEN))
+            .map(|c| {
+                let r = c * CHUNK_LEN..((c + 1) * CHUNK_LEN).min(len);
+                let mut v = Vec::with_capacity(CHUNK_LEN);
+                v.extend(r.map(&mut f));
+                Arc::new(v)
+            })
+            .collect();
+        CowVec { len, chunks }
+    }
+
     #[inline]
     pub(crate) fn get(&self, i: usize) -> &T {
         &self.chunks[i >> CHUNK_SHIFT][i & (CHUNK_LEN - 1)]
@@ -470,6 +483,158 @@ impl RouteGraph {
         (g, out)
     }
 
+    /// **PATH-EXPORT: the live graph on terrain graph `shape`, carried from this one across
+    /// splice `sp`** ([`super::route_splice`]): `self` the live graph on the old terrain
+    /// graph's numbering, `deep` the sorted nodes of `shape` the new graph masks. The result
+    /// is [`super::RouteTerrain::graph`]'s for that mask (its nodes, rows, mask, components,
+    /// sizes and canonical extents), its components repaired where the change is:
+    ///
+    /// 1. on this graph, the nodes the change removes are masked at once — every dirty node,
+    ///    and every clean node now under water — and each component they leave is searched
+    ///    from their live neighbours at once ([`RouteGraph::flood_set`]), so it splits only
+    ///    where they held it together;
+    /// 2. the labels move to the new numbering with every dirty node masked (the clean nodes
+    ///    keep their faces and rows, so their components stand);
+    /// 3. the dirty nodes the new graph keeps, and the clean nodes the water left, are
+    ///    unmasked one by one ([`RouteGraph::dry`]), joining the components they touch.
+    ///
+    /// With the clean nodes whose mask bit flipped. `None` when the change is too large to
+    /// repair locally (past a quarter of the live nodes) or the graphs are not in key order:
+    /// the caller labels the graph whole.
+    pub(crate) fn spliced(&self, shape: &RouteGraph, sp: &super::route_splice::Splice, deep: &[u32]) -> Option<(RouteGraph, Rewet, usize)> {
+        let (n_o, n_n) = (self.faces.len(), shape.faces.len());
+        if !(self.sorted && shape.sorted && self.width >= 4 && sp.map.len() == n_o && sp.inv.len() == n_n) {
+            return None;
+        }
+        let mut words = vec![0u64; n_n.div_ceil(64)];
+        for &j in deep {
+            words[j as usize >> 6] |= 1 << (j & 63);
+        }
+        let deep_at = |j: usize| (words[j >> 6] >> (j & 63)) & 1 != 0;
+        // What leaves the old graph: the dirty nodes on it, and the clean nodes the water took.
+        let mut gone: Vec<usize> = sp.old_dirty.iter().map(|&i| i as usize).filter(|&i| self.is_node(i)).collect();
+        let mut clean_flips = 0usize;
+        for &j in deep {
+            if let Some(i) = sp.clean_new(j as usize)
+                && self.is_node(i)
+            {
+                gone.push(i);
+                clean_flips += 1;
+            }
+        }
+        // What joins the new graph: its dirty nodes out of the water, and the clean nodes
+        // the water left.
+        let mut back: Vec<usize> = sp.new_dirty.iter().map(|&j| j as usize).filter(|&j| !deep_at(j)).collect();
+        if let Some(wet) = &self.wet {
+            for (wi, &word) in wet.iter().enumerate() {
+                let mut m = word;
+                while m != 0 {
+                    let i = wi * 64 + m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if i < n_o && sp.clean_old(i) && !deep_at(sp.map[i] as usize) {
+                        back.push(sp.map[i] as usize);
+                        clean_flips += 1;
+                    }
+                }
+            }
+        }
+        if gone.len() + back.len() > LOCAL_FLIPS.max(self.live / 4) {
+            return None;
+        }
+        gone.sort_unstable();
+        back.sort_unstable();
+        let mut out = Rewet { flips: gone.len() + back.len(), local: true, ..Rewet::default() };
+        let mut g = self.clone();
+        g.stamp = None;
+        if g.wet.is_none() {
+            g.wet = Some(CowVec::from_vec(vec![0u64; n_o.div_ceil(64)]));
+        }
+        g.flood_set(&gone, &mut out);
+        // The labels on the new numbering, every dirty node and every node to come back masked.
+        for &j in &sp.new_dirty {
+            words[j as usize >> 6] |= 1 << (j & 63);
+        }
+        for &j in &back {
+            words[j >> 6] |= 1 << (j & 63);
+        }
+        let slot = CowVec::from_fn(n_n, |j| sp.clean_new(j).map_or(NO_SLOT, |i| g.components.slot_of(i)));
+        let mut h = shape.clone();
+        h.stamp = None;
+        h.wet = Some(CowVec::from_vec(words));
+        h.components = Components { slot, ids: g.components.ids, info: g.components.info, count: g.components.count };
+        h.live = g.live;
+        for &j in &back {
+            h.dry(j, &mut out);
+        }
+        if h.components.ids.len() > 2 * h.components.count + 1024 {
+            h.relabel_all();
+        }
+        if deep.is_empty() {
+            h.wet = None;
+        }
+        Some((h, out, clean_flips))
+    }
+
+    /// **PATH-EXPORT: the nodes `xs` masked at once** (ascending, each on the graph): each
+    /// component they leave loses them, and is searched from their live neighbours together
+    /// ([`RouteGraph::split_search`]), so it splits only where they held it together. As
+    /// [`RouteGraph::flood`] for one node.
+    fn flood_set(&mut self, xs: &[usize], out: &mut Rewet) {
+        let mut by: Vec<(u32, usize)> = Vec::with_capacity(xs.len());
+        for &v in xs {
+            if !self.is_node(v) {
+                continue;
+            }
+            let s = self.components.slot_of(v);
+            debug_assert_ne!(s, NO_SLOT, "a node on the graph has a component");
+            set_bit(self.wet.as_mut().expect("a mask"), v, true);
+            self.components.slot.set(v, NO_SLOT);
+            self.live -= 1;
+            by.push((s, v));
+        }
+        by.sort_unstable();
+        let mut at = 0;
+        while at < by.len() {
+            let s = by[at].0;
+            let end = at + by[at..].iter().take_while(|e| e.0 == s).count();
+            let removed: Vec<usize> = by[at..end].iter().map(|e| e.1).collect();
+            at = end;
+            let mut c = *self.components.info.get(s as usize);
+            c.size -= removed.len() as u32;
+            if c.size == 0 {
+                self.components.free(s);
+                continue;
+            }
+            let mut seeds: Vec<usize> = removed.iter().flat_map(|&v| self.row(v)).collect();
+            seeds.sort_unstable();
+            seeds.dedup();
+            debug_assert!(!seeds.is_empty() && seeds.iter().all(|&j| self.components.slot_of(j) == s), "the nodes left neighbour the ones gone");
+            let search = if seeds.len() == 1 { Search::Connected } else { self.split_search(s, &seeds, out) };
+            match search {
+                Search::Connected => self.repair_rest(s, c, &removed, seeds[0], out),
+                Search::Split { pieces, rest } => {
+                    let mut removed = removed;
+                    for p in &pieces {
+                        c.size -= p.len() as u32;
+                        self.new_component(p);
+                        removed.extend_from_slice(p);
+                    }
+                    match rest {
+                        Some(r) => self.repair_rest(s, c, &removed, r, out),
+                        None => {
+                            debug_assert_eq!(c.size, 0, "every piece closed");
+                            self.components.free(s);
+                        }
+                    }
+                }
+                Search::Over => {
+                    out.over_budget += 1;
+                    self.relabel_component(s, &seeds, out);
+                }
+            }
+        }
+    }
+
     /// The components relabelled in one pass over the graph as masked.
     fn relabel_all(&mut self) {
         let (c, live) = label(&self.faces, &self.adj, self.wet.as_ref(), self.width);
@@ -799,5 +964,36 @@ impl RouteGraph {
             return Some(format!("components {} vs {}", self.components.count, fresh.count));
         }
         None
+    }
+}
+
+impl<T: cubarium_voxel::memory::HeapBytes> cubarium_voxel::memory::HeapBytes for CowVec<T> {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        cubarium_voxel::memory::HeapBytes::heap_bytes(&self.chunks, r, p);
+    }
+}
+cubarium_voxel::heap_struct!(Comp {});
+cubarium_voxel::heap_struct!(ComponentId {});
+cubarium_voxel::heap_struct!(Components { slot, ids, info });
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use cubarium_voxel::memory::{HeapBytes, Report};
+
+    #[test]
+    fn shared_chunks_count_once_and_each_owners_slots_count() {
+        let a = CowVec::from_vec(vec![3u32; 7]);
+        let b = a.clone();
+        let outer =
+            (a.chunks.capacity() + b.chunks.capacity()) * std::mem::size_of::<Arc<Vec<u32>>>();
+        let chunk = &a.chunks[0];
+        let shared = chunk.capacity() * std::mem::size_of::<u32>()
+            + std::mem::size_of::<Vec<u32>>()
+            + 2 * std::mem::size_of::<usize>();
+        let mut report = Report::default();
+        a.heap_bytes(&mut report, "route");
+        b.heap_bytes(&mut report, "route");
+        assert_eq!(report.total(), outer + shared);
     }
 }

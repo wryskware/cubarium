@@ -484,6 +484,10 @@ impl Sim {
             water::prepare_pool(config.overlap_split().0);
         }
 
+        // Founding grows these vectors geometrically. Retain their elements, not
+        // the unused construction capacity, when installing the live schedule.
+        let mut flora = flora;
+        flora.trim_capacity();
         let mut world = world;
         if config.water_every > 1 {
             world.set_water_every(config.water_every);
@@ -1409,5 +1413,28 @@ fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: Re
 fn sys_settle(mut flora: ResMut<FloraLayer>, mut pending: ResMut<PendingDrink>) {
     if let Some(plan) = pending.0.take() {
         flora.0.finish_drink(plan);
+    }
+}
+
+/// Accounting is valid between ticks: phase-local temporaries have been returned.
+impl cubarium_voxel::memory::HeapBytes for Sim {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.world().heap_bytes(r, &child(p, "world"));
+        self.flora().heap_bytes(r, &child(p, "flora"));
+        self.fauna.heap_bytes(r, &child(p, "fauna"));
+        let ecs = self.fauna.ecs();
+        if let Some(w) = ecs.get_resource::<LaggedWorld>() {
+            w.0.heap_bytes(r, &child(p, "lagged_world"));
+        }
+        if let Some(lend) = ecs.get_resource::<Lend>() {
+            lend.0.heap_bytes(r, &child(p, "lend"));
+        }
+        if let Some(pending) = ecs.get_resource::<PendingDrink>() {
+            pending.0.heap_bytes(r, &child(p, "pending_drink"));
+        }
+        if let Some(senses) = self.senses() {
+            senses.heap_bytes(r, &child(p, "senses"));
+        }
     }
 }

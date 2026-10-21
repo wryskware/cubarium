@@ -395,3 +395,26 @@ impl Drop for Upload<'_> {
         }
     }
 }
+
+impl UploadRing {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.slots"), &self.slots);
+        crate::memory::deque(visit, &format!("{path}.flight"), &self.flight);
+        for slot in &self.slots {
+            crate::memory::vec(visit, &format!("{path}.slots.segments"), &slot.segments);
+        }
+    }
+}
+
+impl UploadRing {
+    /// Explicit mapped wgpu buffer size: device/driver storage, not Rust heap.
+    /// Kept separate because unified-memory drivers may charge some or all to RSS.
+    pub fn mapped_upload_bytes(&self) -> u64 {
+        self.slots
+            .iter()
+            .flat_map(|s| &s.segments)
+            .map(|s| s.buffer.size())
+            .sum()
+    }
+}

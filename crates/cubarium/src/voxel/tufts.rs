@@ -297,3 +297,12 @@ pub fn merge_into(stands: &[Stand], tufts: &[Stand], out: &mut Vec<Stand>) {
 #[cfg(test)]
 #[path = "tufts_tests.rs"]
 mod tests;
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Tufts {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.drawn.heap_bytes(r, &child(path, "drawn"));
+        self.merged.heap_bytes(r, &child(path, "merged"));
+    }
+}

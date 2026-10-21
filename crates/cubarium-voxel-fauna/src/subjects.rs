@@ -434,3 +434,6 @@ pub fn decision_prep(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, found
         early_end,
     }
 }
+
+crate::memory::owner!(Candidates { vectors [rows] maps [] fields [] });
+crate::memory::owner!(DecisionPrep { vectors [intent_mask, flat, kinds, keys, candidate_mask] maps [] fields [candidates] });

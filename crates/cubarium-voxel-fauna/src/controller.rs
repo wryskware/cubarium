@@ -2620,3 +2620,27 @@ mod tests {
         assert_eq!(seek(&mut c, &quiet(&manifest)), Seek::Unknown, "a scripted body");
     }
 }
+
+cubarium_voxel::heap_struct!(BrainMemory { bytes });
+impl cubarium_voxel::memory::HeapBytes for FounderControllers {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        r.vec(p, &self.entries);
+        for (_, value) in &self.entries {
+            crate::memory::controller(r, p, &**value);
+        }
+    }
+}
+impl cubarium_voxel::memory::HeapBytes for FounderFactories {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        for value in self.per_founder.iter().flatten() {
+            if r.shared(std::sync::Arc::as_ptr(value)) {
+                let n = std::mem::size_of_val(&**value) + 2 * std::mem::size_of::<usize>();
+                r.record(
+                    &cubarium_voxel::memory::child(p, "object_lower_bound"),
+                    n,
+                    n,
+                );
+            }
+        }
+    }
+}

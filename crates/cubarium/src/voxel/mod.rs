@@ -52,6 +52,7 @@ pub mod hunker;
 pub mod idle;
 pub mod colours;
 pub mod figure;
+pub mod effects;
 pub mod model;
 pub mod patches;
 pub mod placement;
@@ -201,6 +202,8 @@ pub struct VoxelConfig {
     pub lighting: Lighting,
     /// The lit tier's numbers ([`LightConfig`]); ignored by the flat tier.
     pub light: LightConfig,
+    /// Particle feed switches and presentation bounds; every kind starts off.
+    pub particles: effects::ParticleConfig,
     /// **Seconds a frondgrazer takes to hunker down under its shield, and to come back up**
     /// (HUNKER, [`hunker`]): the pose moves continuously over this, never in one step.
     /// Presentation only: the simulation's hunker is unchanged by it.
@@ -263,6 +266,7 @@ impl Default for VoxelConfig {
             textures_dir: PathBuf::from("assets/voxel-textures"),
             lighting: Lighting::Flat,
             light: LightConfig::default(),
+            particles: effects::ParticleConfig::default(),
             hunker_s: hunker::DEFAULT_S,
             meal_flash: animal::MEAL_FLASH_DEFAULT,
             figures: figure::FigureConfig::default(),

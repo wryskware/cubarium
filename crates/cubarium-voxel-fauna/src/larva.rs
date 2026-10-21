@@ -1250,3 +1250,16 @@ pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, ho
     l.larva.founded_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
     insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
 }
+
+crate::memory::owner!(HostLarvae { vectors [cohorts] maps [] fields [] });
+impl cubarium_voxel::memory::HeapBytes for LarvaField {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        let n = self.hosts.len() * std::mem::size_of::<(LarvaHost, HostLarvae)>();
+        r.record(&child(p, "hosts.payload_lower_bound"), n, n);
+        for v in self.hosts.values() {
+            v.heap_bytes(r, &child(p, "hosts.cohorts"));
+        }
+        r.vec(&child(p, "pool"), &self.pool);
+    }
+}

@@ -351,3 +351,23 @@ pub(crate) fn after(
         );
     }
 }
+
+cubarium_voxel::heap_struct!(TeacherLabel {});
+impl cubarium_voxel::memory::HeapBytes for DryBody {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        if let Some(c) = &self.teacher {
+            crate::memory::controller(r, &child(p, "teacher"), &**c);
+        }
+        self.rove.heap_bytes(r, &child(p, "rove"));
+        if let Some(v) = &self.kickers_seen {
+            r.vec(&child(p, "kickers_seen"), v);
+        }
+        self.walk_shun.heap_bytes(r, &child(p, "walk_shun"));
+    }
+}
+cubarium_voxel::heap_struct!(DryTeachers {
+    bodies,
+    captured,
+    given
+});
