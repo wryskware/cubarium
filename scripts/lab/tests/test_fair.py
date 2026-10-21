@@ -134,6 +134,64 @@ class FairTests(unittest.TestCase):
         reason = self.d.store.one("SELECT reason FROM tasks WHERE job='first'")["reason"]
         self.assertIn("reserved", reason)
 
+    def loaded_desktop(self):
+        host = self.d.host("desktop")
+        host.cpus, host.max_cpu_fraction, host.reserve_cpus = 32, 1, 4
+        host.groups = [list(range(16)), list(range(16, 32))]
+        host.external_load, host.external_threads = True, 6
+        return host
+
+    def test_external_l3_load_does_not_reserve_idle_threads(self):
+        self.loaded_desktop()
+        self.task("big", "run", priority=10, threads=14, l3=True)
+        self.task("small", "four", threads=4, l3=True)
+        self.task("small", "eight", threads=8, l3=True)
+        self.d.schedule()
+        self.assertEqual(self.launched, [("small", "four", "desktop"), ("small", "eight", "desktop")])
+        reason = self.d.store.one("SELECT reason FROM tasks WHERE job='big'")["reason"]
+        self.assertIn("outside load", reason)
+        self.assertIn("6 threads busy outside labd", reason)
+        self.assertNotIn("reserved", reason)
+
+    def test_l3_reserves_again_when_only_labd_work_blocks_it(self):
+        host = self.loaded_desktop()
+        self.task("big", "run", priority=10, threads=14, l3=True)
+        self.task("small", "four", threads=4, l3=True, est_h=1)
+        self.task("small", "eight", threads=8, l3=True, est_h=1)
+        self.d.schedule()
+        self.assertEqual(len(self.launched), 2)
+        self.launched.clear()
+        host.external_threads = 0
+        self.task("later", "run", submitted=2, threads=2, est_h=2)
+        self.d.schedule()
+        self.assertEqual(self.launched, [])
+        reason = self.d.store.one("SELECT reason FROM tasks WHERE job='big'")["reason"]
+        self.assertIn("reserved", reason)
+
+    def test_external_load_drop_starts_big_task_before_later_backfill(self):
+        host = self.loaded_desktop()
+        self.task("big", "run", priority=10, threads=14, l3=True)
+        self.task("small", "run", threads=4, l3=True)
+        self.d.schedule()
+        self.assertEqual(self.launched, [("small", "run", "desktop")])
+        self.launched.clear()
+        host.external_threads = 0
+        self.task("later", "run", submitted=2, threads=16)
+        self.d.schedule()
+        self.assertEqual(self.launched, [("big", "run", "desktop")])
+        self.assertIsNone(self.d.store.one("SELECT reason FROM tasks WHERE job='big'")["reason"])
+
+    def test_external_non_l3_load_does_not_reserve_idle_threads(self):
+        host = self.d.host("desktop")
+        host.external_load, host.external_threads = True, 3
+        self.task("big", "run", priority=10, threads=6)
+        self.task("small", "run", threads=4)
+        self.d.schedule()
+        self.assertEqual(self.launched, [("small", "run", "desktop")])
+        reason = self.d.store.one("SELECT reason FROM tasks WHERE job='big'")["reason"]
+        self.assertIn("3 threads busy outside labd", reason)
+        self.assertNotIn("reserved", reason)
+
     def test_equal_priority_backfill_must_finish_by_reserved_start(self):
         self.task("busy", "busy", state="running", threads=6, est_h=1)
         self.task("first", "large", threads=8)

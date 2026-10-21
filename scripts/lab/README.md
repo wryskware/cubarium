@@ -38,3 +38,8 @@ time-based estimates, and `?` means progress or ETA is unknown.
 Browsing reads the database without writing it or contacting remote hosts.
 Confirmed cancellation uses labd's existing control queue; it never edits job
 state directly. Other CLI commands remain available through `lab --help`.
+
+## Scheduling
+
+Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
+Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
