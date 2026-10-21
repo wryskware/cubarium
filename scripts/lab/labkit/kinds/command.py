@@ -47,7 +47,12 @@ def stage_files(spec, ctx):
     if files is None:
         return
     if isinstance(files, list):
-        files = {source: "{job}/inputs/files/" + Path(str(source)).name for source in files}
+        listed = files
+        files = {source: "{job}/inputs/files/" + Path(str(source)).name for source in listed}
+        names = [Path(str(source)).name for source in listed]
+        if len(set(names)) != len(names):
+            raise SpecError("files: two listed files share a name and would stage to one copy; "
+                            "use the table form {local path = destination} to give each its own destination")
     if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
         raise SpecError("files must be a table {local path = destination} or a list of local paths")
     resolved, aliases = {}, {}

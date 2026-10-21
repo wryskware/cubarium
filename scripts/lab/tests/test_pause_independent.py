@@ -350,9 +350,6 @@ class FilesValidationTests(Case):
             with self.subTest(files=files), self.assertRaises(SpecError):
                 Command().validate(self.spec(argv=["tool"], files=files), self.d.ctx)
 
-    @unittest.skip("DEFECT: list-form files with one basename (one/a.toml, two/a.toml) both stage to "
-                   "{job}/inputs/files/a.toml (kinds/command.py stage_files); the later put overwrites the "
-                   "earlier on the remote host and both argv tokens read the same copy")
     def test_list_form_same_basename_never_collides(self):
         a = self.write("one/a.toml", "x = 1\n").resolve()
         b = self.write("two/a.toml", "x = 2\n").resolve()
