@@ -13,8 +13,14 @@ pub struct Usage {
 #[derive(Default)]
 pub struct Report {
     pub rows: BTreeMap<String, Usage>,
+    /// The larger allocations' address ranges, `(row, start, bytes)`, for a resident-page
+    /// reading (`/proc/self/pagemap`): addresses as numbers, never dereferenced.
+    pub spans: Vec<(String, usize, usize)>,
     seen: BTreeSet<usize>,
 }
+
+/// Allocations smaller than this carry no span: the resident reading is for the big ones.
+const SPAN_MIN_BYTES: usize = 1 << 20;
 
 pub fn child(path: &str, field: &str) -> String {
     format!("{path}.{field}")
@@ -33,6 +39,20 @@ impl Report {
             value.capacity() * size_of::<T>(),
             value.len() * size_of::<T>(),
         );
+        self.span(path, value.as_ptr(), value.capacity() * size_of::<T>());
+    }
+
+    /// Note `bytes` at `start` as row `path`'s allocation, when it is big enough to read for
+    /// resident pages. The address is an identity only: it is never dereferenced.
+    pub fn span<T: ?Sized>(&mut self, path: &str, start: *const T, bytes: usize) {
+        self.span_at(path, start.cast::<()>() as usize, bytes);
+    }
+
+    /// [`Report::span`] with the address already a number.
+    pub fn span_at(&mut self, path: &str, start: usize, bytes: usize) {
+        if bytes >= SPAN_MIN_BYTES {
+            self.spans.push((path.to_owned(), start, bytes));
+        }
     }
 
     /// The address is an identity only: it is never dereferenced.
@@ -167,6 +187,7 @@ impl<T: HeapBytes + ?Sized> HeapBytes for Box<T> {
             std::mem::size_of_val(&**self),
             std::mem::size_of_val(&**self),
         );
+        r.span(p, &**self as *const T, std::mem::size_of_val(&**self));
         (**self).heap_bytes(r, p);
     }
 }

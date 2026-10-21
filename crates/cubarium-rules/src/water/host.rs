@@ -106,6 +106,24 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// Each per-cell and per-column buffer's address range, `(name, start, bytes)`: for a
+    /// resident-page reading; addresses as numbers, never dereferenced.
+    fn spans(&self) -> [(&'static str, usize, usize); 8] {
+        fn s<T>(name: &'static str, v: &Vec<T>) -> (&'static str, usize, usize) {
+            (name, v.as_ptr() as usize, v.capacity() * core::mem::size_of::<T>())
+        }
+        [
+            s("head", &self.head),
+            s("drive0", &self.drive[0]),
+            s("drive1", &self.drive[1]),
+            s("proposed", &self.proposed),
+            s("delta", &self.delta),
+            s("full", &self.full),
+            s("confined", &self.confined),
+            s("touched", &self.touched),
+        ]
+    }
+
     /// Bytes of buffer held (capacity).
     fn bytes(&self) -> usize {
         16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
@@ -150,6 +168,11 @@ impl Serial {
     /// Bytes of working buffer this driver holds (capacity).
     pub fn scratch_bytes(&self) -> usize {
         self.sc.bytes()
+    }
+
+    /// Each dense buffer's `(name, start, bytes)`, for a resident-page reading.
+    pub fn scratch_spans(&self) -> [(&'static str, usize, usize); 8] {
+        self.sc.spans()
     }
 }
 
@@ -1290,6 +1313,11 @@ mod par {
         /// Bytes of working buffer this driver holds (capacity); the pool is shared.
         pub fn scratch_bytes(&self) -> usize {
             self.sc.bytes()
+        }
+
+        /// Each dense buffer's `(name, start, bytes)`, for a resident-page reading.
+        pub fn scratch_spans(&self) -> [(&'static str, usize, usize); 8] {
+            self.sc.spans()
         }
     }
 
