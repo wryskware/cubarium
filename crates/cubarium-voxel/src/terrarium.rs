@@ -4086,5 +4086,287 @@ mod creek_tests {
         }
         panic!("the flood never reached the overflow (inlet at {highest:.2}, sill {sill})");
     }
-}
 
+    // --- 8. the overflow the other way round the ring (Wrysk 2026-10-20) ------------------------
+    //
+    // Hand-built flat rings fed straight to `overflow_route`. On flat ground with no soft cost
+    // near the creek (`overflow_near_cost` 0) the search is pure distance, so only the hard
+    // limits keep a route off the creek; every expectation below is the intent's geometry.
+
+    /// The ring's knobs, stated outright: clearance 5 columns, no pools (flat ground has no
+    /// fall to earn one), the inlet at the head of the flat in the course's second half, and
+    /// `overflow_far_max` out of the way unless a test sets it.
+    fn ring_knobs() -> Terrarium {
+        Terrarium {
+            overflow: true,
+            overflow_other_way: true,
+            overflow_far_max: 100.0,
+            overflow_clear_m: 5.0 * VM,
+            overflow_near_cost: 0.0,
+            overflow_margin_m: 0.0,
+            overflow_inlet_share: [0.5, 0.75],
+            plunge_fall_m: 100.0,
+            ..Terrarium::SMALL
+        }
+    }
+
+    const RING_CLEAR: f64 = 5.0;
+    /// The creek's section in these fixtures: flood bed 1 column either side, 1-column bank,
+    /// so its fence is 1 + 1 + 1 = 3 columns, the start's reach 3 + 3 = 6 and the collar,
+    /// reach + clearance, 11 columns from the inlet.
+    const RING_COLLAR: f64 = 6.0 + RING_CLEAR;
+
+    struct RingRoute {
+        w: i64,
+        course: Vec<(i64, i32)>,
+        lake: Vec<bool>,
+        routed: Option<Overflow>,
+    }
+
+    /// A flat ring 64 columns round and `d` deep: a straight creek along row `cz` from x 10
+    /// to x 40 (running +x), into a lake across the whole depth at x 41..=48, all turned
+    /// `shift` columns round the ring.
+    fn ring_route(t: &Terrarium, d: u32, cz: i32, shift: i64) -> RingRoute {
+        let c = cfg(64, 24, d);
+        let mut b = Build::new(&c, t);
+        let w = b.g.w;
+        let course: Vec<(i64, i32)> = (10..=40).map(|x| ((x + shift).rem_euclid(w), cz)).collect();
+        for z in 0..b.g.d {
+            for x in 41..=48 {
+                b.lake[col(w, x + shift, z)] = true;
+            }
+        }
+        let top = vec![10.0; (w * b.g.d as i64) as usize];
+        let creek = Section { depth: 2.0, half: 1.0, thalweg: 0.0, bank: 1.0, freeboard: 3.0 };
+        let routed = overflow_route(&b, &top, &course, &creek);
+        RingRoute { w, course, lake: b.lake.clone(), routed }
+    }
+
+    /// Signed run round the ring, columns, from `from` along `path`.
+    fn ring_run(w: i64, from: i64, path: &[(i64, i32)]) -> i64 {
+        let mut prev = from;
+        let mut run = 0;
+        for &(x, _) in path {
+            let o = (x - prev).rem_euclid(w);
+            run += if o > w / 2 { o - w } else { o };
+            prev = x;
+        }
+        run
+    }
+
+    /// How far round the ring (+x, the creek's way in these fixtures) `x` lies past the inlet.
+    fn ahead(w: i64, ix: i64, x: i64) -> i64 {
+        (x - ix).rem_euclid(w)
+    }
+
+    #[test]
+    fn the_other_way_round_keeps_out_of_the_creeks_arc_and_clear_of_it_past_the_collar() {
+        // Shift 0: the overflow's way round crosses the seam. Shift 32: the creek does.
+        for shift in [0, 32] {
+            let tag = format!("shift {shift}");
+            let r = ring_route(&ring_knobs(), 20, 10, shift);
+            let (inlet, path, _, why) = r.routed.unwrap_or_else(|| panic!("{tag}: no overflow"));
+            assert_eq!(why, None, "{tag}: fell back though the other way is open");
+            let w = r.w;
+            let (ix, iz) = r.course[inlet];
+            let end = ahead(w, ix, r.course.last().unwrap().0);
+            assert!(end > 0, "{tag}: the fixture's inlet must lie above the creek's end");
+            let (last, inner) = path.split_last().unwrap();
+            assert!(r.lake[col(w, last.0, last.1)], "{tag}: ends at {last:?}, not in the lake");
+            assert!(inner.iter().all(|&(x, z)| !r.lake[col(w, x, z)]), "{tag}: reaches the lake early");
+            for &p in &path {
+                let o = ahead(w, ix, p.0);
+                assert!(
+                    !(1..=end + RING_CLEAR as i64).contains(&o),
+                    "{tag}: {p:?} is in the creek's arc below the inlet (+{o}, creek to +{end}): {path:?}"
+                );
+                if ring_dist(w, (ix, iz), p) > RING_COLLAR {
+                    let near = dist_to(w, &r.course, p);
+                    assert!(near >= RING_CLEAR - 1e-9, "{tag}: {p:?} past the collar is {near:.2} from the creek: {path:?}");
+                }
+            }
+            // It leaves the other way (-x) and comes to the lake from its far shore.
+            let run = ring_run(w, ix, inner);
+            assert!(run < -(w / 4), "{tag}: ran {run} columns round, not the other way: {path:?}");
+            let o = ahead(w, ix, inner.last().unwrap().0);
+            assert!(o > end + RING_CLEAR as i64, "{tag}: met the lake at +{o}, on the creek's side");
+        }
+    }
+
+    #[test]
+    fn the_other_way_round_crosses_the_ring_seam_without_a_gap() {
+        let r = ring_route(&ring_knobs(), 20, 10, 0);
+        let (_, path, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let w = r.w;
+        assert!(path.iter().all(|&(x, _)| (0..w).contains(&x)), "columns off the ring: {path:?}");
+        for p in path.windows(2) {
+            let dx = (p[1].0 - p[0].0).rem_euclid(w).min((p[0].0 - p[1].0).rem_euclid(w));
+            let dz = (p[1].1 - p[0].1).abs();
+            assert!(dx <= 1 && dz <= 1 && p[0] != p[1], "a gap or a repeat between {:?} and {:?}", p[0], p[1]);
+        }
+        let seams = path.windows(2).filter(|p| (p[1].0 - p[0].0).abs() == w - 1).count();
+        assert_eq!(seams, 1, "the way round from x 25 to the lake's far shore crosses the seam once: {path:?}");
+    }
+
+    #[test]
+    fn a_blocked_other_way_falls_back_to_the_switch_off_route_and_says_why() {
+        // Nine rows deep with the creek on row 4: past the collar every row lies within the
+        // clearance of the creek above the inlet, so the way round is shut; the route beside
+        // the creek still has rows 0 and 8, past its 3-column fence.
+        let on = ring_knobs();
+        let off = Terrarium { overflow_other_way: false, ..on };
+        let (inlet, path, sill, why) = ring_route(&on, 9, 4, 0).routed.expect("the route beside the creek");
+        let why = why.expect("a fallback reason");
+        assert!(why.contains("no lake"), "the reason given: {why}");
+        let (inlet_off, path_off, sill_off, why_off) = ring_route(&off, 9, 4, 0).routed.expect("switch-off route");
+        assert_eq!(why_off, None, "with the switch off there is nothing to fall back from");
+        assert_eq!((inlet, &path, sill), (inlet_off, &path_off, sill_off));
+    }
+
+    #[test]
+    fn the_other_way_round_is_taken_only_within_overflow_far_max_of_the_creek() {
+        let t = ring_knobs();
+        let r = ring_route(&t, 20, 10, 0);
+        let (inlet, far, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let (l, below) = (far.len() as f64, (r.course.len() - inlet) as f64);
+        // Either count of "the creek below the inlet" (with or without the inlet's column):
+        // 0.9 x the route's length under the limit falls back, 1.1 x over it does not.
+        let short = Terrarium { overflow_far_max: 0.9 * l / below, ..t };
+        let (_, path, _, why) = ring_route(&short, 20, 10, 0).routed.expect("the route beside the creek");
+        let why = why.expect("a fallback for a route longer than overflow_far_max");
+        assert!(why.contains("overflow_far_max"), "the reason given: {why}");
+        let off = Terrarium { overflow_other_way: false, ..t };
+        assert_eq!(path, ring_route(&off, 20, 10, 0).routed.expect("switch-off route").1);
+        let long = Terrarium { overflow_far_max: 1.1 * l / (below - 1.0), ..t };
+        let (_, path, _, why) = ring_route(&long, 20, 10, 0).routed.expect("an overflow");
+        assert_eq!((why, &path), (None, &far), "within overflow_far_max it goes the other way");
+    }
+
+    #[test]
+    fn with_the_switch_off_the_overflow_runs_beside_the_creek_as_before() {
+        let t = Terrarium { overflow_other_way: false, ..ring_knobs() };
+        let r = ring_route(&t, 20, 10, 0);
+        let (inlet, path, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let w = r.w;
+        let ix = r.course[inlet].0;
+        // Straight on to the lake the creek runs into: the creek's way round, no seam.
+        let (_, inner) = path.split_last().unwrap();
+        assert!(ring_run(w, ix, inner) > 0, "the switch-off route left the other way: {path:?}");
+        assert!(path.windows(2).all(|p| (p[1].0 - p[0].0).abs() <= 1), "the switch-off route crossed the seam: {path:?}");
+    }
+
+    #[test]
+    fn a_forced_fallback_on_a_generated_ring_reports_why_and_cuts_the_switch_off_route() {
+        // `overflow_far_max` 0: no way round is short enough, so every overflow falls back.
+        // (Seed 1 with pools routes one: `the_overflow_takes_creek_water_only_once_...`.)
+        let mut routed = 0;
+        for seed in [1] {
+            let c = panel(seed);
+            let forced = Terrarium { overflow_far_max: 0.0, ..overflow_knobs(true) };
+            let off = Terrarium { overflow_other_way: false, ..forced };
+            let (a, b) = (pipeline(&c, &forced), pipeline(&c, &off));
+            assert_eq!(b.b.report.overflow_fallback, None, "seed {seed}: a fallback with the switch off");
+            assert_eq!((a.inlet, &a.overflow), (b.inlet, &b.overflow), "seed {seed}: the fallback is not the switch-off route");
+            if !a.overflow.is_empty() {
+                routed += 1;
+                assert!(a.b.report.overflow_fallback.is_some(), "seed {seed}: fell back without saying why");
+            }
+        }
+        assert!(routed > 0, "no overflow routed");
+    }
+
+    /// `flood_fixture` turned round: a 32-column ring, the creek at x 12..=16 into its lake,
+    /// and the overflow leaving its west bank, running west over the seam and back east to
+    /// a lake of its own at x 22..=26: 21 columns, over twice the original's.
+    fn flood_fixture_round_the_seam() -> (World, Vec<(i64, i32)>, i32, f64) {
+        let c = Config { water_substeps: 1, ..cfg(32, 18, 8) };
+        let design = channel_capacity_m3_per_s(5.0, 0.75, VM, c.water_substeps);
+        let mut t = Terrarium {
+            water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },
+            creek_flood_share: 0.5,
+            creek_bank_m: VM,
+            overflow_width_m: 3.0 * VM,
+            overflow_margin_m: 0.0,
+            plunge_fall_m: 100.0,
+            river_drop_every: 8,
+            ..Terrarium::SMALL
+        };
+        let c = Config { climate: crate::weather::Climate { storm_stream_gain: 2.0, ..c.climate }, ..c };
+        t.water.reentry_m3_per_s = design / (1.0 + c.climate.storm_stream_gain * t.creek_flood_share);
+        let mut b = Build::new(&c, &t);
+        let creek = vec![(14, 3), (14, 2)];
+        let overflow: Vec<_> = (0..=11).rev().map(|x| (x, 3)).chain((24..=31).rev().map(|x| (x, 3))).chain([(24, 2)]).collect();
+        b.report.creek_width_m = 5.0 * VM;
+        for z in 0..b.g.d {
+            for x in 0..b.g.w {
+                let y = if (12..=16).contains(&x) && z <= 3 { 4 }
+                    else if overflow.iter().any(|&p| ring_dist(b.g.w, (x, z), p) <= 1.0) { 3 }
+                    else { 13 };
+                for yy in 0..=y { b.g.put(x, yy, z, Tag::Mass); }
+                b.lake[col(b.g.w, x, z)] = z <= 2 && ((12..=16).contains(&x) || (22..=26).contains(&x));
+            }
+        }
+        let sill = flood_sill(&b, &creek, 0, 5.0, |_| 4.0);
+        let mut unlipped = vec![false; b.lake.len()];
+        for z in 0..=3 {
+            for x in 12..=16 { unlipped[col(b.g.w, x, z)] = true; }
+        }
+        channel(&mut b, &overflow, 0, sill, None, false, None, &unlipped);
+        hold_sill(&mut b, &creek, 0, &overflow, sill);
+        let mut world = World::empty(c.clone());
+        world.material = b.g.mat;
+        world.rebuild_active_sets();
+        (world, overflow, sill, design)
+    }
+
+    #[test]
+    fn on_a_long_route_round_the_seam_the_design_flood_stays_in_the_creek_and_twice_it_spills() {
+        let (fixture, overflow, sill, design) = flood_fixture_round_the_seam();
+        let ticks = 400;
+        let run = |multiple: f64| {
+            let mut w = fixture.clone();
+            let c = w.config.clone();
+            let q = design * multiple;
+            let (mut spilled, mut supplied) = (0.0, 0.0);
+            for tick in 0..ticks {
+                for x in 12..=16 {
+                    let mut left = q * crate::DT / 5.0;
+                    for y in 5..c.height {
+                        if left <= 1e-15 { break; }
+                        let got = w.apply(crate::Command::AddWater { x, y, z: 3, volume_m3: left });
+                        left -= got;
+                        if tick >= ticks - 100 { supplied += got; }
+                    }
+                    assert!(left < 1e-12, "the fixture must accept its entire inflow");
+                }
+                w.step_with(1);
+                for z in 0..=2 {
+                    for x in 0..c.width as i64 {
+                        let own = (22..=26).contains(&x);
+                        if !(12..=16).contains(&x) && !own { continue; }
+                        for y in 0..c.height {
+                            let i = c.index(x, y, z);
+                            if tick >= ticks - 100 && own { spilled += w.free[i] * c.voxel_volume(); }
+                            w.free[i] = 0.0;
+                        }
+                    }
+                }
+                w.rebuild_active_sets();
+            }
+            let wet: f64 = overflow.iter().filter(|&&(_, z)| z > 2)
+                .flat_map(|&(x, z)| (0..c.height).map(move |y| (x, y, z)))
+                .map(|(x, y, z)| w.free[c.index(x, y, z as u32)] * c.voxel_volume()).sum();
+            (spilled / supplied, wet)
+        };
+        let (share, wet) = run(1.0);
+        assert!(share < 0.01 && wet < 0.01 * design, "design flood: share {share}, overflow {wet} m³, sill {sill}");
+        // Spilling means more than the 1 % the design flood may lose: water that crossed
+        // the seam and reached the overflow's own lake. (This 21-column flat ditch carries
+        // a smaller share than the 9-column `flood_fixture`'s, so its 5 % is not the bound.)
+        let (share, _) = run(2.0);
+        assert!(share > 0.01, "twice the design flood must spill round the seam, got {share}, sill {sill}");
+    }
+}
