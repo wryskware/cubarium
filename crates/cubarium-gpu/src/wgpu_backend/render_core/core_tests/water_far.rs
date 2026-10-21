@@ -534,8 +534,8 @@ fn void_slab() -> Scene {
     s
 }
 
-/// `s` with the lake's hole floored again (the slicer's cut over the hole is the DEFECT test
-/// below).
+/// `s` with the lake's hole floored again (the slicer's cut over the hole is the air-beneath
+/// test below).
 fn hole_filled(mut s: Scene) -> Scene {
     for z in 6..9 {
         for x in 24..27 {
@@ -623,7 +623,7 @@ fn the_water_switches_default_to_every_lever_on_and_the_borrowed_study_off() {
 /// oblique over its bay (side faces a cell tall), low in perspective over the bay's corner and a
 /// pillar, and the whole-ring lake, its hole floored, far and oblique cut at level 2 (the
 /// slicer's cut through the water and the pillars, the near end's cut face at the void; the cut
-/// over the hole is the DEFECT test below). Rule: mean at most 0.3 of 255
+/// over the hole is the air-beneath test below). Rule: mean at most 0.3 of 255
 /// and p99 at most 4 over the water's pixels (the file's parity rule for the mean, the brief's
 /// tighter p99; the levers move pixels from the extra pass to the shade, which walks each entry
 /// as the extra pass does but takes the shade's own mirrors and its sums' order, so not exact).
@@ -717,22 +717,14 @@ fn the_shade_floors_leave_pixels_with_nothing_to_lend_byte_identical() {
 /// over air) far and oblique, own terms alone and both levers. Rule as above (mean <= 0.3,
 /// p99 <= 4 of 255 over the water's pixels).
 ///
-/// DEFECT (WATER-FAR-2-TESTS, 2026-10-20): pond cut over the hole, both levers: mean 3.18, p99
-/// 98, up to 164 (the same 21 px in the whole-ring lake cut at 2: mean 0.69, p99 6; every one a
-/// ray through the cut surface over the hole; the levers draw the floor there nearly dry, e.g.
-/// 61,61,61 where neither draws 170,186,203). Void slab: own terms alone mean 17.3, p99 171,
-/// 473 px past 8; both levers mean 19.1, p99 171; the shade's floors alone mean 0.02, p99 0.
-/// With the slab's void half floored (the shallow cells then hang over an air cell): own terms
-/// alone mean 1.12, p99 53; both mean 13.0, p99 119. Flat water two deep over the void: own
-/// terms p99 10, both p99 13, max 111. Fine with the hole floored or the lake uncut (mean
-/// 0.02). So it is the own terms (WATER-FAR, on by default since then) on water with air or
-/// the void beneath (falling water, in the walk's terms), made worse with the shade's floors
-/// on; not WATER-FAR-2's per-entry walk: with it dropped (`ownWalks` false) every case is as
-/// bad or worse (void slab own mean 18.5, cut lake both 62 px past 8). Frames are byte-stable
-/// and a fresh core's first frame shows the same pixels (no stale `msFloorAt` entry). Minimal
-/// repro: this test.
+/// Was a DEFECT (WATER-FAR-2-TESTS, 2026-10-20: void slab own terms mean 17.3, p99 171; pond
+/// cut over the hole, both levers, mean 3.2, p99 98). WATER-FAR-3 found two causes: the
+/// water's terms (`rcWaterTerms`) lost fields where they returned early from a non-lit entry's
+/// branch (a falling entry's light ratio read 0 in a set of pixels that changed frame to frame
+/// with the extra pass's list order, so neither arm drew a still view twice alike: void slab,
+/// neither lever, frame against frame mean 3.4, p99 79), and a lever pixel's other entries took
+/// a slot's lit terms or the first walk's mode where their own walk fell or was cut.
 #[test]
-#[ignore = "DEFECT: the shade's own terms (and both levers) far from the extra pass over water with air beneath"]
 fn the_shade_levers_draw_within_parity_of_neither_over_water_with_air_beneath() {
     let look = far_look();
     let cut = CoreView { slice: Some(2), ..CoreCamera::orthographic([0.5, 3.0, 9.0], 160.0, 40.0, 34.0).view(PIC) };
@@ -759,4 +751,36 @@ fn the_shade_levers_draw_within_parity_of_neither_over_water_with_air_beneath() 
     eprintln!("lever vs neither (mean, p99, worst, water px): {rows:?}");
     let bad: Vec<_> = rows.iter().filter(|r| r.1 > 0.3 || r.2 > 4).collect();
     assert!(bad.is_empty(), "outside the rule: {bad:?}");
+}
+
+/// **Past the floor room no pixel lends, so a still view draws the same frame twice and the
+/// picture is the one with no floors lent; the ask is counted whether or not it fits.**
+/// (WATER-FAR-3: a device whose storage binding is smaller than `floor_bytes` wants; here
+/// the room is capped at half the samples the lake's lenders ask for.) The whole-ring lake
+/// with reflections, far and oblique across the seam, at the defaults. Rejects entries handed
+/// out up to the room in the list's order (which pixels lend then follows the threads' order:
+/// frames differ, and the shade's lent floors are within parity, not exact, of none), an ask
+/// counted only where it fit (the counter would never pass the room), and a cap that left the
+/// room where it was.
+#[test]
+fn past_the_floor_room_no_pixel_lends_and_a_still_view_draws_the_same_frames() {
+    let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
+    let look = far_look();
+    let (_, view) = far_views().swap_remove(1);
+    let (_, full) = counted(&rig, &mut core, &view, look);
+    let want = full.water.floor_want;
+    assert!(want >= 64 && want <= full.water.floor_room, "the lenders should fit the device's room: {:?}", full.water);
+    core.set_water_floor_room_cap(16 * u64::from(want / 2));
+    let (first, n) = counted(&rig, &mut core, &view, look);
+    assert!(n.water.floor_room < full.water.floor_room, "the cap left the room as it was: {:?}", n.water);
+    assert_eq!(n.water.floor_want, want, "the ask past the room should be counted as before: {:?}", n.water);
+    assert!(n.water.floor_want > n.water.floor_room, "the counters should show the ask past the room: {:?}", n.water);
+    for i in 0..2 {
+        let next = frame(&rig, &mut core, &view, look, PIC);
+        same_water(&next, &first, &format!("past the room: frame {} against the first", i + 2));
+    }
+    core.set_water_floors(false, false);
+    let none = frame(&rig, &mut core, &view, look, PIC);
+    same_water(&first, &none, "past the room against no floors lent");
+    rig.no_errors();
 }

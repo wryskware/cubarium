@@ -478,6 +478,8 @@ pub struct RenderCore {
     mesh_stale: MeshStale,
     /// RC-LOD: the mesh primary's far-zoom shading cap.
     shade_cap: super::mesh_core::ShadeCap,
+    /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
+    floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
     split_extra: bool,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
@@ -1063,6 +1065,7 @@ impl RenderCore {
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
             shade_cap: super::mesh_core::ShadeCap::default(),
+            floor_room_cap: 0,
             split_extra: true,
             split_plants: true,
             sky_cut,
@@ -1462,6 +1465,14 @@ impl RenderCore {
         self.sky_look
     }
 
+    /// WATER-FAR-3, diagnostics only: the floors the mesh lends the water capped at `bytes`
+    /// from the next frame (0: the device's limit), as on a device whose storage binding is
+    /// that small.
+    #[doc(hidden)]
+    pub fn set_water_floor_room_cap(&mut self, bytes: u64) {
+        self.floor_room_cap = bytes;
+    }
+
     /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
@@ -1813,6 +1824,7 @@ impl RenderCore {
                 _ => {}
             };
             mesh.set_shade_cap(self.shade_cap);
+            mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             let glyphs = look.stamped.then_some(passed);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;

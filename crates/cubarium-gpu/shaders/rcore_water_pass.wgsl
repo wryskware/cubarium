@@ -1035,22 +1035,6 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             tr1.f = wgTF[li].y;
             tr1.mdepth = wgTD[li].y;
         }
-        for (var g = 0; g < nk; g++) {
-            if ((ownT & (1u << u32(g))) == 0u) { continue; }
-            var rg = r;
-            var wg = w;
-            if (g >= 1) {
-                let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
-                rg = mwRay(p, fk[g], n, hg.p, hg.n);
-                wg.t = rg.t;
-                wg.ec = hg.c;
-                wg.en = hg.n;
-            }
-            let trg = rcWaterTerms(rg.o, rg.d, wg, false);
-            units += 1u;
-            mwWgTally(MW_N_TERMS_OWN, 1u);
-            if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
-        }
     }
     // WATER-FAR-2: a pixel only the levers keep here (a floor the mesh lent, or a third or
     // fourth texel's terms worked here) walks each entry texel's water from its own sample,
@@ -1064,6 +1048,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
     var wgScatter: array<vec3<f32>, MW_KEYS>;
     var wgHaze: array<f32, MW_KEYS>;
     var wgNearest = SKY_DEPTH;
+    var walkT = 0u;            // WATER-FAR-3: the entries whose terms were worked off their own walk
     if (state == 3u && nk > 1) {
         var lentFloor = false;
         for (var s = 0; s < n; s++) { lentFloor = lentFloor || ((floorBits >> (4u * u32(s))) & 15u) == MW_FLOOR_MESH; }
@@ -1090,6 +1075,36 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             wgScatter[g] = wg.scatter;
             wgHaze[g] = wg.hazeW;
             wgNearest = min(wgNearest, wg.t * dot(rg.d, cam.fwd.xyz));
+            // WATER-FAR-3: the entry's terms off its own walk, as the extra pass takes them: its
+            // mode (falling water over air or the void, the cut face, a smooth stream), cell
+            // and normal are the walk's, not the first entry's, nor a slot's (a slot's are a
+            // lit entry's at the raster's face, which the walk may enter elsewhere).
+            ownT |= 1u << u32(g);
+            walkT |= 1u << u32(g);
+            let trg = rcWaterTerms(rg.o, rg.d, wg, false);
+            units += 1u;
+            mwWgTally(MW_N_TERMS_OWN, 1u);
+            if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
+        }
+    }
+    // The terms this thread works for itself that the walks above did not: the first entry's
+    // off its walk, and (no per-entry walks) the others' off the first walk at their own entry.
+    if (state == 3u) {
+        for (var g = 0; g < nk; g++) {
+            if ((ownT & ~walkT & (1u << u32(g))) == 0u) { continue; }
+            var rg = r;
+            var wg = w;
+            if (g >= 1) {
+                let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+                rg = mwRay(p, fk[g], n, hg.p, hg.n);
+                wg.t = rg.t;
+                wg.ec = hg.c;
+                wg.en = hg.n;
+            }
+            let trg = rcWaterTerms(rg.o, rg.d, wg, false);
+            units += 1u;
+            mwWgTally(MW_N_TERMS_OWN, 1u);
+            if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
         }
     }
     // Each sample's own mirror, traced (`msrc`: -1 none; 0..3 the distinct face texels the

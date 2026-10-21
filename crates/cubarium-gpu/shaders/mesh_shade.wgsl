@@ -557,6 +557,10 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // WATER-FAR: the listed pixel's samples' colours for the water's floors (`msFloors`), where
 // any of its texels lies under water; its entry is its place `li` in the list (WATER-FAR-2).
+// WATER-FAR-3: the counters' ask is every such pixel's samples, room or not; where the list's
+// pixels' samples would not all fit (a device whose storage binding is smaller than the
+// room `floor_bytes` wants), no pixel lends this frame, so which pixels lend never follows
+// the list's order (the threads' atomicAdd order: a still view would shimmer).
 fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
     let px = u32(p.y) * u32(size.x) + u32(p.x);
     var wet = false;
@@ -568,8 +572,8 @@ fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<
     var e = 0u;
     let n = u32(g.n);
     let b = li * n;
-    if (wet && b + n <= arrayLength(&msFloors.col)) {
-        if (msCount.on != 0u) { atomicAdd(&msFloors.head.count, n); }
+    if (wet && msCount.on != 0u) { atomicAdd(&msFloors.head.count, n); }
+    if (wet && refineList.args.w * n <= arrayLength(&msFloors.col)) {
         for (var s = 0; s < g.n; s++) {
             let i = g.sampleOf[s];
             var w = vec4(0u);
