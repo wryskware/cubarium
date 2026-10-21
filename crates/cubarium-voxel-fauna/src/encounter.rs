@@ -369,6 +369,10 @@ pub struct RouteRule {
     pub step: crate::StepLimits,
     /// Whether it goes up and down terrain walls.
     pub climbs_walls: bool,
+    /// **DOOR-ROUTE: whether it passes doors** ([`crate::Founder::passes_doors`]: the
+    /// colonist alone). Its standable faces and components are read off
+    /// [`crate::passage_view`], a door void; for every other lineage a door is solid.
+    pub passes_doors: bool,
 }
 
 /// The walkable components of `faces` under a lineage's [`RouteRule`], in the order of
@@ -388,6 +392,8 @@ pub fn route_components(
     rule: RouteRule,
     headroom: u32,
 ) -> Vec<usize> {
+    let open = crate::passage_view(view, rule.passes_doors);
+    let view = &open;
     let c = view.config;
     let cells: Vec<(u32, u32, u32)> = faces.iter().map(|f| (f.x, f.y, f.z)).collect();
     let mut links: Vec<(usize, usize)> = Vec::new();
@@ -3011,15 +3017,37 @@ impl RouteMap {
             view,
             body,
             phys.wade_depth_m(&body),
+            // The physiology alone names no lineage: a door is solid here, as to every
+            // lineage but the colonist's ([`RouteMap::for_lineage`]).
             RouteRule {
                 step: phys.step_limits(view.config.voxel_m),
                 climbs_walls: phys.climbs_walls,
+                passes_doors: false,
+            },
+        )
+    }
+
+    /// DOOR-ROUTE: [`RouteMap::for_founder`] for lineage `founder` with physiology `phys`,
+    /// passing doors when it does ([`crate::Founder::passes_doors`]).
+    pub fn for_lineage(view: &VoxelView<'_>, founder: crate::Founder, phys: &crate::FounderPhysiology) -> RouteMap {
+        let body = phys.adult_body();
+        RouteMap::new(
+            view,
+            body,
+            phys.wade_depth_m(&body),
+            RouteRule {
+                step: phys.step_limits(view.config.voxel_m),
+                climbs_walls: phys.climbs_walls,
+                passes_doors: founder.passes_doors(),
             },
         )
     }
 
     /// The route map of any body, wade depth and route rule.
     pub fn new(view: &VoxelView<'_>, body: Body, wade_depth_m: f64, rule: RouteRule) -> RouteMap {
+        // DOOR-ROUTE: the rule's lineage reads solidity off its own passage view.
+        let open = crate::passage_view(view, rule.passes_doors);
+        let view = &open;
         let c = view.config;
         let faces = standable_faces(view, &body, wade_depth_m);
         let components = route_components(view, &faces, rule, body.headroom_voxels(c.voxel_m));

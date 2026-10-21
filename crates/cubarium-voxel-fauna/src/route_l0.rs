@@ -143,9 +143,11 @@ impl Columns {
         self.chunks.len()
     }
 
-    /// Every support face of `view`'s terrain.
+    /// Every support face of `view`'s terrain, as any lineage reads it: DOOR-ROUTE, the
+    /// faces a door-passing lineage stands on too ([`faces_in_column`]).
     pub(crate) fn of_terrain(view: &VoxelView<'_>) -> Columns {
-        Columns::build(view.config.width, view.config.depth, |x, z| view.supports_in_column(i64::from(x), z))
+        let open = view.may_hold_doors().then(|| view.doors_open());
+        Columns::build(view.config.width, view.config.depth, |x, z| faces_in_column(view, open.as_ref(), x, z))
     }
 
     /// The table of `faces` (any order, no repeats).
@@ -237,6 +239,10 @@ pub(crate) struct Lineage {
     climb: u32,
     walls: bool,
     wade: f64,
+    /// DOOR-ROUTE: whether it passes doors (the colonist lineage alone,
+    /// [`crate::Founder::passes_doors`]): its nodes and edges are tested on the door-open
+    /// view ([`cubarium_voxel::VoxelView::doors_open`]), every other lineage's on the world as it is.
+    doors: bool,
 }
 
 impl Lineage {
@@ -256,7 +262,14 @@ impl Lineage {
             climb: step.mutual(),
             walls: phys.climbs_walls,
             wade,
+            doors: false,
         }
+    }
+
+    /// DOOR-ROUTE: this lineage, passing doors or not (the route rule's `passes_doors`).
+    pub(crate) fn passing_doors(mut self, passes: bool) -> Lineage {
+        self.doors = passes;
+        self
     }
 
     /// Whether its graph keeps line edges apart from its edges.
@@ -530,9 +543,10 @@ impl SharedL0 {
         {
             let cols = Arc::make_mut(&mut self.cols);
             let (w, d, nx) = (cols.width, cols.depth, cols.nx);
+            let open = view.may_hold_doors().then(|| view.doors_open());
             for &k in dirty {
                 let (cx, cz) = (k as u32 % nx, k as u32 / nx);
-                cols.chunks[k] = Arc::new(ChunkCols::build(w, d, cx, cz, &mut |x, z| view.supports_in_column(i64::from(x), z)));
+                cols.chunks[k] = Arc::new(ChunkCols::build(w, d, cx, cz, &mut |x, z| faces_in_column(view, open.as_ref(), x, z)));
             }
             cols.rebase();
         }
@@ -1021,6 +1035,51 @@ impl RouteL0 {
     }
 }
 
+/// **DOOR-ROUTE: the two readings of one terrain** the lineages' tests take: the world as
+/// it is, and (when a lineage among those tested passes doors) the door-open view, a door
+/// void ([`cubarium_voxel::Material::blocks`]). Each lineage's every node and edge test
+/// reads [`Views::of`] its lineage, so the colonist's bits differ from the others' exactly
+/// where a door is.
+#[derive(Clone, Copy)]
+struct Views<'v, 'a> {
+    base: &'v VoxelView<'a>,
+    open: Option<VoxelView<'a>>,
+}
+
+impl<'v, 'a> Views<'v, 'a> {
+    fn new(view: &'v VoxelView<'a>, lineages: &[(usize, Lineage)]) -> Views<'v, 'a> {
+        Views { base: view, open: lineages.iter().any(|(_, l)| l.doors).then(|| view.doors_open()) }
+    }
+
+    /// The view lineage `l`'s tests read.
+    #[inline]
+    fn of(&self, l: &Lineage) -> &VoxelView<'a> {
+        match (&self.open, l.doors) {
+            (Some(open), true) => open,
+            _ => self.base,
+        }
+    }
+}
+
+/// **DOOR-ROUTE: column `(x, z)`'s faces in the L0's face set**: its support faces as the
+/// world is, and with `open` (the door-open view, when the world may hold a door) the ones a
+/// door-passing lineage stands on as well — the floor under a doorway, which a door roofs for
+/// everyone else — ascending. A face one reading lacks is a node of no lineage reading it so:
+/// a door-passing lineage's node test asks its own support, and for any other the door over a
+/// face only the open reading has is solid in its headroom.
+fn faces_in_column(view: &VoxelView<'_>, open: Option<&VoxelView<'_>>, x: u32, z: u32) -> Vec<u32> {
+    let mut ys = view.supports_in_column(i64::from(x), z);
+    if let Some(open) = open {
+        let more = open.supports_in_column(i64::from(x), z);
+        if more != ys {
+            ys.extend(more);
+            ys.sort_unstable();
+            ys.dedup();
+        }
+    }
+    ys
+}
+
 /// Chunk `k`'s node and line bits for the lineages `new` (slot, lineage): each face's
 /// `RouteGraph::raw` node tests (standable: support, the water, headroom; inside the depth
 /// edges; the disc clear at its centre) and, on a node, the line disc's.
@@ -1028,24 +1087,33 @@ fn nodes_of(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Linea
     let ch = &cols.chunks[k];
     let n = ch.len() as usize;
     let (mut node, mut wide) = (vec![0u16; n], vec![0u16; n]);
+    let views = Views::new(view, new);
     for local in 0..ch.len() {
-        (node[local as usize], wide[local as usize]) = node_bits(view, ch.site(local), new);
+        (node[local as usize], wide[local as usize]) = node_bits(&views, ch.site(local), new);
     }
     (node, wide)
 }
 
 /// Face `f`'s node and line bits for the lineages `new` ([`nodes_of`]).
-fn node_bits(view: &VoxelView<'_>, f: Site, new: &[(usize, Lineage)]) -> (u16, u16) {
-    let c = view.config;
+fn node_bits(views: &Views<'_, '_>, f: Site, new: &[(usize, Lineage)]) -> (u16, u16) {
+    let c = views.base.config;
     let v = c.voxel_m;
     let (mut node, mut wide) = (0u16, 0u16);
     let (x, cx, cz) = (i64::from(f.x), (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
     let mut water: Option<f64> = None;
     for &(slot, l) in new {
+        let view = views.of(&l);
         if !(cz + 1e-9 >= l.r0 && cz <= f64::from(c.depth) * v - l.r0 + 1e-9) {
             continue;
         }
-        // `standable_faces`' water test; a depth is never past an infinite wade.
+        // DOOR-ROUTE: the face set holds the faces of both readings; a door-passing
+        // lineage stands only on its own (any other's headroom test refuses the rest: the
+        // door over the face is solid to it).
+        if l.doors && !view.is_support(x, f.y, f.z) {
+            continue;
+        }
+        // `standable_faces`' water test; a depth is never past an infinite wade. A door
+        // holds no free water, so the depth over a face is the same in either reading.
         if l.wade < f64::INFINITY && *water.get_or_insert_with(|| view.water_depth_m(x, f.y, f.z)) > l.wade {
             continue;
         }
@@ -1076,6 +1144,7 @@ fn nodes_near(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Lin
     let n = (ch.col[cr.end as usize] - f0) as usize;
     let (mut node, mut wide) = (vec![0u16; n], vec![0u16; n]);
     let mut sub: Vec<(usize, Lineage)> = Vec::new();
+    let views = Views::new(view, new);
     for c in cr {
         let (x, z) = (ch.x0 + c % ch.w, ch.z0 + c / ch.w);
         let r = ch.column(c);
@@ -1095,7 +1164,7 @@ fn nodes_near(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Lin
         let o = old.0.column(c);
         let same = o.len() == r.len() && o.clone().zip(r.clone()).all(|(a, b)| old.0.ys[a as usize] == ch.ys[b as usize]);
         for local in r.clone() {
-            let (fresh, fresh_wide) = node_bits(view, ch.site(local), &sub);
+            let (fresh, fresh_wide) = node_bits(&views, ch.site(local), &sub);
             let (keep, keep_wide) = if same {
                 let a = (o.start + (local - r.start)) as usize;
                 (old.1.node[a] & !m, old.1.wide[a] & !m)
@@ -1119,8 +1188,9 @@ fn edges_of(view: &VoxelView<'_>, cols: &Columns, ann: &[ChunkAnn], k: usize, ne
     let ch = &cols.chunks[k];
     let (mut steps, mut climbs) = (Vec::new(), Vec::new());
     let mut cands: Vec<(u32, u32, u16, u16)> = Vec::new();
+    let views = Views::new(view, new);
     for p in 0..ch.len() {
-        edges_owned(view, cols, ann, k, p, new, &mut steps, &mut climbs, &mut cands);
+        edges_owned(&views, cols, ann, k, p, new, &mut steps, &mut climbs, &mut cands);
     }
     (steps, climbs)
 }
@@ -1161,6 +1231,7 @@ fn edges_near(
     };
     let mut sub: Vec<(usize, Lineage)> = Vec::new();
     let (mut fresh_steps, mut fresh_climbs) = (Vec::new(), Vec::new());
+    let views = Views::new(view, new);
     for c in cr {
         let (x, z) = (ch.x0 + c % ch.w, ch.z0 + c / ch.w);
         let r = ch.column(c);
@@ -1186,12 +1257,12 @@ fn edges_near(
         let all = sub.len() == new.len();
         for (i, p) in r.enumerate() {
             if all {
-                edges_owned(view, cols, ann, k, p, &sub, &mut steps, &mut climbs, &mut cands);
+                edges_owned(&views, cols, ann, k, p, &sub, &mut steps, &mut climbs, &mut cands);
                 continue;
             }
             fresh_steps.clear();
             fresh_climbs.clear();
-            edges_owned(view, cols, ann, k, p, &sub, &mut fresh_steps, &mut fresh_climbs, &mut cands);
+            edges_owned(&views, cols, ann, k, p, &sub, &mut fresh_steps, &mut fresh_climbs, &mut cands);
             let (mut old_steps, mut old_climbs) = (Vec::new(), Vec::new());
             kept(o.start + i as u32, p, &mut old_steps, &mut old_climbs);
             steps.extend(merge(old_steps, std::mem::take(&mut fresh_steps)));
@@ -1205,7 +1276,7 @@ fn edges_near(
 /// `steps` and `climbs` in key order.
 #[allow(clippy::too_many_arguments)]
 fn edges_owned(
-    view: &VoxelView<'_>,
+    views: &Views<'_, '_>,
     cols: &Columns,
     ann: &[ChunkAnn],
     k: usize,
@@ -1215,7 +1286,7 @@ fn edges_owned(
     climbs: &mut Vec<Edge>,
     cands: &mut Vec<(u32, u32, u16, u16)>,
 ) {
-    let c = view.config;
+    let c = views.base.config;
     let v = c.voxel_m;
     let ch = &cols.chunks[k];
     let a = &ann[k];
@@ -1258,6 +1329,7 @@ fn edges_owned(
                     if !(f.y.saturating_sub(l.climb)..=f.y + l.climb).contains(&ny) {
                         continue;
                     }
+                    let view = views.of(&l);
                     let clear = |y: u32| crate::body::pose_clear(view, mx, mz, y, l.r, l.room, l.step);
                     if !(*at_p[s].get_or_insert_with(|| clear(f.y)) && clear(ny)) {
                         continue;
@@ -1304,7 +1376,7 @@ fn edges_owned(
                 let s = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let l = by_slot(s);
-                let crate::Face::Climb(top) = crate::wall_ascent(view, i64::from(f.x), f.y, f.z, d, l.room, l.step.up) else {
+                let crate::Face::Climb(top) = crate::wall_ascent(views.of(&l), i64::from(f.x), f.y, f.z, d, l.room, l.step.up) else {
                     continue;
                 };
                 let tz = i64::from(f.z) + d.1;

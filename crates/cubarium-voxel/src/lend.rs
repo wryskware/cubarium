@@ -109,7 +109,7 @@ impl World {
         self.lake_datum_y = live.lake_datum_y;
         if terrain {
             self.material.clone_from(&live.material);
-            self.solid.bits.clone_from(&live.solid.bits);
+            self.solid.copy_from(&live.solid);
         }
         if moved || self.solid_log.version() != live.solid_log.version() {
             self.solid_log.clone_from(&live.solid_log);
