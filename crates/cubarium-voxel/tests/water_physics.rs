@@ -26,6 +26,10 @@ const HZ: f64 = 1.0 / DT;
 /// A millimetre is the order a wetted rock face holds by surface tension, and it is under a
 /// hundredth of a cell (0.008 cells), so any macroscopic pool fails it by orders of magnitude.
 const FILM_M: f64 = 1e-3;
+/// Retention, set explicitly (parent, 2026-10-20): WATER-FILM's dead storage, the water a wetted
+/// surface keeps and never conducts (Wrysk 2026-10-19 chose physically grounded retention of a
+/// few millimetres). An unsourced surface drains to this film plus at most `FILM_M` still moving.
+const RETENTION_M: f64 = 2e-3;
 
 fn cfg(width: u32, height: u32, depth: u32, substeps: u32) -> Config {
     Config {
@@ -35,6 +39,8 @@ fn cfg(width: u32, height: u32, depth: u32, substeps: u32) -> Config {
         voxel_m: VOXEL_M,
         seed: 7,
         water_substeps: substeps,
+        film_retention_rock_m: RETENTION_M,
+        film_retention_soil_m: RETENTION_M,
         rain_m_per_s: 0.0,
         evaporation_m_per_s: 0.0,
         initial_aquifer_head_m: 0.0,
@@ -166,7 +172,6 @@ fn crest_water_cells(w: &World) -> f64 {
 /// half a second; ten seconds is twenty times that. Defect caught: a crest that keeps a pool (a
 /// drive that dies on thin water, a deadband or minimum spread that strands a sheet).
 #[test]
-#[ignore = "PIPES disagreement: 2.60 mm left at 10 s against FILM_M 1 mm; the shipped rock retention (WATER-FILM, merged) is 2 mm of dead storage, so the crest keeps it by design; passes with retention 0"]
 fn an_unsourced_convex_crest_drains_to_a_film_in_ten_seconds() {
     let mut w = crest(4);
     let start = crest_water_cells(&w);
@@ -177,9 +182,10 @@ fn an_unsourced_convex_crest_drains_to_a_film_in_ten_seconds() {
     let area_cells = ((2 * CREST_HALF + 1) * 2) as f64;
     let left_m = crest_water_cells(&w) / area_cells * VOXEL_M;
     assert!(
-        left_m <= FILM_M,
-        "after 10 s the crest still holds {:.3} mm of water over its area (allowance {} mm)",
+        left_m <= RETENTION_M + FILM_M,
+        "after 10 s the crest still holds {:.3} mm of water over its area (allowance {} mm retention + {} mm)",
         left_m * 1e3,
+        RETENTION_M * 1e3,
         FILM_M * 1e3
     );
     // All of it is somewhere: what left the crest is in the valley, none was lost.
@@ -261,7 +267,6 @@ fn water_below_the_sill_stays_in_the_bowl_and_levels() {
 /// Defect caught: a sill that leaks (bowl ends low), or one that dams more than its height
 /// (a stranded surcharge, the "water deeper on the crest" symptom in miniature).
 #[test]
-#[ignore = "PIPES disagreement: 2.01 mm over the sill at 30 s against FILM_M 1 mm; the sill top keeps the shipped 2 mm rock retention (WATER-FILM, merged) and the bowl stands level with it; never below the sill; passes with retention 0"]
 fn an_overfull_bowl_keeps_exactly_its_storage_below_the_sill() {
     let mut w = bowl();
     for x in BOWL {
@@ -278,11 +283,12 @@ fn an_overfull_bowl_keeps_exactly_its_storage_below_the_sill() {
         held >= BOWL_STORAGE_CELLS - tight,
         "the bowl drained below its sill: holds {held} cells of {BOWL_STORAGE_CELLS}"
     );
-    let film_cells = FILM_M / VOXEL_M * 8.0;
+    let film_cells = (RETENTION_M + FILM_M) / VOXEL_M * 8.0;
     assert!(
         held <= BOWL_STORAGE_CELLS + film_cells,
-        "after 30 s the bowl still holds {:.3} mm over its sill (allowance {} mm)",
+        "after 30 s the bowl still holds {:.3} mm over its sill (allowance {} mm retention + {} mm)",
         (held - BOWL_STORAGE_CELLS) / 8.0 * VOXEL_M * 1e3,
+        RETENTION_M * 1e3,
         FILM_M * 1e3
     );
     assert_conserved(&w, "overfull bowl");
