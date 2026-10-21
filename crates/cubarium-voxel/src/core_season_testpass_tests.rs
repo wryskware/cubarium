@@ -128,6 +128,46 @@ fn cloud_evaporates_into_a_subsaturated_sky_and_never_below_zero() {
     assert!(close(w.atmosphere_m3(), 1.0, 1e-12));
 }
 
+/// **The season's warmth alone burns a cloud off a saturated sky with no source**
+/// (CLOUD-CLEAR): vapour at exactly what the air holds at the mean, a cloud beside it, no
+/// condensation, no rain. The +4 °C raises what the air holds past the whole sky's water
+/// (`0.9 · e^(4·cc)` > 1), so every drop of the cloud comes back as vapour, booked as
+/// `cloud_evaporated` and nothing else; with no season the cloud stays.
+#[test]
+fn a_warming_season_returns_a_sourceless_cloud_to_vapour() {
+    let mut c = frozen();
+    c.capacity_share = 0.9; // holds 0.9 m3 at the mean
+    c.cloud_evaporate_min = 0.5;
+    c.dry_season = true;
+    c.dry_season_every_days = 1.0;
+    c.dry_season_len_days = 0.5;
+    c.dry_season_phase_days = 0.0;
+    c.dry_season_warm_c = 4.0;
+    c.dry_season_warm_min = 2.0;
+    assert!(0.9 * (4.0 * c.cc_per_c).exp() > 1.0, "fixture: the warm air holds the whole sky");
+    let mut cold = c;
+    cold.dry_season_warm_c = 0.0;
+    for (climate, warm) in [(c, true), (cold, false)] {
+        let mut w = sky(climate);
+        seed_cloud(&mut w, 0.1); // vapour 0.9 = what the air holds: saturated, not super
+        for t in 0..30 * MIN {
+            w.step_with(1);
+            books_close(&w, &format!("warm {warm}, tick {t}"));
+        }
+        let l = w.view().ledger;
+        assert_eq!(l.cloud_rain, 0.0, "no rain-out in the fixture");
+        assert!(close(l.condensed, 0.1, 1e-12), "nothing condensed past the seed: {}", l.condensed);
+        if warm {
+            assert_eq!(w.cloud_m3(), 0.0, "the warm sky took the whole cloud");
+            assert!(close(l.cloud_evaporated, 0.1, 1e-12), "evaporated {}", l.cloud_evaporated);
+            assert!(close(w.atmosphere_m3(), 1.0, 1e-12), "the cloud came back as vapour");
+        } else {
+            assert!(close(w.cloud_m3(), 0.1, 1e-9), "a saturated sky with no warmth keeps its cloud: {}", w.cloud_m3());
+            assert!(l.cloud_evaporated < 1e-10, "evaporated {}", l.cloud_evaporated);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 2. autoconversion
 
 /// The share of the way a relaxation over `min` minutes goes in one tick: the spec's
