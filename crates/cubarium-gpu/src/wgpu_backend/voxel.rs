@@ -97,6 +97,10 @@ pub struct VoxelRenderer {
     curving: bool,
     curve_gain: Vec<f32>,
     emit_cells: Vec<EmitCell>,
+    /// The presenter's particle emitters and their polyline points
+    /// ([`VoxelRenderer::set_particles`]), until the next call.
+    particles: Vec<crate::particles::Emitter>,
+    particle_path: Vec<[f32; 3]>,
     emit_scratch: Vec<[u32; 4]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
@@ -293,6 +297,21 @@ impl VoxelRenderer {
                 self.version += 1;
             }
         }
+    }
+
+    /// This frame's particle emitters (RENDER-FX-PLAN §3) and the polyline points their
+    /// `path` ranges index, from this frame on, until the next call. The free camera's
+    /// render core draws them; the walk never does. An empty list draws none.
+    pub fn set_particles(&mut self, emitters: &[crate::particles::Emitter], path: &[[f32; 3]]) {
+        self.particles.clear();
+        self.particles.extend_from_slice(emitters);
+        self.particle_path.clear();
+        self.particle_path.extend_from_slice(path);
+    }
+
+    /// The emitters and polyline last set ([`VoxelRenderer::set_particles`]).
+    pub fn particles(&self) -> (&[crate::particles::Emitter], &[[f32; 3]]) {
+        (&self.particles, &self.particle_path)
     }
 
     /// Turn the picture round the ring by `x` raster columns: what was drawn at column `x`
@@ -1007,6 +1026,8 @@ impl VoxelRenderer {
             curving: false,
             curve_gain: vec![],
             emit_cells: vec![],
+            particles: vec![],
+            particle_path: vec![],
             emit_scratch: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
