@@ -72,6 +72,8 @@ mod glowcap_sun_tests;
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;
+#[cfg(test)]
+mod built_landing_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
