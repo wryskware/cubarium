@@ -402,6 +402,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 Emission::of(cfg),
             )
         };
+        packer.effects = crate::voxel::effects::Effects::new(cfg.particles.clone(), cfg.light.emit_fade_s);
         packer.animals.set_hunker_s(cfg.hunker_s);
         packer.animals.set_idle_actions(cfg.figures.idle.clone());
         packer.animals.set_meal_flash(cfg.meal_flash);
@@ -869,6 +870,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_emit_cells(&cells);
             self.emit_cells = cells;
         }
+        let frame = self.packer.effects.frame(self.clock_s);
+        self.renderer.set_particles(&frame.packet());
         self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
     }
 
@@ -1616,6 +1619,7 @@ impl Stager<'_> {
 /// function of the projection and is built once; the style table, the canopy plane and
 /// the glow volume are slow planes keyed by their own versions.
 struct Packer {
+    effects: crate::voxel::effects::Effects,
     /// The CPU presenter's own stand decomposition, rebuilt once per staged tick.
     stands: Stands,
     /// The frame's animals on the same grid, rebuilt per staged tick (round 5c).
@@ -2065,6 +2069,7 @@ impl Packer {
         animals.set_emission(p.lit && emission.on);
         let n = p.voxel_count();
         Packer {
+            effects: Default::default(),
             stands,
             vine_tiles: tiles,
             candle: (p.lit && emission.on && emission.candle.on()).then_some(emission.candle),
@@ -2284,6 +2289,7 @@ impl Packer {
         // DIG-PATH: a terrain the change record lists the edits of is patched where it moved;
         // anything else (another world, no list, too large a list) packs in full.
         let world = hint.world.or_else(|| view.terrain_cache_key().map(|k| k.0));
+        self.effects.observe(view, flora, fauna, world);
         let terrain_at = Instant::now();
         let patched = terrain_moved && {
             let p = self.patch_terrain(view, hint, world);
