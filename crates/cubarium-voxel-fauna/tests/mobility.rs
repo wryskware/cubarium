@@ -495,6 +495,7 @@ fn route_maps_join_a_climbable_wall_and_browsers_use_mutual_reachability() {
         RouteRule {
             step: StepLimits { up: 1, down: 3 },
             climbs_walls: false,
+            passes_doors: false,
         },
     );
     assert_ne!(
