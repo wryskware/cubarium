@@ -152,7 +152,8 @@ expression parsing, hooks, cancellation, and reporting stay in the core.
 |---|---|
 | `name`, `argv` | identifier unique in the job; the command. Placeholders: `{out}`, `{job}`, `{input:KEY}`, `{python}`, `{lab}` (the tools dir on the execution host) |
 | `threads`, `mem_gb` | placement charge |
-| `l3` | must run inside one shared-L3 group; its affinity becomes that group (run-study semantics) |
+| `l3` | each instance must run inside one shared-L3 group; a single instance's affinity becomes that group (run-study semantics) |
+| `instances` | independent processes splitting `threads` equally (default 1; a batch sets `parallel`). With `l3`, each instance gets one group and different instances may get different groups |
 | `arch`, `hosts`, `local_only` | constraints. `hosts=None` means non-EC2 hosts; EC2 costs money, so a job opts in by naming `"ec2"` |
 | `inputs` | artifact keys, e.g. `binary:<commit>:<arch>:voxel_census` |
 | `files` | local file/directory → host destination, with placeholders; copied on remote launch and its paths substituted in argv; destinations stay inside the remote job root |
@@ -240,7 +241,7 @@ end to end with no core edit.
   the first line of its summary, which is its reason in `lab status`/`lab wait`, names the
   missing runs; the summary then lists each one (arm, seed, stage, state, reason). A stage
   with no seed whose every arm finished aborts: there is nothing to compare.
-- **batch**: `scripts/studies/batch.py` as one L3 task, charged `parallel × threads`,
+- **batch**: `scripts/studies/batch.py` as one L3 task of `parallel` instances, charged `parallel × threads`,
   on desktop or eidolon by default, or the configured EC2 architecture when `hosts`
   names `ec2`. EC2 batches use `binary = {tree, commit}` for the native cached build;
   a bare `bin` lacks a source commit and is refused for another architecture.
@@ -257,7 +258,15 @@ end to end with no core edit.
 `labkit/hosts.py`. Per host, usable threads = `min(floor(cpus × max_cpu_fraction), cpus −
 reserve_cpus)`, and each L3 group gets its share of those threads in proportion to its
 size. Running tasks across **all** jobs are charged. An `l3` task goes to the first
-preferred group with room, and its affinity is that group's CPUs. Other tasks float, and
+preferred group with room, and its affinity is that group's CPUs. Only single instances
+need one group (Wrysk 2026-10-20): an `l3` task of several equal instances that no one group
+can hold is packed over the groups, first fit in preference order, as many instances per group
+as its room takes. Each instance is charged to its own group (`tasks.grp` holds the
+per-instance list, e.g. `[0, 0, 1]`), the task's affinity is the union of those groups, and
+`taskwrap.py` exports `LABD_INSTANCE_CPUS` (one CPU list per instance, `;`-separated) so the
+task's launcher pins each instance inside its group: `batch.py` keeps each world in one group
+and never runs more worlds in a group than labd gave it. A single instance larger than every
+group still never fits. Other tasks float, and
 their threads count against every group in proportion. Memory is checked against
 `max_mem_gb`, and on the local host against live MemAvailable minus `reserve_mem_gb`.
 A task's `mem_gb` is only this placement charge (each unit's MemoryMax is the host's

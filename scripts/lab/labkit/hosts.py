@@ -3,8 +3,15 @@
 Capacity model, per host:
   usable  = min(floor(cpus * max_cpu_fraction), cpus - reserve_cpus)   (threads)
   group g = floor(len(g) * usable / cpus)                              (threads)
-A task that needs one L3 group is charged to that group and gets the group's CPUs as its
-affinity (run-study.py semantics: the whole group, so the scheduler can balance inside it).
+An `l3` task keeps each of its instances (Task.instances, default 1) inside one L3 group.
+A single-instance task is charged to one group and gets that group's CPUs as its affinity
+(run-study.py semantics: the whole group, so the scheduler can balance inside it). A task of
+several equal instances (a batch's worlds) goes to one group when one has room for all of
+them, else its instances are packed over the groups with room (Wrysk 2026-10-20: only single
+instances need one L3); it is charged threads/instances per instance to that instance's group,
+its affinity is the union of those groups, and its launcher pins each instance to its own
+group (taskwrap exports LABD_INSTANCE_CPUS; scripts/studies/batch.py honours it).
+A placement is -1 (floating), one group index, or a list with one group index per instance.
 Other tasks float over the host and are charged to every group in proportion to its size,
 as is load from processes labd does not own (loadavg minus labd's own threads, when
 external_load is on). Memory is charged against max_mem_gb, and on the local host also
@@ -20,7 +27,9 @@ Frozen tasks (labkit/preempt.py) stay charged in full, except that a preempting 
 priority sees their threads as free (Usage.release); their memory is always charged.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
+import json
 import math
 import os
 from pathlib import Path
@@ -142,26 +151,102 @@ class Usage:
     quick: float = 0                 # threads of running quick-lane tasks
 
     def add(self, task, group, mem=True):
-        self._threads(task, group, task.threads)
+        self._threads(task, group, 1)
         if mem:
             self.mem += task.mem_gb
 
     def release(self, task, group):
         """A frozen task gives its threads back; its memory stays charged (labkit/preempt.py)."""
-        self._threads(task, group, -task.threads)
+        self._threads(task, group, -1)
 
-    def _threads(self, task, group, n):
-        self.threads += n
+    def _threads(self, task, group, sign):
+        self.threads += sign * task.threads
         which = lane(task)
         if which:
-            setattr(self, which, getattr(self, which) + n)
-        if group is None or group < 0:
-            self.floating += n
-        else:
-            self.l3[group] = self.l3.get(group, 0) + n
+            setattr(self, which, getattr(self, which) + sign * task.threads)
+        for index, threads in charges(task, group).items():
+            if index is None:
+                self.floating += sign * threads
+            else:
+                self.l3[index] = self.l3.get(index, 0) + sign * threads
 
     def copy(self):
         return replace(self, l3=dict(self.l3))
+
+
+def decode_group(group):
+    """A placement as stored (the tasks.grp column holds a JSON list for a spread placement).
+    Anything that is not an int or a list of ints reads as floating (None), so one odd row
+    never stops a pass."""
+    if isinstance(group, str):
+        try:
+            group = json.loads(group)
+        except ValueError:
+            return None
+    if isinstance(group, bool):
+        return None
+    if isinstance(group, int):
+        return group
+    if isinstance(group, list) and all(isinstance(g, int) and not isinstance(g, bool) for g in group):
+        return group
+    return None
+
+
+def spread(group):
+    """The per-instance group list of a spread placement, else None."""
+    group = decode_group(group)
+    return list(group) if isinstance(group, list) and group else None
+
+
+def charges(task, group):
+    """{group index or None (floating): threads} that a placement charges for the task."""
+    instances = spread(group)
+    if instances:
+        per = task.threads / len(instances)
+        return {index: count * per for index, count in Counter(instances).items()}
+    group = decode_group(group)
+    if group is None or isinstance(group, list) or group < 0:
+        return {None: task.threads}
+    return {group: task.threads}
+
+
+def group_label(group):
+    """g0 / g0+g1+g1 / g-: a placement for status lines."""
+    instances = spread(group)
+    if instances:
+        return "+".join(f"g{index}" for index in instances)
+    group = decode_group(group)
+    return f"g{group}" if isinstance(group, int) and group >= 0 else "g-"
+
+
+def instance_groups(task, group):
+    """One group index per instance for a multi-instance L3 placement (launch.json), else None."""
+    instances = spread(group)
+    if instances:
+        return instances
+    group = decode_group(group)
+    if task.instances > 1 and isinstance(group, int) and group >= 0:
+        return [group] * task.instances
+    return None
+
+
+def placement_cpus(host, group):
+    """The task's affinity on a host with known groups: its group, or the union of its instances'
+    groups (each instance is pinned inside its own by the task's launcher). None: floating."""
+    instances = spread(group)
+    if instances:
+        return sorted({cpu for index in set(instances) for cpu in host.groups[index]})
+    group = decode_group(group)
+    return host.groups[group] if isinstance(group, int) and group >= 0 else None
+
+
+def event_group(group):
+    """A placement for events: one index, the per-instance list, or None (floating)."""
+    instances = spread(group)
+    if instances:
+        return instances
+    group = decode_group(group)
+    return group if isinstance(group, int) and group >= 0 else None
 
 
 def mem_available_gb():
@@ -189,7 +274,8 @@ def allowed(task, host):
 
 
 def fits(task, host, usage, live_mem=None):
-    """Return the L3 group index (-1 for floating) or None when the task must wait."""
+    """Return the placement (-1 floating, one L3 group index, or one index per instance) or None
+    when the task must wait."""
     if not host.up or not allowed(task, host):
         return None
     if usage.mem + task.mem_gb > host.max_mem_gb:
@@ -204,22 +290,49 @@ def fits(task, host, usage, live_mem=None):
         return -1
     if not host.groups:
         return None
-    for g in host.order():
-        share = (usage.floating + external) * len(host.groups[g]) / host.cpus
-        if usage.l3.get(g, 0) + task.threads + share <= host.group_cap(g):
-            return g
+    return place_l3(task, host, usage, external)
+
+
+def group_room(host, usage, index, threads, external=0):
+    """Does `threads` more fit L3 group `index`: its running charge plus its share of floating and
+    outside load, within the group's share of usable threads."""
+    share = (usage.floating + external) * len(host.groups[index]) / host.cpus
+    return usage.l3.get(index, 0) + threads + share <= host.group_cap(index)
+
+
+def place_l3(task, host, usage, external=0):
+    """One group with room for the whole task (today's rule, and the only one for a single
+    instance); else, for several instances, first-fit over the groups in preference order, as many
+    instances per group as its room takes (exact for equal instances). None when they do not fit."""
+    order = host.order()
+    for index in order:
+        if group_room(host, usage, index, task.threads, external):
+            return index
+    if task.instances <= 1:
+        return None
+    per = task.threads // task.instances
+    placed = []
+    for index in order:
+        count = 0
+        while len(placed) + count < task.instances and group_room(host, usage, index, (count + 1) * per, external):
+            count += 1
+        placed += [index] * count
+        if len(placed) == task.instances:
+            return placed
     return None
 
 
 def refits(task, host, usage, group, external=0):
     """Could a frozen task resume where it was placed: its threads (plus `external` load) inside
-    the host's limit and its own L3 group. Its memory is still held, so memory is not checked."""
+    the host's limit and its own L3 group(s). Its memory is still held, so memory is not checked."""
     if not host.threads_fit(task, usage, external):
         return False
-    if group is None or group < 0 or not host.groups or group >= len(host.groups):
-        return True
-    share = (usage.floating + external) * len(host.groups[group]) / host.cpus
-    return usage.l3.get(group, 0) + task.threads + share <= host.group_cap(group)
+    for index, threads in charges(task, group).items():
+        if index is None or not host.groups or index >= len(host.groups):
+            continue
+        if not group_room(host, usage, index, threads, external):
+            return False
+    return True
 
 
 def could_ever_fit(task, host):
@@ -227,7 +340,10 @@ def could_ever_fit(task, host):
     if not allowed(task, host) or task.mem_gb > host.max_mem_gb or task.threads > host.thread_limit(task):
         return False
     if task.l3 and host.groups is not None:
-        return any(task.threads <= host.group_cap(g) for g in range(len(host.groups)))
+        if any(task.threads <= host.group_cap(g) for g in range(len(host.groups))):
+            return True
+        per = task.threads // task.instances
+        return task.instances > 1 and sum(host.group_cap(g) // per for g in range(len(host.groups))) >= task.instances
     return True
 
 

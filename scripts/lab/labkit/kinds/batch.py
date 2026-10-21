@@ -7,9 +7,11 @@
     bin = "runs/bins/voxel_census.66d60783"      # or binary = { commit = "HEAD" } (cached build)
     resume = "runs/lab/<old-job>/batch"          # optional: continue an interrupted batch instead
 
-batch.py keeps its own L3-slot placement through run-study.py, inside the CPU set labd
-gives the task, and its own staged runs and liveness checks. labd charges it
-parallel x threads, watches census growth, and retries a lost batch once with --resume.
+batch.py keeps its own staged runs and liveness checks. labd charges it parallel x threads
+as `parallel` instances: each world needs one L3 group, the batch as a whole may span groups
+(Wrysk 2026-10-20). The task's CPU set is the union of the groups labd chose, and batch.py
+pins each world to one group within labd's per-group counts (LABD_INSTANCE_CPUS). labd
+watches census growth and retries a lost batch once with --resume.
 """
 
 import glob
@@ -170,7 +172,7 @@ class Batch(Kind):
         argv = resume if spec.get("resume") else ["{python}", script, out, "--bin", binary,
                                                    "--max-parallel", str(parallel), *args]
         return [Task(name="batch", argv=argv, threads=parallel * threads, mem_gb=spec.get("mem_gb", 3 * parallel),
-                     l3=True, arch=arch, hosts=spec.get("hosts"), inputs=inputs, files=files,
+                     l3=True, instances=parallel, arch=arch, hosts=spec.get("hosts"), inputs=inputs, files=files,
                      outputs=str(output), retries=1, resume_argv=resume,
                      liveness=dict(paths=["batch/*/s*/census.csv", "batch/STATE.tsv"],
                                    stall_min=spec.get("stall_min", 30)),
