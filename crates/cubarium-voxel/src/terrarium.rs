@@ -282,6 +282,16 @@ pub struct Terrarium {
     pub overflow_depth_m: f64,
     pub overflow_clear_m: f64,
     pub overflow_near_cost: f64,
+    /// **The other way round**: with `overflow_other_way` the overflow leaves its inlet on
+    /// the side away from the creek's run to the lake and goes round the ring the other way,
+    /// to the lake's far shore (or the nearest lake that way). It never enters the arc of
+    /// the ring the creek runs down below the inlet (and `overflow_clear_m` past it) and,
+    /// past the inlet's collar, never comes within `overflow_clear_m` of the creek. Where
+    /// that way is blocked, or longer than `overflow_far_max` times the creek's own course
+    /// below the inlet, it falls back to the route beside the creek
+    /// ([`TerrariumReport::overflow_fallback`] says why).
+    pub overflow_other_way: bool,
+    pub overflow_far_max: f64,
     /// How the parts are drawn: the numbers `build` once hard-coded. Wavelength of the
     /// ground's gentle relief, metres.
     pub ground_relief_wavelength_m: f64,
@@ -453,6 +463,8 @@ impl Terrarium {
         overflow_depth_m: 0.25,
         overflow_clear_m: 1.0,
         overflow_near_cost: 4.0,
+        overflow_other_way: true,
+        overflow_far_max: 3.0,
         ground_relief_wavelength_m: 3.0,
         crest_contrast: 1.6,
         riser_contrast: 1.3,
@@ -611,6 +623,8 @@ impl Terrarium {
         overflow_depth_m: 0.25,
         overflow_clear_m: 1.25,
         overflow_near_cost: 4.0,
+        overflow_other_way: true,
+        overflow_far_max: 3.0,
         ground_relief_wavelength_m: 3.0,
         crest_contrast: 1.6,
         riser_contrast: 1.3,
@@ -748,6 +762,7 @@ impl Terrarium {
             ("plunge_m", self.plunge_m),
             ("overflow_width_m", self.overflow_width_m),
             ("overflow_depth_m", self.overflow_depth_m),
+            ("overflow_far_max", self.overflow_far_max),
             ("lowland_wavelength_m", self.lowland_wavelength_m),
             ("lowland_blend_m", self.lowland_blend_m),
             ("lake_wavelength_m", self.lake_wavelength_m),
@@ -834,6 +849,10 @@ pub struct Report {
     /// The overflow channel's course, from where it leaves the creek to the lake, as
     /// `(x, z)` columns; empty when none was cut.
     pub overflow: Vec<(u32, u32)>,
+    /// Why the overflow runs beside the creek rather than the other way round the ring
+    /// ([`Terrarium::overflow_other_way`]); `None` when it went the other way or was not
+    /// asked to.
+    pub overflow_fallback: Option<&'static str>,
     /// The creek's flood bed as sized from its flow, metres bank foot to bank foot, and the
     /// plunge pools cut under its falls.
     pub creek_width_m: f64,
@@ -1826,8 +1845,9 @@ fn heightfield(b: &mut Build) {
         let cut = trough(b, &surf, &course, None, &creek, &none);
         grade(b, &mut surf, &mut soft, cut);
         if b.t.overflow
-            && let Some((inlet, path, sill)) = overflow_route(b, &surf, &course, &creek)
+            && let Some((inlet, path, sill, fallback)) = overflow_route(b, &surf, &course, &creek)
         {
+            b.report.overflow_fallback = fallback;
             // Its own trough, never raised over the creek's.
             let avoid = b.stream.clone();
             b.creek = avoid.clone();
@@ -2590,9 +2610,9 @@ fn trough(b: &Build, top: &[f64], course: &[(i64, i32)], start: Option<f64>, s: 
     cut
 }
 
-/// The overflow as routed: the inlet (an index into the creek's course), its course and its
-/// sill's height (voxels).
-type Overflow = (usize, Vec<(i64, i32)>, f64);
+/// The overflow as routed: the inlet (an index into the creek's course), its course, its
+/// sill's height (voxels) and, when it fell back to the route beside the creek, why.
+type Overflow = (usize, Vec<(i64, i32)>, f64, Option<&'static str>);
 
 /// Where the overflow leaves the creek and how it runs to the lake: `(inlet, course, sill)`,
 /// the inlet an index into the creek's course, the course from the first column past the
@@ -2667,92 +2687,137 @@ fn overflow_route(b: &Build, top: &[f64], course: &[(i64, i32)], creek: &Section
     };
     let clear = b.t.overflow_clear_m / vm;
     let (climb_cost, fall_cost, side_cost) = (b.t.river_climb_cost, b.t.river_fall_cost, b.t.river_side_cost);
-    let mut cost = vec![f64::INFINITY; n];
-    let mut next = vec![usize::MAX; n];
-    let mut heap = std::collections::BinaryHeap::new();
-    for (i, c) in cost.iter_mut().enumerate() {
-        if b.lake[i] {
-            *c = 0.0;
-            heap.push(std::cmp::Reverse((0u64, i)));
-        }
-    }
-    let steps = [(1i64, 0i32, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.4), (1, -1, 1.4), (-1, 1, 1.4), (-1, -1, 1.4)];
-    while let Some(std::cmp::Reverse((c, i))) = heap.pop() {
-        let c = c as f64 / 1000.0;
-        if c > cost[i] {
-            continue;
-        }
-        let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
-        for &(dx, dz, len) in &steps {
-            let (ax, az) = (x + dx, z + dz);
-            if az < 0 || az >= d || ax < 0 || ax >= w {
-                continue;
-            }
-            let a = col(ax, az);
-            if b.lake[a] || fenced(a) {
-                continue;
-            }
-            let climb = (top[i] - top[a]).max(0.0);
-            let fall = (top[a] - top[i] - 1.0).max(0.0);
-            let side: f64 = [(dz as i64, -dx as i32), (-dz as i64, dx as i32)]
-                .iter()
-                .filter(|&&(_, sz)| (0..d).contains(&(az + sz)))
-                .map(|&(sx, sz)| (top[a] - 1.0 - top[col(ax + sx, az + sz)]).max(0.0))
-                .sum();
-            let near = b.t.overflow_near_cost * (clear - dist[a]).max(0.0);
-            let ca = c + len + fall_cost * fall + climb_cost * climb + side_cost * side + near;
-            if ca < cost[a] {
-                cost[a] = ca;
-                next[a] = i;
-                heap.push(std::cmp::Reverse(((ca * 1000.0) as u64, a)));
-            }
-        }
-    }
-    // Where it starts: just past the fence beside the inlet, the cheapest way on, paying for
-    // any notch it must cut through ground standing over the sill.
+    // How far from the inlet the start may lie, and the collar round the inlet past which the
+    // way round keeps its full clearance from the creek.
     let reach = if pool > 0.0 { pool + 2.0 } else { fence } + 3.0;
-    let depth = b.t.overflow_depth_m / vm;
-    let r = reach.ceil() as i64;
-    let start = (-r..=r)
-        .flat_map(|dx| (-r as i32..=r as i32).map(move |dz| (ix + dx, iz + dz)))
-        .filter(|&(x, z)| (0..d).contains(&z) && from_inlet(x, z) <= reach)
-        .map(|(x, z)| (x.rem_euclid(w), z))
-        .filter(|&(x, z)| cost[col(x, z)].is_finite())
-        .map(|(x, z)| {
-            let i = col(x, z);
-            (i, cost[i] + climb_cost * (top[i] - depth - sill).max(0.0) + from_inlet(x, z))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?
-        .0;
-    let (sx, sz) = (start as i64 % w, (start as i64 / w) as i32);
-    // The spillway: a straight cut from the inlet out to the start, from the first column
-    // past the creek's flood bed (or the pool's bowl).
-    let mut path: Vec<(i64, i32)> = Vec::new();
-    let (ddx, ddz) = {
-        let o = (sx - ix).rem_euclid(w);
-        (if o > w / 2 { o - w } else { o }, sz - iz)
-    };
-    let steps_n = ddx.abs().max(ddz.abs() as i64).max(1);
-    let inside = if pool > 0.0 { pool } else { creek.half };
-    for t in 1..steps_n {
-        let x = ix + (ddx as f64 * t as f64 / steps_n as f64).round() as i64;
-        let z = iz + (ddz as f64 * t as f64 / steps_n as f64).round() as i32;
-        let (x, z) = (x.rem_euclid(w), z);
-        let past = dist[col(x, z)] > creek.half && (pool == 0.0 || from_inlet(x, z) > inside);
-        if past && path.last() != Some(&(x, z)) {
-            path.push((x, z));
+    let collar = reach + clear;
+    // Which way the creek runs round the ring below the inlet (+1 or -1 in x, 0 if it ends
+    // where it left), and how far round it reaches, columns.
+    let (way, span) = {
+        let (mut u, mut lo, mut hi) = (0i64, 0i64, 0i64);
+        for k in inlet + 1..course.len() {
+            let o = (course[k].0 - course[k - 1].0).rem_euclid(w);
+            u += if o > w / 2 { o - w } else { o };
+            (lo, hi) = (lo.min(u), hi.max(u));
         }
+        (u.signum(), if u > 0 { hi } else { -lo })
+    };
+    let arc = span + clear.ceil() as i64;
+    let below = (course.len() - inlet) as f64;
+    let depth = b.t.overflow_depth_m / vm;
+    // The route to a lake from the inlet: with `other`, shut out of the creek's arc below
+    // the inlet and, past the collar, out of its clearance.
+    let search = |other: bool| -> Option<Vec<(i64, i32)>> {
+        let shut = |i: usize| {
+            if !other {
+                return false;
+            }
+            let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+            let o = (way * (x - ix)).rem_euclid(w);
+            (1..=arc).contains(&o) || (dist[i] < clear && from_inlet(x, z) > collar)
+        };
+        let mut cost = vec![f64::INFINITY; n];
+        let mut next = vec![usize::MAX; n];
+        let mut heap = std::collections::BinaryHeap::new();
+        for (i, c) in cost.iter_mut().enumerate() {
+            if b.lake[i] {
+                *c = 0.0;
+                heap.push(std::cmp::Reverse((0u64, i)));
+            }
+        }
+        let steps = [(1i64, 0i32, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.4), (1, -1, 1.4), (-1, 1, 1.4), (-1, -1, 1.4)];
+        while let Some(std::cmp::Reverse((c, i))) = heap.pop() {
+            let c = c as f64 / 1000.0;
+            if c > cost[i] {
+                continue;
+            }
+            let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+            for &(dx, dz, len) in &steps {
+                // The way round crosses the ring's seam; the route beside the creek, as it
+                // always has, does not.
+                let (ax, az) = (if other { (x + dx).rem_euclid(w) } else { x + dx }, z + dz);
+                if az < 0 || az >= d || ax < 0 || ax >= w {
+                    continue;
+                }
+                let a = col(ax, az);
+                if b.lake[a] || fenced(a) || shut(a) {
+                    continue;
+                }
+                let climb = (top[i] - top[a]).max(0.0);
+                let fall = (top[a] - top[i] - 1.0).max(0.0);
+                let side: f64 = [(dz as i64, -dx as i32), (-dz as i64, dx as i32)]
+                    .iter()
+                    .filter(|&&(_, sz)| (0..d).contains(&(az + sz)))
+                    .map(|&(sx, sz)| (top[a] - 1.0 - top[col(ax + sx, az + sz)]).max(0.0))
+                    .sum();
+                let near = b.t.overflow_near_cost * (clear - dist[a]).max(0.0);
+                let ca = c + len + fall_cost * fall + climb_cost * climb + side_cost * side + near;
+                if ca < cost[a] {
+                    cost[a] = ca;
+                    next[a] = i;
+                    heap.push(std::cmp::Reverse(((ca * 1000.0) as u64, a)));
+                }
+            }
+        }
+        // Where it starts: just past the fence beside the inlet, the cheapest way on, paying
+        // for any notch it must cut through ground standing over the sill.
+        let r = reach.ceil() as i64;
+        let start = (-r..=r)
+            .flat_map(|dx| (-r as i32..=r as i32).map(move |dz| (ix + dx, iz + dz)))
+            .filter(|&(x, z)| (0..d).contains(&z) && from_inlet(x, z) <= reach)
+            .map(|(x, z)| (x.rem_euclid(w), z))
+            .filter(|&(x, z)| cost[col(x, z)].is_finite() && !shut(col(x, z)))
+            .map(|(x, z)| {
+                let i = col(x, z);
+                (i, cost[i] + climb_cost * (top[i] - depth - sill).max(0.0) + from_inlet(x, z))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?
+            .0;
+        let (sx, sz) = (start as i64 % w, (start as i64 / w) as i32);
+        // The spillway: a straight cut from the inlet out to the start, from the first column
+        // past the creek's flood bed (or the pool's bowl).
+        let mut path: Vec<(i64, i32)> = Vec::new();
+        let (ddx, ddz) = {
+            let o = (sx - ix).rem_euclid(w);
+            (if o > w / 2 { o - w } else { o }, sz - iz)
+        };
+        let steps_n = ddx.abs().max(ddz.abs() as i64).max(1);
+        let inside = if pool > 0.0 { pool } else { creek.half };
+        for t in 1..steps_n {
+            let x = ix + (ddx as f64 * t as f64 / steps_n as f64).round() as i64;
+            let z = iz + (ddz as f64 * t as f64 / steps_n as f64).round() as i32;
+            let (x, z) = (x.rem_euclid(w), z);
+            let past = dist[col(x, z)] > creek.half && (pool == 0.0 || from_inlet(x, z) > inside);
+            if past && path.last() != Some(&(x, z)) {
+                path.push((x, z));
+            }
+        }
+        let mut j = start;
+        path.push((sx, sz));
+        while !b.lake[j] && next[j] != usize::MAX {
+            j = next[j];
+            path.push((j as i64 % w, (j as i64 / w) as i32));
+        }
+        if !b.lake[j] || path.len() < 3 {
+            return None;
+        }
+        Some(path)
+    };
+    if !b.t.overflow_other_way {
+        return Some((inlet, search(false)?, sill, None));
     }
-    let mut j = start;
-    path.push((sx, sz));
-    while !b.lake[j] && next[j] != usize::MAX {
-        j = next[j];
-        path.push((j as i64 % w, (j as i64 / w) as i32));
-    }
-    if !b.lake[j] || path.len() < 3 {
-        return None;
-    }
-    Some((inlet, path, sill))
+    let why = if way == 0 {
+        "the creek ends where it left the inlet, round the ring"
+    } else if arc >= w - 1 {
+        "the creek runs most of the way round the ring"
+    } else {
+        match search(true) {
+            Some(path) if path.len() as f64 <= b.t.overflow_far_max * below => return Some((inlet, path, sill, None)),
+            Some(_) => "the other way round is longer than overflow_far_max",
+            None => "the other way round reaches no lake",
+        }
+    };
+    Some((inlet, search(false)?, sill, Some(why)))
 }
 
 /// The stream in voxels, along the graded course: a pool at the spring, the creek's bed made

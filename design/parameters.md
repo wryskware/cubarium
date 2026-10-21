@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (408 rows)
+**`world.*`** (409 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -378,6 +378,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.overflow_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the overflow runs |
 | `world.landform.terrarium.overflow_clear_m` | (absent) | m | [0, inf) | 0.5–3 | - | placeholder | how far the overflow's route keeps from the creek |
 | `world.landform.terrarium.overflow_near_cost` | (absent) | cost per column | [0, inf) | 0–20 | - | placeholder | what the overflow's route pays per column nearer the creek than its clearance |
+| `world.landform.terrarium.overflow_far_max` | (absent) | x the creek's course below the inlet | (0, inf) | 1.5–6 | - | placeholder | the longest the overflow's way round the ring the other way may run before it falls back to the route beside the creek |
 | `world.landform.terrarium.ground_relief_wavelength_m` | (absent) | m | (0, inf) | 1.5–8 | - | placeholder | wavelength of the ground's gentle relief |
 | `world.landform.terrarium.crest_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the crest field (1: plain; above 1 pushes it toward its ends) |
 | `world.landform.terrarium.riser_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the riser field |

@@ -60,6 +60,29 @@ fn main() {
     let overflow: Vec<(i64, i64)> = report.overflow.iter().map(|&(x, z)| (x as i64, z as i64)).collect();
     let col = |x: i64, z: i64| (z * w + x.rem_euclid(w)) as usize;
     let ring = |a: i64, b: i64| (a - b).rem_euclid(w).min((b - a).rem_euclid(w));
+    // The overflow against the creek: its length, which way it went, and the least distance
+    // from the creek of its columns more than 1, 2 and 3 m (straight line) from its head.
+    if let Some(&(hx, hz)) = overflow.first() {
+        let vm = c.voxel_m;
+        let euclid = |a: (i64, i64), b: (i64, i64)| (ring(a.0, b.0) as f64).hypot((a.1 - b.1) as f64);
+        let away: Vec<String> = [1.0, 2.0, 3.0]
+            .iter()
+            .map(|&r| {
+                let least = overflow
+                    .iter()
+                    .filter(|&&p| euclid(p, (hx, hz)) * vm > r)
+                    .map(|&p| course.iter().map(|&q| euclid(p, q)).fold(f64::INFINITY, f64::min))
+                    .fold(f64::INFINITY, f64::min);
+                format!("past {r} m {:.2} m", least * vm)
+            })
+            .collect();
+        eprintln!(
+            "{tag}: overflow {:.1} m ({}), least distance from the creek {}",
+            overflow.len() as f64 * vm,
+            report.overflow_fallback.map_or("the other way round".to_string(), |why| format!("fell back beside the creek: {why}")),
+            away.join(", ")
+        );
+    }
     // The creek's band: within two columns of the course or the overflow.
     let mut band = vec![false; (w * d) as usize];
     let mut nearest = vec![usize::MAX; (w * d) as usize];

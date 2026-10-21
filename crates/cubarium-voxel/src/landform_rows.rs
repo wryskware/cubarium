@@ -380,6 +380,7 @@ pub(crate) fn rows() -> Vec<Row> {
         .f("overflow_depth_m", "m", p, (0.125, 0.5), "how deep under the ground the overflow runs")
         .f("overflow_clear_m", "m", n, (0.5, 3.0), "how far the overflow's route keeps from the creek")
         .f("overflow_near_cost", "cost per column", n, (0.0, 20.0), "what the overflow's route pays per column nearer the creek than its clearance")
+        .f("overflow_far_max", "x the creek's course below the inlet", p, (1.5, 6.0), "the longest the overflow's way round the ring the other way may run before it falls back to the route beside the creek")
         .f("ground_relief_wavelength_m", "m", p, (1.5, 8.0), "wavelength of the ground's gentle relief")
         .f("crest_contrast", "x", p, (1.0, 3.0), "contrast of the crest field (1: plain; above 1 pushes it toward its ends)")
         .f("riser_contrast", "x", p, (1.0, 3.0), "contrast of the riser field")

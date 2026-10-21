@@ -15,7 +15,8 @@
 //!   and white where wet, the overflow's green / pale green, standing water elsewhere yellow
 //!   < 0.05 voxel, orange < 0.25, red < 1, magenta >= 1, the ground grey by height.
 //! - `OUT/creek.txt`: the courses, and the raster pixel of the creek's ground at a fifth, half
-//!   and nine tenths of its length, for the composer's zooms.
+//!   and nine tenths of its length (and of the overflow's head and middle), for the composer's
+//!   zooms.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -180,6 +181,18 @@ fn main() -> Result<()> {
                     let (px, py, _, _) = proj.top_rect(i64::from(x), y, z);
                     s.push_str(&format!("zoom {f} k {k} x {x} z {z} px {px} py {py}\n"));
                 }
+            }
+            // The overflow's head (where both streams leave the inlet) and its middle.
+            for f in [0.0, 0.5] {
+                let k = ((r.overflow.len() as f64 * f) as usize).min(r.overflow.len().saturating_sub(1));
+                if let Some(&(x, z)) = r.overflow.get(k) {
+                    let y = v.surface_y(i64::from(x), z).unwrap_or(0);
+                    let (px, py, _, _) = proj.top_rect(i64::from(x), y, z);
+                    s.push_str(&format!("ozoom {f} k {k} x {x} z {z} px {px} py {py}\n"));
+                }
+            }
+            if let Some(why) = r.overflow_fallback {
+                s.push_str(&format!("overflow fell back beside the creek: {why}\n"));
             }
             s.push_str(&format!("creek {:?}\noverflow {:?}\n", r.river, r.overflow));
         }
