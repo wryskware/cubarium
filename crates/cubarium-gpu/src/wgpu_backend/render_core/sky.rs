@@ -160,8 +160,9 @@ pub(super) struct SkyTargets {
     /// The core targets' generation the groups bind (ASTRA D2: rebuilt whenever it changed,
     /// however many frames the sky sat out).
     generation: u64,
-    _lit: Image,
-    _bloom_src: Image,
+    /// The sky pass's picture and emission: the particle pass draws over both (PARTICLE-CORE).
+    pub(super) lit: Image,
+    pub(super) bloom_src: Image,
     pub(super) shown: Image,
     _levels: Vec<(Image, Image)>,
     atmos_group: wgpu::BindGroup,
@@ -264,8 +265,10 @@ impl CoreSky {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let img = |label: &str, s: (u32, u32)| image(gpu, label, (s.0, s.1, 1), d2, F::Rgba16Float, rw);
-        let lit = img("core sky lit", size);
-        let bloom_src = img("core bloom source", size);
+        // RENDER_ATTACHMENT: the particle pass blends over them.
+        let drawn = |label: &str| image(gpu, label, (size.0, size.1, 1), d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
+        let lit = drawn("core sky lit");
+        let bloom_src = drawn("core bloom source");
         let shown = img("core shown", size);
         let levels: Vec<(Image, Image)> = (0..MAX_LEVELS)
             .map(|i| (img("core bloom level", level_size(size, i)), img("core bloom blur", level_size(size, i))))
@@ -304,8 +307,8 @@ impl CoreSky {
         self.targets = Some(SkyTargets {
             size,
             generation: core.generation,
-            _lit: lit,
-            _bloom_src: bloom_src,
+            lit,
+            bloom_src,
             shown,
             _levels: levels,
             atmos_group,
@@ -318,10 +321,10 @@ impl CoreSky {
         });
     }
 
-    /// Record the sky pass and the bloom after the core's refine. `stamp(encoder, i)` marks
-    /// the end of the sky pass (i = 0) and of the bloom (i = 1).
+    /// Record the sky pass after the core's refine (the bloom follows, [`Self::record_bloom`],
+    /// with the particle pass between them).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record(
+    pub(super) fn record_atmos(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -330,7 +333,6 @@ impl CoreSky {
         view: &CoreView,
         look: &SkyLook,
         params: &VoxelParams,
-        stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
     ) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
@@ -368,8 +370,16 @@ impl CoreSky {
             pass.set_bind_group(2, &t.atmos_group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
-        stamp(encoder, 0);
+    }
 
+    /// Record the bloom over the sky pass's picture (and the particles drawn over it).
+    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &CoreView, look: &SkyLook, params: &VoxelParams) {
+        let t = self.targets.as_ref().expect("sky targets");
+        let (w, h) = t.size;
+        let r = &view.rays;
+        let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let perspective = len(r.dir_x) > 0.0;
+        let (px_rad, vpp) = if perspective { (len(r.dir_x), 0.0) } else { (reference_pixel(h as f32), len(r.origin_x)) };
         // The halo: today's size in voxels at the focus.
         let focus_vpp = if perspective { look.focus_depth.max(1.0) * px_rad } else { vpp };
         let sigma = params.bloom_radius.max(0.0) * 0.5 / focus_vpp.max(1e-6);
@@ -413,7 +423,6 @@ impl CoreSky {
                 pass.dispatch_workgroups(dst.0.div_ceil(8), dst.1.div_ceil(8), 1);
             }
         }
-        stamp(encoder, 1);
     }
 
 }

@@ -22,6 +22,8 @@ mod figures_order_tests;
 pub mod palette;
 pub mod pipeline_cache;
 #[forbid(unsafe_code)]
+pub mod particles;
+#[forbid(unsafe_code)]
 pub mod plants;
 #[forbid(unsafe_code)]
 pub mod present;

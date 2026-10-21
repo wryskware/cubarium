@@ -97,6 +97,8 @@ pub struct VoxelRenderer {
     curving: bool,
     curve_gain: Vec<f32>,
     emit_cells: Vec<EmitCell>,
+    /// The admitted, retiring and pending particle emitters ([`VoxelRenderer::set_particles`]).
+    particles: super::render_core::particles::ParticleBook,
     emit_scratch: Vec<[u32; 4]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
@@ -293,6 +295,29 @@ impl VoxelRenderer {
                 self.version += 1;
             }
         }
+    }
+
+    /// This frame's particle packet (RENDER-FX-PLAN §3): the complete emitter set, sorted by id,
+    /// and every path it references. The free camera's render core draws them; the walk never
+    /// does. An emitter left out retires (its births stop, its particles finish their life).
+    pub fn set_particles(&mut self, packet: &crate::particles::Packet) {
+        self.particles.take(packet);
+    }
+
+    /// Bumps when a drawn particle can have moved; idle when none are live.
+    pub fn particle_revision(&self) -> u64 {
+        self.particles.revision()
+    }
+
+    /// The particles' knobs (`[particles]`): the budget from the next packet on, the drawing
+    /// from the next frame.
+    pub fn set_particle_look(&mut self, look: super::render_core::particles::ParticleLook) {
+        self.particles.set_look(look);
+    }
+
+    /// The particle state the render core draws from.
+    pub fn particle_book(&self) -> &super::render_core::particles::ParticleBook {
+        &self.particles
     }
 
     /// Turn the picture round the ring by `x` raster columns: what was drawn at column `x`
@@ -1007,6 +1032,7 @@ impl VoxelRenderer {
             curving: false,
             curve_gain: vec![],
             emit_cells: vec![],
+            particles: Default::default(),
             emit_scratch: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
