@@ -1204,6 +1204,24 @@ an already isolated prey). The heuristics add local memory:
       can we give it a lower priority? ... i wouldnt let this block us from moving on either":
       HUNT-HOLD (`design/handoffs/hunt-hold-2026-10-18.md`), forced choices kept 60 s, read to
       5 min, queue priority −10; temperament work goes ahead meanwhile.
+    - **HUNT-HOLD result (2026-10-21, job 1018-212016-hunt-hold-vh-f319: 90 forks over the 8
+      starts, 716 forced arms, 0 errors, 7.6 h).** The forced choices were kept: median hold
+      60 s. 167 locks ended early, at a median 7.5 s, all on chase intents (stalk, test, drive,
+      cut off, intercept, encircle, harry: 18–29 of 43 each). That is the chase ending by its
+      own rule (prey lost or caught), not the brain overriding it.
+      - Overall the clone's choice was beaten past the noise floor at 4% (30 s), 6% (1 min),
+        7% (2 min) and 16% (5 min) of forks, against noise's 14–15%. At 10 s it was beaten at
+        33%, mostly by rest or give up: a few seconds of rest saves a little energy. Those
+        margins are tiny (floor 0.05) and reverse by 5 min (give up −20.6, rest −1.5).
+      - Prey was in sight at 55 forks (43 with the chase intents forced). At 2 min every chase
+        intent scored 0.5–3.4 below the clone's choice, against a noise floor of 19.4. Rest
+        scored +1.2 and test +0.1, both well inside the noise. Forced chases named frondgrazers
+        122 times, seedporters 33 and bellwings 27, as before.
+      - Read: holding a different hunting choice for a minute finds no better hunts than the
+        rules' pick, so the caveat above doesn't change the park. This rules out quick wins
+        only; a learned body running the chase (the bottom layer) is untested.
+      - The prey-in-sight split groups forced arms by `decision.held` at forks where any chase
+        intent is valid, and takes the judge score's difference from the baseline arm.
     - Read: the top layer has nothing to find at random or hunting moments, which fits PG-V3
       learning nothing. The brain's 4–8 a body deficit at the checks has to come from the bottom
       layer (how the learned body runs a chase), or from the checks repeating the same seeds.
