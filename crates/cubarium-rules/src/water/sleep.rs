@@ -337,6 +337,28 @@ impl Sleep {
         }
     }
 
+    /// The same view as [`Sleep::pass`] **without clearing** what the exchange already wrote
+    /// this substep: the local exchange runs after the virtual pipes ([`super::pipes`]) and adds
+    /// its own `woke`, `gave` and `took` to theirs.
+    pub fn pass_more(&mut self) -> SleepPass<'_> {
+        SleepPass {
+            asleep: &self.asleep,
+            heads: &self.heads,
+            woke: &mut self.woke,
+            gave: &mut self.gave,
+            took: &mut self.took,
+        }
+    }
+
+    /// Count column `col` as proposed into this substep, after the exchange and before
+    /// [`Sleep::update`]: water the host put there itself (the spring's delivery). A sleeper
+    /// wakes; an awake column does not count towards rest.
+    pub fn took(&mut self, col: usize) {
+        if col < self.plane {
+            self.took[col] = 1;
+        }
+    }
+
     /// **After the exchange**: every sleeper that ran or was proposed into wakes; a drifted
     /// sleeper that did neither sleeps on its new water; every awake wet column at rest — no
     /// proposal out or in — counts on and, packed, falls asleep at `rest_substeps` on the
