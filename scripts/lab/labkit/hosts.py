@@ -175,13 +175,21 @@ class Usage:
 
 
 def decode_group(group):
-    """A placement as stored (the tasks.grp column holds a JSON list for a spread placement)."""
+    """A placement as stored (the tasks.grp column holds a JSON list for a spread placement).
+    Anything that is not an int or a list of ints reads as floating (None), so one odd row
+    never stops a pass."""
     if isinstance(group, str):
         try:
             group = json.loads(group)
         except ValueError:
             return None
-    return group
+    if isinstance(group, bool):
+        return None
+    if isinstance(group, int):
+        return group
+    if isinstance(group, list) and all(isinstance(g, int) and not isinstance(g, bool) for g in group):
+        return group
+    return None
 
 
 def spread(group):

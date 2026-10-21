@@ -348,9 +348,8 @@ class ScheduleSpreadTests(unittest.TestCase):
         self.d.schedule()                                       # must not raise
         self.assertEqual([name for _, name, _ in self.launched], ["one"])
 
-    @unittest.skip("DEFECT: hosts.charges compares a decoded JSON dict/string with 0 "
-                   "(TypeError: '<' not supported), so one such tasks.grp row makes every usage() "
-                   "and schedule() pass raise; non-JSON text and [] are tolerated (floating)")
+    # Was a DEFECT (a JSON dict/string grp made every usage() and schedule() raise); fixed in
+    # hosts.decode_group: anything but an int or a list of ints reads as floating.
     def test_json_but_non_placement_grp_text_does_not_crash_the_pass(self):
         self.eidolon()
         self.raw("old", "odd", asdict(l3task(4, name="odd")), "{}")
