@@ -273,29 +273,94 @@ They aren't ecological numbers. If the parameter registry lists presentation sec
 
 ## 3. The interface (so slices 1 and 2 can run in parallel)
 
+**Revised 2026-10-21 after Astra's review** (`design/7_Research/astra-particles-review-2026-10-21.md`, 17 findings;
+the parent's call on each is §3.2). This section supersedes §2 where they differ: particles are evaluated **on the
+CPU** into quad instances (finding 17), the bolt **stays in `atmos`** (findings 10–11), and the interface carries
+identity, a generation and explicit schedules (findings 1–4).
+
+### 3.1 The types
+
 `crates/cubarium-gpu/src/particles.rs` (new):
 
 ```rust
-pub enum Kind { Bolt, Probe, Puff, Swarm, Trail, Mist, Mote }
-pub enum Class { Event, Stream, Ambient }
-pub struct Emitter {
-    pub kind: Kind,
-    pub seed: u32,
-    pub start_s: f64,          // sim seconds
-    pub end_s: f64,            // f64::INFINITY while live
-    pub weight: f32,           // 0..1, eased by the presenter on the frame clock
-    pub origin: [f32; 3],      // world voxels, unwrapped
-    pub to: [f32; 3],          // a swarm's target, a puff's direction
-    pub path: std::ops::Range<u32>, // into the polyline buffer (trails)
-    pub count: u16,            // slots asked for
-    pub size_vox: f32,
-    pub tone: u8,              // an index into the kind's look table
+pub enum Kind { Probe, Puff, Swarm, Trail, Mist, Mote }   // no Bolt: it stays in atmos
+pub enum Class { Event, Stream, Ambient }                // trimmed first: Ambient, then Stream, then Event
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EmitterId(pub u64);                           // presenter-assigned, stable for the emitter's life
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PathId(pub u32);                              // a path's points never change under one id
+pub enum Schedule {
+    Once { life_s: f32 },                  // one cohort born at start_s
+    Repeat { period_s: f32, life_s: f32 }, // slot k is reborn every period, phase from (seed, k) only
 }
-impl VoxelRenderer { pub fn set_particles(&mut self, emitters: &[Emitter], path: &[[f32; 3]]); }
+pub struct Emitter {
+    pub id: EmitterId,
+    pub kind: Kind,
+    pub class: Class,
+    pub seed: u32,            // look randomness only, never identity
+    pub schedule: Schedule,
+    pub start_s: f64,         // unwrapped sim seconds: births begin
+    pub stop_s: Option<f64>,  // births stop; particles alive then finish their life. None while emitting
+    pub weight: f32,          // the presenter's ecological weight 0..1, analytic in sim time
+    pub anchor: [f32; 3],     // world voxels (x along the ring, y up, z depth), canonical lap 0 <= x < W
+    pub to: [f32; 3],         // per kind, relative to anchor: Swarm target point, Puff direction
+    pub path: Option<PathId>, // trails: points relative to anchor, continuous across x = W
+    pub count: u16,           // slots asked for; slot k's phase and seed depend on (seed, k) only
+    pub size_vox: f32,
+    pub bound_vox: f32,       // conservative radius round anchor: path, motion and particle support
+    pub tone: u8,             // index into the kind's look table
+}
+pub struct Packet<'a> {
+    pub generation: u64,      // changes on load, world switch or seek: the renderer clears everything
+    pub sim_s: f64,           // unwrapped sim seconds this frame (held while paused)
+    pub emitters: &'a [Emitter],                 // the COMPLETE set, sorted by id
+    pub paths: &'a [(PathId, &'a [[f32; 3]])],   // every path an emitter in the set references
+}
+impl VoxelRenderer {
+    pub fn set_particles(&mut self, packet: &Packet);
+    pub fn particle_revision(&self) -> u64; // bumps when a drawn particle can have moved; idle when none live
+}
 ```
 
-- **Who decides what.** The renderer owns the slot allocation, the budget trim and the LOD
-  collapse. The presenter owns the emitters' existence, place, time and eased weight.
+### 3.2 Who owns what
+
+- **Presenter (P2):** which emitters exist, their ids, schedules, `start_s`/`stop_s`, anchor, path and ecological
+  `weight`. Weight is an analytic function of sim time from timestamped transitions (fade in from `start_s`, out from
+  `stop_s`), so a pause holds it and replay at the same `sim_s` gives the same value. An event's position is captured at
+  its first observation by the presenter (an approximation when snapshots were skipped; say so in the code). Same-tick
+  events are taken as one group before the cursor advances. A new `generation` (from the snapshot's world identity)
+  clears cursors and history; no history is invented after a load or a ring gap. Ecological save formats don't change.
+- **Renderer (P1):** admission, the budget and retirement. An emitter left out of a packet **retires**: births stop
+  at that `sim_s`, its descriptor and path are kept until its last particle's life ends, then it is dropped. The
+  renderer's own budget multiplier starts at 0 when an emitter is admitted and eases on the frame clock with a finite
+  end; retiring emitters keep their slots until they finish; shrinking the buffer waits for fades. Trim order is class,
+  then age, then id. Trimming never changes `count` or any surviving slot's phase.
+- **Evaluation (CPU, in the renderer):** each frame, every admitted emitter's particles are evaluated from (seed, slot,
+  age in sim seconds); laps are expanded per emitter from `bound_vox` (submitted instance = (emitter, slot, lap));
+  culled to the view; sorted back to front by view depth, ties by (id, slot, lap); uploaded as compact quad instances.
+  `[particles] max` caps submitted instances. Subpixel particles draw with area-scaled alpha; no hard collapse in P1.
+- **GPU:** projection, a coverage-aware visibility test against the scene's front depth **and** the water's entry depth
+  (`min`, one linear view-depth convention: `bitcast<f32>(surface.z)` as `mesh_shade.wgsl` writes it, the water pass's
+  `outWater.r`), a soft front fade, haze and fog at the particle's own depth, one premultiplied-over blend (additive
+  kinds write zero alpha with their radiance), and opaque coverage attenuating `bloom_src`. A slicer cut is passed as
+  an explicit cut-active flag plus `top`; new effects fade in a band below the cut.
+- **Hosted frame:** the free camera's redraw key includes `particle_revision()`, so a still camera redraws while
+  particles move, and nothing redraws when none are live.
+
+### 3.3 The parent's calls on Astra's findings
+
+1 adopt (ids, generation, retirement by omission, two weights, class carried, id ties). 2 adopt (unwrapped sim
+seconds, relative age uploaded, analytic fades; the no-pop law holds for continuous clock advance; a seek or generation
+change is a cold start). 3 adopt (schedules, count-independent slot phase, stop = births stop, immutable path ids).
+4 adopt (`bound_vox`, units, canonical lap). 5 adopt (`particle_revision`). 6 adopt in P2 (the snapshot carries the
+larval host summary `grounds` needs, or grounds are computed from the full sim view at snapshot time while a trail
+kind is on; a test compares them with live grounds). 7 adopt, narrowed (determinism = identical packets; first-
+observation positions; same-tick groups; no save change). 8 adopt (`min` with water entry depth). 9 adopt (P1 picks
+a coverage-aware test and documents its error; tests while panning over foliage, diagonal walls, figures, water
+edges). 10–11 resolved by leaving the bolt in `atmos`: P1's proof is the Probe kind. 12 adopt (single blend, stable
+back-to-front order, bloom attenuation). 13 adopt. 14 adopt (no collapse in P1). 15 adopt (CPU lap expansion). 16
+adopt (report base and submitted counts, shaded area, CPU prep, upload and GPU time; `Timings::from_stamps` and
+`frame()`). 17 adopt (CPU evaluation).
 
 ## 4. Slices
 
@@ -311,7 +376,7 @@ impl VoxelRenderer { pub fn set_particles(&mut self, emitters: &[Emitter], path:
 
 | Slice | Agent | Files | Check |
 | --- | --- | --- | --- |
-| **P1 PARTICLE-CORE** (core + the bolt at today's look) | renderer-worker (high) | new `render_core/particles.rs`, new `shaders/rcore_particles.wgsl`, new `src/particles.rs` (§3); `render_core.rs` (the pass between `atmos` and the bloom, a stamp); `render_core/sky.rs` (split record; `RENDER_ATTACHMENT` on `lit`/`bloom_src`; `SkyLook.bolt`: `Atmos` reference or `Particles`); `rcore_sky.wgsl` (`skBolt` reachable from the particle kind, skipped in `atmos` when ported); `wgpu_backend/voxel.rs` (`set_particles`; bolt emitter from `set_weather`); `sink/gpu/warm.rs` (pipeline warm-up) | **Bolt parity:** `Particles` against `Atmos` under a forced strike at a–e and b-slice, 0 px or mean ≤ 0.5/255 and p99 ≤ 4 (MESH-PRIMARY's bound), or stop and ask. Probe kind at 1,024 and 8,192 instances: times at b, d, e and 512² far. Particles off: 0 px. Depth against a wall's edge, the seam, the slicer cut. `hosted_free_warm` doesn't regress. |
+| **P1 PARTICLE-CORE** (core + Probe; the bolt stays in `atmos`, §3) | renderer-worker (high) | new `render_core/particles.rs`, new `shaders/rcore_particles.wgsl`, new `src/particles.rs` (§3); `render_core.rs` (the pass between `atmos` and the bloom, a stamp); `render_core/sky.rs` (split record; `RENDER_ATTACHMENT` on `lit`/`bloom_src`; `SkyLook.bolt`: `Atmos` reference or `Particles`); `rcore_sky.wgsl` (`skBolt` reachable from the particle kind, skipped in `atmos` when ported); `wgpu_backend/voxel.rs` (`set_particles`; bolt emitter from `set_weather`); `sink/gpu/warm.rs` (pipeline warm-up) | **Bolt parity:** `Particles` against `Atmos` under a forced strike at a–e and b-slice, 0 px or mean ≤ 0.5/255 and p99 ≤ 4 (MESH-PRIMARY's bound), or stop and ask. Probe kind at 1,024 and 8,192 instances: times at b, d, e and 512² far. Particles off: 0 px. Depth against a wall's edge, the seam, the slicer cut. `hosted_free_warm` doesn't regress. |
 | **P2 FX-FEED** (sim to emitters, no picture change) | opus-medium | `sink/gpu/snapshot.rs` (copy `colony_events` into `FaunaPart`, serve them at `:664`); new `voxel/effects.rs` + `voxel/effects/colony.rs` (last tick read, Deterred/Bud/`grounds` → emitters with `Kind::Probe` tones only, every kind off); `sink/gpu/voxel.rs` (`Packer` owns it; `set_clock` eases and uploads); `voxel/colony_render_tests.rs` if a law moves | **Runs parallel to P1** against §3 (P1 lands `particles.rs` first, or P2 stubs it identically). One emitter per Deterred, none re-emitted after a later tick, bounded memory. `grounds` only while a trail kind is on. A snap invents no history. The default picture changes 0 px. Merges after P1. |
 | **P3 COLONY-FX** (trails, puff, swarm) | renderer-worker (high) | `shaders/rcore_particles_colony.wgsl` (kinds Puff, Swarm, Trail), `voxel/effects/colony.rs` (trail polylines: nest → down the home trunk → across the ground → up the host to its site; specks ∝ workers × the host's `kills_per_h` share) | After P1 and P2. MP4 candidates for §5 Q1–Q3, today \| new, on a colony-soak world. Kinds off until he picks. Time with 150 colonies at d and e. Budget trim seen fading, not cutting. |
 | **P4 FALLS-MIST** | renderer-worker (high) | `shaders/rcore_particles_water.wgsl` (Mist), `voxel/effects/falls.rs` (fall feet from the snapshot's wet set by `rcFallsV`'s rule, clustered by run, rate ∝ the fall's fill) | After P1; **parallel with P3** (own files). Only on Q4's yes. MP4 candidates. The CPU scan stays ≤ 0.3 ms a tick on the wide world (or runs every 4th tick). |
