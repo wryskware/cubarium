@@ -76,6 +76,31 @@ pub(crate) fn rows() -> Vec<Row> {
         p("lake_drain_m2_per_s", "m3/s per m of head", nonneg, "lake floor joined to the aquifer: flow = k * (lake - table)")
             .grade("C")
             .prov("derived"),
+        // The Core (CORE-SEASON; its `enabled` switch is a bool, no row). In units of the
+        // stream's base flow, `reentry_m3_per_s`.
+        p("core.seep_per_pump", "x the base flow", nonneg, "the Core: groundwater seeping from the aquifer into its reservoir; in a dry season, the season's draw on the water table")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("budget:CORE-SEASON (a 2 h season draws ~0.25 m off the wide world's table at 2)"),
+        p("core.reservoir_set_s", "s of base flow", nonneg, "the Core: the reservoir's set point (the wet season's seep tops it up to here; founded empty); the storms' buffer")
+            .search(600.0, 3600.0)
+            .grade("C")
+            .prov("budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow)"),
+        p("core.reservoir_cap_s", "s of base flow", nonneg, "the Core: the reservoir's capacity; the seep stops here")
+            .search(7200.0, 43200.0)
+            .grade("C")
+            .prov("budget:CORE-SEASON (set point + a 2 h season's seep at 2x with room)"),
+        p("core.surge_per_pump", "x the base flow", nonneg, "the Core: the return surge added outside a season while the reservoir stands over its set point")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("budget:CORE-SEASON (returns a season's store in ~1 h)"),
+        p("core.surge_band_s", "s of base flow", positive, "the Core: the surge is full this far over the set point, in proportion below")
+            .grade("N")
+            .prov("numerics"),
+        p("core.dry_pump_share", "fraction of the wet flow", nonneg, "the Core: the pump inside a dry season (0: the spring stops; a trickle above)")
+            .search(0.0, 0.3)
+            .grade("C")
+            .prov("decision (Wrysk: 'stream could maybe trickle but doesn't have to')"),
         p("spring_offset_fraction", "fraction of the ring", Range::fraction(), "where the spring stands, along the ring from the lowest ground")
             .search(0.05, 0.5)
             .prov("design"),
@@ -170,7 +195,14 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier inside a season (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")
-            .prov("measured:DRY-SEASON fixture"),
+            .prov("measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season)"),
+        p("climate.dry_season_warm_c", "degC", Range::any(), "the air runs this much warmer inside a dry season (the Core's cooling is off)")
+            .search(0.0, 6.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC"),
+        p("climate.dry_season_warm_min", "min of sim time", nonneg, "the season's warmth comes in and goes out over this")
+            .search(5.0, 60.0)
+            .prov("placeholder"),
         p("climate.fog_form_rh", "RH", nonneg_inf, "fog forms at or above (visual only)").prov("visual"),
         p("climate.fog_clear_rh", "RH", nonneg_inf, "fog clears below (visual only)").prov("visual"),
         p("climate.fog_span_rh", "RH", nonneg_inf, "fog density span (visual only)").prov("visual"),
@@ -187,7 +219,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.cc_per_c", "per degC", nonneg, "Clausius-Clapeyron: what the air holds grows by this fraction per degC")
             .search(0.05, 0.09)
             .prov("physical"),
-        p("climate.rh_max", "RH", positive, "relative humidity never passes this outside a dry season: reaching it starts a forced downpour")
+        p("climate.rh_max", "RH", positive, "relative humidity never passes this: reaching it starts a forced downpour (the whole sky's RH under the cloud stage: a far safety valve there)")
             .search(1.1, 2.0)
             .grade("D")
             .prov("tuned:WX1"),
@@ -216,6 +248,33 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.cloud_floor_drizzle", "fraction of the sky", Range::fraction(), "least cloud cover a drizzle falls from (visual only)").prov("visual"),
         p("climate.cloud_floor_shower", "fraction of the sky", Range::fraction(), "least cloud cover a shower falls from (visual only)").prov("visual"),
         p("climate.cloud_floor_downpour", "fraction of the sky", Range::fraction(), "least cloud cover a downpour falls from (visual only)").prov("visual"),
+        // The cloud stage (CORE-SEASON; its `cloud_stage` switch is a bool, no row).
+        p("climate.cloud_condense_min", "min of nature", nonneg_inf, "cloud stage: vapour past saturation condenses into the cloud store over this")
+            .search(0.25, 5.0)
+            .log()
+            .prov("physical (saturation adjustment: seconds to minutes)"),
+        p("climate.cloud_evaporate_min", "min of nature", nonneg_inf, "cloud stage: cloud evaporates into an unsaturated sky over this (the burn-off)")
+            .search(0.5, 10.0)
+            .log()
+            .prov("physical (saturation adjustment)"),
+        p("climate.cloud_rain_min", "min of nature", nonneg_inf, "cloud stage: cloud over the threshold rains out over this (autoconversion)")
+            .search(5.0, 60.0)
+            .log()
+            .grade("C")
+            .prov("physical (Kessler 1969: k = 1e-3 /s)"),
+        p("climate.cloud_rain_threshold", "fraction of what the air holds at the mean", nonneg, "cloud stage: cloud under this does not rain")
+            .search(0.0, 0.1)
+            .grade("C")
+            .prov("physical (Kessler 1969: 0.5 g/kg against ~20 g/kg saturation)"),
+        p("climate.cloud_full_share", "fraction of what the air holds at the mean", positive, "cloud stage: the drawn cover is full at this much cloud (visual only)")
+            .search(0.05, 0.3)
+            .prov("visual"),
+        p("climate.cloud_drizzle_r0", "x R0", nonneg, "cloud stage: the cloud's own rain reads as drizzle at this rate (stops under half)")
+            .prov("visual"),
+        p("climate.cloud_shower_r0", "x R0", nonneg, "cloud stage: the cloud's own rain reads as a shower at this rate")
+            .prov("visual"),
+        p("climate.cloud_downpour_r0", "x R0", nonneg, "cloud stage: the cloud's own rain reads as a downpour at this rate")
+            .prov("visual"),
         p("climate.opening_min_s", "s", nonneg_inf, "the host's opening rain falls at least this long").grade("N").prov("preset"),
     ];
     // ROCK-FOUNDING (2026-10-19): a fresh world's rock moisture (`hydrate::RockFounding`;

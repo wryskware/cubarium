@@ -691,10 +691,13 @@ pub struct Climate {
     /// The clock counts **world days** ([`DayClock::day_s`], the day the plants' clock
     /// counts too), from the world's tick 0: none before `dry_season_phase_days`, then one
     /// of `dry_season_len_days` every `dry_season_every_days`. It is not scaled by the
-    /// weather speed. The forced downpour at `rh_max` is held off inside it (kept, the closed
-    /// cycle refills to `rh_max` about 45 min after each downpour and forces another, so the
-    /// ground never dries): the water the season keeps aloft falls as forced downpours once
-    /// it ends, the rains' return.
+    /// weather speed.
+    ///
+    /// **Since CORE-SEASON** (Wrysk 2026-10-19) the season is the Core's maintenance: its pump
+    /// stops (`Config::core`), so the spring stops and the season's seep draws the water table
+    /// and the lake down; the air runs `dry_season_warm_c` warmer, so the skies clear; and the
+    /// rain runs by the ordinary weather and cloud stage, fading because less water is about.
+    /// DRY-SEASON's levers (`dry_season_rain`, `dry_season_hold_valve`) stay for comparison.
     pub dry_season: bool,
     /// World days from one season's start to the next.
     pub dry_season_every_days: f64,
@@ -702,8 +705,22 @@ pub struct Climate {
     pub dry_season_len_days: f64,
     /// World days from the world's founding to the first season's start.
     pub dry_season_phase_days: f64,
-    /// The natural rain hazards' multiplier inside a season (0: no natural rain).
+    /// The natural rain hazards' multiplier inside a season (0: no natural rain). **1 since
+    /// CORE-SEASON**: the season dries the world through the Core's pump (`Config::core`) and
+    /// its warmth (`dry_season_warm_c`), and the rain fades because less water is about; the
+    /// multiplier stays for comparison (0.05 was DRY-SEASON's).
     pub dry_season_rain: f64,
+    /// **The season's warmth** (CORE-SEASON, Wrysk: the dry season "runs warmer"; the Core's
+    /// cooling circulation is off): the air relaxes toward this much warmer inside a season,
+    /// and back after, over `dry_season_warm_min` simulated minutes (not scaled by the weather
+    /// speed). Warmer air holds more (`cc_per_c`), so the clouds burn off, the skies read
+    /// clear and the ground dries faster; the convective modes read the moisture against the
+    /// warmer air too ([`World::moisture`]).
+    pub dry_season_warm_c: f64,
+    pub dry_season_warm_min: f64,
+    /// Whether a dry season holds the forced downpour at `rh_max` off (DRY-SEASON's rule;
+    /// off since CORE-SEASON, kept for comparison).
+    pub dry_season_hold_valve: bool,
     /// Fog forms at or above `fog_form_rh` (with no shower or downpour falling) in the
     /// dawn window — from `fog_dawn_before` of the cycle before sunrise to
     /// `fog_dawn_after` after — or while the air cools faster than
@@ -736,8 +753,10 @@ pub struct Climate {
     /// The Clausius–Clapeyron slope: what the air holds grows by this fraction per °C
     /// (0.07: 7 % per °C).
     pub cc_per_c: f64,
-    /// Relative humidity never passes this outside a dry season: reaching it starts a forced
-    /// downpour (held off inside one, `dry_season`).
+    /// Relative humidity never passes this: reaching it starts a forced downpour (held off
+    /// inside a dry season with `dry_season_hold_valve`). With the cloud stage it reads the
+    /// whole sky, vapour and cloud ([`World::sky_rh`]), and is a far safety valve: the cloud
+    /// rains its excess out long before (the stage holds the sky near 1.0-1.25).
     pub rh_max: f64,
     /// Evaporation from open water scales with `max(0, 1 − RH) / evaporation_rh_span`:
     /// the configured rate at RH `1 − span`, none at saturation.
@@ -753,14 +772,40 @@ pub struct Climate {
     pub auto_speed_exponent: f64,
     /// The relative humidity a closed world's sky is founded at (WX1b).
     pub founding_rh: f64,
-    /// The sky's cloud cover (visual only) is `(RH - cloud_start_rh) / cloud_span_rh`,
-    /// clamped to `0..=1`, with a floor by rain mode while it rains: drizzle, shower and
-    /// downpour fall from at least `cloud_floor_drizzle` / `_shower` / `_downpour`.
+    /// The sky's cloud cover (visual only). With the cloud stage it follows the cloud store,
+    /// `cloud / (cloud_full_share · C(temperature_c))`; without it, it is
+    /// `(RH - cloud_start_rh) / cloud_span_rh`. Clamped to `0..=1`, with a floor by rain mode
+    /// while it rains: drizzle, shower and downpour fall from at least `cloud_floor_drizzle`
+    /// / `_shower` / `_downpour`.
     pub cloud_start_rh: f64,
     pub cloud_span_rh: f64,
     pub cloud_floor_drizzle: f64,
     pub cloud_floor_shower: f64,
     pub cloud_floor_downpour: f64,
+    /// **The cloud stage** (CORE-SEASON, Wrysk 2026-10-19: "wouldnt normally that extra
+    /// humidity become clouds"). Vapour past saturation condenses into a lumped cloud store
+    /// ([`World::cloud_m3`]) and cloud evaporates back into an unsaturated sky — saturation
+    /// adjustment, as bulk cloud schemes do it (Soong & Ogura 1973), relaxed over
+    /// `cloud_condense_min` / `cloud_evaporate_min` of nature. The morning burn-off is the
+    /// warming air's deficit taking the cloud back. The cloud rains out by its thickness,
+    /// Kessler's (1969) autoconversion: `(cloud − threshold) / cloud_rain_min`, the
+    /// threshold `cloud_rain_threshold · C(temperature_c)` (his 0.5 g/kg of cloud water
+    /// against ~20 g/kg the tropical air holds at saturation: 0.025) and his rate 10⁻³ s⁻¹
+    /// (16.7 min of nature). That rain is continuous and holds no event slot; it reads as
+    /// drizzle at `cloud_drizzle_r0` R₀ and up (out under half of that), a shower at
+    /// `cloud_shower_r0`, a downpour at `cloud_downpour_r0`. The drizzle mode's own hazard
+    /// is off under the stage (its row stays for the stage off); the convective modes keep
+    /// theirs, read the whole sky's moisture and draw on the cloud first. Off: the weather
+    /// exactly as before.
+    pub cloud_stage: bool,
+    pub cloud_condense_min: f64,
+    pub cloud_evaporate_min: f64,
+    pub cloud_rain_min: f64,
+    pub cloud_rain_threshold: f64,
+    pub cloud_full_share: f64,
+    pub cloud_drizzle_r0: f64,
+    pub cloud_shower_r0: f64,
+    pub cloud_downpour_r0: f64,
     pub drizzle: RainParams,
     pub shower: RainParams,
     pub downpour: RainParams,
@@ -776,6 +821,8 @@ macro_rules! climate_keys {
             pub preset: Option<String>,
             pub weather_speed: Option<WeatherSpeed>,
             pub dry_season: Option<bool>,
+            pub dry_season_hold_valve: Option<bool>,
+            pub cloud_stage: Option<bool>,
             $(pub $k: Option<f64>,)*
             pub drizzle: Option<RainSpec>,
             pub shower: Option<RainSpec>,
@@ -785,6 +832,8 @@ macro_rules! climate_keys {
             fn apply(&self, to: &mut Climate) {
                 if let Some(v) = self.weather_speed { to.weather_speed = v; }
                 if let Some(v) = self.dry_season { to.dry_season = v; }
+                if let Some(v) = self.dry_season_hold_valve { to.dry_season_hold_valve = v; }
+                if let Some(v) = self.cloud_stage { to.cloud_stage = v; }
                 $(if let Some(v) = self.$k { to.$k = v; })*
                 if let Some(s) = &self.drizzle { s.apply(&mut to.drizzle); }
                 if let Some(s) = &self.shower { s.apply(&mut to.shower); }
@@ -797,6 +846,8 @@ macro_rules! climate_keys {
                     preset: Some(c.preset.name().to_string()),
                     weather_speed: Some(c.weather_speed),
                     dry_season: Some(c.dry_season),
+                    dry_season_hold_valve: Some(c.dry_season_hold_valve),
+                    cloud_stage: Some(c.cloud_stage),
                     $($k: Some(c.$k),)*
                     drizzle: Some(RainSpec::capture(&c.drizzle)),
                     shower: Some(RainSpec::capture(&c.shower)),
@@ -827,6 +878,8 @@ climate_keys!(
     dry_season_len_days,
     dry_season_phase_days,
     dry_season_rain,
+    dry_season_warm_c,
+    dry_season_warm_min,
     fog_form_rh,
     fog_clear_rh,
     fog_span_rh,
@@ -854,6 +907,14 @@ climate_keys!(
     cloud_floor_drizzle,
     cloud_floor_shower,
     cloud_floor_downpour,
+    cloud_condense_min,
+    cloud_evaporate_min,
+    cloud_rain_min,
+    cloud_rain_threshold,
+    cloud_full_share,
+    cloud_drizzle_r0,
+    cloud_shower_r0,
+    cloud_downpour_r0,
 );
 
 impl TryFrom<ClimateSpec> for Climate {
@@ -918,7 +979,15 @@ impl Climate {
             dry_season_every_days: 5.0,
             dry_season_len_days: 1.0,
             dry_season_phase_days: 5.0,
-            dry_season_rain: 0.0,
+            // CORE-SEASON: the season dries through the Core and its warmth, not by holding
+            // the rain back.
+            dry_season_rain: 1.0,
+            // A tropical dry season's afternoons run 2-4 degC over the wet season's; 4 lifts
+            // what the air holds by e^0.28 = 1.32, so a saturated wet-season sky reads RH 0.76
+            // and its cloud burns off.
+            dry_season_warm_c: 4.0,
+            dry_season_warm_min: 30.0,
+            dry_season_hold_valve: false,
             fog_form_rh: 0.9,
             fog_clear_rh: 0.85,
             fog_span_rh: 0.15,
@@ -948,6 +1017,20 @@ impl Climate {
             cloud_floor_drizzle: 0.6,
             cloud_floor_shower: 0.75,
             cloud_floor_downpour: 0.9,
+            cloud_stage: true,
+            // Saturation adjustment is fast (seconds to minutes); a minute of nature keeps
+            // the vapour within a percent of saturation at the wide world's inflow.
+            cloud_condense_min: 1.0,
+            cloud_evaporate_min: 2.0,
+            // Kessler (1969): k = 1e-3 /s, q_c0 = 0.5 g/kg.
+            cloud_rain_min: 1000.0 / 60.0,
+            cloud_rain_threshold: 0.025,
+            // The steady wet-season cloud at the wide world's ~40 m3/h inflow is ~0.1-0.13 of
+            // what the air holds: most of an overcast.
+            cloud_full_share: 0.15,
+            cloud_drizzle_r0: 0.01,
+            cloud_shower_r0: 0.5,
+            cloud_downpour_r0: 1.5,
             drizzle: RainParams {
                 lambda_max_per_h: 1.5,
                 rh50: 0.98,
@@ -988,8 +1071,8 @@ impl Climate {
     }
 
     /// The climate as the model runs it on `day`: nature's time scales divided by the
-    /// weather speed — the events' longest durations, the fog and rain-cooling time
-    /// constants, a front's ramp, recovery and fresh window, the drift's time scale —
+    /// weather speed — the events' longest durations, the fog, rain-cooling and cloud
+    /// time constants, a front's ramp, recovery and fresh window, the drift's time scale —
     /// and the hazards' `λmax` multiplied by it. The diurnal curve, the afternoon bump
     /// and the dawn window stay tied to the cycle; the dry gap, the lightning interval,
     /// the rain rates and the fronts per day are not scaled.
@@ -1003,6 +1086,9 @@ impl Climate {
         c.rain_cool_min /= k;
         c.fog_form_min /= k;
         c.fog_clear_min /= k;
+        c.cloud_condense_min /= k;
+        c.cloud_evaporate_min /= k;
+        c.cloud_rain_min /= k;
         for m in [&mut c.drizzle, &mut c.shower, &mut c.downpour] {
             m.longest_min /= k;
             m.lambda_max_per_h *= k;
@@ -1203,6 +1289,13 @@ pub struct Weather {
     pub(crate) swell: f64,
     /// What the stream actually brought up last tick, cubic metres per second.
     pub(crate) stream_m3_s: f64,
+    /// The season's warmth now, °C (CORE-SEASON): relaxes toward
+    /// [`Climate::dry_season_warm_c`] inside a dry season and back to zero after.
+    pub(crate) season_c: f64,
+    /// The cloud stage's own rain (CORE-SEASON): the mode it reads as (`Clear` while none
+    /// falls) and what fell last tick, metres per second over the sky-open cells.
+    pub(crate) cloud_mode: RainMode,
+    pub(crate) cloud_rain_m_s: f64,
     pub counts: WeatherCounts,
     /// A wall time injected in place of the machine's clock, for a `local` day clock.
     #[serde(skip)]
@@ -1238,6 +1331,9 @@ impl Weather {
             last_finished: None,
             swell: 0.0,
             stream_m3_s: 0.0,
+            season_c: 0.0,
+            cloud_mode: RainMode::Clear,
+            cloud_rain_m_s: 0.0,
             counts: WeatherCounts::default(),
             wall_clock_s,
         }
@@ -1285,6 +1381,18 @@ impl Weather {
     /// The tick natural starts wait for; zero or past when there is no gap.
     pub fn gap_until(&self) -> u64 {
         self.gap_until
+    }
+    /// The season's warmth now, °C ([`Climate::dry_season_warm_c`]).
+    pub fn season_c(&self) -> f64 {
+        self.season_c
+    }
+    /// The mode the cloud stage's own rain reads as; `Clear` while none falls.
+    pub fn cloud_mode(&self) -> RainMode {
+        self.cloud_mode
+    }
+    /// What the cloud stage's own rain dropped last tick, metres per second over the sky.
+    pub fn cloud_rain_m_s(&self) -> f64 {
+        self.cloud_rain_m_s
     }
 }
 
@@ -1371,7 +1479,12 @@ pub(crate) fn step(w: &mut World) {
     let cool_target = -c.mode(w.weather.mode).map_or(0.0, |m| m.cool_c);
     let relax = 1.0 - (-DT / (c.rain_cool_min.max(1e-9) * 60.0)).exp();
     w.weather.rain_cool_c += (cool_target - w.weather.rain_cool_c) * relax;
-    let smooth = diurnal_c(&w.config, &sun) + front_c + w.weather.rain_cool_c;
+    // The season's warmth (CORE-SEASON): the Core's cooling is off while it rests. A smooth
+    // term, so the season's end reads as cooling (`K`), which is when the storms return.
+    let warm_target = if c.in_dry_season(&clock, tick) { c.dry_season_warm_c } else { 0.0 };
+    let warm_relax = relax_share(c.dry_season_warm_min);
+    w.weather.season_c += (warm_target - w.weather.season_c) * warm_relax;
+    let smooth = diurnal_c(&w.config, &sun) + front_c + w.weather.rain_cool_c + w.weather.season_c;
     w.weather.cooling_c_per_h =
         ((w.weather.smooth_c - smooth) / DT * 3600.0).clamp(0.0, c.cooling_cap_c_per_h);
     w.weather.smooth_c = smooth;
@@ -1383,6 +1496,7 @@ pub(crate) fn step(w: &mut World) {
         } else {
             afternoon_bump(&sun, c.afternoon_width, w.config.day.temperature_peak_fraction)
         };
+        clouds(w, &c);
         events(w, &c, a, if fresh_front { 1.0 } else { 0.0 });
         swell(w, &c);
     } else {
@@ -1401,8 +1515,74 @@ pub(crate) fn step(w: &mut World) {
     }
 }
 
+/// The share of the way a relaxation over `min` simulated minutes goes in one tick; all of
+/// it at zero.
+fn relax_share(min: f64) -> f64 {
+    if min > 0.0 { 1.0 - (-DT / (min * 60.0)).exp() } else { 1.0 }
+}
+
+/// **The cloud stage's saturation adjustment** (CORE-SEASON, [`Climate::cloud_stage`]):
+/// vapour past what the air holds now condenses into the cloud store, and cloud evaporates
+/// back into a sky under saturation, each relaxed over its time constant. Internal to the
+/// sky; booked as [`crate::Ledger::condensed`] and [`crate::Ledger::cloud_evaporated`].
+fn clouds(w: &mut World, c: &Climate) {
+    if !c.cloud_stage {
+        return;
+    }
+    let cap = w.config.climate.capacity_m3(w.ledger.expected_total(), w.weather.temp_c);
+    if !(cap > 0.0) {
+        return;
+    }
+    let vapour = w.atmosphere_m3;
+    if vapour > cap {
+        let dq = (vapour - cap) * relax_share(c.cloud_condense_min);
+        w.atmosphere_m3 -= dq;
+        w.cloud_m3 += dq;
+        w.ledger.condensed += dq;
+    } else if w.cloud_m3 > 0.0 {
+        let dq = ((cap - vapour) * relax_share(c.cloud_evaporate_min)).min(w.cloud_m3);
+        w.cloud_m3 -= dq;
+        w.atmosphere_m3 += dq;
+        w.ledger.cloud_evaporated += dq;
+    }
+}
+
+/// The cloud's own rain this tick, cubic metres, and the mode it reads as: Kessler's
+/// autoconversion over the threshold ([`Climate::cloud_stage`]), classed by its rate over the
+/// world's footprint in R₀ with a drizzle hysteresis (it starts at `cloud_drizzle_r0`, stops
+/// under half of it). Nothing falls while it reads `Clear`.
+fn cloud_rain(w: &World, c: &Climate) -> (f64, RainMode) {
+    // R₀ is the unit every rain falls in; a world with none does not rain.
+    let r0 = w.config.rain_m_per_s;
+    if !c.cloud_stage || !(w.cloud_m3 > 0.0) || !(r0 > 0.0) {
+        return (0.0, RainMode::Clear);
+    }
+    let cap_mean = w
+        .config
+        .climate
+        .capacity_m3(w.ledger.expected_total(), w.config.climate.temperature_c);
+    let threshold = c.cloud_rain_threshold * cap_mean;
+    let volume = (w.cloud_m3 - threshold).max(0.0) * relax_share(c.cloud_rain_min);
+    if !(volume > 0.0) {
+        return (0.0, RainMode::Clear);
+    }
+    let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
+    let rate = if footprint > 0.0 { volume / DT / footprint / r0 } else { 0.0 };
+    let raining = w.weather.cloud_mode != RainMode::Clear;
+    let mode = if rate >= c.cloud_downpour_r0 {
+        RainMode::Downpour
+    } else if rate >= c.cloud_shower_r0 {
+        RainMode::Shower
+    } else if rate >= c.cloud_drizzle_r0 || (raining && rate >= 0.5 * c.cloud_drizzle_r0) {
+        RainMode::Drizzle
+    } else {
+        RainMode::Clear
+    };
+    if mode == RainMode::Clear { (0.0, mode) } else { (volume, mode) }
+}
+
 /// The closed budget's rain: end an event past its longest, force a downpour at the hard
-/// limit, draw once a minute, and rain the running event's mode.
+/// limit, draw once a minute, and rain the running event's mode and the cloud's own rain.
 fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
     let tick = w.tick;
     let seed = w.config.seed;
@@ -1415,11 +1595,15 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
     }
 
     let rh = w.rh();
-    // The dry season holds the forced downpour off: with the valve kept, the closed cycle
-    // refills to `rh_max` about 45 min after each downpour and a season never dries the
-    // ground (DRY-SEASON's fixture). The water the season keeps aloft falls once it ends.
-    let season = c.in_dry_season(&w.config.day, tick);
-    if rh >= c.rh_max && !season && w.weather.mode != RainMode::Downpour {
+    // The valve reads the whole sky under the cloud stage: the vapour alone never passes
+    // saturation by much there.
+    let valve = if c.cloud_stage { w.sky_rh() } else { rh };
+    // DRY-SEASON held the forced downpour off inside a season (kept as a lever: with the
+    // valve kept and no cloud stage, the closed cycle refilled to `rh_max` about 45 min after
+    // each downpour and a season never dried the ground).
+    let held = c.dry_season_hold_valve && c.in_dry_season(&w.config.day, tick);
+    let downpour_falling = w.weather.event.is_some_and(|e| e.mode == RainMode::Downpour);
+    if valve >= c.rh_max && !held && !downpour_falling {
         if w.weather.event.is_some() {
             end(w, c, tick);
         }
@@ -1427,9 +1611,13 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
     } else if w.weather.event.is_none() && tick % TICKS_PER_MIN == 0 {
         let k = w.weather.cooling_c_per_h;
         let moist = w.moisture();
-        // The dry season scales the natural hazards.
+        // The dry season scales the natural hazards (1 since CORE-SEASON).
         let scale = c.rain_scale(&w.config.day, tick).max(0.0);
         let p = MODES.map(|mode| {
+            // Under the cloud stage the cloud's own rain is the drizzle.
+            if c.cloud_stage && mode == RainMode::Drizzle {
+                return 0.0;
+            }
             let m = c.mode(mode).expect("a rain mode");
             let h = if reads_moisture(mode) { moist } else { rh };
             let mut l = hazard(m, h, a, k, f);
@@ -1454,40 +1642,78 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
         }
     }
 
-    let Some(e) = w.weather.event else {
+    // The cloud's own rain: a spell starts when it first reads as rain.
+    let (cloud_volume, cloud_mode) = cloud_rain(w, c);
+    let was = w.weather.cloud_mode;
+    if was == RainMode::Clear && cloud_mode != RainMode::Clear {
+        match cloud_mode {
+            RainMode::Drizzle => w.weather.counts.drizzles += 1,
+            RainMode::Shower => w.weather.counts.showers += 1,
+            RainMode::Downpour => w.weather.counts.downpours += 1,
+            RainMode::Clear => {}
+        }
+        w.ledger.rain_events += 1;
+    }
+    if cloud_mode == RainMode::Downpour && was != RainMode::Downpour {
+        w.weather.next_strike = tick + strike_wait(c, seed, tick);
+    }
+    w.weather.cloud_mode = cloud_mode;
+
+    let event = w.weather.event;
+    let params = event.map(|e| *c.mode(e.mode).expect("an event has a mode"));
+    let event_rate = params.map_or(0.0, |p| p.rate_r0 * w.config.rain_m_per_s);
+    w.weather.mode = event.map_or(cloud_mode, |e| e.mode);
+    w.weather.cloud_rain_m_s = 0.0;
+    if event.is_none() && cloud_volume <= 0.0 {
         return;
-    };
-    let params = *c.mode(e.mode).expect("an event has a mode");
-    let fell = crate::water::deliver(w, params.rate_r0 * w.config.rain_m_per_s);
-    let m = mode_index(e.mode).expect("an event has a mode");
+    }
+    let fell = crate::water::deliver_sky(w, event_rate, cloud_volume);
+    w.weather.cloud_rain_m_s = fell.cloud_m_per_s;
     let q = ((w.weather.sun.phase * 4.0) as usize).min(3);
-    w.weather.counts.rain_by_mode_m3[m] += fell;
-    w.weather.counts.rain_by_quarter_m3[q] += fell;
-    if let Some(ev) = w.weather.event.as_mut() {
-        ev.volume_m3 += fell;
+    if let Some(e) = event {
+        let m = mode_index(e.mode).expect("an event has a mode");
+        w.weather.counts.rain_by_mode_m3[m] += fell.event_m3;
+        w.weather.counts.rain_by_quarter_m3[q] += fell.event_m3;
+        if let Some(ev) = w.weather.event.as_mut() {
+            ev.volume_m3 += fell.event_m3;
+        }
+    }
+    if let Some(m) = mode_index(cloud_mode) {
+        w.weather.counts.rain_by_mode_m3[m] += fell.cloud_m3;
+        w.weather.counts.rain_by_quarter_m3[q] += fell.cloud_m3;
     }
 
-    if e.mode == RainMode::Downpour && tick >= w.weather.next_strike {
+    if w.weather.mode == RainMode::Downpour && tick >= w.weather.next_strike {
         strike(w, c);
     }
 
+    let (Some(e), Some(params)) = (event, params) else {
+        return;
+    };
     let opening = (c.opening_min_s * f64::from(TICK_HZ)).round() as u64;
     let early = e.cause == Cause::Opening && tick + 1 - e.start_tick < opening;
     let reading = if reads_moisture(e.mode) { w.moisture() } else { w.rh() };
-    if !(fell > 0.0) || w.atmosphere_m3 <= 0.0 || (reading <= params.stop_rh && !early) {
+    let sky = w.atmosphere_m3 + w.cloud_m3;
+    if !(fell.event_m3 > 0.0) || sky <= 0.0 || (reading <= params.stop_rh && !early) {
         end(w, c, tick + 1);
+        w.weather.mode = w.weather.cloud_mode;
     }
 }
 
 /// The stream swell: toward the gain times how hard it is raining, against a downpour,
 /// while it rains; back toward nothing after.
 fn swell(w: &mut World, c: &Climate) {
-    let (target, tau) = match c.mode(w.weather.mode) {
-        Some(m) if c.downpour.rate_r0 > 0.0 => (
-            c.storm_stream_gain * (m.rate_r0 / c.downpour.rate_r0).clamp(0.0, 1.0),
+    // How hard it is raining, in R₀: the event's mode and the cloud's own rain.
+    let event_r0 = w.weather.event.and_then(|e| c.mode(e.mode)).map_or(0.0, |m| m.rate_r0);
+    let r0 = w.config.rain_m_per_s;
+    let cloud_r0 = if r0 > 0.0 { w.weather.cloud_rain_m_s / r0 } else { 0.0 };
+    let (target, tau) = if w.weather.mode != RainMode::Clear && c.downpour.rate_r0 > 0.0 {
+        (
+            c.storm_stream_gain * ((event_r0 + cloud_r0) / c.downpour.rate_r0).clamp(0.0, 1.0),
             c.swell_rise_s,
-        ),
-        _ => (0.0, c.swell_fall_s),
+        )
+    } else {
+        (0.0, c.swell_fall_s)
     };
     let s = &mut w.weather.swell;
     *s += (target - *s) * (1.0 - (-DT / tau).exp());
@@ -1538,7 +1764,7 @@ fn end(w: &mut World, c: &Climate, end_tick: u64) {
     wx.last_finished = Some(e);
     wx.counts.events_finished += 1;
     wx.last_end = Some(end_tick);
-    wx.mode = RainMode::Clear;
+    wx.mode = wx.cloud_mode;
     let hz = f64::from(TICK_HZ);
     let lo = (c.dry_gap_min_s * hz).round() as u64;
     let hi = ((c.dry_gap_max_s * hz).round() as u64).max(lo);
@@ -1623,8 +1849,12 @@ pub(crate) fn view(w: &World) -> WeatherView {
     let rh = w.rh();
     let rain = match wx.mode {
         RainMode::Clear => 0.0,
-        mode if w.config.closed_water_budget => {
-            c.mode(mode).map_or(0.0, |m| m.rate_r0) * w.config.rain_m_per_s
+        _ if w.config.closed_water_budget => {
+            wx.event
+                .and_then(|e| c.mode(e.mode))
+                .map_or(0.0, |m| m.rate_r0)
+                * w.config.rain_m_per_s
+                + wx.cloud_rain_m_s
         }
         _ => w.config.rain_m_per_s,
     };
@@ -1636,9 +1866,15 @@ pub(crate) fn view(w: &World) -> WeatherView {
     };
     // Rain falls from cloud: while it rains the cover has a floor by mode, so an
     // afternoon shower (when RH reads low) does not fall from a clear sky.
-    let cloud = ((rh - c.cloud_start_rh) / c.cloud_span_rh)
-        .clamp(0.0, 1.0)
-        .max(cloud_floor(c, wx.mode));
+    // Under the cloud stage the cover is the cloud store's thickness (CORE-SEASON).
+    let cover = if c.cloud_stage {
+        let cap_mean = c.capacity_m3(w.ledger.expected_total(), c.temperature_c);
+        let full = c.cloud_full_share * cap_mean;
+        if full > 0.0 { w.cloud_m3 / full } else { 0.0 }
+    } else {
+        (rh - c.cloud_start_rh) / c.cloud_span_rh
+    };
+    let cloud = cover.clamp(0.0, 1.0).max(cloud_floor(c, wx.mode));
     WeatherView {
         temperature_c: wx.temp_c as f32,
         rh: rh as f32,
@@ -1687,13 +1923,32 @@ impl World {
     /// climate's **mean** temperature, so it moves only with the store, not with the day's
     /// warmth. What showers and downpours start and stop on ([`reads_moisture`]). Zero
     /// under the open budget.
+    ///
+    /// CORE-SEASON: the store is the whole sky, vapour and cloud (a storm rains what the air
+    /// carries, condensed or not), and the mean temperature carries the season's warmth
+    /// ([`Weather::season_c`]), so the warm dry-season air reads drier.
     pub fn moisture(&self) -> f64 {
+        let cap = self.config.climate.capacity_m3(
+            self.ledger.expected_total(),
+            self.config.climate.temperature_c + self.weather.season_c,
+        );
+        if cap > 0.0 {
+            (self.atmosphere_m3 + self.cloud_m3) / cap
+        } else {
+            0.0
+        }
+    }
+
+    /// The whole sky's relative humidity: vapour and cloud over what the air holds at its
+    /// temperature (CORE-SEASON). Equal to [`World::rh`] with no cloud. What the forced
+    /// downpour's valve reads under the cloud stage.
+    pub fn sky_rh(&self) -> f64 {
         let cap = self
             .config
             .climate
-            .capacity_m3(self.ledger.expected_total(), self.config.climate.temperature_c);
+            .capacity_m3(self.ledger.expected_total(), self.weather.temp_c);
         if cap > 0.0 {
-            self.atmosphere_m3 / cap
+            (self.atmosphere_m3 + self.cloud_m3) / cap
         } else {
             0.0
         }
@@ -1817,3 +2072,7 @@ mod tests;
 #[cfg(test)]
 #[path = "dry_season_testpass_tests.rs"]
 mod dry_season_testpass_tests;
+
+#[cfg(test)]
+#[path = "core_season_testpass_tests.rs"]
+mod core_season_testpass_tests;

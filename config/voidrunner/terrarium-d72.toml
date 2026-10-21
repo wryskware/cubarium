@@ -36,7 +36,7 @@ dry_season = false
 dry_season_every_days = 5.0   # world days (the day clock's, as the plants count)
 dry_season_len_days = 1.0
 dry_season_phase_days = 5.0
-dry_season_rain = 0.05           # the natural hazards' multiplier in the season (dry-hills fixture: about half the root water)
+dry_season_rain = 1.0            # CORE-SEASON (2026-10-19): the season dries by the Core's pump stopping; 0.05 was the old lever
 
 [light]
 # Wrysk, 2026-09-25: the red-dwarf day sky is too bright on this screen. 1 is the look as

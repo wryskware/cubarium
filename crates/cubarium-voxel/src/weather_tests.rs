@@ -13,6 +13,9 @@ fn calm() -> Climate {
     c.weather_speed = WeatherSpeed::Fixed(1.0);
     c.drift_sd_c = 0.0;
     c.fronts_per_day = 0.0;
+    // These tests pin the event machinery as it runs without the cloud stage (CORE-SEASON
+    // keeps it reachable with `cloud_stage = false`; the stage has its own tests).
+    c.cloud_stage = false;
     for m in [&mut c.drizzle, &mut c.shower, &mut c.downpour] {
         m.lambda_max_per_h = 0.0;
         m.g_aft = 0.0;
@@ -715,6 +718,11 @@ fn seasonal(every: f64, len: f64, phase: f64, rain: f64) -> Climate {
     c.dry_season_len_days = len;
     c.dry_season_phase_days = phase;
     c.dry_season_rain = rain;
+    // DRY-SEASON's season, kept as levers by CORE-SEASON: the valve held, no warmth, no cloud
+    // stage. These tests pin those levers; CORE-SEASON's season has its own.
+    c.dry_season_hold_valve = true;
+    c.dry_season_warm_c = 0.0;
+    c.cloud_stage = false;
     c
 }
 
