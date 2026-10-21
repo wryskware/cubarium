@@ -431,6 +431,25 @@ fn a_ten_litre_stream_on_a_one_in_four_slope_runs_a_few_centimetres_deep() {
     assert_conserved(&w, "stream 10.6 L/s");
 }
 
+/// **The same stream is not thinner than friction allows.** The lower half of the check above
+/// (parent, 2026-10-20): no natural bed is smoother than Manning n = 0.01 (glass, finished
+/// cement), so a stream running thinner than its n = 0.01 normal depth is moving faster than
+/// any friction law lets it. Today's law runs 10.6 L/s at 2 m/s whatever the depth.
+#[test]
+#[ignore = "fails on today's law (Astra F1): 0.53 cm deep, under the 0.63 cm Manning depth at glass-smooth n = 0.01"]
+fn a_ten_litre_stream_on_a_one_in_four_slope_is_no_thinner_than_glass_smooth_friction() {
+    let (s, w) = stream(Q_STREAM, 4);
+    assert_steady(&s, Q_STREAM, "10.6 L/s");
+    let h_glass = manning_depth(Q_STREAM, 1.0, STREAM_SLOPE, 0.01);
+    assert!(
+        s.depth_m >= h_glass,
+        "stream runs {:.2} cm deep; glass-smooth Manning depth is {:.2} cm",
+        s.depth_m * 100.0,
+        h_glass * 100.0
+    );
+    assert_conserved(&w, "stream 10.6 L/s");
+}
+
 /// **Conveyance grows with depth.** Four times the discharge on the same reach must deepen
 /// the stream by clearly less than four times: in any law where the flowing section carries
 /// more per unit depth as it deepens, Q ∝ h^m with m > 1 and depth grows as 4^(1/m) (Manning
