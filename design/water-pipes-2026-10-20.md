@@ -91,6 +91,21 @@ when there is nothing to move), so **a column moving no water has quiet faces**:
 rest rule (no transfer for `rest_substeps`) is "volume and face flow quiet". Faces between two
 sleepers are reset to 0, which they already were.
 
+**LAKE-SLEEP (2026-10-21).** That rule left the terrarium's lakes awake: the creek's water
+crosses the whole lake to its floor drain, so every lake column moves 1e-6..1e-5 cells a
+substep over faces micrometres out of level (wide world, seed 1, 15 sim min: median face
+difference 3e-5 cells, median speed 0.3 mm/s; evaporation and the lake drain uniform to 1e-8;
+~6 % of wet column-substeps asleep). Now a face within `water_sleep.still_head_cells` (1e-4)
+and `still_speed_m_per_s` (1 mm/s) is **still**: its water moves but marks nothing, so a
+column with only still faces rests; a sleeper wakes only past `wake_factor` (2) times those.
+Asleep sky-open columns joined under water form **pools** that share every change reaching
+them (`pool_wake_cells` 0.01: a member off its pool's mean by more wakes and keeps it; so does
+one drawn to its retention and held film, or one standing off a neighbour outside the pool
+over a conducting face, so a pool risen over a dry sill spills). A sleeper the exchange does
+not look at takes no part in the pipes. Result there: 78 % asleep, the lake's face
+differences as awake; the water step about a sixth faster than awake (loaded desktop). The
+sleep switch stays off by default. All four knobs at zero: the rule above.
+
 ## Caves keep the local exchange; where they meet
 
 Water under a roof (any row below a column's sky floor) keeps the head-driven local exchange
