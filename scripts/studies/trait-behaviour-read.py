@@ -56,10 +56,12 @@ def opt(r, k):
     return float(r[k]) if r.get(k) not in (None, '') else None
 
 
-ARMS = sorted((d.name for d in (J / 'continuation').iterdir() if d.is_dir()), key=lambda a: (a != 'off', a))
+ARMS = sorted((d.name for d in (J / 'continuation').iterdir() if d.is_dir() and not d.name.startswith('.')),
+              key=lambda a: (a != 'off', a))
 bodies = {}
 for arm in ARMS:
-    for sd in sorted((J / 'continuation' / arm).iterdir()):
+    # Skip labd's leftover .lab-fetch-* temp folders.
+    for sd in sorted(d for d in (J / 'continuation' / arm).iterdir() if not d.name.startswith('.')):
         for r in csv.DictReader(open(sd / 'vitals' / 'life.csv')):
             try:
                 awake = float(r['awake_body_s'] or 0)

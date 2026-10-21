@@ -196,3 +196,22 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
       Lanternjaw (n ≈ 35) and loftstrider (16) are too few to tell. The hounds never moved.
     - Bold mostly moves threat responses (flight distances, hunt tactics), which a quiet 2 h
       world barely exercises.
+- Everyday measures (TEMPER-VIS 290fc789; job 1020-182106-temperament-vis-3ccc: arms off, on40
+  and on80, 8 seeds × 2 h, read 2026-10-21). life.csv now has `kin_m` (mean distance to the
+  nearest living kin while awake), `flee_start_m` (mean threat distance at each flight or
+  hunker onset) and `flee_onsets`. The ±80% arm is a reference only (call 7 closed at ±40%).
+  - Social shows at ±40% in the herding species. Social frondgrazers stay nearer kin (ρ −0.24
+    vs −0.08 off; −0.23 at ±80%) and flee less (−0.28 vs 0.00; −0.46 at ±80%). The other
+    species show no clear kin-distance effect: most don't herd, and loftstrider (16, one
+    family) is too few to tell.
+  - Bold doesn't show in flight distance in ordinary life, even at ±80%. Frondgrazer onsets
+    (66–76 bodies) average 4.8–5.5 m in every arm, with ρ −0.05 off, −0.04 at ±40%, −0.16 at
+    ±80% (n.s.). The configured thresholds are 4 m (flight) and 2.5 m (hunker), so onsets
+    mostly fall beyond them, plausibly because the herd bolts together when one bolts.
+    Capgnawers and littershredders flee at about 1–1.6 m, from rules the flight-distance dial
+    doesn't set. Seedporters had 3–4 onsets in all. The staged clip (34c953d4) shows the dial
+    plainly, 4.5 m vs 11 m, because a lone animal watches the hound walk in from afar.
+  - Restless is faint at ±40% and clear at ±80% in snails (moving share ρ +0.06 / +0.22 vs
+    −0.02 off; metres per awake minute +0.12 / +0.28 vs +0.08). Bellwings and capgnawers move a
+    little at ±80% only.
+  - Cost: the readout runs 0.11–0.15 ms a tick, against 0.09–0.10 before `kin_m`.
