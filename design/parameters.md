@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (390 rows)
+**`world.*`** (406 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -34,6 +34,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.reentry_m3_per_s` | 0.0 | m3/s | [0, inf) |  | C | tuned | closed budget: the stream returned at the spring cell |
 | `world.reentry_floor_head_m` | 0.0 | m above y=0 | [0, inf) |  | - | structural | water table at which the aquifer-fed stream stops |
 | `world.lake_drain_m2_per_s` | 0.0 | m3/s per m of head | [0, inf) |  | C | derived | lake floor joined to the aquifer: flow = k * (lake - table) |
+| `world.core.seep_per_pump` | 2.0 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (a 2 h season draws ~0.25 m off the wide world's table at 2) | the Core: groundwater seeping from the aquifer into its reservoir; in a dry season, the season's draw on the water table |
+| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded here); the storms' buffer |
+| `world.core.reservoir_cap_s` | 21600.0 | s of base flow | [0, inf) | 7200–43200 | C | budget:CORE-SEASON (set point + a 2 h season's seep at 2x with room) | the Core: the reservoir's capacity; the seep stops here |
+| `world.core.surge_per_pump` | 1.5 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (returns a season's store in ~1 h) | the Core: the return surge added outside a season while the reservoir stands over its set point |
+| `world.core.surge_band_s` | 300.0 | s of base flow | (0, inf) |  | N | numerics | the Core: the surge is full this far over the set point, in proportion below |
+| `world.core.dry_pump_share` | 0.0 | fraction of the wet flow | [0, inf) | 0–0.3 | C | decision (Wrysk: 'stream could maybe trickle but doesn't have to') | the Core: the pump inside a dry season (0: the spring stops; a trickle above) |
 | `world.spring_offset_fraction` | 0.125 | fraction of the ring | [0, 1] | 0.05–0.5 | - | design | where the spring stands, along the ring from the lowest ground |
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
@@ -68,7 +74,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_season_every_days` | 5.0 | world days | [0, inf) | 3–20 | C | model:meadow §11.6 | one dry season starts every this many world days (0: none) |
 | `world.climate.dry_season_len_days` | 1.0 | world days | [0, inf) | 0.25–2 | C | model:meadow §11.6 | how long a dry season lasts (0: none) |
 | `world.climate.dry_season_phase_days` | 5.0 | world days | [0, inf) |  | - | decision | world days from the founding to the first season |
-| `world.climate.dry_season_rain` | 0.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture | the natural rain hazards' multiplier inside a season (0: no natural rain) |
+| `world.climate.dry_season_rain` | 1.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season) | the natural rain hazards' multiplier inside a season (0: no natural rain) |
+| `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
+| `world.climate.dry_season_warm_min` | 30.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -83,7 +91,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.strike_max_s` | 60.0 | s | [0, inf] |  | - | visual | longest lightning interval (visual only) |
 | `world.climate.storm_stream_gain` | 4.0 | x stream flow | [0, inf] |  | C | decision | stream swell at a downpour's peak (0: off) |
 | `world.climate.cc_per_c` | 0.07 | per degC | [0, inf) | 0.05–0.09 | - | physical | Clausius-Clapeyron: what the air holds grows by this fraction per degC |
-| `world.climate.rh_max` | 1.5 | RH | (0, inf) | 1.1–2 | D | tuned:WX1 | relative humidity never passes this outside a dry season: reaching it starts a forced downpour |
+| `world.climate.rh_max` | 1.5 | RH | (0, inf) | 1.1–2 | D | tuned:WX1 | relative humidity never passes this: reaching it starts a forced downpour (the whole sky's RH under the cloud stage: a far safety valve there) |
 | `world.climate.evaporation_rh_span` | 0.4 | RH | (0, inf) | 0.2–0.8 | - | design | evaporation scales with max(0, 1 - RH) / this: the configured rate at RH 1 - span |
 | `world.climate.stream_floor_rh` | 0.5 | RH | [0, inf) | 0.3–0.7 | - | tuned:WX1b | the atmosphere-fed stream draws only while the sky stands above this RH |
 | `world.climate.swell_rise_s` | 45.0 | s | (0, inf) | 15–120 log | - | decision (Wrysk) | the stream swell rises toward its target over this while it rains |
@@ -95,6 +103,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.cloud_floor_drizzle` | 0.6 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a drizzle falls from (visual only) |
 | `world.climate.cloud_floor_shower` | 0.75 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a shower falls from (visual only) |
 | `world.climate.cloud_floor_downpour` | 0.9 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a downpour falls from (visual only) |
+| `world.climate.cloud_condense_min` | 1.0 | min of nature | [0, inf] | 0.25–5 log | - | physical (saturation adjustment: seconds to minutes) | cloud stage: vapour past saturation condenses into the cloud store over this |
+| `world.climate.cloud_evaporate_min` | 2.0 | min of nature | [0, inf] | 0.5–10 log | - | physical (saturation adjustment) | cloud stage: cloud evaporates into an unsaturated sky over this (the burn-off) |
+| `world.climate.cloud_rain_min` | 16.666666666666668 | min of nature | [0, inf] | 5–60 log | C | physical (Kessler 1969: k = 1e-3 /s) | cloud stage: cloud over the threshold rains out over this (autoconversion) |
+| `world.climate.cloud_rain_threshold` | 0.025 | fraction of what the air holds at the mean | [0, inf) | 0–0.1 | C | physical (Kessler 1969: 0.5 g/kg against ~20 g/kg saturation) | cloud stage: cloud under this does not rain |
+| `world.climate.cloud_full_share` | 0.15 | fraction of what the air holds at the mean | (0, inf) | 0.05–0.3 | - | visual | cloud stage: the drawn cover is full at this much cloud (visual only) |
+| `world.climate.cloud_drizzle_r0` | 0.01 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as drizzle at this rate (stops under half) |
+| `world.climate.cloud_shower_r0` | 0.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a shower at this rate |
+| `world.climate.cloud_downpour_r0` | 1.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a downpour at this rate |
 | `world.climate.opening_min_s` | 60.0 | s | [0, inf] |  | N | preset | the host's opening rain falls at least this long |
 | `world.rock_founding.residual_fill` | 0.2 | fraction of pore capacity | [0, 1] | 0.2–0.5 | - | placeholder | the fill rock is founded at far from the table, the rain and the spring (default rock's wilting point) |
 | `world.rock_founding.fringe_m` | 0.5 | m | [0, inf) | 0.125–2 | - | placeholder | e-folding height of the founding's capillary fringe over the water table (0: none) |

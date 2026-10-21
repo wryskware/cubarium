@@ -98,7 +98,7 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::{Config, Pipes, WaterSleep};
+pub use config::{Config, Core, Pipes, WaterSleep};
 pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};

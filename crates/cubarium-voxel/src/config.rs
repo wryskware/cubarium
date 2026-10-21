@@ -100,6 +100,9 @@ pub struct Config {
     /// while the lake stands higher and up while the table does. Zero, the default, is no
     /// drain.
     pub lake_drain_m2_per_s: f64,
+    /// **The Core** (CORE-SEASON): `[world.core]`, the reservoir and pump between the
+    /// aquifer and an aquifer-fed spring.
+    pub core: Core,
     /// Largest change in one cell's `free` fraction that a single equalization substep
     /// may apply, so a filling region can be watched travelling. Zero (the default)
     /// disables the cap and a region settles to its level in one substep.
@@ -219,8 +222,10 @@ pub struct Pipes {
     /// The **flux-centring weight** θ of de Almeida et al. 2012 (*Water Resour. Res.* 48,
     /// W05528): the momentum a face carries in is `θ q + (1 − θ)` times the mean of the two
     /// faces in line with it, a little numerical diffusion that damps the scheme's own
-    /// checkerboard in deep, nearly frictionless water. 1 is Bates et al.'s unmodified rule;
-    /// 0.9 is inside de Almeida's stable 0.7–1 and keeps the solution all but unchanged.
+    /// checkerboard in deep, nearly frictionless water. 1 (the default) is Bates et al.'s
+    /// unmodified rule: below it, a face whose in-line neighbours carry nothing (a sill, a
+    /// stream's first face, the second of two outlets) is held back, and [`Pipes::damping_per_s`]
+    /// already settles the checkerboard.
     pub theta: f64,
     /// The largest **Froude number** a face may carry, `|q| <= froude_max · h sqrt(g h)`; zero
     /// is no cap. A cap at 1 would hold every face to critical flow, as a weir does; off, a
@@ -250,6 +255,61 @@ impl Default for Pipes {
             froude_max: 0.0,
             damping_per_s: 1.0,
             spring_pool_columns: 9,
+        }
+    }
+}
+
+/// **The Core** (CORE-SEASON, Wrysk 2026-10-19; lore: `design/colony-sim-roadmap-2026-10-19.md`
+/// §8): the progenitor machine that pumps the spring. "core pumps from its reservoir.. ground
+/// water always flowing into it. the pump shuts down during maintenance or it's self repair
+/// cycle". The dry season ([`crate::weather::Climate::dry_season`]) is that maintenance.
+///
+/// It stands between the aquifer and an **aquifer-fed** stream
+/// ([`Config::reentry_from_aquifer`]): groundwater seeps from the aquifer into a lumped
+/// reservoir ([`crate::World::reservoir_m3`]) and the pump lifts the stream out of it.
+/// - **Wet season:** the pump runs at today's flow, [`Config::reentry_m3_per_s`] swollen by
+///   the storm, and the seep refills the reservoir up to its set point, so the stream is the
+///   one the spring always had. Above the set point (the season's store coming back) the pump
+///   adds the return surge.
+/// - **Dry season:** the pump runs at `dry_pump_share` of its flow (none by default); the
+///   seep keeps running, up to the reservoir's capacity, and that is the season's draw on the
+///   water table (the lake stands on it).
+///
+/// Every rate and volume is in units of the stream's base flow, so one table fits every
+/// preset. Off (or a sky-fed or zero stream) is the stream exactly as before. Booked as
+/// [`crate::Ledger::core_seep`] and [`crate::Ledger::core_pumped`]: internal to the in-world
+/// stores, so the closed identity is untouched and the reservoir has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Core {
+    /// The switch.
+    pub enabled: bool,
+    /// The seep from the aquifer, in multiples of the base flow.
+    pub seep_per_pump: f64,
+    /// The reservoir's set point, seconds of base flow: the wet season's seep tops it up to
+    /// here (the reservoir is founded empty and fills at the seep rate). The storms' buffer.
+    pub reservoir_set_s: f64,
+    /// The reservoir's capacity, seconds of base flow: the seep stops here.
+    pub reservoir_cap_s: f64,
+    /// The return surge, in multiples of the base flow, added to the pump outside a season
+    /// while the reservoir stands over its set point (full over `surge_band_s` of base flow
+    /// above it, in proportion below that).
+    pub surge_per_pump: f64,
+    pub surge_band_s: f64,
+    /// The pump inside a dry season, a share of its wet-season flow (0: the spring stops).
+    pub dry_pump_share: f64,
+}
+
+impl Default for Core {
+    fn default() -> Core {
+        Core {
+            enabled: true,
+            seep_per_pump: 2.0,
+            reservoir_set_s: 1800.0,
+            reservoir_cap_s: 21600.0,
+            surge_per_pump: 1.5,
+            surge_band_s: 300.0,
+            dry_pump_share: 0.0,
         }
     }
 }
@@ -291,6 +351,7 @@ impl Default for Config {
             reentry_from_aquifer: false,
             reentry_floor_head_m: 0.0,
             lake_drain_m2_per_s: 0.0,
+            core: Core::default(),
             free_transfer_cap: 0.0,
             free_flow_deadband: 1e-6,
             film_retention_rock_m: 0.002,

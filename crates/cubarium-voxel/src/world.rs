@@ -169,8 +169,14 @@ pub struct VoxelView<'a> {
     pub ledger: &'a Ledger,
     /// Aquifer store in cubic metres.
     pub aquifer_m3: f64,
-    /// The lumped atmosphere store in cubic metres; zero under the open budget.
+    /// The lumped atmosphere store in cubic metres; zero under the open budget. The
+    /// **vapour**: the cloud stage keeps condensed water apart, in `cloud_m3`.
     pub atmosphere_m3: f64,
+    /// The cloud store (CORE-SEASON), cubic metres: water aloft past saturation.
+    pub cloud_m3: f64,
+    /// The Core's reservoir (CORE-SEASON), cubic metres: groundwater the spring's pump
+    /// draws on. An in-world store, in [`VoxelView::stored_m3`].
+    pub reservoir_m3: f64,
     /// Whether the named outlet is exporting.
     pub outlet_open: bool,
     /// The outlet cell `(x, y, z)`, if the world names one.
@@ -245,6 +251,8 @@ impl<'a> VoxelView<'a> {
             ledger,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             outlet_open: false,
             outlet: None,
             spring: None,
@@ -885,7 +893,7 @@ impl<'a> VoxelView<'a> {
     /// under either budget; [`VoxelView::total_water_m3`] adds it.
     pub fn stored_m3(&self) -> f64 {
         let v = self.config.voxel_volume();
-        let mut total = self.aquifer_m3;
+        let mut total = self.aquifer_m3 + self.reservoir_m3;
         for (i, m) in self.material.iter().enumerate() {
             total += self.free[i] * v * if m.is_solid() { 0.0 } else { 1.0 };
         }
@@ -895,9 +903,10 @@ impl<'a> VoxelView<'a> {
         total
     }
 
-    /// Every store the world owns: [`VoxelView::stored_m3`] plus the atmosphere.
+    /// Every store the world owns: [`VoxelView::stored_m3`] plus the atmosphere (vapour and
+    /// cloud).
     pub fn total_water_m3(&self) -> f64 {
-        self.stored_m3() + self.atmosphere_m3
+        self.stored_m3() + self.atmosphere_m3 + self.cloud_m3
     }
 
     /// The in-world conservation residual, `stored - expected`. Zero to floating-point
@@ -909,7 +918,17 @@ impl<'a> VoxelView<'a> {
     /// The atmosphere's own residual, `atmosphere - expected`. Zero under either budget:
     /// an open-budget world never deposits and never draws.
     pub fn atmosphere_residual(&self) -> f64 {
-        self.atmosphere_m3 - self.ledger.expected_atmosphere()
+        self.atmosphere_m3 + self.cloud_m3 - self.ledger.expected_atmosphere()
+    }
+
+    /// The cloud store's own residual, `cloud - expected` (CORE-SEASON).
+    pub fn cloud_residual(&self) -> f64 {
+        self.cloud_m3 - self.ledger.expected_cloud()
+    }
+
+    /// The Core reservoir's own residual, `reservoir - expected` (CORE-SEASON).
+    pub fn reservoir_residual(&self) -> f64 {
+        self.reservoir_m3 - self.ledger.expected_reservoir()
     }
 
     /// Both residuals at once — the one number a closed-budget run asserts on. Not a sum
@@ -1010,6 +1029,15 @@ pub struct World {
     /// open budget. Route C will give the water in here a place to be; route B only
     /// counts it.
     pub(crate) atmosphere_m3: f64,
+    /// **The cloud store** (CORE-SEASON, Wrysk 2026-10-19: "wouldnt normally that extra
+    /// humidity become clouds"): water aloft past saturation, lumped like the vapour in
+    /// `atmosphere_m3`. Condensed from it, evaporated back into it as the air warms, rained
+    /// out by its thickness ([`crate::weather`]). Zero with the stage off.
+    pub(crate) cloud_m3: f64,
+    /// **The Core's reservoir** (CORE-SEASON): groundwater seeping in from the aquifer, which
+    /// the Core's pump lifts to the spring ([`Config::core`], [`crate::water::reentry`]).
+    /// Zero with no Core.
+    pub(crate) reservoir_m3: f64,
     /// The weather: the day clock's sun, the temperature, the rain event now falling, the
     /// dry gap, fog, lightning and the counts ([`crate::weather`]). Drawn from the
     /// world's own seed, so the weather is a property of the world.
@@ -1036,7 +1064,7 @@ pub struct World {
     #[serde(default)]
     pub(crate) lake_datum_y: Option<u32>,
     /// **The surface water's face discharges** (PIPES, [`crate::water::PipeFlow`]): what the
-    /// virtual pipes keep from substep to substep. State, saved (schema 26).
+    /// virtual pipes keep from substep to substep. State, saved (schema 27).
     pub(crate) pipe_flow: crate::water::PipeFlow,
     /// The spring's delivery so far this tick, m³ (PIPES: it is delivered every substep and
     /// read once, at the tick's end, as the stream's rate). Zero between ticks.
@@ -1438,6 +1466,8 @@ impl World {
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
             tick: 0,
@@ -1511,6 +1541,8 @@ impl World {
             soil,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
             tick: 0,
@@ -1627,6 +1659,16 @@ impl World {
         self.atmosphere_m3
     }
 
+    /// The cloud store in cubic metres (CORE-SEASON).
+    pub fn cloud_m3(&self) -> f64 {
+        self.cloud_m3
+    }
+
+    /// The Core's reservoir in cubic metres (CORE-SEASON).
+    pub fn reservoir_m3(&self) -> f64 {
+        self.reservoir_m3
+    }
+
     pub fn aquifer_head_m(&self) -> f64 {
         self.config.aquifer_head_m(self.aquifer_m3)
     }
@@ -1643,6 +1685,8 @@ impl World {
             ledger: &self.ledger,
             aquifer_m3: self.aquifer_m3,
             atmosphere_m3: self.atmosphere_m3,
+            cloud_m3: self.cloud_m3,
+            reservoir_m3: self.reservoir_m3,
             outlet_open: self.outlet_open,
             outlet: self.outlet_cell,
             spring: self.spring_cell,
