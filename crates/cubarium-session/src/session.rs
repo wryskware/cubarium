@@ -2405,3 +2405,7 @@ mod watch_session_tests {
         assert_eq!(q["stock_now"]["vaulttree"]["organic"], 6.0);
     }
 }
+
+#[cfg(test)]
+#[path = "watch_reset_tests.rs"]
+mod watch_reset_tests;
