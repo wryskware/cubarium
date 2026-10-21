@@ -86,6 +86,9 @@ impl Flora {
             return Err("not a support face (solid with open air over it)".into());
         }
         let gates = self.view().establishment_gates(&view, site, species);
+        if !gates.ground_ok {
+            return Err("built ground cannot hold a plant".into());
+        }
         if !(gates.soil_voxels > 0 || gates.pore_ok) {
             return Err(format!("no soil under it for a {}", species.name()));
         }
