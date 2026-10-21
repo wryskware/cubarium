@@ -398,6 +398,12 @@ fn rows() -> Vec<Row> {
         r("flora.light_extinction_k", "dimensionless", nonneg,
             "k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer")
             .search(0.3, 0.9).grade("A").prov("literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7)"),
+        r("flora.transpiration_vpd_ref", "share of the air's capacity at the mean temperature", nonneg,
+            "VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full)")
+            .search(0.1, 0.6).grade("C").prov("literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C)"),
+        r("flora.transpiration_vpd_floor", "fraction of full transpiration", fraction,
+            "VPD-TRANSPIRE: transpiration left in saturated air (cuticle and leaf warming)")
+            .search(0.0, 0.2).grade("C").prov("literature: g_min a few % of g_max, Duursma et al. 2019"),
         r("flora.decomposition", "/s", nonneg, "k_d: litter decomposition").evolve().log().grade("B"),
         r("flora.litter_fragment_boost", "fraction", nonneg, "extra local microbial decay after shredder feeding"),
         r("flora.litter_fragment_radius_m", "m", nonneg, "radius of shredder fragmentation"),

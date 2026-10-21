@@ -538,6 +538,8 @@ pub(crate) fn drink_wants(
     let m = Material::Soil;
     let (wp, cap) = (mats.wilting_point(m), mats.pore_capacity(m));
     let volume = view.config.voxel_volume();
+    // The air's cut on every demand (VPD-TRANSPIRE); the stock's `μ` stays the soil's.
+    let air = config.transpiration_scale_of(view);
     let acc = &field.access;
     let mut k = 0usize;
     for cell in &field.cells {
@@ -566,7 +568,7 @@ pub(crate) fn drink_wants(
             {
                 read.moisture = 0.0;
             }
-            let demand = (sc.transpiration_m3_per_s * s.foliage * read.moisture * dt).max(0.0);
+            let demand = (sc.transpiration_m3_per_s * s.foliage * read.moisture * air * dt).max(0.0);
             if demand > 0.0 && stock > 0.0 {
                 for &(v, w) in entries {
                     let d = w * (view.pore(v as usize) - wp).max(0.0) * cap * volume;

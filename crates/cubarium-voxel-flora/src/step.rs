@@ -1847,6 +1847,8 @@ fn drink_read(
     roots.sync(view, &flora.config, &flora.stands[range.clone()]);
     let first = range.start;
     out.clear();
+    // The air's cut on every demand (VPD-TRANSPIRE): `μ` and the income stay the soil's.
+    let air = flora.config.transpiration_scale_of(view);
     let nb = view.config.cells().div_ceil(DRINK_BAND);
     bands.resize_with(nb, Vec::new);
     for b in bands.iter_mut() {
@@ -1888,7 +1890,7 @@ fn drink_read(
             saturated as f64 / root.cells.len() as f64
         };
         out.push(d);
-        let demand = (sc.transpiration_m3_per_s * stand.foliage * d.moisture * dt).max(0.0);
+        let demand = (sc.transpiration_m3_per_s * stand.foliage * d.moisture * air * dt).max(0.0);
         share_over_box(demand, &root.cells, drinkable, |v, share| {
             bands[v / DRINK_BAND].push((v as u32, i as u32, share));
         });
@@ -5673,8 +5675,9 @@ mod tests {
                     out[i].moisture = 0.0;
                 }
                 out[i].saturated = saturated_fraction(&view, &box_, sc);
-                let demand =
-                    (sc.transpiration_m3_per_s * stand.foliage * out[i].moisture * DT).max(0.0);
+                let air = flora.config.transpiration_scale_of(&view);
+                let demand = (sc.transpiration_m3_per_s * stand.foliage * out[i].moisture * air * DT)
+                    .max(0.0);
                 if demand <= 0.0 || box_.is_empty() {
                     continue;
                 }
