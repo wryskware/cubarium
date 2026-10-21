@@ -2886,3 +2886,31 @@ impl Flora {
         n
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Cover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "vines"), &self.vines);
+        r.vec(&child(p, "faces"), &self.faces);
+        r.vec(&child(p, "contest_queue"), &self.contest_queue);
+        self.rt.heap_bytes(r, &child(p, "rt"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Runtime {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "extra"), &self.extra);
+        r.vec(&child(p, "aux"), &self.aux);
+        r.vec(&child(p, "dirty"), &self.dirty);
+        r.vec(&child(p, "nbuf"), &self.nbuf);
+        self.wall_columns.heap_bytes(r, &child(p, "wall_columns"));
+        self.wall_cells.heap_bytes(r, &child(p, "wall_cells"));
+        self.index.heap_bytes(r, &child(p, "index"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Face {});

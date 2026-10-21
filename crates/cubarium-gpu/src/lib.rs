@@ -15,11 +15,14 @@ pub mod cord;
 mod cord_tests;
 #[forbid(unsafe_code)]
 pub mod figures;
+pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod figures_order_tests;
 #[forbid(unsafe_code)]
 pub mod palette;
+#[forbid(unsafe_code)]
+pub mod particles;
 pub mod pipeline_cache;
 #[forbid(unsafe_code)]
 pub mod plants;

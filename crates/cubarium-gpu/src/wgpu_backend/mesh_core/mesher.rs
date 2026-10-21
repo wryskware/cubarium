@@ -857,3 +857,10 @@ mod tests {
         assert!(s.reload(&cells, Some(&[([16, 2, 16], [1, 1, 1])])).is_empty());
     }
 }
+
+impl Solid {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.cells"), &self.cells);
+    }
+}

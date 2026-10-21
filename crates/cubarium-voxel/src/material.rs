@@ -303,3 +303,5 @@ mod tests {
         );
     }
 }
+
+crate::heap_struct!(Material {});

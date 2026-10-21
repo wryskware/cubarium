@@ -97,6 +97,8 @@ pub struct VoxelRenderer {
     curving: bool,
     curve_gain: Vec<f32>,
     emit_cells: Vec<EmitCell>,
+    /// The admitted, retiring and pending particle emitters ([`VoxelRenderer::set_particles`]).
+    particles: super::render_core::particles::ParticleBook,
     emit_scratch: Vec<[u32; 4]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
@@ -293,6 +295,29 @@ impl VoxelRenderer {
                 self.version += 1;
             }
         }
+    }
+
+    /// This frame's particle packet (RENDER-FX-PLAN §3): the complete emitter set, sorted by id,
+    /// and every path it references. The free camera's render core draws them; the walk never
+    /// does. An emitter left out retires (its births stop, its particles finish their life).
+    pub fn set_particles(&mut self, packet: &crate::particles::Packet) {
+        self.particles.take(packet);
+    }
+
+    /// Bumps when a drawn particle can have moved; idle when none are live.
+    pub fn particle_revision(&self) -> u64 {
+        self.particles.revision()
+    }
+
+    /// The particles' knobs (`[particles]`): the budget from the next packet on, the drawing
+    /// from the next frame.
+    pub fn set_particle_look(&mut self, look: super::render_core::particles::ParticleLook) {
+        self.particles.set_look(look);
+    }
+
+    /// The particle state the render core draws from.
+    pub fn particle_book(&self) -> &super::render_core::particles::ParticleBook {
+        &self.particles
     }
 
     /// Turn the picture round the ring by `x` raster columns: what was drawn at column `x`
@@ -1007,6 +1032,7 @@ impl VoxelRenderer {
             curving: false,
             curve_gain: vec![],
             emit_cells: vec![],
+            particles: Default::default(),
             emit_scratch: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
@@ -1864,3 +1890,115 @@ impl VoxelRenderer {
 #[cfg(test)]
 #[path = "voxel_sky_planes_upload_tests.rs"]
 mod sky_planes_upload_tests;
+
+impl VoxelRenderer {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.world"), &self.world);
+        crate::memory::vec(
+            visit,
+            &format!("{path}.plant_recorded"),
+            &self.plant_recorded,
+        );
+        crate::memory::vec(visit, &format!("{path}.walk"), &self.walk);
+        crate::memory::vec(visit, &format!("{path}.staging"), &self.staging);
+        crate::memory::vec(visit, &format!("{path}.carried"), &self.carried);
+        crate::memory::vec(visit, &format!("{path}.frame_uploads"), &self.frame_uploads);
+        crate::memory::vec(visit, &format!("{path}.pose_tables"), &self.pose_tables);
+        crate::memory::vec(
+            visit,
+            &format!("{path}.emit_curve_tables"),
+            &self.emit_curve_tables,
+        );
+        crate::memory::vec(visit, &format!("{path}.curve_gain"), &self.curve_gain);
+        crate::memory::vec(visit, &format!("{path}.emit_cells"), &self.emit_cells);
+        crate::memory::vec(visit, &format!("{path}.emit_scratch"), &self.emit_scratch);
+        crate::memory::vec(visit, &format!("{path}.emit_buffers"), &self.emit_buffers);
+        crate::memory::vec(visit, &format!("{path}.emit_written"), &self.emit_written);
+        crate::memory::vec(visit, &format!("{path}.world_groups"), &self.world_groups);
+        crate::memory::deque(
+            visit,
+            &format!("{path}.present_frames"),
+            &self.present_frames,
+        );
+        crate::memory::map(
+            visit,
+            &format!("{path}.present.payload_lower_bound"),
+            &self.present,
+        );
+        self.ring.cpu_heap_bytes(&format!("{path}.ring"), visit);
+        self.slow.cpu_heap_bytes(&format!("{path}.slow"), visit);
+        self.owed.cpu_heap_bytes(&format!("{path}.owed"), visit);
+        self.uploads
+            .cpu_heap_bytes(&format!("{path}.uploads"), visit);
+        self.figures
+            .cpu_heap_bytes(&format!("{path}.figures"), visit);
+        for stage in &self.staging {
+            stage.cpu_heap_bytes(&format!("{path}.staging.items"), visit);
+        }
+        for c in &self.carried {
+            c.cpu_heap_bytes(&format!("{path}.carried.items"), visit);
+        }
+        if let Some(p) = &self.plants {
+            p.cpu_heap_bytes(&format!("{path}.plants"), visit);
+        }
+        crate::memory::vec(
+            visit,
+            &format!("{path}.figure_frame.figures"),
+            &self.figure_frame.figures,
+        );
+        crate::memory::vec(
+            visit,
+            &format!("{path}.figure_frame.palette"),
+            &self.figure_frame.palette,
+        );
+        crate::memory::vec(
+            visit,
+            &format!("{path}.figure_frame.bones"),
+            &self.figure_frame.bones,
+        );
+    }
+}
+
+impl Staging {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.voxels"), &self.voxels);
+        crate::memory::vec(visit, &format!("{path}.roof"), &self.roof);
+        crate::memory::vec(visit, &format!("{path}.styles"), &self.styles);
+        crate::memory::vec(visit, &format!("{path}.glyphs"), &self.glyphs);
+        crate::memory::vec(visit, &format!("{path}.sky"), &self.sky);
+        crate::memory::vec(visit, &format!("{path}.canopy"), &self.canopy);
+        crate::memory::vec(visit, &format!("{path}.glow"), &self.glow);
+    }
+}
+
+impl VoxelRenderer {
+    /// Driver-owned mapped upload buffers, separate from observable Rust heap.
+    pub fn mapped_upload_bytes(&self) -> u64 {
+        self.uploads.mapped_upload_bytes()
+    }
+
+    /// Observable base textures and buffers, including mapped uploads. This is a
+    /// lower bound on device storage: geometry passes, bloom, driver alignment,
+    /// pipelines and acceleration structures are excluded, never silently estimated.
+    pub fn device_storage_lower_bound(&self) -> u64 {
+        let textures = self.world.iter().chain([
+            &self.raster,
+            &self.backdrop,
+            &self.dummy_colour,
+            &self.dummy_depth,
+        ]);
+        let texture_bytes: u64 = textures.map(|p| {
+            let t = &p.texture;
+            let (bw, bh) = t.format().block_dimensions();
+            u64::from(t.width().div_ceil(bw))
+                * u64::from(t.height().div_ceil(bh))
+                * u64::from(t.depth_or_array_layers())
+                * u64::from(t.format().block_copy_size(None).unwrap_or(0))
+        }).sum();
+        texture_bytes + self.uniforms.size()
+            + self.emit_buffers.iter().map(wgpu::Buffer::size).sum::<u64>()
+            + self.mapped_upload_bytes()
+    }
+}

@@ -28,6 +28,7 @@ fn asleep_ok() -> WaterSleep {
         enabled: true,
         eps: EPS,
         rest_substeps: REST,
+        ..WaterSleep::default()
     }
 }
 

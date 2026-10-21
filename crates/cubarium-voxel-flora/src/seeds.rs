@@ -3138,3 +3138,13 @@ mod tests {
         );
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AttemptTrace {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.sites.heap_bytes(r, &child(p, "sites"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Attempts {});

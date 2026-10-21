@@ -2399,3 +2399,65 @@ mod action_reach_tests {
         }
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Spec {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "palette"), &self.palette);
+        r.vec(&child(path, "clips"), &self.clips);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for FigureModels {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "models"), &self.models);
+        crate::memory::map(r, &child(path, "by_key.payload_lower_bound"), &self.by_key);
+        if r.shared(std::sync::Arc::as_ptr(&self.voxels)) {
+            r.vec(&child(path, "voxels"), &self.voxels);
+        }
+        for v in &self.models {
+            v.rig.heap_bytes(r, &child(path, "models.rig"));
+            r.vec(&child(path, "models.paints"), &v.paints);
+            r.vec(&child(path, "models.action_tracks"), &v.action_tracks);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for FigureTrack {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        crate::memory::map(r, &child(path, "live.payload_lower_bound"), &self.live);
+        for snap in [&self.prev, &self.cur].into_iter().flatten() {
+            r.vec(&child(path, "snap.specs"), &snap.specs);
+            for spec in &snap.specs {
+                spec.heap_bytes(r, &child(path, "snap.specs.items"));
+            }
+            crate::memory::map(
+                r,
+                &child(path, "snap.index.payload_lower_bound"),
+                &snap.index,
+            );
+        }
+        for live in self.live.values() {
+            live.last.heap_bytes(r, &child(path, "live.last"));
+            if let Some((_, palette, _)) = &live.swap {
+                r.vec(&child(path, "live.swap"), palette);
+            }
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for FigurePick {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "figures"), &self.figures);
+        if r.shared(std::sync::Arc::as_ptr(&self.voxels)) {
+            r.vec(&child(path, "voxels"), &self.voxels);
+        }
+    }
+}

@@ -944,6 +944,9 @@ fn sleep_params(c: &Config) -> cubarium_rules::water::sleep::SleepParams {
     cubarium_rules::water::sleep::SleepParams {
         eps: c.water_sleep.eps,
         rest_substeps: c.water_sleep.rest_substeps.max(1),
+        // Pools share over the pipes' sky-open stacks: without the pipes, none.
+        pool_wake: if c.pipes.enabled { c.water_sleep.pool_wake_cells } else { 0.0 },
+        edge_head: c.water_sleep.still_head_cells * c.water_sleep.wake_factor.max(1.0),
     }
 }
 
@@ -1725,6 +1728,31 @@ fn exchange_run(
                 state.update(&exec, grid, layout, free, masks, void, &sp);
             }
         });
+        // LAKE-SLEEP: the sleeping pools share what reached them since the last substep.
+        if pipes_on {
+            let retain = [w.config.film_retention_rock_m / w.config.voxel_m, w.config.film_retention_soil_m / w.config.voxel_m];
+            let hold = w.config.film_hold_m / w.config.voxel_m;
+            let World {
+                free,
+                wet,
+                void_runs,
+                water_sleep,
+                ..
+            } = w;
+            let ground = cubarium_rules::water::sleep::PoolGround {
+                sky: &void_runs.sky_floor,
+                void: &void_runs.mask,
+                soil: &void_runs.soil,
+                exchange: &p,
+                retain,
+                hold,
+            };
+            let threads = water_sleep.threads;
+            let state = &mut water_sleep.state;
+            let wet = wet.columns_mut().expect("water sets use column masks");
+            let d = with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp));
+            w.wet.adjust(d);
+        }
     }
 }
 
@@ -1774,6 +1802,9 @@ pub(crate) fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParam
         deadband: c.free_flow_deadband,
         hold: c.film_hold_m / c.voxel_m,
         q_stop: c.pipes.stop_m2_per_s,
+        still_head: c.water_sleep.still_head_cells,
+        still_speed: c.water_sleep.still_speed_m_per_s,
+        still_wake: c.water_sleep.wake_factor,
     }
 }
 
@@ -6167,3 +6198,37 @@ mod film_tests {
 #[cfg(test)]
 #[path = "pipes_testpass_tests.rs"]
 mod pipes_testpass_tests;
+
+#[cfg(test)]
+#[path = "lake_sleep_testpass_tests.rs"]
+mod lake_sleep_testpass_tests;
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for PipeFlow {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "x"), &self.x);
+        r.vec(&child(p, "z"), &self.z);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SeepSites {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+    }
+}
+
+impl crate::memory::HeapBytes for ExchangeScratch {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        r.record(p, self.bytes(), self.bytes());
+    }
+}
+impl crate::memory::HeapBytes for SleepCache {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        for (field, capacity, used) in self.state.heap_usage() {
+            r.record(&crate::memory::child(p, field), capacity, used);
+        }
+    }
+}

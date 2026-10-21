@@ -919,3 +919,35 @@ mod tests {
         assert!(leaving.iter().all(|&(at, _)| scale(t1 + FADE + 1e-3, at, true) == 0.0), "gone after the fade");
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for PlantTracker {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "cur"), &self.cur);
+        r.vec(&child(path, "prev"), &self.prev);
+        r.vec(&child(path, "now_bits"), &self.now_bits);
+        r.vec(&child(path, "was_bits"), &self.was_bits);
+        r.vec(&child(path, "plants"), &self.plants);
+        r.vec(&child(path, "slot_of"), &self.slot_of);
+        r.vec(&child(path, "scratch"), &self.scratch);
+        r.vec(&child(path, "held"), &self.held);
+        crate::memory::map(
+            r,
+            &child(path, "by_stand.payload_lower_bound"),
+            &self.by_stand,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "prev_plants.payload_lower_bound"),
+            &self.prev_plants,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "changes.payload_lower_bound"),
+            &self.changes,
+        );
+        r.vec(&child(path, "cache.cells"), &self.cache.cells);
+        r.vec(&child(path, "cache.plants"), &self.cache.plants);
+    }
+}

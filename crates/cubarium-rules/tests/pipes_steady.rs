@@ -20,6 +20,9 @@ fn bare() -> PipeParams {
         deadband: 0.0,
         hold: 0.0,
         q_stop: 0.0,
+        still_head: 0.0,
+        still_speed: 0.0,
+        still_wake: 0.0,
     }
 }
 

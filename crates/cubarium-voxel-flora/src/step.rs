@@ -6218,3 +6218,55 @@ mod seedling_reflush_tests;
 #[cfg(test)]
 #[path = "step_sky_record_tests.rs"]
 mod sky_record_tests;
+
+cubarium_voxel::heap_struct!(DrinkSlot {0});
+cubarium_voxel::heap_struct!(DrinkPlan {0});
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "cell"), &self.cell);
+        r.vec(&child(p, "touched"), &self.touched);
+        r.vec(&child(p, "vine_wants"), &self.vine_wants);
+        r.vec(&child(p, "vine_box"), &self.vine_box);
+        r.vec(&child(p, "vine_drinkable"), &self.vine_drinkable);
+        r.vec(&child(p, "field_wants"), &self.field_wants);
+        r.vec(&child(p, "field_ids"), &self.field_ids);
+        r.vec(&child(p, "field_got"), &self.field_got);
+        r.vec(&child(p, "stand_ids"), &self.stand_ids);
+        r.vec(&child(p, "vine_ids"), &self.vine_ids);
+        r.vec(&child(p, "short"), &self.short);
+        r.vec(&child(p, "receipts"), &self.receipts);
+        r.vec(&child(p, "batch"), &self.batch);
+        r.vec(&child(p, "gave"), &self.gave);
+        self.chunks.heap_bytes(r, &child(p, "chunks"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkChunk {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "out"), &self.out);
+        r.vec(&child(p, "drinkable"), &self.drinkable);
+        self.bands.heap_bytes(r, &child(p, "bands"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootGeometry {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.boxes.heap_bytes(r, &child(p, "boxes"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootCoords {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+    }
+}

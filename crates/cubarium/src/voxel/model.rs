@@ -1597,3 +1597,11 @@ mod tests {
         }
     }
 }
+
+cubarium_voxel::heap_struct!(ModelCell {});
+cubarium_voxel::heap_struct!(StateInfo { name });
+cubarium_voxel::heap_struct!(PlantStep { variants, states });
+cubarium_voxel::heap_struct!(PlantModel { steps, states });
+cubarium_voxel::heap_struct!(AnimalBin { cells });
+cubarium_voxel::heap_struct!(AnimalModel { bins });
+cubarium_voxel::heap_struct!(ModelLibrary { plants, animals, specimens, rigs });

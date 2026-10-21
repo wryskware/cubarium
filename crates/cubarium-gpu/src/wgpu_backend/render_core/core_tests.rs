@@ -1383,6 +1383,10 @@ fn stream_looks_change_only_falling_water() {
     rig.no_errors();
 }
 
+// PARTICLE-CORE's own checks.
+mod particle_core;
+// PARTICLE-TESTS: independent checks of the particle core.
+mod particles;
 // RC-WATER's water (WATER-TESTS).
 mod water;
 

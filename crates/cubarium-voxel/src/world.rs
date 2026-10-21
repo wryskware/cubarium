@@ -1804,6 +1804,18 @@ impl World {
         self.water_sleep.state.stats
     }
 
+    /// The virtual pipes' face discharges, m²/s (PIPES): per column, across its face to the
+    /// `+x` neighbour and to the `+z` one, and each column's sky-open floor row (`height`:
+    /// none). Empty before the first exchange. A diagnostic for probes.
+    pub fn pipe_faces(&self) -> (&[f64], &[f64], &[u32]) {
+        (&self.pipe_flow.x, &self.pipe_flow.z, &self.void_runs.sky_floor)
+    }
+
+    /// Whether column `col`'s water is asleep (SLEEPING-WATER). A diagnostic.
+    pub fn water_column_asleep(&self, col: usize) -> bool {
+        self.water_sleep.state.is_asleep(col)
+    }
+
     /// A hash of the terrain alone: every cell's material, in index order, with the
     /// world's dimensions. Two worlds with the same terrain hash the same whatever their
     /// water, weather or tick; what a founding that must keep the picked terrain checks.
@@ -2331,3 +2343,51 @@ mod default_threads_tests {
 #[cfg(test)]
 #[path = "world_record_tests.rs"]
 mod record_tests;
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for World {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "material"), &self.material);
+        r.vec(&child(p, "free"), &self.free);
+        r.vec(&child(p, "lake_drain"), &self.lake_drain);
+        self.soil.heap_bytes(r, &child(p, "soil"));
+        self.pipe_flow.heap_bytes(r, &child(p, "pipe_flow"));
+        self.wet.heap_bytes(r, &child(p, "wet"));
+        self.void_runs.heap_bytes(r, &child(p, "void_runs"));
+        self.solid.heap_bytes(r, &child(p, "solid"));
+        self.sky_memo.heap_bytes(r, &child(p, "sky_memo"));
+        self.water_scratch.heap_bytes(r, &child(p, "water_scratch"));
+        self.water_sleep.heap_bytes(r, &child(p, "water_sleep"));
+        self.seep_sites.heap_bytes(r, &child(p, "seep_sites"));
+        self.solid_log.heap_bytes(r, &child(p, "solid_log"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for VoidRuns {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "offset"), &self.offset);
+        r.vec(&child(p, "runs"), &self.runs);
+        r.vec(&child(p, "mask"), &self.mask);
+        r.vec(&child(p, "soil"), &self.soil);
+        r.vec(&child(p, "sky_floor"), &self.sky_floor);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SolidColumns {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "bits"), &self.bits);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SkyMemo {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        self.slots.heap_bytes(r, &child(p, "slots"));
+    }
+}

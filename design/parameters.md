@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (447 rows)
+**`world.*`** (451 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -22,6 +22,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.film_hold_m` | 0.0005 | m | [0, inf) |  | C | placeholder | free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none) |
 | `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
+| `world.water_sleep.still_head_cells` | 0.0001 | cells of head | [0, inf) |  | N | numerics | sleeping water: a sky-open face whose surfaces differ by no more than this (and no faster than still_speed_m_per_s) is still; water across it neither keeps a column awake nor wakes a sleeper (0 with the speed 0: every flow stirs) |
+| `world.water_sleep.still_speed_m_per_s` | 0.001 | m/s | [0, inf) |  | N | numerics | sleeping water: the fastest depth-averaged flow a still face carries |
+| `world.water_sleep.wake_factor` | 2.0 | x the still thresholds | [1, inf) |  | N | numerics | sleeping water: how many times the still head and speed a face must pass to wake a sleeper (hysteresis) |
+| `world.water_sleep.pool_wake_cells` | 0.01 | cells of water | [0, 0.5] |  | N | numerics | sleeping water: asleep sky-open columns joined over submerged faces share every change as one pool; a member whose own change differs from the pool's mean by more than this wakes (0: no pools) |
 | `world.pipes.manning_rock` | 0.035 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is rock or bedrock |
 | `world.pipes.manning_soil` | 0.03 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is soil |
 | `world.pipes.cfl` | 0.7 | Courant number | (0, inf) |  | N | numerics | virtual pipes: the Courant number the hydraulic substep is split to, dt (|u| + sqrt(g h)) <= cfl * voxel_m |

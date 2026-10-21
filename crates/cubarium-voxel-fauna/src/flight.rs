@@ -1505,3 +1505,5 @@ impl OpenAir {
     }
 }
 
+
+crate::memory::owner!(OpenAir { vectors [comp] maps [] fields [] });

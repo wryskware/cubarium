@@ -2944,3 +2944,30 @@ mod tests {
 #[cfg(test)]
 #[path = "stand_dig_tests.rs"]
 mod dig_tests;
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Stands {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "grid"), &self.grid);
+        r.vec(&child(path, "stamped"), &self.stamped);
+        r.vec(&child(path, "styles"), &self.styles);
+        r.vec(&child(path, "model_styles"), &self.model_styles);
+        r.vec(&child(path, "model_tags"), &self.model_tags);
+        r.vec(&child(path, "owner"), &self.owner);
+        r.vec(&child(path, "emits"), &self.emits);
+        r.vec(&child(path, "film_drawn"), &self.film_drawn);
+        crate::memory::map(
+            r,
+            &child(path, "foliage.payload_lower_bound"),
+            &self.foliage,
+        );
+        self.inc.heap_bytes(r, &child(path, "inc"));
+        if let Some(v) = &self.cover_override {
+            r.vec(&child(path, "cover_override"), v);
+        }
+        if let Some(v) = &self.collect {
+            r.vec(&child(path, "collect"), v);
+        }
+    }
+}

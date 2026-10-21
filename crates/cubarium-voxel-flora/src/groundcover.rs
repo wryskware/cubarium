@@ -1550,3 +1550,58 @@ pub fn drawn_stand(config: &FloraConfig, cell: &FieldCell, stock: &CoverStock) -
     st.defence = stock.defence;
     st
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for GroundCover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "seeds"), &self.seeds);
+        self.cells.heap_bytes(r, &child(p, "cells"));
+        self.access.heap_bytes(r, &child(p, "access"));
+        self.show.heap_bytes(r, &child(p, "show"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for FieldCell {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "stocks"), &self.stocks);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for ShowLog {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "shown"), &self.shown);
+        r.vec(&child(p, "dirty"), &self.dirty);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AccessCache {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "start"), &self.start);
+        r.vec(&child(p, "entries"), &self.entries);
+        self.key.heap_bytes(r, &child(p, "key"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AccessKey {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "roots"), &self.roots);
+    }
+}
+
+impl GroundCover {
+    pub(crate) fn trim_capacity(&mut self) -> usize {
+        use cubarium_voxel::memory::trim_vec;
+        let mut saved = trim_vec(&mut self.cells) + trim_vec(&mut self.seeds);
+        for cell in &mut self.cells { saved += trim_vec(&mut cell.stocks); }
+        saved
+    }
+}
