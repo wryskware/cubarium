@@ -1374,6 +1374,7 @@ impl VitalsLog {
             "starving_fullness": options.starving_fullness,
         });
         let mut recorder = VitalsRecorder::new(options, ring_m, segment, sim.fauna(), minute);
+        recorder.set_voxel_m(sim.world().config().voxel_m);
         // `stuck_dump=FILE` (debug): every body the stuck rule exposes, per minute.
         if let Some(path) = std::env::args().find_map(|a| a.strip_prefix("stuck_dump=").map(str::to_string)) {
             let file = std::fs::File::create(&path).map_err(|e| format!("{path}: {e}"))?;
