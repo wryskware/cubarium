@@ -784,3 +784,242 @@ fn past_the_floor_room_no_pixel_lends_and_a_still_view_draws_the_same_frames() {
     same_water(&first, &none, "past the room against no floors lent");
     rig.no_errors();
 }
+
+// --- WATER-FAR-3-TESTS ---------------------------------------------------------------------------
+//
+// Independent checks of WATER-FAR-3: the water's terms come back whole for every walk mode (a
+// falling entry, the slicer's cut face, a smooth stream), so a still view of falling water draws
+// the same frame after frame in both lever arms and on both primaries; a lever pixel mixing a lit
+// entry with a falling one stays within the parity rule of neither lever; past the floor room no
+// pixel lends (a whole-frame decision, never a per-pixel one), the ask counted room or not; and
+// every device takes the adapter's buffer sizes. Oracles: the same frame drawn again, the levers
+// off on the same hand-built world and view, the counters' documented meanings, and the
+// adapter's own limits. No recorded picture, no GPU-specific number.
+
+/// A shelf of rock (y 2..6) along the strip's near half (z 0..8) holding a full pool on its top
+/// (y 6); off its far edge (z 8) a sheet of falling water (x 4..36, y 3..7, each cell 96 of 255
+/// over the open cell under it, so y 4..7 fall) into a full pool below (y 2, z 8..16). From
+/// behind the sheet (looking toward -z) the shelf pool's lit top meets the sheet's face at the lip.
+fn ledge_falls() -> Scene {
+    let mut s = ground(DARK);
+    for z in 0..8 {
+        for x in 0..W {
+            for y in 2..6 {
+                s.solid(x, y, z, if (x + y) % 2 == 0 { DARK } else { PALE });
+            }
+            wet(&mut s, x, 6, z, 255);
+        }
+    }
+    for x in 4..36 {
+        for y in 3..7 {
+            wet(&mut s, x, y, 8, 96);
+        }
+    }
+    for z in 8..16 {
+        for x in 0..W {
+            wet(&mut s, x, 2, z, 255);
+        }
+    }
+    s
+}
+
+/// A roof of rock (y 9, x 6..34, z 6..14) with water clinging under it (y 8, 128 of 255, over
+/// open air: falling, out of the sky), a thin sheet hanging from it (x 10..30, z 10, y 3..8, 64
+/// of 255) and a full pool on the ground under it all (y 2, z 4..16).
+fn overhang_drip() -> Scene {
+    let mut s = ground(PALE);
+    for z in 6..14 {
+        for x in 6..34 {
+            s.solid(x, 9, z, PALE);
+            wet(&mut s, x, 8, z, 128);
+        }
+    }
+    for x in 10..30 {
+        for y in 3..8 {
+            wet(&mut s, x, y, 10, 64);
+        }
+    }
+    for z in 4..16 {
+        for x in 0..W {
+            wet(&mut s, x, 2, z, 255);
+        }
+    }
+    s
+}
+
+/// Far oblique from behind the ledge's falls (a cell 1.8 px).
+fn ledge_view() -> CoreView {
+    CoreCamera::orthographic([20.0, 4.0, 9.0], 200.0, 35.0, 36.0).view(PIC)
+}
+
+/// The still-view cases: (name, scene, view, stream look, whether falling water is in it).
+fn still_cases() -> Vec<(&'static str, Scene, CoreView, StreamLook, bool)> {
+    let cut = CoreView { slice: Some(2), ..CoreCamera::orthographic([0.5, 3.0, 9.0], 160.0, 40.0, 34.0).view(PIC) };
+    vec![
+        ("falls off a ledge (sheet look)", ledge_falls(), ledge_view(), StreamLook::Sheet, true),
+        ("pond cut at 2 over the hole", lake_over(20..32, 3..12), cut, StreamLook::Sheet, false),
+        ("water under an overhang", overhang_drip(), CoreCamera::orthographic([20.0, 5.0, 10.0], 195.0, 20.0, 36.0).view(PIC), StreamLook::Sheet, true),
+        ("smooth stream off a ledge", ledge_falls(), ledge_view(), StreamLook::Smooth, true),
+        ("water over the void (void slab)", void_slab(), CoreCamera::orthographic([12.0, 3.0, 9.0], 160.0, 40.0, 30.0).view(PIC), StreamLook::Sheet, true),
+    ]
+}
+
+/// **A still view of falling water, the slicer's cut face over a hole, water under an overhang,
+/// a smooth stream and water over the void draws the same frame after frame, with neither lever
+/// and with both, on the mesh primary and the ray primary, reflections off and on.** Each case's
+/// first frame against three more, colour and water depth byte for byte. Not idle: water at 300+ pixels, and where falling water is
+/// claimed the flat stream rule draws the view differently (it changes falling water only).
+/// Rejects terms that come back with fields lost for some walk modes in a set of pixels that
+/// changes frame to frame (main before WATER-FAR-3: void slab, neither lever, frame vs frame
+/// mean 3.4, p99 79), and any lever path whose picture follows the GPU's thread order.
+/// Note (WATER-FAR-3-TESTS, 2026-10-20): on the RTX 5080 here, `rcore_water.wgsl` put back to
+/// a4f2c3c2 (reflections off and on), and both water shaders put back (reflections off), still
+/// drew every case byte-stable frame to frame; the
+/// shimmer the commit reports did not reproduce at 96 x 64, so this guards the property and
+/// the lever-parity tests are what reject the early return.
+#[test]
+fn still_views_of_falling_and_cut_water_draw_the_same_frames_in_both_lever_arms_and_primaries() {
+    let mut bad = Vec::new();
+    for (reflections, (what, scene, view, stream, falls)) in [false, true].into_iter().flat_map(|r| still_cases().into_iter().map(move |c| (r, c))) {
+        let Some((rig, mut core, _)) = scene_rig(scene, reflections, ShadeCap::OFF) else { return };
+        for primary in [MESH_4X, Primary::Ray] {
+            let look = CoreLook { primary, stream, ..wlook(true) };
+            for (arm, levers) in [("neither lever", false), ("both levers", true)] {
+                if levers { both_levers(&mut core) } else { neither_lever(&mut core) }
+                let at = format!("{what}, reflections {reflections}, {primary:?}, {arm}");
+                let first = frame(&rig, &mut core, &view, look, PIC);
+                assert!(water_px(&first).len() > 300, "{at}: water at only {} pixels", water_px(&first).len());
+                if falls {
+                    let flat = frame(&rig, &mut core, &view, CoreLook { stream: StreamLook::Flat, ..look }, PIC);
+                    assert!(flat.rgba != first.rgba, "{at}: the flat stream rule draws the same: no falling water in view");
+                }
+                for i in 0..3 {
+                    let next = frame(&rig, &mut core, &view, look, PIC);
+                    let px = (0..next.depth.len()).filter(|&p| step(&next.rgba, &first.rgba, p) > 0).count();
+                    let dp = (0..next.depth.len()).filter(|&p| next.depth[p].to_bits() != first.depth[p].to_bits()).count();
+                    if px + dp > 0 {
+                        bad.push(format!("{at}: frame {} differs from the first at {px} px (depth at {dp})", i + 2));
+                    }
+                }
+            }
+        }
+        rig.no_errors();
+    }
+    assert!(bad.is_empty(), "still views that change frame to frame: {bad:#?}");
+}
+
+/// **A lever pixel whose entries mix the shelf pool's lit top and the falls' face draws within
+/// the parity rule of neither lever** (mean at most 0.3, p99 at most 4 of 255 over the water's
+/// pixels, the file's rule), with reflections (a lit entry's mirror) under the sheet and smooth
+/// looks, on the mesh primary at 4 samples, far and oblique over the lip. Not idle: the levers
+/// take at least one water pixel in a hundred out of the extra pass's list, and the counters add
+/// up. Rejects a lever pixel's other entries taking the first entry's walk mode or a slot's lit
+/// terms where their own walk falls (the falls' face drawn lit, or the lit top drawn as falls).
+#[test]
+fn a_lever_pixel_mixing_a_lit_top_and_falling_water_draws_within_parity_of_neither() {
+    let Some((rig, mut core, _)) = scene_rig(ledge_falls(), true, ShadeCap::OFF) else { return };
+    let view = ledge_view();
+    let mut rows = Vec::new();
+    for stream in [StreamLook::Sheet, StreamLook::Smooth] {
+        let look = CoreLook { stream, ..far_look() };
+        neither_lever(&mut core);
+        let (neither, n0) = counted(&rig, &mut core, &view, look);
+        both_levers(&mut core);
+        let (both, n1) = counted(&rig, &mut core, &view, look);
+        let (mean, p99, n) = parity(&both, &neither);
+        let worst = (0..both.depth.len()).map(|p| step(&both.rgba, &neither.rgba, p)).max().unwrap_or(0);
+        let moved = listed(&n0).saturating_sub(listed(&n1));
+        eprintln!("{stream:?}: mean {mean:.3}, p99 {p99}, worst {worst}, water px {n}, listed {} -> {}", listed(&n0), listed(&n1));
+        assert!(n > 500, "{stream:?}: water at only {n} pixels");
+        assert!(100 * moved as usize >= n, "{stream:?}: the levers took only {moved} of {n} water pixels out of the list: idle");
+        assert_eq!(n1.water.pixels, n1.water.shaded + listed(&n1), "{stream:?}: the counters do not add up: {:?}", n1.water);
+        rows.push((stream, mean, p99, worst));
+    }
+    rig.no_errors();
+    let bad: Vec<_> = rows.iter().filter(|r| r.1 > 0.3 || r.2 > 4).collect();
+    assert!(bad.is_empty(), "both levers vs neither outside the rule: {bad:?} (all: {rows:?})");
+}
+
+/// **The floor room's edge is a whole-frame decision and the ask is the ask.** The whole-ring lake
+/// with reflections, far and oblique across the seam, at the defaults. With the room capped at
+/// exactly the samples the lenders ask for (16 B a sample past the 16 B head: the cap means the
+/// device's binding), the room reads the ask, the ask reads as with the device's room, and the
+/// picture and the extra pass's floor shades are either those with every floor lent or those
+/// with none, the same next frame.
+/// One sample short: the ask still reads the same and past the room, the extra pass shades as
+/// many floors as with no floors lent (nothing lent to it) and draws the no-floors picture, the
+/// same next frame. Rejects a per-pixel room check (some pixels lend: neither picture, and the
+/// extra pass shades fewer floors), an ask counted only where it fits (it would read 0), and a
+/// cap that does not map bytes to samples.
+#[test]
+fn at_the_floor_room_edge_lending_is_all_or_none_and_the_ask_is_counted_room_or_not() {
+    let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
+    let look = far_look();
+    let (_, view) = far_views().swap_remove(1);
+    let (lent, full) = counted(&rig, &mut core, &view, look);
+    let want = full.water.floor_want;
+    assert!(want >= 64 && want <= full.water.floor_room, "the lenders should fit the device's room: {:?}", full.water);
+    core.set_water_floors(false, false);
+    let (none, off) = counted(&rig, &mut core, &view, look);
+    both_levers(&mut core);
+    assert!(lent.rgba != none.rgba, "lending changes nothing here: the all-or-none check is idle");
+
+    core.set_water_floor_room_cap(16 + 16 * u64::from(want));
+    let (edge, e) = counted(&rig, &mut core, &view, look);
+    assert_eq!(e.water.floor_room, want, "a cap of the head and `want` samples should leave room for `want`: {:?}", e.water);
+    assert_eq!(e.water.floor_want, want, "the ask at the room's edge: {:?}", e.water);
+    let all = edge.rgba == lent.rgba && edge.depth == lent.depth;
+    let nothing = edge.rgba == none.rgba && edge.depth == none.depth;
+    eprintln!("room = ask ({want}): drew {}; extra floors {} (lent {}, none {})", if all { "every floor lent" } else if nothing { "no floor lent" } else { "neither" }, e.water.x_floors, full.water.x_floors, off.water.x_floors);
+    assert!(all || nothing, "room = ask: the picture is neither every floor lent nor none (some pixels lent)");
+    // The extra pass's lent floors draw exactly what it shades, so a partial lend can leave the
+    // picture at the all-lent one; its floor shades cannot hide it.
+    assert!(e.water.x_floors == full.water.x_floors || e.water.x_floors == off.water.x_floors, "room = ask: the extra pass shaded {} floors, neither every floor lent ({}) nor none ({}): some pixels lent", e.water.x_floors, full.water.x_floors, off.water.x_floors);
+    same_water(&frame(&rig, &mut core, &view, look, PIC), &edge, "room = ask: the next frame");
+
+    core.set_water_floor_room_cap(16 * u64::from(want));
+    let (short, s) = counted(&rig, &mut core, &view, look);
+    assert_eq!(s.water.floor_room, want - 1, "a sample short: {:?}", s.water);
+    assert_eq!(s.water.floor_want, want, "the ask a sample past the room should read as before: {:?}", s.water);
+    assert_eq!(s.water.x_floors, off.water.x_floors, "a sample past the room the extra pass shaded fewer floors than with none lent: something was lent");
+    same_water(&short, &none, "a sample past the room against no floors lent");
+    same_water(&frame(&rig, &mut core, &view, look, PIC), &short, "a sample past the room: the next frame");
+    core.set_water_floor_room_cap(0);
+    rig.no_errors();
+}
+
+/// **Every device takes the adapter's buffer sizes, so a 4K picture on 4 samples gets its floor
+/// room where the adapter has it.** The room is 16 B a sample of every pixel past a 16 B head
+/// (WATER-FAR-2's documented size): 16 + 16 x 4 x 3840 x 2160 bytes. The app's device
+/// (`Gpu::open`) and, with `rtx`, the trial's: the device's storage binding and buffer limits
+/// equal the adapter's; where the adapter holds the room the device does, otherwise the device
+/// has all the adapter has (the documented fallback: the room clamped, past it no pixel lends).
+/// Rejects the app's device on wgpu's portable defaults (128 MiB binding, 256 MiB buffer). No
+/// GPU-specific number.
+#[test]
+fn every_device_takes_the_adapters_buffer_sizes_and_holds_a_4k_floor_room_where_it_can() {
+    let room = 16 + 16 * 4 * 3840u64 * 2160;
+    let check = |what: &str, gpu: &Gpu| {
+        let (a, d) = (gpu.adapter.limits(), gpu.device.limits());
+        assert_eq!(d.max_storage_buffer_binding_size, a.max_storage_buffer_binding_size, "{what}: the storage binding limit is not the adapter's");
+        assert_eq!(d.max_buffer_size, a.max_buffer_size, "{what}: the buffer size limit is not the adapter's");
+        let device = u64::from(d.max_storage_buffer_binding_size).min(d.max_buffer_size);
+        let adapter = u64::from(a.max_storage_buffer_binding_size).min(a.max_buffer_size);
+        eprintln!("{what}: adapter {adapter} B, device {device} B, 4K room {room} B");
+        if adapter >= room {
+            assert!(device >= room, "{what}: the adapter holds a 4K floor room ({room} B) but the device only {device} B");
+        } else {
+            assert_eq!(device, adapter, "{what}: the adapter cannot hold a 4K room; the device should have all it has");
+        }
+    };
+    let gpu = match Gpu::open() {
+        Ok(gpu) => gpu,
+        Err(e) => return eprintln!("skipped: no GPU device ({e})"),
+    };
+    check("the app's device", &gpu);
+    #[cfg(feature = "rtx")]
+    match Gpu::open_ray_query_trial() {
+        Ok(trial) => check("the trial's device", &trial),
+        Err(e) => eprintln!("the trial's device: not opened ({e})"),
+    }
+}
