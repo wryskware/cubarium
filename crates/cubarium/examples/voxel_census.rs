@@ -33,6 +33,9 @@
 //! `colonists=FILE.toml` [`colonists_out=FILE`] (COLONIST-BODY, `examples/support/colonists.rs`)
 //! places colonists with the god tool near the lake at the spec's minute and writes one row
 //! per colonist per minute (alive, energy, what it ate, sleep, flights) and a summary.
+//! `colony=FILE.toml` runs the P1 scripted colony manager (spawn, blueprints, grants, greedy
+//! designations); its `settlement_*` columns join the main census CSV. See
+//! `support/colony_manager.rs` for the spec and tally-window semantics.
 //! `harvest=FILE.toml` [`harvest_out=FILE`] runs the scripted harvester
 //! (`examples/support/harvest.rs`, HARVEST-PROBE): each simulated minute, before its row, it
 //! fells stands, strips fruit, hauls dead wood, hunts bodies or pumps the aquifer at the
@@ -152,6 +155,8 @@ mod harvest;
 mod colonists;
 #[path = "support/colony_quick.rs"]
 mod colony_quick;
+#[path = "support/colony_manager.rs"]
+mod colony_manager;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -318,7 +323,7 @@ fn main() {
             ),
         edit: args.iter().find_map(|a| a.strip_prefix("edit=")).map(str::to_string),
         harvest_args: args.iter().filter(|a| a.starts_with("harvest=") || a.starts_with("harvest_out=")).cloned().collect(),
-        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=") || a.starts_with("colony_quick=")).cloned().collect(),
+        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=") || a.starts_with("colony_quick=") || a.starts_with("colony=")).cloned().collect(),
         segment_kind: if staged::resumed(&args) {
             SegmentKind::Resume
         } else if args.iter().any(|a| a.starts_with("load=")) {
@@ -917,6 +922,8 @@ fn run(
     if let Some(n) = timing.nice_water {
         cubarium::voxel::chiplet::nice_water_pools(n);
     }
+    // Include minute-zero colony events in the staged liveness baseline.
+    let mut colony_run = colony_manager::Driver::from_args(&timing.colonist_args, sim, minute0, timing.segment_kind != SegmentKind::Found);
     let mut total_ticks = (hours * 3600.0 * f64::from(TICK_HZ)) as u64;
     // A staged run (`run=DIR`): checkpoints, `STOP`, the liveness check; a resumed one
     // keeps its own end.
@@ -946,7 +953,7 @@ fn run(
     print_header();
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
     // loaded or resumed one, before any tick.
-    print_row(minute0, sim, 0.0, timing.patch_min);
+    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
     let mut harvester = harvest::Harvester::from_args(&timing.harvest_args, minute0, timing.segment_kind == SegmentKind::Resume);
     if let Some(h) = harvester.as_mut()
         && timing.segment_kind != SegmentKind::Resume
@@ -954,8 +961,6 @@ fn run(
         h.start(sim, minute0);
     }
     let mut colonists = colonists::Colonists::from_args(&timing.colonist_args, minute0, timing.segment_kind == SegmentKind::Resume);
-    // Colony P1 CONTRACT's quick (`colony_quick=1`, beside `colonists=`).
-    let mut colony_quick = colony_quick::Quick::from_args(&timing.colonist_args);
     if let Some(c) = colonists.as_mut() {
         c.adopt(sim, minute0);
     }
@@ -1005,9 +1010,7 @@ fn run(
         if let Some(c) = colonists.as_mut() {
             c.tick(sim);
         }
-        if let Some(q) = colony_quick.as_mut() {
-            q.tick(sim);
-        }
+        colony_run.tick(sim);
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
             if let Some(p) = shredder_probe.as_mut() { p.sample(sim); }
@@ -1046,10 +1049,8 @@ fn run(
             if let Some(c) = colonists.as_mut() {
                 c.minute(sim, minute);
             }
-            if let Some(q) = colony_quick.as_mut() {
-                q.minute(sim, minute);
-            }
-            print_row(minute, sim, ms, timing.patch_min);
+            colony_run.minute(sim, minute);
+            print_row(minute, sim, ms, timing.patch_min, &colony_run);
             if minute % 60 == 0 {
                 temperament_lines(sim, &format!("minute={minute}"));
             }
@@ -1110,9 +1111,7 @@ fn run(
     if let Some(c) = colonists.as_mut() {
         c.finish(sim, tick / TICKS_PER_MIN);
     }
-    if let Some(q) = colony_quick.as_mut() {
-        q.finish(sim);
-    }
+    colony_run.finish(sim);
     if let Some(p) = shredder_probe { p.report(sim); }
     spells.end(tick / TICKS_PER_MIN);
     lj.summary(sim);
@@ -2378,13 +2377,14 @@ fn print_header() {
     header.push_str(",cloud_m3,reservoir_m3,sky_rh,cloud_cover,season_c,cloud_mode,cloud_rain_m_s");
     header.push_str(",evap_out,transp_out,outlet_out,atm_out,cloud_rain,condensed,cloud_evap,core_seep,core_pumped");
     header.push_str(",seed");
+    header.push_str(&colony_manager::Driver::header());
     println!("{header}");
 }
 
 /// One CSV row: `sim_min`, then per plant species the stand count, then per animal
 /// species the animal count and mean body, then per lineage its count, mean body, eggs
 /// and gestations, then the ledger counters, then the total litter.
-fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
+fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver) {
     let f = sim.flora().view();
     let a = sim.fauna().view();
 
@@ -3004,6 +3004,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
+    row.extend(colony_run.row(sim));
     println!("{}", row.join(","));
 }
 
