@@ -1,28 +1,458 @@
-//! **Build** (J-DIG-BUILD's): supply through haul, a `Build` op per cell, the building's record on completion; cancel and demolition through CONTRACT's settlement (`crate::buildings`).
+//! **Build** (J-DIG-BUILD; colony P1 §2.6): a colonist works one of a blueprint's Build
+//! designations (`crate::blueprints` makes `dig.crews` of them, so that many build it at once):
+//! it supplies the blueprint's cells and builds them, one cell an op, until every cell is built.
 //!
-//! **A stub** (CONTRACT): it plans nothing, its commits are refused
-//! ([`Reject::Unsupported`]), and [`READY`] is `false`, so the assignment pass never hands it out.
-//! Its slice edits only this file.
+//! **Its machine:**
+//! 1. **Choose a cell** ([`next_cell`]): of the blueprint's unbuilt cells with no op pending, in
+//!    build order (`blueprints::build_order`: walls course by course, the roof, the door last,
+//!    and no door cell while any other is unbuilt), those with a solid cell under or beside
+//!    them, still air, and with a standing face clear of them (a door cell's outside the
+//!    shelter's footprint); crew `k` of `n` takes the `k`-th such cell (mod their count), so
+//!    the crews spread. None: it waits (`WaitingToCommit` while ops are pending).
+//! 2. **Supply** (the blueprint holds each cell's supplied stock until it is built, §2.6.4): with
+//!    the cell short, it fetches the cost's lot from the nearest store that holds it
+//!    (`StoreOut`, at most a load — `load_cells`, `load_wood` — and at most what the
+//!    blueprint still lacks), carries it to the cell's standing face and supplies it
+//!    (`Supply`: the whole load into that cell; what a cell holds beyond its cost moves on to
+//!    the next cell when it is built). Hands holding another kind set it down first; no store
+//!    holding the lot: `MissingMaterials`, and after `blocked_after_s` it lets the designation
+//!    go.
+//! 3. **Build**: at the standing face, `build_s` of work, then a **`Build`** op and **`Await`**.
+//!    The flush checks it like every terrain op (air, no standing water — `Flooded`, no body
+//!    in the cell — `Occupied`) and writes the material; the cell's cost becomes its embodied
+//!    stock (booked `cells_built`); with every cell built the building is complete and its
+//!    designations done.
+//!
+//! A refused op counts against the job; after `refusals_max` in a row it lets the designation
+//! go. Cancelling a blueprint (`blueprints::cancel`) sets its supplied stock down loose.
 
-use cubarium_voxel_fauna::Animal;
+use cubarium_voxel::Material;
+use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
+use cubarium_voxel_flora::Site;
 
+use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
-use crate::route::Goal;
-use crate::commit::CommitCx;
-use crate::ops::{Op, Outcome, Reject};
+use crate::buildings::{Building, SiteCell};
+use crate::commit::{CommitCx, Shape, Written};
+use crate::designate::{Blocked, DesignationKind, Status};
+use crate::jobs::dig::{blocked_of, body_in, cell_point, reaches, stand_for, stand_goal, Stand};
+use crate::jobs::{Dest, Job, Phase, ARRIVE_VOXELS};
+use crate::ops::{Amounts, Op, Outcome, Reject, Request};
+use crate::route::{Goal, Travel};
+use crate::stock::{Cell, Held, LotKey};
 
 /// Whether this job plans and commits.
-pub const READY: bool = false;
+pub const READY: bool = true;
 
-/// Where it travels this tick.
-pub(crate) fn goal(_f: &Frozen<'_>, _me: &Seat) -> Option<Goal> {
-    None
+/// What the job waits on ([`Job::count`]'s low byte; the high bits count refusals in a row).
+const BUILDING: u32 = 0;
+const FETCHING: u32 = 1;
+const SUPPLYING: u32 = 2;
+const SETTING_DOWN: u32 = 3;
+
+fn mode(job: &Job) -> u32 {
+    job.count & 0xff
 }
 
-/// What it does this tick.
-pub(crate) fn plan(_f: &Frozen<'_>, _me: &Seat, _body: &Animal, _out: &mut Vec<Out>) {}
+fn refusals(job: &Job) -> u32 {
+    job.count >> 8
+}
 
-/// The `build` op at Commit: checked and applied whole, or refused (its stock returns).
-pub(crate) fn commit_build(_cx: &mut CommitCx<'_>, _op: &mut Op) -> Outcome {
-    Outcome::Rejected(Reject::Unsupported)
+fn with_mode(mut job: Job, m: u32) -> Job {
+    job.count = (job.count & !0xff) | m;
+    job
+}
+
+fn with_refusals(mut job: Job, n: u32) -> Job {
+    job.count = (job.count & 0xff) | (n << 8);
+    job
+}
+
+/// The blueprint a Build designation builds.
+fn blueprint_of(f: &Frozen<'_>, job: &Job) -> Option<u64> {
+    match f.state.designations.get(job.designation?)?.kind {
+        DesignationKind::Build { blueprint } => Some(blueprint),
+        _ => None,
+    }
+}
+
+/// This designation's crew number among its blueprint's Build designations, and their count.
+fn crew(f: &Frozen<'_>, job: &Job, blueprint: u64) -> (usize, usize) {
+    let mine = job.designation.unwrap_or(0);
+    let ids: Vec<u64> = f
+        .state
+        .designations
+        .list
+        .iter()
+        .filter(|d| matches!(d.kind, DesignationKind::Build { blueprint: b } if b == blueprint))
+        .map(|d| d.id)
+        .collect();
+    (ids.iter().position(|&d| d == mine).unwrap_or(0), ids.len().max(1))
+}
+
+/// Whether face `s` lies within building `b`'s footprint (its cells' columns' box, from its
+/// origin, x wrapped): where a door's builder must not stand.
+fn inside(b: &Building, width: u32, s: Site) -> bool {
+    let dx = |x: u32| (i64::from(x) - i64::from(b.origin[0])).rem_euclid(i64::from(width));
+    let (mut x1, mut z0, mut z1) = (0i64, u32::MAX, 0u32);
+    for c in &b.cells {
+        x1 = x1.max(dx(c.cell[0]));
+        z0 = z0.min(c.cell[2]);
+        z1 = z1.max(c.cell[2]);
+    }
+    let sx = dx(s.x);
+    sx <= x1 && s.z >= z0 && s.z <= z1
+}
+
+/// A blueprint cell's standing face: a fill's (clear of it), never on one of the building's own
+/// cells (a wall's top is no place to build from), and a door's outside the footprint.
+fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
+    let width = f.world.config.width;
+    let door = c.material == Material::Door;
+    stand_for(f, body, c.cell, Stand::Fill, &|s| b.cell([s.x, s.y, s.z]).is_some() || (door && inside(b, width, s)))
+}
+
+/// **The cell this crew builds next** and its standing face (module note).
+pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &Building) -> Option<(Cell, Site)> {
+    let (k, _) = crew(f, job, b.id);
+    let open = |c: &&SiteCell| {
+        !c.built
+            && f.state.claims.holder(Target::Site(c.cell)).is_none_or(|by| by == me)
+            && !f.state.pending.by_cell.contains_key(&c.cell)
+            && !f.world.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]).is_solid()
+            && crate::blueprints::supported(&f.world, c.cell)
+    };
+    let walls_left = b.cells.iter().any(|c| !c.built && c.material != Material::Door);
+    let mut cells: Vec<&SiteCell> = b.cells.iter().filter(open).filter(|c| !walls_left || c.material != Material::Door).collect();
+    cells.sort_by_key(|c| crate::blueprints::build_order(c));
+    // The lowest open course first: crews spread over its cells, never ahead of it.
+    let low = cells.first().map(|c| c.cell[1]);
+    cells.retain(|c| Some(c.cell[1]) == low);
+    // The cell it holds, while it is still to build (claims go only when the job ends).
+    if let Some(&c) = cells.iter().find(|c| f.state.claims.holder(Target::Site(c.cell)) == Some(me))
+        && let Some(s) = stand(f, body, b, c)
+    {
+        return Some((c.cell, s));
+    }
+    // Supplied cells first (a surplus waits in them for the next), then the short ones.
+    let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(c).is_none());
+    let pick = |list: &[&SiteCell]| {
+        let n = list.len();
+        (0..n).map(|i| list[(k + i) % n]).find_map(|c| stand(f, body, b, c).map(|s| (c.cell, s)))
+    };
+    pick(&ready).or_else(|| pick(&short_ones))
+}
+
+/// What a cell still lacks of its cost, in the cost's unit (none: supplied).
+fn short(c: &SiteCell) -> Option<(LotKey, f64)> {
+    let (key, qty) = c.need?;
+    let have = c.stock.as_ref().filter(|h| h.stock.key() == key).map_or(0.0, |h| h.stock.qty());
+    (have + 1e-12 < qty).then_some((key, qty - have))
+}
+
+/// The nearest store holding lot `key` (ties by id).
+fn store_with(f: &Frozen<'_>, body: &Animal, key: LotKey) -> Option<u64> {
+    f.state
+        .stores
+        .0
+        .iter()
+        .filter(|s| s.lot(key).is_some_and(|h| h.stock.qty() > 0.0))
+        .map(|s| {
+            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, s.at[0], s.at[2], f.ring_m);
+            (dx.hypot(dz), s.id)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
+/// Where its travel goes this tick: a store it fetches from, or the standing face of the cell
+/// it supplies or builds.
+pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
+    let (v, reach) = (f.voxel_m, f.knobs.reach_m);
+    let b = f.state.buildings.get(blueprint_of(f, &me.job)?)?;
+    match (me.job.phase, me.job.dest, me.job.target) {
+        (Phase::Travel, Some(d @ Dest::Store(_)), _) => crate::jobs::haul::dest_goal(f, d),
+        (Phase::Travel | Phase::Deliver, _, Some(Target::Site(c))) => {
+            let sc = b.cell(c)?;
+            stand(f, &me.body, b, sc).map(|s| stand_goal(s, v, reach))
+        }
+        _ => None,
+    }
+}
+
+/// What it does this tick (module note).
+pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    match me.job.phase {
+        Phase::Travel | Phase::Deliver if me.job.target.is_some() || me.job.dest.is_some() => travel(f, me, body, out),
+        Phase::Work => work(f, me, body, out),
+        Phase::Await => wait(f, me, body, out),
+        _ => decide(f, me, body, me.job, out),
+    }
+}
+
+fn stale(f: &Frozen<'_>, job: &Job) -> bool {
+    f.tick.saturating_sub(job.since) > SettlementConfig::ticks(f.knobs.blocked_after_s, TICK_HZ)
+}
+
+fn hold_blocked(f: &Frozen<'_>, job: &Job, why: Blocked, out: &mut Vec<Out>) {
+    out.push(Out::Hold(Actions::REST));
+    out.push(Out::Block(why));
+    if stale(f, job) {
+        out.push(Out::Done);
+    }
+}
+
+fn set_down(f: &Frozen<'_>, job: Job, out: &mut Vec<Out>) {
+    out.push(Out::Hold(Actions::REST));
+    out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SETTING_DOWN)));
+    out.push(Out::Request(Request::SetDown));
+}
+
+/// **The next step** (module note): build a supplied cell, supply a short one from the hands,
+/// fetch its lot from a store, or finish.
+fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>) {
+    let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else {
+        out.push(Out::Hold(Actions::REST));
+        out.push(Out::Done);
+        return;
+    };
+    if b.complete || b.cells.iter().all(|c| c.built) {
+        out.push(Out::Hold(Actions::REST));
+        out.push(Out::Done);
+        return;
+    }
+    let Some((cell, _)) = next_cell(f, me.id, body, &job, b) else {
+        if b.cells.iter().any(|c| f.state.pending.by_cell.contains_key(&c.cell)) {
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Block(Blocked::WaitingToCommit));
+        } else {
+            hold_blocked(f, &job, Blocked::OutOfReach, out);
+        }
+        return;
+    };
+    let sc = b.cell(cell).expect("chosen from it");
+    let carry = me.carry.load.as_ref();
+    let mut next = Job { target: Some(Target::Site(cell)), dest: None, progress: 0.0, op: None, ..job };
+    match short(sc) {
+        None => {
+            if carry.is_some_and(|h| sc.need.is_none_or(|(k, _)| h.stock.key() != k)) {
+                return set_down(f, next, out);
+            }
+            next = with_mode(next.at(Phase::Travel, f.tick), BUILDING);
+        }
+        Some((key, _)) if carry.is_some_and(|h| h.stock.key() == key) => {
+            next = with_mode(next.at(Phase::Deliver, f.tick), SUPPLYING);
+            next.dest = Some(Dest::Blueprint { building: b.id, cell });
+        }
+        Some(_) if carry.is_some() => return set_down(f, next, out),
+        Some((key, _)) => {
+            let Some(store) = store_with(f, body, key) else {
+                return hold_blocked(f, &job, Blocked::MissingMaterials, out);
+            };
+            next = with_mode(next.at(Phase::Travel, f.tick), FETCHING);
+            next.dest = Some(Dest::Store(store));
+        }
+    }
+    // The cell is this crew's while it works it (another crew skips it).
+    if f.state.claims.holder(Target::Site(cell)) != Some(me.id) {
+        out.push(Out::Claim(Target::Site(cell)));
+    }
+    out.push(Out::Job(next));
+    travel(f, &Seat { job: next, ..me.clone() }, body, out);
+}
+
+/// How much of `key` to fetch: a load, at most what the blueprint's unbuilt cells still lack.
+fn fetch_want(f: &Frozen<'_>, b: &Building, key: LotKey) -> f64 {
+    // What its unbuilt cells cost of the lot, less what they hold of it (a cell's surplus moves
+    // on to the next when it is built).
+    let need: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.need).filter(|(k, _)| *k == key).map(|(_, q)| q).sum();
+    let held: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.stock.as_ref()).filter(|h| h.stock.key() == key).map(|h| h.stock.qty()).sum();
+    let lacking = (need - held).max(0.0);
+    let load = match key {
+        LotKey::Cells(_) => f64::from(f.knobs.dig.load_cells.max(1)),
+        _ => f.knobs.dig.load_wood,
+    };
+    let want = lacking.min(load);
+    if matches!(key, LotKey::Cells(_)) { want.ceil().max(1.0) } else { want }
+}
+
+/// Travel to the store (fetching) or to the cell's standing face (supplying, building).
+fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
+    let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
+    let Some(sc) = b.cell(cell).filter(|c| !c.built) else { return decide(f, me, body, job, out) };
+    if mode(&job) == FETCHING {
+        let Some(dest @ Dest::Store(store)) = job.dest else { return decide(f, me, body, job, out) };
+        let Some(goal) = crate::jobs::haul::dest_goal(f, dest) else { return decide(f, me, body, job, out) };
+        let Some((key, _)) = short(sc) else { return decide(f, me, body, job, out) };
+        return match f.travel(body, &goal, f.knobs.reach_m) {
+            Travel::Arrived => {
+                out.push(Out::Hold(Actions::REST));
+                out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), FETCHING)));
+                out.push(Out::Request(Request::StoreOut { store, key, want: fetch_want(f, b, key) }));
+            }
+            Travel::Go(a) => out.push(Out::Hold(a)),
+            Travel::Blocked(why) => hold_blocked(f, &job, why, out),
+        };
+    }
+    if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
+        return decide(f, me, body, job, out);
+    }
+    let Some(s) = stand(f, body, b, sc) else { return hold_blocked(f, &job, Blocked::OutOfReach, out) };
+    let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
+    match f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) {
+        Travel::Arrived => {
+            out.push(Out::Hold(Actions::REST));
+            if mode(&job) == SUPPLYING {
+                out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SUPPLYING)));
+                out.push(Out::Request(Request::Supply { blueprint: b.id, cell }));
+            } else {
+                out.push(Out::Job(Job { progress: 0.0, blocked: None, ..job.at(Phase::Work, f.tick) }));
+            }
+        }
+        Travel::Go(a) => out.push(Out::Hold(a)),
+        Travel::Blocked(why) => hold_blocked(f, &job, why, out),
+    }
+}
+
+/// `Work` the supplied cell for `build_s`, then ask for the `Build`.
+fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
+    let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
+    let Some(sc) = b.cell(cell).filter(|c| !c.built && short(c).is_none()) else { return decide(f, me, body, job, out) };
+    if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
+        return decide(f, me, body, job, out);
+    }
+    if !reaches(f, body, cell) || body_in(f, body, cell) {
+        let next = with_mode(job.at(Phase::Travel, f.tick), BUILDING);
+        out.push(Out::Job(next));
+        return travel(f, &Seat { job: next, ..me.clone() }, body, out);
+    }
+    out.push(Out::Hold(Actions::REST));
+    let progress = job.progress + 1.0 / f64::from(TICK_HZ);
+    if progress + 1e-9 >= f.knobs.dig.build_s {
+        out.push(Out::Job(with_mode(Job { progress: 0.0, ..job.at(Phase::Await, f.tick) }, BUILDING)));
+        out.push(Out::Request(Request::Build { cell, material: sc.material, blueprint: b.id }));
+    } else {
+        out.push(Out::Job(Job { progress, ..job }));
+    }
+}
+
+/// `Await` its op's receipt (read once), then the next step.
+fn wait(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(op) = job.op else { return decide(f, me, body, with_mode(job, BUILDING), out) };
+    let Some(r) = f.state.receipts.0.get(&op) else {
+        out.push(Out::Hold(Actions::REST));
+        if f.state.ops.0.contains_key(&op) {
+            if f.state.pending.by_cell.values().any(|&o| o == op) {
+                out.push(Out::Block(Blocked::WaitingToCommit));
+            }
+        } else {
+            out.push(Out::Done);
+        }
+        return;
+    };
+    out.push(Out::Consume(op));
+    let next = Job { op: None, ..job };
+    match r.outcome {
+        _ if mode(&job) == SETTING_DOWN => decide(f, me, body, with_mode(next, BUILDING), out),
+        Outcome::Committed(_) => decide(f, me, body, with_mode(with_refusals(Job { blocked: None, ..next }, 0), BUILDING), out),
+        Outcome::Rejected(Reject::StaleJob | Reject::ClaimantGone) => {
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Done);
+        }
+        Outcome::Rejected(why) => {
+            let n = refusals(&job) + 1;
+            let next = with_refusals(Job { blocked: Some(blocked_of(why)), ..next }, n);
+            out.push(Out::Block(blocked_of(why)));
+            if n >= f.knobs.dig.refusals_max.max(1) {
+                if me.carry.load.is_some() {
+                    return set_down(f, next, out);
+                }
+                out.push(Out::Hold(Actions::REST));
+                out.push(Out::Done);
+                return;
+            }
+            decide(f, me, body, with_mode(next, BUILDING), out);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the commit
+
+/// **A Build op's write** (the flush's check, before the batch): the building and its cell
+/// still there and unbuilt, of the material asked, supplied; the claimant within reach.
+pub(crate) fn shape(cx: &CommitCx<'_>, op: &Op) -> Result<Shape, Reject> {
+    let Request::Build { cell, material, blueprint } = op.request else { return Err(Reject::Unsupported) };
+    let Some(b) = cx.state.buildings.get(blueprint) else { return Err(Reject::TargetGone) };
+    let Some(c) = b.cell(cell) else { return Err(Reject::TargetGone) };
+    if c.built {
+        return Err(Reject::TargetGone);
+    }
+    if c.material != material || !material.is_solid() || short(c).is_some() {
+        return Err(Reject::WrongStock);
+    }
+    if !cx.in_reach(op.colonist, cell_point(cell, cx.world.config().voxel_m)) {
+        return Err(Reject::OutOfReach);
+    }
+    Ok(Shape { cell, expect: Material::Air, to: material })
+}
+
+/// **A Build's credit side**: the cell's cost split off its supplied stock as its embodied
+/// stock (cells costs in whole cells), booked `cells_built`; what it held beyond the cost moves
+/// on to the next unbuilt cell short of that lot (in build order), else back to the hands. With
+/// every cell built the building is complete and its Build designations done.
+pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
+    let Request::Build { cell, blueprint, .. } = op.request else { return Amounts::default() };
+    let v = cx.world.config().voxel_m;
+    let mut amounts = Amounts { cells: -1, ..Amounts::default() };
+    cx.state.ledger.cells_built[w.now as usize] += 1;
+    let Some(sc) = cx.state.buildings.get_mut(blueprint).and_then(|b| b.cell_mut(cell)) else { return amounts };
+    sc.built = true;
+    let need = sc.need;
+    let supplied = sc.stock.take();
+    let (embodied, rest) = match (need, supplied) {
+        // Its cost is all it holds: that stock is embodied whole.
+        (Some((_, qty)), Some(h)) if qty + 1e-12 >= h.stock.qty() => (Some(h), None),
+        (Some((_, qty)), Some(mut h)) => match h.stock.split(qty) {
+            Some(part) => (Some(Held { id: cx.state.ids.take(), stock: part }), Some(h)),
+            None => (None, Some(h)),
+        },
+        (None, h) => (None, h),
+        (Some(_), None) => (None, None),
+    };
+    if let Some(h) = embodied.as_ref() {
+        amounts.taken = h.stock.taken(cx.flora.config());
+        amounts.stock = Some(h.id);
+    }
+    let b = cx.state.buildings.get_mut(blueprint).expect("found above");
+    b.cell_mut(cell).expect("found above").stock = embodied;
+    // The rest moves on, or back to the hands.
+    if let Some(rest) = rest.filter(|h| !h.stock.is_empty()) {
+        let key = rest.stock.key();
+        let mut order: Vec<usize> = (0..b.cells.len()).filter(|&i| !b.cells[i].built && short(&b.cells[i]).is_some_and(|(k, _)| k == key)).collect();
+        order.sort_by_key(|&i| crate::blueprints::build_order(&b.cells[i]));
+        match order.first() {
+            Some(&i) => match b.cells[i].stock.as_mut() {
+                Some(h) => h.stock.merge(rest.stock).expect("one key"),
+                None => b.cells[i].stock = Some(rest),
+            },
+            None => {
+                cx.give_back(op.colonist, rest, [(f64::from(cell[0]) + 0.5) * v, (f64::from(cell[1]) + 1.0) * v, (f64::from(cell[2]) + 0.5) * v]);
+            }
+        }
+    }
+    let b = cx.state.buildings.get_mut(blueprint).expect("found above");
+    b.complete = b.cells.iter().all(|c| c.built);
+    if b.complete {
+        for d in cx.state.designations.list.iter_mut() {
+            if matches!(d.kind, DesignationKind::Build { blueprint: x } if x == blueprint) {
+                d.status = Status::Done;
+            }
+        }
+    }
+    amounts
 }

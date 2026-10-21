@@ -857,6 +857,29 @@ fn knob_rows() -> Vec<Row> {
         s("gather.min_items", "item units", nonneg, "COLONY P1 J-GATHER: a designated face is worth the walk only while it holds this much"),
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
     ]);
+    // `fauna.settlement.dig.*` (colony P1 J-DIG-BUILD): dig, dump and build. Interim values; the
+    // costs' stock (`wall.stock`, `door.stock`: stone, spoil or wood) is a switch, no row.
+    rows.extend([
+        s("dig.dig_rock_s", "s per cell", nonneg, "COLONY P1: work to dig one rock cell (stone)"),
+        s("dig.dig_soil_s", "s per cell", nonneg, "COLONY P1: work to dig one soil cell (spoil)"),
+        s("dig.dig_built_s", "s per cell", nonneg, "COLONY P1: work to take one built cell (wall, door) back down"),
+        s("dig.dump_s", "s per cell", nonneg, "COLONY P1: work to set one dumped cell"),
+        s("dig.build_s", "s per cell", nonneg, "COLONY P1: work to build one blueprint cell from its supplied stock"),
+        s("dig.load_cells", "cells", pos, "COLONY P1: cells of stone or spoil a colonist carries at most"),
+        s("dig.load_wood", "org-units", pos, "COLONY P1: wood a colonist fetches at most for supply"),
+        s("dig.crews", "designations", pos, "COLONY P1: how many colonists build one blueprint at once (its designations)"),
+        s("dig.refusals_max", "ops", pos, "COLONY P1: refusals of one cell's op in a row before a job gives the cell up"),
+        s("dig.wall.qty", "cells or org-units", nonneg, "COLONY P1 (Wrysk's Q3, interim stone): stock one wall or roof cell costs"),
+        s("dig.door.qty", "cells or org-units", nonneg, "COLONY P1 (Wrysk's Q3, interim stone): stock one door cell costs"),
+        s("dig.shelter.inner_x", "cells", pos, "COLONY P1: the shelter's inside along x"),
+        s("dig.shelter.inner_z", "cells", pos, "COLONY P1: the shelter's inside along z"),
+        s("dig.shelter.headroom", "cells", pos, "COLONY P1: the shelter's headroom, floor to roof (8 for a 1 m colonist)"),
+        s("dig.shelter.door_width", "cells", nonneg, "COLONY P1: the shelter's doorway across (0: the colonist's route disc plus one cell)"),
+        s("dig.store_x", "cells", pos, "COLONY P1: a store's footprint along x"),
+        s("dig.store_z", "cells", pos, "COLONY P1: a store's footprint along z"),
+        s("dig.bench_x", "cells", pos, "COLONY P1: a workbench's footprint along x"),
+        s("dig.bench_z", "cells", pos, "COLONY P1: a workbench's footprint along z"),
+    ]);
 
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {

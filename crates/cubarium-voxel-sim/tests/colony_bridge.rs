@@ -234,7 +234,7 @@ fn ready_to_take(sim: &mut Sim, id: u64) -> u64 {
     item
 }
 
-/// **A body the terrain removes this tick never takes a job**: its support dug out between
+/// **A body the terrain removes this tick never takes a job**: its support covered between
 /// ticks, it is unlisted at the tick's start; at the boundary its entity (and `Colonist`) still
 /// stands, but the item under it stays loose and unclaimed. The control, the same colonist on
 /// its ground, takes it.
@@ -252,7 +252,8 @@ fn a_body_unlisted_by_the_terrain_takes_no_job() {
             let item = ready_to_take(&mut sim, id);
             if dig {
                 let site = body(&sim, id).unwrap().site;
-                sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(site.x), y: site.y, z: site.z, material: Material::Air });
+                // Its face covered (J-DIG-BUILD: dug out, a body falls to the floor below).
+                sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(site.x), y: site.y + 1, z: site.z, material: Material::Soil });
             }
             sim.step();
             let loose = items(sim.fauna()).iter().any(|i| i.stock.id == item);

@@ -1,0 +1,161 @@
+//! J-DIG-BUILD (implementer's checks; the independent test pass is a test-author's): a colonist
+//! digs a designation's cells into stone for a store, a dig under a standing body waits and is
+//! refused instead of unlisting the body, and a crew builds a small shelter from stored stone.
+//! Each checks the colony's books close (cells exact, the cross-layer equalities). Tiny flat
+//! worlds at the shipped 0.125 m voxel, the work times and the flush period set short here
+//! (explicit inputs, never the shipped values).
+
+use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
+use cubarium_voxel_colony::{blueprints, jobs::dig, place_store, BuildingKind, Stock};
+use cubarium_voxel_fauna::{Fauna, FaunaConfig};
+use cubarium_voxel_flora::{Flora, FloraConfig};
+use cubarium_voxel_sim::edit::At;
+use cubarium_voxel_sim::staged::Residuals;
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+const V: f64 = 0.125;
+const W: u32 = 48;
+const D: u32 = 32;
+/// The floor's support face: rock below, soil on top.
+const FLOOR: u32 = 3;
+
+fn world() -> World {
+    let mut world = World::empty(VoxelConfig {
+        width: W,
+        height: 24,
+        depth: D,
+        voxel_m: V,
+        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        ..VoxelConfig::default()
+    });
+    for z in 0..D {
+        for x in 0..W {
+            for y in 1..=FLOOR {
+                let m = if y == FLOOR { Material::Soil } else { Material::Rock };
+                world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: m });
+            }
+        }
+    }
+    world
+}
+
+fn config() -> FaunaConfig {
+    let mut c = FaunaConfig::default();
+    let s = &mut c.settlement;
+    s.edit_period_s = 0.05;
+    s.occupied_retry_s = 1.0;
+    s.dig.dig_rock_s = 0.2;
+    s.dig.dig_soil_s = 0.1;
+    s.dig.build_s = 0.1;
+    s.dig.dump_s = 0.05;
+    s.dig.load_cells = 8;
+    s.dig.shelter = cubarium_voxel_fauna::settlement::ShelterShape { inner_x: 2, inner_z: 2, headroom: 3, door_width: 2 };
+    c
+}
+
+fn sim() -> Sim {
+    Sim::new(world(), Flora::new(FloraConfig::default()), Fauna::new(config()), SimConfig { threads: 1, overlap: false, water_every: 1 }, None)
+}
+
+fn material(sim: &Sim, c: [u32; 3]) -> Material {
+    sim.world().view().material_at(i64::from(c[0]), c[1], c[2])
+}
+
+fn closes(sim: &Sim) {
+    let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
+    assert_eq!(r.out_of(1e-9), None, "the colony's books close");
+}
+
+fn alive(sim: &Sim, id: u64) -> bool {
+    sim.fauna().view().animals.iter().any(|a| a.id == id)
+}
+
+/// **A dig designation becomes stone in a store**: two soil and two rock cells beside the
+/// colonist are dug (air after), the rock reaches the store as cells, the soil is set down or
+/// carried (no dump here), and every cell is accounted for.
+#[test]
+fn a_dig_becomes_stone_in_the_store() {
+    let mut sim = sim();
+    let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).expect("a colonist");
+    let store = place_store(sim.fauna_mut(), [(10.0 + 0.5) * V, f64::from(FLOOR + 1) * V, (6.0 + 0.5) * V], V, 100.0).unwrap();
+    let cells = vec![[14, FLOOR, 10], [15, FLOOR, 10], [14, FLOOR - 1, 10], [15, FLOOR - 1, 10]];
+    let d = dig::designate_dig(sim.fauna_mut(), cells.clone()).unwrap();
+    for _ in 0..1200 {
+        sim.step();
+        if cells.iter().all(|&c| material(&sim, c) == Material::Air) && cubarium_voxel_colony::colonist(sim.fauna(), id).is_some_and(|(_, j, c, _)| j.kind == cubarium_voxel_colony::JobKind::Idle && c.load.is_none()) {
+            break;
+        }
+    }
+    for &c in &cells {
+        assert_eq!(material(&sim, c), Material::Air, "cell {c:?} dug");
+    }
+    let state = cubarium_voxel_colony::state(sim.fauna());
+    assert_eq!(state.designations.get(d).map(|d| d.status), Some(cubarium_voxel_colony::Status::Done));
+    let stone: u32 = state.stores.get(store).unwrap().lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum();
+    assert_eq!(stone, 2, "both rock cells in the store");
+    assert!(alive(&sim, id));
+    closes(&sim);
+}
+
+/// **A dig under a standing body drops it to the floor below**: the body is never unlisted (the
+/// smoke's "removed"); it stands on the face under the dug cell, and the dig committed.
+#[test]
+fn a_dig_under_a_standing_body_drops_it() {
+    let mut sim = sim();
+    let id = sim.spawn_colonist(At::Face { x: 20, y: FLOOR, z: 12 }, 0.0).expect("a colonist");
+    sim.step();
+    let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied().unwrap();
+    let under = [a.site.x, a.site.y, a.site.z];
+    let m = material(&sim, under);
+    let op = cubarium_voxel_colony::request_cell(sim.fauna_mut(), under, m, Material::Air, None).unwrap();
+    for _ in 0..5 {
+        sim.step();
+        assert!(alive(&sim, id), "the body stands");
+    }
+    let r = cubarium_voxel_colony::take_receipt(sim.fauna_mut(), op).expect("settled");
+    assert!(matches!(r.outcome, cubarium_voxel_colony::Outcome::Committed(_)));
+    assert_eq!(material(&sim, under), Material::Air);
+    let after = sim.fauna().view().animals.iter().find(|a| a.id == id).copied().unwrap();
+    assert_eq!(after.site.y, under[1] - 1, "on the face below");
+    assert_eq!(sim.fauna().view().ledger.deaths_by_cause[3], 0, "nothing removed");
+    closes(&sim);
+}
+
+/// **A crew builds a small shelter from stored stone**: every planned cell becomes its material,
+/// the building completes, and the stone it took is embodied (held cells exact).
+#[test]
+fn a_crew_builds_a_shelter_from_stored_stone() {
+    let mut sim = sim();
+    let a = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 8 }, 0.0).expect("a colonist");
+    let b = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 14 }, 0.0).expect("a colonist");
+    let store = place_store(sim.fauna_mut(), [(14.0 + 0.5) * V, f64::from(FLOOR + 1) * V, (11.0 + 0.5) * V], V, 1000.0).unwrap();
+    let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Shelter, [20, FLOOR, 10], &sim.world().view());
+    let n = bp.cells.len() as u32;
+    assert!(n > 0);
+    {
+        let mut s = sim.fauna_mut().ecs_mut().resource_mut::<cubarium_voxel_colony::ColonyState>();
+        let id = s.ids.take();
+        s.stores.get_mut(store).unwrap().lots.push(cubarium_voxel_colony::Held { id, stock: Stock::cells(Material::Rock, n + 4) });
+        s.ledger.cells_granted_in[Material::Rock as usize] += u64::from(n + 4);
+    }
+    let cells: Vec<([u32; 3], Material)> = bp.cells.iter().map(|c| (c.cell, c.material)).collect();
+    let building = blueprints::place(sim.fauna_mut(), bp).unwrap();
+    for _ in 0..4000 {
+        sim.step();
+        if cubarium_voxel_colony::state(sim.fauna()).buildings.get(building).is_some_and(|b| b.complete) {
+            break;
+        }
+    }
+    let state = cubarium_voxel_colony::state(sim.fauna());
+    let bld = state.buildings.get(building).unwrap();
+    let built = bld.cells.iter().filter(|c| c.built).count();
+    let left: Vec<_> = bld.cells.iter().filter(|c| !c.built).map(|c| (c.cell, c.material, c.stock.as_ref().map(|h| h.stock.qty()))).collect();
+    let jobs: Vec<_> = [a, b].iter().map(|&i| cubarium_voxel_colony::colonist(sim.fauna(), i).map(|(_, j, c, _)| (j, c.load.map(|h| h.stock.qty())))).collect();
+    let pos: Vec<_> = sim.fauna().view().animals.iter().map(|x| (x.id, x.site, x.pose.x / V, x.pose.z / V, x.pose.heading_rad, x.state)).collect();
+    assert!(bld.complete, "{built} of {n} cells built; left {left:?}; jobs {jobs:?}; at {pos:?}; designations {:?}", state.designations.list);
+    for (c, m) in cells {
+        assert_eq!(material(&sim, c), m, "cell {c:?}");
+    }
+    assert!(alive(&sim, a) && alive(&sim, b));
+    closes(&sim);
+}

@@ -271,6 +271,13 @@ impl ColonyParam<'_, '_> {
                             if !crate::claim(state, &stands, target, seat.id) {
                                 pass.lost += 1;
                                 crate::release(state, seat.id);
+                                // Its designation opens again (as `Done` does), or it would stay
+                                // claimed by an idle colonist and never be offered again.
+                                if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
+                                    && d.status == crate::designate::Status::Claimed(seat.id)
+                                {
+                                    d.status = crate::designate::Status::Open;
+                                }
                                 *job = Job::idle().with_generation(job.generation.wrapping_add(1));
                                 break;
                             }

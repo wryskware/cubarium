@@ -782,7 +782,9 @@ fn an_unreachable_target_with_a_prepared_graph_is_unreachable_not_route_not_read
         s.designations.push(colony::Designation {
             id,
             colony: colony::PLACEHOLDER_COLONY,
-            kind: colony::DesignationKind::Dig { cells: vec![[2, TOP, 2]] },
+            // J-DIG-BUILD: dig is a ready job now, so the open designation's cell is inside the
+            // box too (a reachable one would be taken, and nothing would be noted).
+            kind: colony::DesignationKind::Dig { cells: vec![[18, TOP, 6]] },
             status: colony::Status::Open,
             since: 0,
             blocked: None,
@@ -1012,7 +1014,6 @@ fn cancel_sets_the_supply_down_at_the_ops_site_not_the_origin() {
 /// `Occupied` or the body drops to the new floor is a design call. This asserts only that the
 /// body still stands after the dig's flush.
 #[test]
-#[ignore = "DEFECT: a colony dig of a body's support face removes the body (colonist 53)"]
 fn defect_a_dig_under_a_standing_colonist_does_not_remove_it() {
     let (mut sim, ids) = colony_sim(32, &[(8, 6)], knobs(10, 20), ScheduleMode::Static);
     let a = sim.fauna().view().animal(ids[0]).copied().unwrap();

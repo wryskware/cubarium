@@ -296,17 +296,15 @@ fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Request::Take { .. } => jobs::gather::commit_take(cx, op),
         Request::Fell { .. } => jobs::fell::commit_fell(cx, op),
         Request::Butcher { .. } => jobs::butcher::commit_butcher(cx, op),
-        Request::Dig { .. } => jobs::dig::commit_dig(cx, op),
-        Request::Dump { .. } => jobs::dig::commit_dump(cx, op),
-        Request::Build { .. } => jobs::build::commit_build(cx, op),
         Request::Return { .. } => jobs::dig::commit_return(cx, op),
         Request::SetDown => set_down(cx, op),
         Request::StoreIn { store } => store_in(cx, op, store),
         Request::StoreOut { store, key, want } => store_out(cx, op, store, key, want),
         Request::Feed { store, key } => feed(cx, op, store, key),
         Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
-        // A cell op commits only in the flush.
-        Request::Cell { .. } => Outcome::Rejected(Reject::Unsupported),
+        // A terrain op commits only in the flush (its credit side: `credit_cell`,
+        // `jobs::dig::commit_dig` and `commit_dump`, `jobs::build::commit_build`).
+        Request::Cell { .. } | Request::Dig { .. } | Request::Dump { .. } | Request::Build { .. } => Outcome::Rejected(Reject::Unsupported),
     }
 }
 
@@ -466,12 +464,31 @@ fn supply(cx: &mut CommitCx<'_>, op: &mut Op, blueprint: u64, cell: Cell) -> Out
 
 // ------------------------------------------------------------------ the terrain flush
 
+/// **A terrain op's write**: its cell, the material it expects there and the one it writes.
+/// The generic cell op says so itself; a job slice's (dig, dump, build) works it out from the
+/// world and its records (`jobs::dig::shape`, `jobs::build::shape`), checking its own rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub cell: Cell,
+    pub expect: Material,
+    pub to: Material,
+}
+
+/// **What the flush wrote for one op**, for its credit side: the cell, its material before and
+/// after (read off the world around the batch), and the dug face's parcel (a removal's,
+/// excavated before the write; `None` for a fill).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub cell: Cell,
+    pub was: Material,
+    pub now: Material,
+    pub parcel: Option<cubarium_voxel_flora::DugParcel>,
+}
+
 /// One terrain op accepted into this flush.
 struct Accepted {
     op: Op,
-    cell: Cell,
-    expect: Material,
-    to: Material,
+    shape: Shape,
 }
 
 /// Whether an animal's disc and height are in cell `c` (x wrapping round a ring `ring_m`).
@@ -490,7 +507,9 @@ fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64) -> bool {
     })
 }
 
-/// **The terrain flush** (module note).
+/// **The terrain flush** (module note). Every terrain op — the generic cell op and the job
+/// slices' dig, dump and build — goes through the same checks, the same caps and the same one
+/// `apply_batch`; only its credit side is its own.
 fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
     let knobs = *cx.knobs();
     let wc = cx.world.config().clone();
@@ -505,46 +524,47 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
             break;
         }
         let Some(op) = cx.state.ops.0.get(&id).cloned() else { continue };
-        let Request::Cell { cell, expect, to } = op.request.clone() else {
-            // A job slice's terrain op (dig, dump, build): its own arm, at the flush.
-            let mut op = cx.state.ops.0.remove(&id).expect("listed");
-            cx.state.pending.dequeue(id);
-            let outcome = match claimant_ok(cx, &op) {
-                Err(why) => Outcome::Rejected(why),
-                Ok(()) => dispatch(cx, &mut op),
-            };
-            match outcome {
-                Outcome::Committed(_) => pass.committed += 1,
-                Outcome::Rejected(_) => pass.rejected += 1,
-            }
-            settle(cx, op, outcome);
-            continue;
-        };
-        let refuse = |why| Some(why);
         let mut why = claimant_ok(cx, &op).err();
-        if why.is_none() && (cell[1] >= wc.height || cell[2] >= wc.depth || cell[0] >= wc.width) {
-            why = refuse(Reject::OutOfRange);
+        let shaped = match op.request.clone() {
+            Request::Cell { cell, expect, to } => Ok(Shape { cell, expect, to }),
+            Request::Build { .. } => jobs::build::shape(cx, &op),
+            _ => jobs::dig::shape(cx, &op),
+        };
+        let shape = match shaped {
+            Ok(s) => Some(s),
+            Err(r) => {
+                why = why.or(Some(r));
+                None
+            }
+        };
+        if let Some(Shape { cell, expect, to }) = shape {
+            if why.is_none() && (cell[1] >= wc.height || cell[2] >= wc.depth || cell[0] >= wc.width) {
+                why = Some(Reject::OutOfRange);
+            }
+            if why.is_none() && cx.world.view().material_at(i64::from(cell[0]), cell[1], cell[2]) != expect {
+                why = Some(Reject::MaterialChanged);
+            }
+            if why.is_none() && to.is_solid() && cx.world.view().free_at(i64::from(cell[0]), cell[1], cell[2]) > 0.0 {
+                why = Some(Reject::Flooded);
+            }
+            let generic_fill = matches!(op.request, Request::Cell { .. }) && to.is_solid();
+            if why.is_none() && generic_fill && !op.stock.as_ref().is_some_and(|h| h.stock.cell_count().is_some_and(|(m, n)| m == to && n >= 1)) {
+                why = Some(Reject::WrongStock);
+            }
         }
-        if why.is_none() && cx.world.view().material_at(i64::from(cell[0]), cell[1], cell[2]) != expect {
-            why = refuse(Reject::MaterialChanged);
-        }
-        if why.is_none() && to.is_solid() && cx.world.view().free_at(i64::from(cell[0]), cell[1], cell[2]) > 0.0 {
-            why = refuse(Reject::Flooded);
-        }
-        if why.is_none() && to.is_solid() && !op.stock.as_ref().is_some_and(|h| h.stock.cell_count().is_some_and(|(m, n)| m == to && n >= 1)) {
-            why = refuse(Reject::WrongStock);
-        }
-        if let Some(why) = why {
+        let (Some(shape), None) = (shape, why) else {
             let op = cx.state.ops.0.remove(&id).expect("listed");
             cx.state.pending.dequeue(id);
-            refused.push((op, why));
+            refused.push((op, why.unwrap_or(Reject::WrongStock)));
             continue;
-        }
+        };
+        let Shape { cell, to, .. } = shape;
         let chunk = chunk_of(&wc, wc.index(i64::from(cell[0]), cell[1], cell[2]));
         if !chunks.contains(&chunk) && chunks.len() as u32 >= knobs.flush_max_chunks.max(1) {
             continue;
         }
-        // An animal in a cell turning solid: wait, then refuse.
+        // An animal in a cell turning solid: wait, then refuse. (A body standing on a cell dug
+        // out from under it falls to the floor below: the animal layer's terrain step.)
         if to.is_solid() && cx.bodies.occupied(cell, v, ring_m) {
             let op = cx.state.ops.0.get_mut(&id).expect("listed");
             let since = *op.deferred_since.get_or_insert(cx.tick);
@@ -560,7 +580,7 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         chunks.insert(chunk);
         let op = cx.state.ops.0.remove(&id).expect("listed");
         cx.state.pending.dequeue(id);
-        accepted.push(Accepted { op, cell, expect, to });
+        accepted.push(Accepted { op, shape });
     }
     for (op, why) in refused {
         pass.rejected += 1;
@@ -579,8 +599,9 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
     let mut parcels: Vec<Option<cubarium_voxel_flora::DugParcel>> = Vec::with_capacity(accepted.len());
     let mut covered: Vec<Option<(Site, cubarium_voxel_flora::DugParcel)>> = Vec::with_capacity(accepted.len());
     for a in &accepted {
-        let p = a.expect.is_solid().then(|| cx.flora.excavate(site(a.cell)));
-        let below = (a.to.is_solid() && a.cell[1] > 0).then(|| [a.cell[0], a.cell[1] - 1, a.cell[2]]);
+        let Shape { cell, expect, to } = a.shape;
+        let p = expect.is_solid().then(|| cx.flora.excavate(site(cell)));
+        let below = (to.is_solid() && cell[1] > 0).then(|| [cell[0], cell[1] - 1, cell[2]]);
         let c = below.filter(|b| cx.world.view().material_at(i64::from(b[0]), b[1], b[2]).is_solid()).map(|b| (site(b), cx.flora.excavate(site(b))));
         for got in p.iter().chain(c.as_ref().map(|(_, p)| p)) {
             cx.state.ledger.from_flora(got.total(cx.flora.config()));
@@ -589,70 +610,91 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         covered.push(c);
     }
     // The write, and what the world shows changed.
-    let before: Vec<Material> = accepted.iter().map(|a| cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1], a.cell[2])).collect();
-    let edits: Vec<CellEdit> = accepted.iter().map(|a| CellEdit { x: i64::from(a.cell[0]), y: a.cell[1], z: a.cell[2], material: a.to }).collect();
+    let before: Vec<Material> = accepted.iter().map(|a| cx.world.view().material_at(i64::from(a.shape.cell[0]), a.shape.cell[1], a.shape.cell[2])).collect();
+    let edits: Vec<CellEdit> = accepted.iter().map(|a| CellEdit { x: i64::from(a.shape.cell[0]), y: a.shape.cell[1], z: a.shape.cell[2], material: a.shape.to }).collect();
     cx.world.apply_batch(&edits);
     let mut exposed: Vec<Site> = Vec::new();
+    let mut after: Vec<Material> = Vec::with_capacity(accepted.len());
     for (a, was) in accepted.iter().zip(&before) {
-        let now = cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1], a.cell[2]);
+        let c = a.shape.cell;
+        let now = cx.world.view().material_at(i64::from(c[0]), c[1], c[2]);
+        after.push(now);
         if now != *was {
             cx.state.ledger.world_delta[*was as usize] -= 1;
             cx.state.ledger.world_delta[now as usize] += 1;
         }
-        let air_above = a.cell[1] + 1 >= wc.height || !cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1] + 1, a.cell[2]).is_solid();
-        if a.to.is_solid() && air_above {
-            exposed.push(site(a.cell));
+        let air_above = c[1] + 1 >= wc.height || !cx.world.view().material_at(i64::from(c[0]), c[1] + 1, c[2]).is_solid();
+        if a.shape.to.is_solid() && air_above {
+            exposed.push(site(c));
         }
-        if !a.to.is_solid() && a.cell[1] > 0 && cx.world.view().material_at(i64::from(a.cell[0]), a.cell[1] - 1, a.cell[2]).is_solid() {
-            exposed.push(site([a.cell[0], a.cell[1] - 1, a.cell[2]]));
+        if !a.shape.to.is_solid() && c[1] > 0 && cx.world.view().material_at(i64::from(c[0]), c[1] - 1, c[2]).is_solid() {
+            exposed.push(site([c[0], c[1] - 1, c[2]]));
         }
     }
     exposed.sort();
     exposed.dedup();
     cx.flora.expose(&exposed);
     // The debits and credits, and one receipt each.
-    for ((a, parcel), cover) in accepted.into_iter().zip(parcels).zip(covered) {
-        let Accepted { mut op, cell, expect, to } = a;
-        let at = [(f64::from(cell[0]) + 0.5) * v, (f64::from(cell[1]) + 1.0) * v, (f64::from(cell[2]) + 0.5) * v];
-        let mut amounts = Amounts::default();
-        if to.is_solid() {
-            let held = op.stock.as_mut().expect("checked");
-            let one = held.stock.split(1.0).expect("checked: a cell of it");
-            if held.stock.is_empty() {
-                op.stock = None;
-            }
-            amounts.taken = one.taken(cx.flora.config());
-            // A placed cell's parcels (none in a plain cell) go back to the plants on its top.
-            if let Stock::Cells { parcels, .. } = one {
-                for p in parcels {
-                    hand_back(cx, &mut op, site(cell), p);
-                }
-            }
-            cx.state.ledger.cells_to_world[to as usize] += 1;
-            amounts.cells -= 1;
-        }
+    for (((a, parcel), cover), (was, now)) in accepted.into_iter().zip(parcels).zip(covered).zip(before.into_iter().zip(after)) {
+        let Accepted { mut op, shape } = a;
         if let Some((_, p)) = cover {
             // The covered face's life, onto the new top face.
-            hand_back(cx, &mut op, site(cell), p);
+            hand_back(cx, &mut op, site(shape.cell), p);
         }
-        if expect.is_solid() {
-            let parcels: Vec<_> = parcel.into_iter().filter(|p| *p != cubarium_voxel_flora::DugParcel::default()).collect();
-            let stock = Stock::Cells { material: expect, count: 1, parcels };
-            amounts.taken = stock.taken(cx.flora.config());
-            let id = cx.new_id();
-            let owner = cx.give_back(op.colonist, Held { id, stock }, at);
-            cx.state.ledger.cells_from_world[expect as usize] += 1;
-            amounts.cells += 1;
-            amounts.stock = Some(owner.id());
-        }
+        let written = Written { cell: shape.cell, was, now, parcel };
+        let amounts = match op.request {
+            Request::Dig { .. } => jobs::dig::commit_dig(cx, &mut op, &written),
+            Request::Dump { .. } => jobs::dig::commit_dump(cx, &mut op, &written),
+            Request::Build { .. } => jobs::build::commit_build(cx, &mut op, &written),
+            _ => credit_cell(cx, &mut op, &written),
+        };
         pass.committed += 1;
         settle(cx, op, Outcome::Committed(amounts));
     }
 }
 
+/// **The generic cell op's credit side** (and a natural dig's and a dump's): a fill takes one
+/// cell of the op's stock (its parcels back to the plants on the new top face), booked
+/// `cells_to_world`; a removal makes a cells stock of what was there with the dug face's
+/// parcel, into the claimant's hands (or loose on the cell's top), booked `cells_from_world`.
+pub(crate) fn credit_cell(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
+    let v = cx.world.config().voxel_m;
+    let site = |c: Cell| Site { x: c[0], y: c[1], z: c[2] };
+    let cell = w.cell;
+    let at = [(f64::from(cell[0]) + 0.5) * v, (f64::from(cell[1]) + 1.0) * v, (f64::from(cell[2]) + 0.5) * v];
+    let mut amounts = Amounts::default();
+    if w.now.is_solid() && !w.was.is_solid() {
+        let held = op.stock.as_mut().expect("checked: a fill has its stock");
+        let one = held.stock.split(1.0).expect("checked: a cell of it");
+        if held.stock.is_empty() {
+            op.stock = None;
+        }
+        amounts.taken = one.taken(cx.flora.config());
+        // A placed cell's parcels (none in a plain cell) go back to the plants on its top.
+        if let Stock::Cells { parcels, .. } = one {
+            for p in parcels {
+                hand_back(cx, op, site(cell), p);
+            }
+        }
+        cx.state.ledger.cells_to_world[w.now as usize] += 1;
+        amounts.cells -= 1;
+    }
+    if w.was.is_solid() && !w.now.is_solid() {
+        let parcels: Vec<_> = w.parcel.clone().into_iter().filter(|p| *p != cubarium_voxel_flora::DugParcel::default()).collect();
+        let stock = Stock::Cells { material: w.was, count: 1, parcels };
+        amounts.taken = stock.taken(cx.flora.config());
+        let id = cx.new_id();
+        let owner = cx.give_back(op.colonist, Held { id, stock }, at);
+        cx.state.ledger.cells_from_world[w.was as usize] += 1;
+        amounts.cells += 1;
+        amounts.stock = Some(owner.id());
+    }
+    amounts
+}
+
 /// `parcel` handed back to the plants at `site` (`return_from_colony`, booked `to_flora`); a
 /// refused one stays colony stock, loose on the site.
-fn hand_back(cx: &mut CommitCx<'_>, op: &mut Op, site: Site, parcel: cubarium_voxel_flora::DugParcel) {
+pub(crate) fn hand_back(cx: &mut CommitCx<'_>, op: &mut Op, site: Site, parcel: cubarium_voxel_flora::DugParcel) {
     if parcel == cubarium_voxel_flora::DugParcel::default() {
         return;
     }
@@ -668,4 +710,3 @@ fn hand_back(cx: &mut CommitCx<'_>, op: &mut Op, site: Site, parcel: cubarium_vo
         }
     }
 }
-

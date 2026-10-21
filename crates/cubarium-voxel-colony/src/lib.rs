@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod assign;
+pub mod blueprints;
 pub mod boundary;
 pub mod buildings;
 pub mod codec;

@@ -129,9 +129,8 @@ fn live_ticks_keep_the_barrier_invariant_across_host_edits() {
                 }
                 12 => {
                     let a = sim.fauna().view().animals[1];
-                    for y in 1..=2 {
-                        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(a.site.x), y, z: a.site.z, material: Material::Air });
-                    }
+                    // Its face covered (J-DIG-BUILD: dug out, a body falls to the floor below).
+                    sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(a.site.x), y: a.site.y + 1, z: a.site.z, material: Material::Soil });
                 }
                 _ => {}
             }

@@ -48,10 +48,10 @@ fn flat_world(w: u32, d: u32) -> World {
 }
 
 /// Knock column `(x, z)`'s soil out, so a body standing there has no support.
+/// The terrain takes a body: its support face covered (J-DIG-BUILD: a body whose support is
+/// dug out falls to the floor below instead, so a covered face is the terrain's removal now).
 fn dig_out(world: &mut World, x: u32, z: u32) {
-    for y in 1..=2 {
-        world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Air });
-    }
+    world.apply(WorldCommand::SetMaterial { x: i64::from(x), y: 3, z, material: Material::Soil });
 }
 
 /// Introduce one founder on column `(x, z)` and return its id (ids only rise: the newest).

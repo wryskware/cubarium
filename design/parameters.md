@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5927 rows)
+**`fauna.*`** (5946 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7394,6 +7394,25 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.gather.carry_items` | 4.0 | item units | (0, inf) |  | N | placeholder | COLONY P1 J-GATHER: item units a gatherer carries before taking its load to a store |
 | `fauna.settlement.gather.min_items` | 0.25 | item units | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: a designated face is worth the walk only while it holds this much |
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
+| `fauna.settlement.dig.dig_rock_s` | 6.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one rock cell (stone) |
+| `fauna.settlement.dig.dig_soil_s` | 3.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one soil cell (spoil) |
+| `fauna.settlement.dig.dig_built_s` | 4.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to take one built cell (wall, door) back down |
+| `fauna.settlement.dig.dump_s` | 1.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to set one dumped cell |
+| `fauna.settlement.dig.build_s` | 4.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to build one blueprint cell from its supplied stock |
+| `fauna.settlement.dig.load_cells` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: cells of stone or spoil a colonist carries at most |
+| `fauna.settlement.dig.load_wood` | 2.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
+| `fauna.settlement.dig.crews` | 3 | designations | (0, inf) |  | N | placeholder | COLONY P1: how many colonists build one blueprint at once (its designations) |
+| `fauna.settlement.dig.refusals_max` | 3 | ops | (0, inf) |  | N | placeholder | COLONY P1: refusals of one cell's op in a row before a job gives the cell up |
+| `fauna.settlement.dig.wall.qty` | 1.0 | cells or org-units | [0, inf) |  | N | placeholder | COLONY P1 (Wrysk's Q3, interim stone): stock one wall or roof cell costs |
+| `fauna.settlement.dig.door.qty` | 1.0 | cells or org-units | [0, inf) |  | N | placeholder | COLONY P1 (Wrysk's Q3, interim stone): stock one door cell costs |
+| `fauna.settlement.dig.shelter.inner_x` | 8 | cells | (0, inf) |  | N | placeholder | COLONY P1: the shelter's inside along x |
+| `fauna.settlement.dig.shelter.inner_z` | 8 | cells | (0, inf) |  | N | placeholder | COLONY P1: the shelter's inside along z |
+| `fauna.settlement.dig.shelter.headroom` | 8 | cells | (0, inf) |  | N | placeholder | COLONY P1: the shelter's headroom, floor to roof (8 for a 1 m colonist) |
+| `fauna.settlement.dig.shelter.door_width` | 0 | cells | [0, inf) |  | N | placeholder | COLONY P1: the shelter's doorway across (0: the colonist's route disc plus one cell) |
+| `fauna.settlement.dig.store_x` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a store's footprint along x |
+| `fauna.settlement.dig.store_z` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a store's footprint along z |
+| `fauna.settlement.dig.bench_x` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along x |
+| `fauna.settlement.dig.bench_z` | 1 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along z |
 | `fauna.predation.still_after_s` | 2.0 | s | [0, inf) | 0.5–10 | - | decision | a body is still once it has not moved this long |
 | `fauna.predation.still_speed_bl_per_s` | 0.1 | body lengths/s | [0, inf) | 0.02–0.5 | - | decision | ground speed that counts as moving |
 | `fauna.predation.still_threat_near_m` | 0.5 | m | [0, inf) | 0.1–2 | - | decision | a still threat reads as a threat inside this distance |

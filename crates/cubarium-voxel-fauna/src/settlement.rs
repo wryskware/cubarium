@@ -13,6 +13,10 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "settlement_dig.rs"]
+mod dig;
+pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape};
+
 /// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -50,6 +54,8 @@ pub struct SettlementConfig {
     pub gather: GatherKnobs,
     /// J-GATHER: when a colonist heads to a shelter to sleep ([`SleepKnobs`]).
     pub sleep: SleepKnobs,
+    /// Dig, dump and build (J-DIG-BUILD): work times, loads, costs and blueprint shapes.
+    pub dig: DigBuildConfig,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -97,6 +103,7 @@ impl Default for SettlementConfig {
             units: ItemUnits::default(),
             gather: GatherKnobs::default(),
             sleep: SleepKnobs::default(),
+            dig: DigBuildConfig::default(),
         }
     }
 }

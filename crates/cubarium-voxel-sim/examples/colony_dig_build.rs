@@ -1,0 +1,533 @@
+//! **J-DIG-BUILD's quick and flush readout** (colony P1 §3 J-DIG-BUILD, §2.1.4; Astra 20).
+//! Measurement and a scripted run, never gameplay.
+//!
+//! ```text
+//! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
+//!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
+//!   [settle_s=20] [minutes=60] [colonists=6] [reps=3] [out=DIR]
+//! ```
+//!
+//! The world is founded as a study founds it (`found`) and run as the display runs it
+//! (`Sim::ambient`, live water, overlap on).
+//!
+//! - `mode=quick`: at sim minute 2, a **bank**: a shelter's footprint (the shipped
+//!   `fauna.settlement.dig.shelter`) where the ground rises above the doorstep's floor, its
+//!   inside and doorway designated to dig (three designations), a dump patch nearby, a store in
+//!   front, `colonists` colonists (`Sim::spawn_colonist`) round it. When the digs are done the
+//!   shelter's blueprint is placed on the dug floor; the stone it needs beyond what the dig
+//!   brought is **granted** into the store (booked `granted_in`, cells `cells_granted_in`: the
+//!   interim wall stock is stone, Wrysk's §8 Q3). One `colony_dig_build:` line a minute (the
+//!   dig, the build, the store, the colonists, the flushes, the books); the end prints
+//!   PASS/FAIL verdicts.
+//! - `mode=cost`: **each flush at the caps** (`flush_max_cells`, `flush_max_chunks`), for four
+//!   arms — `dig` (top cells of an 8×8 patch, two layers), `build` (a granted-supply wall of
+//!   blueprint cells), `flooded` (soil dumped into dry cells along standing water's shore, and
+//!   into the water's own cells, which are refused `Flooded`), `far` (two dig patches half the
+//!   ring apart) — twice the caps queued at once, so two flushes land in the window. Per rep a
+//!   control window and an edit window of 40 ticks (both on a flush period's phase), as
+//!   `terrain_edit_cost` does: each flush's tick ms, the **worst tick** (the largest per-tick
+//!   excess of the edit window over the control at the same offset) and the **40-tick
+//!   window's** total excess, with the cells and chunks each flush wrote.
+//!
+//! With `out=DIR` the lines also go to `DIR/report.txt` and `DIR/DONE` is written at the end.
+
+use std::io::Write as _;
+use std::time::Instant;
+
+use cubarium_voxel::{Material, World};
+use cubarium_voxel_colony::jobs::dig;
+use cubarium_voxel_colony::{blueprints, BuildingKind, ColonyState, Held, Request, Stock};
+use cubarium_voxel_fauna::{Founder, TICK_HZ};
+use cubarium_voxel_sim::edit::At;
+use cubarium_voxel_sim::found::{found, LayerConfig, Seeds};
+use cubarium_voxel_sim::params::{Layers, Params};
+use cubarium_voxel_sim::staged::Residuals;
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+struct Out {
+    file: Option<std::fs::File>,
+}
+
+impl Out {
+    fn line(&mut self, s: &str) {
+        println!("{s}");
+        if let Some(f) = self.file.as_mut() {
+            let _ = writeln!(f, "{s}");
+        }
+    }
+}
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let get = |key: &str| args.iter().find_map(|a| a.strip_prefix(key));
+    let num = |key: &str, d: f64| get(key).map_or(Ok(d), |v| v.parse::<f64>().map_err(|e| format!("{key}{e}")));
+    let file = get("config=").unwrap_or("config/desktop/terrarium-wide.toml");
+    let doc: toml::Table = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?.parse().map_err(|e| format!("{file}: {e}"))?;
+    let sets: Vec<String> = args.iter().filter_map(|a| a.strip_prefix("set=")).map(str::to_string).collect();
+    let p = Params::resolve(&Layers { file: Some(doc), sets, ..Layers::default() })?;
+    let seed = num("seed=", 1.0)? as u64;
+    let threads = num("threads=", 4.0)? as usize;
+    cubarium_voxel::set_thread_override(threads);
+    let dir = get("out=").map(std::path::PathBuf::from);
+    if let Some(d) = &dir {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let mut out = Out { file: dir.as_ref().map(|d| std::fs::File::create(d.join("report.txt"))).transpose().map_err(|e| e.to_string())? };
+    let t0 = Instant::now();
+    let f = found(&p.world, &LayerConfig::new(&p, p.world.voxel_m), p.fauna.founder_counts(), Seeds::from(seed), false);
+    let mut sim = Sim::ambient(f.world, f.flora, f.fauna, SimConfig::with_threads(threads));
+    let settle = (num("settle_s=", 20.0)? * f64::from(TICK_HZ)) as u64;
+    for _ in 0..settle {
+        sim.step();
+    }
+    let c = sim.world().config().clone();
+    out.line(&format!(
+        "== {file} seed {seed}: {}x{}x{} at {} m; founded and settled in {:.1} s; {threads} threads; {} plants, {} animals",
+        c.width,
+        c.height,
+        c.depth,
+        c.voxel_m,
+        t0.elapsed().as_secs_f64(),
+        sim.flora().view().stands.len(),
+        sim.fauna().view().animals.len()
+    ));
+    let r = match get("mode=").unwrap_or("quick") {
+        "quick" => quick(&mut sim, &mut out, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
+        "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
+        m => Err(format!("no mode {m}")),
+    };
+    if let Some(d) = &dir {
+        let _ = std::fs::write(d.join(if r.is_ok() { "DONE" } else { "FAILED" }), format!("{r:?}\n"));
+    }
+    r
+}
+
+// ------------------------------------------------------------------ shared
+
+/// The top support face of column `(x, z)` with dry air over it.
+fn top(w: &World, x: i64, z: u32) -> Option<u32> {
+    let v = w.view();
+    let c = w.config();
+    let s = cubarium_voxel_flora::highest_support(&v, x, z)?;
+    (s.y + 1 < c.height && v.free_at(i64::from(s.x), s.y + 1, s.z) <= 0.0).then_some(s.y)
+}
+
+fn wrap(w: &World, x: i64) -> u32 {
+    x.rem_euclid(i64::from(w.config().width)) as u32
+}
+
+fn state(sim: &Sim) -> ColonyState {
+    cubarium_voxel_colony::state(sim.fauna())
+}
+
+// ------------------------------------------------------------------ the quick
+
+/// A bank: a shelter's footprint whose doorstep floor is the lowest ground in it, the rest of
+/// it at most headroom above; the most ground above the floor to dig, up to `max_dig` cells.
+struct Bank {
+    x0: i64,
+    z0: u32,
+    floor: u32,
+    dig: Vec<[u32; 3]>,
+}
+
+fn find_bank(sim: &Sim, max_dig: usize) -> Option<Bank> {
+    let w = sim.world();
+    let c = w.config();
+    let s = sim.fauna().config().settlement.dig.shelter;
+    let (ox, oz) = (i64::from(s.inner_x.max(1) + 2), s.inner_z.max(1) + 2);
+    let door = blueprints::door_width(sim.fauna().config(), c.voxel_m).min(s.inner_x.max(1));
+    let door_x0 = 1 + (s.inner_x.max(1) - door) / 2;
+    let mut best: Option<(usize, Bank)> = None;
+    for z0 in (12..c.depth.saturating_sub(oz + 16)).step_by(3) {
+        for x0 in (0..i64::from(c.width)).step_by(3) {
+            let step_x = x0 + i64::from(door_x0 + door / 2);
+            let Some(floor) = top(w, step_x, z0 - 1) else { continue };
+            let mut dig = Vec::new();
+            let mut ok = true;
+            'cols: for dz in 0..oz {
+                for dx in 0..ox {
+                    let Some(t) = top(w, x0 + dx, z0 + dz) else {
+                        ok = false;
+                        break 'cols;
+                    };
+                    if t < floor || t > floor + s.headroom {
+                        ok = false;
+                        break 'cols;
+                    }
+                    let inner = dx > 0 && dx < ox - 1 && dz > 0 && dz < oz - 1;
+                    let doorway = dz == 0 && dx >= i64::from(door_x0) && dx < i64::from(door_x0 + door);
+                    if inner || doorway {
+                        for y in floor + 1..=t {
+                            dig.push([wrap(w, x0 + dx), y, z0 + dz]);
+                        }
+                    }
+                }
+            }
+            if !ok || dig.is_empty() || dig.len() > max_dig {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(n, _)| dig.len() > *n) {
+                best = Some((dig.len(), Bank { x0, z0, floor, dig }));
+            }
+        }
+    }
+    best.map(|(_, b)| b)
+}
+
+#[derive(Default)]
+struct Flushes {
+    n: u64,
+    cells: u64,
+    max_cells: u32,
+    max_chunks: u32,
+    max_ms: f64,
+}
+
+fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(), String> {
+    let per_min = 60 * u64::from(TICK_HZ);
+    while sim.world().tick() < 2 * per_min {
+        sim.step();
+    }
+    let bank = find_bank(sim, 400).ok_or("no bank found")?;
+    let v = sim.world().config().voxel_m;
+    let knobs = sim.fauna().config().settlement;
+    let s = knobs.dig.shelter;
+    let ox = i64::from(s.inner_x + 2);
+    // The dig, in three designations by row; a dump patch beside it; a store in front.
+    let rows = bank.dig.len().div_ceil(3);
+    let mut digs = Vec::new();
+    let mut sorted = bank.dig.clone();
+    sorted.sort_by_key(|c| (c[2], c[0], std::cmp::Reverse(c[1])));
+    for chunk in sorted.chunks(rows.max(1)) {
+        digs.push(dig::designate_dig(sim.fauna_mut(), chunk.to_vec())?);
+    }
+    let mut dump_cells = Vec::new();
+    for dz in 0..8u32 {
+        for dx in 0..8i64 {
+            let (x, z) = (bank.x0 + ox + 3 + dx, bank.z0 + dz);
+            if let Some(t) = top(sim.world(), x, z) {
+                for y in t + 1..=t + 3 {
+                    dump_cells.push([wrap(sim.world(), x), y, z]);
+                }
+            }
+        }
+    }
+    let dump = dig::designate_dump(sim.fauna_mut(), dump_cells.clone())?;
+    let step_x = bank.x0 + ox / 2;
+    let store_z = bank.z0.saturating_sub(5);
+    let store_at = top(sim.world(), step_x, store_z).ok_or("no store floor")?;
+    let store_xm = (f64::from(wrap(sim.world(), step_x)) + 0.5) * v;
+    let store = cubarium_voxel_colony::place_store(sim.fauna_mut(), [store_xm, f64::from(store_at + 1) * v, (f64::from(store_z) + 0.5) * v], v, 1000.0)?;
+    let mut ids = Vec::new();
+    for k in 0..colonists {
+        let x = step_x - 6 + 3 * i64::from(k % 5);
+        let z = store_z.saturating_sub(2 + 3 * (k / 5));
+        if let Ok(id) = sim.spawn_colonist(At::Column { x, z }, 0.0) {
+            ids.push(id);
+        }
+    }
+    out.line(&format!(
+        "colony_dig_build: start minute 2: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
+        bank.x0,
+        bank.z0,
+        bank.floor,
+        bank.dig.len(),
+        digs,
+        dump_cells.len(),
+        ids
+    ));
+    let mut building: Option<u64> = None;
+    let mut fl = Flushes::default();
+    let mut verdict_dig_done = None;
+    let end = (2 + minutes) * per_min;
+    while sim.world().tick() < end {
+        let t = Instant::now();
+        sim.step();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let cp = cubarium_voxel_colony::commit_pass(sim.fauna());
+        if cp.flushed && cp.cells > 0 {
+            fl.n += 1;
+            fl.cells += u64::from(cp.cells);
+            fl.max_cells = fl.max_cells.max(cp.cells);
+            fl.max_chunks = fl.max_chunks.max(cp.chunks);
+            fl.max_ms = fl.max_ms.max(ms);
+        }
+        if !sim.world().tick().is_multiple_of(per_min) {
+            continue;
+        }
+        let st = state(sim);
+        let done = digs.iter().all(|d| st.designations.get(*d).is_some_and(|d| d.status == cubarium_voxel_colony::Status::Done));
+        if done && building.is_none() {
+            verdict_dig_done = Some(sim.world().tick() / per_min);
+            let origin = [wrap(sim.world(), bank.x0), bank.floor, bank.z0];
+            let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Shelter, origin, &sim.world().view());
+            let need: u32 = bp.cells.iter().filter_map(|c| c.need).map(|(_, q)| q.ceil() as u32).sum();
+            let have: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum());
+            let granted = need.saturating_sub(have);
+            if granted > 0 {
+                let mut cs = sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>();
+                let id = cs.ids.take();
+                cs.ledger.cells_granted_in[Material::Rock as usize] += u64::from(granted);
+                let s = cs.stores.get_mut(store).expect("placed");
+                let key = cubarium_voxel_colony::LotKey::Cells(Material::Rock as u8);
+                match s.lots.binary_search_by_key(&key, |h| h.stock.key()) {
+                    Ok(k) => s.lots[k].stock.merge(Stock::cells(Material::Rock, granted)).expect("one key"),
+                    Err(k) => s.lots.insert(k, Held { id, stock: Stock::cells(Material::Rock, granted) }),
+                }
+            }
+            let n = bp.cells.len();
+            building = Some(blueprints::place(sim.fauna_mut(), bp)?);
+            out.line(&format!("colony_dig_build: minute {} digs done; shelter {building:?} placed: {n} cells, {need} stone needed, {have} dug into the store, {granted} granted", sim.world().tick() / per_min));
+        }
+        out.line(&format!("colony_dig_build: minute={} {}", sim.world().tick() / per_min, line(sim, store, building, &ids, &fl)));
+    }
+    let st = state(sim);
+    let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
+    let removed = sim.fauna().view().ledger.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed);
+    let complete = building.and_then(|b| st.buildings.get(b)).is_some_and(|b| b.complete);
+    out.line(&format!("colony_dig_build: end {}", line(sim, store, building, &ids, &fl)));
+    if let Some(why) = r.out_of(1e-9) {
+        out.line(&format!("colony_dig_build: residuals: {why}"));
+    }
+    for (what, ok) in [
+        ("digs done", verdict_dig_done.is_some()),
+        ("shelter complete", complete),
+        ("no colonist removed", removed == 0),
+        ("flush within flush_max_cells", fl.max_cells <= knobs.flush_max_cells),
+        ("flush within flush_max_chunks", fl.max_chunks <= knobs.flush_max_chunks),
+        ("residuals within 1e-9, cells exact", r.out_of(1e-9).is_none()),
+    ] {
+        out.line(&format!("colony_dig_build: {} {what}", if ok { "PASS" } else { "FAIL" }));
+    }
+    Ok(())
+}
+
+fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes) -> String {
+    let st = state(sim);
+    let l = st.ledger;
+    let alive = ids.iter().filter(|id| sim.fauna().view().animals.iter().any(|a| a.id == **id)).count();
+    let stone: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum());
+    let (built, cells) = building.and_then(|b| st.buildings.get(b)).map_or((0, 0), |b| (b.cells.iter().filter(|c| c.built).count(), b.cells.len()));
+    let loose_spoil: u32 = st.items.0.iter().filter_map(|i| i.stock.stock.cell_count()).filter(|(m, _)| *m == Material::Soil).map(|(_, n)| n).sum();
+    let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
+    let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    let mut jobs = std::collections::BTreeMap::<&str, u32>::new();
+    let mut blocked = std::collections::BTreeMap::<&str, u32>::new();
+    for id in ids {
+        if let Some((_, j, _, _)) = cubarium_voxel_colony::colonist(sim.fauna(), *id) {
+            *jobs.entry(j.kind.name()).or_default() += 1;
+            if let Some(b) = j.blocked {
+                *blocked.entry(b.name()).or_default() += 1;
+            }
+        }
+    }
+    let deaths = &sim.fauna().view().ledger;
+    format!(
+        "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} store_stone={stone} loose_items={} loose_spoil={loose_spoil} backlog={} \
+         flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
+         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?}",
+        ids.len(),
+        l.cells_from_world[Material::Rock as usize],
+        l.cells_from_world[Material::Soil as usize],
+        l.cells_to_world.iter().sum::<u64>(),
+        st.items.0.len(),
+        st.pending.queue.len(),
+        fl.n,
+        fl.cells,
+        fl.max_cells,
+        fl.max_chunks,
+        fl.max_ms,
+        worst(r.colony),
+        worst(r.from_flora),
+        worst(r.to_flora),
+        r.colony_cells,
+        deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed),
+        deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Fell),
+    )
+}
+
+// ------------------------------------------------------------------ the flush readout
+
+/// Step one tick; its wall milliseconds.
+fn tick(sim: &mut Sim) -> f64 {
+    let t = Instant::now();
+    sim.step();
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+/// Step until the next tick is a flush period's phase (the next flush may run on it).
+fn align(sim: &mut Sim, period: u64) {
+    while !(sim.world().tick() + 1).is_multiple_of(period) {
+        sim.step();
+    }
+}
+
+/// The ops of one arm, queued (twice the caps): job-less, from the dev op.
+fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32), String> {
+    let c = sim.world().config().clone();
+    let v = c.voxel_m;
+    let mut next = || {
+        *rng ^= *rng << 13;
+        *rng ^= *rng >> 7;
+        *rng ^= *rng << 17;
+        *rng
+    };
+    let (mut ops, mut refusable) = (0u32, 0u32);
+    let want = 2 * caps;
+    match arm {
+        "dig" | "far" => {
+            let patches: Vec<i64> = if arm == "far" {
+                let x = (next() % u64::from(c.width)) as i64;
+                vec![x, x + i64::from(c.width / 2)]
+            } else {
+                vec![(next() % u64::from(c.width)) as i64]
+            };
+            let per = want / patches.len() as u32;
+            for x0 in patches {
+                let z0 = 16 + (next() % u64::from(c.depth.saturating_sub(40).max(1))) as u32;
+                let mut n = 0;
+                'p: for layer in 0..8 {
+                    for dz in 0..8u32 {
+                        for dx in 0..8i64 {
+                            if n >= per {
+                                break 'p;
+                            }
+                            let Some(t) = top(sim.world(), x0 + dx, z0 + dz) else { continue };
+                            let y = t.saturating_sub(layer);
+                            let cell = [wrap(sim.world(), x0 + dx), y, z0 + dz];
+                            let m = sim.world().view().material_at(i64::from(cell[0]), y, cell[2]);
+                            if !m.is_solid() || m == Material::Bedrock {
+                                continue;
+                            }
+                            dig::request_op(sim.fauna_mut(), Request::Dig { cell }, None, [0.0; 3])?;
+                            n += 1;
+                        }
+                    }
+                }
+                ops += n;
+            }
+        }
+        "build" => {
+            let x0 = (next() % u64::from(c.width)) as i64;
+            let z0 = 16 + (next() % u64::from(c.depth.saturating_sub(40).max(1))) as u32;
+            let wall = sim.fauna().config().settlement.dig.wall;
+            let mut cells = Vec::new();
+            'b: for dz in 0..16u32 {
+                for dx in 0..16i64 {
+                    if cells.len() as u32 >= want {
+                        break 'b;
+                    }
+                    let Some(t) = top(sim.world(), x0 + dx, z0 + dz) else { continue };
+                    cells.push(cubarium_voxel_colony::SiteCell {
+                        cell: [wrap(sim.world(), x0 + dx), t + 1, z0 + dz],
+                        material: Material::Wall,
+                        need: (wall.qty > 0.0).then(|| (blueprints::lot_key(wall), wall.qty)),
+                        stock: None,
+                        built: false,
+                    });
+                }
+            }
+            cells.sort_by_key(|c| c.cell);
+            let list: Vec<[u32; 3]> = cells.iter().map(|c| c.cell).collect();
+            let bp = blueprints::Blueprint { kind: BuildingKind::Workbench, origin: list[0], cells, at: [0.0; 3] };
+            let b = blueprints::place(sim.fauna_mut(), bp)?;
+            blueprints::grant_supply(sim.fauna_mut(), b)?;
+            for cell in list {
+                dig::request_op(sim.fauna_mut(), Request::Build { cell, material: Material::Wall, blueprint: b }, None, [0.0; 3])?;
+                ops += 1;
+            }
+        }
+        "flooded" => {
+            // Shore cells: dry air over a support face beside a column holding standing water,
+            // and the wet cells themselves (refused Flooded).
+            let view_cells: Vec<([u32; 3], bool)> = {
+                let w = sim.world();
+                let view = w.view();
+                let mut out = Vec::new();
+                let start = (next() % u64::from(c.width)) as i64;
+                'f: for k in 0..i64::from(c.width) {
+                    let x = start + k;
+                    for z in 8..c.depth - 8 {
+                        if out.len() as u32 >= want {
+                            break 'f;
+                        }
+                        let Some(s) = cubarium_voxel_flora::highest_support(&view, x, z) else { continue };
+                        let y = s.y + 1;
+                        if y >= c.height {
+                            continue;
+                        }
+                        let wet = view.free_at(x, y, z) > 0.0;
+                        let shore = !wet && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+                            let zz = i64::from(z) + dz;
+                            zz >= 0 && (zz as u32) < c.depth && view.free_at(x + dx, y, zz as u32) > 0.0
+                        });
+                        if shore || (wet && out.iter().filter(|(_, w)| *w).count() < 8) {
+                            out.push(([wrap(w, x), y, z], wet));
+                        }
+                    }
+                }
+                out
+            };
+            for (cell, wet) in view_cells {
+                let at = [(f64::from(cell[0]) + 0.5) * v, f64::from(cell[1]) * v, (f64::from(cell[2]) + 0.5) * v];
+                let stock = Stock::cells(Material::Soil, 1);
+                {
+                    let mut cs = sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>();
+                    cs.ledger.cells_granted_in[Material::Soil as usize] += 1;
+                }
+                let id = sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>().ids.take();
+                dig::request_op(sim.fauna_mut(), Request::Dump { cell }, Some(Held { id, stock }), at)?;
+                ops += 1;
+                refusable += u32::from(wet);
+            }
+        }
+        a => return Err(format!("no arm {a}")),
+    }
+    Ok((ops, refusable))
+}
+
+fn cost(sim: &mut Sim, out: &mut Out, reps: usize) -> Result<(), String> {
+    let knobs = sim.fauna().config().settlement;
+    let period = knobs.edit_period_ticks(TICK_HZ);
+    const WINDOW: usize = 40;
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64 | 1;
+    out.line(&format!(
+        "# caps: flush_max_cells {} flush_max_chunks {}; period {period} ticks; window {WINDOW} ticks; reps {reps}; ops queued = 2 x the cell cap",
+        knobs.flush_max_cells, knobs.flush_max_chunks
+    ));
+    out.line("arm | rep | ops (refusable) | flushes: cells/chunks @ tick ms | worst tick excess ms | window excess ms | control tick mean ms");
+    for arm in ["dig", "build", "flooded", "far"] {
+        let (mut worst_all, mut window_all) = (0.0f64, 0.0f64);
+        for rep in 0..reps {
+            align(sim, period);
+            let control: Vec<f64> = (0..WINDOW).map(|_| tick(sim)).collect();
+            align(sim, period);
+            let (ops, refusable) = queue(sim, arm, &mut rng, knobs.flush_max_cells)?;
+            let mut edit = Vec::with_capacity(WINDOW);
+            let mut flushes = Vec::new();
+            for _ in 0..WINDOW {
+                let ms = tick(sim);
+                let cp = cubarium_voxel_colony::commit_pass(sim.fauna());
+                if cp.flushed {
+                    flushes.push(format!("{}/{} @ {ms:.1}", cp.cells, cp.chunks));
+                }
+                edit.push(ms);
+            }
+            let worst = edit.iter().zip(&control).map(|(e, c)| e - c).fold(0.0f64, f64::max);
+            let excess: f64 = edit.iter().zip(&control).map(|(e, c)| e - c).sum();
+            let mean = control.iter().sum::<f64>() / control.len() as f64;
+            worst_all = worst_all.max(worst);
+            window_all += excess / reps as f64;
+            out.line(&format!("{arm} | {rep} | {ops} ({refusable}) | {} | {worst:.1} | {excess:.1} | {mean:.2}", flushes.join(", ")));
+            // Drain what is left before the next rep.
+            for _ in 0..(4 * period) {
+                sim.step();
+            }
+        }
+        out.line(&format!("{arm} | all | worst tick excess {worst_all:.1} ms | mean window excess {window_all:.1} ms"));
+    }
+    let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
+    out.line(&format!("# residuals: {}", r.out_of(1e-9).unwrap_or_else(|| "within 1e-9, cells exact".into())));
+    Ok(())
+}
