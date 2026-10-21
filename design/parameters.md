@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (406 rows)
+**`world.*`** (417 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -21,6 +21,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
+| `world.pipes.manning_rock` | 0.035 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is rock or bedrock |
+| `world.pipes.manning_soil` | 0.03 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is soil |
+| `world.pipes.cfl` | 0.7 | Courant number | (0, inf) |  | N | numerics | virtual pipes: the Courant number the hydraulic substep is split to, dt (|u| + sqrt(g h)) <= cfl * voxel_m |
+| `world.pipes.max_steps` | 16 | steps per substep | [1, inf) |  | N | numerics | virtual pipes: the most pipe steps one hydraulic substep takes |
+| `world.pipes.theta` | 1.0 | weight | [0, 1] |  | N | numerics | virtual pipes: flux-centring weight (1: Bates 2010 unmodified; below it a face's momentum mixes with its in-line neighbours') |
+| `world.pipes.froude_max` | 0.0 | Froude number | [0, inf) |  | N | numerics | virtual pipes: the largest Froude number a face carries (0: no cap) |
+| `world.pipes.damping_per_s` | 1.0 | 1/s | [0, inf) |  | N | numerics | virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none); full at pipes.damping_depth_m of flow depth |
+| `world.pipes.damping_depth_m` | 0.05 | m | [0, inf) |  | N | numerics | virtual pipes: the flow depth at which the momentum damping reaches its full rate, in proportion below it (0: full at every depth) |
+| `world.pipes.spring_pool_columns` | 9 | columns | [1, inf) |  | N | placeholder | the standing-water columns round the spring its delivery is spread over each substep, nearest first |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |
 | `world.soil_layer_growth` | 2.0 | ratio | [1, inf) |  | N | numerics | each soil layer below the second is this many times the one above |
 | `world.soil_layer_max` | 6 | layers | [1, 8] |  | N | numerics | bucket layers per soil run; the last takes every row below |
@@ -35,7 +44,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.reentry_floor_head_m` | 0.0 | m above y=0 | [0, inf) |  | - | structural | water table at which the aquifer-fed stream stops |
 | `world.lake_drain_m2_per_s` | 0.0 | m3/s per m of head | [0, inf) |  | C | derived | lake floor joined to the aquifer: flow = k * (lake - table) |
 | `world.core.seep_per_pump` | 2.0 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (a 2 h season draws ~0.25 m off the wide world's table at 2) | the Core: groundwater seeping from the aquifer into its reservoir; in a dry season, the season's draw on the water table |
-| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded here); the storms' buffer |
+| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded empty); the storms' buffer |
 | `world.core.reservoir_cap_s` | 21600.0 | s of base flow | [0, inf) | 7200–43200 | C | budget:CORE-SEASON (set point + a 2 h season's seep at 2x with room) | the Core: the reservoir's capacity; the seep stops here |
 | `world.core.surge_per_pump` | 1.5 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (returns a season's store in ~1 h) | the Core: the return surge added outside a season while the reservoir stands over its set point |
 | `world.core.surge_band_s` | 300.0 | s of base flow | (0, inf) |  | N | numerics | the Core: the surge is full this far over the set point, in proportion below |

@@ -22,9 +22,12 @@
 //!    water into the soil bucket of the run whose top row is directly below it, the
 //!    **receiving** run's material setting the rate at its own `conductivity_m_per_s`
 //!    across the cell face, `K * cell_area * sub_dt`), then *fall* (every void cell hands its water to the void cell below
-//!    while that has room, one cell per substep), then *[`exchange`]* (every wet cell
-//!    offers water to its four horizontal neighbours and the cell below, driven by the
-//!    difference in column head).
+//!    while that has room, one cell per substep), then *[`exchange`]*: with
+//!    [`crate::Pipes::enabled`] (the default since PIPES), first the spring's share of the
+//!    tick, then the **virtual pipes** over every face between two sky-open columns, then
+//!    the local exchange over every other face (water under a roof); without them, the
+//!    local exchange everywhere (every wet cell offers water to its four horizontal
+//!    neighbours and the cell below, driven by the difference in column head).
 //! 4. **Drainage**: pore water lives in **soil buckets** per (column, soil run, layer)
 //!    ([`crate::soil`], WATER-TABLE (b)), and water above a layer's own `field_capacity`
 //!    moves down — into the layer below, into the aquifer where a run sits on bedrock, on
@@ -91,11 +94,32 @@
 //! not push out **stays in the aquifer**: a full or roofed spring cell means zero
 //! discharge and an unchanged store, never water lost.
 //!
+//! **With the virtual pipes** the spring (seep, stream and the Core's pump alike) is
+//! delivered every substep, a substep's share at a time, at the head that substep sees, and
+//! spread over its pool: the standing water joined to the spring column, nearest first, up
+//! to [`crate::Pipes::spring_pool_columns`] columns, each share at its own surface. A dry or
+//! roofed spring takes it at the cell as before. The tick's stream rate is read back from
+//! what the substeps placed.
+//!
 //! **Limitation, plainly: discharge is one-way this wave.** There is no submerged
 //! backpressure. A pool standing over the spring does not push back on it — only the
 //! destination's *room* limits the flow — and water never runs from the cell back into
 //! the aquifer. So this is a room-limited source, not a groundwater equilibrium, and the
 //! only path back into the aquifer is drainage (step 5).
+//!
+//! # The virtual pipes: open water (PIPES)
+//!
+//! Wrysk, 2026-10-20: "yes option 1 pipes". Water standing open to the sky moves by
+//! discharge per metre of face kept from substep to substep and updated by the
+//! local-inertial rule with semi-implicit Manning friction (Bates et al. 2010), so a stream
+//! keeps moving and a deeper one carries more; a lake at rest feels no force. The rule is
+//! [`cubarium_rules::water::pipes`]; the state is `World::pipe_flow` (saved); the design is
+//! `design/water-pipes-2026-10-20.md`. It runs **before** the local exchange in the
+//! substep, straight after the fall, so every column's supported stack it reads is closed;
+//! the exchange makes no offer across a face the pipes own (both cells sky-open), so nothing
+//! is moved twice. Water under a roof — caves, flooded passages, a cave mouth's confined
+//! cells — keeps the local exchange below, and meets the pipes at the cell: a column's
+//! sky-open stack is the pipes', the rows under its roof the exchange's.
 //!
 //! # The local exchange: what moves water sideways
 //!

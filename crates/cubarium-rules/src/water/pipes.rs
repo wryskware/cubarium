@@ -28,7 +28,8 @@
 //! ```
 //!
 //! — the local-inertial momentum equation with friction taken semi-implicitly, so friction
-//! can never reverse a flow. `q` then crosses as a volume `q Δx Δt` debited from the column
+//! can never reverse a flow — plus a linear damping `d Δt` in the denominator that is full in
+//! deep water and fades below [`PipeParams::damping_depth`], where friction already rules. `q` then crosses as a volume `q Δx Δt` debited from the column
 //! upstream of it and credited to the one downstream, **the same number on both sides**.
 //! Water reaching a column whose surface stands below the sill enters it **at the sill row**
 //! and falls from there (a ledge's lip; the fall phase carries it down). Nothing is delivered
