@@ -555,6 +555,25 @@ fn vigilance_table(founder: Founder) -> Vigilance {
             refuge_search_m: 8.0,
             ..WATCH
         },
+        // COLONIST-BODY: a settler on open ground runs from a hunter it sees coming: the
+        // grazer's herd flight (no shield, so no hunker) from half its 16 m daylight sight
+        // (8 m), stopping beyond 12 m once 10 s calm; one hound is enough (a 1 m body stands no
+        // ground); upright, it scans without a head-down pause; it orients to what it hears and
+        // its run is three times a walk's noise; the grazer's bolt alarm spreads a flight
+        // through its group ([`crate::calls`]).
+        Founder::Colonist => Vigilance {
+            mode: VigilMode::Herd,
+            flee_start_m: 8.0,
+            flee_stop_m: 12.0,
+            calm_s: 10.0,
+            group_min: 1,
+            run_noise: 3.0,
+            orient_s: 3.0,
+            alarm_emission_factor: 2.0,
+            alarm_bolt_s: 3.0,
+            alarm_refractory_s: 20.0,
+            ..WATCH
+        },
         // Freeze at the old flee line (predation's `flee_tremor`, 0.015), turn away at four
         // times it, 3 s.
         Founder::Blind => Vigilance {

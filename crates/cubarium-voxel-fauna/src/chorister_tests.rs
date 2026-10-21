@@ -271,6 +271,8 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
                 | Founder::Lanternjaw
                 | Founder::Seedporter
                 | Founder::Bellwing
+                // COLONIST-BODY: a colonist is prey by its size, like any animal.
+                | Founder::Colonist
         );
         assert_eq!(
             h.hunts(f),

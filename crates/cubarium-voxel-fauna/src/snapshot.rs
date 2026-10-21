@@ -237,7 +237,10 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     place memory, brain rest bout, call records, Veilhound tactical memory and grooming
 //     contact are saved in each body's `SavedSides` instead of as id-keyed maps on the layer
 //     (a state layout change). Schema-95 worlds are refused: always fresh.
-pub const SCHEMA: u32 = 96;
+// 97: COLONIST-BODY — `Founder::Colonist` (every per-founder array, the ledger's and the
+//     departures', gains an entry: a state layout change). Schema-96 worlds are refused:
+//     always fresh. `Reproduction::breeds` is named config.
+pub const SCHEMA: u32 = 97;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

@@ -176,7 +176,9 @@ pub(super) fn eligibility_tick(a: &mut Animal, sc: &SpeciesConfig, rule: &crate:
     if a.reproduction.escrow.is_some() {
         return;
     }
-    let eligible = a.body >= sc.birth_body
+    // COLONIST-BODY: a lineage that does not breed by the animal rule is never eligible.
+    let eligible = rule.breeds
+        && a.body >= sc.birth_body
         && a.reserve >= rule.surplus_reserve(sc)
         && rule.package_cost(sc) > 0.0;
     let hold = rule.hold_ticks();

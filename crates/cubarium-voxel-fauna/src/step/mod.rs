@@ -179,7 +179,7 @@ pub(crate) use glider::{better_roost, safe_crown, Roost};
 pub(crate) use glider::{ledges_of, ledges_current, off_graph_exit_own};
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates;
-pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, leafy_vine_in_reach};
+pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, hand_picker, leafy_vine_in_reach};
 #[cfg(test)]
 pub(crate) use glider::off_graph_exit;
 #[cfg(test)]
@@ -606,6 +606,9 @@ mod body_actions_tests;
 #[cfg(test)]
 #[path = "../testpass_vigil_tests.rs"]
 mod testpass_vigil_tests;
+#[cfg(test)]
+#[path = "../colonist_tests.rs"]
+mod colonist_tests;
 #[cfg(test)]
 #[path = "../testpass_pack_tests.rs"]
 mod testpass_pack_tests;

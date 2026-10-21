@@ -2091,6 +2091,11 @@ pub(super) fn founder_feed(
     if !supported {
         return false;
     }
+    // COLONIST-BODY: a hand picker takes the fruit in its hands' reach first (a walker
+    // with fruit in its diet and no glider: the colonist); else its mouth's meal.
+    if glider::hand_picker(phys) && glider::hand_fruit_feed(fauna, i, view, flora, manifest, phys, effort) {
+        return true;
+    }
     let cols = body::mouth_columns(view, &pose, geometry);
     // Which food is at this mouth, and how much of it — the `E` the bite diminishes
     // with — before anything is withdrawn: the richest of the lineage's diet

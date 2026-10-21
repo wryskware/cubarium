@@ -151,6 +151,9 @@ const DAILY_LANTERNJAW: f64 = 0.07;
 const DAILY_SHREDDER: f64 = 0.03;
 const DAILY_CAPGNAWER: f64 = 0.03;
 const DAILY_RIPPLE_SNAIL: f64 = 0.02;
+/// COLONIST-BODY: the frondgrazer's 0.06, the colonist's size class (a 13 kg body against the
+/// grazer's 20 kg), raised by Kleiber's specific rule `(13 / 20)^(-1/4)` = 1.11: 0.067.
+const DAILY_COLONIST: f64 = 0.067;
 
 /// **Median lifespans** (repair 2 item 5, with Wrysk's 2026-10-03 change), world days:
 /// maturation at most a quarter of the median life.
@@ -172,6 +175,10 @@ const LIFE_GRAZER_DAYS: f64 = 12.0;
 const LIFE_SEEDPORTER_DAYS: f64 = 16.0;
 const LIFE_PREDATOR_DAYS: f64 = 12.0;
 const LIFE_LOFTSTRIDER_DAYS: f64 = 24.0;
+/// COLONIST-BODY: a colonist lives to Wrysk's cap (2 real days, 48 h: "2 days irl is probably
+/// about the right lifespan to cap at"), as the loftstrider: it does not breed by the animal
+/// rule (its colony's people are the colony layer's), so its life is the colony's horizon.
+const LIFE_COLONIST_DAYS: f64 = 24.0;
 
 /// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
 const LITTER_YIELD: f64 = 0.5;
@@ -273,6 +280,17 @@ pub const RIPPLE_SNAIL_VOLUME_RATIO: f64 = (0.19 * 0.19 * 0.063) / (0.375 * 0.12
 /// The loftstrider's **hull** volume over the frondgrazer's body (roster R1): 1.5 × 0.55
 /// × 0.45 m over 0.75 × 0.375 × 0.375 m. Its 2.2 × 2.2 × 3.4 m envelope is legs and
 /// fronds, so it is not used here.
+/// **COLONIST-BODY: the colonist's mass against the frondgrazer's**, the lineage of its size
+/// class: the roadmap's ~13 kg settler (`design/colony-sim-roadmap-2026-10-19.md` §8 Q2, "At
+/// ~13 kg, 100 colonists eat roughly what 30 people would") over the ~20 kg the harvest budget
+/// takes for a frondgrazer (`design/7_Research/harvest-budget-2026-10-19.md` §2: drawn 4
+/// voxels, a 10–30 kg animal). By mass, not by body box: an upright 0.25 × 0.25 × 1 m box is
+/// mostly limbs and air. With the frondgrazer's own mass factor
+/// ([`crate::gut_mass_factor`]) the colonist then holds the grazer's org-units per kilogram,
+/// as every body of that size should (Wrysk's food-budget decision: animals eat a real share).
+/// The knobs are the scaled `fauna.founders.colonist.core.*` stocks this builds.
+pub const COLONIST_MASS_RATIO: f64 = 13.0 / 20.0;
+
 pub const LOFTSTRIDER_VOLUME_RATIO: f64 = (1.5 * 0.55 * 0.45) / (0.75 * 0.375 * 0.375);
 
 /// **A living body's physical geometry**, in metres, resolved from its lineage's
@@ -2060,7 +2078,9 @@ impl Hunter {
         // only young (`prey_juveniles_only`), the snail only ashore (`prey_ashore_only`), and
         // `prey_weight` makes the bellwing and the capgnawer its main prey.
         // The colony (9, COLONY C1) is on no hunter's list: an anchored body is never prey.
-        prey: [true, true, false, true, false, true, true, true, false, false],
+        // The colonist (10, COLONIST-BODY) is on it like any animal: the size window decides
+        // (a grown colonist is far outside it), no weight, age or shore rule of its own.
+        prey: [true, true, false, true, false, true, true, true, false, false, true],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
         strike_reach_length_fraction: 0.6,
@@ -2076,10 +2096,10 @@ impl Hunter {
         // Main prey (bellwing, capgnawer) at 1; the littershredder and an ashore snail at
         // half; a young grazer or seedporter a quarter ("occasionally"). Not-listed lineages
         // carry 1, unread. Order: shredder, grazer, lanternjaw, capgnawer, loftstrider,
-        // ripple-snail, bellwing, seedporter, Veilhound, colony.
-        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0],
-        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false],
-        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false],
+        // ripple-snail, bellwing, seedporter, Veilhound, colony, colonist.
+        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0],
+        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false, false],
+        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false, false],
         lunge_blocks: false,
     };
 
@@ -3064,7 +3084,9 @@ impl FounderPhysiology {
                     // SP-SHREDDER (Wrysk 2026-10-10): littershredders are also
                     // opportunistic prey; the same size, reach and gain gates apply.
                     hunter: Some(Hunter {
-                        prey: [true, false, true, false, false, false, true, false, false, false],
+                        // COLONIST-BODY: no colonist (it catches small prey; the colonist is a
+                        // 1 m body).
+                        prey: [true, false, true, false, false, false, true, false, false, false, false],
                         strike_power: 4.0,
                         prey_max_ratio: 1.0,
                         strike_reach_length_fraction: 0.8,
@@ -3167,9 +3189,10 @@ impl FounderPhysiology {
                     // The lanternjaw's strike table, no lure, its own list (§2.14): the
                     // frondgrazer, the loftstrider (only a pack's window takes an adult),
                     // the lanternjaw, a grounded seedporter, and (the detritus web D2) a
-                    // bellwing at rest in reach.
+                    // bellwing at rest in reach. COLONIST-BODY: the colonist, like any
+                    // animal, in its size window.
                     hunter: Some(Hunter {
-                        prey: [false, true, true, false, true, false, true, true, false, false],
+                        prey: [false, true, true, false, true, false, true, true, false, false, true],
                         lure_power: 0.0,
                         vertical_reach_m: 2.25,
                         // The lanternjaw's strike, not its diet (LANTERNJAW-DIET).
@@ -3241,6 +3264,88 @@ impl FounderPhysiology {
                     // character); its bodies carry `Temperament::NEUTRAL`.
                     temperament: crate::TemperamentTable::inert(),
                     ..shredder
+                }
+            }
+            // **The colonist** (COLONIST-BODY; roadmap §5 P0, §8 Q1–Q2): a biped settler about
+            // 1 m and ~13 kg, built from the frondgrazer by **mass** ([`COLONIST_MASS_RATIO`],
+            // the grazer's org-units per kilogram, its size class) and from the seedporter's
+            // forager and fruit gut. Every number is a plausible start, untuned:
+            // - body 0.25 × 0.25 × 1.0 m (2 × 2 × 8 cells of 0.125 m: Wrysk's "1 m, 8 voxels
+            //   tall"); it walks, never climbs walls or stems, and does not glide;
+            // - cruise one **height** a second (1 m/s; "pace in body lengths": an upright
+            //   body's length is its height), 4 of its 0.25 m box lengths;
+            // - an omnivore: fruit and meat (carrion), both at the fruit's yield, on the
+            //   seedporter's fruit stomach (k 0.05) with the GUT-MASS ceiling at 7× its upkeep
+            //   ([`gut_mass_gut`]); a stored meal is the colony layer's (later);
+            // - upkeep [`DAILY_COLONIST`], its life [`LIFE_COLONIST_DAYS`];
+            // - it **does not breed** by the animal rule (`reproduction.breeds` off): its
+            //   colony's people are the colony layer's (later), and a newborn would be no
+            //   colonist;
+            // - founded nowhere (`founding_count` 0): a god tool places it
+            //   (`cubarium_voxel_colony::spawn_colonist`).
+            Founder::Colonist => {
+                let grazer = FounderPhysiology::placeholder(Founder::Browser);
+                let sp = FounderPhysiology::placeholder(Founder::Seedporter);
+                let mut core = grazer.core;
+                core.scale_mass(COLONIST_MASS_RATIO);
+                core.maintenance_per_s = DAILY_COLONIST / DAY_S;
+                core.lifespan_median_s = LIFE_COLONIST_DAYS * DAY_S;
+                core.reproduction.breeds = false;
+                FounderPhysiology {
+                    core,
+                    adult_length_m: 0.25,
+                    adult_width_m: 0.25,
+                    adult_height_m: 1.0,
+                    // Its eyes near the top of its height; its hands reach a fifth above its
+                    // head and an arm's 0.25 m ahead of its feet.
+                    eye_height_fraction: 0.9,
+                    mouth_ceiling_fraction: 1.2,
+                    mouth_floor_fraction: 0.0,
+                    mouth_reach_length_fraction: 1.0,
+                    contact_height_fraction: CONTACT_HEIGHT_FRACTION,
+                    cruise_body_lengths_per_s: 1.0 / 0.25,
+                    yaw_cap_rad_per_s: 2.0,
+                    // A knee-high step (two cells) up; down half its height.
+                    step_up_m: 0.25,
+                    step_down_m: 0.5,
+                    climbs_walls: false,
+                    wall_climb_cost_factor: WALL_CLIMB_COST_FACTOR,
+                    climb_speed_fraction: 0.5,
+                    // It wades to its waist and drowns under its own height.
+                    wade_height_fraction: 0.5,
+                    drown_height_fraction: 1.0,
+                    drown_after_s: DROWN_AFTER_S,
+                    yield_by_food: {
+                        let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
+                        y[crate::Food::Fruit.index()] = FRUIT_YIELD;
+                        y[crate::Food::Carrion.index()] = FRUIT_YIELD;
+                        y
+                    },
+                    diet: crate::Diet::of(&[crate::Food::Fruit, crate::Food::Carrion]),
+                    active: crate::Activity::Leaning,
+                    // Nothing of the seedporter's catch, pollen, larvae or seeds: it hunts
+                    // nothing (hunting is a colony job, later).
+                    hunter: None,
+                    catch_bellwings: false,
+                    opportunist: false,
+                    pollen_by_contact: false,
+                    larva_sight_m: 0.0,
+                    larva_bite_half_stock: None,
+                    glider: None,
+                    gut_seeds: None,
+                    // No shield.
+                    armour: 0.0,
+                    agility: 0.5,
+                    counter: None,
+                    founding: Founding::Bodies,
+                    founding_site: FoundingSite::AtFood,
+                    founding_count: 0,
+                    egg_site: EggSite::Litter,
+                    motor_respiration_per_s: DAILY_COLONIST / DAY_S,
+                    // Fruit: k 0.05 (the seedporter's), τ 60 s before GUT-MASS.
+                    gut: Gut::of(0.05, 60.0),
+                    organ_structure_fraction: 0.10,
+                    ..sp
                 }
             }
             Founder::RippleSnail => {
@@ -5591,6 +5696,9 @@ fn observation_v2(
                     valid: true,
                 }
             }
+            // COLONIST-BODY: a hand picker with no fruit in reach tastes what its mouth
+            // reaches (a carcass's carrion), as its bite then eats it.
+            None if crate::step::hand_picker(phys) => taste,
             None => TasteReading {
                 cue: 0.0,
                 resistance: resistance_of(manifest, "ground"),
@@ -7460,6 +7568,25 @@ pub fn senses_of(founder: Founder) -> SenseTable {
         // COLONY C1: the colony senses nothing through the shared senses; its observation is
         // built by its own phase (colony plan §5, C5).
         Founder::Colony => SenseTable::default(),
+        // COLONIST-BODY: a primate's senses, the seedporter's (16 m by day, 3 m at night, a
+        // still body as far as a moving one, a forward 180°; a moving predator heard at 6–8 m;
+        // odour ~2 m), from eyes a metre up; it weighs six of its own (a group of settlers, the
+        // frondgrazer's herd count) and lays a large warm body's scent, the grazer's channel.
+        Founder::Colonist => SenseTable {
+            live: true,
+            kin_tracks: 6,
+            sight_m: 16.0,
+            sight_night_m: 3.0,
+            sight_still_fraction: 1.0,
+            sight_half_angle_deg: 90.0,
+            hearing_m: 8.0,
+            hearing_min: 1.96 / 6.0,
+            tremor_m: 0.5,
+            tremor_min: 0.003,
+            smell_min: SMELL_AT_2_M,
+            scent: Some(Grazer),
+            ..t
+        },
     }
 }
 
@@ -7492,6 +7619,8 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
         Founder::Chorister => 0.5,
         // The colony (COLONY C1) is anchored in a crown: no coat, no burrs.
         Founder::Colony => 0.0,
+        // The colonist: clothes and legs through the grass, the seedporter's half.
+        Founder::Colonist => 0.5,
     }
 }
 
@@ -7514,6 +7643,14 @@ fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
         Founder::Chorister => (0.0003111106666666667, 1285.7161224516035),
         // COLONY C1: the colony has no gut (colony plan §3); its placeholder gut stays.
         Founder::Colony => return,
+        // COLONIST-BODY: the GUT-MASS rule on its own numbers: its fruit stomach `k` (0.05)
+        // empties at `τ = k · yield / (7 · upkeep)`, so a full stomach yields 7× its upkeep,
+        // and bites `2k / τ` (fruit and meat alike, both at the fruit's yield).
+        Founder::Colonist => {
+            let k = 0.05;
+            let tau = k * FRUIT_YIELD / (7.0 * DAILY_COLONIST / DAY_S);
+            (2.0 * k / tau, tau)
+        }
     };
     gut.bite_per_body_s = bite;
     for food in crate::Food::ALL {

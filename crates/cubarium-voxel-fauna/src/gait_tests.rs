@@ -165,11 +165,12 @@ fn the_seedporters_ground_dash_is_below_the_veilhounds_rush() {
 }
 
 /// **Every other lineage's step speed is unchanged**: none has a sprint, so whatever forward
-/// its controller or a rule asks, the gate holds it to its cruise.
+/// its controller or a rule asks, the gate holds it to its cruise. (COLONIST-BODY: the
+/// colonist runs from danger as the seedporter dashes, so it is out of this set.)
 #[test]
 fn every_other_lineage_is_held_to_its_cruise() {
     let c = FaunaConfig::default();
-    for f in Founder::ALL.into_iter().filter(|f| ![CH, SP].contains(f)) {
+    for f in Founder::ALL.into_iter().filter(|f| ![CH, SP, Founder::Colonist].contains(f)) {
         let p = c.founder(f);
         let mut fs = FounderState::default();
         assert_eq!(p.sprint.gate(p.cruise_body_lengths_per_s, &mut fs, 3.0, true, 1.0).0, 1.0, "{}", f.name());

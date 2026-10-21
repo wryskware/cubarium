@@ -110,6 +110,10 @@ pub fn sprint_of(founder: Founder) -> Sprint {
     match founder {
         Founder::Chorister => Sprint { body_lengths_per_s: 2.5, endurance_s: 20.0, recovery_s: 120.0, ..none },
         Founder::Seedporter => Sprint { body_lengths_per_s: 0.85 * 3.5 / 0.5, endurance_s: 10.0, recovery_s: 60.0, ..none },
+        // COLONIST-BODY: a 1 m runner at 0.8 × the Veilhound's 3.5 m/s rush (2.8 m/s, 11.2 of
+        // its 0.25 m box lengths): caught in the open by a hound that commits. A child's
+        // sprint is ~3 m/s; held 15 s, a minute to recover.
+        Founder::Colonist => Sprint { body_lengths_per_s: 0.8 * 3.5 / 0.25, endurance_s: 15.0, recovery_s: 60.0, ..none },
         _ => none,
     }
 }
