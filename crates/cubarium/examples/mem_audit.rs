@@ -1,16 +1,27 @@
 //! Retained-capacity audit, without allocator hooks or windows.
 //! `mem_audit config=... width=512 height=128 depth=512 minutes=0.1 threads=4 gpu=on`
 //! Run through labd and scripts/run-study.py; one process owns one world.
+//!
+//! `founding=picker` (the default) founds as the app's picker does: the terrain drawn with
+//! its feasibility probe ([`draw_terrain`]), then [`found_terrain`] watched, each phase's
+//! own resident peak printed as a `MEM` line. `founding=loop` is the unwatched [`found`].
 use anyhow::{Context, Result, bail};
+use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::snapshot::{PackSnapshot, SnapshotCopier};
 use cubarium::sink::gpu::voxel::{OffscreenOptions, SkyBake, VoxelGpuSink};
 use cubarium::voxel::{load_config, params_of, project::Projection};
+use cubarium_voxel::Material;
 use cubarium_voxel::memory::{HeapBytes, Report};
 use cubarium_voxel_fauna::Senses;
-use cubarium_voxel_sim::found::{LayerConfig, Seeds, found};
+use cubarium_voxel_sim::found::{
+    LayerConfig, PLACEMENT_TRIES, Seeds, TerrainFounding, draw_terrain, found, found_terrain,
+};
+use cubarium_voxel_sim::habitat::{FoundingPhase, FoundingWatch};
 use cubarium_voxel_sim::{Sim, SimConfig};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 
 fn status_bytes(key: &str) -> Result<usize> {
     let text = std::fs::read_to_string("/proc/self/status")?;
@@ -23,6 +34,149 @@ fn status_bytes(key: &str) -> Result<usize> {
         .context("empty process memory status")?
         .parse::<usize>()?;
     Ok(kb * 1024)
+}
+
+/// Each stage's own resident peak: at every mark the peak since the last one (VmHWM, then
+/// reset through `/proc/self/clear_refs`), so a phase's transient shows as that phase's,
+/// not as the process's running maximum. Where the reset is refused, peaks are cumulative
+/// and the `MEM` lines say so.
+struct Marks {
+    started: Instant,
+    stage: RefCell<String>,
+    since: Cell<f64>,
+    peak: Cell<usize>,
+    resets: bool,
+}
+
+impl Marks {
+    fn new(first: &str) -> Marks {
+        let resets = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+        println!(
+            "MEM_TABLE stage; seconds in stage; RSS at its end; peak RSS during it ({})",
+            if resets {
+                "VmHWM reset per stage"
+            } else {
+                "cumulative VmHWM: reset refused"
+            }
+        );
+        Marks {
+            started: Instant::now(),
+            stage: RefCell::new(first.to_string()),
+            since: Cell::new(0.0),
+            peak: Cell::new(0),
+            resets,
+        }
+    }
+
+    /// End the current stage (its line printed) and begin `next`.
+    fn next(&self, next: &str) {
+        if *self.stage.borrow() == next {
+            return;
+        }
+        let rss = status_bytes("VmRSS:").unwrap_or(0);
+        let hwm = status_bytes("VmHWM:").unwrap_or(0);
+        self.peak.set(self.peak.get().max(hwm));
+        let now = self.started.elapsed().as_secs_f64();
+        println!(
+            "MEM\t{}\t{:.2}\t{rss}\t{hwm}",
+            self.stage.borrow(),
+            now - self.since.get()
+        );
+        if self.resets {
+            let _ = std::fs::write("/proc/self/clear_refs", "5");
+        }
+        self.since.set(now);
+        *self.stage.borrow_mut() = next.to_string();
+    }
+
+    /// The process's peak resident size so far, across resets.
+    fn peak(&self) -> usize {
+        self.peak.get().max(status_bytes("VmHWM:").unwrap_or(0))
+    }
+}
+
+impl FoundingWatch for Marks {
+    fn attempt(&self, k: usize, _of: usize, _placement_seed: u64) {
+        self.next(&format!("placement_try_{}", k + 1));
+    }
+    fn progress(&self, phase: FoundingPhase, _ticks: u32) {
+        self.next(phase.name());
+    }
+    fn accepting(&self) {
+        self.next("acceptance");
+    }
+    fn judged(&self) {
+        self.next("judged");
+    }
+}
+
+/// What the world holds, for sizing sparse stores: air (open to the sky above the column's
+/// top solid, or under it), air touching a solid face, the porous ground, and free water.
+fn census(world: &cubarium_voxel::World) {
+    let v = world.view();
+    let c = v.config;
+    let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+    let plane = w * d;
+    let solid = |i: usize| v.material[i].is_solid();
+    let mut top = vec![0usize; plane];
+    for y in 0..h {
+        for (col, t) in top.iter_mut().enumerate() {
+            if solid(y * plane + col) {
+                *t = y + 1;
+            }
+        }
+    }
+    let (mut air, mut sky_air, mut shell, mut wet) = (0usize, 0usize, 0usize, 0usize);
+    let mut kinds = [0usize; 4];
+    let mut wet_col = vec![0u32; plane];
+    for y in 0..h {
+        for z in 0..d {
+            for x in 0..w {
+                let col = z * w + x;
+                let i = y * plane + col;
+                kinds[v.material[i] as usize] += 1;
+                if v.material[i] != Material::Air {
+                    continue;
+                }
+                air += 1;
+                if y >= top[col] {
+                    sky_air += 1;
+                }
+                if v.free[i] > 0.0 {
+                    wet += 1;
+                    wet_col[col] += 1;
+                }
+                let xl = z * w + (x + w - 1) % w;
+                let xr = z * w + (x + 1) % w;
+                let touches = y == 0
+                    || solid((y - 1) * plane + col)
+                    || (y + 1 < h && solid((y + 1) * plane + col))
+                    || solid(y * plane + xl)
+                    || solid(y * plane + xr)
+                    || (z > 0 && solid(y * plane + col - w))
+                    || (z + 1 < d && solid(y * plane + col + w));
+                if touches {
+                    shell += 1;
+                }
+            }
+        }
+    }
+    let wet_columns = wet_col.iter().filter(|&&n| n > 0).count();
+    let deepest = wet_col.iter().copied().max().unwrap_or(0);
+    println!(
+        "CENSUS cells={} columns={plane} air={air} sky_air={sky_air} under_air={} shell_air={shell} \
+         bedrock={} rock={} soil={} wet_cells={wet} wet_columns={wet_columns} deepest_wet_column={deepest}",
+        c.cells(),
+        air - sky_air,
+        kinds[Material::Bedrock as usize],
+        kinds[Material::Rock as usize],
+        kinds[Material::Soil as usize],
+    );
+    let s = world.water_sleep_stats();
+    println!(
+        "WATER_SLEEP substeps={} wet_column_substeps={} asleep={}",
+        s.substeps, s.wet, s.asleep
+    );
 }
 
 fn print_report(report: &Report, cells: usize, phase: &str, rss: usize, peak: usize) {
@@ -60,6 +214,36 @@ fn print_report(report: &Report, cells: usize, phase: &str, rss: usize, peak: us
     );
 }
 
+/// What the device allocator holds (wgpu's Vulkan allocator report): every buffer and
+/// texture the process made, by label, and the memory blocks they sit in. Driver-internal
+/// memory (pipelines, descriptor pools, the swap chain) is outside it.
+fn vram_report<T: cubarium::sink::gpu::voxel::SinkTarget>(sink: &VoxelGpuSink<T>) {
+    let (gpu, _) = sink.renderer_parts();
+    let Some(report) = gpu.device.generate_allocator_report() else {
+        println!("VRAM allocator report unavailable on this backend");
+        return;
+    };
+    let mut by = BTreeMap::<String, (u64, usize)>::new();
+    for a in &report.allocations {
+        let e = by.entry(a.name.clone()).or_default();
+        e.0 += a.size;
+        e.1 += 1;
+    }
+    let mut rows: Vec<_> = by.into_iter().collect();
+    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    println!("VRAM_TABLE bytes; allocations; label");
+    for (name, (bytes, n)) in rows {
+        println!("VROW\t{bytes}\t{n}\t{name}");
+    }
+    println!(
+        "VRAM allocated={} reserved={} blocks={} allocations={}",
+        report.total_allocated_bytes,
+        report.total_reserved_bytes,
+        report.blocks.len(),
+        report.allocations.len()
+    );
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
@@ -84,50 +268,92 @@ fn main() -> Result<()> {
         cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, cfg.sim.world.seed
     );
     let start = std::time::Instant::now();
+    let marks = Marks::new("start");
     let params = params_of(&cfg, &[])?;
-    let mut made = found(
-        &params.world,
-        &LayerConfig::new(&params, params.world.voxel_m),
-        params.fauna.founder_counts(),
-        Seeds::Asked(params.world.seed),
-        false,
-    );
+    let layers = LayerConfig::new(&params, params.world.voxel_m);
+    let counts = params.fauna.founder_counts();
+    let picker = get("founding=").unwrap_or("picker") != "loop";
+    let (world, mut flora, fauna, accepted, seed) = if picker {
+        marks.next("terrain_draw");
+        let asked = params.world.seed;
+        let terrain = draw_terrain(
+            &params.world,
+            Some(asked),
+            1,
+            || asked,
+            Some((&layers, counts)),
+            &|| true,
+        )
+        .map_err(|e| anyhow::anyhow!("no terrain: {e:?}"))?;
+        for warning in &terrain.warnings {
+            eprintln!("terrain warning: {warning}");
+        }
+        marks.next("founding_start");
+        match found_terrain(
+            terrain.world,
+            terrain.seed,
+            &layers,
+            counts,
+            PLACEMENT_TRIES,
+            &marks,
+        ) {
+            TerrainFounding::Founded(f) => (f.world, f.flora, f.fauna, true, f.seed),
+            TerrainFounding::Refused(why) => bail!("every placement refused: {why:?}"),
+            TerrainFounding::Rejected(why) => bail!("terrain rejected: {why}"),
+            TerrainFounding::Cancelled => bail!("founding cancelled"),
+        }
+    } else {
+        marks.next("found_loop");
+        let made = found(
+            &params.world,
+            &layers,
+            counts,
+            Seeds::Asked(params.world.seed),
+            false,
+        );
+        for warning in &made.warnings {
+            eprintln!("founding warning: {warning}");
+        }
+        (made.world, made.flora, made.fauna, made.accepted, made.seed)
+    };
+    marks.next("after_founding");
     println!(
-        "FOUNDED seconds={:.3} accepted={} seed={} animals={} stands={}",
+        "FOUNDED seconds={:.3} accepted={accepted} seed={seed} animals={} stands={} founding={}",
         start.elapsed().as_secs_f64(),
-        made.accepted,
-        made.seed,
-        made.fauna.animals().len(),
-        made.flora.view().stands.len()
+        fauna.animals().len(),
+        flora.view().stands.len(),
+        if picker { "picker" } else { "loop" }
     );
-    for warning in &made.warnings {
-        eprintln!("founding warning: {warning}");
-    }
+    census(&world);
     println!(
         "SAFE_CUT founding flora capacity bytes_released={}",
-        made.flora.trim_capacity()
+        flora.trim_capacity()
     );
+    marks.next("senses_and_sim");
     let mut senses = Senses::new();
-    senses.settle(&made.world.view(), &made.flora.view());
+    senses.settle(&world.view(), &flora.view());
     let mut sim = Sim::new(
-        made.world,
-        made.flora,
-        made.fauna,
+        world,
+        flora,
+        fauna,
         SimConfig::with_threads(threads),
         Some(senses),
     );
+    marks.next("ticks");
     for _ in 0..ticks {
         sim.step();
     }
+    marks.next("report");
     let cells = sim.world().config().cells();
     let rss = status_bytes("VmRSS:")?;
-    let peak = status_bytes("VmHWM:")?;
+    let peak = marks.peak();
     let mut report = Report::default();
     sim.heap_bytes(&mut report, "sim");
     print_report(&report, cells, "sim", rss, peak);
     drop(report);
 
     if get("gpu=").unwrap_or("on") == "on" {
+        marks.next("renderer_build");
         let (world, flora, fauna) = sim.layers();
         let mut copier = SnapshotCopier::new(16);
         let mut snapshots = [PackSnapshot::default(), PackSnapshot::default()];
@@ -144,11 +370,13 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
         )?;
+        marks.next("first_pack");
         if !sink.stage_snapshot(&mut snapshots[0]) {
             bail!("initial headless pack refused");
         }
+        marks.next("first_frame");
         if get("core=").unwrap_or("on") == "on" {
-            use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+            use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
             let size = (320, 180);
             let camera = CoreCamera::framing(
                 [
@@ -162,10 +390,14 @@ fn main() -> Result<()> {
                 cfg.sim.world.width as f32,
                 size,
             );
-            let _ = sink.render_core(&camera.view(size), CoreLook::default(), size, None)?;
+            // The app's path (`free_frame`): an upload-only walk frame carries the pack into
+            // the volume and retires, then the render core is built over it and drawn. The
+            // core alone (`render_core`) needs a frame already finished.
+            let _ = sink.free_frame(&camera.view(size), free_cam::app_look(), size, true)?;
         }
+        marks.next("renderer_report");
         let rss = status_bytes("VmRSS:")?;
-        let peak = status_bytes("VmHWM:")?;
+        let peak = marks.peak();
         let mut report = Report::default();
         sim.heap_bytes(&mut report, "sim");
         copier.heap_bytes(&mut report, "snapshots.copier");
@@ -182,8 +414,9 @@ fn main() -> Result<()> {
             "DEVICE_STORAGE lower_bound_bytes={} (base textures/buffers only, not measured VRAM residency)",
             sink.device_storage_lower_bound()
         );
+        vram_report(&sink);
         println!(
-            "RENDERER headless lit pack; sky planes allocated, sky bake disabled; free-camera core rendered at 320x180 unless core=off; no loaded model assets, save encoder or in-flight save clone; opaque device/driver allocations excluded from capacity sum."
+            "RENDERER headless lit pack; sky planes allocated, sky bake disabled; one app-look free-camera frame at 320x180 unless core=off; no loaded model assets, save encoder or in-flight save clone; opaque device/driver allocations excluded from capacity sum."
         );
     }
     println!(
