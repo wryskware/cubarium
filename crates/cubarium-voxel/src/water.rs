@@ -6165,3 +6165,7 @@ mod film_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pipes_testpass_tests.rs"]
+mod pipes_testpass_tests;
