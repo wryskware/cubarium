@@ -1,4 +1,4 @@
-"""Read-only terminal view of labd; no probes, control messages or kind hooks."""
+"""Read-only dashboard data and progress estimates; interactive UI lives in tui."""
 
 from dataclasses import dataclass
 import json
@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import sys
 import time
 
 from .hosts import Host, Inventory, lane
@@ -264,41 +265,15 @@ class Dashboard:
 def cmd_top(args, paths):
     dashboard = Dashboard(paths)
     try:
-        if args.once:
+        if args.once or not (sys.stdin.isatty() and sys.stdout.isatty()):
             dashboard.cpu()
             time.sleep(.1)  # first frame needs two /proc/stat samples
             print('\n'.join(dashboard.frame(width=shutil.get_terminal_size((80, 24)).columns)))
             return
         import curses
-
-        def draw(screen):
-            screen.timeout(200)
-            offset, next_frame, lines = 0, 0, []
-            while True:
-                now = time.monotonic()
-                height, width = screen.getmaxyx()
-                if now >= next_frame:
-                    lines = dashboard.frame(width=max(1, width - 1))
-                    next_frame = now + 2
-                offset = min(offset, max(0, len(lines) - max(1, height - 1)))
-                screen.erase()
-                for y, line in enumerate(lines[offset:offset + max(1, height - 1)]):
-                    try:
-                        screen.addstr(y, 0, line[:max(1, width - 1)])
-                    except curses.error:
-                        pass
-                screen.refresh()
-                key = screen.getch()
-                if key in (ord('q'), ord('Q')):
-                    break
-                if key in (curses.KEY_DOWN, curses.KEY_NPAGE):
-                    offset += 1 if key == curses.KEY_DOWN else max(1, height - 2)
-                elif key in (curses.KEY_UP, curses.KEY_PPAGE):
-                    offset = max(0, offset - (1 if key == curses.KEY_UP else max(1, height - 2)))
-                elif key == curses.KEY_RESIZE:
-                    next_frame = 0
+        from .tui import TerminalUI
         try:
-            curses.wrapper(draw)
+            curses.wrapper(TerminalUI(dashboard).run)
         except KeyboardInterrupt:
             pass
     finally:

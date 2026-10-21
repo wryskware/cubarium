@@ -64,7 +64,7 @@ fn scene(groomer: Founder, host_kind: Founder, on: bool) -> (World, Flora, Fauna
 fn advance(world: &World, flora: &mut Flora, fauna: &mut Fauna, ticks: u64) {
     for _ in 0..ticks {
         fauna.tick += 1;
-        crate::groom::step(fauna, &world.view(), flora);
+        fauna.lane(|cx| crate::groom::step(cx, &world.view(), flora));
     }
 }
 
@@ -156,7 +156,7 @@ fn grooming_snapshot_keeps_partial_contact() {
 fn grooming_overflow_uses_the_existing_carcass_pool() {
     let (world, mut flora, mut fauna, a, h, r) = scene(SP, SP, true);
     let prey = whole(&animal(&fauna, r));
-    fauna.config.founders[SP.index()].gut.stomach_k = 0.01;
+    fauna.config_mut().founders[SP.index()].gut.stomach_k = 0.01;
     let room = fauna
         .config
         .founder(SP)
@@ -186,13 +186,13 @@ fn grooming_overflow_uses_the_existing_carcass_pool() {
 fn grooming_stops_the_hosts_rider_drain() {
     let (world, mut flora, mut fauna, _, h, _) = scene(SP, SP, true);
     let before = animal(&fauna, h).stored_organic();
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert!(animal(&fauna, h).stored_organic() < before);
     let n = duration(&fauna);
     advance(&world, &mut flora, &mut fauna, n);
     let before = animal(&fauna, h).stored_organic();
     let drained = fauna.ledger.parasite_taken_organic;
-    super::drain_riders(&mut fauna);
+    fauna.in_stage(|c, b| super::drain_riders(c, b, 1));
     assert_eq!(animal(&fauna, h).stored_organic(), before);
     assert_eq!(fauna.ledger.parasite_taken_organic, drained);
     assert_closes(&fauna, "no rider drain after grooming");
@@ -235,7 +235,7 @@ fn grooming_interruptions_reset_continuous_contact() {
             "height" => animal_mut(&mut fauna, h).pose.y_m += 2.0,
             "sleep" => animal_mut(&mut fauna, a).state = State::Asleep,
             "flee" => {
-                fauna.steer.insert(a, crate::Steer::Flee);
+                fauna.side_mut(|s| { s.steer.insert(a, crate::Steer::Flee); });
             }
             "ride" => animal_mut(&mut fauna, a).attached = Some(Attachment { host: h }),
             "strike" => {
@@ -254,7 +254,7 @@ fn grooming_interruptions_reset_continuous_contact() {
         assert!(fauna.view().animal(r).is_some(), "{interruption}");
         *animal_mut(&mut fauna, a) = saved;
         *animal_mut(&mut fauna, h) = host;
-        fauna.steer.remove(&a);
+        fauna.side_mut(|s| { s.steer.remove(&a); });
         advance(&world, &mut flora, &mut fauna, n - 1);
         assert!(
             fauna.view().animal(r).is_some(),
@@ -273,15 +273,15 @@ fn grooming_seeks_a_seen_troopmate_and_respects_emergency_feeding() {
     let (world, mut flora, mut fauna, a, h, _) = scene(SP, SP, true);
     place(&mut fauna, h, 3.5, LANE_Z, EAST);
     animal_mut(&mut fauna, h).pose.y_m = SURFACE_M;
-    crate::perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
-    let i = fauna.animals.iter().position(|b| b.id == a).unwrap();
-    let go = crate::groom::steer(&mut fauna, i, &world.view(), &flora.view(), true)
+    crate::perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
+    let i = fauna.animals().iter().position(|b| b.id == a).unwrap();
+    let go = fauna.lane(|cx| crate::groom::steer(cx, i, &world.view(), &flora.view(), true))
         .expect("seen infested kin draws grooming");
     assert!(go.forward > 0.0);
     assert!(go.turn.abs() < 0.5);
     animal_mut(&mut fauna, a).emergency = true;
     assert_eq!(
-        crate::groom::steer(&mut fauna, i, &world.view(), &flora.view(), true),
+        fauna.lane(|cx| crate::groom::steer(cx, i, &world.view(), &flora.view(), true)),
         None
     );
     animal_mut(&mut fauna, a).emergency = false;
@@ -290,7 +290,7 @@ fn grooming_seeks_a_seen_troopmate_and_respects_emergency_feeding() {
         kind: crate::BoutKind::Emergency,
     });
     assert_eq!(
-        crate::groom::steer(&mut fauna, i, &world.view(), &flora.view(), true),
+        fauna.lane(|cx| crate::groom::steer(cx, i, &world.view(), &flora.view(), true)),
         None
     );
     animal_mut(&mut fauna, a).bout = None;
@@ -316,7 +316,8 @@ fn grooming_off_and_inapplicable_tables_leave_the_step_unchanged() {
     }
     assert_eq!(on.view().animals, off.view().animals);
     assert_eq!(on.ledger, off.ledger);
-    for f in Founder::ALL.into_iter().filter(|f| *f != SP) {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    for f in Founder::ALL.into_iter().filter(|f| *f != SP && *f != Founder::Colony) {
         let (w, mut fl, mut fauna, _, _, r) = scene(f, f, true);
         let before = fauna.ledger;
         advance(&w, &mut fl, &mut fauna, 20);

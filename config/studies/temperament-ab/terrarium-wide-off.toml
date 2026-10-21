@@ -581,3 +581,6 @@ wound_heal_per_s = 0.00045544584368506117
 
 [fauna.frondgrazer]
 # GUT-MASS (shipped 2026-10-10): the placeholder species follows the frondgrazer's mass in the code default (MASS-DEFAULT: FaunaConfig::default).
+
+[fauna.founders.colony]
+temperament.amplitude = { bold = 0.0, social = 0.0, restless = 0.0 }

@@ -1147,6 +1147,12 @@ fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'
     if key.is_some() && field.access.key == key {
         return;
     }
+    #[cfg(feature = "profile")]
+    let _reader_timer = field.access.key.as_ref().zip(key.as_ref()).is_some_and(|(a, b)| a.terrain != b.terrain).then(|| {
+        let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::TurfAccess);
+        t.whole();
+        t
+    });
     let side = config.groundcover_root_side_weight.max(0.0);
     let mut start = Vec::with_capacity(field.flat_len() + 1);
     let mut entries = Vec::new();

@@ -1,7 +1,7 @@
 //! Why a body standing still is not failing: the legitimate reasons shared by the
 //! observatory's stuck rule and the staged runner's liveness check.
 
-use crate::{Animal, Fauna, HuntMode, MobilityMode, State, Steer, VigilMode};
+use crate::{Animal, HuntMode, MobilityMode, State, Steer, VigilMode};
 
 /// Why an awake, free body standing still is not failing: the first legitimate reason
 /// that holds now, or `None` when it is exposed to the stuck rule. A body is exposed only
@@ -15,7 +15,8 @@ use crate::{Animal, Fauna, HuntMode, MobilityMode, State, Steer, VigilMode};
 /// Veilhound's: a breeder carrying a litter at its den, until its own hunger or a hunt it
 /// senses releases it, VH-HOLD; the old tactic's: at the den until the pack's hunt quorum;
 /// an emergency starts a hunt, so an emergency member is not excused).
-pub fn still_reason(fauna: &Fauna, a: &Animal) -> Option<&'static str> {
+pub fn still_reason(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<&'static str> {
+    let fauna = &fauna.see();
     let freezes = a
         .founder
         .is_some_and(|f| fauna.config().founder(f).vigilance.mode == VigilMode::Freeze);

@@ -45,7 +45,7 @@ fn layer() -> (Fauna, Animal) {
     let mut f = Fauna::new(FaunaConfig::default());
     let id = fixture::introduce(&mut f, &w, A, StartingStores { body: 1.0, reserve: 0.5 });
     let tpl = fixture::animal(&f, id);
-    f.animals.clear();
+    f.lane(|cx| cx.animals.retain(|_| false));
     f.clutches.clear();
     (f, tpl)
 }
@@ -60,7 +60,7 @@ fn body(f: &mut Fauna, tpl: &Animal, id: u64, founder: Option<Founder>, x: f64, 
         heading_rad: 0.0,
         y_m: 0.0,
     };
-    f.animals.push(a);
+    f.insert_body(a);
 }
 
 fn clutch(f: &mut Fauna, lineage: Founder, sx: u32, sz: u32, count: u32, dormant: bool) {
@@ -364,7 +364,7 @@ fn stale_pictures_fall_back_to_the_scan() {
     // The tick changed (and a body walked off).
     let mut f = opened();
     f.tick += 1;
-    f.animals[0].pose.x = 9.0;
+    f.body_mut(f.animals()[0].id).pose.x = 9.0;
     assert!(!grid_answers(&f, &v));
     let (n, s) = q(&f, &v);
     assert_eq!((n, s), (1 + 3, 1 + 3));
@@ -375,7 +375,7 @@ fn stale_pictures_fall_back_to_the_scan() {
     assert_eq!(q(&f, &v), (3 + 3, 3 + 3));
     // A body died.
     let mut f = opened();
-    f.animals.remove(1);
+    f.lane(|cx| cx.animals.remove(1));
     assert!(!grid_answers(&f, &v));
     assert_eq!(q(&f, &v), (1 + 3, 1 + 3));
     // The clutch list got shorter (a clutch hatched or was lost).
@@ -395,8 +395,8 @@ fn stale_pictures_fall_back_to_the_scan() {
     // and a new window builds a new picture.
     let mut f = opened();
     f.nest.close();
-    f.animals[1].pose.x = 0.5;
-    f.animals[2].pose.x = 5.1;
+    f.body_mut(f.animals()[1].id).pose.x = 0.5;
+    f.body_mut(f.animals()[2].id).pose.x = 5.1;
     assert!(!grid_answers(&f, &v));
     assert_eq!(q(&f, &v), (2 + 3, 2 + 3));
     f.nest.open();
@@ -421,14 +421,14 @@ fn open_and_close_reset_the_grid() {
     f.nest.close();
     assert!(f.nest.index.get().is_none());
     // Between windows the layer changes freely; the next window sees it as it stands.
-    f.animals[0].pose.x = 8.0;
+    f.body_mut(f.animals()[0].id).pose.x = 8.0;
     body(&mut f, &tpl, 2, Some(A), 5.0, 1.0);
     assert_eq!(count(&f, 0, A, 5.0, 1.0, 0.5, &v), 1);
     f.nest.open();
     assert_eq!(count(&f, 0, A, 8.0, 1.0, 0.5, &v), 1);
     f.nest.open();
     assert!(f.nest.index.get().is_none(), "reopening drops the old picture");
-    f.animals[0].pose.x = 5.0;
+    f.body_mut(f.animals()[0].id).pose.x = 5.0;
     assert_eq!(count(&f, 0, A, 5.0, 1.0, 0.5, &v), 2);
     assert_eq!(count(&f, 0, A, 8.0, 1.0, 0.5, &v), 0);
     assert!(grid_answers(&f, &v));

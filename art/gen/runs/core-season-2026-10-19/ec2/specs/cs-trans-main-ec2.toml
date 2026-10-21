@@ -1,0 +1,11 @@
+name = "cs-trans-main-ec2"
+kind = "batch"
+hosts = ["ec2"]
+out = "/home/wrysk/wryskware/cubarium/art/gen/runs/core-season-2026-10-19/ec2/out"
+binary = { tree = "/home/wrysk/wryskware/cubarium", commit = "241b205aa52648bedd82f7182ddf7ca3a88e8b45", name = "voxel_census" }
+parallel = 4
+mem_gb = 16
+est_h = 6.5
+timeout_h = 8
+stall_min = 30
+args = ["--config", "/home/wrysk/wryskware/cubarium/config/desktop/terrarium-wide.toml", "--required", "/home/wrysk/wryskware/cubarium/art/gen/runs/core-season-2026-10-19/ec2/required-wide-241b205a.toml", "--seeds", "1-4", "--hours", "5", "--threads", "4", "--stage", "check_min=3 segment_min=25 keep=1", "--arm", "main=heuristic water_every=1 set=world.climate.dry_season_phase_days=0.75"]

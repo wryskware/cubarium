@@ -13,6 +13,7 @@
 
 use cubarium_voxel::World;
 use cubarium_voxel::keyed::KeyedRng;
+use cubarium_voxel_fauna::larva::LarvaHost;
 use cubarium_voxel_fauna::{BodySpec, BodyStage, Fauna, Founder, Group, Lifted, Placed, Spot};
 use cubarium_voxel_flora::{Flora, LiftedStand, PlantPlaced, PlantStage, Site, Species};
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,9 @@ impl<'a> Edit<'a> {
 
     /// **Place an animal** of `founder` at `at` as `spec` says.
     pub fn place_animal(&mut self, founder: Founder, at: At, spec: BodySpec) -> Result<Placed, String> {
+        if founder == Founder::Colony {
+            return self.place_colony(at);
+        }
         if let At::Point { x_m, y_m, z_m, aloft: true } = at {
             let pose = cubarium_voxel_fauna::Pose { x: x_m, z: z_m, y_m, heading_rad: spec.heading_rad };
             return self.fauna.place_body(self.world, self.flora, founder, Spot::Aloft(pose), spec);
@@ -243,6 +247,61 @@ impl<'a> Edit<'a> {
         let faces = self.faces_for(at)?;
         let (world, flora, fauna) = (self.world, &*self.flora, &mut *self.fauna);
         Self::first_ok(faces, |s| fauna.place_body(world, flora, founder, Spot::Face(s), spec))
+    }
+
+    /// **Place a tree-guard colony** (COLONY C3, `design/colony-plan-2026-10-18.md` §4): on the
+    /// larva host nearest `at` within [`SNAP_CELLS`] cells (a crowned vaulttree by its
+    /// column, a latticevine by its root or any of its covered faces) that no colony guards,
+    /// at `fauna.colony.world_found_workers`, through [`Fauna::introduce_colony`], with its
+    /// lineage's controller. The body spec is not read: a colony is placed grown.
+    fn place_colony(&mut self, at: At) -> Result<Placed, String> {
+        let c = self.world.config();
+        let v = c.voxel_m;
+        let ring = f64::from(c.width) * v;
+        let (x_m, z_m) = match at {
+            At::Face { x, z, .. } => ((f64::from(x % c.width.max(1)) + 0.5) * v, (f64::from(z) + 0.5) * v),
+            At::Column { x, z } => ((x.rem_euclid(i64::from(c.width.max(1))) as f64 + 0.5) * v, (f64::from(z) + 0.5) * v),
+            At::Point { x_m, z_m, .. } => (x_m, z_m),
+        };
+        let reach = (SNAP_CELLS as f64 + 0.5) * v;
+        let dist = |x: u32, z: u32| {
+            let dx = ((f64::from(x) + 0.5) * v - x_m).rem_euclid(ring);
+            dx.min(ring - dx).hypot((f64::from(z) + 0.5) * v - z_m)
+        };
+        let guarded: std::collections::BTreeSet<LarvaHost> = self
+            .fauna
+            .view()
+            .animals
+            .iter()
+            .filter_map(|a| a.anchor.map(|x| x.host))
+            .collect();
+        let fv = self.flora.view();
+        let mut best: Option<(f64, LarvaHost)> = None;
+        let mut offer = |d: f64, h: LarvaHost| {
+            if d <= reach && !guarded.contains(&h) && best.is_none_or(|(b, k)| d < b || (d == b && h < k)) {
+                best = Some((d, h));
+            }
+        };
+        for st in fv.stands.iter().filter(|st| cubarium_voxel_fauna::larva::stand_hosts(&fv, st)) {
+            offer(dist(st.site.x, st.site.z), LarvaHost::Stand(st.id));
+        }
+        for f in fv.cover.iter() {
+            offer(dist(f.face.x, f.face.z), LarvaHost::Vine(f.owner));
+            if let Some(vine) = fv.cover.vine(f.owner) {
+                offer(dist(vine.root.x, vine.root.z), LarvaHost::Vine(f.owner));
+            }
+        }
+        let Some((_, host)) = best else {
+            return Err(format!("no unguarded colony host (a crowned vaulttree or a latticevine) within {SNAP_CELLS} cells"));
+        };
+        let workers = self.fauna.config().colony.world_found_workers;
+        let start = cubarium_voxel_fauna::colony::ColonyStart { workers, pool_workers: 0.0 };
+        let id = self
+            .fauna
+            .introduce_colony(self.world, self.flora, host, start)
+            .ok_or_else(|| format!("the colony host {host:?} refused it"))?;
+        let _ = self.fauna.install_founder_controller(id, Founder::Colony);
+        Ok(Placed::Body { id, pack: None })
     }
 
     /// **Remove animal `id`**: no carcass; booked removed.

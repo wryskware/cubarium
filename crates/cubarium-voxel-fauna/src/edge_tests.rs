@@ -116,8 +116,8 @@ fn centre(x: i64, z: u32) -> (f64, f64) {
 fn put(fauna: &mut Fauna, world: &World, f: Founder, (x_m, z_m): (f64, f64), heading: f64, stores: StartingStores) -> u64 {
     let (x, z) = ((x_m / V).floor() as i64, (z_m / V).floor() as u32);
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: f, stores, heading_rad: heading }), "placing a {}", f.name());
-    let id = fauna.animals.last().expect("just placed").id;
-    let a = animal_mut(fauna, id);
+    let id = fauna.animals().last().expect("just placed").id;
+    let mut a = animal_mut(fauna, id);
     a.pose.x = x_m;
     a.pose.z = z_m;
     a.pose.heading_rad = heading;
@@ -141,19 +141,21 @@ fn still(fauna: &mut Fauna, id: u64) {
 fn remember_fruit(fauna: &mut Fauna, id: u64, flora: &Flora, site: Site) {
     let (x, z) = centre(i64::from(site.x), site.z);
     let tick = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
-    p.best[class::FOOD as usize] = Track {
-        known: true,
-        id: stand_id(flora, site),
-        class: class::FOOD,
-        modes: perception::SIGHT,
-        x,
-        z,
-        y_m: crate::surface_m(site.y, V),
-        site: (site.x, site.y, site.z),
-        tick,
-        ..Track::default()
-    };
+    fauna.side_mut(|s| {
+        let p = s.percepts.entry(id).or_default();
+        p.best[class::FOOD as usize] = Track {
+            known: true,
+            id: stand_id(flora, site),
+            class: class::FOOD,
+            modes: perception::SIGHT,
+            x,
+            z,
+            y_m: crate::surface_m(site.y, V),
+            site: (site.x, site.y, site.z),
+            tick,
+            ..Track::default()
+        };
+    });
 }
 
 /// The pressing readout of one body over a run: at its controller cadence, a sample is
@@ -231,11 +233,11 @@ fn a_seedporter_whose_goal_lies_past_the_strips_end_does_not_press_into_it() {
         heuristic(&mut fauna, sp);
         let vh = put(&mut fauna, &world, VH, (x + 0.3, threat_z), out, StartingStores::FULL);
         still(&mut fauna, vh);
-        let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
         fauna.tick += 1;
-        perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+        perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
         let want = perception::Want::default();
-        perception::refresh(&mut fauna, i, &world.view(), &flora.view(), None, want);
+        fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
         let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
         assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound it sees");
         // Turned out through its end: it does not walk on.
@@ -411,17 +413,18 @@ fn a_cornered_grazer_in_a_pocket_holds_still_rather_than_pressing() {
     still(&mut fauna, vh);
     animal_mut(&mut fauna, vh).speed_m_s = 1.0;
     animal_mut(&mut fauna, vh).still_ticks = 0;
-    let i = fauna.animals.iter().position(|a| a.id == gr).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == gr).unwrap();
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
-    perception::refresh(&mut fauna, i, &world.view(), &flora.view(), None, perception::Want::default());
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(gr).is_some_and(|p| p.vigil.fleeing), "fixture: the grazer flees the walking Veilhound");
     // Cornered: its flight older than `still_after_s`, and it still that long, facing the
     // back wall (straight away from the threat).
     let still_ticks = c.predation.still_after_ticks();
     fauna.tick += still_ticks + 1;
-    fauna.percepts.get_mut(&gr).unwrap().vigil.close_tick = fauna.tick;
+    let side_value = fauna.tick;
+    fauna.side_mut(|s| { s.percepts.get_mut(&gr).unwrap().vigil.close_tick = side_value; });
     animal_mut(&mut fauna, gr).still_ticks = still_ticks + 1;
     animal_mut(&mut fauna, gr).pose.heading_rad = WEST;
     for heading in [WEST, NORTH, SOUTH] {
@@ -463,7 +466,7 @@ fn a_seedporter_in_a_stream_walks_out_up_a_surface_that_slopes_by_millimetres() 
     fauna.set_births_enabled(false);
     let sp = put(&mut fauna, &world, SP, centre(4, 4), WEST, StartingStores::FULL);
     {
-        let a = animal_mut(&mut fauna, sp);
+        let mut a = animal_mut(&mut fauna, sp);
         a.pose.x = x0;
         a.pose.z = z0;
         a.site = Site { x: here as u32, y: FLOOR, z: 4 };
@@ -579,7 +582,7 @@ fn ledge(world: &mut World, h: u32, drop_ws: u32, deep_s: bool) -> u32 {
 /// A young seedporter on the ledge, centred on it; its id.
 fn on_ledge(fauna: &mut Fauna, world: &World, top: u32) -> u64 {
     let sp = put(fauna, world, SP, centre(4, 2), WEST, YOUNG);
-    let a = animal_mut(fauna, sp);
+    let mut a = animal_mut(fauna, sp);
     let (x, z) = centre(20, 8);
     a.pose.x = x;
     a.pose.z = z;
@@ -666,10 +669,10 @@ fn a_seedporter_on_a_ledge_it_cannot_walk_or_glide_off_does_not_press() {
     still(&mut fauna, vh);
     animal_mut(&mut fauna, vh).speed_m_s = 1.0;
     animal_mut(&mut fauna, vh).still_ticks = 0;
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
-    perception::refresh(&mut fauna, i, &world.view(), &flora.view(), None, perception::Want::default());
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound");
     for heading in [WEST, SOUTH, EAST, NORTH, WEST + 0.3] {

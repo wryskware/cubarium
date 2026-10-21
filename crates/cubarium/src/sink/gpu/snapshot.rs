@@ -20,7 +20,27 @@
 //!     `pore_sweep` does, so soil wetness on screen catches up over that many ticks. A new
 //!     world or a terrain edit owes the whole grid.
 //!   - the terrain (material) is shared, not copied, while it stands still: one `Arc` per
-//!     terrain version.
+//!     terrain version. A terrain edit (TERRAIN-EDITS) copies only the edited cells, from the
+//!     world's terrain change record ([`cubarium_voxel::edit_log`]), into a buffer no snapshot
+//!     still holds — the copier keeps two and alternates — and the snapshot carries the
+//!     **dirty bricks** ([`PackSnapshot::dirty_bricks`]) the edits touched. A new world, or a
+//!     record that cannot list the edits, copies the terrain whole and marks it whole.
+//!
+//! # The dirty-brick list (for the renderer's change-only and ray-skipping structures)
+//!
+//! [`PackSnapshot::dirty_bricks`] returns `(from, bricks)`:
+//! - `from` is the terrain version the list is relative to: the snapshot's terrain differs
+//!   from terrain `from` (of the same world, [`PackSnapshot::world_id`]) only inside `bricks`;
+//! - `bricks` is sorted and unique, each the brick index `bx + bw · (by + bh · bz)` of a
+//!   [`cubarium_gpu::voxel::BRICK`]³-cell brick (`bx = x / BRICK` along the ring, `by = y /
+//!   BRICK` up, `bz = z / BRICK` in depth; `bw = ⌈width / BRICK⌉`, `bh = ⌈height / BRICK⌉`),
+//!   the order the wgpu backend's change-only upload numbers bricks in;
+//! - `None` when the terrain is to be taken whole: the first snapshot of a world, a terrain
+//!   change the record could not list, or a list that grew past
+//!   [`DIRTY_BRICKS_MAX`].
+//!
+//! A reader that last took terrain version `from` in patches those bricks; any other reader
+//! takes the terrain whole.
 //! - **[`SnapshotCopier`]**: fills snapshots from the live world, on the simulation's
 //!   thread. It keeps the sweep's cursor and the terrain's `Arc`.
 //! - **[`Mirror`]**: the pack's side. It keeps the dense free-water grid the snapshots update
@@ -48,6 +68,10 @@ pub const PORE_SWEEP: u32 = 16;
 /// still draws exactly what the world draws. Presentation only.
 pub const SOIL_EVERY: u64 = 4;
 
+/// The most dirty bricks a snapshot lists before it marks the terrain whole instead (a cost
+/// threshold: past it a whole upload is about as cheap).
+pub const DIRTY_BRICKS_MAX: usize = 4096;
+
 /// One tick's world as the pack reads it ([`self`]).
 pub struct PackSnapshot {
     /// Which world it is of, for a host that installs worlds while snapshots are in flight
@@ -73,6 +97,11 @@ pub struct PackSnapshot {
     applied: bool,
     /// Milliseconds the last fill took.
     pub(crate) copy_ms: f64,
+    /// The terrain's dirty bricks since terrain version `.0` ([`PackSnapshot::dirty_bricks`]);
+    /// `None`, whole.
+    dirty: Option<(u64, Vec<u32>)>,
+    /// The world's runtime identity ([`VoxelView::terrain_cache_key`]), if the view had one.
+    world_id: Option<u64>,
 }
 
 struct WorldPart {
@@ -151,6 +180,8 @@ impl Default for PackSnapshot {
             soil_copy: 0,
             applied: true,
             copy_ms: 0.0,
+            dirty: None,
+            world_id: None,
         }
     }
 }
@@ -180,6 +211,26 @@ impl PackSnapshot {
     pub fn copy_ms(&self) -> f64 {
         self.copy_ms
     }
+
+    /// **The dirty bricks** (module docs, "The dirty-brick list"): `(from, bricks)` — this
+    /// snapshot's terrain differs from terrain version `from` only in `bricks` — or `None`,
+    /// take the terrain whole.
+    pub fn dirty_bricks(&self) -> Option<(u64, &[u32])> {
+        self.dirty.as_ref().map(|(from, b)| (*from, b.as_slice()))
+    }
+
+    /// The runtime identity of the world this snapshot is of, if its view had one.
+    pub fn world_id(&self) -> Option<u64> {
+        self.world_id
+    }
+}
+
+/// The brick of cell `cell` (`Config::index`) in the dirty-brick numbering.
+fn brick_of(c: &Config, cell: usize) -> u32 {
+    use cubarium_gpu::voxel::BRICK;
+    let (x, y, z) = c.coords(cell);
+    let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+    x / BRICK + bw * (y / BRICK + bh * (z / BRICK))
 }
 
 /// Fills [`PackSnapshot`]s from the live world, on the simulation's thread ([`self`]).
@@ -189,6 +240,14 @@ pub struct SnapshotCopier {
     /// The terrain the shared material is of: its version and the grid's size.
     terrain: Option<(u64, usize)>,
     material: Arc<Vec<Material>>,
+    /// The other material buffer and the terrain version it holds: refreshed by the edits
+    /// since then when no snapshot still holds it.
+    spare: Option<(u64, Arc<Vec<Material>>)>,
+    /// The world identity the buffers are of.
+    world_id: Option<u64>,
+    /// Milliseconds the last terrain refresh took, and whether it was local.
+    pub(crate) terrain_ms: f64,
+    pub(crate) terrain_local: bool,
     /// The tick of the last fill: a world whose tick runs backwards is another world.
     last_tick: Option<u64>,
     /// The next fill carries the whole pore grid.
@@ -201,6 +260,12 @@ pub struct SnapshotCopier {
     /// between fills and changed only where the field did; a snapshot carries them among
     /// its stands.
     tufts: crate::voxel::tufts::Tufts,
+    /// The soil's saturated rows at the last fill ([`cubarium_voxel::soil::Soil::sat_rows`]).
+    sat_rows: Option<u32>,
+    /// DIG-512: a listed terrain edit that left the saturated zone where it was owes the
+    /// pack's pore water only the soil columns it re-laid ([`SnapshotCopier::set_pore_local`]);
+    /// off, the whole grid (DIG-PATH's path).
+    pore_local: bool,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -215,17 +280,33 @@ impl SnapshotCopier {
             cursor: 0,
             terrain: None,
             material: Arc::new(Vec::new()),
+            spare: None,
+            world_id: None,
+            terrain_ms: 0.0,
+            terrain_local: false,
             last_tick: None,
             whole: true,
             fills: 0,
             soil_every: SOIL_EVERY.min(u64::from(sweep.max(1))),
             tufts: Default::default(),
+            sat_rows: None,
+            pore_local: true,
         }
+    }
+
+    /// DIG-512's switch for the pore water after a terrain edit: on (the default), a listed
+    /// edit owes only the soil columns of its dirty bricks, every row of them (an edit
+    /// re-lays its column's water, `cubarium_voxel::water::set_material`), when the
+    /// saturated zone stayed put; off, every edit owes the whole grid, as before.
+    pub fn set_pore_local(&mut self, on: bool) {
+        self.pore_local = on;
     }
 
     /// Another world: the next fill carries everything.
     pub fn reset(&mut self) {
         self.terrain = None;
+        self.spare = None;
+        self.world_id = None;
         self.last_tick = None;
         self.cursor = 0;
         self.whole = true;
@@ -240,11 +321,56 @@ impl SnapshotCopier {
             self.reset();
         }
         self.last_tick = Some(view.tick);
-        if self.terrain != Some((view.terrain_version, n)) {
-            self.material = Arc::new(view.material.to_vec());
+        let world_id = view.terrain_cache_key().map(|k| k.0);
+        // What the snapshot's terrain differs in from the copier's previous fill: `Some`
+        // bricks, or `None` for whole.
+        let mut dirty: Option<Vec<u32>> = Some(Vec::new());
+        let was = self.terrain.map(|t| t.0);
+        let sat_rows = view.soil().map(|s| s.sat_rows());
+        // DIG-512: the soil columns a listed edit re-laid, as `(x, z)` brick columns.
+        let mut relaid: Vec<(u32, u32)> = Vec::new();
+        if self.terrain != Some((view.terrain_version, n)) || self.world_id != world_id {
+            let t = std::time::Instant::now();
+            dirty = self.refresh_terrain(view, world_id);
             self.terrain = Some((view.terrain_version, n));
-            self.whole = true;
+            self.world_id = world_id;
+            self.terrain_local = dirty.is_some();
+            self.terrain_ms = t.elapsed().as_secs_f64() * 1e3;
+            // An edit re-lays its column's pore water, and one may lower the saturated zone
+            // everywhere (a porous cell made inside it the aquifer cannot fill), which the
+            // record does not list: the columns of a listed edit when the zone stayed put,
+            // else the whole grid.
+            match &dirty {
+                Some(bricks) if self.pore_local && sat_rows.is_some() && sat_rows == self.sat_rows => {
+                    use cubarium_gpu::voxel::BRICK;
+                    let c = view.config;
+                    let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+                    relaid.extend(bricks.iter().map(|&b| (b % bw, b / (bw * bh))));
+                    relaid.sort_unstable_by_key(|&(bx, bz)| (bz, bx));
+                    relaid.dedup();
+                }
+                _ => self.whole = true,
+            }
         }
+        self.sat_rows = sat_rows;
+        // A snapshot refilled before a mirror took it in keeps what it owed.
+        snap.dirty = match (dirty, was) {
+            (Some(mut bricks), Some(from)) => {
+                let from = match snap.dirty.take() {
+                    Some((old_from, old)) if !snap.applied && snap.world_id == world_id => {
+                        bricks.extend(old);
+                        old_from
+                    }
+                    _ if !snap.applied => u64::MAX,
+                    _ => from,
+                };
+                bricks.sort_unstable();
+                bricks.dedup();
+                (from != u64::MAX && bricks.len() <= DIRTY_BRICKS_MAX).then_some((from, bricks))
+            }
+            _ => None,
+        };
+        snap.world_id = world_id;
         let w = &mut snap.world;
         w.config.clone_from(view.config);
         w.material = self.material.clone();
@@ -275,7 +401,7 @@ impl SnapshotCopier {
         } else {
             snap.pore_ranges.clear();
         }
-        let copy_soil = self.whole || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
+        let copy_soil = self.whole || !relaid.is_empty() || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
         self.fills += 1;
         if self.whole || n == 0 {
             snap.pore_ranges.clear();
@@ -292,6 +418,27 @@ impl SnapshotCopier {
                 snap.pore_ranges.push((0, share - first));
             }
             self.cursor = (start + share) % n;
+            // The re-laid soil columns, every row: one range per row of each run of brick
+            // columns side by side along x.
+            let c = view.config;
+            let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+            let b = cubarium_gpu::voxel::BRICK as usize;
+            let mut k = 0;
+            while k < relaid.len() {
+                let (bx0, bz) = (relaid[k].0 as usize, relaid[k].1 as usize);
+                let mut bx1 = bx0;
+                while k + 1 < relaid.len() && relaid[k + 1] == (bx1 as u32 + 1, bz as u32) {
+                    k += 1;
+                    bx1 += 1;
+                }
+                k += 1;
+                let (x0, x1) = (bx0 * b, ((bx1 + 1) * b).min(w));
+                for y in 0..h {
+                    for z in bz * b..((bz + 1) * b).min(d) {
+                        snap.pore_ranges.push(((y * d + z) * w + x0, x1 - x0));
+                    }
+                }
+            }
         }
         if copy_soil {
             match view.soil() {
@@ -333,6 +480,60 @@ impl SnapshotCopier {
     }
 }
 
+impl SnapshotCopier {
+    /// Bring the shared material to `view`'s terrain: the edited cells only, into a buffer
+    /// no snapshot holds, when the record lists the edits since that buffer's version (the
+    /// dirty bricks since the previous fill returned); else a whole copy (`None`).
+    fn refresh_terrain(&mut self, view: &VoxelView<'_>, world_id: Option<u64>) -> Option<Vec<u32>> {
+        let n = view.material.len();
+        let local = world_id.is_some() && self.world_id == world_id && self.material.len() == n;
+        let prev = self.terrain.map(|t| t.0);
+        let mut current = std::mem::replace(&mut self.material, Arc::new(Vec::new()));
+        let mut spare = self.spare.take();
+        if local && let Some(prev) = prev {
+            // The bricks since the previous fill, from the record.
+            let bricks: Option<Vec<u32>> = view
+                .terrain_changes_since(prev)
+                .map(|edits| edits.map(|e| brick_of(view.config, e.cell as usize)).collect());
+            // A buffer to write: the spare if no snapshot holds it and the record reaches
+            // back to it, else the current one if no snapshot holds it.
+            let patch = |buf: &mut Arc<Vec<Material>>, from: u64| -> bool {
+                let Some(edits) = view.terrain_changes_since(from) else { return false };
+                let Some(m) = Arc::get_mut(buf) else { return false };
+                if m.len() != n {
+                    return false;
+                }
+                for e in edits {
+                    m[e.cell as usize] = e.now;
+                }
+                true
+            };
+            if let Some(bricks) = bricks {
+                if let Some((v, mut buf)) = spare.take() {
+                    if patch(&mut buf, v) {
+                        self.material = buf;
+                        self.spare = Some((prev, current));
+                        return Some(bricks);
+                    }
+                    spare = Some((v, buf));
+                }
+                if patch(&mut current, prev) {
+                    self.material = current;
+                    self.spare = spare;
+                    return Some(bricks);
+                }
+                // Both held by snapshots in flight: copy whole, still a known list.
+                self.material = Arc::new(view.material.to_vec());
+                self.spare = Some((prev, current));
+                return Some(bricks);
+            }
+        }
+        self.material = Arc::new(view.material.to_vec());
+        self.spare = prev.filter(|_| local).map(|v| (v, current));
+        None
+    }
+}
+
 /// `Vec::clone_from` for a slice source: reuse what is there, element by element.
 trait CloneFromSlice<T> {
     fn clone_from_slice_or_extend(&mut self, src: &[T]);
@@ -371,6 +572,10 @@ pub(crate) struct Hint<'a> {
     pub terrain: Option<&'a Arc<Vec<Material>>>,
     pub wet: Option<&'a [usize]>,
     pub pore: Option<&'a [(usize, usize)]>,
+    /// DIG-PATH: the snapshot's dirty bricks ([`PackSnapshot::dirty_bricks`]) and the world
+    /// they are of; `None` (with `terrain` given), take the terrain whole.
+    pub dirty: Option<(u64, &'a [u32])>,
+    pub world: Option<u64>,
 }
 
 impl Mirror {
@@ -465,6 +670,8 @@ impl Mirror {
             terrain: Some(&snap.world.material),
             wet: snap.wet_trusted.then_some(snap.wet.as_slice()),
             pore: self.owed.as_deref(),
+            dirty: snap.dirty_bricks(),
+            world: snap.world_id(),
         }
     }
 }

@@ -51,7 +51,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, LANE_Z, heading);
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.speed_m_s = speed;
     a.still_ticks = if speed > 0.0 { 0 } else { u64::MAX / 2 };
     id
@@ -68,13 +68,13 @@ fn calf(fauna: &mut Fauna, world: &World, x: f64, heading: f64) -> u64 {
 
 fn sense(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 fn respond(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, held: Actions) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let want = perception::Want { tremor: true, ..Default::default() };
-    perception::refresh(fauna, i, &world.view(), &flora.view(), None, want);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
     crate::vigil::respond(fauna, i, &world.view(), &flora.view(), held)
 }
 
@@ -174,21 +174,21 @@ fn each_loftstrider_call_is_heard_in_range_muffled_behind_rock_and_unheard_beyon
             f.world_geometry = Some((48.0 * VOXEL_M, VOXEL_M));
             let caller = body(&mut f, w, LS, 1.0, EAST, 0.0);
             let near = body(&mut f, w, LS, 1.0 + 0.5 * range, EAST, 0.0);
-            let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-            assert!(calls::emit(&mut f, i, kind));
-            calls::hear(&mut f, &w.view());
+            let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+            assert!(f.lane(|cx| calls::emit(cx, i, kind)));
+            calls::hear_on(&mut f, &w.view());
             assert_eq!(!calls::heard(&f, near).is_empty(), near_heard, "kind {kind}, rock {}", !near_heard);
         }
         let mut f = Fauna::new(c.clone());
         f.set_births_enabled(false);
         f.world_geometry = Some((48.0 * VOXEL_M, VOXEL_M));
-        f.config.founders[LS.index()].calls.range_m = 2.0;
+        f.config_mut().founders[LS.index()].calls.range_m = 2.0;
         let caller = body(&mut f, &open, LS, 1.0, EAST, 0.0);
         let far = body(&mut f, &open, LS, 4.0, EAST, 0.0);
         let close = body(&mut f, &open, LS, 2.5, EAST, 0.0);
-        let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, kind));
-        calls::hear(&mut f, &open.view());
+        let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+        assert!(f.lane(|cx| calls::emit(cx, i, kind)));
+        calls::hear_on(&mut f, &open.view());
         assert!(calls::heard(&f, far).is_empty(), "kind {kind} beyond range");
         assert!(!calls::heard(&f, close).is_empty(), "kind {kind} within range");
     }
@@ -208,9 +208,9 @@ fn a_snort_gathers_a_hearer_to_its_kin_head_up() {
         let hearer = body(&mut f, &world, LS, 2.0, EAST, 0.0);
         let caller = body(&mut f, &world, LS, 2.0 + gap, EAST, 0.0);
         sense(&mut f, &world);
-        let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, 0));
-        calls::hear(&mut f, &world.view());
+        let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+        assert!(f.lane(|cx| calls::emit(cx, i, 0)));
+        calls::hear_on(&mut f, &world.view());
         let act = respond(&mut f, &world, &flora, hearer, CROP).expect("a heeded snort overrides cropping");
         assert_eq!(act.feed, 0.0, "head up");
         assert_eq!(act.forward > 0.0, walks, "gap {gap} m");
@@ -234,19 +234,19 @@ fn a_loftstrider_answering_a_snort_with_no_threat_sensed_is_labelled_stay_with_f
         let hearer = body(&mut f, &world, LS, 2.0, EAST, 0.0);
         let caller = body(&mut f, &world, LS, 2.0 + gap, EAST, 0.0);
         sense(&mut f, &world);
-        let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-        assert!(calls::emit(&mut f, i, 0));
-        calls::hear(&mut f, &world.view());
+        let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+        assert!(f.lane(|cx| calls::emit(cx, i, 0)));
+        calls::hear_on(&mut f, &world.view());
         let act = respond(&mut f, &world, &flora, hearer, CROP).expect("a heeded snort overrides cropping");
         assert_eq!(act.forward > 0.0, walks, "gap {gap} m");
-        let threats = f.percepts.get(&hearer).map_or(0, |p| p.tracks().iter().filter(|t| t.class == perception::class::THREAT).count());
+        let threats = f.side().percepts.get(&hearer).map_or(0, |p| p.tracks().iter().filter(|t| t.class == perception::class::THREAT).count());
         assert_eq!(threats, 0, "no threat in its record");
-        let h = f.animals.iter().position(|a| a.id == hearer).unwrap();
+        let h = f.animals().iter().position(|a| a.id == hearer).unwrap();
         let label = |f: &Fauna| crate::intent::teacher_label(f, h, LS, crate::Steer::Flee, act, false, false);
         let t = label(&f);
         assert_eq!(t.name, Some("stay_with_family"), "gap {gap} m");
         assert_eq!(t.subject.body(), Some(caller), "its kin, the subject");
-        f.call_answer.remove(&hearer);
+        f.side_mut(|s| { s.call_answer.remove(&hearer); });
         assert_eq!(label(&f).name, Some(if walks { "move_off" } else { "watch" }), "flight's labels without a call's answer");
     }
 }
@@ -266,22 +266,22 @@ fn a_loftstrider_whose_flight_walk_its_motor_refused_is_labelled_rest() {
     let young = calf(&mut f, &world, 5.0, EAST);
     animal_mut(&mut f, young).mother = Some(mother);
     sense(&mut f, &world);
-    let i = f.animals.iter().position(|a| a.id == young).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
-    calls::hear(&mut f, &world.view());
+    let i = f.animals().iter().position(|a| a.id == young).unwrap();
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
+    calls::hear_on(&mut f, &world.view());
     let act = respond(&mut f, &world, &flora, mother, CROP).expect("the mother answers her calf");
     assert!(act.forward > 0.0 && act.feed == 0.0, "a walk");
-    assert_ne!(f.call_answer.get(&mother), Some(&0), "not a snort's gathering");
-    let m = f.animals.iter().position(|a| a.id == mother).unwrap();
+    assert_ne!(f.side().call_answer.get(&mother), Some(&0), "not a snort's gathering");
+    let m = f.animals().iter().position(|a| a.id == mother).unwrap();
     let label = |f: &Fauna, act: Actions| crate::intent::teacher_label(f, m, LS, crate::Steer::Flee, act, false, false);
     assert_eq!(label(&f, act).name, Some("move_off"), "walking, its motor delivering");
     // The step's EDGE clock after one interval held forward with its motor refused.
-    f.pressed.insert(mother, LS.manifest().cadence_ticks().max(1));
+    f.side_mut(|s| { s.pressed.insert(mother, LS.manifest().cadence_ticks().max(1)); });
     let t = label(&f, act);
     assert_eq!(t.name, Some("rest"), "its walk refused, it stands");
     assert_eq!(t.subject, crate::intent::Subject::None);
     assert_eq!(label(&f, CROP).name, Some("watch"), "a standing flight keeps its label");
-    f.pressed.remove(&mother);
+    f.side_mut(|s| { s.pressed.remove(&mother); });
     assert_eq!(label(&f, act).name, Some("move_off"), "walking again");
 }
 
@@ -300,9 +300,9 @@ fn a_calfs_bleat_draws_its_own_mother_before_another_adult() {
     let other = body(&mut f, &world, LS, 7.0, WEST, 0.0);
     animal_mut(&mut f, young).mother = Some(mother);
     sense(&mut f, &world);
-    let i = f.animals.iter().position(|a| a.id == young).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
-    calls::hear(&mut f, &world.view());
+    let i = f.animals().iter().position(|a| a.id == young).unwrap();
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
+    calls::hear_on(&mut f, &world.view());
     let m = respond(&mut f, &world, &flora, mother, CROP).expect("the mother goes at once");
     assert!(m.forward > 0.0 && m.feed == 0.0);
     assert!(respond(&mut f, &world, &flora, other, CROP).is_none_or(|a| a.forward == 0.0), "a stranger waits");
@@ -323,9 +323,9 @@ fn heed_masks_who_reacts() {
     let young = calf(&mut f, &world, 2.0, EAST);
     let caller = calf(&mut f, &world, 4.0, EAST);
     sense(&mut f, &world);
-    let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-    assert!(calls::emit(&mut f, i, 1));
-    calls::hear(&mut f, &world.view());
+    let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
+    calls::hear_on(&mut f, &world.view());
     assert!(!calls::heard(&f, young).is_empty(), "recorded");
     assert!(respond(&mut f, &world, &flora, young, CROP).is_none_or(|a| a.forward == 0.0));
     c.founders[LS.index()].calls.heed = [Heed::Nobody, Heed::Nobody];
@@ -334,9 +334,9 @@ fn heed_masks_who_reacts() {
     let hearer = body(&mut f, &world, LS, 2.0, EAST, 0.0);
     let caller = body(&mut f, &world, LS, 4.0, EAST, 0.0);
     sense(&mut f, &world);
-    let i = f.animals.iter().position(|a| a.id == caller).unwrap();
-    assert!(calls::emit(&mut f, i, 0));
-    calls::hear(&mut f, &world.view());
+    let i = f.animals().iter().position(|a| a.id == caller).unwrap();
+    assert!(f.lane(|cx| calls::emit(cx, i, 0)));
+    calls::hear_on(&mut f, &world.view());
     assert!(respond(&mut f, &world, &flora, hearer, CROP).is_none());
 }
 
@@ -388,7 +388,7 @@ fn the_frondgrazers_bolt_alarm_matches_todays_on_a_fixture() {
     let speed = cruise(&f, GRAZER);
     let bolter = body(&mut f, &w, GRAZER, 1.0, EAST, speed);
     let walker = body(&mut f, &w, GRAZER, 2.0, EAST, speed);
-    f.percepts.entry(bolter).or_default().vigil.bolt_until = u64::MAX / 2;
+    f.side_mut(|s| { s.percepts.entry(bolter).or_default().vigil.bolt_until = u64::MAX / 2; });
     let mut listeners = Vec::new();
     for (k, x) in [3.0, 4.5, 6.0, 7.5, 9.0, 10.5].into_iter().enumerate() {
         let id = body(&mut f, &w, GRAZER, x, WEST, 0.0);
@@ -398,7 +398,7 @@ fn the_frondgrazers_bolt_alarm_matches_todays_on_a_fixture() {
     let (mut heard, mut unheard) = (0, 0);
     for _ in 0..40 {
         for id in [bolter, walker] {
-            let a = animal_mut(&mut f, id);
+            let mut a = animal_mut(&mut f, id);
             a.pose.x = (a.pose.x + speed * crate::DT).rem_euclid(48.0 * VOXEL_M);
         }
         sense(&mut f, &w);
@@ -471,7 +471,7 @@ fn a_light_rester_senses_at_the_reduced_range_and_a_deep_sleeper_not_at_all() {
         let near = body(&mut f, &world, VH, 2.0 + 0.8 * reduced, WEST, speed);
         let far = body(&mut f, &world, VH, 2.0 + 1.4 * reduced, WEST, speed);
         if state != "awake" {
-            let a = animal_mut(&mut f, me);
+            let mut a = animal_mut(&mut f, me);
             a.state = crate::State::Asleep;
             a.doze.light = state == "light";
         }
@@ -499,10 +499,10 @@ fn rest_starts_light_and_deep_bouts_come_after_the_light_minimum() {
     let mut f = Fauna::new(c.clone());
     f.set_births_enabled(false);
     let me = body(&mut f, &world, LS, 2.0, EAST, 0.0);
-    let i = f.animals.iter().position(|a| a.id == me).unwrap();
-    f.animals[i].state = crate::State::Asleep;
+    let i = f.animals().iter().position(|a| a.id == me).unwrap();
+    f.body_mut(f.animals()[i].id).state = crate::State::Asleep;
     crate::sleep::step(&mut f, i, LS, false, 1);
-    assert!(crate::sleep::light_rest(&f.animals[i]), "lying down starts light");
+    assert!(crate::sleep::light_rest(&f.animals()[i]), "lying down starts light");
     let light_min = cubarium_voxel::ticks_at_least_one(2.0);
     let (mut first_deep, mut deep_len) = (None, 0u64);
     for k in 1..=4 * light_min {
@@ -511,10 +511,10 @@ fn rest_starts_light_and_deep_bouts_come_after_the_light_minimum() {
         if began && first_deep.is_none() {
             first_deep = Some(k);
         }
-        if first_deep.is_some() && crate::sleep::deep_asleep(&f.animals[i]) {
+        if first_deep.is_some() && crate::sleep::deep_asleep(&f.animals()[i]) {
             deep_len += 1;
         }
-        if first_deep.is_some() && crate::sleep::light_rest(&f.animals[i]) {
+        if first_deep.is_some() && crate::sleep::light_rest(&f.animals()[i]) {
             break;
         }
     }
@@ -528,10 +528,10 @@ fn rest_starts_light_and_deep_bouts_come_after_the_light_minimum() {
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     let me = body(&mut f, &world, LS, 2.0, EAST, 0.0);
-    let i = f.animals.iter().position(|a| a.id == me).unwrap();
-    f.animals[i].state = crate::State::Asleep;
+    let i = f.animals().iter().position(|a| a.id == me).unwrap();
+    f.body_mut(f.animals()[i].id).state = crate::State::Asleep;
     assert!(crate::sleep::step(&mut f, i, LS, false, 1), "falling asleep is a deep bout");
-    assert!(crate::sleep::deep_asleep(&f.animals[i]));
+    assert!(crate::sleep::deep_asleep(&f.animals()[i]));
 }
 
 /// **Sleeps lighter**: with `deep_alone_scale` 0, a light rester that has seen no relative up
@@ -562,8 +562,8 @@ fn deep_bouts_are_rarer_with_no_relative_seen_awake_and_the_need_ceiling_still_b
             }
         }
         sense(&mut f, &world);
-        let i = f.animals.iter().position(|a| a.id == me).unwrap();
-        f.animals[i].state = crate::State::Asleep;
+        let i = f.animals().iter().position(|a| a.id == me).unwrap();
+        f.body_mut(f.animals()[i].id).state = crate::State::Asleep;
         let mut bouts = 0;
         let mut was = false;
         for _ in 0..200 {
@@ -587,7 +587,7 @@ fn deep_bouts_are_rarer_with_no_relative_seen_awake_and_the_need_ceiling_still_b
 fn sleeper(f: &mut Fauna, w: &World, x: f64, light: bool) -> u64 {
     let id = body(f, w, LS, x, EAST, 0.0);
     let now = f.tick;
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.state = crate::State::Asleep;
     a.doze.light = light;
     a.doze.asleep_since = now;
@@ -595,7 +595,7 @@ fn sleeper(f: &mut Fauna, w: &World, x: f64, light: bool) -> u64 {
 }
 
 fn wakes(f: &Fauna, w: &World, id: u64) -> Option<crate::rhythm::Wake> {
-    let i = f.animals.iter().position(|a| a.id == id).unwrap();
+    let i = f.animals().iter().position(|a| a.id == id).unwrap();
     crate::rhythm::wakes(f, &w.view(), i, &crate::rhythm::loud_bodies(f))
 }
 
@@ -688,14 +688,14 @@ fn a_heeded_call_heard_since_lying_down_wakes_a_sleeper() {
     let young = calf(&mut f, &w, 3.5, EAST);
     {
         let now = f.tick;
-        let a = animal_mut(&mut f, young);
+        let mut a = animal_mut(&mut f, young);
         a.state = crate::State::Asleep;
         a.doze.asleep_since = now;
     }
-    let i = f.animals.iter().position(|a| a.id == caller).unwrap();
+    let i = f.animals().iter().position(|a| a.id == caller).unwrap();
     f.tick += 1;
-    assert!(calls::emit(&mut f, i, 1));
-    calls::hear(&mut f, &w.view());
+    assert!(f.lane(|cx| calls::emit(cx, i, 1)));
+    calls::hear_on(&mut f, &w.view());
     assert_eq!(wakes(&f, &w, adult), Some(crate::rhythm::Wake::Call), "an adult heeds the bleat");
     assert_eq!(wakes(&f, &w, young), None, "a calf does not heed a bleat");
     // Lying down after the call: it does not wake to it.
@@ -745,13 +745,13 @@ fn a_resting_loftstrider_picks_a_site_without_hound_scent() {
     let hound = body(&mut f, &w, VH, 1.0, EAST, 0.0);
     for _ in 0..40 {
         let mut field = std::mem::take(&mut f.scent);
-        field.update(&w.view(), &flora.view(), &f.animals, &f.config);
+        field.update(&w.view(), &flora.view(), &f.animals(), &f.config);
         f.scent = field;
     }
-    f.animals.retain(|a| a.id != hound);
+    f.lane(|cx| cx.animals.retain(|a| a.id != hound));
     let floor = f.config.founder(LS).senses.smell_min;
     let me = body(&mut f, &w, LS, 2.0, WEST, 0.0);
-    let i = f.animals.iter().position(|a| a.id == me).unwrap();
+    let i = f.animals().iter().position(|a| a.id == me).unwrap();
     let smell = |f: &Fauna, x: f64| {
         let mut a = animal(f, me);
         a.pose.x = x;
@@ -760,7 +760,7 @@ fn a_resting_loftstrider_picks_a_site_without_hound_scent() {
     };
     let (near, far) = (smell(&f, 2.0), smell(&f, 7.0));
     assert!(near.level >= floor && far.level < floor, "the fixture: scent {} at the near spot, {} at the far, floor {floor}", near.level, far.level);
-    assert!(crate::sleep::bed_ask(&mut f, i, &w.view()), "on the scented spot it keeps looking");
+    assert!(f.lane(|cx| crate::sleep::bed_ask(cx, i, &w.view())), "on the scented spot it keeps looking");
     let go = crate::sleep::bed_reflex(&f, i, &w.view()).expect("it walks to a bed");
     assert_eq!(go.feed, 0.0);
     // Down the gradient: the scent's gradient points back at the source (west), so it turns
@@ -769,11 +769,11 @@ fn a_resting_loftstrider_picks_a_site_without_hound_scent() {
     // The same body on the unscented spot lies down there.
     place(&mut f, me, 7.0, LANE_Z, WEST);
     animal_mut(&mut f, me).doze.bed_until = 0;
-    assert!(!crate::sleep::bed_ask(&mut f, i, &w.view()), "no scent: it rests here");
+    assert!(f.lane(|cx| !crate::sleep::bed_ask(cx, i, &w.view())), "no scent: it rests here");
     // Back on the scent with its search spent: it rests anyway.
     place(&mut f, me, 2.0, LANE_Z, WEST);
     f.tick += cubarium_voxel::ticks_at_least_one(5.0) + 1;
-    assert!(!crate::sleep::bed_ask(&mut f, i, &w.view()), "search spent");
+    assert!(f.lane(|cx| !crate::sleep::bed_ask(cx, i, &w.view())), "search spent");
     assert!(crate::sleep::bed_reflex(&f, i, &w.view()).is_none());
 }
 
@@ -816,7 +816,7 @@ fn a_mother_and_her_calf_carry_the_mine_mark_on_each_other() {
     animal_mut(&mut f, young).mother = Some(mother);
     sense(&mut f, &w);
     let row = |f: &Fauna, me: u64, of: u64| {
-        let i = f.animals.iter().position(|a| a.id == me).unwrap();
+        let i = f.animals().iter().position(|a| a.id == me).unwrap();
         candidates(f, i, LS, Subject::None).rows.iter().find(|r| r.subject.body() == Some(of)).map(|r| r.row).expect("a kin row")
     };
     let (calf_sees_mother, mother_sees_calf, mother_sees_other) = (row(&f, young, mother), row(&f, mother, young), row(&f, mother, other));

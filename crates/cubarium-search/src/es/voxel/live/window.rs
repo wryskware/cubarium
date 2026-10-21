@@ -115,8 +115,13 @@ pub struct Placed {
 }
 
 /// A body's energy: tissue, reserve, fuel and the gestation escrow it is filling (still its own
-/// until the birth), organic units.
+/// until the birth), organic units. A tree-guard colony's is its workers, brood and swarm pool
+/// (COLONY C2, [`cubarium_voxel_fauna::colony::energy`]; plan §10.14): its brood and pool are
+/// zero for every other body, so theirs is unchanged.
 pub fn body_energy(a: &cubarium_voxel_fauna::Animal) -> f64 {
+    if cubarium_voxel_fauna::anchored(a) {
+        return cubarium_voxel_fauna::colony::energy(a) + a.reserve + a.fuel;
+    }
     a.body + a.reserve + a.fuel + a.reproduction.escrow.map_or(0.0, |e| e.organic)
 }
 
@@ -947,3 +952,8 @@ mod energy_accounting_tests {
         assert_eq!(meter.stomach_score(0.0, 0.0, 2.0).given_normalized, 1.0);
     }
 }
+
+// COLONY-T's trainer half of law 14 (b071fc5f).
+#[cfg(test)]
+#[path = "colony_score_tests.rs"]
+mod colony_score_tests;

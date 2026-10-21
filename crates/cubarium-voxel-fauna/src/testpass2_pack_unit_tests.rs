@@ -41,19 +41,19 @@ fn awake() -> FaunaConfig {
 
 fn put(fauna: &mut Fauna, world: &World, f: Founder, x: f64, z: f64, y: u32) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: (x / V) as i64, z: (z / V) as u32, founder: f, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let id = fauna.animals.last().unwrap().id;
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).unwrap();
+    let id = fauna.animals().last().unwrap().id;
+    let mut a = fauna.body_mut(id);
     a.pose = Pose { x, z, heading_rad: EAST, y_m: crate::surface_m(y, V) };
     a.site = Site { x: (x / V).floor() as u32, y, z: (z / V).floor() as u32 };
     id
 }
 
-fn body_mut(fauna: &mut Fauna, id: u64) -> &mut Animal {
-    fauna.animals.iter_mut().find(|a| a.id == id).unwrap()
+fn body_mut(fauna: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    fauna.body_mut(id)
 }
 
 fn body(fauna: &Fauna, id: u64) -> Animal {
-    *fauna.animals.iter().find(|a| a.id == id).unwrap()
+    *fauna.animals().iter().find(|a| a.id == id).unwrap()
 }
 
 // ------------------------------------------------------------------ STRIKE-2: the herd shun
@@ -106,7 +106,7 @@ fn drop_target(fauna: &mut Fauna, world: &World, own: u64, target: u64) {
     let ring = f64::from(world.config().width) * V;
     shun(fauna, own, target, t.shun_s);
     let o = body(fauna, target);
-    leave_herd(fauna, own, &o, &t, ring);
+    fauna.lane(|cx| leave_herd(cx, own, &o, &t, ring));
 }
 
 fn shunned(fauna: &Fauna, own: u64, id: u64) -> bool {
@@ -126,7 +126,7 @@ fn the_herd_shun_takes_armoured_kin_within_herd_shun_m_and_no_other() {
     assert!(hk.members_to_open(adult, adult, 0).is_some_and(|n| n > 1), "fixture: an adult is armour");
     assert_eq!(hk.members_to_open(0.2 * adult, adult, 0), Some(1), "fixture: the juvenile is soft");
     let now = fauna.tick;
-    fauna.percepts.entry(kin[3]).or_default().vigil.opened_until = now + 1000;
+    fauna.side_mut(|s| { s.percepts.entry(kin[3]).or_default().vigil.opened_until = now + 1000; });
     drop_target(&mut fauna, &world, own, target);
     assert!(shunned(&fauna, own, target), "the target");
     assert!(shunned(&fauna, own, kin[0]), "the armoured adult within herd_shun_m");
@@ -258,9 +258,9 @@ fn the_way_out_is_off_at_pit_search_m_zero() {
         let mut fauna = Fauna::new(c);
         fauna.set_births_enabled(false);
         assert!(fauna.apply(&world, Command::FoundPack { den: Site { x: 10, y: top, z: 12 }, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
-        let id = fauna.animals.iter().find(|a| a.founder == Some(CH)).unwrap().id;
+        let id = fauna.animals().iter().find(|a| a.founder == Some(CH)).unwrap().id;
         {
-            let a = body_mut(&mut fauna, id);
+            let mut a = body_mut(&mut fauna, id);
             a.pose = Pose { x: 29.5 * V, z: zc, heading_rad: EAST, y_m: crate::surface_m(floor, V) };
             a.site = Site { x: 29, y: floor, z: (zc / V).floor() as u32 };
         }
@@ -270,9 +270,9 @@ fn the_way_out_is_off_at_pit_search_m_zero() {
         let geometry = fauna.config.founder(CH).body_at(a.body);
         let (own_r, _) = node_radii(&geometry, &fauna.config.founder(CH).hunter.unwrap(), V);
         assert!(graph.node_near(a.site, (a.pose.x, a.pose.z), own_r).is_none(), "fixture: the trench is off the graph");
-        let i = fauna.animals.iter().position(|b| b.id == id).unwrap();
+        let i = fauna.animals().iter().position(|b| b.id == id).unwrap();
         let walk = Actions { forward: 1.0, turn: 0.0, feed: 1.0 };
-        let out = out_of_pit(&mut fauna, i, &view, walk);
+        let out = fauna.lane(|cx| out_of_pit(cx, i, &view, walk));
         if pit > 0.0 {
             let o = out.expect("a way out in reach");
             assert_eq!(o.feed, 0.0, "the way out holds no feed");

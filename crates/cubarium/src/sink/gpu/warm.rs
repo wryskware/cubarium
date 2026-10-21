@@ -13,6 +13,17 @@
 //! compiling a second copy beside the warm-up. Nothing here runs on, or locks anything the
 //! presenter or the app's main thread takes.
 //!
+//! The render core's pipelines (the free camera, RCG-WARM) compile beside All from the first
+//! renderer's world layout on, into a store of their own ([`core_for`]); no world waits on
+//! them, and a hosted renderer whose world no warm-up covered compiles its own in the
+//! background ([`claim_core`], [`build_core`]). Until they are ready the free camera keeps
+//! today's view.
+//!
+//! RTX-APP: on a device with ray queries, the hardware sun's pipelines follow the core's on
+//! the same thread ([`build_core`]; a cold driver takes about a minute), into a store of their
+//! own ([`hardware_sun_for`]); until they are ready the free camera draws its sun with the
+//! march, the same picture.
+//!
 //! **The backend seam** is [`compile`]: build renderers of the given [`Pipelines`] in turn for
 //! a small world with the app's config, on one device, and destroy them. Everything else here
 //! is backend-neutral.
@@ -25,7 +36,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
-use cubarium_gpu::voxel::{Pipelines, VoxelRenderer};
+use cubarium_gpu::voxel::{Pipelines, VoxelParams, VoxelRenderer};
+use cubarium_gpu::wgpu_backend::render_core::CorePipelines;
 
 use super::{load_textures, params_of};
 use crate::voxel::project::Projection;
@@ -96,16 +108,78 @@ thread_local! {
 /// [`stop`] was called: no further phase starts.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+/// The fallback warm-ups' threads (ASTRA R1: the hardware sun's, started by
+/// [`hardware_sun_for`] for a core no warm-up covered), for [`stop`] to join. Admission
+/// ([`spawn_fallback`]) holds this lock while it looks at [`STOPPING`] and starts the thread,
+/// so none starts after stop has taken the list.
+static FALLBACKS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static FAIL_FALLBACK_SPAWN: AtomicBool = AtomicBool::new(false);
+
+/// Start `build` on a fallback warm-up thread named `name` that [`stop`] joins. False, and
+/// nothing runs, once stop has begun; false after calling `spawn_failed` when the thread
+/// could not be started (the caller gives up what it claimed for the build there).
+#[cfg_attr(not(any(feature = "rtx", test)), allow(dead_code))]
+fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_failed: impl FnOnce(&std::io::Error)) -> bool {
+    let mut threads = FALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    if STOPPING.load(Ordering::SeqCst) {
+        return false;
+    }
+    threads.retain(|t| !t.is_finished());
+    #[cfg(test)]
+    let spawned = if FAIL_FALLBACK_SPAWN.load(Ordering::SeqCst) {
+        Err(std::io::Error::other("injected spawn failure"))
+    } else {
+        std::thread::Builder::new().name(name.into()).spawn(build)
+    };
+    #[cfg(not(test))]
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(build);
+    match spawned {
+        Ok(t) => {
+            threads.push(t);
+            true
+        }
+        Err(e) => {
+            spawn_failed(&e);
+            false
+        }
+    }
+}
+
 /// Stop the warm-up and join its thread: a phase being compiled is finished first (a
 /// pipeline compile cannot be interrupted, and a process that exits with one in the driver
-/// can crash on the way out), none is started after. For the app's unload.
+/// can crash on the way out), none is started after. The fallback warm-ups are joined too
+/// (ASTRA R1), all before the stores are cleared, so none fills them again afterwards. For
+/// the app's unload.
 pub fn stop() {
+    stop_then(clear_stores);
+}
+
+/// [`stop`], with `clear` run once every warm-up thread has been joined.
+fn stop_then(clear: impl FnOnce()) {
     STOPPING.store(true, Ordering::SeqCst);
     let thread = THREAD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(t) = thread {
         let _ = t.join();
     }
+    let fallbacks = std::mem::take(&mut *FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()));
+    for t in fallbacks {
+        let _ = t.join();
+    }
+    clear();
+}
+
+fn clear_stores() {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    core.ready.clear();
+    core.failed.clear();
+    #[cfg(feature = "rtx")]
+    {
+        let mut rtx = RTX.lock().unwrap_or_else(|e| e.into_inner());
+        rtx.ready.clear();
+        rtx.failed.clear();
+    }
 }
 
 /// The key a config's warm-up goes by.
@@ -238,20 +312,321 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
     let params = params_of(&cfg, proj, true);
     let gpu = shared_gpu()?;
     let textures = load_textures(&cfg, None, &params);
-    for &kind in kinds {
-        if STOPPING.load(Ordering::SeqCst) {
-            break;
+    // The render core's (the free camera's) beside the rest, from the first renderer's world
+    // layout on: on a cold driver cache they are the slowest of all (~45 s against All's
+    // ~40 s on the desktop, 2026-10-20), and no world waits on them.
+    std::thread::scope(|scope| {
+        let mut core_started = false;
+        for &kind in kinds {
+            if STOPPING.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut layout = None;
+            let made = VoxelRenderer::with_pipelines(&gpu, params, &textures, kind).map(|mut r| {
+                layout = Some(r.world_layout().clone());
+                r.destroy(&gpu)
+            });
+            done(kind, made);
+            if let Some(layout) = layout.filter(|_| !core_started)
+                && !STOPPING.load(Ordering::SeqCst)
+            {
+                core_started = true;
+                if claim_core(&layout, &params) {
+                    let (gpu, params, theirs) = (&gpu, &params, layout.clone());
+                    // Inherits the warm-up's lowered priority (`done` lowered it).
+                    let spawned = std::thread::Builder::new()
+                        .name("cubarium-core-warm".into())
+                        .spawn_scoped(scope, move || build_core(gpu, &theirs, params));
+                    if let Err(e) = spawned {
+                        eprintln!("cubarium: no render core warm-up thread: {e}");
+                        build_core(gpu, &layout, params);
+                    }
+                }
+            }
         }
-        let made = VoxelRenderer::with_pipelines(&gpu, params, &textures, kind).map(|mut r| r.destroy(&gpu));
-        done(kind, made);
-    }
+    });
     cubarium_gpu::pipeline_cache::save(&gpu)?;
     Ok(())
 }
 
+// --- the render core's pipelines (RCG-WARM) ------------------------------------------------
+
+/// Where a renderer's render core pipelines stand ([`core_for`]).
+pub(crate) enum CoreWarm {
+    /// Compiled: the first free frame only makes the bricks.
+    Ready(CorePipelines),
+    /// Being compiled on some thread (the warm-up's, or a hosted renderer's own).
+    Building,
+    /// Nobody has asked for them yet.
+    Missing,
+    /// A background build failed, or the renderer can't have a core (not the lit tier): the
+    /// first free frame compiles for itself and reports what went wrong.
+    Failed,
+}
+
+/// What one build is for: the world layout (shared by entries on a device), the effects, and
+/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE).
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool);
+
+struct CoreStore {
+    ready: Vec<CorePipelines>,
+    building: Vec<CoreKey>,
+    failed: Vec<CoreKey>,
+}
+
+/// The render core's pipelines compiled in this process, by world layout and effect set:
+/// the free camera's first frame takes them from here instead of compiling on the frame
+/// path (a cold driver cache took the driver over a minute, 2026-10-20).
+static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+
+fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
+    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params))
+}
+
+/// Where `renderer`'s render core pipelines stand. Never blocks on a build.
+pub(crate) fn core_for(renderer: &VoxelRenderer) -> CoreWarm {
+    let params = renderer.params();
+    if !params.lit {
+        return CoreWarm::Failed;
+    }
+    let key = core_key(renderer.world_layout(), &params);
+    let store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = store.ready.iter().find(|p| p.fits(renderer)) {
+        return CoreWarm::Ready(p.clone());
+    }
+    if store.building.contains(&key) {
+        CoreWarm::Building
+    } else if store.failed.contains(&key) {
+        CoreWarm::Failed
+    } else {
+        CoreWarm::Missing
+    }
+}
+
+/// Take the build of the core pipelines for `layout` and `params` on: true when nobody has
+/// built or is building them (the caller then must call [`build_core`]).
+pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> bool {
+    if !params.lit {
+        return false;
+    }
+    let key = core_key(layout, params);
+    let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let known = store.building.contains(&key) || store.failed.contains(&key)
+        || store.ready.iter().any(|p| core_key_of(p) == key);
+    if known {
+        return false;
+    }
+    store.building.push(key);
+    true
+}
+
+/// Give up a [`claim_core`] that will never be built (its renderer shut down before the
+/// build could start), so a later renderer of the same world layout claims it afresh.
+pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    let key = core_key(layout, params);
+    CORE.lock().unwrap_or_else(|e| e.into_inner()).building.retain(|k| *k != key);
+}
+
+fn core_key_of(p: &CorePipelines) -> CoreKey {
+    (p.world_layout().clone(), p.spec(), p.plant_models())
+}
+
+/// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
+/// Blocks for as long as the driver takes: call it off the frame path.
+pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    /// A build that unwinds is published as failed, so no free camera waits on it.
+    struct Unwound(Option<CoreKey>);
+    impl Drop for Unwound {
+        fn drop(&mut self) {
+            if let Some(key) = self.0.take() {
+                let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+                store.building.retain(|k| *k != key);
+                store.failed.push(key);
+            }
+        }
+    }
+    let key = core_key(layout, params);
+    let mut unwound = Unwound(Some(key.clone()));
+    let at = Instant::now();
+    let made = CorePipelines::build(gpu, layout, params);
+    let ms = at.elapsed().as_secs_f64() * 1e3;
+    unwound.0 = None;
+    let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    store.building.retain(|k| *k != key);
+    let made = match made {
+        Ok(p) => {
+            eprintln!("cubarium free camera: the render core's pipelines compiled in {ms:.0} ms");
+            store.ready.push(p.clone());
+            Some(p)
+        }
+        Err(e) => {
+            eprintln!("cubarium free camera: compiling the render core's pipelines failed ({ms:.0} ms): {e:#}");
+            store.failed.push(key);
+            None
+        }
+    };
+    drop(store);
+    // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
+    // meanwhile).
+    #[cfg(feature = "rtx")]
+    if let Some(p) = made
+        && claim_hardware_sun(gpu, p.mesh())
+    {
+        build_hardware_sun(gpu, p.mesh());
+    }
+    #[cfg(not(feature = "rtx"))]
+    let _ = made;
+}
+
+// --- the hardware sun's pipelines (RTX-APP) ------------------------------------------------
+
+#[cfg(feature = "rtx")]
+use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::RtxPipelines};
+
+/// The hardware sun's pipelines compiled in this process, those being compiled and those
+/// that failed (by device and mesh pipelines).
+#[cfg(feature = "rtx")]
+struct RtxStore {
+    ready: Vec<RtxPipelines>,
+    building: Vec<(u64, MeshPipelines)>,
+    failed: Vec<(u64, MeshPipelines)>,
+}
+
+#[cfg(feature = "rtx")]
+static RTX: Mutex<RtxStore> = Mutex::new(RtxStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+
+/// The hardware sun's pipelines for meshes drawn with `mesh` on `gpu`, when compiled. Never
+/// blocks on a build: when nobody has started one (a core whose pipelines no warm-up built),
+/// one starts on a thread of its own and this returns `None` until it is done. `None` too on
+/// a device without ray queries, or after a failed build (the march draws the sun).
+#[cfg(feature = "rtx")]
+pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines) -> Option<RtxPipelines> {
+    if !gpu.ray_queries() {
+        return None;
+    }
+    {
+        let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = store.ready.iter().find(|p| p.fits(gpu, mesh)) {
+            return Some(p.clone());
+        }
+    }
+    if claim_hardware_sun(gpu, mesh) {
+        let (theirs, built) = ((gpu.clone(), mesh.clone()), mesh.clone());
+        let started = spawn_fallback(
+            "cubarium-rtx-warm",
+            move || {
+                lower_priority();
+                build_hardware_sun(&theirs.0, &theirs.1);
+            },
+            |e| eprintln!("cubarium free camera: no hardware sun warm-up thread ({e}); the sun stays marched"),
+        );
+        if !started {
+            // Not started (stopping, or no thread): the claim is given up as failed, so the
+            // key is never left `building` and the sun stays marched.
+            let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+            store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(&built)));
+            store.failed.push((gpu.id(), built));
+        }
+    }
+    None
+}
+
+/// Take the build of the hardware sun's pipelines for `mesh` on `gpu` on: true when nobody
+/// has built, is building or failed to build them (the caller then must call
+/// [`build_hardware_sun`]).
+#[cfg(feature = "rtx")]
+fn claim_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) -> bool {
+    if !gpu.ray_queries() {
+        return false;
+    }
+    let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+    let known = |list: &[(u64, MeshPipelines)]| list.iter().any(|(id, m)| *id == gpu.id() && m.same(mesh));
+    if known(&store.building) || known(&store.failed) || store.ready.iter().any(|p| p.fits(gpu, mesh)) {
+        return false;
+    }
+    store.building.push((gpu.id(), mesh.clone()));
+    true
+}
+
+/// Compile the hardware sun's pipelines a [`claim_hardware_sun`] took on, and publish them (or
+/// the failure: the sun then stays marched). Blocks for as long as the driver takes.
+#[cfg(feature = "rtx")]
+fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
+    struct Unwound<'a>(Option<(u64, &'a MeshPipelines)>);
+    impl Drop for Unwound<'_> {
+        fn drop(&mut self) {
+            if let Some((id, mesh)) = self.0.take() {
+                let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+                store.building.retain(|(i, m)| !(*i == id && m.same(mesh)));
+                store.failed.push((id, mesh.clone()));
+            }
+        }
+    }
+    let mut unwound = Unwound(Some((gpu.id(), mesh)));
+    let at = Instant::now();
+    let made = RtxPipelines::build(gpu, mesh);
+    let ms = at.elapsed().as_secs_f64() * 1e3;
+    unwound.0 = None;
+    let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+    store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(mesh)));
+    match made {
+        Ok(p) => {
+            eprintln!("cubarium free camera: the hardware sun's pipelines compiled in {ms:.0} ms");
+            store.ready.push(p);
+        }
+        Err(e) => {
+            eprintln!("cubarium free camera: compiling the hardware sun's pipelines failed ({ms:.0} ms), the sun stays marched: {e:#}");
+            store.failed.push((gpu.id(), mesh.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "warm_tests.rs"]
+pub(crate) mod warm_tests;
+
 #[cfg(test)]
 mod completion_tests {
     use super::*;
+
+    /// ASTRA R1: **stop joins a fallback warm-up before it clears the stores, and admits none
+    /// after**; a fallback whose thread cannot start hands its claim back through the caller
+    /// and leaves no thread. A fallback held mid-build by a channel: stop's clearing does not
+    /// run while it is held, and when it runs it sees the build finished. Rejects a fallback
+    /// thread nobody joins (the clearing would run at once and a late build refill the stores)
+    /// and one admitted after stop.
+    #[test]
+    fn stop_joins_a_fallback_warm_up_before_clearing_and_admits_none_after() {
+        use std::sync::mpsc;
+        FAIL_FALLBACK_SPAWN.store(true, Ordering::SeqCst);
+        let mut gave_up = false;
+        assert!(!spawn_fallback("fallback-unstarted", || panic!("an unstarted fallback ran"), |_| gave_up = true));
+        FAIL_FALLBACK_SPAWN.store(false, Ordering::SeqCst);
+        assert!(gave_up, "a failed spawn did not hand its claim back");
+        assert!(FALLBACKS.lock().unwrap().is_empty(), "a failed spawn left a thread");
+
+        let (release, held) = mpsc::channel::<()>();
+        let built = Arc::new(AtomicBool::new(false));
+        let b = built.clone();
+        assert!(spawn_fallback(
+            "fallback-held",
+            move || {
+                held.recv().unwrap();
+                b.store(true, Ordering::SeqCst);
+            },
+            |e| panic!("{e}")
+        ));
+        let (cleared, clearing) = mpsc::channel::<bool>();
+        let seen = built.clone();
+        let stopper = std::thread::spawn(move || stop_then(|| cleared.send(seen.load(Ordering::SeqCst)).unwrap()));
+        assert!(clearing.recv_timeout(Duration::from_millis(200)).is_err(), "the stores were cleared with the fallback mid-build");
+        release.send(()).unwrap();
+        assert_eq!(clearing.recv_timeout(Duration::from_secs(10)), Ok(true), "the stores were cleared before the fallback's build ended");
+        stopper.join().unwrap();
+        assert!(!spawn_fallback("fallback-late", || panic!("a fallback started after stop"), |e| panic!("{e}")), "admitted after stop");
+        assert!(FALLBACKS.lock().unwrap().is_empty());
+        STOPPING.store(false, Ordering::SeqCst);
+    }
     #[test]
     fn failed_warmup_releases_the_first_live_world_waiter() {
         FAIL_WORKER.with(|flag| flag.set(true));

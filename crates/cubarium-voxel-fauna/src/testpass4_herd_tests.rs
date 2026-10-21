@@ -84,7 +84,7 @@ fn body(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, a
     let mass = f.config.founder(kind).core.birth_body;
     place(f, id, x, z, heading);
     drive(f, id, 0.0, false);
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.body = if adult { mass } else { 0.4 * mass };
     a.state = State::Cropping;
     a.speed_m_s = 0.0;
@@ -95,7 +95,7 @@ fn body(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, a
 fn hunter(f: &mut Fauna, w: &World, x: f64, z: f64) -> u64 {
     let id = body(f, w, VH, x, z, WEST, true);
     let cruise = f.config.manifest(VH).cruise_m_per_s;
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.speed_m_s = cruise;
     a.still_ticks = 0;
     a.state = State::Walking;
@@ -104,12 +104,12 @@ fn hunter(f: &mut Fauna, w: &World, x: f64, z: f64) -> u64 {
 
 fn sense(f: &mut Fauna, w: &World) {
     f.tick += 1;
-    crate::perception::sense_pass(f, &w.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(f, &w.view(), false, 1.0, 1);
 }
 
 fn respond(f: &mut Fauna, w: &World, flora: &Flora, id: u64) -> Actions {
-    let i = f.animals.iter().position(|a| a.id == id).expect("alive");
-    crate::perception::refresh(f, i, &w.view(), &flora.view(), None, crate::perception::Want { tremor: true, ..Default::default() });
+    let i = f.animals().iter().position(|a| a.id == id).expect("alive");
+    f.lane(|cx| crate::perception::refresh(cx, i, &w.view(), &flora.view(), None, crate::perception::Want { tremor: true, ..Default::default() }));
     crate::vigil::respond(f, i, &w.view(), &flora.view(), CROP).unwrap_or(CROP)
 }
 
@@ -120,9 +120,11 @@ fn vigil(f: &Fauna, id: u64) -> Vigil {
 fn hunker(f: &mut Fauna, id: u64) {
     animal_mut(f, id).hunkered = true;
     let now = f.tick;
-    let v = &mut f.percepts.entry(id).or_default().vigil;
-    v.hunkered = true;
-    v.hunker_close = now;
+    f.side_mut(|s| {
+        let v = &mut s.percepts.entry(id).or_default().vigil;
+        v.hunkered = true;
+        v.hunker_close = now;
+    });
 }
 
 fn ring(w: &World) -> f64 {
@@ -282,7 +284,7 @@ fn a_run_toward_a_ledge_it_cannot_step_down_is_cornered() {
     let top = SURFACE_Y + rise;
     let h = hunter(&mut f, &w, GX + d, LANE_Z);
     for id in [g, h] {
-        let a = animal_mut(&mut f, id);
+        let mut a = animal_mut(&mut f, id);
         a.site.y = top;
         a.pose.y_m = crate::surface_m(top, VOXEL_M);
     }
@@ -403,7 +405,7 @@ fn pry_once(herd: bool, hungry: usize, sated: usize, emergency: usize, pups: usi
     for k in 0..n {
         let th = k as f64 * std::f64::consts::TAU / n as f64;
         let id = hunter(&mut f, &w, GX + 0.25 * th.cos(), LANE_Z + 0.25 * th.sin());
-        let a = animal_mut(&mut f, id);
+        let mut a = animal_mut(&mut f, id);
         a.eating = k < hungry || k >= hungry + sated + emergency;
         a.emergency = (hungry + sated..hungry + sated + emergency).contains(&k);
         if k >= hungry + sated + emergency {
@@ -411,7 +413,7 @@ fn pry_once(herd: bool, hungry: usize, sated: usize, emergency: usize, pups: usi
         }
     }
     f.tick += 1;
-    crate::vigil::pry(&mut f, ring(&w));
+    f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     vigil(&f, g).pry
 }
 
@@ -456,7 +458,7 @@ fn a_run_whose_hunter_is_seen_still_ends_after_the_calm_not_the_lost_calm() {
     // The hunter stops where it is, beyond `still_threat_near_m`, still seen.
     assert!(d > f.config.predation.still_threat_near_m);
     {
-        let a = animal_mut(&mut f, h);
+        let mut a = animal_mut(&mut f, h);
         a.speed_m_s = 0.0;
         a.still_ticks = u64::MAX / 2;
         a.state = State::Resting;
@@ -504,12 +506,12 @@ fn herd_config_readouts_and_vigil_state_survive_a_postcard_round_trip() {
     sense(&mut f, &w);
     respond(&mut f, &w, &flora, g);
     let k = GRAZER.index();
-    f.ledger.vigil.runs_to_hunker[k] = 4;
-    f.ledger.vigil.grazer_kills_by_posture[VH.index()] = [1, 2, 3, 4, 5];
+    f.ledger_mut().vigil.runs_to_hunker[k] = 4;
+    f.ledger_mut().vigil.grazer_kills_by_posture[VH.index()] = [1, 2, 3, 4, 5];
     let back = Fauna::load(&f.save()).expect("round trip");
     assert_eq!(back.config.founder(GRAZER).hunker, f.config.founder(GRAZER).hunker);
     assert_eq!(back.ledger.vigil, f.ledger.vigil);
-    assert_eq!(back.percepts.get(&g).map(|p| p.vigil), f.percepts.get(&g).map(|p| p.vigil));
+    assert_eq!(back.side().percepts.get(&g).map(|p| p.vigil), f.side().percepts.get(&g).map(|p| p.vigil));
     let mut off = config();
     off.founders[GRAZER.index()].hunker.herd_enabled = false;
     let back = Fauna::load(&Fauna::new(off).save()).unwrap();

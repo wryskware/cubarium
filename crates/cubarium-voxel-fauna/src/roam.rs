@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use cubarium_voxel::DT;
 
 use crate::perception::class;
-use crate::{Fauna, Founder};
+use crate::{Founder};
 
 /// **A lineage's young** (module note): its knobs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,7 +171,8 @@ pub fn pace_scale(phys: &crate::FounderPhysiology, body: f64) -> f64 {
 
 /// The age at which body `i`'s roam begins: its lineage's weaning age when it nurses (an
 /// infant does not stray), else birth.
-fn roam_start_s(fauna: &Fauna, i: usize) -> f64 {
+fn roam_start_s(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> f64 {
+    let fauna = &fauna.see();
     let Some(f) = fauna.animals.get(i).and_then(|a| a.founder) else { return 0.0 };
     let n = fauna.config.founder(f).nursing;
     if n.on() { n.weaning_age_s.max(0.0) } else { 0.0 }
@@ -180,7 +181,8 @@ fn roam_start_s(fauna: &Fauna, i: usize) -> f64 {
 /// **Body `i`'s roam**, 0 at its start (birth, or weaning) to 1 at `independence_s`: `Some`
 /// for a young body of a roaming lineage that knows its mother, past the start and short of
 /// independence; `None` else (an infant before weaning included).
-pub fn progress(fauna: &Fauna, i: usize) -> Option<f64> {
+pub fn progress(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<f64> {
+    let fauna = &fauna.see();
     let a = fauna.animals.get(i)?;
     let y = fauna.config.founder(a.founder?).young;
     if !y.roams() || crate::mother_body(a).is_none() {
@@ -197,7 +199,8 @@ pub fn progress(fauna: &Fauna, i: usize) -> Option<f64> {
 
 /// **The leash** (module note) of body `i`: its comfort distance from its mother at its age
 /// and the pull's weight, or `None` when it has none ([`progress`]).
-pub fn leash(fauna: &Fauna, i: usize) -> Option<(f64, f64)> {
+pub fn leash(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let k = progress(fauna, i)?;
     let a = &fauna.animals[i];
     // TEMPERAMENT: a loner roams farther.
@@ -312,10 +315,10 @@ pub struct HarmTally {
 }
 
 /// Whether body `i`'s record holds a fresh track of `cls`.
-fn senses_class(fauna: &Fauna, id: u64, cls: u8) -> bool {
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
-    let now = fauna.tick;
-    fauna.percept(id).is_some_and(|p| p.tracks().iter().any(|t| t.known && t.class == cls && now.saturating_sub(t.tick) <= fresh))
+fn senses_class<L: crate::own::Layer + ?Sized>(fauna: &L, id: u64, cls: u8) -> bool {
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
+    let now = fauna.layer().tick;
+    fauna.percept_now(id).is_some_and(|p| p.tracks().iter().any(|t| t.known && t.class == cls && now.saturating_sub(t.tick) <= fresh))
 }
 
 /// The time out of sight of kin that ends an excursion at roam `k` (`lost_s`, linear), ticks.
@@ -326,23 +329,23 @@ fn lost_ticks(y: &Young, k: f64) -> u64 {
 
 /// Why body `i`'s excursion `e` ends now, if it does (module note), from its own record and
 /// calls; `k` its roam.
-fn ends(fauna: &Fauna, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) -> Option<End> {
-    let a = &fauna.animals[i];
-    let heard = crate::calls::heard(fauna, a.id);
+fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) -> Option<End> {
+    let a = &fauna.animal(i);
+    let heard = fauna.layer().heard(a.id);
     if heard.iter().any(|r| r.relation == 1 && r.tick >= e.since) {
         return Some(End::MotherCalled);
     }
     if senses_class(fauna, a.id, class::THREAT) || heard.iter().any(|r| r.kind == 0 && r.tick >= e.since) {
         return Some(End::Alarmed);
     }
-    if !senses_class(fauna, a.id, class::KIN) && fauna.tick.saturating_sub(e.kin_tick) >= lost_ticks(y, k) {
+    if !senses_class(fauna, a.id, class::KIN) && fauna.layer().tick.saturating_sub(e.kin_tick) >= lost_ticks(y, k) {
         return Some(End::LostSight);
     }
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
     if dx.hypot(dz) <= y.arrive_m.max(0.0) {
         return Some(End::Arrived);
     }
-    if fauna.tick.saturating_sub(e.since) as f64 * DT >= y.excursion_s.max(0.0) {
+    if fauna.layer().tick.saturating_sub(e.since) as f64 * DT >= y.excursion_s.max(0.0) {
         return Some(End::TimedOut);
     }
     None
@@ -351,12 +354,12 @@ fn ends(fauna: &Fauna, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) ->
 /// **Set off** (module note): the goal body `i` picks, from its own record — a food or another
 /// animal it senses, or an unvisited place `excursion_m` off away from its mother (where it
 /// senses her; else along a heading drawn at random) — each candidate alike.
-fn pick(fauna: &Fauna, i: usize, y: &Young, rng: &mut cubarium_voxel::KeyedRng, ring: f64) -> Excursion {
-    let a = &fauna.animals[i];
-    let now = fauna.tick;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+fn pick<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, y: &Young, rng: &mut cubarium_voxel::KeyedRng, ring: f64) -> Excursion {
+    let a = &fauna.animal(i);
+    let now = fauna.layer().tick;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let mut options: Vec<(Goal, u64, f64, f64, f64)> = Vec::new();
-    if let Some(p) = fauna.percept(a.id) {
+    if let Some(p) = fauna.percept_now(a.id) {
         for t in p.tracks().iter().filter(|t| t.known && now.saturating_sub(t.tick) <= fresh) {
             match t.class {
                 class::FOOD => options.push((Goal::Food, t.id, t.x, t.z, t.y_m)),
@@ -393,15 +396,23 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 /// on the ground). Ends an excursion under way when it must (and bleats); starts one at the
 /// chance for its roam; returns the walk toward its goal while one is under way. `period_s`
 /// is its controller period.
-pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
-    let a = fauna.animals[i];
+#[cfg(test)]
+pub(crate) fn excursion(fauna: &mut crate::Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| excursion_own(o, calm, period_s, seed, ring)))
+}
+
+/// [`excursion`] for the deciding body ([`crate::own`]).
+pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+    use crate::own::side;
+    let i = fauna.i;
+    let a = *fauna.me;
     let f = a.founder?;
     // TEMPERAMENT: a loner (curious) sets off more often and farther.
     let y = crate::temperament::Dials::of(&fauna.config, &a).young(&fauna.config.founder(f).young);
-    let under_way = fauna.excursions.get(&a.id).copied();
+    let under_way = side!(fauna, excursions).get().copied();
     let roam = progress(fauna, i).filter(|_| crate::intent::young(fauna, &a, f));
     let Some(k) = roam else {
-        fauna.excursions.remove(&a.id);
+        side!(fauna, excursions).delete();
         return None;
     };
     if let Some(mut e) = under_way {
@@ -415,21 +426,20 @@ pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, 
             e.kin_tick = fauna.tick;
         }
         if let Some(end) = ends(fauna, i, &e, &y, k, ring) {
-            fauna.excursions.remove(&a.id);
-            let tally = &mut fauna.roam_tally[f.index()];
-            tally.ended[end.index()] += 1;
-            if end.bleats() && crate::calls::kinds_of(f).len() > 1 && crate::calls::emit(fauna, i, 1) {
-                fauna.roam_tally[f.index()].bleats += 1;
+            side!(fauna, excursions).delete();
+            fauna.claim(move |fz| fz.roam_tally[f.index()].ended[end.index()] += 1);
+            if end.bleats() && crate::calls::kinds_of(f).len() > 1 && crate::calls::emit_own(fauna, 1) {
+                fauna.claim(move |fz| fz.roam_tally[f.index()].bleats += 1);
             }
             return None;
         }
         if !calm {
             // A later or earlier layer has it (feeding still, resting, off the ground): the
             // excursion waits, its clock running.
-            fauna.excursions.insert(a.id, e);
+            side!(fauna, excursions).insert(e);
             return None;
         }
-        fauna.excursions.insert(a.id, e);
+        side!(fauna, excursions).insert(e);
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
         return Some(crate::vigil::head(&a, dx.atan2(dz), 1.0, 0.0));
     }
@@ -444,8 +454,9 @@ pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, 
         return None;
     }
     let e = pick(fauna, i, &y, &mut rng, ring);
-    fauna.roam_tally[f.index()].started[e.goal as usize] += 1;
-    fauna.excursions.insert(a.id, e);
+    let goal = e.goal as usize;
+    fauna.claim(move |fz| fz.roam_tally[f.index()].started[goal] += 1);
+    side!(fauna, excursions).insert(e);
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
     Some(crate::vigil::head(&a, dx.atan2(dz), 1.0, 0.0))
 }
@@ -453,15 +464,15 @@ pub(crate) fn excursion(fauna: &mut Fauna, i: usize, calm: bool, period_s: f64, 
 /// **The mother comes** (module note) for heuristic body `i`: the walk to where its own
 /// young's distress call came from, while the record is younger than the kind's `heed_s` and
 /// it is farther than its calls' `arrive_m`; `None` else. Reads its own call records only.
-pub(crate) fn answer(fauna: &mut Fauna, i: usize, ring: f64) -> Option<(crate::Actions, crate::calls::CallRecord)> {
-    let a = fauna.animals[i];
+pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: f64) -> Option<(crate::Actions, crate::calls::CallRecord)> {
+    let a = fauna.animal(i);
     let f = a.founder?;
-    let t = fauna.config.founder(f).calls;
-    if crate::calls::kinds_of(f).len() < 2 || !(t.heed_s[1] > 0.0) || !crate::calls::heeds(&fauna.config, f, &a, 1) {
+    let t = fauna.layer().core().config.founder(f).calls;
+    if crate::calls::kinds_of(f).len() < 2 || !(t.heed_s[1] > 0.0) || !crate::calls::heeds(&fauna.layer().config, f, &a, 1) {
         return None;
     }
-    let now = fauna.tick;
-    let r = crate::calls::heard(fauna, a.id)
+    let now = fauna.layer().tick;
+    let r = fauna.layer().heard(a.id)
         .iter()
         .filter(|r| r.kind == 1 && r.relation == 2 && now.saturating_sub(r.tick) as f64 * DT <= t.heed_s[1])
         .max_by_key(|r| r.tick)
@@ -470,7 +481,7 @@ pub(crate) fn answer(fauna: &mut Fauna, i: usize, ring: f64) -> Option<(crate::A
     if dx.hypot(dz) <= t.arrive_m.max(0.0) {
         return None;
     }
-    fauna.roam_tally[f.index()].answer_samples += 1;
+    fauna.defer(move |fz| fz.roam_tally[f.index()].answer_samples += 1);
     Some((crate::vigil::head(&a, dx.atan2(dz), 1.0, 0.0), r))
 }
 

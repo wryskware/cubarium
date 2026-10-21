@@ -240,6 +240,117 @@ pub(crate) struct Inc {
     film: Vec<(Site, u8)>,
     pub(crate) reset: bool,
     started: bool,
+    /// DIG-512: where the terrain's solidity moved since the last rebuild
+    /// ([`Stands::terrain_flipped`]): the claimants that could read those cells restamp.
+    pub(crate) touch: Option<Touch>,
+    /// Each species' model reach ([`Reach`]), of the library it was read off.
+    reach: Option<(usize, Vec<Option<Reach>>)>,
+}
+
+/// **What a terrain edit can move of the stands** (DIG-512). A claimant reads the terrain
+/// only as solidity: [`Stands::place`] and [`model::each_plant_cell`] drop a cell where the
+/// terrain is solid, and [`drawn_site`] looks for a support face one column round a
+/// fungus's site. So a claimant whose claims an edit can move is one whose model, mark or
+/// glyph reaches a cell whose solidity flipped: those restamp, and every other keeps its
+/// claims — what the rebuild from nothing would have placed for it all the same.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Touch {
+    /// The flipped cells, `(x, y, z)` with `x` in `0..width`, sorted.
+    cells: Vec<(u32, u32, u32)>,
+    /// Their bounding boxes per 8³ brick (or coarser), inclusive: `[x0, x1, y0, y1, z0, z1]`.
+    boxes: Vec<[i64; 6]>,
+    /// All of them: `[y0, y1, z0, z1]`.
+    bound: [i64; 4],
+}
+
+/// The most flipped cells one rebuild restamps around; past it the rebuild starts again
+/// from nothing (as before DIG-512).
+pub(crate) const TOUCH_CELLS_MAX: usize = 1 << 18;
+/// The most boxes [`Touch`] tests a claimant against before it coarsens them.
+const TOUCH_BOXES_MAX: usize = 256;
+
+impl Touch {
+    /// Add `cells` (any order, `x` in `0..width`). False when the touch grew past
+    /// [`TOUCH_CELLS_MAX`].
+    pub(crate) fn add(&mut self, cells: impl IntoIterator<Item = (u32, u32, u32)>) -> bool {
+        self.cells.extend(cells);
+        self.cells.sort_unstable();
+        self.cells.dedup();
+        if self.cells.len() > TOUCH_CELLS_MAX {
+            return false;
+        }
+        for shift in [3u32, 5, 7, 9] {
+            let mut by: FxHashMap<(u32, u32, u32), [i64; 6]> = FxHashMap::default();
+            for &(x, y, z) in &self.cells {
+                let (xi, yi, zi) = (i64::from(x), i64::from(y), i64::from(z));
+                let b = by.entry((x >> shift, y >> shift, z >> shift)).or_insert([xi, xi, yi, yi, zi, zi]);
+                *b = [b[0].min(xi), b[1].max(xi), b[2].min(yi), b[3].max(yi), b[4].min(zi), b[5].max(zi)];
+            }
+            if by.len() <= TOUCH_BOXES_MAX || shift == 9 {
+                let mut boxes: Vec<[i64; 6]> = by.into_values().collect();
+                boxes.sort_unstable();
+                self.boxes = boxes;
+                break;
+            }
+        }
+        self.bound = self.boxes.iter().fold([i64::MAX, i64::MIN, i64::MAX, i64::MIN], |a, b| {
+            [a[0].min(b[2]), a[1].max(b[3]), a[2].min(b[4]), a[3].max(b[5])]
+        });
+        true
+    }
+
+    /// Whether a flipped cell may lie in the box `x0..=x1`, `y0..=y1`, `z0..=z1` (`x` on a
+    /// ring of `width`, any integers).
+    pub(crate) fn hits(&self, width: u32, x: (i64, i64), y: (i64, i64), z: (i64, i64)) -> bool {
+        if y.1 < self.bound[0] || y.0 > self.bound[1] || z.1 < self.bound[2] || z.0 > self.bound[3] {
+            return false;
+        }
+        let w = i64::from(width.max(1));
+        let span = x.1 - x.0;
+        let x0 = x.0.rem_euclid(w);
+        self.boxes.iter().any(|b| {
+            y.1 >= b[2]
+                && y.0 <= b[3]
+                && z.1 >= b[4]
+                && z.0 <= b[5]
+                && (span + 1 >= w || (x0 + span >= b[0] && x0 <= b[1]) || (x0 + span >= b[0] + w && x0 <= b[1] + w))
+        })
+    }
+
+    /// Whether the cell over `site` (a mark's) flipped.
+    fn over(&self, width: u32, site: Site) -> bool {
+        let x = site.x % width.max(1);
+        self.cells.binary_search(&(x, site.y + 1, site.z)).is_ok()
+    }
+}
+
+/// How far a species' models reach from their anchor, over every step, variant and
+/// foliage state: `r` columns any way (any quarter turn) and `y0..=y1` rows.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    r: i64,
+    y0: i64,
+    y1: i64,
+}
+
+fn reaches(lib: &ModelLibrary) -> Vec<Option<Reach>> {
+    Species::ALL
+        .iter()
+        .map(|&sp| {
+            let m = lib.plant(sp)?;
+            let mut r = Reach { r: 0, y0: 0, y1: 0 };
+            for step in &m.steps {
+                for cells in step.variants.iter().chain(step.states.iter().flatten()) {
+                    for c in cells {
+                        r.r = r.r.max(i64::from(c.offset[0]).abs()).max(i64::from(c.offset[2]).abs());
+                        r.y0 = r.y0.min(i64::from(c.offset[1]));
+                        r.y1 = r.y1.max(i64::from(c.offset[1]));
+                    }
+                }
+            }
+            Some(r)
+        })
+        .collect()
 }
 
 /// One change-only rebuild.
@@ -247,6 +358,8 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     let mut inc = s.inc.take().expect("an incremental rebuild");
     inc.dirty.clear();
     inc.changed.clear();
+    // A rebuild from nothing restamps everything anyway.
+    let touch = inc.touch.take().filter(|_| !inc.reset && inc.started);
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
@@ -270,11 +383,16 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     }
     inc.seen += 1;
     inc.restyled = false;
+    if touch.is_some() {
+        // The vine's claims hold only the cells it placed, not those the terrain refused
+        // it: it restamps (and keeps its claims where nothing moved).
+        inc.vine_key = None;
+    }
     s.inc = Some(inc);
 
-    stands(s, view, flora, lib);
+    stands(s, view, flora, lib, touch.as_ref());
     lap!("stand keys");
-    marks(s, view, flora);
+    marks(s, view, flora, touch.as_ref());
     lap!("marks");
     if s.vine_cells {
         vines(s, view, flora);
@@ -351,9 +469,22 @@ fn collect(s: &mut Stands, stamp: impl FnOnce(&mut Stands)) -> Vec<(u32, Part)> 
     s.collect.take().unwrap_or_default()
 }
 
-fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>) {
+fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>, touch: Option<&Touch>) {
     let seen = inc(s).seen;
+    let width = s.width;
+    let reach = match (touch, lib) {
+        (Some(_), Some(lib)) => {
+            let key = lib as *const ModelLibrary as usize;
+            let i = inc(s);
+            if i.reach.as_ref().is_none_or(|r| r.0 != key) {
+                i.reach = Some((key, reaches(lib)));
+            }
+            i.reach.as_ref().map(|r| r.1.clone())
+        }
+        _ => None,
+    };
     for (k, stand) in flora.stands.iter().enumerate() {
+        let site = stand.site;
         // In `FloraView::stands`' own order, which the full rebuild places in: by site, then
         // by the stand's place on its face (`Stand::place`: the top plant, its fungus, the
         // plant beneath). Two plants share a face's species layer, so the place and not the
@@ -394,7 +525,26 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
                     .sig
                     .as_ref()
                     .is_some_and(|sig| sig.holds(cells, quarter, &inp, over_turned));
-                if held {
+                // DIG-512: a stand the terrain edit reaches restamps although its inputs held.
+                let touched = touch.is_some_and(|t| {
+                    let of = |sp: Species| reach.as_ref().and_then(|r| r[sp.index()]);
+                    let top = over.and_then(|_| flora.stand_at(stand.site)).and_then(|top| of(top.species));
+                    let Some(r) = [of(stand.species), top].into_iter().flatten().reduce(|a, b| Reach {
+                        r: a.r.max(b.r),
+                        y0: a.y0.min(b.y0),
+                        y1: a.y1.max(b.y1),
+                    }) else {
+                        return true;
+                    };
+                    let (ax, ay, az) = (inp.anchor.x, i64::from(inp.anchor.y), i64::from(inp.anchor.z));
+                    // One cell more each way: a cover cell moved in front of a trunk.
+                    let r1 = r.r + 1;
+                    let (sx, sy, sz) = (i64::from(site.x), i64::from(site.y), i64::from(site.z));
+                    t.hits(width, (ax - r1, ax + r1), (ay + r.y0 - 1, ay + r.y1 + 1), (az - r1, az + r1))
+                        // A fungus's drawn face: the support faces one column round its site.
+                        || t.hits(width, (sx - 1, sx + 1), (sy, sy + 1), (sz - 1, sz + 1))
+                });
+                if held && !touched {
                     continue;
                 }
                 let claims = collect(s, |s| {
@@ -480,15 +630,21 @@ fn mark(
     }
 }
 
-fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>) {
+fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
     // Logs, litter, carrion and seed marks: each ground site's state against last
     // rebuild's, both in site order.
+    let width = s.width;
     let old = std::mem::take(&mut inc(s).ground);
     let mut new: Vec<(Site, [u8; 4])> = Vec::with_capacity(flora.ground.len());
     for g in flora.ground {
         new.push((g.site, cubarium_session::view_state::ground_marks(g, flora.tick, flora.config)));
     }
     let mut changes: Vec<(Site, [u8; 4], [u8; 4])> = Vec::new();
+    // DIG-512: the sites whose mark cell flipped, placed again whatever their state.
+    let mut forced: Vec<(Site, [u8; 4])> = Vec::new();
+    if let Some(t) = touch {
+        forced.extend(new.iter().filter(|&&(site, now)| now != [0; 4] && t.over(width, site)).copied());
+    }
     {
         let (mut a, mut b) = (old.iter().peekable(), new.iter().peekable());
         loop {
@@ -517,18 +673,20 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>) {
         }
     }
     inc(s).ground = new;
-    for (site, was, now) in changes {
+    let changes = changes.into_iter().map(|(site, was, now)| (site, was, now, false));
+    let forced = forced.into_iter().map(|(site, now)| (site, now, now, true));
+    for (site, was, now, force) in changes.chain(forced) {
         let passes: [(usize, u64, StyleId, fn() -> Style, fn(u16) -> Part); 3] = [
             (0, LOGS, StyleId::Log, log_style, Part::Log),
             (1, LITTER, StyleId::Litter, litter_style, Part::Litter),
             (2, CARRION, StyleId::Carrion, carrion_style, Part::Carrion),
         ];
         for (k, pass, id, style, part) in passes {
-            if was[k] != now[k] {
+            if was[k] != now[k] || (force && now[k] != 0) {
                 mark(s, view, pass, site, (now[k] != 0).then(|| (id, style())), part);
             }
         }
-        if was[3] != now[3] {
+        if was[3] != now[3] || (force && now[3] != 0) {
             let style = now[3]
                 .checked_sub(1)
                 .and_then(|i| Species::ALL.get(usize::from(i)))
@@ -566,6 +724,15 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>) {
             (_, Some(&&(sb, lb))) => {
                 changes.push((sb, Some(lb)));
                 b.next();
+            }
+        }
+    }
+    if let Some(t) = touch {
+        // DIG-512: a film mark whose cell flipped is placed again (once).
+        changes.sort_unstable_by_key(|c| c.0);
+        for &(site, level) in &new {
+            if t.over(width, site) && changes.binary_search_by_key(&site, |c| c.0).is_err() {
+                changes.push((site, Some(level)));
             }
         }
     }

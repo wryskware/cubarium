@@ -124,7 +124,7 @@ impl Default for SimParams {
             fauna: toml::Table::new(),
             threads: 0,
             water_every: 1,
-            fast_forward_water_every: cubarium_voxel_sim::EXPERIMENT_WATER_EVERY,
+            fast_forward_water_every: cubarium_voxel_sim::FAST_FORWARD_WATER_EVERY,
             observatory: cubarium_observatory::HistoryConfig::default(),
             vitals: VitalsConfig::default(),
         }

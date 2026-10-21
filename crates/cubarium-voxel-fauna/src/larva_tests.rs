@@ -140,7 +140,7 @@ fn field_step(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> Vec<Animal
     let stride = cubarium_voxel::ticks_at_least_one(larva_table(fauna).step_s);
     fauna.tick = (fauna.tick / stride + 1) * stride;
     let mut born = Vec::new();
-    crate::larva::step_field(fauna, &world.view(), flora, &mut born);
+    fauna.lane(|cx| crate::larva::step_field(cx, &world.view(), flora, &mut born));
     for a in &born {
         fauna.insert(*a);
     }
@@ -641,9 +641,9 @@ fn a_share_of_zero_or_one_lays_only_on_vines_or_only_on_vaulttrees() {
             &world,
             Command::IntroduceAloft { pose: Pose { x: WALL_FACE_M - 0.6, z: (f64::from(WALL_Z) + 0.5) * V, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
         ));
-        let i = fauna.animals.len() - 1;
+        let i = fauna.animals().len() - 1;
         for given in [0.0, 0.003, 0.006, 0.009, 0.012] {
-            fauna.animals[i].reproduction.given = given;
+            fauna.body_mut(fauna.animals()[i].id).reproduction.given = given;
             let goal = crate::step::larva_goal(&mut fauna, i, &world.view(), &flora).expect("a host in range");
             let on_tree = match goal {
                 crate::step::LarvaGoal::Here(at) => {
@@ -740,7 +740,7 @@ fn a_seedporter_beyond_larva_sight_does_not_see_the_larvae() {
             &world,
             Command::IntroduceFounder { x: col, z: WALL_Z, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: EAST },
         ));
-        let i = fauna.animals.len() - 1;
+        let i = fauna.animals().len() - 1;
         let key_face = vine.1[0];
         let found = crate::step::fruit_candidates(&fauna, i, &world.view(), &flora.view(), 100.0).expect("a glider");
         let hit = found.iter().any(|c| {
@@ -835,7 +835,7 @@ fn check_config() -> FaunaConfig {
 /// A hungry seedporter on the ground at column `(x, z)` facing `heading`, on its heuristic.
 fn hungry_on_ground(fauna: &mut Fauna, world: &World, x: i64, z: u32, heading: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: heading }));
-    let id = fauna.animals.last().expect("introduced").id;
+    let id = fauna.animals().last().expect("introduced").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(id, crate::heuristic(SP, teachers));
     id
@@ -870,7 +870,7 @@ fn a_hungry_seedporter_checks_a_leafy_vine_and_eats_its_larvae() {
     let gap = f64::from(z - WALL_Z) * V;
     assert!(gap > sight && gap + 2.0 < search, "fixture: beyond larva sight ({gap} m > {sight} m), inside the check ({search} m)");
     let id = hungry_on_ground(&mut fauna, &world, WALL_X - 2, z, 0.0);
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let seen = crate::step::fruit_candidates(&fauna, i, &world.view(), &flora.view(), 100.0).expect("a glider");
     assert!(seen.is_empty(), "fixture: no food in sight: {seen:?}");
     let n0 = count(&fauna);
@@ -904,14 +904,14 @@ fn a_vine_and_a_stand_of_the_same_number_are_remembered_apart() {
     let n = 7u64;
     let (vine, stand) = (LarvaHost::Vine(n), LarvaHost::Stand(n));
     let memory = 1_000u64;
-    remember(&mut fauna, id, vine, false);
+    fauna.lane(|cx| remember(cx, id, vine, false));
     let now = fauna.tick;
     assert_eq!(recall(&fauna, id, vine, now, memory).map(|c| c.held_food), Some(false), "the vine is remembered empty");
     assert!(recall(&fauna, id, stand, now, memory).is_none(), "the stand of the same number is not remembered");
     let cands = [(3.0, stand, ()), (3.0, vine, ())];
     let left: Vec<LarvaHost> = order(&cands, None, |h| recall(&fauna, id, h, now, memory)).into_iter().map(|c| c.1).collect();
     assert_eq!(left, vec![stand], "only the empty vine is dropped");
-    remember(&mut fauna, id, stand, true);
+    fauna.lane(|cx| remember(cx, id, stand, true));
     assert_eq!(recall(&fauna, id, stand, now, memory).map(|c| c.held_food), Some(true), "the stand is its own entry");
     assert_eq!(recall(&fauna, id, vine, now, memory).map(|c| c.held_food), Some(false), "the vine's entry is unchanged");
 }
@@ -977,11 +977,11 @@ fn seedporter_among_hosts(carcass: bool, ticks: u32) -> (World, Flora, Fauna, u6
         }
         assert!(crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g), "fixture: its mouth is over the carcass");
     }
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
-    fauna.animals[i].eating = true;
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
+    fauna.body_mut(fauna.animals()[i].id).eating = true;
     for _ in 0..ticks {
         fauna.step(&world, &mut flora);
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == id) {
+        if let Some(mut a) = fauna.try_body_mut(id) {
             a.eating = true;
         }
     }
@@ -1005,7 +1005,7 @@ fn a_seedporter_eating_near_several_hosts_makes_no_check_walk_and_shuns_nothing(
     let t = fauna.check_tally();
     assert_eq!((t.walks, t.switches), (0, 0), "no check walk, no switch: {t:?}");
     assert!(fauna.tree_checks_of(id).is_none_or(|m| m.aim.is_none()), "no aim");
-    assert!(!fauna.pressed.get(&id).is_some_and(|&p| p > 0), "its meal is no pressed walk");
+    assert!(!fauna.side().pressed.get(&id).is_some_and(|&p| p > 0), "its meal is no pressed walk");
     assert!(fauna.walk_shunned(id, SP).is_empty(), "it shuns nothing");
 
     let (_, _, fauna, _) = seedporter_among_hosts(false, ticks);

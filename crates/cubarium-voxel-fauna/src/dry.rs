@@ -31,7 +31,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::intent::{IntentRecord, Subject};
-use crate::{Controller, Fauna, Founder, Held, Layer, Steer};
+use crate::{Controller, FaunaCore, Founder, Held, Layer, Steer};
 
 /// Which bodies of a lineage the dry teacher runs beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,87 +88,110 @@ struct DryBody {
     hound: Option<crate::pack::tactics::Hound>,
 }
 
-fn put<V>(map: &mut FxHashMap<u64, V>, id: u64, v: Option<V>) {
+/// A per-body map [`put`] writes: a lane's side kind ([`crate::side::LiveKind`]) or an id-keyed
+/// map.
+trait PutMap<V> {
+    fn put(&mut self, id: u64, v: V);
+    fn drop_id(&mut self, id: u64);
+}
+
+impl<V> PutMap<V> for FxHashMap<u64, V> {
+    fn put(&mut self, id: u64, v: V) {
+        self.insert(id, v);
+    }
+    fn drop_id(&mut self, id: u64) {
+        self.remove(&id);
+    }
+}
+
+impl<V: Clone> PutMap<V> for crate::side::LiveKind<'_, V> {
+    fn put(&mut self, id: u64, v: V) {
+        self.insert(id, v);
+    }
+    fn drop_id(&mut self, id: u64) {
+        self.remove(&id);
+    }
+}
+
+fn put<V>(map: &mut impl PutMap<V>, id: u64, v: Option<V>) {
     match v {
-        Some(v) => {
-            map.insert(id, v);
-        }
-        None => {
-            map.remove(&id);
-        }
+        Some(v) => map.put(id, v),
+        None => map.drop_id(id),
     }
 }
 
 impl DryBody {
     /// A fresh teacher for body `i` of `fauna`, its memory starting from the body's own.
-    fn new(fauna: &Fauna, i: usize, founder: Founder) -> DryBody {
+    fn new(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, founder: Founder) -> DryBody {
+        let fauna = &fauna.see();
         let a = &fauna.animals[i];
         let id = a.id;
         DryBody {
             founder,
             teacher: Some(crate::heuristic(founder, fauna.config.teachers)),
             record: IntentRecord { last_wound: a.wound, ..IntentRecord::default() },
-            vigil: fauna.percepts.get(&id).map(|p| p.vigil).unwrap_or_default(),
+            vigil: fauna.side.percepts().get(&id).map(|p| p.vigil).unwrap_or_default(),
             hunt: a.hunt,
             yielding: a.yielding,
             bed_until: a.doze.bed_until,
-            steer: fauna.steer.get(&id).copied(),
-            rove: fauna.rove.get(&id).cloned(),
-            forage: fauna.forage.get(&id).copied(),
-            mother_seen: fauna.mother_seen.get(&id).copied(),
-            kickers_seen: fauna.kickers_seen.get(&id).cloned(),
-            route_flee: fauna.route_flee.get(&id).copied(),
-            walk_targets: fauna.walk_targets.get(&id).copied(),
-            walk_pending: fauna.walk_pending.get(&id).copied(),
-            walk_shun: fauna.walk_shun.get(&id).cloned(),
-            hound: fauna.hounds.get(&id).copied(),
+            steer: fauna.side.steer().get(&id).copied(),
+            rove: fauna.side.rove().get(&id).cloned(),
+            forage: fauna.side.forage().get(&id).copied(),
+            mother_seen: fauna.side.mother_seen().get(&id).copied(),
+            kickers_seen: fauna.side.kickers_seen().get(&id).cloned(),
+            route_flee: fauna.side.route_flee().get(&id).copied(),
+            walk_targets: fauna.side.walk_targets().get(&id).copied(),
+            walk_pending: fauna.side.walk_pending().get(&id).copied(),
+            walk_shun: fauna.side.walk_shun().get(&id).cloned(),
+            hound: fauna.side.hounds().get(&id).copied(),
         }
     }
 
     /// Its memory into the copy's body `i`.
-    fn inject(&self, copy: &mut Fauna, i: usize) {
+    fn inject(&self, copy: &mut crate::live::Cx<'_>, i: usize) {
         let id = copy.animals[i].id;
         let a = &mut copy.animals[i];
         a.intent = self.record;
         a.hunt = self.hunt;
         a.yielding = self.yielding;
         a.doze.bed_until = self.bed_until;
-        if let Some(p) = copy.percepts.get_mut(&id) {
+        if let Some(p) = copy.side.percepts.get_mut(&id) {
             p.vigil = self.vigil;
         }
-        put(&mut copy.steer, id, self.steer);
-        put(&mut copy.rove, id, self.rove.clone());
-        put(&mut copy.forage, id, self.forage);
-        put(&mut copy.mother_seen, id, self.mother_seen);
-        put(&mut copy.kickers_seen, id, self.kickers_seen.clone());
-        put(&mut copy.route_flee, id, self.route_flee);
-        put(&mut copy.walk_targets, id, self.walk_targets);
-        put(&mut copy.walk_pending, id, self.walk_pending);
-        put(&mut copy.walk_shun, id, self.walk_shun.clone());
-        put(&mut copy.hounds, id, self.hound);
+        put(&mut copy.side.steer, id, self.steer);
+        put(&mut copy.side.rove, id, self.rove.clone());
+        put(&mut copy.side.forage, id, self.forage);
+        put(&mut copy.side.mother_seen, id, self.mother_seen);
+        put(&mut copy.side.kickers_seen, id, self.kickers_seen.clone());
+        put(&mut copy.side.route_flee, id, self.route_flee);
+        put(&mut copy.side.walk_targets, id, self.walk_targets);
+        put(&mut copy.side.walk_pending, id, self.walk_pending);
+        put(&mut copy.side.walk_shun, id, self.walk_shun.clone());
+        put(&mut copy.side.hounds, id, self.hound);
     }
 
     /// Its memory back from the copy's body `i` after the sample.
-    fn extract(&mut self, copy: &Fauna, i: usize) {
+    fn extract(&mut self, copy: &(impl crate::live::AsSee + ?Sized), i: usize) {
+        let copy = &copy.see();
         let a = &copy.animals[i];
         let id = a.id;
         self.record = a.intent;
         self.hunt = a.hunt;
         self.yielding = a.yielding;
         self.bed_until = a.doze.bed_until;
-        if let Some(p) = copy.percepts.get(&id) {
+        if let Some(p) = copy.side.percepts().get(&id) {
             self.vigil = p.vigil;
         }
-        self.steer = copy.steer.get(&id).copied();
-        self.rove = copy.rove.get(&id).cloned();
-        self.forage = copy.forage.get(&id).copied();
-        self.mother_seen = copy.mother_seen.get(&id).copied();
-        self.kickers_seen = copy.kickers_seen.get(&id).cloned();
-        self.route_flee = copy.route_flee.get(&id).copied();
-        self.walk_targets = copy.walk_targets.get(&id).copied();
-        self.walk_pending = copy.walk_pending.get(&id).copied();
-        self.walk_shun = copy.walk_shun.get(&id).cloned();
-        self.hound = copy.hounds.get(&id).copied();
+        self.steer = copy.side.steer().get(&id).copied();
+        self.rove = copy.side.rove().get(&id).cloned();
+        self.forage = copy.side.forage().get(&id).copied();
+        self.mother_seen = copy.side.mother_seen().get(&id).copied();
+        self.kickers_seen = copy.side.kickers_seen().get(&id).cloned();
+        self.route_flee = copy.side.route_flee().get(&id).copied();
+        self.walk_targets = copy.side.walk_targets().get(&id).copied();
+        self.walk_pending = copy.side.walk_pending().get(&id).copied();
+        self.walk_shun = copy.side.walk_shun().get(&id).cloned();
+        self.hound = copy.side.hounds().get(&id).copied();
     }
 }
 
@@ -231,8 +254,9 @@ impl DryTeachers {
     }
 }
 
-/// Before the controller stage: a copy of the layer as it stands, when a dry teacher runs.
-pub(crate) fn before(fauna: &mut Fauna) -> Option<Fauna> {
+/// Before the controller stage: a copy of the layer as it stands (the core and the frozen
+/// roster, ECS-S8b: an owner of its own), when a dry teacher runs.
+pub(crate) fn before(fauna: &mut FaunaCore, bodies: &crate::ecs::Bodies<'_, '_>) -> Option<crate::Fauna> {
     if !fauna.dry.on() {
         return None;
     }
@@ -240,41 +264,52 @@ pub(crate) fn before(fauna: &mut Fauna) -> Option<Fauna> {
     let tap = fauna.tap.take();
     let copy = fauna.clone();
     fauna.tap = tap;
-    Some(copy)
+    Some(crate::Fauna::from_parts(copy, bodies.roster_copy()))
 }
 
 /// After the controller stage: run this stage's dry bodies' teachers on `copy` (the layer
 /// as it stood before the stage) and record what they decided.
 pub(crate) fn after(
-    fauna: &mut Fauna,
-    mut copy: Fauna,
+    fauna: &mut FaunaCore,
+    bodies: &crate::ecs::Bodies<'_, '_>,
+    mut copy: crate::Fauna,
     view: &cubarium_voxel::VoxelView<'_>,
     flora: &cubarium_voxel_flora::Flora,
     sky: &crate::step::Sky,
     threads: usize,
 ) {
     let captured = std::mem::take(&mut fauna.dry.captured);
-    let live: std::collections::BTreeSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
+    let live: std::collections::BTreeSet<u64> = bodies.roster().iter().map(|a| a.id).collect();
     fauna.dry.bodies.retain(|id, _| live.contains(id));
     if captured.is_empty() {
         return;
     }
     let mut ids = Vec::with_capacity(captured.len());
+    let mut injected = Vec::with_capacity(captured.len());
     for (id, obs) in captured {
-        let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };
-        let Some(founder) = copy.animals[i].founder else { continue };
+        let Ok(i) = copy.roster().binary_search_by_key(&id, |a| a.id) else { continue };
+        let Some(founder) = copy.roster()[i].founder else { continue };
         let body = fauna.dry.bodies.entry(id).or_insert_with(|| DryBody::new(&copy, i, founder));
-        body.inject(&mut copy, i);
+        injected.push((id, i));
         let Some(teacher) = body.teacher.take() else { continue };
         copy.controllers.set(id, teacher);
         copy.dry.given.insert(id, obs);
         ids.push(id);
     }
+    // Each dry body's memory into the copy, one lane for them all (each writes only its own body
+    // and side entries).
+    let dry = &fauna.dry.bodies;
+    copy.lane(|cx| {
+        for &(id, i) in &injected {
+            dry[&id].inject(cx, i);
+        }
+    });
     copy.tap = Some(crate::ActionTap::default());
-    crate::step::controllers(&mut copy, view, flora, None, sky, threads, Some(&ids));
+    // ECS-S3: the stage runs in component mode, so the copy runs it in an owner of its own.
+    copy.with_parts(|core, bodies| crate::step::controllers(core, bodies, view, flora, None, sky, threads, Some(&ids)));
     let tap = copy.tap.take().unwrap_or_default();
     for id in ids {
-        let Ok(i) = copy.animals.binary_search_by_key(&id, |a| a.id) else { continue };
+        let Ok(i) = copy.roster().binary_search_by_key(&id, |a| a.id) else { continue };
         let Some(body) = fauna.dry.bodies.get_mut(&id) else { continue };
         body.teacher = copy.controllers.take(id);
         body.extract(&copy, i);
@@ -284,7 +319,7 @@ pub(crate) fn after(
         if sample.tick != fauna.tick {
             continue;
         }
-        let rec = copy.animals[i].intent;
+        let rec = copy.roster()[i].intent;
         let rows = real
             .decisions(id)
             .and_then(<[_]>::last)

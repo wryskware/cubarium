@@ -59,7 +59,7 @@ use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
-use crate::{Animal, Fauna, FaunaConfig, Founder, SenseTable};
+use crate::{Animal, FaunaConfig, Founder, SenseTable};
 
 /// The modality bits of a [`Track::modes`].
 pub const SIGHT: u8 = 1;
@@ -553,7 +553,8 @@ struct Bins {
 }
 
 impl Bins {
-    fn build(fauna: &Fauna, view: &VoxelView<'_>) -> Bins {
+    fn build(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Bins {
+        let fauna = &fauna.see();
         let v = view.config.voxel_m;
         let ring = f64::from(view.config.width) * v;
         let depth = f64::from(view.config.depth) * v;
@@ -601,7 +602,8 @@ impl Bins {
 
 /// **One remote sensing** of the body at `i` (live), from scratch: its candidates, one ray
 /// each, its tracks nearest first.
-fn sense_one(fauna: &Fauna, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usize, cost: &mut Cost, scratch: &mut Vec<u32>) -> Vec<Track> {
+fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, bins: &Bins, day: bool, i: usize, cost: &mut Cost, scratch: &mut Vec<u32>) -> Vec<Track> {
+    let fauna = &fauna.see();
     let b = &fauna.animals[i];
     let Some(f) = b.founder else { return Vec::new() };
     // RHYTHMS-CADENCE: a body that has stood still senses farther (`SenseTable::still_gain`).
@@ -639,7 +641,7 @@ fn sense_one(fauna: &Fauna, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usi
     let mut out: Vec<Track> = Vec::new();
     // S2: head down between scans, it sees a fraction of its range.
     let now = fauna.tick;
-    let sight_scale = if fauna.percepts.get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
+    let sight_scale = if fauna.side.percepts().get(&b.id).is_some_and(|p| p.vigil.head_down(now)) { table.feeding_sight_fraction } else { 1.0 };
     // SP-FOLLOW: a dependent young weighs its mother over its kin cap
     // ([`crate::nurse::weighs_as_mother`]); `None` when it has none to weigh, or once weighed.
     let mut mother = crate::mother_body(b).filter(|&m| crate::nurse::weighs_as_mother(fauna, i, m) && cand.iter().any(|c| c.1 == m));
@@ -672,8 +674,9 @@ fn sense_one(fauna: &Fauna, view: &VoxelView<'_>, bins: &Bins, day: bool, i: usi
 
 /// A body's emission factor (S2): its lineage's [`crate::Vigilance::run_noise`] while it runs
 /// (flees or bolts), else 1.
-pub(crate) fn run_noise(fauna: &Fauna, o: &Animal, now: u64) -> f64 {
-    let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+pub(crate) fn run_noise(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, now: u64) -> f64 {
+    let fauna = &fauna.see();
+    let running = fauna.side.percepts().get(&o.id).is_some_and(|p| p.vigil.running(now));
     match o.founder {
         Some(f) if running => fauna.config.founder(f).vigilance.run_noise,
         _ => 1.0,
@@ -697,9 +700,10 @@ pub(crate) fn line_clear(view: &VoxelView<'_>, id: u64, from: (f64, f64, f64), t
 /// Fold a sensing's tracks into a record: the tracks, the best per class (kept when this
 /// sensing has none of a class), the focus's last-known point; and the funnel's newly
 /// sensed prey (a prey not in the record's previous tracks).
-fn fold(fauna: &mut Fauna, id: u64, founder: Founder, tracks: &[Track], classes: Option<&[u8]>) {
-    let tick = fauna.tick;
-    let p = fauna.percepts.entry(id).or_default();
+fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder, tracks: &[Track], classes: Option<&[u8]>) {
+    let tick = fauna.layer().tick;
+    let window = funnel_window(&fauna.layer().config);
+    let p = fauna.percept_mut(id);
     // A class not refreshed keeps its tracks.
     let mut all: Vec<Track> = match classes {
         Some(cs) => p.tracks().iter().filter(|t| !cs.contains(&t.class)).copied().collect(),
@@ -716,36 +720,27 @@ fn fold(fauna: &mut Fauna, id: u64, founder: Founder, tracks: &[Track], classes:
     if let Some(t) = tracks.iter().find(|t| t.id == p.focus.id) {
         p.focus = *t;
     }
-    let window = funnel_window(&fauna.config);
     let mut new: Vec<usize> = Vec::new();
     for t in tracks.iter().filter(|t| t.class == class::PREY) {
         if p.first(SENSED, t.id, tick, window) && usize::from(t.lineage) < Founder::COUNT {
             new.push(usize::from(t.lineage));
         }
     }
-    for prey in new {
-        fauna.ledger.funnel[founder.index()][prey][SENSED] += 1;
+    if !new.is_empty() {
+        fauna.defer(move |f| {
+            for prey in new {
+                f.ledger_mut().funnel[founder.index()][prey][SENSED] += 1;
+            }
+        });
     }
 }
 
 /// **The core's remote pass** for the tick (module note): every awake, free body of a live
 /// lineage whose id falls on this tick of the stagger senses; the records are written in
-/// body order. Records of the dead are dropped.
-pub(crate) fn sense_pass(fauna: &mut Fauna, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
+/// body order. (The records of the dead go at the barrier, with their entities: ECS-S7a.)
+pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaRemote);
-    if fauna.tick % 64 == 0 {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.percepts.retain(|id, _| alive.contains(id));
-        fauna.steer.retain(|id, _| alive.contains(id));
-        fauna.walk_targets.retain(|id, _| alive.contains(id));
-        fauna.kickers_seen.retain(|id, _| alive.contains(id));
-        fauna.pressed.retain(|id, _| alive.contains(id));
-        fauna.walk_shun.retain(|id, _| alive.contains(id));
-        fauna.route_flee.retain(|id, _| alive.contains(id));
-        fauna.forage.retain(|id, _| alive.contains(id));
-        fauna.nest_trips.retain(|id, _| alive.contains(id));
-    }
     let stagger = fauna.config.perception.stagger_ticks();
     let tick = fauna.tick;
     let sensing: Vec<usize> = fauna
@@ -766,7 +761,8 @@ pub(crate) fn sense_pass(fauna: &mut Fauna, view: &VoxelView<'_>, clock_on: bool
     let day = is_day(&fauna.config, clock_on, daylight);
     let bins = Bins::build(fauna, view);
     let results: Vec<(usize, Vec<Track>, Cost)> = {
-        let fauna: &Fauna = fauna;
+        let fz = crate::live::AsSee::see(fauna);
+        let fauna = &fz;
         let bins = &bins;
         let one = move |i: usize| {
             let mut cost = Cost::default();
@@ -793,11 +789,17 @@ pub(crate) fn sense_pass(fauna: &mut Fauna, view: &VoxelView<'_>, clock_on: bool
         fold(fauna, id, founder, &tracks, None);
         // CALLS-REST step 2: the sensed calls (the frondgrazer's bolt alarm) are heard here.
         crate::calls::sense_alarms(fauna, id, founder);
-        let l = &mut fauna.ledger;
+        let l = fauna.ledger_mut();
         l.percept_sensings += 1;
         l.percept_pairs += cost.pairs;
         l.percept_ray_cells += cost.cells;
     }
+}
+
+/// [`sense_pass`] between ticks (tests): the remote pass over the owner's bodies, in a lane.
+#[cfg(test)]
+pub(crate) fn sense_pass_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
+    fauna.lane(|cx| sense_pass(cx, view, clock_on, daylight, threads));
 }
 
 /// What a reflex is about to read of its record ([`refresh`]).
@@ -810,32 +812,27 @@ pub(crate) struct Want {
     pub carcasses: bool,
 }
 
-/// The record of body `id`.
-pub(crate) fn percept(fauna: &Fauna, id: u64) -> Option<&Percept> {
-    fauna.percepts.get(&id)
-}
-
 /// **The tick-rate parts and the interim rules** (module note) of the body at `i`, before a
 /// reflex reads its record: for a live lineage the tremor and scent readings and the
 /// carcasses; for any other the parts `want` asks for, by the rules its reflexes ran on
 /// before the senses pass.
-pub(crate) fn refresh(
-    fauna: &mut Fauna,
+pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
     want: Want,
 ) {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let Some(founder) = a.founder else { return };
-    let table = fauna.config.founder(founder).senses;
+    let table = fauna.layer().core().config.founder(founder).senses;
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     if want.carcasses {
-        let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
+        let scan = fauna.layer().config.hunt.carcass_scan_m.max(0.0);
         let mut near: Vec<(f64, (u32, u32, u32))> = fauna
-            .carcass_sites(fv)
+            .carcass_sites_now(fv)
             .iter()
             .filter_map(|s| {
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
@@ -849,7 +846,7 @@ pub(crate) fn refresh(
         // The carcass list's order is the world's (the meal step chooses by route or by
         // distance with its own tie-break).
         near.sort_by(|p, q| p.1.cmp(&q.1));
-        let p = fauna.percepts.entry(a.id).or_default();
+        let p = fauna.percept_mut(a.id);
         p.n_carcasses = near.len() as u8;
         for (k, (_, s)) in near.into_iter().enumerate() {
             p.carcasses[k] = s;
@@ -857,25 +854,25 @@ pub(crate) fn refresh(
     }
     if table.live {
         if want.tremor || want.prey || want.threats {
-            let t = tremor_reading(fauna, view, &a, &table);
-            fauna.percepts.entry(a.id).or_default().tremor = t;
+            let t = tremor_reading(&fauna.layer(), view, &a, &table);
+            fauna.percept_mut(a.id).tremor = t;
         }
         if want.scent || want.prey {
-            let s = fauna.scent.read(view, &a);
-            fauna.percepts.entry(a.id).or_default().scent = s;
+            let s = fauna.layer().scent.read(view, &a);
+            fauna.percept_mut(a.id).scent = s;
         }
         return;
     }
     if want.tremor {
-        let t = fauna.view().tremor(view, a.id);
-        fauna.percepts.entry(a.id).or_default().tremor = t;
+        let t = fauna.layer().tremor(view, a.id);
+        fauna.percept_mut(a.id).tremor = t;
     }
     if want.threats {
-        let t = interim_threat(fauna, view, &a, occupancy);
+        let t = interim_threat(&fauna.layer(), view, &a, occupancy);
         fold(fauna, a.id, founder, t.as_slice(), Some(&[class::THREAT]));
     }
     if want.prey {
-        let t = interim_prey(fauna, view, &a, occupancy);
+        let t = interim_prey(&fauna.layer(), view, &a, occupancy);
         fold(fauna, a.id, founder, &t, Some(&[class::PREY]));
     }
 }
@@ -883,7 +880,8 @@ pub(crate) fn refresh(
 /// The live tremor reading: footfall `mass × speed / d²` of every moving body on the ground
 /// within its `tremor_m`, split left and right of its heading (no ray: the reading runs at
 /// tick rate).
-pub(crate) fn tremor_reading(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
+pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
+    let fauna = &fauna.see();
     let mut out = [0.0, 0.0];
     if !(table.tremor_m > 0.0) {
         return out;
@@ -916,7 +914,8 @@ pub(crate) fn tremor_reading(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, ta
 }
 
 /// A track of `o` by the interim rules: position now, 2D distance in `d_m`.
-fn interim_track(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, o: &Animal, class: u8, modes: u8, felt: f64) -> Track {
+fn interim_track(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, o: &Animal, class: u8, modes: u8, felt: f64) -> Track {
+    let fauna = &fauna.see();
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
@@ -955,7 +954,8 @@ fn interim_track(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, o: &Animal, cl
 /// The flee rule's threat (predation §2.7), unchanged: the nearest body within
 /// `flee_sight_m` that is a threat by [`crate::kind_of`], ahead of it, on a ray of the
 /// predation occupancy that meets the body.
-fn interim_threat(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Option<Track> {
+fn interim_threat(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Option<Track> {
+    let fauna = &fauna.see();
     let occupancy = occupancy?;
     let config = &fauna.config;
     let geometry = crate::body_of(config, a)?;
@@ -1001,7 +1001,8 @@ fn interim_threat(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Op
 
 /// Whether the hunter at `a` sees `o` by the patrol's rule: ahead of it and not hidden, by
 /// the flee rule's ray against the predation occupancy (every body seen without one).
-fn interim_sees(fauna: &Fauna, view: &VoxelView<'_>, occupancy: Option<crate::senses::Occ<'_>>, a: &Animal, o: &Animal, (dx, dz): (f64, f64)) -> bool {
+fn interim_sees(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, occupancy: Option<crate::senses::Occ<'_>>, a: &Animal, o: &Animal, (dx, dz): (f64, f64)) -> bool {
+    let fauna = &fauna.see();
     let (fx, fz) = a.pose.forward();
     if dx * fx + dz * fz < 0.0 {
         return false;
@@ -1031,7 +1032,8 @@ fn interim_sees(fauna: &Fauna, view: &VoxelView<'_>, occupancy: Option<crate::se
 /// The patrol's prey (the detritus web D2), unchanged: every body it takes
 /// ([`crate::is_prey_of`]) within `max(hunt.sight_m, tremor_radius_m)` that it sees within
 /// `hunt.sight_m` or whose tremor reaches it within `tremor_radius_m`; in body order.
-fn interim_prey(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Vec<Track> {
+fn interim_prey(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, occupancy: Option<crate::senses::Occ<'_>>) -> Vec<Track> {
+    let fauna = &fauna.see();
     let cfg = fauna.config.hunt;
     let pc = fauna.config.predation;
     let ring = f64::from(view.config.width) * view.config.voxel_m;
@@ -1064,12 +1066,12 @@ fn interim_prey(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, occupancy: Opti
 
 /// **The funnel's approached stage**: hunter `a` sets out after prey `prey` (a pack target,
 /// a draw, a patrol's engage); counted once per episode ([`Percept::first`]).
-pub(crate) fn approach(fauna: &mut Fauna, hunter: u64, prey: u64) {
-    let Some(hf) = fauna.view().animal(hunter).and_then(|a| a.founder) else { return };
-    let Some(pf) = fauna.view().animal(prey).and_then(|a| a.founder) else { return };
+pub(crate) fn approach(fauna: &mut crate::live::Cx<'_>, hunter: u64, prey: u64) {
+    let Some(hf) = fauna.animal_by_id(hunter).and_then(|a| a.founder) else { return };
+    let Some(pf) = fauna.animal_by_id(prey).and_then(|a| a.founder) else { return };
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
-        fauna.ledger.funnel[hf.index()][pf.index()][APPROACHED] += 1;
+    if fauna.side.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
+        fauna.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1;
     }
 }
 
@@ -1080,14 +1082,14 @@ pub(crate) fn funnel_window(config: &FaunaConfig) -> u64 {
 
 /// **The funnel's eaten stage**: hunter `hunter` bites the carcass of a `prey` on `face`;
 /// counted once per carcass and hunter.
-pub(crate) fn eaten(fauna: &mut Fauna, hunter: u64, hf: Founder, prey: usize, face: cubarium_voxel_flora::Site) {
+pub(crate) fn eaten(fauna: &mut crate::live::Cx<'_>, hunter: u64, hf: Founder, prey: usize, face: cubarium_voxel_flora::Site) {
     if prey >= Founder::COUNT {
         return;
     }
     let key = (u64::from(face.x) << 42) | (u64::from(face.y) << 21) | u64::from(face.z);
     let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.percepts.entry(hunter).or_default().first(EATEN, key, now, window) {
-        fauna.ledger.funnel[hf.index()][prey][EATEN] += 1;
+    if fauna.side.percepts.entry(hunter).or_default().first(EATEN, key, now, window) {
+        fauna.ledger_mut().funnel[hf.index()][prey][EATEN] += 1;
     }
 }
 

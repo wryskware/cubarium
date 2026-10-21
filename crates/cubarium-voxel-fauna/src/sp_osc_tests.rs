@@ -76,14 +76,14 @@ fn animal(fauna: &Fauna, id: u64) -> crate::Animal {
     *fauna.view().animal(id).expect("alive")
 }
 
-fn animal_mut(fauna: &mut Fauna, id: u64) -> &mut crate::Animal {
-    fauna.animals.iter_mut().find(|a| a.id == id).expect("alive")
+fn animal_mut(fauna: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    fauna.body_mut(id)
 }
 
 /// A hungry seedporter on its own heuristic at column `(x, z)`, facing east.
 fn seedporter(fauna: &mut Fauna, world: &World, x: i64, z: u32) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: EAST }));
-    let id = fauna.animals.last().expect("introduced").id;
+    let id = fauna.animals().last().expect("introduced").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(id, crate::heuristic(SP, teachers));
     animal_mut(fauna, id).eating = true;
@@ -93,7 +93,7 @@ fn seedporter(fauna: &mut Fauna, world: &World, x: i64, z: u32) -> u64 {
 /// A bellwing introduced aloft, its controller still.
 fn bellwing(fauna: &mut Fauna, world: &World, x: f64, z: f64, y_m: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceAloft { pose: Pose { x, z, heading_rad: -EAST, y_m }, founder: BW, stores: StartingStores::FULL }));
-    let id = fauna.animals.last().expect("introduced").id;
+    let id = fauna.animals().last().expect("introduced").id;
     assert!(fauna.set_controller(id, Box::new(crate::Scripted::new(vec![crate::Actions { forward: 0.0, turn: 0.0, feed: 0.0 }]))));
     id
 }
@@ -115,7 +115,7 @@ fn hold_over_its_back(fauna: &mut Fauna, sp: u64, bw: u64, lift: f64) {
     if p.mobility.mode != MobilityMode::Ground {
         return;
     }
-    let b = animal_mut(fauna, bw);
+    let mut b = animal_mut(fauna, bw);
     b.pose.x = p.pose.x;
     b.pose.z = p.pose.z;
     b.pose.y_m = SURFACE_M + lift;

@@ -190,8 +190,8 @@ fn with_no_safe_vaulttree_or_ledge_it_does_not_roost_in_a_low_bush() {
     seed(&mut flora, &world, Plant::Lanternberry, 9, 4, wood);
     let mut fauna = Fauna::new(FaunaConfig::default());
     let id = on_ground(&mut fauna, &world, SP, 5, 4);
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    assert!(crate::step::better_roost(&mut fauna, i, &world.view(), &flora.view()).is_none(),
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+    assert!(fauna.lane(|cx| crate::step::better_roost(cx, i, &world.view(), &flora.view())).is_none(),
         "no unsafe bush is nominated as a roost");
 }
 
@@ -207,8 +207,8 @@ fn a_vaulttree_out_of_budget_or_past_the_reserve_guard_is_skipped() {
         let mut flora = Flora::new(FloraConfig::default());
         small_vaulttree(&mut flora, &world, &fauna, 16, 4);
         let id = on_ground(&mut fauna, &world, SP, 5, 4);
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        assert!(crate::step::better_roost(&mut fauna, i, &world.view(), &flora.view()).is_none(),
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        assert!(fauna.lane(|cx| crate::step::better_roost(cx, i, &world.view(), &flora.view())).is_none(),
             "the safe crown is skipped when travel cannot be afforded");
     }
 }
@@ -445,8 +445,8 @@ fn night_roost_selection_rejects_a_low_vaulttree_and_chooses_the_high_one() {
     );
     let mut fauna = Fauna::new(cfg);
     let id = on_ground(&mut fauna, &world, SP, 5, 4);
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    let choice = crate::step::better_roost(&mut fauna, i, &world.view(), &flora.view());
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+    let choice = fauna.lane(|cx| crate::step::better_roost(cx, i, &world.view(), &flora.view()));
     assert!(
         matches!(choice, Some(crate::step::Roost::Crown(_, site)) if site == high),
         "chooses the safe crown: {choice:?}"
@@ -471,8 +471,8 @@ fn night_roost_selection_rejects_a_low_vine_ledge_and_accepts_a_high_one() {
         let safe = (f64::from(top) + 1.0) * V - SURFACE > reach;
         let mut fauna = Fauna::new(cfg);
         let id = on_ground(&mut fauna, &world, SP, 6, 2);
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        let choice = crate::step::better_roost(&mut fauna, i, &world.view(), &flora.view());
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        let choice = fauna.lane(|cx| crate::step::better_roost(cx, i, &world.view(), &flora.view()));
         assert_eq!(
             matches!(choice, Some(crate::step::Roost::Ledge(..))),
             safe,

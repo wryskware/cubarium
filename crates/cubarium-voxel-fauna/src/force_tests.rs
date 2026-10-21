@@ -35,7 +35,7 @@ fn scene() -> (World, Flora, Fauna, Vec<(u64, Founder)>) {
     }
     let den = Site { x: 30, y: SURFACE_Y, z: 6 };
     f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).expect("a Veilhound pair");
-    for a in f.animals.clone() {
+    for a in f.animals().to_vec() {
         if a.founder == Some(Founder::Chorister) {
             f.controllers.set(a.id, crate::heuristic(Founder::Chorister, teachers));
         }
@@ -116,8 +116,8 @@ fn a_seedporter_walking_through_a_rest_bout_is_labelled_forage() {
     let (_, _, mut f, ids) = scene();
     let (id, founder) = ids[0];
     assert_eq!(founder, Founder::Seedporter);
-    let i = f.animals.iter().position(|a| a.id == id).expect("the seedporter");
-    f.animals[i].rest_ticks = 10;
+    let i = f.animals().iter().position(|a| a.id == id).expect("the seedporter");
+    f.body_mut(f.animals()[i].id).rest_ticks = 10;
     let stay = f.config.teachers.forage_stay_forward;
     let name = |f: &Fauna, forward: f64| {
         let held = crate::Actions { forward, turn: 0.0, feed: 0.0 };
@@ -135,20 +135,20 @@ fn a_sated_loftstrider_standing_is_labelled_rest_and_a_walking_or_hungry_one_gra
     let (_, _, mut f, ids) = scene();
     let (id, founder) = ids[2];
     assert_eq!(founder, Founder::Loftstrider);
-    let i = f.animals.iter().position(|a| a.id == id).expect("the loftstrider");
+    let i = f.animals().iter().position(|a| a.id == id).expect("the loftstrider");
     let stay = f.config.teachers.forage_stay_forward;
     let name = |f: &Fauna, forward: f64| {
         // Its forager's stand asks with the mouth (`feed` on), sated or not.
         let held = crate::Actions { forward, turn: 0.0, feed: 1.0 };
         crate::intent::teacher_label(f, i, founder, Steer::Heuristic, held, false, false).name
     };
-    f.animals[i].rest_ticks = 0;
-    f.animals[i].eating = false;
+    f.body_mut(f.animals()[i].id).rest_ticks = 0;
+    f.body_mut(f.animals()[i].id).eating = false;
     assert_eq!(name(&f, stay), Some("rest"), "sated and still");
     assert_eq!(name(&f, stay + 0.25), Some("graze"), "sated and walking");
-    f.animals[i].eating = true;
+    f.body_mut(f.animals()[i].id).eating = true;
     assert_eq!(name(&f, stay), Some("graze"), "hungry and still: a forage pause");
-    f.animals[i].rest_ticks = 10;
+    f.body_mut(f.animals()[i].id).rest_ticks = 10;
     assert_eq!(name(&f, stay), Some("rest"), "still in a rest bout");
     assert_eq!(name(&f, stay + 0.25), Some("graze"), "walking through a rest bout");
 }

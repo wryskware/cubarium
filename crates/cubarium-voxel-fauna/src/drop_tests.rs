@@ -99,14 +99,15 @@ fn ledge(world: &mut World, h: u32, drop_w: u32) -> u32 {
 fn on_ledge(fauna: &mut Fauna, world: &World, top: u32) -> u64 {
     let (x, z) = (4i64, 2u32);
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: SP, stores: YOUNG, heading_rad: WEST }));
-    let id = fauna.animals.last().expect("just placed").id;
-    let a = animal_mut(fauna, id);
+    let id = fauna.animals().last().expect("just placed").id;
+    let mut a = animal_mut(fauna, id);
     let (px, pz) = centre(20, 8);
     a.pose.x = px;
     a.pose.z = pz;
     a.pose.heading_rad = WEST;
     a.site = Site { x: 20, y: top, z: 8 };
     a.pose.y_m = crate::surface_m(top, V);
+    drop(a);
     let t = fauna.config.teachers;
     fauna.controllers.set(id, crate::controller::heuristic(SP, t));
     id

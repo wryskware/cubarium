@@ -38,7 +38,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
         Command::IntroduceAloft { pose: Pose { x, z: LANE_Z, heading_rad: NORTH, y_m: SURFACE_M + 0.3 }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     a.still_ticks = 0;
     assert_eq!(a.mobility.mode, MobilityMode::Fly, "fixture: aloft");
@@ -50,7 +50,7 @@ fn lanternjaw(fauna: &mut Fauna, world: &World, x: f64, lit: f64) -> u64 {
     let lj = introduce(fauna, world, LJ, StartingStores::FULL);
     place(fauna, lj, x, LANE_Z, WEST);
     drive(fauna, lj, 0.0, false);
-    let a = animal_mut(fauna, lj);
+    let mut a = animal_mut(fauna, lj);
     a.pose.y_m = SURFACE_M;
     a.state = State::Resting;
     a.rest = None;
@@ -61,7 +61,7 @@ fn lanternjaw(fauna: &mut Fauna, world: &World, x: f64, lit: f64) -> u64 {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 // ------------------------------------------------------------------ the scent and the mark
@@ -89,18 +89,20 @@ fn a_failed_visit_mark_on_a_lure_holds_against_the_lures_scent() {
         let lj = lanternjaw(&mut fauna, &world, lj_x, 1.0);
         let (view, fv) = (world.view(), flora.view());
         for _ in 0..400 {
-            fauna.scent.update(&view, &fv, &fauna.animals, &fauna.config);
+            let rows = fauna.animals().to_vec();
+            let core: &mut crate::FaunaCore = &mut fauna;
+            core.scent.update(&view, &fv, &rows, &core.config);
         }
         let bw = bellwing(&mut fauna, &world, lj_x - 1.0);
         fauna.beacons.fixed(&view, &fv, Vec::new());
         let (lx, lz, _) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).expect("a lure");
         let smell_min = fauna.config.founder(BW).senses.smell_min;
         let a = animal(&fauna, bw);
-        let s = light::smell_nectar(&mut fauna, &a, &view, &fv, 0.0);
+        let s = fauna.lane(|cx| light::smell_nectar(cx, &a, &view, &fv, 0.0));
         assert!(s.level >= smell_min && s.gx > 0.0, "fixture: it smells the lure up the gradient toward it: {s:?} (smell_min {smell_min})");
         if marked {
             let until = fauna.tick + cubarium_voxel::ticks_at_least_one(fauna.config.light.mark_s);
-            fauna.percepts.entry(bw).or_default().mark(lx, lz, until);
+            fauna.side_mut(|s| { s.percepts.entry(bw).or_default().mark(lx, lz, until); });
         }
         // Facing the lure, its heuristic holding still: a walk toward it is the light's or the
         // smell's.
@@ -172,10 +174,12 @@ fn the_naive_readout_reads_the_lures_class_to_the_eye() {
         let cfg = fauna.config.light;
         let innate = if learned == NIR { cfg.nir_innate } else { cfg.cyan_innate };
         let now = fauna.tick;
-        let p = fauna.percepts.entry(bw).or_default();
-        p.expect = [0.0; light::CLASSES];
-        p.expect[learned] = 0.25 * light::NAIVE_FRACTION * innate - innate;
-        p.expect_tick = now;
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(bw).or_default();
+            p.expect = [0.0; light::CLASSES];
+            p.expect[learned] = 0.25 * light::NAIVE_FRACTION * innate - innate;
+            p.expect_tick = now;
+        });
         light::naive(&fauna, bw, BW)
     };
     assert!(!check(1.0, NIR), "mimic on, near-IR learned down: not naive");
@@ -197,7 +201,9 @@ fn lure_smell(lit: f64, asleep: bool, updates: usize) -> f64 {
     }
     let (view, fv) = (world.view(), flora.view());
     for _ in 0..updates {
-        fauna.scent.update(&view, &fv, &fauna.animals, &fauna.config);
+        let rows = fauna.animals().to_vec();
+        let core: &mut crate::FaunaCore = &mut fauna;
+        core.scent.update(&view, &fv, &rows, &core.config);
     }
     let a = animal(&fauna, lj);
     let sources = crate::scent::nectar_sources(&fauna, &view, None);

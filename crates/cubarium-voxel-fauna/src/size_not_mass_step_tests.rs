@@ -5,22 +5,22 @@ use crate::size_not_mass_tests::{close, get, rescale, scene};
 
 fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
     let (world, mut fauna, hid, pid) = scene(hf, pf);
-    let phys = &mut fauna.config.founders[hf.index()];
+    let phys = &mut fauna.config_mut().founders[hf.index()];
     let h = phys.hunter.as_mut().unwrap();
     h.strike_power = 0.2;
     h.jaw_forward_length_fraction = 0.0;
     h.strike_reach_length_fraction = 0.0;
     h.jaw_band_height_fraction = 20.0;
     for id in [hid, pid] {
-        let a = fauna.animals.iter_mut().find(|a| a.id == id).unwrap();
+        let mut a = fauna.body_mut(id);
         a.pose.x = 2.0;
         a.pose.z = 1.5;
         a.pose.y_m = 0.75;
         a.pose.heading_rad = 0.0;
     }
-    let i = fauna.animals.binary_search_by_key(&hid, |a| a.id).unwrap();
-    fauna.animals[i].mobility.mode = crate::MobilityMode::Perched;
-    fauna.animals[i].strike = Some(Strike {
+    let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
+    fauna.body_mut(fauna.animals()[i].id).mobility.mode = crate::MobilityMode::Perched;
+    fauna.body_mut(fauna.animals()[i].id).strike = Some(Strike {
         phase: StrikePhase::Lunge,
         ticks_left: 1,
         prey: pid,
@@ -31,8 +31,8 @@ fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
     rescale(&mut fauna, scaled, k);
     let phys = *fauna.config.founder(hf);
     let mut hits = Vec::new();
-    strike_tick(
-        &mut fauna,
+    fauna.lane(|cx| strike_tick(
+        cx,
         i,
         &world.view(),
         &phys,
@@ -40,7 +40,7 @@ fn strike_damage(hf: Founder, pf: Founder, scaled: Founder, k: f64) -> f64 {
         913,
         1,
         &mut hits,
-    );
+    ));
     let hit = hits
         .iter()
         .find(|h| h.prey == pid && !h.counter)
@@ -70,7 +70,7 @@ fn grown_lanternjaw_counter_ignores_both_lineages_demand_scales() {
         for scaled in [Founder::Chorister, Founder::Lanternjaw] {
             let (world, mut fauna, hid, pid) = scene(Founder::Chorister, Founder::Lanternjaw);
             let birth = fauna.config.founder(Founder::Lanternjaw).core.birth_body;
-            fauna.animals.iter_mut().find(|a| a.id == pid).unwrap().body =
+            fauna.body_mut(pid).body =
                 if grown { 1.25 * birth } else { 0.75 * birth };
             let jaw = (get(&fauna, pid).pose.x, get(&fauna, pid).pose.z);
             let before = counter_answer(
@@ -100,25 +100,26 @@ fn grown_lanternjaw_counter_ignores_both_lineages_demand_scales() {
 fn kill_meal_energy(k: f64) -> f64 {
     let (_, mut fauna, hid, pid) = scene(Founder::Lanternjaw, Founder::Blind);
     let mut flora = Flora::new(cubarium_voxel_flora::FloraConfig::default());
-    let i = fauna.animals.binary_search_by_key(&hid, |a| a.id).unwrap();
-    fauna.animals[i].reserve = 0.0;
-    let prey = fauna.animals.iter_mut().find(|a| a.id == pid).unwrap();
+    let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
+    fauna.body_mut(fauna.animals()[i].id).reserve = 0.0;
+    let mut prey = fauna.body_mut(pid);
     prey.reserve = 0.0;
     prey.energy = 2.0 * prey.organic();
+    drop(prey);
     rescale(&mut fauna, Founder::Blind, k);
     let prey = get(&fauna, pid);
-    apply_hit(&mut fauna, &mut flora, pid, 1.0, Founder::Lanternjaw, None);
+    fauna.lane(|cx| apply_hit(cx, &mut flora, pid, 1.0, Founder::Lanternjaw, None));
     assert!(fauna.view().animal(pid).is_none());
     let t = flora
         .take_carrion(prey.site, 2.0 * prey.stored_organic())
         .expect("killed prey leaves food");
     close(t.energy, prey.stored_energy());
-    let i = fauna.animals.binary_search_by_key(&hid, |a| a.id).unwrap();
-    let before = fauna.animals[i].energy;
+    let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
+    let before = fauna.animals()[i].energy;
     let sc = fauna.config.founder(Founder::Lanternjaw).core;
-    let t = fauna.book_eaten(t, Food::Carrion);
+    let t = fauna.ledger_mut().book_eaten(t, Food::Carrion);
     assimilate(&mut fauna, i, &sc, t, 0.5);
-    let gained = fauna.animals[i].energy - before;
+    let gained = fauna.animals()[i].energy - before;
     assert!(gained > 0.0, "the hunter assimilates the killed prey");
     gained
 }

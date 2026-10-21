@@ -12,8 +12,14 @@
 //!   is copied back whole.
 //!
 //! Anything the lend cannot vouch for — the first lend, a tick skipped (a chained tick in
-//! between), a terrain change, a tall world whose sets are member lists — copies the free
-//! water whole.
+//! between), a terrain change the change record cannot list, a tall world whose sets are
+//! member lists — copies the free water whole.
+//!
+//! **Terrain** travels by the change record (TERRAIN-EDITS, [`crate::edit_log`]): a lend after
+//! a dig copies only the edited cells' materials and solid bits into the read copy (and brings
+//! its sky memo along by the same cone the live world's took), and the edited cells join the
+//! restore's rows, so the partial restore stays valid across the edit. A record that cannot
+//! say what changed copies the terrain whole, as before.
 
 use crate::World;
 
@@ -31,6 +37,11 @@ pub struct WaterLend {
     rows: Vec<u128>,
     /// `(tick, terrain_version)` of the live world at the last lend.
     last: Option<(u64, u64)>,
+    /// The cells the terrain edits since the last lend touched: the restore copies them too.
+    edited: Vec<u32>,
+    /// The runtime identity of the live world at the last lend: edits are copied cell by
+    /// cell only into a read copy of the same world.
+    world: Option<u64>,
     /// Whether the restore this lend set up may copy only what can have changed.
     partial: bool,
 }
@@ -52,8 +63,38 @@ impl World {
     /// caches stay with `live`, where they still describe its water once it is restored;
     /// a read copy is for readers, and stepping or commanding one is a bug.
     pub fn take_readable_from(&mut self, live: &mut World, lend: &mut WaterLend) {
-        let terrain = self.terrain_version != live.terrain_version
+        let moved = self.terrain_version != live.terrain_version
             || self.material.len() != live.material.len();
+        // The edits since this copy's terrain, when the record still holds them all and the
+        // copy is of this world's shape: copied cell by cell instead of whole.
+        lend.edited.clear();
+        let mut local = false;
+        #[cfg(feature = "profile")]
+        let mut _reader_timer = moved.then(|| crate::profile::reader_timer(crate::profile::Reader::ReadCopy));
+        let same_world = lend.world == Some(live.sky_memo.id());
+        lend.world = Some(live.sky_memo.id());
+        if moved
+            && same_world
+            && self.material.len() == live.material.len()
+            && self.solid.bits.len() == live.solid.bits.len()
+            && self.config.width == live.config.width
+            && let Some(edits) = live.solid_log.edits_since(self.terrain_version, live.terrain_version)
+        {
+            let edits: Vec<crate::edit_log::Edit> = edits.collect();
+            for e in &edits {
+                let i = e.cell as usize;
+                self.material[i] = e.now;
+                self.solid.set(&live.config, i, e.now);
+                lend.edited.push(e.cell);
+            }
+            self.sky_memo.follow(&live.config, self.terrain_version, live.terrain_version, &edits);
+            local = true;
+        }
+        let terrain = moved && !local;
+        #[cfg(feature = "profile")]
+        if terrain && let Some(t) = _reader_timer.as_mut() {
+            t.whole();
+        }
         self.config.clone_from(&live.config);
         self.aquifer_m3 = live.aquifer_m3;
         self.atmosphere_m3 = live.atmosphere_m3;
@@ -70,9 +111,11 @@ impl World {
             self.material.clone_from(&live.material);
             self.solid.bits.clone_from(&live.solid.bits);
         }
-        if self.solid_log.version() != live.solid_log.version() || terrain {
+        if moved || self.solid_log.version() != live.solid_log.version() {
             self.solid_log.clone_from(&live.solid_log);
         }
+        #[cfg(feature = "profile")]
+        drop(_reader_timer);
         // The wet set describes the free water swapped in below, so it travels with it: a
         // view of this copy answers `wet_cells` for the water it holds, not the water of
         // the tick it was cloned on.
@@ -80,10 +123,11 @@ impl World {
         std::mem::swap(&mut self.free, &mut live.free);
         std::mem::swap(&mut self.soil, &mut live.soil);
 
-        // The lend: partial only one tick after the last, on unchanged terrain, with row
-        // masks this tick and last.
+        // The lend: partial only one tick after the last, on unchanged terrain or terrain
+        // whose edits the record listed (their cells join the restore), with row masks this
+        // tick and last.
         let key = (live.tick, live.terrain_version);
-        let follows = lend.last.is_some_and(|(t, v)| t + 1 == key.0 && v == key.1);
+        let follows = lend.last.is_some_and(|(t, v)| t + 1 == key.0 && (v == key.1 || local));
         std::mem::swap(&mut lend.wet_then, &mut lend.wet_now);
         lend.wet_now.clear();
         match live.wet.columns() {
@@ -112,13 +156,17 @@ impl World {
             crate::world::copy_dense(&mut self.free, &copy.free, threads);
             return;
         }
-        // Free water: the cells wet then or now.
+        // Free water: the cells wet then or now, and the cells edited in between.
         lend.rows.clear();
         lend.rows
             .extend(lend.wet_then.iter().zip(&lend.wet_now).map(|(a, b)| a | b));
-        let rows = &lend.rows;
         let words = self.config.height as usize;
         let words = words.div_ceil(crate::world::MASK_ROWS);
+        for &i in &lend.edited {
+            let (col, y) = (i as usize % plane, i as usize / plane);
+            lend.rows[col * words + y / crate::world::MASK_ROWS] |= 1u128 << (y % crate::world::MASK_ROWS);
+        }
+        let rows = &lend.rows;
         let any_word = if words == 1 {
             rows.iter().fold(0u128, |a, r| a | r)
         } else {

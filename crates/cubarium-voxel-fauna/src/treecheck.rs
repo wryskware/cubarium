@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::larva::LarvaHost;
-use crate::{Fauna, Food, FounderPhysiology, MobilityMode, Perch, PerchAnchor};
+use crate::{Food, FounderPhysiology, MobilityMode, Perch, PerchAnchor};
 use cubarium_voxel_flora::{CoveredFace, FloraView, Stand, Vine};
 
 /// One host a body looked into: its key (a stand or a vine, never confused: ECO-INT), the
@@ -81,7 +81,8 @@ pub(crate) struct CheckWalk {
 /// lengths per second × its own length). A walk that has spent this long walking toward its
 /// aim without arriving is given up; one not walked for this long has lapsed, and the next
 /// walk to the same host starts afresh. `None` without a glider, a search or a pace.
-pub(crate) fn walk_bound(fauna: &Fauna, a: &crate::Animal) -> Option<u64> {
+pub(crate) fn walk_bound(fauna: &(impl crate::live::AsSee + ?Sized), a: &crate::Animal) -> Option<u64> {
+    let fauna = &fauna.see();
     let phys = fauna.config.founder(a.founder?);
     let glider = crate::temperament::Dials::of(&fauna.config, a).glider(&phys.glider?);
     let length = crate::body_of(&fauna.config, a)?.length_m;
@@ -110,7 +111,8 @@ impl Host<'_> {
 
 /// Whether an eater with physiology `eater` looks for larvae: it eats them and some lineage
 /// lays them.
-pub(crate) fn seeks_larvae(fauna: &Fauna, eater: &FounderPhysiology) -> bool {
+pub(crate) fn seeks_larvae(fauna: &(impl crate::live::AsSee + ?Sized), eater: &FounderPhysiology) -> bool {
+    let fauna = &fauna.see();
     eater.eating_diet().eats(Food::Larva) && fauna.config.founders.iter().any(|p| p.larva.is_some())
 }
 
@@ -121,7 +123,8 @@ pub(crate) fn seeks_larvae(fauna: &Fauna, eater: &FounderPhysiology) -> bool {
 /// an eater that seeks larvae, a larva host ([`crate::larva::may_hold_hidden_larvae`]: a
 /// crowned vaulttree with leaves, a latticevine at a leafy face). A vaulttree counts for its
 /// nuts, its larvae or both. Whether it holds any is not read: that is what a check finds out.
-pub fn may_hold_hidden_food(fauna: &Fauna, fv: &FloraView<'_>, eater: &FounderPhysiology, host: Host<'_>) -> bool {
+pub fn may_hold_hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, eater: &FounderPhysiology, host: Host<'_>) -> bool {
+    let fauna = &fauna.see();
     let nuts = match host {
         Host::Stand(stand) => {
             let sc = fv.config.species(stand.species);
@@ -134,17 +137,19 @@ pub fn may_hold_hidden_food(fauna: &Fauna, fv: &FloraView<'_>, eater: &FounderPh
 
 /// **What a host holds** for a body that looks: a stand's hanging fruit, and the hatched
 /// larvae it would see on a stand or a vine ([`crate::larva::visible`]).
-pub fn hidden_food(fauna: &Fauna, _fv: &FloraView<'_>, host: Host<'_>) -> bool {
+pub fn hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), _fv: &FloraView<'_>, host: Host<'_>) -> bool {
+    let fauna = &fauna.see();
     let fruit = matches!(host, Host::Stand(s) if s.fruit > 0.0);
     fruit || crate::larva::visible(fauna, host.key()).is_some()
 }
 
 /// What body `id` remembers of `host` within `memory` ticks of `now` (one host; the check reads
-/// them all at once, [`recall_all`]).
+/// them all at once, [`recall_all_own`]).
 #[cfg(test)]
-pub(crate) fn recall(fauna: &Fauna, id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
+pub(crate) fn recall(fauna: &(impl crate::live::AsSee + ?Sized), id: u64, host: LarvaHost, now: u64, memory: u64) -> Option<Checked> {
+    let fauna = &fauna.see();
     fauna
-        .tree_checks
+        .side.tree_checks()
         .get(&id)?
         .seen
         .iter()
@@ -152,16 +157,6 @@ pub(crate) fn recall(fauna: &Fauna, id: u64, host: LarvaHost, now: u64, memory: 
         .copied()
 }
 
-/// Everything body `id` remembers within `memory` ticks of `now`, keyed by host. **SP-CHURN**:
-/// the memory is bounded by time alone, so a body that crossed a field of small vines can hold
-/// hundreds of looks; a check over hundreds of candidates reads them once, not once each.
-pub(crate) fn recall_all(fauna: &Fauna, id: u64, now: u64, memory: u64) -> rustc_hash::FxHashMap<LarvaHost, Checked> {
-    fauna
-        .tree_checks
-        .get(&id)
-        .map(|m| m.seen.iter().filter(|c| now.saturating_sub(c.tick) < memory).map(|c| (c.host, *c)).collect())
-        .unwrap_or_default()
-}
 
 /// **The check's order** over `cands` (`(distance, host, …)`, nearest first): a host
 /// remembered empty within the memory is dropped; of the rest, the host it is already
@@ -187,49 +182,70 @@ pub(crate) fn order<H: Copy + PartialEq, T: Copy>(cands: &[(f64, H, T)], aim: Op
 }
 
 /// The host body `id`'s check walk is taking it to, if any.
-pub(crate) fn aim_of(fauna: &Fauna, id: u64) -> Option<LarvaHost> {
-    fauna.tree_checks.get(&id)?.aim
+#[cfg(test)]
+pub(crate) fn aim_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<LarvaHost> {
+    let fauna = &fauna.see();
+    fauna.side.tree_checks().get(&id)?.aim
 }
 
-/// A check walk for body `id` takes it to `host` this sample: a new aim is a walk set out on.
-/// **SP-PROTEIN**: the walk's time on its aim accrues between its samples; a walk last walked
-/// longer ago than `bound` ticks ([`walk_bound`]; with no record, as after a load) has lapsed,
-/// so this sample sets out afresh (its `aim_since` now), and replacing a lapsed aim is not a
-/// switch. It was: an aim was dropped only on arrival, so a body that ate, slept or fled on
-/// the way kept its first aim's clock for hours.
-pub(crate) fn aim(fauna: &mut Fauna, id: u64, host: LarvaHost, bound: u64) {
-    let now = fauna.tick;
-    let lapsed = fauna.check_walks.get(&id).is_none_or(|w| now.saturating_sub(w.last) > bound);
-    let m = fauna.tree_checks.entry(id).or_default();
+
+/// [`aim_of_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn aim_of_own(o: &crate::own::Own<'_>) -> Option<LarvaHost> {
+    crate::own::side_get!(o, tree_checks)?.aim
+}
+
+/// [`recall_all_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn recall_all_own(o: &crate::own::Own<'_>, now: u64, memory: u64) -> rustc_hash::FxHashMap<LarvaHost, Checked> {
+    crate::own::side_get!(o, tree_checks)
+        .map(|m| m.seen.iter().filter(|c| now.saturating_sub(c.tick) < memory).map(|c| (c.host, *c)).collect())
+        .unwrap_or_default()
+}
+
+/// [`aim_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn aim_own(o: &mut crate::own::Own<'_>, host: LarvaHost, bound: u64) {
+    use crate::own::side;
+    let now = o.tick;
+    let lapsed = side!(o, check_walks).get().is_none_or(|w| now.saturating_sub(w.last) > bound);
+    let m = side!(o, tree_checks).entry();
     if m.aim != Some(host) || lapsed {
-        fauna.check_tally.switches += u64::from(m.aim.is_some_and(|h| h != host) && !lapsed);
+        let switch = u64::from(m.aim.is_some_and(|h| h != host) && !lapsed);
         m.aim = Some(host);
         m.aim_since = now;
-        fauna.check_tally.walks += 1;
-        fauna.check_walks.insert(id, CheckWalk { last: now, walked: 0 });
-    } else if let Some(w) = fauna.check_walks.get_mut(&id) {
+        o.claim(move |f| {
+            f.check_tally.switches += switch;
+            f.check_tally.walks += 1;
+        });
+        side!(o, check_walks).insert(CheckWalk { last: now, walked: 0 });
+    } else if let Some(w) = side!(o, check_walks).get_mut() {
         w.walked += now.saturating_sub(w.last);
         w.last = now;
     }
 }
 
-/// **SP-PROTEIN: the give-up**: body `id`'s aim, when its walk has spent at least `bound`
-/// ticks walking toward it ([`walk_bound`]) without arriving, is given up: the aim goes, and
-/// the host is remembered as one not to check again within the memory, as an empty one is
-/// ([`order`]). `true` when it gave up.
-pub(crate) fn give_up_if_overdue(fauna: &mut Fauna, id: u64, bound: u64) -> bool {
-    let Some(host) = aim_of(fauna, id) else { return false };
-    if fauna.check_walks.get(&id).is_none_or(|w| w.walked < bound) {
+/// [`give_up_if_overdue_own`] for the deciding body ([`crate::own`]).
+pub(crate) fn give_up_if_overdue_own(o: &mut crate::own::Own<'_>, bound: u64) -> bool {
+    use crate::own::side;
+    let Some(host) = aim_of_own(o) else { return false };
+    if side!(o, check_walks).get().is_none_or(|w| w.walked < bound) {
         return false;
     }
-    if let Some(m) = fauna.tree_checks.get_mut(&id) {
+    if let Some(m) = side!(o, tree_checks).get_mut() {
         m.aim = None;
     }
-    fauna.check_walks.remove(&id);
-    fauna.check_tally.give_ups += 1;
-    remember(fauna, id, host, false);
+    side!(o, check_walks).delete();
+    o.claim(|f| f.check_tally.give_ups += 1);
+    let now = o.tick;
+    let m = side!(o, tree_checks).entry();
+    match m.seen.iter_mut().find(|c| c.host == host) {
+        Some(c) => {
+            c.tick = now;
+            c.held_food = false;
+        }
+        None => m.seen.push(Checked { host, tick: now, held_food: false }),
+    }
     true
 }
+
 
 /// **The look** (each tick of a glider's act): on a host it remembers whether the host holds
 /// food now; the first look since it got onto the host is a visit, and a check when its check
@@ -237,7 +253,8 @@ pub(crate) fn give_up_if_overdue(fauna: &mut Fauna, id: u64, bound: u64) -> bool
 /// crown's food in its mouth's reach; on a vine host its mouth reaches a leafy face of that
 /// vine (where it would bite the vine's larvae, [`crate::step::glider_larva_in_reach`]). Off
 /// every host it is on none. Nothing is kept while the check is off (`check_search_m` 0).
-pub(crate) fn note(fauna: &mut Fauna, i: usize, view: &cubarium_voxel::VoxelView<'_>, fv: &FloraView<'_>) {
+pub(crate) fn note(fauna: &mut crate::live::Cx<'_>, i: usize, view: &cubarium_voxel::VoxelView<'_>, fv: &FloraView<'_>) {
+    // ECS-S8a: the body as the lane has it; the rest is the core's (larvae, side state, tallies).
     let a = fauna.animals[i];
     let Some(founder) = a.founder else { return };
     let phys = *fauna.config.founder(founder);
@@ -269,21 +286,22 @@ pub(crate) fn note(fauna: &mut Fauna, i: usize, view: &cubarium_voxel::VoxelView
         None => None,
     };
     let Some(host) = host else {
-        if let Some(m) = fauna.tree_checks.get_mut(&a.id) {
+        if let Some(m) = fauna.side.tree_checks.get_mut(&a.id) {
             m.here = None;
         }
         return;
     };
     let food = hidden_food(fauna, fv, host);
     let key = host.key();
-    let tally = &mut fauna.check_tally;
-    let m = fauna.tree_checks.entry(a.id).or_default();
+    let (core, _, side) = fauna.parts();
+    let tally = &mut core.check_tally;
+    let m = side.tree_checks.entry(a.id).or_default();
     if m.here != Some(key) {
         m.here = Some(key);
         tally.visits += 1;
         if m.aim == Some(key) {
             m.aim = None;
-            fauna.check_walks.remove(&a.id);
+            side.check_walks.remove(&a.id);
             tally.checks += 1;
             tally.found += u64::from(food);
             if m.checks == 0 {
@@ -298,9 +316,9 @@ pub(crate) fn note(fauna: &mut Fauna, i: usize, view: &cubarium_voxel::VoxelView
 /// Body `id` remembers now that `host` held food (`food`) or not: its entry is refreshed, or
 /// a new one is added. **SP-CHURN**: no slot is taken from an older look; looks older than
 /// the memory go in [`prune`].
-pub(crate) fn remember(fauna: &mut Fauna, id: u64, host: LarvaHost, food: bool) {
+pub(crate) fn remember(fauna: &mut crate::live::Cx<'_>, id: u64, host: LarvaHost, food: bool) {
     let now = fauna.tick;
-    let m = fauna.tree_checks.entry(id).or_default();
+    let m = fauna.side.tree_checks.entry(id).or_default();
     match m.seen.iter_mut().find(|c| c.host == host) {
         Some(c) => {
             c.tick = now;
@@ -310,12 +328,12 @@ pub(crate) fn remember(fauna: &mut Fauna, id: u64, host: LarvaHost, food: bool) 
     }
 }
 
-/// The dead's memories go, and (**SP-CHURN**) each living body forgets the looks older than
-/// its memory (`Glider::check_memory_s`, as [`recall_all`] reads it), at most once a tick and
-/// every 256 ticks.
-pub(crate) fn prune(fauna: &mut Fauna) {
+/// (**SP-CHURN**) Each living body forgets the looks older than its memory
+/// (`Glider::check_memory_s`, as [`recall_all_own`] reads it), at most once a tick and every 256
+/// ticks. (The dead's memories go at the barrier, with their entities: ECS-S7a.)
+pub(crate) fn prune(fauna: &mut crate::live::Cx<'_>) {
     let now = fauna.tick;
-    if now % 256 != 0 || fauna.check_pruned == Some(now) || fauna.tree_checks.is_empty() {
+    if now % 256 != 0 || fauna.check_pruned == Some(now) || fauna.side.tree_checks.is_empty() {
         return;
     }
     fauna.check_pruned = Some(now);
@@ -328,14 +346,10 @@ pub(crate) fn prune(fauna: &mut Fauna) {
             (a.id, g.map(|g| cubarium_voxel::ticks_at_least_one(g.check_memory_s.max(0.0))))
         })
         .collect();
-    fauna.tree_checks.retain(|id, m| match memory.get(id) {
-        None => false,
-        Some(ticks) => {
-            if let Some(ticks) = *ticks {
-                m.seen.retain(|c| now.saturating_sub(c.tick) < ticks);
-            }
-            true
+    fauna.side.tree_checks.retain(|id, m| {
+        if let Some(Some(ticks)) = memory.get(id) {
+            m.seen.retain(|c| now.saturating_sub(c.tick) < *ticks);
         }
+        true
     });
-    fauna.check_walks.retain(|id, _| memory.contains_key(id));
 }

@@ -1,0 +1,13 @@
+name = "wf-probe2-ec2-film-s2"
+kind = "command"
+hosts = ["ec2"]
+out = "/home/wrysk/wryskware/cubarium/art/gen/runs/water-film-2026-10-19/ec2/out/wf-probe2-film-s2"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/water-film", commit = "ac0ac5ea7f968f9fe8a2d68e1736ff3bd56a025e", name = "floor_water", package = "cubarium", example = "floor_water", arch = "aarch64" }
+argv = ["bash", "-c", "set -e; o=\"$1/probe\"; mkdir -p \"$o\"; printf \"%s\\n\" \"$5\" > \"$o/source.txt\"; tar -xOf \"$2\" config/desktop/terrarium-wide.toml > \"$o/config.toml\"; exec \"$3\" \"$o\" \"$o/config.toml\" \"$4\" 120 \"0,20,45,50,55,60,80,100,120\" 6 1", "wf-probe", "{out}", "{input:source:efb0042072fb8b81948ad7daafec54912a1cd3be}", "{bin}", "2", "ac0ac5ea7f968f9fe8a2d68e1736ff3bd56a025e = water-film HEAD c390955593fe3d0fdd5393bd3254c5bf809f55ba + untracked floor_water.rs (EC2-MOVE-2 snapshot, aarch64)"]
+inputs = ["source:efb0042072fb8b81948ad7daafec54912a1cd3be"]
+threads = 6
+mem_gb = 6
+l3 = true
+est_h = 1.5
+timeout_h = 3
+done_marker = "probe/DONE"

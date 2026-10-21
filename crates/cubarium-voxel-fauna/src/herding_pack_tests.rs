@@ -54,8 +54,8 @@ fn config(gain: f64) -> FaunaConfig {
 
 fn put(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: (x / V) as i64, z: (Z / V) as u32, founder: f, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let id = fauna.animals.last().unwrap().id;
-    let a = fauna.animals.iter_mut().find(|a| a.id == id).unwrap();
+    let id = fauna.animals().last().unwrap().id;
+    let mut a = fauna.body_mut(id);
     a.pose = Pose { x, z: Z, heading_rad: heading, y_m: crate::surface_m(FLOOR, V) };
     a.site = Site { x: (x / V).floor() as u32, y: FLOOR, z: (Z / V).floor() as u32 };
     id
@@ -71,10 +71,10 @@ fn scene(c: FaunaConfig) -> (World, Fauna, u64, usize, u64, u64) {
     fauna.set_births_enabled(false);
     assert!(fauna.apply(&world, Command::FoundPack { den: Site { x: (MEMBER_X / V) as u32, y: FLOOR, z: (Z / V) as u32 }, founder: CH, stores: StartingStores::FULL, heading_rad: 0.0 }));
     let own = fauna.packs()[0].id;
-    for a in fauna.animals.iter_mut().filter(|a| a.pack.is_some()) {
+    fauna.each_body_mut(|a| if a.pack.is_some() {
         a.pose = Pose { x: MEMBER_X, z: Z, heading_rad: 0.0, y_m: crate::surface_m(FLOOR, V) };
         a.eating = true;
-    }
+    });
     let lone = put(&mut fauna, &world, PREY, MEMBER_X - REACH, 0.0);
     let herded = put(&mut fauna, &world, PREY, MEMBER_X + REACH, 0.0);
     put(&mut fauna, &world, PREY, MEMBER_X + REACH + 0.8, 0.0);
@@ -83,9 +83,9 @@ fn scene(c: FaunaConfig) -> (World, Fauna, u64, usize, u64, u64) {
     let view = world.view();
     for _ in 0..fauna.config.perception.stagger_ticks() {
         fauna.tick += 1;
-        crate::perception::sense_pass(&mut fauna, &view, false, 1.0, 1);
+        crate::perception::sense_pass_on(&mut fauna, &view, false, 1.0, 1);
     }
-    let i = fauna.animals.iter().position(|a| a.pack.is_some_and(|m| m.pack == own)).unwrap();
+    let i = fauna.animals().iter().position(|a| a.pack.is_some_and(|m| m.pack == own)).unwrap();
     (world, fauna, own, i, lone, herded)
 }
 
@@ -95,10 +95,10 @@ fn choice(world: &World, fauna: &mut Fauna, own: u64, i: usize) -> Option<u64> {
     let ring = f64::from(view.config.width) * V;
     let phys = *fauna.config.founder(CH);
     let (t, h) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
-    let geometry = phys.body_at(fauna.animals[i].body);
-    let n = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
+    let geometry = phys.body_at(fauna.animals()[i].body);
+    let n = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
     let cruise = fauna.config.manifest(CH).cruise_m_per_s;
-    choose(fauna, i, &view, own, CH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice).0.map(|c| c.id)
+    fauna.lane(|cx| choose(cx, i, &view, own, CH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice)).0.map(|c| c.id)
 }
 
 fn knows(fauna: &Fauna, i: usize, id: u64, ring: f64) -> bool {
@@ -131,9 +131,9 @@ fn an_armoured_adult_it_cannot_open_or_one_it_shuns_is_not_taken_however_isolate
     c.founders[PREY.index()].hunker = Hunker { enabled: true, pry_per_member_s: 1.0, resist_per_s: 100.0, shield_growth_exp: 2.0, ring_resist_per_kin: 0.0, ..crate::vigil::hunker_of(PREY) };
     let (world, mut fauna, own, i, _lone, herded) = scene(c);
     let adult = fauna.config.founder(PREY).core.birth_body;
-    fauna.animals.iter_mut().find(|a| a.id == herded).unwrap().body = 0.1 * adult;
+    fauna.body_mut(herded).body = 0.1 * adult;
     let hk = fauna.config.founder(PREY).hunker;
-    let n = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
+    let n = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
     assert!(hk.members_to_open(adult, adult, 0).is_none_or(|need| need > n), "fixture: the pack cannot open the adult");
     assert_eq!(choice(&world, &mut fauna, own, i), Some(herded), "armour still holds against the straggler's pull");
     // A shunned straggler (dropped alive) is not taken either.

@@ -322,12 +322,12 @@ fn set_mode(a: &mut Animal, mode: MobilityMode, perch: Option<Perch>, down: bool
     a.mobility.climb = None;
 }
 
-fn start_glide(fauna: &mut Fauna, i: usize, forced: bool) {
+fn start_glide(fauna: &mut crate::live::Cx<'_>, i: usize, forced: bool) {
     set_mode(&mut fauna.animals[i], MobilityMode::Glide, None, false);
     if forced {
-        fauna.ledger.glides_forced += 1;
+        fauna.ledger_mut().glides_forced += 1;
     } else {
-        fauna.ledger.glides += 1;
+        fauna.ledger_mut().glides += 1;
     }
 }
 
@@ -344,7 +344,7 @@ fn stand_perch(kind: PerchKind, site: Site, layer: &StandLayer) -> Perch {
 /// **One glider's tick** (F3), in place of a walker's act. The module doc has the rules.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn glider_act(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     seed: u64,
@@ -359,7 +359,7 @@ pub(super) fn glider_act(
     let mode = fauna.animals[i].mobility.mode;
     if mode == MobilityMode::Ground {
         if asleep {
-            fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+            fauna.ledger_mut().founder_ticks_by_founder[founder.index()] += 1;
             crate::gait::rest(fauna, i, founder);
             return;
         }
@@ -368,7 +368,7 @@ pub(super) fn glider_act(
         crate::treecheck::note(fauna, i, view, &flora.view());
         return;
     }
-    fauna.ledger.founder_ticks_by_founder[founder.index()] += 1;
+    fauna.ledger_mut().founder_ticks_by_founder[founder.index()] += 1;
     // GAIT: off its feet it does not sprint, and rests.
     crate::gait::rest(fauna, i, founder);
     let phys = *fauna.config.founder(founder);
@@ -428,7 +428,7 @@ pub(super) fn glider_act(
 /// On the ground: the walker's act, then a stem, a vine or an edge.
 #[allow(clippy::too_many_arguments)]
 fn ground_tick(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     seed: u64,
@@ -481,7 +481,7 @@ fn ground_tick(
                 false,
             );
             fauna.animals[i].state = State::Climbing;
-            fauna.ledger.climbs += 1;
+            fauna.ledger_mut().climbs += 1;
             return;
         }
         let ring = f64::from(view.config.width) * v;
@@ -491,7 +491,7 @@ fn ground_tick(
         if (dx * dx + dz * dz).sqrt() < 0.5 * asked {
             // SP-STUCK: only a climb that leads somewhere ([`climb_leads`]): to fruit, or over
             // a lip onto a top it is not cornered on (EDGE-2's [`off_graph_exit`] from there).
-            let leads = |fauna: &mut Fauna, f: VineFace| match climb_leads(view, &fv, &a, f, s, &phys) {
+            let leads = |fauna: &mut crate::live::Cx<'_>, f: VineFace| match climb_leads(view, &fv, &a, f, s, &phys) {
                 Some(Lead::Food) => true,
                 Some(Lead::Top(x, z, top, site)) => {
                     let mut b = a;
@@ -513,7 +513,7 @@ fn ground_tick(
                     false,
                 );
                 a.state = State::Climbing;
-                fauna.ledger.climbs += 1;
+                fauna.ledger_mut().climbs += 1;
                 return;
             }
             if let Some((x, z)) = glide_off_edge(view, &fv, &a, s, &glider, &phys) {
@@ -771,7 +771,7 @@ fn steer_dry(
 /// One gliding tick.
 #[allow(clippy::too_many_arguments)]
 fn glide_tick(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     phys: &crate::FounderPhysiology,
@@ -803,7 +803,7 @@ fn glide_tick(
     let basal = phys.core.maintenance_per_s * fauna.animals[i].body;
     let cost = (glider.glide_cost_factor - 1.0).max(0.0) * basal * DT;
     let (paid, body) = respire(fauna, i, cost, Respiration::Motor);
-    fauna.ledger.respired_flight_out += paid;
+    fauna.ledger_mut().respired_flight_out += paid;
     let s = shape(phys, fauna.animals[i].body);
     let (distance, fall) = glide_pace(&glider, manifest.cruise_m_per_s);
     let puddle = phys.drown_depth_m(&phys.body_at(fauna.animals[i].body));
@@ -812,20 +812,21 @@ fn glide_tick(
         .rem_euclid(std::f64::consts::TAU);
     // It steers clear of an end in water deeper than it wades (roster mechanics fix 1).
     let heading = steer_dry(view, &fv, &glider, phys, &fauna.animals[i], asked, manifest.yaw_cap_rad_per_s * DT);
-    let a = &mut fauna.animals[i];
+    let (mut core, animals) = fauna.split();
+    let a = &mut animals[i];
     a.pose.heading_rad = heading;
     let (moved, end) = glide_motion(view, &fv, &glider, s, puddle, distance, fall, &mut a.pose);
     let landed = end.is_some();
     match end {
         Some(GlideEnd::Crown(site, l)) => {
             set_mode(a, MobilityMode::Perched, Some(stand_perch(PerchKind::CrownTop, site, &l)), false);
-            fauna.ledger.landings_by_perch[PerchKind::CrownTop.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::CrownTop.index()] += 1;
         }
         Some(GlideEnd::Floor(site)) => {
             a.site = site;
             set_mode(a, MobilityMode::Ground, None, false);
             settle(view, a, phys);
-            fauna.ledger.landings_by_perch[PerchKind::Face.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::Face.index()] += 1;
         }
         Some(GlideEnd::Vine(face)) => {
             a.pose.heading_rad = into_face(face);
@@ -838,7 +839,7 @@ fn glide_tick(
                 }),
                 false,
             );
-            fauna.ledger.landings_by_perch[PerchKind::VineFace.index()] += 1;
+            core.ledger_mut().landings_by_perch[PerchKind::VineFace.index()] += 1;
         }
         None => {}
     }
@@ -896,7 +897,7 @@ fn settle(view: &VoxelView<'_>, a: &mut Animal, phys: &crate::FounderPhysiology)
 /// One climbing tick: up or down a stem or a vine face.
 #[allow(clippy::too_many_arguments)]
 fn climb_tick(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     sky: &Sky,
@@ -1061,7 +1062,7 @@ fn climb_tick(
 /// One perched tick.
 #[allow(clippy::too_many_arguments)]
 fn perched_tick(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     sky: &Sky,
@@ -1108,7 +1109,7 @@ fn perched_tick(
         // A glide that would end in water deeper than it wades is refused, as a refused
         // walk is (roster mechanics fix 1): nothing delivered of what it asked, so its
         // heuristic's escape turns it; a wall face's perch climbs down instead.
-        let refused = |fauna: &mut Fauna| {
+        let refused = |fauna: &mut crate::live::Cx<'_>| {
             let asked = held.forward * manifest.cruise_m_per_s * DT;
             let a = &mut fauna.animals[i];
             a.founder_state.feedback.attempted_equivalent += asked;
@@ -1184,7 +1185,7 @@ fn perched_tick(
 /// eaten whole, its seed share into the gut seed lots and the rest into the stomach's
 /// fruit pool. Only while the eating latch is on.
 fn glider_feed(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -1215,7 +1216,7 @@ fn glider_feed(
 /// The fruit share of a bite at `effort` from `source` holding `stock` ([`glider_feed`]).
 #[allow(clippy::too_many_arguments)]
 fn glider_fruit_bite(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -1277,17 +1278,17 @@ fn glider_fruit_bite(
     let Some(taken) = taken else {
         return false;
     };
-    let taken = fauna.book_eaten(taken, Food::Fruit);
+    let taken = fauna.ledger_mut().book_eaten(taken, Food::Fruit);
     let k = match source {
         Bloom::Stand(_) => 0,
         Bloom::Vine(_) => 1,
     };
-    fauna.ledger.fruit_eaten_by_source[k] += taken.organic;
-    fauna.ledger.fruit_bites_by_source[k] += 1;
+    fauna.ledger_mut().fruit_eaten_by_source[k] += taken.organic;
+    fauna.ledger_mut().fruit_bites_by_source[k] += 1;
     if let Some(SeedPlant::Stand(sp)) = plant {
-        fauna.ledger.bites_by_plant[sp.index()] += 1;
-        fauna.ledger.eaten_by_plant[sp.index()] += taken.organic;
-        fauna.ledger.fruit_eaten_by_plant[sp.index()] += taken.organic;
+        fauna.ledger_mut().bites_by_plant[sp.index()] += 1;
+        fauna.ledger_mut().eaten_by_plant[sp.index()] += taken.organic;
+        fauna.ledger_mut().fruit_eaten_by_plant[sp.index()] += taken.organic;
     }
     // The seeds ride in the gut: their share of all three currencies.
     let rest = match (phys.gut_seeds, plant) {
@@ -1299,7 +1300,8 @@ fn glider_fruit_bite(
                 energy: f * taken.energy,
             };
             let transit = cubarium_voxel::ticks_at_least_one(gut.gut_transit_s);
-            stow_seeds(&mut fauna.animals[i], plant, seeds, src_site, fauna.tick, transit);
+            let now = fauna.tick;
+            stow_seeds(&mut fauna.animals[i], plant, seeds, src_site, now, transit);
             Taken {
                 organic: taken.organic - seeds.organic,
                 mineral: taken.mineral - seeds.mineral,
@@ -1308,7 +1310,7 @@ fn glider_fruit_bite(
         }
         _ => taken,
     };
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Fruit.index()] += 1;
     swallow(fauna, i, Food::Fruit, rest);
@@ -1321,12 +1323,13 @@ fn glider_fruit_bite(
 /// and reach). Only larvae it would see ([`crate::larva::visible`]). `(the host, its hatched
 /// larvae's tissue)`.
 pub(crate) fn glider_larva_in_reach(
-    fauna: &Fauna,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
     phys: &crate::FounderPhysiology,
 ) -> Option<(crate::larva::LarvaHost, f64)> {
+    let fauna = &fauna.see();
     if !phys.eating_diet().eats(Food::Larva) || fauna.larvae.is_empty() {
         return None;
     }
@@ -1373,7 +1376,7 @@ pub(crate) fn leafy_vine_in_reach<'a>(
 /// out of the field's oldest cohorts first ([`crate::larva::take_larvae`]), into the stomach's
 /// larva pool: insect flesh at its tissue mineral and energy. Only while the eating latch is on.
 fn glider_larva_feed(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     i: usize,
     view: &VoxelView<'_>,
     flora: &mut Flora,
@@ -1400,7 +1403,7 @@ fn glider_larva_feed(
     let Some((taken, _)) = crate::larva::take_larvae(fauna, host, bite) else {
         return false;
     };
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Larva.index()] += 1;
     swallow(fauna, i, Food::Larva, taken);
@@ -1458,64 +1461,69 @@ fn stow_seeds(a: &mut Animal, plant: SeedPlant, seeds: Taken, source: Site, now:
 /// Step 2, after the gut: **every due gut seed lot is voided** at the body's support face
 /// — a stand's seeds into its seed bank, a latticevine's into the vine seed bank
 /// ([`Flora::deposit_vine_seeds`]) — booked `deposited_*`.
-pub(super) fn void_gut_seeds(fauna: &mut Fauna, flora: &mut Flora) {
+pub(super) fn void_gut_seeds(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
     let now = fauna.tick;
-    for i in 0..fauna.animals.len() {
-        if fauna.animals[i].gut_seeds.is_empty() {
-            continue;
+    // ECS-S2: each body empties its own due lots; they land in id order (a body's in slot
+    // order), as the roster loop landed them.
+    let due = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, (Site, GutSeedLot)>| {
+        if a.gut_seeds.is_empty() {
+            return;
         }
         for k in 0..crate::GutSeedLots::SLOTS {
-            let lot = fauna.animals[i].gut_seeds.lots[k];
-            let Some(plant) = lot.plant else {
-                continue;
-            };
-            if lot.due_tick > now {
+            let lot = a.gut_seeds.lots[k];
+            if lot.plant.is_none() || lot.due_tick > now {
                 continue;
             }
-            fauna.animals[i].gut_seeds.lots[k] = GutSeedLot::default();
-            let (site, id) = (fauna.animals[i].site, fauna.animals[i].id);
-            let seeds = Taken {
-                organic: lot.organic,
-                mineral: lot.mineral,
-                energy: lot.energy,
-            };
-            let banked = match plant {
-                SeedPlant::Stand(species) => {
-                    if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-                // Roster mechanics fix 3: the vine's own seed bank, by the same path.
-                SeedPlant::Latticevine => {
-                    if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
-                        fauna.ledger.deposited_organic_out += seeds.organic;
-                        fauna.ledger.deposited_mineral_out += seeds.mineral;
-                        fauna.ledger.deposited_energy_out += seeds.energy;
-                        true
-                    } else {
-                        fauna.book_deposit(flora, site, DepositKind::Litter, seeds);
-                        false
-                    }
-                }
-            };
-            fauna.ledger.seeds_voided_by_source[plant.source_index()] += seeds.organic;
-            fauna.ledger.seed_voids += 1;
-            fauna.log_seed_void(SeedVoid {
-                tick: now,
-                animal: id,
-                plant,
-                organic: seeds.organic,
-                source: lot.source,
-                landed: site,
-                banked,
-            });
+            a.gut_seeds.lots[k] = GutSeedLot::default();
+            out.push((a.site, lot));
         }
+    });
+    let mut fauna = bodies.apply(fauna);
+    for (id, (site, lot)) in due {
+        let Some(plant) = lot.plant else {
+            continue;
+        };
+        let seeds = Taken {
+            organic: lot.organic,
+            mineral: lot.mineral,
+            energy: lot.energy,
+        };
+        let banked = match plant {
+            SeedPlant::Stand(species) => {
+                if flora.deposit_seeds(site, species, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger_mut().deposited_organic_out += seeds.organic;
+                    fauna.ledger_mut().deposited_mineral_out += seeds.mineral;
+                    fauna.ledger_mut().deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+            // Roster mechanics fix 3: the vine's own seed bank, by the same path.
+            SeedPlant::Latticevine => {
+                if flora.deposit_vine_seeds(site, seeds.organic, seeds.mineral, seeds.energy) {
+                    fauna.ledger_mut().deposited_organic_out += seeds.organic;
+                    fauna.ledger_mut().deposited_mineral_out += seeds.mineral;
+                    fauna.ledger_mut().deposited_energy_out += seeds.energy;
+                    true
+                } else {
+                    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, seeds);
+                    false
+                }
+            }
+        };
+        fauna.ledger_mut().seeds_voided_by_source[plant.source_index()] += seeds.organic;
+        fauna.ledger_mut().seed_voids += 1;
+        fauna.log_seed_void(SeedVoid {
+            tick: now,
+            animal: id,
+            plant,
+            organic: seeds.organic,
+            source: lot.source,
+            landed: site,
+            banked,
+        });
     }
 }
 
@@ -1525,18 +1533,18 @@ pub(super) fn void_gut_seeds(fauna: &mut Fauna, flora: &mut Flora) {
 /// crown top at night, under the crown in a downpour) and stays perched; `None` leaves its
 /// heuristic's actions (nothing to climb in reach, or already perched and not asked to
 /// move, or gliding).
-pub(super) fn roost_reflex(
-    fauna: &mut Fauna,
+pub(super) fn roost_reflex<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     sky: &Sky,
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let glider = phys.glider?;
-    let sleepy = crate::step::off_phase(fauna, i, sky.clock_on, sky.daylight) && !a.emergency;
+    let sleepy = crate::step::off_phase(&fauna.layer(), i, sky.clock_on, sky.daylight) && !a.emergency;
     if !(sleepy || sky.downpour) {
         return None;
     }
@@ -1555,7 +1563,7 @@ pub(super) fn roost_reflex(
         } else if a.mobility.mode == MobilityMode::Ground && on_ledge_top(fauna, i, view, fv) {
             let site = a.site;
             set_mode(
-                &mut fauna.animals[i],
+                fauna.me_mut(i),
                 MobilityMode::Perched,
                 Some(Perch {
                     kind: PerchKind::Face,
@@ -1573,7 +1581,7 @@ pub(super) fn roost_reflex(
             ..still
         }),
         MobilityMode::Ground => {
-            let safe = refuge_height_m(&fauna.config);
+            let safe = refuge_height_m(&fauna.layer().config);
             let cands = stands_within(view, fv, &a, glider.roost_search_m, |s| {
                 climbable(fv, s, &glider) && safe_crown(fv, s.site, view.config.voxel_m, safe)
             });
@@ -1645,13 +1653,12 @@ fn mountable(y1: u32, high: u32, h: f64, v: f64) -> bool {
 /// its lip's reach, a support face on top and a foot in front, with no overhang over the
 /// front column below the lip; re-read at the teachers' `route_refresh_s`. The
 /// body-specific test is [`ledge_fits`].
-fn ledges(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<crate::Ledge> {
-    let every = cubarium_voxel::ticks_at_least_one(fauna.config.teachers.route_refresh_s);
-    if let (Some(t), list) = &fauna.ledges
-        && fauna.tick.saturating_sub(*t) < every
-    {
-        return list.clone();
+pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<crate::Ledge> {
+    if let Some(list) = ledges_current(fauna) {
+        return list.to_vec();
     }
+    #[cfg(feature = "profile")]
+    let at = std::time::Instant::now();
     let mut faces: Vec<VineFace> = fv.cover.iter().map(|f| f.face).filter(|f| !f.dir.is_underside()).collect();
     faces.sort_unstable_by_key(|f| (f.x, f.z, f.dir, f.y));
     let mut out = Vec::new();
@@ -1686,7 +1693,18 @@ fn ledges(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<cr
         });
     }
     fauna.ledges = (Some(fauna.tick), out.clone());
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LedgesBuild, at, false);
     out
+}
+
+/// FAUNA-PAR: the roost ledges as [`ledges_of`] would hand them out now without a re-read.
+pub(crate) fn ledges_current(fauna: &FaunaCore) -> Option<&[crate::Ledge]> {
+    let every = cubarium_voxel::ticks_at_least_one(fauna.config.teachers.route_refresh_s);
+    match &fauna.ledges {
+        (Some(t), list) if fauna.tick.saturating_sub(*t) < every => Some(list),
+        _ => None,
+    }
 }
 
 /// Whether body shape `s` climbs `l` from its foot onto its top: cover in the rows it spans
@@ -1724,10 +1742,10 @@ pub(crate) enum Roost {
 }
 
 /// Whether body `i` stands on (or by) the lip of a ledge it could have climbed.
-pub(crate) fn on_ledge_top(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> bool {
-    let a = fauna.animals[i];
+pub(crate) fn on_ledge_top<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> bool {
+    let a = fauna.animal(i);
     let Some(founder) = a.founder else { return false };
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let Some(glider) = phys.glider else { return false };
     if glider.roost_budget_m <= 0.0 {
         return false;
@@ -1735,8 +1753,8 @@ pub(crate) fn on_ledge_top(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let s = shape(&phys, a.body);
-    let safe = refuge_height_m(&fauna.config);
-    ledges(fauna, view, fv).iter().any(|l| {
+    let safe = refuge_height_m(&fauna.layer().config);
+    fauna.ledges(view, fv).iter().any(|l| {
         let (cx, cz) = crate::pack::centre(l.top, v);
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
         l.top.y == a.site.y && (dx * dx + dz * dz).sqrt() <= s.r + v
@@ -1753,21 +1771,21 @@ pub(crate) fn on_ledge_top(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
 /// pressing, and — den rest's guard — cost the walk at cruise and the climb at the climbing
 /// pace no more than `roost_reserve_share` of the reserve over the emergency line. `None`:
 /// it stays where it is (or takes today's nearest stand).
-pub(crate) fn better_roost(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Roost> {
-    let a = fauna.animals[i];
-    let budget = fauna.config.founder(a.founder?).glider?.roost_budget_m;
+pub(crate) fn better_roost<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Roost> {
+    let a = fauna.animal(i);
+    let budget = fauna.layer().core().config.founder(a.founder?).glider?.roost_budget_m;
     roost_target(fauna, i, view, fv, budget, true, |_| true)
 }
 
-pub(crate) fn roost_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, budget: f64, reserve_guard: bool, keep: impl Fn(Site) -> bool) -> Option<Roost> {
-    let a = fauna.animals[i];
+pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, budget: f64, reserve_guard: bool, keep: impl Fn(Site) -> bool) -> Option<Roost> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let glider = phys.glider?;
     if budget <= 0.0 {
         return None;
     }
-    let safe = refuge_height_m(&fauna.config);
+    let safe = refuge_height_m(&fauna.layer().config);
     let v = view.config.voxel_m;
     let perched = a.mobility.mode == MobilityMode::Perched;
     let class = match a.mobility.perch.map(|p| p.anchor) {
@@ -1826,7 +1844,7 @@ pub(crate) fn roost_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
         return None;
     }
     let mut best: Option<Roost> = None;
-    for l in ledges(fauna, view, fv) {
+    for l in fauna.ledges(view, fv) {
         if shunned.contains(&ledge_key(&l)) || !ledge_fits(&l, s, v, glider.roost_ledge_min_m)
             || crate::surface_m(l.top.y, v) - crate::surface_m(l.foot.y, v) <= safe {
             continue;
@@ -1850,10 +1868,10 @@ pub(crate) fn roost_target(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
 /// The actions that take body `i` to `roost`: off a perch, toward it (a glide or a climb
 /// down); on the ground, its route to the vaulttree's stem, the ledge's top, or the
 /// ledge's foot and then into its wall (which climbs it). `None` when it cannot walk there.
-fn go_roost(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, roost: Roost) -> Option<Actions> {
-    let a = fauna.animals[i];
+fn go_roost<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, roost: Roost) -> Option<Actions> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let (key, target) = match roost {
@@ -1945,8 +1963,8 @@ fn travel_forward(a: &Animal) -> (f64, f64) {
 /// craving nitrogen whose walk would end at plain food (funding less tissue per organic than a
 /// check could find) checks a tree first when one is on offer. With no craving, the nearest,
 /// as before.
-pub(super) fn fruit_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.animals[i];
+pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let glider = phys.glider?;
@@ -1972,13 +1990,13 @@ pub(super) fn fruit_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
         let bound = if tc.press_replan_s > 0.0 && tc.press_replan_s.is_finite() {
             cubarium_voxel::ticks_at_least_one(tc.press_replan_s)
         } else { return None; };
-        if fauna.pressed.get(&a.id).copied().unwrap_or(0) < bound { return None; }
+        if fauna.pressed_now() < bound { return None; }
         let until = fauna.tick.saturating_add(cubarium_voxel::ticks_at_least_one(tc.press_shun_s));
         for cover in fv.cover.iter().filter(|c| same_wall(c.face, face)) {
             fauna.shun_target(a.id, vine_fruit_key(view, cover.face), until);
         }
         if a.mobility.mode == MobilityMode::Climb {
-            fauna.animals[i].mobility.falling = true;
+            fauna.me.mobility.falling = true;
         }
         return Some((Actions { forward: 1.0, turn: 0.0, feed: 0.0 }, crate::Steer::Fruit));
     }
@@ -2044,7 +2062,8 @@ pub(super) fn fruit_reflex(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv
 /// A vine face that is food to a glider: in fruit, or a leafy face of a vine whose larvae it
 /// would see (LARVA; SP-MEAL: any leafy face, where its mouth reaches them,
 /// [`glider_larva_in_reach`]; it was the vine's anchor face alone).
-fn face_has_food(fauna: &Fauna, f: &cubarium_voxel_flora::CoveredFace) -> bool {
+fn face_has_food(fauna: &(impl crate::live::AsSee + ?Sized), f: &cubarium_voxel_flora::CoveredFace) -> bool {
+    let fauna = &fauna.see();
     f.fruit > 0.0 || f.leafiness > 0.0 && crate::larva::visible(fauna, crate::larva::LarvaHost::Vine(f.owner)).is_some()
 }
 
@@ -2055,8 +2074,8 @@ fn vine_fruit_key(view: &VoxelView<'_>, face: VineFace) -> u64 {
     (1 << 63) | (1 << 62) | ((view.config.index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir
 }
 
-fn fruit_wall_approach(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, id: u64) -> Option<Actions> {
-    let a = fauna.animals[i];
+fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, id: u64) -> Option<Actions> {
+    let a = *fauna.me;
     // Both sight and remembered-face approaches must honour the walk's shun list.
     if fauna.walk_shunned(a.id, a.founder?).contains(&id) { return None; }
     let face = fv.cover.iter().find(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id)?.face;
@@ -2066,8 +2085,8 @@ fn fruit_wall_approach(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &F
 /// The last steps of a walk to vine `face` (walk key `id`, steered as `kind`): once within
 /// its reach of the face's front, into the face, where its footprint touches the plane, with
 /// feeding on. `None` farther off, shunned, or with no covered face in its body rows there.
-fn wall_approach(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, face: VineFace, id: u64, kind: crate::Steer) -> Option<Actions> {
-    let a = fauna.animals[i];
+fn wall_approach(fauna: &mut crate::own::Own<'_>, _i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, face: VineFace, id: u64, kind: crate::Steer) -> Option<Actions> {
+    let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     if fauna.walk_shunned(a.id, founder).contains(&id) { return None; }
@@ -2108,7 +2127,8 @@ fn wall_approach(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraVi
 /// one it last saw, for the pursuit's memory while that source still fruits. It walks to it;
 /// `None` (its heuristic wanders) when it knows of none.
 /// Still fruit sources selected by the fruit reflex's own sight and climb tests.
-pub(crate) fn fruit_candidates(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64) -> Option<Vec<(f64, u64, Site, (f64, f64, f64))>> {
+pub(crate) fn fruit_candidates(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64) -> Option<Vec<(f64, u64, Site, (f64, f64, f64))>> {
+    let fauna = &fauna.see();
     fruit_offers(fauna, i, view, fv, range, false).map(|v| v.into_iter().map(|(d, id, site, at, _)| (d, id, site, at)).collect())
 }
 
@@ -2121,7 +2141,8 @@ type Offer = (f64, u64, Site, (f64, f64, f64), crate::crave::Fare);
 /// (added to the same source's fruit when both are seen there). A vine face offers the beads
 /// of the patch a mouth there reaches (VINE-C: one bite draws on all of them) when `patches`
 /// asks for it (a craving body weighs its offers), else its own.
-fn fruit_offers(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool) -> Option<Vec<Offer>> {
+fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool) -> Option<Vec<Offer>> {
+    let fauna = &fauna.see();
     use crate::crave::Fare;
     let a = fauna.animals[i];
     let founder = a.founder?;
@@ -2253,7 +2274,7 @@ fn fruit_offers(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_
 /// below it: `owner → (distance from the eye, face, foot, the point seen)`.
 #[allow(clippy::too_many_arguments)]
 fn larva_vine_faces(
-    fauna: &Fauna,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
@@ -2263,6 +2284,7 @@ fn larva_vine_faces(
     forward: (f64, f64),
     cos_half: f64,
 ) -> rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, VineFace, Site, (f64, f64, f64))> {
+    let fauna = &fauna.see();
     let mut best: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, VineFace, Site, (f64, f64, f64))> = rustc_hash::FxHashMap::default();
     if !fauna.larvae.hosts().any(|(k, _)| matches!(k, crate::larva::LarvaHost::Vine(_))) {
         return best;
@@ -2317,10 +2339,10 @@ fn fruit_in_sight(fv: &FloraView<'_>, stand: &cubarium_voxel_flora::Stand, d3: f
 /// leafy face it can reach from the ground, then into that face, as a walk to vine fruit
 /// does, and it looks with its mouth at the face.
 /// `None` with the check off or no host to check.
-fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     use crate::larva::LarvaHost;
     use crate::treecheck::Host;
-    let a = fauna.animals[i];
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     // TEMPERAMENT: a loner (curious) checks trees farther off.
     let glider = crate::temperament::Dials::of(&fauna.config, &a).glider(&phys.glider?);
@@ -2331,8 +2353,8 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
     let (now, memory) = (fauna.tick, cubarium_voxel::ticks_at_least_one(glider.check_memory_s.max(0.0)));
     // `(distance, host, (walk key, the walk's site, the vine face a vine walk goes into))`.
     let mut near: Vec<(f64, LarvaHost, (u64, Site, Option<VineFace>))> = {
-        let f: &Fauna = fauna;
-        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(f, fv, &phys, Host::Stand(s)))
+        let f = crate::own::Layer::layer(&*fauna);
+        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(&f, fv, &phys, Host::Stand(s)))
             .into_iter()
             .map(|(d, id, site)| (d, LarvaHost::Stand(id), (id, site, None)))
             .collect()
@@ -2344,9 +2366,9 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
     // SP-PROTEIN: a walk overdue on its aim is given up (the host then reads as remembered
     // empty, so `order` drops it), and the walk's clock runs only while it walks.
     let bound = crate::treecheck::walk_bound(fauna, &a)?;
-    crate::treecheck::give_up_if_overdue(fauna, a.id, bound);
-    let aim = crate::treecheck::aim_of(fauna, a.id);
-    let known = crate::treecheck::recall_all(fauna, a.id, now, memory);
+    crate::treecheck::give_up_if_overdue_own(fauna, bound);
+    let aim = crate::treecheck::aim_of_own(fauna);
+    let known = crate::treecheck::recall_all_own(fauna, now, memory);
     let cands = crate::treecheck::order(&near, aim, |host| known.get(&host).copied());
     let walk: Vec<(f64, u64, Site)> = cands.iter().map(|c| (c.0, c.2.0, c.2.1)).collect();
     // **The aim holds** (ECO-INT): a host it set out for that is still a candidate (in range,
@@ -2376,7 +2398,7 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
         },
         None => walk_to_stand(fauna, i, view, fv, &walk, search, 1.0, crate::Steer::Check)?,
     };
-    crate::treecheck::aim(fauna, a.id, cands[k].1, bound);
+    crate::treecheck::aim_own(fauna, cands[k].1, bound);
     if let Some(face) = cands[k].2.2
         && let Some(into) = wall_approach(fauna, i, view, fv, face, walk[k].1, crate::Steer::Check)
     {
@@ -2391,13 +2413,14 @@ fn check_tree(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<
 /// covered face of that column within its body rows at the foot, as for vine fruit):
 /// `(distance, host, (walk key, foot, face))`, in no particular order.
 fn vine_hosts_within(
-    fauna: &Fauna,
+    fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
     phys: &crate::FounderPhysiology,
     search_m: f64,
 ) -> Vec<(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>))> {
+    let fauna = &fauna.see();
     let c = view.config;
     let v = c.voxel_m;
     let ring = f64::from(c.width) * v;
@@ -2443,7 +2466,8 @@ fn vine_hosts_within(
 
 /// **SP-CRAVE: the sources in order of worth** to body `a` for `need` ([`crate::crave::worth`]),
 /// most first, today's order (nearest first) among equals; with no need, today's order.
-fn by_worth<T: Copy>(fauna: &Fauna, a: &Animal, phys: &crate::FounderPhysiology, need: crate::crave::Need, offers: &mut [T], of: impl Fn(&T) -> (f64, &crate::crave::Fare)) {
+fn by_worth<T: Copy>(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, phys: &crate::FounderPhysiology, need: crate::crave::Need, offers: &mut [T], of: impl Fn(&T) -> (f64, &crate::crave::Fare)) {
+    let fauna = &fauna.see();
     if need == crate::crave::Need::None {
         return;
     }
@@ -2460,19 +2484,19 @@ fn by_worth<T: Copy>(fauna: &Fauna, a: &Animal, phys: &crate::FounderPhysiology,
 /// **SP-CRAVE: the check before plain food**: a body craving nitrogen whose walk would take it
 /// to food funding less tissue per organic than a check could find
 /// ([`crate::crave::hidden_tissue_per_organic`]) checks a tree instead, when one is on offer.
-fn crave_check(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, need: crate::crave::Need, tissue_per_organic: f64) -> Option<Actions> {
+fn crave_check(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, need: crate::crave::Need, tissue_per_organic: f64) -> Option<Actions> {
     if need != crate::crave::Need::Nitrogen {
         return None;
     }
-    let phys = *fauna.config.founder(fauna.animals[i].founder?);
+    let phys = *fauna.config.founder(fauna.me.founder?);
     if tissue_per_organic >= crate::crave::hidden_tissue_per_organic(fauna, fv, &phys) {
         return None;
     }
     check_tree(fauna, i, view, fv)
 }
 
-fn fruit_by_sight(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
-    let a = fauna.animals[i];
+fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, day: bool) -> Option<(Actions, crate::Steer)> {
+    let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
@@ -2488,7 +2512,7 @@ fn fruit_by_sight(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraV
         }
         fauna.walking_to(a.id, cands[k].1, crate::Steer::Fruit);
         let (d, id, site, (sx, _, sz), _) = clear[k];
-        let p = fauna.percepts.entry(a.id).or_default();
+        let p = crate::own::side!(fauna, percepts).entry();
         let food = crate::perception::class::FOOD as usize;
         p.best[food] = crate::Track {
             known: true,
@@ -2509,7 +2533,7 @@ fn fruit_by_sight(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraV
     // None it sees and can reach: the one it last saw, for the pursuit's memory while that
     // stand or vine face still fruits. SP-CRAVE: craving nitrogen, a check first.
     let food = crate::perception::class::FOOD as usize;
-    let m = fauna.percepts.get(&a.id).map(|p| p.best[food]).unwrap_or_default();
+    let m = fauna.percept(a.id).map(|p| p.best[food]).unwrap_or_default();
     let memory = cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s);
     let fruits = |id: u64| fv.stands.iter().any(|s| s.id == id && (s.fruit > 0.0 || crate::larva::visible(fauna, crate::larva::LarvaHost::Stand(id)).is_some()))
         || fv.cover.iter().any(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id);
@@ -2543,12 +2567,12 @@ fn fruit_by_sight(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraV
 ///
 /// `None` when it can reach neither her stand nor her face.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn to_mother(
-    fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>,
+pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>,
     x: f64, z: f64, y_m: f64, lift_m: f64, site: (u32, u32, u32),
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let phys = *fauna.config.founder(a.founder?);
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().core().config.founder(a.founder?);
     let glider = phys.glider?;
     let c = view.config;
     let v = c.voxel_m;
@@ -2601,13 +2625,13 @@ pub(super) fn to_mother(
                 return Some(toward);
             }
             let face = Site { x: site.0, y: site.1, z: site.2 };
-            let (go, _) = walk_target(fauna, i, view, fv, &[(dg, Fauna::walk_key_face(face), face)], search, 0.0)?;
-            fauna.walking_to(a.id, Fauna::walk_key_face(face), crate::Steer::Nurse);
+            let (go, _) = walk_target(fauna, i, view, fv, &[(dg, FaunaCore::walk_key_face(face), face)], search, 0.0)?;
+            fauna.walking_to(a.id, FaunaCore::walk_key_face(face), crate::Steer::Nurse);
             Some(go)
         }
         MobilityMode::Climb => {
             if !on_hers(a.mobility.perch.map(|p| p.anchor)) {
-                fauna.animals[i].mobility.falling = true;
+                fauna.me_mut(i).mobility.falling = true;
             }
             Some(Actions { forward: 1.0, turn: 0.0, feed: 0.0 })
         }
@@ -2629,9 +2653,9 @@ pub(super) fn to_mother(
 
 /// **The arboreal refuge** (S2, [`crate::vigil`]): a grounded glider walks to the nearest stand
 /// it can climb within `search_m` (walking into the stem climbs it); `None` with none.
-pub(super) fn refuge_step(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, search_m: f64) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let glider = fauna.config.founder(a.founder?).glider?;
+pub(super) fn refuge_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, search_m: f64) -> Option<Actions> {
+    let a = fauna.animal(i);
+    let glider = fauna.layer().core().config.founder(a.founder?).glider?;
     if a.mobility.mode == MobilityMode::Perched {
         // Leave an unsafe bush for a reachable high crown or mesa.
         return roost_target(fauna, i, view, fv, search_m, false, |_| true).and_then(|r| go_roost(fauna, i, view, fv, r));
@@ -2639,7 +2663,7 @@ pub(super) fn refuge_step(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv:
     if a.mobility.mode != MobilityMode::Ground {
         return None;
     }
-    let safe = refuge_height_m(&fauna.config);
+    let safe = refuge_height_m(&fauna.layer().config);
     let cands = stands_within(view, fv, &a, search_m, |s| {
         climbable(fv, s, &glider) && safe_crown(fv, s.site, view.config.voxel_m, safe)
     });
@@ -2730,11 +2754,25 @@ pub(crate) enum OffGraph {
 
 /// [`OffGraph`] for body `a`, wanting to go along `(want_x, want_z)` (any length; zero for
 /// no preference).
-pub(crate) fn off_graph_exit(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+pub(crate) fn off_graph_exit(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+    let Some(founder) = a.founder else { return OffGraph::On };
+    let graph = fauna.routes(view, founder);
+    off_graph_exit_on(fauna, &graph, view, fv, a, want)
+}
+
+/// [`off_graph_exit`] for the deciding body's write side ([`crate::own`]).
+pub(crate) fn off_graph_exit_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+    let Some(founder) = a.founder else { return OffGraph::On };
+    let graph = fauna.routes(view, founder);
+    off_graph_exit_on(fauna, &graph, view, fv, a, want)
+}
+
+/// [`off_graph_exit`] on lineage graph `graph`, read only.
+fn off_graph_exit_on(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::RouteGraph, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+    let fauna = &fauna.see();
     let Some(founder) = a.founder else { return OffGraph::On };
     let tc = fauna.config.teachers;
     let phys = *fauna.config.founder(founder);
-    let graph = fauna.routes(view, founder);
     let v = view.config.voxel_m;
     let body = phys.body_at(a.body);
     let r = body.footprint_radius();
@@ -2787,17 +2825,17 @@ pub(crate) fn off_graph_exit(fauna: &mut Fauna, view: &VoxelView<'_>, fv: &Flora
 /// `teachers.motor_refused`) is given up for `teachers.press_shun_s`, and the next is taken. Returns the actions and the index in
 /// `cands`; `None` when it can reach none of them.
 #[allow(clippy::too_many_arguments)]
-fn walk_to_stand(
-    fauna: &mut Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>,
+fn walk_to_stand<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>,
     cands: &[(f64, u64, Site)], search_m: f64, feed: f64, kind: crate::Steer,
 ) -> Option<(Actions, usize)> {
     let (go, k) = walk_target(fauna, i, view, fv, cands, search_m, feed)?;
-    fauna.walking_to(fauna.animals[i].id, cands[k].1, kind);
+    fauna.walking_to(fauna.animal(i).id, cands[k].1, kind);
     Some((go, k))
 }
 
-pub(crate) fn walk_target(
-    fauna: &mut Fauna,
+pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     _fv: &FloraView<'_>,
@@ -2805,10 +2843,10 @@ pub(crate) fn walk_target(
     search_m: f64,
     feed: f64,
 ) -> Option<(Actions, usize)> {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
-    let tc = fauna.config.teachers;
+    let phys = *fauna.layer().core().config.founder(founder);
+    let tc = fauna.layer().config.teachers;
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let shunned = fauna.walk_shunned(a.id, founder);
@@ -2827,7 +2865,8 @@ pub(crate) fn walk_target(
         let &(_, id, site) = cands.iter().find(|c| !shunned.contains(&c.1))?;
         let stem = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
         let (sx, sz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, stem.0, stem.1, ring);
-        let (dx, dz) = match off_graph_exit(fauna, view, _fv, &a, (sx, sz)) {
+        let exit_graph = fauna.routes(view, founder);
+        let (dx, dz) = match off_graph_exit_on(&fauna.layer(), &exit_graph, view, _fv, &a, (sx, sz)) {
             OffGraph::On => (sx, sz),
             OffGraph::Way(f) => crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, ring),
             OffGraph::Glide(h) => (h.sin(), h.cos()),
@@ -2867,7 +2906,7 @@ pub(crate) fn walk_target(
     None
 }
 
-impl Fauna {
+impl crate::Fauna {
     /// [`crate::Command::IntroduceAloft`] for a glider (F3). The command sees the world
     /// and not the plant layer, so a pose in the air is introduced **gliding, its perch
     /// unresolved** ([`Mobility::falling`] set in `Glide`): its first tick perches it on
@@ -2915,18 +2954,18 @@ impl Fauna {
             return false;
         }
         let id = self.ledger.births - 1;
-        let i = self
-            .animals
-            .binary_search_by_key(&id, |a| a.id)
-            .expect("just placed");
-        let a = &mut self.animals[i];
-        if on_floor {
-            a.pose = crate::Pose { y_m: floor_top, ..pose };
-            set_mode(a, MobilityMode::Ground, None, false);
-        } else {
-            a.pose = pose;
-            set_mode(a, MobilityMode::Glide, None, true);
-        }
+        // ECS-S8a: an introduction runs between ticks, in a lane.
+        self.lane(|cx| {
+            let i = cx.animals.binary_search_by_key(&id, |a| a.id).expect("just placed");
+            let a = &mut cx.animals[i];
+            if on_floor {
+                a.pose = crate::Pose { y_m: floor_top, ..pose };
+                set_mode(a, MobilityMode::Ground, None, false);
+            } else {
+                a.pose = pose;
+                set_mode(a, MobilityMode::Glide, None, true);
+            }
+        });
         true
     }
 }

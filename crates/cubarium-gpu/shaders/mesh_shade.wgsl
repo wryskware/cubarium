@@ -1,0 +1,680 @@
+// MESH-BAKEOFF shade passes, appended after `voxel.wgsl` and `rcore.wgsl`: the rasterised
+// samples (`mesh_raster.wgsl`) shaded with the core's own functions (`rcFrame`,
+// `rcSolidFace`: today's colours, face tones, sun march, AO, sky light, edge rules and grain).
+// A pixel's final colour is the coverage-weighted mean of the distinct face texels its
+// samples met, and the sky. `shade` shades every pixel's main texel (the one most samples
+// met) and lists the pixels that met another; `extra` (indirect, the listed pixels alone, so
+// a warp is not held up by its neighbours' edges) takes those texels from the neighbours
+// whose main texel they are, or shades them. The main texel stands for the pixel's centre
+// ray in the core's other outputs (centre colour, view depth,
+// surface; motion from the view depth in a pass of its own, as a compute stage may write
+// only four storage images), so the passes that attach to the core attach here unchanged.
+//
+// MESH-PRIMARY: as the render core's primary these write into the core's own targets. The
+// alphas are the ray's: the centre's 1 where it met terrain, the final colour's the share of
+// samples that did. (WATER-RASTER: the water layer sets the surface's wet flag where its
+// raster met water; the brick walk that flagged it here is gone.)
+//
+// MESH-GLYPHS: a sample the raster marked stamped (its w's bit 4) is a stamped plant or
+// animal cell's face texel, shaded as the ray primary shades one (`rcGlyphFace`, kind
+// KIND_STAMPED in the surface); the surface's w carries the light an emitter texel sends the
+// bloom (RC_EMIT) in its low bytes, as the ray primary's does (the water layer scales it by
+// the water's transmission and sets the wet flag in the high byte).
+
+@group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
+
+struct MsHit {
+    c: vec3<i32>,    // the cell, x unwrapped (on its lap)
+    n: vec3<i32>,
+    p: vec3<f32>,    // the sample's point on the face
+    kind: u32,       // KIND_TERRAIN or KIND_STAMPED
+}
+
+fn msNormalOf(k: i32) -> vec3<i32> {
+    switch k {
+        case 0: { return vec3(0, 0, -1); }
+        case 1: { return vec3(0, 1, 0); }
+        case 2: { return vec3(0, 0, 1); }
+        case 3: { return vec3(-1, 0, 0); }
+        case 4: { return vec3(1, 0, 0); }
+        default: { return vec3(0, -1, 0); }
+    }
+}
+
+fn msDecode(v: vec4<u32>) -> MsHit {
+    let cell = v.x | (v.y << 16u);
+    let lap = i32(v.w >> 8u) - 128;
+    var h: MsHit;
+    h.n = msNormalOf(i32((v.w >> 1u) & 7u));
+    h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 16u) != 0u);
+    h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+    let ua = (a + 1) % 3;
+    let va = (a + 2) % 3;
+    let fu = (f32(v.z & 0xFFu) + 0.5) / 256.0;
+    let fv = (f32(v.z >> 8u) + 0.5) / 256.0;
+    // A sample a rounding error past its quad's edge can name the open cell beside it: step
+    // back onto the terrain. (The raster has done so for a stamped cell's.)
+    if (h.kind == KIND_TERRAIN && !solidV(at(h.c.x, h.c.y, h.c.z))) {
+        var e = vec3(0);
+        e[ua] = 1;
+        var f = vec3(0);
+        f[va] = 1;
+        if (fu < 0.05 && solidV(at(h.c.x - e.x, h.c.y - e.y, h.c.z - e.z))) { h.c -= e; }
+        else if (fu > 0.95 && solidV(at(h.c.x + e.x, h.c.y + e.y, h.c.z + e.z))) { h.c += e; }
+        else if (fv < 0.05 && solidV(at(h.c.x - f.x, h.c.y - f.y, h.c.z - f.z))) { h.c -= f; }
+        else if (fv > 0.95 && solidV(at(h.c.x + f.x, h.c.y + f.y, h.c.z + f.z))) { h.c += f; }
+    }
+    var p = vec3<f32>(h.c);
+    p[ua] += fu;
+    p[va] += fv;
+    p[a] += select(0.0, 1.0, h.n[a] > 0);
+    h.p = p;
+    return h;
+}
+
+fn msCell(c: vec3<i32>) -> u32 {
+    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+}
+
+// A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).
+fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
+    if (h.kind == KIND_TERRAIN) { return rcSolidFace(h.c, h.n, v, f, d); }
+    var s: Shade;
+    s.bands = 0u;
+    var rgb = vec3(0.0);
+    rcGlyphFace(h.c, h.n, v, f, &rgb);
+    s.rgb = rgb;
+    return s;
+}
+
+const MS_MAX = 8;
+
+// FAR-512: the extra pass split in three (`mesh_core::MeshCore::set_split_extra`): `extraPlan`
+// lists, per listed pixel, the texels its loop below would shade within the cap (the same
+// order, the same reuse), `extraJob` shades each of them on a thread of its own (a warp
+// shades one texel a thread, as `shade` does, instead of waiting on its slowest pixel's
+// loop), and `extra` takes their colours and classes where its loop would have shaded them.
+// The colours are the same computation's; the picture does not change. A pixel whose jobs
+// find no room (`msJobBase` 0) shades them itself, as before.
+// The head is the job pass's indirect arguments and the count; a job is first its listed
+// pixel's index << 3 | its texel's first sample (`x`), then its colour's bits and class.
+struct MsJobHead {
+    groups: atomic<u32>,
+    y: u32,
+    z: u32,
+    count: atomic<u32>,
+}
+struct MsJobs {
+    head: MsJobHead,
+    job: array<vec4<u32>>,
+}
+@group(2) @binding(15) var<storage, read_write> msJobs: MsJobs;
+// Per listed pixel: its first job + 1, or 0 (no jobs, or no room: shaded in `extra`).
+@group(2) @binding(18) var<storage, read_write> msJobBase: array<u32>;
+
+// WATER-FAR: the floors under the water (`cam.opts2.w` bit 0, with the water on). Each listed
+// pixel with a texel under water (a face whose open cell holds water) takes an entry of its
+// samples' colours, each as `extra` took its texel (rgb's bits) and whether the water may take
+// it (w 1; 2 a texel the cap borrowed a colour for, which the water shades itself unless told
+// otherwise; 0 the sky); per
+// pixel its entry + 1, 0 for none (no texel under water, or no room). The water's floors are
+// then these colours (`rcore_water_pass.wgsl`), the same as it shaded them before.
+struct MsFloorHead {
+    count: atomic<u32>,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+}
+struct MsFloors {
+    head: MsFloorHead,
+    col: array<vec4<u32>>,
+}
+@group(2) @binding(19) var<storage, read_write> msFloors: MsFloors;
+@group(2) @binding(37) var<storage, read_write> msFloorAt: array<u32>;
+const MS_FLOORS_ON = 3u;      // `cam.opts2.w`: either water pass takes them
+
+// The pixels whose samples met more than one texel, for the `extra` pass (whose
+// indirect arguments are the head, as `rcore_post.wgsl`'s list).
+struct MsHead {
+    groups: atomic<u32>,
+    y: u32,
+    z: u32,
+    count: atomic<u32>,
+}
+struct MsList {
+    head: MsHead,
+    px: array<u32>,
+}
+@group(2) @binding(10) var<storage, read_write> msList: MsList;
+// FAR-512: the shade and extra passes' work counters (`mesh_core::MeshCore::work_counts`), a
+// debug switch: added to only while `on` is set.
+struct MsCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 28>,
+}
+@group(2) @binding(14) var<storage, read_write> msCount: MsCount;
+const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
+const MS_N_LISTED = 1u;         // shade: pixels listed for extra
+const MS_N_SHADE_SUNS = 2u;     // shade: sun queries
+const MS_N_MAIN_STAMPED = 3u;   // shade: main texels that are stamped cells'
+const MS_N_OTHER = 4u;          // extra: the listed pixels' other texels
+const MS_N_REUSED = 5u;         // extra: taken from a neighbour's main texel
+const MS_N_CAPPED_PX = 6u;      // extra: pixels under the cap
+const MS_N_BORROWED = 7u;       // extra: past the cap, taken from a texel of its class
+const MS_N_FALLBACK = 8u;       // extra: past the cap, no texel of its class: shaded
+const MS_N_SHADED = 9u;         // extra: shaded in full (within the cap, or a fallback)
+const MS_N_PROBES = 10u;        // extra: the cap's own sun queries (`msSun`)
+const MS_N_PROBES_LOST = 11u;   // extra: a probed texel shaded in full after all
+const MS_N_EXTRA_SUNS = 12u;    // extra: sun queries inside the full shades
+const MS_N_OTHER_STAMPED = 13u; // extra: other texels that are stamped cells'
+const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probed sun
+const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made (of `MS_N_SHADED`)
+
+fn msTally(i: u32, k: u32) {
+    if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
+}
+
+// Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
+// material and bands, and at bit 24 whether the sun reached it: its class, `msClass`), for
+// `extra` (a buffer, as the stage's sampled images are all in use).
+@group(2) @binding(11) var<storage, read_write> msKeys: array<vec2<u32>>;
+
+// A pixel's samples grouped by the texel they met: each texel's key and first sample and how
+// many samples met it, the sky's count, and the texel most samples met (-1: the sky).
+struct MsGroups {
+    keys: array<vec2<u32>, MS_MAX>,
+    first: array<i32, MS_MAX>,
+    count: array<i32, MS_MAX>,
+    sampleOf: array<i32, MS_MAX>,   // WATER-FAR: each sample's texel (-1: the sky)
+    known: i32,
+    sky: i32,
+    best: i32,
+    n: i32,
+}
+
+fn msGroups(p: vec2<i32>) -> MsGroups {
+    var g: MsGroups;
+    g.n = min(i32(textureNumSamples(visTex)), MS_MAX);
+    g.known = 0;
+    g.sky = 0;
+    for (var s = 0; s < g.n; s++) {
+        let v = textureLoad(visTex, p, s);
+        g.sampleOf[s] = -1;
+        if ((v.w & 1u) == 0u) {
+            g.sky++;
+            continue;
+        }
+        let h = msDecode(v);
+        let f = rcFrame(h.c, h.n, h.p);
+        let key = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
+        var found = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (all(g.keys[i] == key)) { found = i; }
+        }
+        if (found >= 0) {
+            g.count[found] += 1;
+            g.sampleOf[s] = found;
+        } else {
+            g.keys[g.known] = key;
+            g.first[g.known] = s;
+            g.count[g.known] = 1;
+            g.sampleOf[s] = g.known;
+            g.known++;
+        }
+    }
+    g.best = -1;
+    var most = g.sky;
+    for (var i = 0; i < g.known; i++) {
+        if (g.count[i] > most || (g.best < 0 && g.count[i] == most)) {
+            g.best = i;
+            most = g.count[i];
+        }
+    }
+    return g;
+}
+
+// The view depth of a point on a face: along the camera's axis from the eye, or from the ray
+// plane (whose pixel origins need not lie square to the rays: today's oblique view).
+fn msDepth(p: vec3<f32>) -> f32 {
+    let plane = cross(cam.originX.xyz, cam.originY.xyz);
+    if (dot(plane, plane) > 1e-12) {
+        let d0 = normalize(cam.dir.xyz);
+        let t = dot(plane, p - cam.origin.xyz) / dot(plane, d0);
+        return t * dot(d0, cam.fwd.xyz);
+    }
+    return dot(p - cam.origin.xyz, cam.fwd.xyz);
+}
+
+fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
+    let px = vec2<f32>(p) + 0.5;
+    return normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
+}
+
+// Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
+// written, and the pixel listed when another terrain texel shares it.
+@compute @workgroup_size(8, 8)
+fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let size = rcSize();
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let p = vec2<i32>(gid.xy);
+    let d = msPixelRay(p);
+    let g = msGroups(p);
+    var rgb = vec3(0.0);
+    var key = vec2(0u, 7u);
+    var depth = SKY_DEPTH;
+    var sum = vec3(0.0);
+    var stamped = false;
+    RC_EMIT = vec3(0.0);
+    if (g.best >= 0) {
+        let h = msDecode(textureLoad(visTex, p, g.first[g.best]));
+        let f = rcFrame(h.c, h.n, h.p);
+        let v = at(h.c.x, h.c.y, h.c.z);
+        depth = msDepth(h.p);
+        RC_DEPTH = depth;
+        RC_SUN = -1.0;
+        let sh = msShade(h, v, f, d);
+        stamped = h.kind != KIND_TERRAIN;
+        rgb = sh.rgb;
+        sum = rgb * f32(g.count[g.best]);
+        key = g.keys[g.best];
+        if (h.kind == KIND_TERRAIN) { key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u); }
+    }
+    if (g.sky > 0) {
+        let sky = rcSkyDir(d);
+        sum += sky * f32(g.sky);
+        if (g.best < 0) { rgb = sky; }
+    }
+    let n = f32(max(g.n, 1));
+    textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
+    textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
+    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
+    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
+    // LOD-EDGES: the key's material and bands, the sun bit at 24; MESH-GLYPHS: a stamped
+    // texel's class bit at 25 (its key holds no material or bands).
+    msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 24u) | select(0u, MS_STAMPED_CLASS << 13u, stamped));
+    if (msCount.on != 0u) {
+        msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
+        msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
+        msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
+        msTally(MS_N_SHADE_SUNS, RC_SUNS);
+    }
+    if (g.known > 1) {
+        let i = atomicAdd(&msList.head.count, 1u);
+        if (i % 64u == 0u) { atomicAdd(&msList.head.groups, 1u); }
+        msList.px[i] = u32(p.x) | (u32(p.y) << 16u);
+    }
+}
+
+// The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
+fn msNeighbour(p: vec2<i32>, size: vec2<i32>, want: vec2<u32>) -> vec2<i32> {
+    for (var j = -1; j <= 1; j++) {
+        for (var k = -1; k <= 1; k++) {
+            let q = clamp(p + vec2(k, j), vec2(0), size - 1);
+            let m = msKeys[q.y * size.x + q.x];
+            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { return q; }
+        }
+    }
+    return vec2(-1);
+}
+
+// RC-LOD: the far-zoom cap on the extra pass (`mesh_core::ShadeCap`). `x`: the most distinct
+// texels a pixel shades (its main texel among them; 0: no cap); `y`: the cap holds where a face
+// texel spans fewer pixels than this at the main texel's depth. A capped pixel's other texels
+// take the colour of the nearest texel shaded or reused on the same face plane; where none is,
+// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1); `w` 1
+// (LOD-EDGES): only a texel of their own class (`msClass`), else they are shaded.
+var<immediate> msCap: vec4<f32>;
+
+// How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
+// footprint there (the ray step a pixel down, plus the fan a pixel down times the depth).
+fn msTexelPx(depth: f32) -> f32 {
+    let foot = length(cam.originY.xyz) + length(cam.dirY.xyz) * depth / max(abs(dot(cam.dir.xyz, cam.fwd.xyz)), 1e-6);
+    return 1.0 / (f32(S) * max(foot, 1e-9));
+}
+
+// LOD-EDGES: a texel's class under the cap, as its `msKeys` word shifted down 13: material,
+// today's edge bands (`Shade.bands`: 1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop) and
+// whether the sun reached it. A capped sample borrows only a texel of its own class, so far
+// zoom neither thins nor smears an edge line or a shadow's edge.
+const MS_SUN_CLASS = 2048u;
+
+fn msSunBit(sun: f32) -> u32 { return select(0u, 1u, sun >= 0.5); }
+
+fn msClass(m: i32, bands: u32, sun: u32) -> u32 { return u32(m) | (bands << 2u) | (sun << 11u); }
+
+// MESH-GLYPHS: a stamped plant or animal texel is a class of its own (with the sun bit): its
+// surface key holds no material, and `msShade` gives it no edge bands.
+const MS_STAMPED_CLASS = 4096u;
+
+// A texel's class but its sun bit: `bands` its shade's (`Shade.bands`) or `msBands`'.
+fn msClassOf(h: MsHit, v: vec4<u32>, bands: u32) -> u32 {
+    if (h.kind != KIND_TERRAIN) { return MS_STAMPED_CLASS; }
+    return msClass(matOf(v), bands, 0u);
+}
+
+// The bands `rcSolidFace` gives this texel, from the geometry alone, without shading it.
+// Keep in step with `rcSolidFace`'s band rules.
+fn msBands(c: vec3<i32>, n: vec3<i32>, f: RcFace, d: vec3<f32>) -> u32 {
+    if (EDGE_MODE == 0u || n.y < 0) { return 0u; }
+    let up = vec3(0, 1, 0);
+    let openUp = !rcSolid(c + up);
+    var b = 0u;
+    if (n.y == 0) {
+        var wSide = 0.0;
+        if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
+        if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
+        if (wSide > 0.0) { b |= 2u; }
+        let o = c + n;
+        if (openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up)) { return b | 4u; }
+        if (f.dv == 0 && openUp) { b |= 1u; }
+        return b;
+    }
+    var kc = 0.0;
+    var kd = 0.0;
+    for (var e = 0; e < 4; e++) {
+        var t = vec3(0, 0, 0);
+        var inBand = false;
+        if (e == 0) { t = -f.U; inBand = f.du == 0; }
+        else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
+        else if (e == 2) { t = f.V; inBand = f.dv == 0; }
+        else { t = -f.V; inBand = f.dv == S - 1; }
+        if (!inBand) { continue; }
+        let nb = c + t;
+        if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }
+        if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
+        if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
+    }
+    if (kc > 0.0) { b |= 8u; }
+    if (kd > 0.0) { b |= 16u; }
+    return b;
+}
+
+// The sun `rcLit` gives this texel (its own march; -1 unlit, as `RC_SUN` is left).
+fn msSun(h: MsHit, f: RcFace) -> f32 {
+    if (!LIT) { return -1.0; }
+    let ndl = max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0);
+    if (ndl > 0.0 && u.sunK.y > 0.0) { return rcSun(f.pc, h.c + h.n); }
+    return 0.0;
+}
+
+// The listed pixels: their other texels, each taken from a neighbour whose main texel it is
+// (as the core's refine pass reuses its neighbours' centre rays) or else shaded, and the
+// final colour their coverage-weighted mean. Under the cap (RC-LOD), texels are shaded in
+// order of coverage until the pixel has shaded `msCap.x`, and the rest take the nearest
+// coloured texel of their class (LOD-EDGES: material, edge bands, sun) on their face plane,
+// or are shaded where none is.
+@compute @workgroup_size(64)
+fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= refineList.args.w) { return; }
+    let packed = refineList.px[gid.x];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let size = vec2<i32>(rcSize());
+    let d = msPixelRay(p);
+    let g = msGroups(p);
+    var col: array<vec3<f32>, MS_MAX>;
+    var have: array<bool, MS_MAX>;
+    var cls: array<u32, MS_MAX>;
+    var lent = 0u;             // WATER-FAR: the texels the cap borrowed a colour for
+    // FAR-512's counters (`msTally`).
+    var nReused = 0u;
+    var nBorrowed = 0u;
+    var nFallback = 0u;
+    var nShaded = 0u;
+    var nProbes = 0u;
+    var nLost = 0u;
+    for (var i = 0; i < g.known; i++) {
+        have[i] = i == g.best;
+        if (have[i]) {
+            col[i] = textureLoad(centreColour, p, 0).rgb;
+            cls[i] = msKeys[p.y * size.x + p.x].y >> 13u;
+        } else {
+            let q = msNeighbour(p, size, g.keys[i]);
+            if (q.x >= 0) {
+                col[i] = textureLoad(centreColour, q, 0).rgb;
+                cls[i] = msKeys[q.y * size.x + q.x].y >> 13u;
+                have[i] = true;
+                nReused += 1u;
+            }
+        }
+    }
+    // FAR-512: the colours `extraJob` shaded for this pixel's texels within the cap.
+    let jobs = msJobBase[gid.x];
+    var nextJob = 0u;
+    let cap = i32(msCap.x);
+    var capped = false;
+    if (cap > 0 && g.best >= 0) {
+        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+    }
+    var shaded = select(0, 1, g.best >= 0);
+    for (var r = 0; r < g.known; r++) {
+        // The uncoloured texel with the most samples.
+        var j = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (!have[i] && (j < 0 || g.count[i] > g.count[j])) { j = i; }
+        }
+        if (j < 0) { break; }
+        let past = capped && shaded >= cap;
+        if (!past && jobs != 0u) {
+            let o = msJobs.job[jobs - 1u + nextJob];
+            nextJob += 1u;
+            col[j] = bitcast<vec3<f32>>(o.xyz);
+            cls[j] = o.w;
+            have[j] = true;
+            shaded++;
+            continue;
+        }
+        let h = msDecode(textureLoad(visTex, p, g.first[j]));
+        let f = rcFrame(h.c, h.n, h.p);
+        let v = at(h.c.x, h.c.y, h.c.z);
+        if (past) {
+            // The nearest coloured texel of the same class on the same face plane (LOD-EDGES:
+            // the sun's march only once a texel of its material and bands is there).
+            let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+            let classes = msCap.w != 0.0;
+            var want = 0u;
+            if (classes) {
+                var bands = 0u;
+                if (h.kind == KIND_TERRAIN) { bands = msBands(h.c, h.n, f, d); }
+                want = msClassOf(h, v, bands);
+            }
+            var sunKnown = false;
+            var near = -1;
+            var best = 3.0e38;
+            for (var i = 0; i < g.known; i++) {
+                if (!have[i]) { continue; }
+                if (classes && ((cls[i] ^ want) & ~MS_SUN_CLASS) != 0u) { continue; }
+                if (classes && !sunKnown) {
+                    want |= msSunBit(msSun(h, f)) << 11u;
+                    sunKnown = true;
+                    nProbes += 1u;
+                }
+                if (classes && cls[i] != want) { continue; }
+                let o = msDecode(textureLoad(visTex, p, g.first[i]));
+                let other = any(o.n != h.n) || abs(o.p[a] - h.p[a]) > 1e-3;
+                if (other && msCap.z == 0.0) { continue; }
+                let e = o.p - h.p;
+                // Another face's texel only where none on this face is (`z` set): far behind.
+                let dd = dot(e, e) + select(0.0, 1e30, other);
+                if (dd < best) { best = dd; near = i; }
+            }
+            if (near >= 0) {
+                col[j] = col[near];
+                cls[j] = cls[near];
+                have[j] = true;
+                lent |= 1u << u32(j);
+                nBorrowed += 1u;
+                continue;
+            }
+            nFallback += 1u;
+            nLost += select(0u, 1u, sunKnown);
+        }
+        nShaded += 1u;
+        RC_DEPTH = msDepth(h.p);
+        RC_SUN = -1.0;
+        let sh = msShade(h, v, f, d);
+        col[j] = sh.rgb;
+        cls[j] = msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u);
+        have[j] = true;
+        shaded++;
+    }
+    var sum = vec3(0.0);
+    for (var i = 0; i < g.known; i++) {
+        sum += col[i] * f32(g.count[i]);
+    }
+    if (g.sky > 0) {
+        sum += rcSkyDir(d) * f32(g.sky);
+    }
+    let n = f32(max(g.n, 1));
+    textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
+    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(p, size, g, col, lent); }
+    if (msCount.on != 0u) {
+        var stampedOther = 0u;
+        for (var i = 0; i < g.known; i++) {
+            if (i != g.best && ((g.keys[i].y >> 11u) & 3u) == KIND_STAMPED) { stampedOther += 1u; }
+        }
+        msTally(MS_N_OTHER, u32(g.known - select(0, 1, g.best >= 0)));
+        msTally(MS_N_OTHER_STAMPED, stampedOther);
+        msTally(MS_N_REUSED, nReused);
+        msTally(MS_N_CAPPED_PX, select(0u, 1u, capped));
+        msTally(MS_N_BORROWED, nBorrowed);
+        msTally(MS_N_FALLBACK, nFallback);
+        msTally(MS_N_SHADED, nShaded);
+        msTally(MS_N_PROBES, nProbes);
+        msTally(MS_N_PROBES_LOST, nLost);
+        msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+    }
+}
+
+// WATER-FAR: the listed pixel's samples' colours for the water's floors (`msFloors`), where
+// any of its texels lies under water.
+fn msLendFloors(p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
+    let px = u32(p.y) * u32(size.x) + u32(p.x);
+    var wet = false;
+    for (var i = 0; i < g.known; i++) {
+        let h = msDecode(textureLoad(visTex, p, g.first[i]));
+        let o = h.c + h.n;
+        wet = wet || (rcShown(o) && at(o.x, o.y, o.z).g != 0u);
+    }
+    var e = 0u;
+    if (wet) {
+        let n = u32(g.n);
+        let b = atomicAdd(&msFloors.head.count, n);
+        if (b + n <= arrayLength(&msFloors.col)) {
+            for (var s = 0; s < g.n; s++) {
+                let i = g.sampleOf[s];
+                var w = vec4(0u);
+                if (i >= 0) {
+                    w = vec4(bitcast<vec3<u32>>(col[i]), select(1u, 2u, (lent & (1u << u32(i))) != 0u));
+                }
+                msFloors.col[b + u32(s)] = w;
+            }
+            e = b + 1u;
+        }
+    }
+    msFloorAt[px] = e;
+}
+
+// FAR-512: `extra`'s loop up to the cap, its shades listed as jobs instead of made.
+@compute @workgroup_size(64)
+fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= refineList.args.w) { return; }
+    let packed = refineList.px[gid.x];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let size = vec2<i32>(rcSize());
+    let g = msGroups(p);
+    var have: array<bool, MS_MAX>;
+    for (var i = 0; i < g.known; i++) {
+        have[i] = i == g.best || msNeighbour(p, size, g.keys[i]).x >= 0;
+    }
+    let cap = i32(msCap.x);
+    var capped = false;
+    if (cap > 0 && g.best >= 0) {
+        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+    }
+    var shaded = select(0, 1, g.best >= 0);
+    var firsts: array<u32, MS_MAX>;
+    var k = 0u;
+    for (var r = 0; r < g.known; r++) {
+        var j = -1;
+        for (var i = 0; i < g.known; i++) {
+            if (!have[i] && (j < 0 || g.count[i] > g.count[j])) { j = i; }
+        }
+        if (j < 0 || (capped && shaded >= cap)) { break; }
+        firsts[k] = u32(g.first[j]);
+        k++;
+        have[j] = true;
+        shaded++;
+    }
+    var base = 0u;
+    if (k > 0u) {
+        let b = atomicAdd(&msJobs.head.count, k);
+        let grow = (b + k + 63u) / 64u - (b + 63u) / 64u;
+        if (grow > 0u) { atomicAdd(&msJobs.head.groups, grow); }
+        if (b + k <= arrayLength(&msJobs.job)) {
+            for (var q = 0u; q < k; q++) {
+                msJobs.job[b + q].x = (gid.x << 3u) | firsts[q];
+            }
+            base = b + 1u;
+        }
+    }
+    msJobBase[gid.x] = base;
+}
+
+// FAR-512: one listed texel shaded, as `extra`'s loop shades it.
+@compute @workgroup_size(64)
+fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    if (gid.x >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
+    let job = msJobs.job[gid.x].x;
+    let packed = refineList.px[job >> 3u];
+    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let d = msPixelRay(p);
+    let h = msDecode(textureLoad(visTex, p, i32(job & 7u)));
+    let f = rcFrame(h.c, h.n, h.p);
+    let v = at(h.c.x, h.c.y, h.c.z);
+    RC_DEPTH = msDepth(h.p);
+    RC_SUN = -1.0;
+    let sh = msShade(h, v, f, d);
+    msJobs.job[gid.x] = vec4(bitcast<vec3<u32>>(sh.rgb), msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u));
+    if (msCount.on != 0u) {
+        msTally(MS_N_JOBS, 1u);
+        msTally(MS_N_SHADED, 1u);
+        msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+    }
+}
+
+// The motion output: where the centre texel was last frame, from the view depth along the
+// pixel's centre ray (within a sample's offset of the texel's own point).
+@group(2) @binding(9) var depthIn: texture_2d<f32>;
+
+@compute @workgroup_size(8, 8)
+fn motion(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = rcSize();
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let p = vec2<i32>(gid.xy);
+    let px = vec2<f32>(gid.xy) + 0.5;
+    let o = cam.origin.xyz + px.x * cam.originX.xyz + px.y * cam.originY.xyz;
+    let d = normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
+    let depth = textureLoad(depthIn, p, 0).r;
+    var prev: vec4<f32>;
+    if (depth < SKY_DEPTH * 0.5) {
+        prev = cam.prevVP * vec4(o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6)), 1.0);
+    } else {
+        prev = cam.prevVP * vec4(d, 0.0);
+    }
+    var m = vec2(0.0);
+    if (abs(prev.w) > 1e-6) {
+        let ndc = prev.xy / prev.w;
+        let was = vec2((ndc.x * 0.5 + 0.5) * f32(size.x), (0.5 - ndc.y * 0.5) * f32(size.y));
+        m = was - px;
+    }
+    textureStore(outMotion, p, vec4(m, 0.0, 0.0));
+}

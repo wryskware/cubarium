@@ -1,0 +1,1346 @@
+//! RC-LIFE: the animals and plants in the render core (Wrysk, 2026-10-19, roadmap §8 Q9:
+//! carry today's look over). Today's figures and plant pass, rastered from the free camera
+//! over the core's picture, from the same per-animal and per-plant feeds as the walk's
+//! passes ([`VoxelRenderer::set_figures`], the plant list the pack stages):
+//!
+//! - **plants** (`shaders/rcore_plant.wgsl`), when the renderer draws plants as models: a
+//!   visibility layer at the plant pass's own supersample, then a full-screen shade over
+//!   the core's colour that also writes the occluder the animals test against;
+//! - **animals** (`shaders/rcore_figure.wgsl`): every figure's model cubes into two 4x
+//!   multisampled layers (tile A, and a cross-fade's tile B), then a composite over the core's
+//!   colour. Their sun shadows are today's: the walk's figure sun map, which the core's sun
+//!   march reads (`figureShades`), drawn with the walk's frame.
+//!
+//! The ring: each pass draws every lap of the ring the view's rays cross ([`laps`]).
+#![forbid(unsafe_code)]
+
+use anyhow::{Result, anyhow, ensure};
+
+use super::super::Gpu;
+use super::super::shader::{self, Specialization};
+use super::super::voxel::VoxelRenderer;
+use super::CoreView;
+use crate::figures;
+use crate::plants;
+
+/// Samples a pixel of the animals' layers.
+pub const FIG_SAMPLES: u32 = 4;
+/// How far behind the occluder (voxels) an animal's or a plant's fragment still counts: a
+/// body's feet stand on the ground they are level with (`figures::DEPTH_BIAS`).
+pub const BIAS: f32 = figures::DEPTH_BIAS;
+/// The block: the view's (`life_block`, 128 bytes), then RC-LOD's row (`LifeCam::lod`).
+const LIFE_BYTES: u64 = 64 + 5 * 16;
+
+const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
+const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
+const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
+
+/// `rcore.wgsl` for a pass beside the core's: its camera in group 2, its outputs in group 3.
+fn regrouped(plant_pass: bool) -> String {
+    let core = super::strip_imports(include_str!("../../../shaders/rcore.wgsl"))
+        .replace("@group(2)", "@group(9)")
+        .replace("@group(1)", "@group(2)")
+        .replace("@group(9)", "@group(3)");
+    // RC-WATER's functions, which the walk's hooks call (no bindings of their own).
+    let core = format!("{core}\n{}", super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")));
+    if plant_pass {
+        core.replace("const PLANT_PASS = false;", "const PLANT_PASS = true;")
+    } else {
+        core
+    }
+}
+
+/// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block,
+/// `figure.wgsl`, then `rcore_figure.wgsl`.
+pub fn figure_source() -> Result<String> {
+    Ok(format!(
+        "{}\n{}\n{}\n{}\n{}",
+        shader::compose("voxel.wgsl")?,
+        regrouped(false),
+        LIFE,
+        shader::compose("figure.wgsl")?,
+        FIGURE
+    ))
+}
+
+/// The plants' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped, as the plant pass), the shared
+/// block, `plant.wgsl`, then `rcore_plant.wgsl`.
+pub fn plant_source() -> Result<String> {
+    Ok(format!(
+        "{}\n{}\n{}\n{}\n{}",
+        shader::compose("voxel.wgsl")?,
+        regrouped(true),
+        LIFE,
+        shader::compose("plant.wgsl")?,
+        PLANT
+    ))
+}
+
+/// The laps of the ring (`k`: x in `k W .. (k + 1) W`) whose cells the view's rays can meet
+/// within `margin` voxels, for a world `w x h x d`: the mesh raster's own lap law
+/// ([`super::super::mesh_core::laps`], exact over the view's frustum and the world's slab), so
+/// the animals and plants are drawn on every lap the terrain is (RC-LOD). `_size` is kept for
+/// the callers'; the frustum does not depend on it.
+pub fn laps(view: &CoreView, _size: (u32, u32), (w, h, d): (u32, u32, u32), margin: f32) -> std::ops::Range<i32> {
+    super::super::mesh_core::laps(view, [w as f32, h as f32, d as f32], margin)
+}
+
+/// The view's camera block for the passes (`rcore_life.wgsl`'s `LifeCam`).
+fn life_block(view: &CoreView, world_w: u32, size: (u32, u32)) -> Vec<u8> {
+    let m = view.view_proj;
+    let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]];
+    let parallel = m[0][3] == 0.0 && m[1][3] == 0.0 && m[2][3] == 0.0;
+    let reach = view.rays.reach;
+    let (depth_row, eye, ndc) = if parallel {
+        let r2 = row(2).map(|v| v * reach);
+        let d = view.rays.dir;
+        (r2, [d[0], d[1], d[2], 0.0], [0.0, 0.0, 0.0, reach])
+    } else {
+        // clip z = a w + b with w the view depth: a from the largest of w's terms.
+        let (r2, r3) = (row(2), row(3));
+        let i = (0..3).max_by(|&a, &b| r3[a].abs().total_cmp(&r3[b].abs())).unwrap();
+        let a = r2[i] / r3[i];
+        let b = r2[3] - a * r3[3];
+        let e = view.rays.origin;
+        (r3, [e[0], e[1], e[2], 1.0], [1.0, a, b, reach])
+    };
+    let mut out = Vec::with_capacity(LIFE_BYTES as usize);
+    for col in m {
+        for v in col {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for v in depth_row
+        .into_iter()
+        .chain(eye)
+        .chain([world_w as f32, BIAS, size.0 as f32, size.1 as f32])
+        .chain(ndc)
+    {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// The stages the life passes' groups are seen by (FAR-512: the plant shade's split runs two
+/// compute passes over them).
+const STAGES: wgpu::ShaderStages = wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
+
+fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType, multisampled: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: STAGES,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        },
+        count: None,
+    }
+}
+
+fn brick_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: STAGES,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D3,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn surface_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: wgpu::TextureFormat::Rgba32Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+fn layout(gpu: &Gpu, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
+    gpu.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+}
+
+fn group(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, resources: &[(u32, wgpu::BindingResource<'_>)]) -> wgpu::BindGroup {
+    let entries: Vec<_> = resources
+        .iter()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    gpu.bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &entries,
+    })
+}
+
+/// The life passes' camera group (group 2): the core's camera, bricks and sky fan, the life
+/// block, FAR-512's plant counters.
+fn cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: STAGES,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    layout(gpu, "core life camera", &[
+        uniform_entry(0),
+        brick_entry(1),
+        brick_entry(2),
+        uniform_entry(3),
+        super::skycut::layout_entry(STAGES),
+        crate::wgpu_backend::work_count::layout_entry(5, wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE)),
+    ])
+}
+
+fn plant_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    layout(gpu, "plant data", &[storage_entry(0), storage_entry(1)])
+}
+
+/// FAR-512: the plant data (cells, tips) as the split shade's compute passes see it (the
+/// walk's own group is the render passes' alone).
+fn plant_data_compute_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    let entry = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    layout(gpu, "plant data (compute)", &[entry(0), entry(1)])
+}
+
+fn plant_image_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    use wgpu::TextureSampleType as T;
+    let rw = wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
+    vec![
+        texture_entry(16, T::Uint, false),
+        texture_entry(17, T::Float { filterable: false }, false),
+        surface_entry(18),
+        crate::wgpu_backend::work_count::layout_entry(19, rw),
+        crate::wgpu_backend::work_count::layout_entry(20, rw),
+    ]
+}
+
+/// FAR-512: a compute pass of the plant passes' module (the split shade's plan and jobs).
+fn compute_pipeline(
+    gpu: &Gpu,
+    label: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::ComputePipeline {
+    let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size: 64,
+    });
+    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            ..Default::default()
+        },
+        cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+    })
+}
+
+/// FAR-512: the split plant shade's buffers (`rcore_plant.wgsl` `plantJobs`): the head and the
+/// jobs, each pixel's first job, and the head copied out as the job pass's indirect arguments.
+/// Room for a job a pixel (a pixel whose jobs find none lights them in the shade, as before).
+struct PlantJobBuffers {
+    jobs: wgpu::Buffer,
+    base: wgpu::Buffer,
+    args: wgpu::Buffer,
+}
+
+fn plant_jobs(gpu: &Gpu, size: (u32, u32)) -> PlantJobBuffers {
+    let px = (u64::from(size.0) * u64::from(size.1)).max(64);
+    let buffer = |label: &str, bytes: u64, usage: wgpu::BufferUsages| {
+        gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    use wgpu::BufferUsages as U;
+    PlantJobBuffers {
+        jobs: buffer("core plant jobs", 16 + 32 * px, U::STORAGE | U::COPY_SRC | U::COPY_DST),
+        base: buffer("core plant job bases", 4 * px, U::STORAGE | U::COPY_DST),
+        args: buffer("core plant job arguments", 16, U::INDIRECT | U::COPY_DST),
+    }
+}
+
+/// FAR-512: the plant shade pass with its sun traced by the RTX cores against the mesh
+/// path's acceleration structures (`mesh_rtx.wgsl`'s `rcSun`: the march's answer, as the
+/// terrain's hardware sun), its group 3 the plant images and the TLAS (binding 30).
+/// Compiled with the hardware sun's pipelines ([`super::super::mesh_core::rtx::RtxPipelines`]).
+#[derive(Clone)]
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))]
+pub struct PlantHwShade {
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) images_layout: wgpu::BindGroupLayout,
+    /// The split shade's plan and job passes over the same module and layouts.
+    pub(crate) plan: wgpu::ComputePipeline,
+    pub(crate) job: wgpu::ComputePipeline,
+}
+
+/// The binding of the TLAS in the hardware plant shade's group 3.
+const PLANT_TLAS: u32 = 30;
+
+/// The plants' WGSL with the core's `rcSun` renamed `rcSunMarch` and the hardware's sun
+/// (`mesh_rtx.wgsl` up to its probe) after it, its TLAS moved to group 3, binding 30.
+#[cfg(feature = "rtx")]
+pub fn plant_hw_source() -> Result<String> {
+    let plants = plant_source()?;
+    ensure!(plants.matches("fn rcSun(").count() == 1, "the plant source: expected one `fn rcSun(`");
+    let rtx = super::super::mesh_core::rtx::RTX;
+    let sun = rtx.split("// --- the probe").next().unwrap_or(rtx);
+    let tlas = "@group(3) @binding(0) var mrTlas";
+    ensure!(sun.matches(tlas).count() == 1, "mesh_rtx.wgsl: expected `{tlas}`");
+    let sun = sun
+        .replace(tlas, &format!("@group(3) @binding({PLANT_TLAS}) var mrTlas"))
+        .replace("@group(3) @binding(1) var<uniform> mr: MrOpts;", "");
+    Ok(format!("enable wgpu_ray_query;\n{}\n{sun}", plants.replace("fn rcSun(", "fn rcSunMarch(")))
+}
+
+/// Compile [`PlantHwShade`] for worlds of `world_layout` drawn with `spec` (the plant pass's
+/// own switches, PLANT_MODELS set). Blocks for as long as the driver takes.
+#[cfg(feature = "rtx")]
+pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization) -> Result<PlantHwShade> {
+    gpu.validated("core plant shade (hardware sun)", || {
+        let source = plant_hw_source()?;
+        let mut spec = spec;
+        spec.0[10] = true;
+        let constants = module_constants(&source, spec)?;
+        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("core plants (hardware sun)"),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+        });
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let mut entries = plant_image_entries();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: PLANT_TLAS,
+            visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
+            ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
+            count: None,
+        });
+        let images_layout = layout(gpu, "core plant images (hardware sun)", &entries);
+        let (cam, data) = (cam_layout(gpu), plant_data_layout(gpu));
+        let pipeline = render_pipeline(
+            gpu,
+            "core plant shade (hardware sun)",
+            &[Some(world_layout), Some(&data), Some(&cam), Some(&images_layout)],
+            64,
+            (&vertex, "main", &[]),
+            (&module, "rcPlantShade", &constants),
+            &[over(wgpu::TextureFormat::Rgba16Float), plain(wgpu::TextureFormat::R32Float)],
+            false,
+            1,
+        );
+        let compute_data = plant_data_compute_layout(gpu);
+        let layouts = [Some(world_layout), Some(&compute_data), Some(&cam), Some(&images_layout)];
+        let plan = compute_pipeline(gpu, "core plant plan (hardware sun)", &layouts, &module, "rcPlantPlan", &constants);
+        let job = compute_pipeline(gpu, "core plant jobs (hardware sun)", &layouts, &module, "rcPlantJob", &constants);
+        Ok(PlantHwShade { pipeline, images_layout, plan, job })
+    })
+}
+
+/// What [`Life::record`] shades the plants' sun with in hardware: the shade pass, the TLAS and
+/// which structures it is (a new one when the hardware sun's are made afresh).
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))]
+pub(crate) struct PlantHw<'a> {
+    pub shade: &'a PlantHwShade,
+    pub tlas: &'a wgpu::Tlas,
+    pub epoch: u64,
+}
+
+struct Image {
+    view: wgpu::TextureView,
+}
+
+fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    Image {
+        view: texture.create_view(&Default::default()),
+    }
+}
+
+struct Layer {
+    colour: Image,
+    fig: Image,
+    emit: Image,
+    depth: Image,
+}
+
+struct Targets {
+    size: (u32, u32),
+    /// The core targets' generation the groups bind ([`CoreTargets::generation`]).
+    generation: u64,
+    a: Layer,
+    b: Layer,
+    plant_ids: Image,
+    plant_depth: Image,
+    occluder: Image,
+    fig_images: wgpu::BindGroup,
+    fig_images_core: wgpu::BindGroup,
+    comp_images: wgpu::BindGroup,
+    plant_images: Option<wgpu::BindGroup>,
+    plant_jobs: PlantJobBuffers,
+}
+
+/// What the passes draw into and read from: the core's outputs at this size.
+pub(super) struct CoreTargets<'a> {
+    pub colour: &'a wgpu::TextureView,
+    pub depth: &'a wgpu::TextureView,
+    pub surface: &'a wgpu::TextureView,
+    /// Which allocation of the core's targets these are: the groups are rebuilt whenever it
+    /// differs from the one they bind, however many frames the life passes sat out (ASTRA D2).
+    pub generation: u64,
+}
+
+pub(super) struct Life {
+    world_size: (u32, u32, u32),
+    s: u32,
+    rise: u32,
+    base: i32,
+    plant_aa: u32,
+    cord_reach: f32,
+    life_buffer: wgpu::Buffer,
+    cam_group: wgpu::BindGroup,
+    fig_layer: wgpu::RenderPipeline,
+    fig_composite: wgpu::RenderPipeline,
+    fig_images_layout: wgpu::BindGroupLayout,
+    comp_layout: wgpu::BindGroupLayout,
+    fig_data: wgpu::BindGroup,
+    fig_buffers: [wgpu::Buffer; 4],
+    plant: Option<PlantPipelines>,
+    targets: Option<Targets>,
+    /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
+    /// box (one texel a face); 0 shades every texel.
+    plant_lod: f32,
+    /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
+    /// visibility pass's counting build (made when counting first starts), and what the last
+    /// frame drew.
+    counts: crate::wgpu_backend::work_count::WorkCounter,
+    vis_count: Option<wgpu::RenderPipeline>,
+    pub(super) last_draws: LifeDraws,
+    /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0`.
+    hw_images: Option<((u64, u64), wgpu::BindGroup)>,
+    /// Targets made so far (the hardware group's key).
+    serial: u64,
+    /// FAR-512: the plant shade split into its plan, its jobs and itself (on by default).
+    split_shade: bool,
+    /// FAR-512: an animal tile drawn only on the laps where it can be in view (default on).
+    pub(super) cull_figure_laps: bool,
+}
+
+/// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
+/// and breath, a rigged part's bones), when a lap's draws are culled.
+const FIGURE_CULL_MARGIN: f32 = 16.0;
+
+/// FAR-512: what [`Life::record`]'s last frame drew: laps and instances.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LifeDraws {
+    /// The plant cells (instances a lap), the laps they were drawn on, and the instances
+    /// drawn in all (cells x laps).
+    pub plant_cells: u32,
+    pub plant_laps: u32,
+    pub plant_instances: u64,
+    /// The animals: laps, draws and instances (figure parts) drawn in all.
+    pub figure_laps: u32,
+    pub figure_draws: u32,
+    pub figure_instances: u64,
+}
+
+#[derive(Clone)]
+struct PlantPipelines {
+    vis: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    images_layout: wgpu::BindGroupLayout,
+    /// FAR-512: the split shade's plan and job passes.
+    plan: wgpu::ComputePipeline,
+    job: wgpu::ComputePipeline,
+    /// FAR-512: what the visibility pass's counting build is made from.
+    module: wgpu::ShaderModule,
+    constants: Vec<(String, f64)>,
+    vis_layouts: [wgpu::BindGroupLayout; 3],
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct FigurePush {
+    k: [i32; 4],
+    atlas: [f32; 4],
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct PlantPush {
+    geom: [i32; 4],
+    k: [i32; 4],
+    t: [f32; 4],
+    layer: [f32; 4],
+}
+
+fn module_constants(source: &str, spec: Specialization) -> Result<Vec<(String, f64)>> {
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| anyhow!("{}", e.emit_to_string(source)))?;
+    Ok(shader::constants(&module, spec))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pipeline(
+    gpu: &Gpu,
+    label: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    immediate_size: u32,
+    vs: (&wgpu::ShaderModule, &str, &[(&str, f64)]),
+    fs: (&wgpu::ShaderModule, &str, &[(&str, f64)]),
+    targets: &[Option<wgpu::ColorTargetState>],
+    depth: bool,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size,
+    });
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: vs.0,
+            entry_point: Some(vs.1),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: vs.2,
+                ..Default::default()
+            },
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: fs.0,
+            entry_point: Some(fs.1),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: fs.2,
+                ..Default::default()
+            },
+            targets,
+        }),
+        primitive: Default::default(),
+        depth_stencil: depth.then_some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        // The app's own driver cache too, as the core's (WARM-LIFE).
+        cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+    })
+}
+
+fn plain(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
+    Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })
+}
+
+fn over(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
+    Some(wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    })
+}
+
+/// RC-LIFE's pipelines and bind group layouts: everything [`Life::new`] used to compile,
+/// built with the core's ([`super::CorePipelines::build`], WARM-LIFE) so the app's background
+/// build covers them and the first free frame only makes buffers and targets. They depend on
+/// the world layout, the effect switches and whether plants are drawn as models
+/// ([`super::CorePipelines::fits`]). Cheap to clone (wgpu handles).
+#[derive(Clone)]
+pub(super) struct LifePipelines {
+    cam_layout: wgpu::BindGroupLayout,
+    data_layout: wgpu::BindGroupLayout,
+    fig_images_layout: wgpu::BindGroupLayout,
+    comp_layout: wgpu::BindGroupLayout,
+    fig_layer: wgpu::RenderPipeline,
+    fig_composite: wgpu::RenderPipeline,
+    plant: Option<PlantPipelines>,
+}
+
+impl LifePipelines {
+    /// Compile the animals' pipelines, and the plants' when `plant_models` (the renderer
+    /// draws plants as models), for worlds of `world_layout` drawn with `spec`. The plants'
+    /// compile on a thread of their own beside the animals'. Blocks for as long as the
+    /// driver takes; safe on any thread.
+    pub(super) fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, plant_models: bool) -> Result<Self> {
+        use wgpu::TextureFormat as F;
+        use wgpu::TextureSampleType as T;
+        let cam_layout = cam_layout(gpu);
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(shader::Shader::Fullscreen.runtime_source().into()),
+        });
+
+        // The plants, when the renderer draws them as models.
+        let plants = || -> Result<PlantPipelines> {
+            gpu.validated("core plant pipelines", || {
+                let source = plant_source()?;
+                let mut spec = spec;
+                spec.0[10] = true; // PLANT_MODELS: `plantHidden` names the pass's cells
+                let constants = module_constants(&source, spec)?;
+                let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("core plants"),
+                    source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+                });
+                let data_layout = plant_data_layout(gpu);
+                let images_layout = layout(gpu, "core plant images", &plant_image_entries());
+                let vis = render_pipeline(
+                    gpu,
+                    "core plant visibility",
+                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout)],
+                    64,
+                    (&module, "rcPlantVert", &constants),
+                    (&module, "rcPlantVis", &constants),
+                    &[plain(F::Rgba32Uint)],
+                    true,
+                    1,
+                );
+                let shade = render_pipeline(
+                    gpu,
+                    "core plant shade",
+                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
+                    64,
+                    (&vertex, "main", &[]),
+                    (&module, "rcPlantShade", &constants),
+                    &[over(F::Rgba16Float), plain(F::R32Float)],
+                    false,
+                    1,
+                );
+                let compute_data = plant_data_compute_layout(gpu);
+                let layouts = [Some(world_layout), Some(&compute_data), Some(&cam_layout), Some(&images_layout)];
+                let plan = compute_pipeline(gpu, "core plant plan", &layouts, &module, "rcPlantPlan", &constants);
+                let job = compute_pipeline(gpu, "core plant jobs", &layouts, &module, "rcPlantJob", &constants);
+                Ok(PlantPipelines {
+                    vis,
+                    shade,
+                    images_layout,
+                    plan,
+                    job,
+                    module: module.clone(),
+                    constants: constants.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
+                    vis_layouts: [world_layout.clone(), data_layout.clone(), cam_layout.clone()],
+                })
+            })
+        };
+
+        // The animals.
+        let animals = || {
+            gpu.validated("core animal pipelines", || {
+                let source = figure_source()?;
+                let constants = module_constants(&source, spec)?;
+                let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("core animals"),
+                    source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+                });
+                // The figure pass's data layout (`geometry::Figures`), shared through the cache.
+                let data_layout = layout(gpu, "figure data", &(0..5).map(storage_entry).collect::<Vec<_>>());
+                let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false)]);
+                let comp_layout = layout(gpu, "core animal composite", &[
+                    texture_entry(20, T::Float { filterable: false }, true),
+                    texture_entry(21, T::Uint, true),
+                    texture_entry(22, T::Depth, true),
+                    texture_entry(23, T::Float { filterable: false }, true),
+                    texture_entry(24, T::Uint, true),
+                    texture_entry(25, T::Depth, true),
+                    surface_entry(26),
+                    texture_entry(27, T::Float { filterable: false }, true),
+                    texture_entry(28, T::Float { filterable: false }, true),
+                ]);
+                let fig_layer = render_pipeline(
+                    gpu,
+                    "core animal layer",
+                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&fig_images_layout)],
+                    32,
+                    (&module, "rcFigVert", &constants),
+                    (&module, "rcFigFrag", &constants),
+                    &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                    true,
+                    FIG_SAMPLES,
+                );
+                let fig_composite = render_pipeline(
+                    gpu,
+                    "core animal composite",
+                    &[None, Some(&data_layout), Some(&cam_layout), Some(&comp_layout)],
+                    32,
+                    (&vertex, "main", &[]),
+                    (&module, "rcFigComposite", &constants),
+                    &[over(F::Rgba16Float)],
+                    false,
+                    1,
+                );
+                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite))
+            })
+        };
+
+        // Error scopes are per thread, so each side validates on its own.
+        let (animals, plant) = std::thread::scope(|s| {
+            let plant = plant_models.then(|| {
+                std::thread::Builder::new()
+                    .name("cubarium-core-plants".into())
+                    .spawn_scoped(s, plants)
+            });
+            let animals = animals();
+            let plant = match plant {
+                None => Ok(None),
+                Some(Ok(t)) => t.join().map_err(|_| anyhow!("the core plant compile panicked")).and_then(|r| r.map(Some)),
+                // No thread to spare: compile them here.
+                Some(Err(_)) => plants().map(Some),
+            };
+            (animals, plant)
+        });
+        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite) = animals?;
+        let plant = plant?;
+        Ok(Self {
+            cam_layout,
+            data_layout,
+            fig_images_layout,
+            comp_layout,
+            fig_layer,
+            fig_composite,
+            plant,
+        })
+    }
+
+    /// Whether these draw the plants (built for a renderer that draws plants as models).
+    pub(super) fn plant_models(&self) -> bool {
+        self.plant.is_some()
+    }
+}
+
+impl Life {
+    /// The passes for `renderer`'s world, over the core's camera block and bricks, with
+    /// `pipes` compiled ahead ([`LifePipelines::build`]): only buffers and bind groups here.
+    pub(super) fn new(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        pipes: &LifePipelines,
+        core_cam: &wgpu::Buffer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &super::skycut::SkyCut,
+    ) -> Result<Self> {
+        let p = renderer.params();
+        let (_, figure_pass, plant_pass) = renderer.life_inputs();
+        ensure!(
+            pipes.plant_models() == plant_pass.is_some(),
+            "these life pipelines were built for a renderer that {} plants as models",
+            if pipes.plant_models() { "draws" } else { "does not draw" }
+        );
+        let counts = crate::wgpu_backend::work_count::WorkCounter::new(gpu, "plant work counters");
+        let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core life camera"),
+            size: LIFE_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cam_group = group(gpu, "core life camera", &pipes.cam_layout, &[
+            (0, core_cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(bricks.0)),
+            (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (3, life_buffer.as_entire_binding()),
+            (super::skycut::BINDING, sky_cut.binding()),
+            (5, counts.binding()),
+        ]);
+        let sizes = [
+            figures::MAX_TILES * 144,
+            figures::MAX_FIGS * 48,
+            figures::MAX_PALETTE * 32,
+            figures::MAX_BONES * 48,
+        ];
+        let fig_buffers = sizes.map(|size| {
+            gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("core animal data"),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let fig_data = group(gpu, "core animal data", &pipes.data_layout, &[
+            (0, figure_pass.models_buffer().as_entire_binding()),
+            (1, fig_buffers[0].as_entire_binding()),
+            (2, fig_buffers[1].as_entire_binding()),
+            (3, fig_buffers[2].as_entire_binding()),
+            (4, fig_buffers[3].as_entire_binding()),
+        ]);
+        let plant_aa = plant_pass.map_or(1, |pl| pl.motion().supersample.clamp(1, plants::MAX_SUPERSAMPLE));
+        gpu.check_alive()?;
+        Ok(Self {
+            world_size: (p.width, p.height, p.depth),
+            s: p.s,
+            rise: p.rise,
+            base: p.base,
+            plant_aa,
+            cord_reach: p.drape_cords.reach(p.s),
+            life_buffer,
+            cam_group,
+            fig_layer: pipes.fig_layer.clone(),
+            fig_composite: pipes.fig_composite.clone(),
+            fig_images_layout: pipes.fig_images_layout.clone(),
+            comp_layout: pipes.comp_layout.clone(),
+            fig_data,
+            fig_buffers,
+            plant: pipes.plant.clone(),
+            targets: None,
+            plant_lod: 0.0,
+            counts,
+            vis_count: None,
+            last_draws: LifeDraws::default(),
+            hw_images: None,
+            serial: 0,
+            split_shade: true,
+            cull_figure_laps: true,
+        })
+    }
+
+    /// Whether the plant pass draws (the core's walk then leaves the dry plant cells out).
+    pub(super) fn draws_plants(&self) -> bool {
+        self.plant.is_some()
+    }
+
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), core: &CoreTargets<'_>) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.generation == core.generation) {
+            return;
+        }
+        use wgpu::TextureFormat as F;
+        let layer = |name: &str| Layer {
+            colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
+            fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
+            emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
+            depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
+        };
+        let (a, b) = (layer("A"), layer("B"));
+        self.serial += 1;
+        let aa = self.plant_aa;
+        let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
+        let plant_ids = image(gpu, "core plant ids", psize, F::Rgba32Uint, 1);
+        let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
+        let occluder = image(gpu, "core occluder", size, F::R32Float, 1);
+        let tv = wgpu::BindingResource::TextureView;
+        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
+        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
+        let comp_images = group(gpu, "core animal composite", &self.comp_layout, &[
+            (20, tv(&a.colour.view)),
+            (21, tv(&a.fig.view)),
+            (22, tv(&a.depth.view)),
+            (23, tv(&b.colour.view)),
+            (24, tv(&b.fig.view)),
+            (25, tv(&b.depth.view)),
+            (26, tv(core.surface)),
+            (27, tv(&a.emit.view)),
+            (28, tv(&b.emit.view)),
+        ]);
+        let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) });
+        let plant_images = self.plant.as_ref().map(|pl| {
+            group(gpu, "core plant images", &pl.images_layout, &[
+                (16, tv(&plant_ids.view)),
+                (17, tv(core.depth)),
+                (18, tv(core.surface)),
+                (19, plant_jobs.jobs.as_entire_binding()),
+                (20, plant_jobs.base.as_entire_binding()),
+            ])
+        });
+        self.targets = Some(Targets {
+            size,
+            generation: core.generation,
+            a,
+            b,
+            plant_ids,
+            plant_depth,
+            occluder,
+            fig_images,
+            fig_images_core,
+            comp_images,
+            plant_images,
+            plant_jobs,
+        });
+    }
+
+    /// FAR-512: count the plant passes' work from the next frame (a debug switch; the
+    /// visibility pass then draws with its counting build, the same samples).
+    pub(super) fn set_counting(&mut self, gpu: &Gpu, on: bool) {
+        self.counts.set(gpu, on);
+        if on && self.vis_count.is_none() {
+            if let Some(pl) = &self.plant {
+                let constants: Vec<(&str, f64)> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let [w, d, c] = &pl.vis_layouts;
+                self.vis_count = Some(render_pipeline(
+                    gpu,
+                    "core plant visibility (counting)",
+                    &[Some(w), Some(d), Some(c)],
+                    64,
+                    (&pl.module, "rcPlantVert", &constants),
+                    (&pl.module, "rcPlantVisCount", &constants),
+                    &[plain(wgpu::TextureFormat::Rgba32Uint)],
+                    true,
+                    1,
+                ));
+            }
+        }
+    }
+
+    /// FAR-512: the last frame's plant counters (`rcore_plant.wgsl`'s `PL_N_*`), with counting
+    /// on; waits on the GPU.
+    pub(super) fn work_counts(&self, gpu: &Gpu) -> Result<[u32; crate::wgpu_backend::work_count::WorkCounter::SLOTS]> {
+        self.counts.read(gpu)
+    }
+
+    /// FAR-512: split the plant shade (its texels lit a texel a thread first: the same
+    /// picture) or not (one pass, as before).
+    pub(super) fn set_split_shade(&mut self, on: bool) {
+        self.split_shade = on;
+    }
+
+    /// RC-LOD: plant cells under `under_px` pixels a texel are shaded as one box (0: off).
+    pub(super) fn set_plant_lod(&mut self, under_px: f32) {
+        self.plant_lod = under_px;
+    }
+
+    /// Record the plants, then the animals, over the core's colour; `mark(encoder, 2)` after
+    /// the plants' visibility (FAR-512), `mark(encoder, 0)` after the plants and
+    /// `mark(encoder, 1)` after the animals.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        world: &wgpu::BindGroup,
+        view: &CoreView,
+        size: (u32, u32),
+        core: CoreTargets<'_>,
+        hw: Option<PlantHw<'_>>,
+        mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
+    ) {
+        self.ensure_targets(gpu, size, &core);
+        // FAR-512: the hardware plant shade's group, made again for new structures or targets.
+        if let Some(h) = &hw
+            && self.hw_images.as_ref().is_none_or(|(k, _)| *k != (h.epoch, self.serial))
+        {
+            let t = self.targets.as_ref().unwrap();
+            let tv = wgpu::BindingResource::TextureView;
+            let g = group(gpu, "core plant images (hardware sun)", &h.shade.images_layout, &[
+                (16, tv(&t.plant_ids.view)),
+                (17, tv(core.depth)),
+                (18, tv(core.surface)),
+                (19, t.plant_jobs.jobs.as_entire_binding()),
+                (20, t.plant_jobs.base.as_entire_binding()),
+                (PLANT_TLAS, h.tlas.as_binding()),
+            ]);
+            self.hw_images = Some(((h.epoch, self.serial), g));
+        }
+        let (w, _, d) = self.world_size;
+        gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
+        let lod: Vec<u8> = [self.plant_lod, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
+        let t = self.targets.as_ref().unwrap();
+        let (frame, _, plant_pass) = renderer.life_inputs();
+        self.counts.begin(gpu);
+        let mut drew = LifeDraws::default();
+
+        // The plants.
+        let mut occluded = false;
+        if let (Some(pl), Some(plants_in)) = (&self.plant, plant_pass) {
+            let inputs = plants_in.core_inputs();
+            let n = inputs.map_or(0, |i| i.1);
+            let laps = laps(view, size, self.world_size, 8.0 + 2.0 * self.cord_reach);
+            let push = |lap: i32| PlantPush {
+                geom: [self.s as i32, self.rise as i32, self.base, w as i32],
+                k: [n as i32, self.plant_aa as i32, lap, d as i32],
+                t: [
+                    inputs.map_or(0.0, |i| i.3),
+                    inputs.map_or(0.0, |i| i.4),
+                    BIAS,
+                    self.cord_reach,
+                ],
+                layer: [
+                    (size.0 * self.plant_aa) as f32,
+                    (size.1 * self.plant_aa) as f32,
+                    size.0 as f32,
+                    size.1 as f32,
+                ],
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core plant visibility"),
+                    color_attachments: &[Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT)))],
+                    depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
+                    ..Default::default()
+                });
+                if let Some((data, n, ..)) = inputs.filter(|i| i.1 > 0) {
+                    let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
+                    pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                    drew.plant_cells = n;
+                    drew.plant_laps = laps.len() as u32;
+                    drew.plant_instances = u64::from(n) * laps.len() as u64;
+                    pass.set_bind_group(0, world, &[0]);
+                    pass.set_bind_group(1, data, &[]);
+                    pass.set_bind_group(2, &self.cam_group, &[]);
+                    for lap in laps.clone() {
+                        pass.set_immediates(0, bytemuck::bytes_of(&push(lap)));
+                        pass.draw(0..36, 0..n);
+                    }
+                }
+            }
+            mark(encoder, 2);
+            if let Some((data, ..)) = inputs {
+                // FAR-512: the shade's texels lit a texel a thread first (or, split off, in it).
+                let (images, plan, job) = match (&hw, &self.hw_images) {
+                    (Some(h), Some((_, g))) => (g, &h.shade.plan, &h.shade.job),
+                    _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.job),
+                };
+                let jobs = &t.plant_jobs;
+                let compute_data = plants_in.core_buffers().map(|(cells, tips)| {
+                    group(gpu, "plant data (compute)", &plant_data_compute_layout(gpu), &[
+                        (0, cells.as_entire_binding()),
+                        (1, tips.as_entire_binding()),
+                    ])
+                });
+                if let (true, Some(compute_data)) = (self.split_shade, &compute_data) {
+                    gpu.queue.write_buffer(&jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+                    {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("core plant plan"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(plan);
+                        pass.set_immediates(0, bytemuck::bytes_of(&push(0)));
+                        pass.set_bind_group(0, world, &[0]);
+                        pass.set_bind_group(1, compute_data, &[]);
+                        pass.set_bind_group(2, &self.cam_group, &[]);
+                        pass.set_bind_group(3, images, &[]);
+                        pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                    }
+                    encoder.copy_buffer_to_buffer(&jobs.jobs, 0, &jobs.args, 0, 16);
+                    {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("core plant jobs"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(job);
+                        pass.set_immediates(0, bytemuck::bytes_of(&push(0)));
+                        pass.set_bind_group(0, world, &[0]);
+                        pass.set_bind_group(1, compute_data, &[]);
+                        pass.set_bind_group(2, &self.cam_group, &[]);
+                        pass.set_bind_group(3, images, &[]);
+                        pass.dispatch_workgroups_indirect(&jobs.args, 0);
+                    }
+                } else {
+                    encoder.clear_buffer(&jobs.base, 0, None);
+                }
+                occluded = true;
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core plant shade"),
+                    color_attachments: &[
+                        Some(attachment(core.colour, None)),
+                        Some(attachment(&t.occluder.view, None)),
+                    ],
+                    ..Default::default()
+                });
+                match (&hw, &self.hw_images) {
+                    (Some(h), Some((_, g))) => {
+                        pass.set_pipeline(&h.shade.pipeline);
+                        pass.set_bind_group(3, g, &[]);
+                    }
+                    _ => {
+                        pass.set_pipeline(&pl.shade);
+                        pass.set_bind_group(3, t.plant_images.as_ref().unwrap(), &[]);
+                    }
+                }
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, data, &[]);
+                pass.set_bind_group(2, &self.cam_group, &[]);
+                pass.set_immediates(0, bytemuck::bytes_of(&push(0)));
+                pass.draw(0..3, 0..1);
+            }
+        } else {
+            mark(encoder, 2);
+        }
+        mark(encoder, 0);
+
+        // The animals.
+        let packed = figures::pack_core(frame, self.s);
+        if !packed.figs.is_empty() {
+            for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
+                if !bytes.is_empty() {
+                    gpu.queue.write_buffer(buffer, 0, bytes);
+                }
+            }
+            let has_b = packed.core_has_b();
+            let laps = laps(view, size, self.world_size, 48.0);
+            for (layer, b) in [(&t.a, false), (&t.b, true)] {
+                if b && !has_b {
+                    continue;
+                }
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if b { "core animals B" } else { "core animals A" }),
+                    color_attachments: &[
+                        Some(attachment(&layer.colour.view, Some(wgpu::Color::TRANSPARENT))),
+                        Some(attachment(&layer.fig.view, Some(wgpu::Color::TRANSPARENT))),
+                        Some(attachment(&layer.emit.view, Some(wgpu::Color::TRANSPARENT))),
+                    ],
+                    depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.fig_layer);
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, &self.fig_data, &[]);
+                pass.set_bind_group(2, &self.cam_group, &[]);
+                pass.set_bind_group(3, if occluded { &t.fig_images } else { &t.fig_images_core }, &[]);
+                drew.figure_laps = laps.len() as u32;
+                for (tile, first, count, fig, is_b) in packed.core_draws() {
+                    if is_b != b || count == 0 {
+                        continue;
+                    }
+                    // FAR-512: only the laps the tile's cells can reach in view (its anchor on
+                    // the lap, out to its reach and a margin for the pose and bones).
+                    let (pos, reach) = packed.reach.get(tile as usize).copied().unwrap_or(([0.0; 3], f32::INFINITY));
+                    let wf = w as f32;
+                    let x0 = pos[0] - wf * (pos[0] / wf).floor();
+                    let r = reach + FIGURE_CULL_MARGIN;
+                    for lap in laps.clone() {
+                        if r.is_finite() && self.cull_figure_laps {
+                            let x = x0 + lap as f32 * wf;
+                            let (lo, hi) = ([x - r, pos[1] - r, pos[2] - r], [x + r, pos[1] + r, pos[2] + r]);
+                            if !crate::wgpu_backend::mesh_core::in_view(&view.view_proj, lo, hi) {
+                                continue;
+                            }
+                        }
+                        drew.figure_draws += 1;
+                        drew.figure_instances += u64::from(count);
+                        let push = FigurePush {
+                            k: [tile as i32, fig as i32, lap, 0],
+                            atlas: [0.0; 4],
+                        };
+                        pass.set_immediates(0, bytemuck::bytes_of(&push));
+                        pass.draw(0..36, first..first + count);
+                    }
+                }
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("core animal composite"),
+                color_attachments: &[Some(attachment(core.colour, None))],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.fig_composite);
+            pass.set_bind_group(1, &self.fig_data, &[]);
+            pass.set_bind_group(2, &self.cam_group, &[]);
+            pass.set_bind_group(3, &t.comp_images, &[]);
+            let push = FigurePush {
+                k: [i32::from(has_b), 0, 0, 0],
+                atlas: [0.0; 4],
+            };
+            pass.set_immediates(0, bytemuck::bytes_of(&push));
+            pass.draw(0..3, 0..1);
+        }
+        mark(encoder, 1);
+        self.counts.finish(encoder);
+        self.last_draws = drew;
+    }
+}
+
+fn attachment(view: &wgpu::TextureView, clear: Option<wgpu::Color>) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}
+
+fn depth_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::camera::CoreCamera;
+    use super::*;
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    /// FAR-512: the plant passes with the hardware's sun (the shade, its split's plan and jobs).
+    #[cfg(feature = "rtx")]
+    #[test]
+    fn the_hardware_sun_plant_shader_validates() {
+        validate(&plant_hw_source().unwrap());
+    }
+
+    #[test]
+    fn the_life_shaders_validate() {
+        validate(&figure_source().unwrap());
+        validate(&plant_source().unwrap());
+    }
+
+    const SIZE: (u32, u32) = (1920, 1080);
+    const WORLD: (u32, u32, u32) = (640, 128, 96);
+
+    #[test]
+    fn a_close_view_sees_one_lap_and_a_view_at_the_seam_two() {
+        let mid = CoreCamera::perspective([320.0, 40.0, 48.0], 0.0, 40.0, 35.0, 60.0).view(SIZE);
+        assert_eq!(laps(&mid, SIZE, WORLD, 8.0), 0..1);
+        let seam = CoreCamera::perspective([2.0, 40.0, 48.0], 0.0, 40.0, 35.0, 60.0).view(SIZE);
+        assert_eq!(laps(&seam, SIZE, WORLD, 8.0), -1..1);
+    }
+
+    #[test]
+    fn a_view_down_the_ring_sees_every_lap_its_rays_reach() {
+        // Looking along +x, low, from the first lap: the rays run on round the ring.
+        let along = CoreCamera::perspective([320.0, 40.0, 48.0], 90.0, 10.0, 35.0, 200.0).view(SIZE);
+        let r = laps(&along, SIZE, WORLD, 8.0);
+        assert!(r.start <= 0 && r.end >= 2, "{r:?}");
+        // A view that misses the world sees none.
+        let sky = CoreCamera::perspective([320.0, 400.0, 48.0], 0.0, 5.0, 10.0, 10.0).view(SIZE);
+        assert!(laps(&sky, SIZE, WORLD, 0.0).is_empty());
+    }
+
+    #[test]
+    fn the_life_block_measures_the_cores_view_depth() {
+        // The block's depth row and its clip-depth inverse give the core's view depth: along
+        // the forward axis from the eye (perspective) or along the ray from its origin plane.
+        let cams = [
+            CoreCamera::perspective([300.0, 40.0, 50.0], 30.0, 35.0, 35.0, 120.0),
+            CoreCamera::orthographic([300.0, 40.0, 50.0], 200.0, 50.0, 90.0),
+        ];
+        for cam in cams {
+            let view = cam.view(SIZE);
+            let b = life_block(&view, 640, SIZE);
+            let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+            let row = [f(16), f(17), f(18), f(19)];
+            let ndc = [f(28), f(29), f(30), f(31)];
+            let p = [310.0f32, 30.0, 45.0];
+            let q = view.project(p, SIZE).unwrap();
+            let (o, d) = view.rays.at([q[0], q[1]]);
+            let t = (0..3).map(|i| (p[i] - o[i]) * d[i]).sum::<f32>();
+            let want = t * (0..3).map(|i| d[i] * view.forward[i]).sum::<f32>();
+            let got = row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+            assert!((got - want).abs() < 1e-2 * want.abs().max(1.0), "{got} vs {want}");
+            let lin = if ndc[0] > 0.5 { ndc[2] / (q[2] - ndc[1]) } else { q[2] * ndc[3] };
+            assert!((lin - want).abs() < 2e-2 * want.abs().max(1.0), "{lin} vs {want}");
+        }
+    }
+
+    /// LIFE-TESTS: the depth row and the clip-depth inverse give the core's view depth (`t`
+    /// along the unit ray times the ray's share of the forward axis, as `rcore.wgsl` writes
+    /// it) for views from every side, level to straight down, both projections, at points
+    /// over the picture and near to far along each ray. (A view looking straight down or
+    /// along an axis has forward terms that are zero: dividing by the wrong one is caught.)
+    #[test]
+    fn the_life_block_measures_view_depth_from_every_side() {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut checked = 0;
+        for yaw in [0.0f32, 33.0, 90.0, 180.0, 270.0] {
+            for pitch in [5.0f32, 45.0, 90.0] {
+                for cam in [
+                    CoreCamera::perspective([300.0, 40.0, 50.0], yaw, pitch, 35.0, 120.0),
+                    CoreCamera::orthographic([300.0, 40.0, 50.0], yaw, pitch, 200.0),
+                ] {
+                    let view = cam.view(SIZE);
+                    let b = life_block(&view, 640, SIZE);
+                    let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+                    let (row, ndc) = ([f(16), f(17), f(18), f(19)], [f(28), f(29), f(30), f(31)]);
+                    for (qx, qy) in [(0.05f32, 0.05f32), (0.5, 0.5), (0.95, 0.3), (0.2, 0.9)] {
+                        let (o, d) = view.rays.at([qx * SIZE.0 as f32, qy * SIZE.1 as f32]);
+                        for t in [5.0f32, 60.0, 400.0] {
+                            let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+                            let want = t * dot(d, view.forward);
+                            let at = format!("yaw {yaw} pitch {pitch} at ({qx}, {qy}) t {t}");
+                            let got = dot([row[0], row[1], row[2]], p) + row[3];
+                            assert!((got - want).abs() < 1e-2 + 1e-4 * want.abs(), "{at}: depth row gives {got}, want {want}");
+                            let z = view.project(p, SIZE).expect("in front")[2];
+                            let lin = if ndc[0] > 0.5 { ndc[2] / (z - ndc[1]) } else { z * ndc[3] };
+                            assert!((lin - want).abs() < 1e-2 + 2e-3 * want.abs(), "{at}: clip depth {z} gives {lin}, want {want}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 5 * 3 * 2 * 4 * 3);
+    }
+}

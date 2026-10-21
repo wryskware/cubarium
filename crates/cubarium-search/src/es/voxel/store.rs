@@ -581,6 +581,11 @@ mod tests {
                 err.contains("wrong-H.json") && err.contains(founder.name()) && err.contains("H="),
                 "{err}"
             );
+            // COLONY C1: the colony's observation is its own (colony plan §5): it has no
+            // contract-v2 prefix to refuse.
+            if founder == Founder::Colony {
+                continue;
+            }
             let mut old = file;
             old.theta = vec![0.; cubarium_voxel_fauna::gru32_parameter_count(m.tail_offset(), 3)];
             let err = old.validate_named("v2.json").expect_err("old layout");

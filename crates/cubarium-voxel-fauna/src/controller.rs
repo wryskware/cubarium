@@ -64,6 +64,16 @@ pub struct BodyActions {
     pub lure: f64,
     /// Signed vertical flight effort.
     pub lift: f64,
+    /// **The colony's focus** (COLONY C1, colony plan §5): under `forage`, the share of its
+    /// effort on its subject host; 0 is the model's Holling spread. Read by C2's take.
+    #[serde(default)]
+    pub focus: f64,
+    /// **The colony's defence** strength under `defend` (colony plan §6). Read by C4.
+    #[serde(default)]
+    pub defend: f64,
+    /// **The colony's release** of its swarm pool under `bud` (colony plan §4). Read by C3.
+    #[serde(default)]
+    pub release: f64,
 }
 
 /// Everything one response resolves to under a manifest ([`resolve`]): the three local
@@ -317,6 +327,9 @@ pub fn resolve(response: Response, manifest: &Manifest) -> Resolved {
         "retract_effort" => out.body.retract = v,
         "lure_effort" => out.body.lure = v,
         "lift_effort" => out.body.lift = v,
+        "focus_effort" => out.body.focus = v,
+        "defend_effort" => out.body.defend = v,
+        "release_effort" => out.body.release = v,
         other => panic!("manifest action {other} has no slot in the response"),
     };
     let band = |v: f64, t: Transfer| match t {
@@ -339,6 +352,9 @@ pub fn resolve(response: Response, manifest: &Manifest) -> Resolved {
                     "retract_effort" => b.retract,
                     "lure_effort" => b.lure,
                     "lift_effort" => b.lift,
+                    "focus_effort" => b.focus,
+                    "defend_effort" => b.defend,
+                    "release_effort" => b.release,
                     other => panic!("manifest action {other} has no bounded response slot"),
                 };
                 // Plain bounded actions historically leave body slots entirely zero.
@@ -441,26 +457,50 @@ impl FounderControllers {
             .is_ok_and(|at| self.entries[at].1.taste_only())
     }
 
-    /// Each of `ids`' controllers, mutably and at once (`None` for a body without one),
-    /// in `ids`' order: the controller stage drives them side by side. `ids` are distinct.
-    pub(crate) fn slots_mut(&mut self, ids: &[u64]) -> Vec<Option<&mut Box<dyn Controller>>> {
-        let mut want: Vec<(usize, usize)> = ids
-            .iter()
-            .enumerate()
-            .filter_map(|(k, id)| {
-                self.entries.binary_search_by_key(id, |e| e.0).ok().map(|at| (at, k))
-            })
-            .collect();
-        want.sort_unstable();
-        let mut slots: Vec<Option<&mut Box<dyn Controller>>> = ids.iter().map(|_| None).collect();
-        let mut next = want.into_iter().peekable();
-        for (at, entry) in self.entries.iter_mut().enumerate() {
-            if next.peek().is_some_and(|&(w, _)| w == at) {
-                let (_, k) = next.next().expect("peeked");
-                slots[k] = Some(&mut entry.1);
+    /// ECS-S3: the controllers of `ids` (id order, distinct) taken out, `(id, controller)` in id
+    /// order; the rest stay. The controller stage lends them to their bodies' `Brain`
+    /// ([`crate::ecs::Bodies::minds_in`]).
+    pub(crate) fn lend(&mut self, ids: &[u64]) -> Vec<(u64, Box<dyn Controller>)> {
+        debug_assert!(ids.windows(2).all(|w| w[0] < w[1]), "lent ids out of id order");
+        let here = std::mem::take(&mut self.entries);
+        let mut lent = Vec::with_capacity(ids.len().min(here.len()));
+        self.entries.reserve(here.len());
+        let mut want = ids.iter().copied().peekable();
+        for (id, mind) in here {
+            while want.peek().is_some_and(|&w| w < id) {
+                want.next();
+            }
+            if want.peek() == Some(&id) {
+                lent.push((id, mind));
+            } else {
+                self.entries.push((id, mind));
             }
         }
-        slots
+        lent
+    }
+
+    /// ECS-S3: the minds back from their bodies (`back`, id order, distinct), merged into the
+    /// table in id order ([`crate::ecs::Bodies::minds_out`]). A body that already has an entry
+    /// keeps it, and its returning mind is dropped.
+    pub(crate) fn merge_back(&mut self, back: Vec<(u64, Box<dyn Controller>)>) {
+        if self.entries.is_empty() {
+            self.entries = back;
+            return;
+        }
+        let here = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(here.len() + back.len());
+        let mut here = here.into_iter().peekable();
+        for (id, mind) in back {
+            while here.peek().is_some_and(|e| e.0 < id) {
+                merged.push(here.next().expect("peeked"));
+            }
+            if here.peek().is_some_and(|e| e.0 == id) {
+                continue;
+            }
+            merged.push((id, mind));
+        }
+        merged.extend(here);
+        self.entries = merged;
     }
 
     /// Whether a body's controller reads its v3 blocks ([`Controller::reads_tail`]); false
@@ -798,7 +838,86 @@ pub fn heuristic(founder: Founder, teachers: TeacherConfig) -> Box<dyn Controlle
         // R3: the chorister's pack hunter — the lanternjaw's ambush without a lure, under
         // the step's scripted pack tactic (`crate::pack`).
         Founder::Chorister => Box::new(PackHunter::with_config(teachers)),
+        // COLONY C5: the colony's keeper (colony plan §5).
+        Founder::Colony => Box::new(ColonyKeeper::with_config(teachers)),
     }
+}
+
+/// **The colony's heuristic** (colony plan §5, `ColonyKeeper`, COLONY C5). It reads only its
+/// observation ([`Manifest::colony`]):
+/// - **bud** when the swarm pool holds a bud (`SelfColony.pool_found` full) and a bud target
+///   is in range (`BudTarget.valid`): the release;
+/// - else **defend** when the home crown is stripped (`Home.stripped`, under `deter_below`)
+///   and a browser bit it in the last sample (`Home.browsers_biting`): full defence;
+/// - else **forage** with no subject: the model's Holling spread (no focus).
+///
+/// Its [`Controller::decide`] answers the proposal (one-hot, no subject) so the colony phase
+/// ([`crate::colony::step`]) writes `intent.proposal` and `proposal_subject` at every sample
+/// and holds it through the colony-scale hold; the action of the intent held then acts. The
+/// shared controller stage never drives it: an anchored body never enters it.
+#[derive(Clone, Debug)]
+pub struct ColonyKeeper {
+    pub teachers: TeacherConfig,
+    /// Offsets of the channels it reads, from the colony's manifest.
+    pool_found: usize,
+    stripped: usize,
+    biting: usize,
+    bud_valid: usize,
+}
+
+impl ColonyKeeper {
+    pub fn with_config(teachers: TeacherConfig) -> ColonyKeeper {
+        let m = Founder::Colony.manifest();
+        let at = |module: &str, channel: &str| {
+            let md = m.modules.iter().find(|x| x.name == module).unwrap_or_else(|| panic!("the colony's {module} module"));
+            md.offset + md.channels.iter().position(|c| *c == channel).unwrap_or_else(|| panic!("{module}.{channel}"))
+        };
+        ColonyKeeper {
+            teachers,
+            pool_found: at("SelfColony", "pool_found"),
+            stripped: at("Home", "stripped"),
+            biting: at("Home", "browsers_biting"),
+            bud_valid: at("BudTarget", "valid"),
+        }
+    }
+
+    /// The intent it proposes (by name) and the body actions that go with it.
+    fn answer(&self, o: &[f64]) -> (&'static str, BodyActions) {
+        let ch = |k: usize| o.get(k).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+        if ch(self.pool_found) >= 1.0 && ch(self.bud_valid) > 0.5 {
+            ("bud", BodyActions { release: 1.0, ..BodyActions::default() })
+        } else if ch(self.stripped) > 0.5 && ch(self.biting) > 0.0 {
+            ("defend", BodyActions { defend: 1.0, ..BodyActions::default() })
+        } else {
+            ("forage", BodyActions::default())
+        }
+    }
+}
+
+impl Controller for ColonyKeeper {
+    fn reads_tail(&self) -> bool {
+        false
+    }
+
+    fn layer(&self) -> Layer {
+        Layer::Heuristic
+    }
+
+    fn drive(&mut self, observation: &[f64]) -> Response {
+        Response::Body(Actions::REST, self.answer(observation).1)
+    }
+
+    fn decide(&mut self, observation: &[f64], input: &DecisionInput<'_>) -> (Response, Option<Decision>) {
+        let (name, body) = self.answer(observation);
+        let menu = crate::intent::menu_of(Founder::Colony);
+        let k = menu.index(name).expect("the colony's menu");
+        let mut proposal = [0.0; crate::intent::MAX_MENU];
+        proposal[k] = 1.0;
+        let _ = input;
+        (Response::Body(Actions::REST, body), Some(Decision { intent: k, subject: None, proposal, ..Decision::default() }))
+    }
+
+    fn reset(&mut self) {}
 }
 
 /// Observation-only **blind foraging** heuristic: go up the litter cue's response and
@@ -1900,7 +2019,10 @@ mod tests {
     fn absent_body_logits_are_refused_instead_of_resolving_to_half_effort() {
         use super::*;
         for founder in Founder::ALL {
-            let got = resolve(Response::logits(&[0.0, 0.0, 0.0]), &founder.manifest());
+            // COLONY C1: the colony has no walker's three; all three of its actions are body
+            // actions, so with only the walkers' logits given it is given none.
+            let walkers: &[f64] = if founder == Founder::Colony { &[] } else { &[0.0, 0.0, 0.0] };
+            let got = resolve(Response::logits(walkers), &founder.manifest());
             assert_eq!(got.body, BodyActions::default(), "{founder:?}");
             assert_eq!(got.option, None);
         }

@@ -90,7 +90,8 @@ pub enum Phase {
     FaunaWindows,
     /// Inside `FaunaSense`: the due bodies' observations and their controllers' answers.
     FaunaObserve,
-    /// Inside `FaunaSense`: the reflexes and holding the actions, serially.
+    /// Inside `FaunaSense`: the reflexes and holding the actions (FAUNA-PAR: decided on the
+    /// pool, applied in body order, the bailed bodies decided serially after).
     FaunaReflex,
     /// Inside `FaunaWindows`: the stand discs and pool tops read once for the stage.
     FaunaWindowRead,
@@ -109,10 +110,18 @@ pub enum Phase {
     FaunaCone,
     /// Inside `FaunaCone`: a fruit cone's judgement of a hit (`fruit_at_hit`).
     FaunaConeFruit,
+    /// ECS-S1b: the animal layer's roster ↔ component syncs: the scatters and gathers at the
+    /// stages' mode switches (inside `FaunaStep`), and the pre-tick structural sync and the
+    /// barrier (spawn, despawn, the end-of-tick refresh), which run outside it.
+    FaunaSync,
+    /// COLONY-BRIDGE: the colony boundary (`cubarium_voxel_colony`'s jobs: their plans and the
+    /// one serial apply that writes the colonists' bodies), between the animals' reads and
+    /// their act, outside `FaunaStep`.
+    Colony,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 58] = [
+    pub const ALL: [Phase; 60] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -171,6 +180,8 @@ impl Phase {
         Phase::FaunaIntent,
         Phase::FaunaCone,
         Phase::FaunaConeFruit,
+        Phase::FaunaSync,
+        Phase::Colony,
     ];
     pub const COUNT: usize = Phase::ALL.len();
 
@@ -251,6 +262,8 @@ impl Phase {
             Phase::FaunaIntent => "      intent records and subject candidates (part of observe and reflexes)",
             Phase::FaunaCone => "      material cone ray fans (part of observe)",
             Phase::FaunaConeFruit => "        fruit judgement at a cone hit (part of the cone)",
+            Phase::FaunaSync => "animal roster/component syncs and barrier (ECS)",
+            Phase::Colony => "colony boundary: the colonists' jobs and their body writes",
         }
     }
 }
@@ -321,10 +334,14 @@ pub enum Count {
     ConeCells,
     /// Of those, cells of empty air: no terrain, no free water, no occupancy at all.
     ConeEmptyCells,
+    /// Whole-roster gathers of the animal bodies (components into the roster, ECS).
+    FaunaGathers,
+    /// Whole-roster scatters of the animal bodies (the roster into the components, ECS).
+    FaunaScatters,
 }
 
 impl Count {
-    pub const ALL: [Count; 30] = [
+    pub const ALL: [Count; 32] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -355,6 +372,8 @@ impl Count {
         Count::ConeRays,
         Count::ConeCells,
         Count::ConeEmptyCells,
+        Count::FaunaGathers,
+        Count::FaunaScatters,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -394,6 +413,8 @@ impl Count {
             Count::ConeRays => "cone: rays marched",
             Count::ConeCells => "cone: cells stepped",
             Count::ConeEmptyCells => "cone: empty-air cells stepped",
+            Count::FaunaGathers => "animal bodies: whole-roster gathers",
+            Count::FaunaScatters => "animal bodies: whole-roster scatters",
         }
     }
 }
@@ -465,6 +486,354 @@ pub fn reset() {
     }
     for c in Count::ALL {
         COUNTS[c.index()].store(0, Ordering::Relaxed);
+    }
+    for r in Reader::ALL {
+        READER_NS[r as usize].store(0, Ordering::Relaxed);
+        READER_WHOLE[r as usize].store(0, Ordering::Relaxed);
+    }
+    rules::reset();
+}
+
+/// **A reader of the terrain** (TERRAIN-EDITS' readout, `terrain_edit_cost`): each system
+/// built from terrain times what it spends bringing itself to a new terrain — a local patch
+/// from the change record, or a whole rebuild — so a dig's cost reads by reader. Timed only
+/// on the branch that follows a terrain change, never on a current cache's read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// The edit itself: `World::apply_batch`'s writes and commit.
+    Apply,
+    VoidRuns,
+    SkyMemo,
+    /// The overlapped tick's read copy taking the terrain (`take_readable_from`).
+    ReadCopy,
+    SeepSites,
+    RouteGraph,
+    LiveGrid,
+    LitterGraph,
+    ScentGraph,
+    LightMemo,
+    Beacons,
+    ConeGrid,
+    FaceSky,
+    /// The plants' sky cache: the sites recomputed after an edit.
+    FloraSky,
+    /// The plants' sky cache: deciding which sites an edit dropped.
+    FloraSkyDrop,
+    RootBoxes,
+    TurfAccess,
+    VineLight,
+}
+
+impl Reader {
+    pub const ALL: [Reader; 18] = [
+        Reader::Apply,
+        Reader::VoidRuns,
+        Reader::SkyMemo,
+        Reader::ReadCopy,
+        Reader::SeepSites,
+        Reader::RouteGraph,
+        Reader::LiveGrid,
+        Reader::LitterGraph,
+        Reader::ScentGraph,
+        Reader::LightMemo,
+        Reader::Beacons,
+        Reader::ConeGrid,
+        Reader::FaceSky,
+        Reader::FloraSky,
+        Reader::FloraSkyDrop,
+        Reader::RootBoxes,
+        Reader::TurfAccess,
+        Reader::VineLight,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::Apply => "apply",
+            Reader::VoidRuns => "void runs",
+            Reader::SkyMemo => "sky memo",
+            Reader::ReadCopy => "read copy",
+            Reader::SeepSites => "seep sites",
+            Reader::RouteGraph => "route graph",
+            Reader::LiveGrid => "live grid",
+            Reader::LitterGraph => "litter graph",
+            Reader::ScentGraph => "scent graph",
+            Reader::LightMemo => "light memo",
+            Reader::Beacons => "beacons",
+            Reader::ConeGrid => "cone grid",
+            Reader::FaceSky => "face sky",
+            Reader::FloraSky => "flora sky",
+            Reader::FloraSkyDrop => "flora sky drop",
+            Reader::RootBoxes => "root boxes",
+            Reader::TurfAccess => "turf access",
+            Reader::VineLight => "vine light",
+        }
+    }
+}
+
+static READER_NS: [AtomicU64; Reader::ALL.len()] = [ZERO; Reader::ALL.len()];
+
+/// **The "before" arm** of the readout: with this set, the terrain change record answers no
+/// reader of material diffs ([`crate::edit_log::TerrainLog::edits_since`] returns `None`, and
+/// the readers keyed on the terrain version alone go back to it), so every reader made local
+/// by TERRAIN-EDITS rebuilds globally as it did before. The solidity view (the route graph,
+/// the water's sleep) is untouched: it was local before. Measurement only.
+static RECORD_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set [`RECORD_OFF`].
+pub fn set_record_off(off: bool) {
+    RECORD_OFF.store(off, Ordering::Relaxed);
+}
+
+/// [`RECORD_OFF`].
+pub fn record_off() -> bool {
+    RECORD_OFF.load(Ordering::Relaxed)
+}
+static READER_WHOLE: [AtomicU64; Reader::ALL.len()] = [ZERO; Reader::ALL.len()];
+
+/// Book `ns` of terrain refresh to `reader`; `whole` when it rebuilt globally.
+pub fn reader(reader: Reader, ns: u64, whole: bool) {
+    READER_NS[reader as usize].fetch_add(ns, Ordering::Relaxed);
+    if whole {
+        READER_WHOLE[reader as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The nanoseconds booked to `reader` since the last [`reset`], and its whole rebuilds.
+pub fn reader_ns(reader: Reader) -> (u64, u64) {
+    (READER_NS[reader as usize].load(Ordering::Relaxed), READER_WHOLE[reader as usize].load(Ordering::Relaxed))
+}
+
+/// Time a terrain refresh of `reader` from here to the guard's drop; [`ReaderTimer::whole`]
+/// marks it a global rebuild.
+pub fn reader_timer(reader: Reader) -> ReaderTimer {
+    ReaderTimer { reader, at: Instant::now(), whole: false }
+}
+
+/// [`reader_timer`]'s guard.
+pub struct ReaderTimer {
+    reader: Reader,
+    at: Instant,
+    whole: bool,
+}
+
+impl ReaderTimer {
+    /// It rebuilt globally.
+    pub fn whole(&mut self) {
+        self.whole = true;
+    }
+}
+
+impl Drop for ReaderTimer {
+    fn drop(&mut self) {
+        reader(self.reader, self.at.elapsed().as_nanos() as u64, self.whole);
+    }
+}
+
+/// FAUNA-PAR: **per-rule cost of the animal controller stage's write side** (the override
+/// rules in `cubarium-voxel-fauna`'s `controllers`, in their priority order) and of the
+/// births' parts. Each slot holds the nanoseconds spent in the rule, the bodies it ran for
+/// (its guard held and it was evaluated) and the bodies it took over (it answered).
+///
+/// Measurement only, like the rest of this module. The accumulators are global atomics: a
+/// rule evaluated on several threads at once adds its threads' times, so a slot is CPU
+/// time summed over workers, not wall time.
+pub mod rules {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    macro_rules! rule_table {
+        ($($v:ident => $n:literal),* $(,)?) => {
+            /// One timed rule or births part.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Rule { $($v),* }
+            impl Rule {
+                pub const ALL: &'static [Rule] = &[$(Rule::$v),*];
+                /// Its short name on the census's `fauna-rules:` / `fauna-births:` lines.
+                pub fn name(self) -> &'static str {
+                    match self { $(Rule::$v => $n),* }
+                }
+            }
+        };
+    }
+
+    rule_table! {
+        // The write side, in priority order (`controllers`).
+        Pressed => "pressed",
+        Rove => "rove",
+        BrainBody => "brain_body",
+        GliderFruit => "glider_fruit",
+        ForageLeave => "forage_leave",
+        HerdPull => "herd_pull",
+        RoamYoung => "roam_young",
+        Retract => "retract",
+        NestSeek => "nest_seek",
+        Flee => "flee",
+        Defend => "defend",
+        Bed => "bed",
+        Roost => "roost",
+        Nurse => "nurse",
+        FedRest => "fed_rest",
+        Shallows => "shallows",
+        RoamReflex => "roam_reflex",
+        Graze => "graze",
+        Shore => "shore",
+        Water => "water",
+        Catch => "catch",
+        Patrol => "patrol",
+        CarcassYield => "carcass_yield",
+        HostSeek => "host_seek",
+        Pack => "pack",
+        VineNest => "vine_nest",
+        Light => "light",
+        Forced => "forced",
+        Drop => "drop",
+        Wade => "wade",
+        LureDay => "lure_day",
+        Groom => "groom",
+        Pace => "pace",
+        Steer => "steer_commit",
+        Intent => "intent",
+        Hold => "hold_tap",
+        // The shared caches warmed before the parallel pass (route graphs, beacons, ...).
+        Warm => "warm",
+        // FAUNA-GROW: the shared caches' parts, wherever they are brought up (the warm-up or
+        // a rule): the walking route graphs' water read, their deep-node diffs, re-wettings,
+        // graphs kept across a terrain change and graphs built; the beacons' refresh; the
+        // roost ledges' rebuilds.
+        WarmWater => "warm_water",
+        WarmDeep => "warm_deep",
+        WarmRewet => "warm_rewet",
+        WarmKept => "warm_kept",
+        WarmBuild => "warm_build",
+        WarmBeacons => "warm_beacons",
+        LedgesBuild => "ledges_build",
+        // FAUNA-GROW: the nest queries' parts, wherever they run (the vine-nest rule, the
+        // births' site queries): a larva layer's stand and vine goals, the nearest vine nest
+        // face, the vine egg site at the mouth.
+        LarvaStand => "larva_stand",
+        LarvaVine => "larva_vine",
+        NestTarget => "nest_target",
+        NestScan => "nest_scan",
+        VineEgg => "vine_egg",
+        // The serial apply pass of the bodies' claims and own writes.
+        Apply => "apply",
+        // The serial lane: bodies whose frozen decision bailed, decided on the live layer.
+        Serial => "serial",
+        // The births' parts (`reproduce`), in their order.
+        BirthClutch => "clutch_fate",
+        BirthShore => "shore_eggs",
+        BirthEligibility => "eligibility",
+        BirthQuery => "lay_query",
+        BirthGestate => "gestate",
+        BirthLay => "lay",
+        BirthHatch => "hatch",
+        BirthLarva => "larva",
+        BirthColony => "colony",
+        BirthDormant => "dormant_eggs",
+        BirthInsert => "insert",
+    }
+
+    impl Rule {
+        pub const COUNT: usize = Rule::ALL.len();
+        pub fn index(self) -> usize {
+            self as usize
+        }
+        /// Whether it is a births part rather than a write-side rule.
+        pub fn is_birth(self) -> bool {
+            self.index() >= Rule::BirthClutch.index()
+        }
+    }
+
+    #[allow(clippy::declare_interior_mutable_const)]
+    const ZERO: AtomicU64 = AtomicU64::new(0);
+    static NANOS: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+    static RAN: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+    static TOOK: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
+
+    /// Book one evaluation of `rule` that started at `at`, and whether it took the body over.
+    pub fn book(rule: Rule, at: Instant, took: bool) {
+        let ns = at.elapsed().as_nanos() as u64;
+        NANOS[rule.index()].fetch_add(ns, Ordering::Relaxed);
+        RAN[rule.index()].fetch_add(1, Ordering::Relaxed);
+        TOOK[rule.index()].fetch_add(u64::from(took), Ordering::Relaxed);
+    }
+
+    /// `[nanoseconds, bodies run for, bodies taken over]` for `rule`, since the start.
+    pub fn read(rule: Rule) -> [u64; 3] {
+        let k = rule.index();
+        [NANOS[k].load(Ordering::Relaxed), RAN[k].load(Ordering::Relaxed), TOOK[k].load(Ordering::Relaxed)]
+    }
+
+    pub(super) fn reset() {
+        for k in 0..Rule::COUNT {
+            NANOS[k].store(0, Ordering::Relaxed);
+            RAN[k].store(0, Ordering::Relaxed);
+            TOOK[k].store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// **FAUNA-GROW: the equality oracles** of the indexed queries that replaced whole scans:
+/// with [`oracle::set`] on, each indexed query also runs the scan it replaced and books
+/// whether the two answered the same. Off (the default), each query reads one relaxed flag.
+/// Measurement only, like everything in this module.
+pub mod oracle {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    macro_rules! check_table {
+        ($($v:ident => $n:literal),* $(,)?) => {
+            /// One checked query.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Check { $($v),* }
+            impl Check {
+                pub const ALL: &'static [Check] = &[$(Check::$v),*];
+                /// Its short name on the census's `oracle:` line.
+                pub fn name(self) -> &'static str {
+                    match self { $(Check::$v => $n),* }
+                }
+            }
+        };
+    }
+
+    check_table! {
+        // The nearest covered wall faces of a vine nest search (`nest_target_where`).
+        NestNear => "nest_near",
+        // A larva layer's vaulttree host (`larva_stand_goal`).
+        LarvaStand => "larva_stand",
+        // A grazer's crowd on a face it scores (`film_faces`).
+        GrazeCrowd => "graze_crowd",
+    }
+
+    impl Check {
+        pub const COUNT: usize = Check::ALL.len();
+    }
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    #[allow(clippy::declare_interior_mutable_const)]
+    const ZERO: AtomicU64 = AtomicU64::new(0);
+    static CHECKED: [AtomicU64; Check::COUNT] = [ZERO; Check::COUNT];
+    static DIFFER: [AtomicU64; Check::COUNT] = [ZERO; Check::COUNT];
+
+    /// Turn the oracles on or off (process-wide).
+    pub fn set(on: bool) {
+        ON.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the oracles run.
+    pub fn on() -> bool {
+        ON.load(Ordering::Relaxed)
+    }
+
+    /// Book one check of `check`, and whether the indexed answer equalled the scan's.
+    pub fn book(check: Check, same: bool) {
+        CHECKED[check as usize].fetch_add(1, Ordering::Relaxed);
+        DIFFER[check as usize].fetch_add(u64::from(!same), Ordering::Relaxed);
+    }
+
+    /// `[checks, differences]` for `check`, since the start.
+    pub fn read(check: Check) -> [u64; 2] {
+        let k = check as usize;
+        [CHECKED[k].load(Ordering::Relaxed), DIFFER[k].load(Ordering::Relaxed)]
     }
 }
 

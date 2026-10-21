@@ -69,7 +69,7 @@ fn pack(fauna: &mut Fauna, world: &World) -> Vec<u64> {
     let den = Site { x: 10, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_unstable();
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));

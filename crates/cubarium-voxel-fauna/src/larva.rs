@@ -40,7 +40,7 @@ use cubarium_voxel_flora::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Animal, Fauna, Food, Founder};
+use crate::{Animal, FaunaCore, Food, Founder};
 
 /// **A larva lineage's table** ([`crate::FounderPhysiology::larva`]). Every number is a
 /// knob with a registry row (`fauna.founders.<lineage>.larva.*`).
@@ -53,10 +53,13 @@ pub struct Larva {
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
     /// hatch-to-adult median (245 min), visible in an 8-h check.
     pub period_s: f64,
-    /// Background death rate, per second, whatever the crowding (parasitoids, disease).
-    /// 1.5e-4 (0.55/h), a constant set so emergence matched the adults of its day. With
-    /// crowding on (BW-CYCLE's steady setting) it is 2.78e-5 (0.1/h) and crowding carries the
-    /// rest.
+    /// Background death rate, per second, whatever the crowding (disease and the parasitoids
+    /// no body plays). 8.3e-5 (0.3/h) since COLONY C2 (`design/colony-plan-2026-10-18.md`
+    /// §3, `runs/bw-colony/read.txt` §6): the tree-guard colonies, on by default
+    /// (`fauna.colony.found_per_host`), take the parasitoid's role and carry the rest of the
+    /// old 1.5e-4 (0.55/h), which was set so emergence matched the adults of its day and is
+    /// the value to restore for a colony-off run. With crowding on (BW-CYCLE's steady
+    /// setting, colonies off) it is 2.78e-5 (0.1/h) and crowding carries the rest.
     pub death_per_s: f64,
     /// **Crowding** (BW-CYCLE): the death rate disease and parasitoids add, per second, when
     /// the lineage's larvae stand at [`Larva::crowd_per_m2`] over the world's floor; linear in
@@ -124,7 +127,7 @@ impl Larva {
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 0.5,
         period_s: 4.0 * 3600.0,
-        death_per_s: 1.5e-4,
+        death_per_s: 8.3e-5,
         crowd_death_per_s: 0.4 / 3600.0,
         crowd_per_m2: 0.0,
         emerge_body_fraction: 1.0,
@@ -364,7 +367,8 @@ impl Books {
 
 /// **The larva field's books** ([`crate::FaunaLedger::larva`]), cumulative. Over any
 /// interval, for each currency: field change = `eggs_in + founded_in + leaf_in −
-/// emerged_out − eaten_seedporter_out − eaten_browser_out − litter_out − respired`
+/// emerged_out − eaten_seedporter_out − eaten_browser_out − eaten_colony_out − litter_out −
+/// respired`
 /// (organic: `respired_out`; energy: `heat_out`; mineral: none respired).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LarvaLedger {
@@ -384,6 +388,11 @@ pub struct LarvaLedger {
     pub eaten_seedporter_out: Books,
     pub eaten_browser: f64,
     pub eaten_browser_out: Books,
+    /// Larvae and eggs killed by colonies (count) and what they carried (COLONY C2).
+    #[serde(default)]
+    pub eaten_colony: f64,
+    #[serde(default)]
+    pub eaten_colony_out: Books,
     /// Larvae dead (count): background, their host gone, starved (an emergence remainder
     /// is pooled, not killed: LARVA-FIX).
     pub died_background: f64,
@@ -396,14 +405,20 @@ pub struct LarvaLedger {
 }
 
 /// The lineage's larva table, if it has one.
-pub(crate) fn table(fauna: &Fauna, lineage: Founder) -> Option<Larva> {
+pub(crate) fn table(fauna: &(impl crate::live::AsSee + ?Sized), lineage: Founder) -> Option<Larva> {
+    let fauna = &fauna.see();
     fauna.config.founder(lineage).larva
 }
 
 /// The size at which a lineage's larvae emerge: its emergence body and reserve, per larva.
-pub(crate) fn emerge_size(fauna: &Fauna, lineage: Founder) -> Option<(f64, f64)> {
-    let t = table(fauna, lineage)?;
-    let sc = fauna.config.founder(lineage).core;
+pub(crate) fn emerge_size(fauna: &(impl crate::live::AsSee + ?Sized), lineage: Founder) -> Option<(f64, f64)> {
+    emerge_size_in(&fauna.see().config, lineage)
+}
+
+/// [`emerge_size`] from the configuration.
+pub(crate) fn emerge_size_in(config: &crate::FaunaConfig, lineage: Founder) -> Option<(f64, f64)> {
+    let t = config.founder(lineage).larva?;
+    let sc = config.founder(lineage).core;
     let body = t.emerge_body_fraction.max(0.0) * sc.body_max;
     Some((body, body * (1.0 + t.emerge_reserve_fraction.max(0.0))))
 }
@@ -454,7 +469,7 @@ pub(crate) fn crown_band(fv: &FloraView<'_>, s: &Stand) -> Option<(f64, f64)> {
 /// share and surplus mineral go to the host's litter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay_eggs(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     flora: &mut Flora,
     lineage: Founder,
     host: LarvaHost,
@@ -466,8 +481,8 @@ pub(crate) fn lay_eggs(
 ) {
     let Some(t) = table(fauna, lineage) else { return };
     let n = fauna.config.founder(lineage).core.n_tissue;
-    fauna.ledger.larva.eggs_laid += u64::from(eggs);
-    fauna.ledger.larva.eggs_in.add(paid);
+    fauna.ledger_mut().larva.eggs_laid += u64::from(eggs);
+    fauna.ledger_mut().larva.eggs_in.add(paid);
     let tissue = if n > 0.0 { paid.organic.min(paid.mineral / n) } else { paid.organic }.max(0.0);
     let energy = if paid.organic > 0.0 { paid.energy * tissue / paid.organic } else { 0.0 };
     let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother };
@@ -523,7 +538,7 @@ pub(crate) fn pick_mother(
 }
 
 fn insert_cohort(
-    fauna: &mut Fauna,
+    fauna: &mut FaunaCore,
     t: &Larva,
     lineage: Founder,
     host: LarvaHost,
@@ -564,21 +579,20 @@ fn insert_cohort(
 }
 
 /// Larval matter to litter at `site`, booked in the field's books and on the boundary.
-fn to_litter(fauna: &mut Fauna, flora: &mut Flora, site: Site, t: Taken) {
+fn to_litter(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, site: Site, t: Taken) {
     if !(t.organic > 0.0 || t.mineral > 0.0 || t.energy > 0.0) {
         return;
     }
-    fauna.ledger.larva.litter_out.add(t);
-    fauna.book_deposit(flora, site, DepositKind::Litter, t);
+    fauna.ledger_mut().larva.litter_out.add(t);
+    fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, t);
 }
 
 /// Organic `o` and its energy `e` respired, booked as upkeep (`maintenance`) or digestion.
-fn respire(fauna: &mut Fauna, o: f64, e: f64, maintenance: bool) {
+fn respire(l: &mut crate::FaunaLedger, o: f64, e: f64, maintenance: bool) {
     if !(o > 0.0) && !(e > 0.0) {
         return;
     }
     let (o, e) = (o.max(0.0), e.max(0.0));
-    let l = &mut fauna.ledger;
     l.respired_out += o;
     if maintenance {
         l.respired_maintenance_out += o;
@@ -599,15 +613,15 @@ enum Offer {
 /// **The field's tick** (inside [`crate::step`]'s reproduction, births on): on each larva
 /// lineage's clock, every host's deaths, growth and emergence. Emerged adults go into
 /// `newborns`.
-pub(crate) fn step_field(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
+pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
     if fauna.larvae.hosts.is_empty() {
         return;
     }
     let keys: Vec<LarvaHost> = fauna.larvae.hosts.keys().copied().collect();
     // Each vine host's leafy faces, in one pass over the cover (only when one is due).
     let mut vine_faces: BTreeMap<VineId, Vec<(VineFace, f64)>> = BTreeMap::new();
-    let due = |fauna: &Fauna, lineage: Founder| {
-        table(fauna, lineage).is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
+    let due = |fauna: &FaunaCore, lineage: Founder| {
+        fauna.config.founder(lineage).larva.is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
     };
     let any_vine_due = keys.iter().any(|k| {
         matches!(k, LarvaHost::Vine(_)) && fauna.larvae.hosts.get(k).is_some_and(|h| due(fauna, h.lineage))
@@ -657,7 +671,7 @@ pub(crate) fn death_rate(t: &Larva, density: f64) -> f64 {
 }
 
 fn step_host(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     flora: &mut Flora,
     key: LarvaHost,
@@ -723,7 +737,7 @@ fn step_host(
     for c in &mut host.cohorts {
         if p > 0.0 {
             let (n, dead) = c.take_share(p);
-            fauna.ledger.larva.died_background += n;
+            fauna.ledger_mut().larva.died_background += n;
             add(&mut litter, dead);
         }
         c.age_s += dt;
@@ -762,7 +776,7 @@ fn step_host(
         _ => Taken::default(),
     };
     if leaf.organic > 0.0 || leaf.mineral > 0.0 {
-        let l = &mut fauna.ledger;
+        let l = fauna.ledger_mut();
         l.eaten_organic_in += leaf.organic;
         l.eaten_mineral_in += leaf.mineral;
         l.eaten_energy_in += leaf.energy;
@@ -789,8 +803,8 @@ fn step_host(
         c.organic += built;
         c.mineral += n * built;
         c.energy += e_built;
-        respire(fauna, paid, e_paid, true);
-        respire(fauna, digest, e_digest, false);
+        respire(fauna.ledger_mut(), paid, e_paid, true);
+        respire(fauna.ledger_mut(), digest, e_digest, false);
         add(
             &mut litter,
             Taken {
@@ -804,8 +818,8 @@ fn step_host(
         if short > 0.0 {
             if short >= c.organic {
                 let (dead, all) = c.take_share(1.0);
-                fauna.ledger.larva.died_starved += dead;
-                respire(fauna, all.organic, all.energy, true);
+                fauna.ledger_mut().larva.died_starved += dead;
+                respire(fauna.ledger_mut(), all.organic, all.energy, true);
                 add(&mut litter, Taken { organic: 0.0, mineral: all.mineral, energy: 0.0 });
             } else {
                 let f = short / c.organic;
@@ -814,7 +828,7 @@ fn step_host(
                 c.organic -= short;
                 c.energy -= e_s;
                 c.mineral -= m_s;
-                respire(fauna, short, e_s, true);
+                respire(fauna.ledger_mut(), short, e_s, true);
                 add(&mut litter, Taken { organic: 0.0, mineral: m_s, energy: 0.0 });
             }
         }
@@ -828,7 +842,7 @@ fn step_host(
             }
             if c.unfed_s >= t.starve_s.max(0.0) - 1e-9 && short > 0.0 {
                 let (dead, all) = c.take_share(1.0);
-                fauna.ledger.larva.died_starved += dead;
+                fauna.ledger_mut().larva.died_starved += dead;
                 add(&mut litter, all);
             }
         }
@@ -866,8 +880,8 @@ fn step_host(
             let parcel = pool.take_share(share);
             let adult =
                 emerge(fauna, view, &flora.view(), lineage, key, &host, emerge_body.min(parcel.organic), parcel, mother);
-            fauna.ledger.larva.emerged += 1;
-            fauna.ledger.larva.emerged_out.add(parcel);
+            fauna.ledger_mut().larva.emerged += 1;
+            fauna.ledger_mut().larva.emerged_out.add(parcel);
             newborns.push(adult);
         }
     }
@@ -886,10 +900,10 @@ fn step_host(
 }
 
 /// A host's whole field to litter (its plant gone).
-fn drop_host(fauna: &mut Fauna, flora: &mut Flora, host: HostLarvae) {
+fn drop_host(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, host: HostLarvae) {
     let mut all = Taken::default();
     for c in &host.cohorts {
-        fauna.ledger.larva.died_host += c.count;
+        fauna.ledger_mut().larva.died_host += c.count;
         all.organic += c.organic;
         all.mineral += c.mineral;
         all.energy += c.energy;
@@ -925,7 +939,7 @@ fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
 /// flying in the crown of its vaulttree, else perched on the face below.
 #[allow(clippy::too_many_arguments)]
 fn emerge(
-    fauna: &mut Fauna,
+    fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     lineage: Founder,
@@ -976,16 +990,52 @@ fn emerge(
     a
 }
 
+/// **A colony's take** (colony plan §3, §12.8): `fraction` of every cohort on `host`, eggs
+/// included, pro rata in all three currencies; booked `eaten_colony` and `eaten_colony_out`.
+/// `None` when the host holds nothing.
+///
+/// The caller (the colony phase, [`crate::colony::step`]) owns what comes back: it is
+/// larval tissue leaving the field inside this layer, so nothing crosses a boundary here.
+pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, fraction: f64) -> Option<Taken> {
+    let f = fraction.clamp(0.0, 1.0);
+    if !(f > 0.0) {
+        return None;
+    }
+    let h = fauna.larvae.hosts.get_mut(&host)?;
+    let mut got = Taken::default();
+    let mut count = 0.0;
+    for c in &mut h.cohorts {
+        let (n, t) = c.take_share(f);
+        count += n;
+        got.organic += t.organic;
+        got.mineral += t.mineral;
+        got.energy += t.energy;
+    }
+    h.cohorts.retain(|c| c.count > 1e-12 && c.organic > 0.0);
+    if h.cohorts.is_empty() {
+        fauna.larvae.hosts.remove(&host);
+    }
+    if !(got.organic > 0.0 || got.mineral > 0.0 || got.energy > 0.0) {
+        return None;
+    }
+    let l = &mut fauna.ledger_mut().larva;
+    l.eaten_colony += count;
+    l.eaten_colony_out.add(got);
+    Some(got)
+}
+
 /// **A seedporter's bite of larvae** (LARVA §4): up to `want` organic of `host`'s hatched
 /// larvae, oldest cohort first (the youngest last), each larva whole in count terms: the
 /// count falls by what was taken over the cohort's body. Booked in the field's books; the
 /// caller swallows it as [`Food::Larva`].
-pub(crate) fn take_larvae(fauna: &mut Fauna, host: LarvaHost, want: f64) -> Option<(Taken, f64)> {
+pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want: f64) -> Option<(Taken, f64)> {
+    // The larva field and the ledger only: no body is read.
+    let core: &mut FaunaCore = fauna;
     if !(want > 0.0) {
         return None;
     }
-    let h = fauna.larvae.hosts.get_mut(&host)?;
-    let inc = fauna.config.founder(h.lineage).core.reproduction.incubation_s;
+    let h = core.larvae.hosts.get_mut(&host)?;
+    let inc = core.config.founder(h.lineage).core.reproduction.incubation_s;
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
     let mut got = Taken::default();
     let mut count = 0.0;
@@ -1004,12 +1054,12 @@ pub(crate) fn take_larvae(fauna: &mut Fauna, host: LarvaHost, want: f64) -> Opti
     }
     h.cohorts.retain(|c| c.count > 0.0 && c.organic > 0.0);
     if h.cohorts.is_empty() {
-        fauna.larvae.hosts.remove(&host);
+        core.larvae.hosts.remove(&host);
     }
     if !(got.organic > 0.0) {
         return None;
     }
-    let l = &mut fauna.ledger.larva;
+    let l = &mut fauna.ledger_mut().larva;
     l.eaten_seedporter += count;
     l.eaten_seedporter_out.add(got);
     Some((got, count))
@@ -1018,7 +1068,7 @@ pub(crate) fn take_larvae(fauna: &mut Fauna, host: LarvaHost, want: f64) -> Opti
 /// **A browser's accident** (LARVA §4, decision 4 "b+c"): a bite that took `fraction` of a
 /// vaulttree host's edible foliage takes that fraction of every cohort on it, eggs too.
 /// What they carried, for the caller to add to the bite; `None` for no larvae.
-pub(crate) fn browse_larvae(fauna: &mut Fauna, stand_id: u64, fraction: f64) -> Option<Taken> {
+pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, fraction: f64) -> Option<Taken> {
     let f = fraction.clamp(0.0, 1.0);
     if !(f > 0.0) {
         return None;
@@ -1038,7 +1088,7 @@ pub(crate) fn browse_larvae(fauna: &mut Fauna, stand_id: u64, fraction: f64) -> 
     if h.cohorts.is_empty() {
         fauna.larvae.hosts.remove(&key);
     }
-    let l = &mut fauna.ledger.larva;
+    let l = &mut fauna.ledger_mut().larva;
     l.eaten_browser += count;
     l.eaten_browser_out.add(got);
     (got.organic > 0.0).then_some(got)
@@ -1046,7 +1096,8 @@ pub(crate) fn browse_larvae(fauna: &mut Fauna, stand_id: u64, fraction: f64) -> 
 
 /// Visible larvae on `host` for an eater: `(hatched count, their tissue)`, `None` under the
 /// lineage's `visible_count`.
-pub(crate) fn visible(fauna: &Fauna, host: LarvaHost) -> Option<(f64, f64)> {
+pub(crate) fn visible(fauna: &(impl crate::live::AsSee + ?Sized), host: LarvaHost) -> Option<(f64, f64)> {
+    let fauna = &fauna.see();
     let h = fauna.larvae.hosts.get(&host)?;
     let t = table(fauna, h.lineage)?;
     let inc = fauna.config.founder(h.lineage).core.reproduction.incubation_s;
@@ -1056,7 +1107,8 @@ pub(crate) fn visible(fauna: &Fauna, host: LarvaHost) -> Option<(f64, f64)> {
 
 /// **A clutch's host kind** (LARVA §3): a keyed draw per clutch, stable while the body
 /// carries it (keyed on what it has given so far). `true`: a vaulttree first.
-pub(crate) fn draws_vaulttree(fauna: &Fauna, i: usize, seed: u64, share: f64) -> bool {
+pub(crate) fn draws_vaulttree(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, seed: u64, share: f64) -> bool {
+    let fauna = &fauna.see();
     const DOMAIN_LARVA_HOST: u64 = 0x1A2_7A05;
     let a = &fauna.animals[i];
     if share >= 1.0 {
@@ -1077,10 +1129,10 @@ pub(crate) fn draws_vaulttree(fauna: &Fauna, i: usize, seed: u64, share: f64) ->
 /// the background death rate so ~`founding_emerge_per_h` adults emerge each hour. Each host's
 /// cohorts sit at the midpoint of its share of the leaf, so the emergence stream is even.
 /// Introduced matter, booked `introduced_*`. How many larvae.
-pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, lineage: Founder) -> f64 {
-    let Some(t) = table(fauna, lineage) else { return 0.0 };
+pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view: &VoxelView<'_>, flora: &Flora, lineage: Founder) -> f64 {
+    let Some(t) = fauna.config.founder(lineage).larva else { return 0.0 };
     let sc = fauna.config.founder(lineage).core;
-    let Some((_, target)) = emerge_size(fauna, lineage) else { return 0.0 };
+    let Some((_, target)) = emerge_size_in(&fauna.config, lineage) else { return 0.0 };
     let egg = sc.reproduction.egg_organic;
     let inc = sc.reproduction.incubation_s.max(0.0);
     let r = growth_rate(&t, egg, target);
@@ -1090,7 +1142,7 @@ pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, line
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
     let bodies: Vec<(f64, f64)> =
-        fauna.animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
+        animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
     if bodies.is_empty() {
         return 0.0;
     }
@@ -1171,7 +1223,7 @@ pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, line
             insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
         }
     }
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += added.organic;
     l.introduced_mineral_in += added.mineral;
     l.introduced_energy_in += added.energy;
@@ -1184,13 +1236,13 @@ pub(crate) fn found(fauna: &mut Fauna, view: &VoxelView<'_>, flora: &Flora, line
 /// `introduced_*` and the field's `founded_in`).
 /// A cohort given with no mother gets a fresh draw, as a founding one does; one given with a
 /// mother keeps her.
-pub(crate) fn introduce(fauna: &mut Fauna, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
-    let Some(t) = table(fauna, lineage) else { return };
+pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
+    let Some(t) = fauna.config.founder(lineage).larva else { return };
     if cohort.mother.is_none() {
         let n = fauna.larvae.hosts.get(&host).map_or(0, |h| h.cohorts.len()) as u64;
         cohort.mother = Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ (n << 48) ^ (1 << 47)));
     }
-    let l = &mut fauna.ledger;
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += cohort.organic;
     l.introduced_mineral_in += cohort.mineral;
     l.introduced_energy_in += cohort.energy;

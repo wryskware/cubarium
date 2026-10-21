@@ -516,6 +516,10 @@ struct Runtime {
     /// Invalidated whenever a face is added or removed (the only moves of a slot);
     /// ownership and stocks change neither geometry nor slots.
     wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>,
+    /// FAUNA-GROW: the same wall-face slots by cell of [`WALL_CELL`] × [`WALL_CELL`] columns
+    /// (`(x / WALL_CELL, z / WALL_CELL)`), for the queries within a radius; invalidated with
+    /// `wall_columns`.
+    wall_cells: std::sync::OnceLock<FxHashMap<(u32, u32), Vec<u32>>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
     extra: Vec<FaceExtra>,
@@ -560,6 +564,9 @@ impl PartialEq for Cover {
             && self.next_lineage == other.next_lineage
     }
 }
+
+/// The side of a cell of [`Cover::wall_covered_in_cell`], in columns (a cache shape, not a knob).
+pub const WALL_CELL: u32 = 8;
 
 fn vine_at(vines: &[Vine], id: VineId) -> Option<usize> {
     vines.binary_search_by_key(&id, |v| v.id).ok()
@@ -663,6 +670,24 @@ impl Cover {
             .flat_map(move |(_, slots)| slots.iter().map(move |&s| &self.faces[s as usize]))
     }
 
+    /// **FAUNA-GROW: the covered wall faces (not undersides) whose column lies in cell
+    /// `(cx, cz)`** — columns `cx · WALL_CELL ..` and `cz · WALL_CELL ..`, [`WALL_CELL`] of
+    /// each — as the records themselves, in no particular order: what a query within a
+    /// radius reads cell by cell instead of every column in an x band
+    /// ([`Cover::wall_covered_in_columns`]). Built lazily, like that index.
+    pub fn wall_covered_in_cell(&self, cx: u32, cz: u32) -> impl Iterator<Item = &CoveredFace> + '_ {
+        let cells = self.rt.wall_cells.get_or_init(|| {
+            let mut cells: FxHashMap<(u32, u32), Vec<u32>> = FxHashMap::default();
+            for (s, cf) in self.faces.iter().enumerate() {
+                if !cf.face.dir.is_underside() {
+                    cells.entry((cf.face.x / WALL_CELL, cf.face.z / WALL_CELL)).or_default().push(s as u32);
+                }
+            }
+            cells
+        });
+        cells.get(&(cx, cz)).into_iter().flat_map(move |slots| slots.iter().map(move |&s| &self.faces[s as usize]))
+    }
+
     /// Every covered face, sorted by face.
     pub fn faces(&self) -> Vec<CoveredFace> {
         let mut out = self.faces.clone();
@@ -753,6 +778,7 @@ impl Cover {
 
     fn add_face(&mut self, cf: CoveredFace, dist: u32, parent: Option<Face>) {
         self.rt.wall_columns.take();
+        self.rt.wall_cells.take();
         let slot = self.faces.len() as u32;
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
@@ -765,6 +791,7 @@ impl Cover {
     /// Remove the record in `slot`, swapping the last one in; returns it.
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
         self.rt.wall_columns.take();
+        self.rt.wall_cells.take();
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
         self.rt.index.remove(&cf.face);
@@ -1233,6 +1260,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
     let e = vc.energy_density;
 
     if cover.rt.light_version != Some(view.terrain_version) {
+        cubarium_voxel::voxel_reader!(VineLight, whole);
         for x in &mut cover.rt.extra {
             x.light = f64::NAN;
             x.litter = None;

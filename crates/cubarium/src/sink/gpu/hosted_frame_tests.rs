@@ -1,0 +1,536 @@
+//! FRAME-TESTS (RENDER-TESTS-B): independent checks of APP-FRAME, the free camera's frame
+//! handoff (`free_cam.rs`: `FreeFlight`, `free_submit`, `free_poll`; `hosted.rs`:
+//! `present_free`), its dirty-brick wiring into the render core, the eye kept above the
+//! terrain, and the core pipelines' claim given up at shutdown (`warm::release_core`).
+//! Oracles: the synchronous path (`free_frame`, the app's fallback) drawing the same view;
+//! a fresh sink drawing the edited world from scratch; the terrain's column tops read off the
+//! world by hand; the store's own states. GPU tests skip without a device; pictures are at
+//! most 96 x 64. Waits poll a condition against a deadline (the hosted presenter runs on its
+//! own thread), never a guessed sleep.
+#![forbid(unsafe_code)]
+
+use super::super::super::light::preview_queues;
+use super::super::warm::warm_tests::stage_of;
+use super::*;
+use crate::voxel::Lighting;
+use cubarium_gpu::wgpu_backend::render_core::{CoreView, SunPath};
+use cubarium_voxel::{Command, Config, Material};
+use cubarium_voxel_fauna::FaunaConfig;
+use cubarium_voxel_flora::FloraConfig;
+use free_cam::FREE_RING;
+
+const SIZE: (u32, u32) = (96, 64);
+
+/// DIG-PATH-TESTS: frames after digs and pours on the patch path.
+#[path = "hosted_frame_dig_path_tests.rs"]
+mod dig_path;
+
+fn bare() -> (Flora, Fauna) {
+    (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
+}
+
+fn set(world: &mut World, x: u32, y: u32, z: u32, material: Material) {
+    world.apply(Command::SetMaterial { x: i64::from(x), y, z, material });
+}
+
+/// A lit offscreen sink for `c`'s world (the sky plane baked at once, no fade).
+fn lit_sink(c: &Config) -> Option<VoxelGpuSink<Offscreen>> {
+    let mut cfg = VoxelConfig {
+        px_per_voxel: 4,
+        textures: false,
+        vine_tiles: false,
+        lighting: Lighting::Lit,
+        sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
+        ..VoxelConfig::default()
+    };
+    cfg.light.volumetric = false;
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, c).unwrap();
+    match VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("skipped: no GPU device: {e:#}");
+            None
+        }
+    }
+}
+
+/// Stage `world` and its sky plane (staged again until the plane is in), the clock held.
+fn stage(sink: &mut VoxelGpuSink<Offscreen>, world: &World) {
+    let (flora, fauna) = bare();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let staged = sink.stage_world(world, &flora, &fauna);
+        if staged && !sink.light_pending() {
+            sink.set_clock(0, 0.0);
+            return;
+        }
+        assert!(Instant::now() < deadline, "the world and its sky plane were never staged");
+        sink.wait_sky(Duration::from_millis(20));
+    }
+}
+
+/// Floor, a stepped rock plateau over the low x, a few pillars and a pool: views from
+/// different turns see different pictures.
+fn terrain(c: &Config) -> World {
+    let mut world = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+        }
+    }
+    for z in 0..c.depth {
+        for x in 0..10 {
+            for y in 2..2 + (x / 2).min(4) + 1 {
+                set(&mut world, x, y, z, Material::Rock);
+            }
+        }
+    }
+    for (x, z, h) in [(20u32, 4u32, 7u32), (26, 11, 5), (14, 13, 9), (30, 2, 3)] {
+        for y in 2..h {
+            set(&mut world, x, y, z, Material::Rock);
+        }
+    }
+    let full = c.voxel_volume() * 2.0;
+    for z in 6..10 {
+        for x in 16..24 {
+            world.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: full });
+        }
+    }
+    world
+}
+
+/// The app's look on the march (the hardware sun is RTX-APP's own tests').
+fn look() -> CoreLook {
+    CoreLook { sun: SunPath::March, ..free_cam::app_look() }
+}
+
+fn grab(rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>) -> Vec<u8> {
+    let mut b = Vec::new();
+    rows.copy_into(&mut b);
+    b
+}
+
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p != q).count()
+}
+
+/// **The asynchronous ring hands frames over in the order submitted, each whole and of its
+/// own view, as the synchronous fallback draws it.** Five views (pairwise different pictures)
+/// drawn by `free_frame` give the references (drawn twice, the same: the oracle is
+/// deterministic). Then through one flight: two frames submitted with nothing polled are both
+/// taken and a third is refused (a ring of two: frame N maps while N+1 draws), and its meta
+/// is never handed over; the rest go in as the ring frees, polled without waiting, then
+/// drained. The frames handed over are 0, 1, 2, 3, 4 in that order, each byte-equal to its own
+/// view's reference. A new picture size with frames of the old one in flight drops those and
+/// hands over only the new size's, whole. Rejects a ring that reorders, repeats or skips
+/// frames, hands over a frame read before its draw finished (torn) or the slot's previous
+/// frame (stale), or one of the old size after a resize.
+#[test]
+fn free_frames_arrive_in_order_whole_and_as_the_sync_path_draws_them() {
+    let _queues = preview_queues();
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let world = terrain(&c);
+    stage(&mut sink, &world);
+    let views: Vec<CoreView> = [0.0f32, 70.0, 140.0, 210.0, 280.0]
+        .iter()
+        .map(|&yaw| CoreCamera::perspective([16.0, 3.0, 8.0], yaw, 35.0, free_cam::FOV_Y_DEG, 30.0).view(SIZE))
+        .collect();
+    let refs: Vec<Vec<u8>> = views.iter().enumerate().map(|(i, v)| sink.free_frame(v, look(), SIZE, i == 0).unwrap().rgba).collect();
+    for (i, r) in refs.iter().enumerate() {
+        assert_eq!(r.len(), (SIZE.0 * SIZE.1 * 4) as usize);
+        for j in 0..i {
+            assert!(differing(r, &refs[j]) > 200, "views {j} and {i} draw nearly the same picture: the fixture cannot tell frames apart");
+        }
+    }
+    assert_eq!(sink.free_frame(&views[0], look(), SIZE, false).unwrap().rgba, refs[0], "the same view drawn twice differs");
+
+    let mut flight = FreeFlight::<usize>::default();
+    let mut got: Vec<(usize, Vec<u8>)> = Vec::new();
+    for (i, view) in views.iter().enumerate().take(FREE_RING) {
+        assert!(sink.free_submit(&mut flight, view, look(), SIZE, false, i).unwrap().submitted, "frame {i} refused with room in the ring");
+    }
+    assert_eq!(flight.in_flight(), FREE_RING);
+    let refused = sink.free_submit(&mut flight, &views[FREE_RING], look(), SIZE, false, 99).unwrap();
+    assert!(!refused.submitted, "a frame taken while {FREE_RING} are in flight unread");
+    let mut next = FREE_RING;
+    while next < views.len() {
+        sink.free_poll(&mut flight, false, |m, rows, _, _| got.push((m, grab(rows)))).unwrap();
+        if sink.free_submit(&mut flight, &views[next], look(), SIZE, false, next).unwrap().submitted {
+            next += 1;
+        } else {
+            sink.free_poll(&mut flight, true, |m, rows, _, _| got.push((m, grab(rows)))).unwrap();
+        }
+    }
+    sink.free_poll(&mut flight, true, |m, rows, _, _| got.push((m, grab(rows)))).unwrap();
+    assert_eq!(flight.in_flight(), 0, "frames left in flight after the drain");
+    let order: Vec<usize> = got.iter().map(|g| g.0).collect();
+    assert_eq!(order, (0..views.len()).collect::<Vec<_>>(), "the order frames were handed over in");
+    for (i, rgba) in &got {
+        assert_eq!(rgba.len(), refs[*i].len(), "frame {i} is not whole");
+        let like: Vec<usize> = (0..refs.len()).filter(|&j| refs[j] == *rgba).collect();
+        assert!(*rgba == refs[*i], "frame {i} differs from its own view's synchronous frame in {} px (equal to the references of {like:?})", differing(rgba, &refs[*i]));
+    }
+
+    // A resize with frames in flight.
+    let small = (64u32, 48u32);
+    let small_view = CoreCamera::perspective([16.0, 3.0, 8.0], 0.0, 35.0, free_cam::FOV_Y_DEG, 30.0).view(small);
+    let small_ref = sink.free_frame(&small_view, look(), small, false).unwrap().rgba;
+    let mut flight = FreeFlight::<usize>::default();
+    for (i, view) in views.iter().enumerate().take(FREE_RING) {
+        assert!(sink.free_submit(&mut flight, view, look(), SIZE, false, i).unwrap().submitted);
+    }
+    assert!(sink.free_submit(&mut flight, &small_view, look(), small, false, 7).unwrap().submitted, "the new size's frame is taken at once");
+    let mut after = Vec::new();
+    sink.free_poll(&mut flight, true, |m, rows, _, _| after.push((m, grab(rows)))).unwrap();
+    let metas: Vec<usize> = after.iter().map(|a| a.0).collect();
+    assert_eq!(metas, vec![7], "after the resize only the new size's frame is handed over");
+    assert!(after[0].1 == small_ref, "the new size's frame differs from its synchronous frame");
+}
+
+/// **An edit reaches the next asynchronous frame, as a fresh renderer draws the edited
+/// world**, with the slicer cut (its per-cell sky fan) and the water's surfaces in view. First
+/// water poured onto the dry floor and the pool topped up (a change the pack carries as 8^3
+/// bricks): the next frame's upload patches the core's bricks under them (some tiles, not a
+/// whole rebuild). Then a rock dropped into the pool, a cell dug from the plateau under the
+/// cut and one built on it. After each, the frame handed over is byte-equal to a new sink's
+/// synchronous frame of the edited world, and the edit shows (the frame before differs from
+/// it); on the app's mesh primary and the ray reference. Rejects the patch not reaching the
+/// picture, the meshes, the slicer's fan or the water's quads kept from before the edit, and
+/// an edit visible only a frame later.
+#[test]
+fn an_edit_reaches_the_next_async_frame_as_a_fresh_renderer_draws_it() {
+    let _queues = preview_queues();
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let full = c.voxel_volume() * 2.0;
+    let pour = |world: &mut World| {
+        for (x, z) in [(26u32, 12u32), (27, 12), (26, 13), (12, 3)] {
+            world.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: full });
+        }
+        for x in 17..20 {
+            world.apply(Command::AddWater { x: i64::from(x), y: 3, z: 7, volume_m3: full });
+        }
+    };
+    let dig = |world: &mut World| {
+        set(world, 19, 2, 8, Material::Rock);
+        set(world, 6, 5, 9, Material::Air);
+        set(world, 6, 4, 9, Material::Air);
+        set(world, 3, 4, 3, Material::Rock);
+    };
+    let edits: [(&str, &dyn Fn(&mut World), bool); 2] = [("water", &pour, true), ("terrain", &dig, false)];
+    for primary in [cubarium_gpu::wgpu_backend::render_core::MESH_4X, cubarium_gpu::wgpu_backend::render_core::Primary::Ray] {
+        let look = CoreLook { primary, ..look() };
+        let Some(mut sink) = lit_sink(&c) else { return };
+        let mut world = terrain(&c);
+        stage(&mut sink, &world);
+        // One cut for every view, so nothing but the edit makes the water's quads rebuild.
+        let views: Vec<CoreView> = [([4.0f32, 3.0, 8.0], 0.0f32, 50.0f32, 26.0f32), ([12.0, 3.0, 8.0], 60.0, 35.0, 26.0), ([21.0, 2.0, 9.0], 20.0, 40.0, 18.0)]
+            .iter()
+            .map(|&(f, yaw, pitch, d)| CoreView { slice: Some(4), ..CoreCamera::perspective(f, yaw, pitch, free_cam::FOV_Y_DEG, d).view(SIZE) })
+            .collect();
+        let mut flight = FreeFlight::<usize>::default();
+        let mut shown = Vec::new();
+        for (i, v) in views.iter().enumerate() {
+            assert!(sink.free_submit(&mut flight, v, look, SIZE, i == 0, i).unwrap().submitted);
+            sink.free_poll(&mut flight, true, |_, rows, _, _| shown.push(grab(rows))).unwrap();
+        }
+        for (what, edit, patched) in edits {
+            edit(&mut world);
+            stage(&mut sink, &world);
+            let mut after = Vec::new();
+            for (i, v) in views.iter().enumerate() {
+                let sub = sink.free_submit(&mut flight, v, look, SIZE, i == 0, i).unwrap();
+                assert!(sub.submitted);
+                if i == 0 {
+                    assert!(sub.uploaded, "{primary:?} {what}: the edit was not uploaded");
+                    if patched {
+                        assert!(matches!(sub.tiles, Some(n) if n > 0), "{primary:?} {what}: the edit rebuilt {:?} tiles, not a patch under the carried bricks", sub.tiles);
+                    }
+                }
+                sink.free_poll(&mut flight, true, |_, rows, _, _| after.push(grab(rows))).unwrap();
+            }
+            let Some(mut fresh) = lit_sink(&c) else { return };
+            stage(&mut fresh, &world);
+            let mut seen = 0;
+            for (i, v) in views.iter().enumerate() {
+                let want = fresh.free_frame(v, look, SIZE, i == 0).unwrap().rgba;
+                seen += differing(&shown[i], &want);
+                let off = differing(&after[i], &want);
+                assert_eq!(off, 0, "{primary:?} {what} view {i}: the frame after the edit differs from a fresh renderer's in {off} px");
+            }
+            assert!(seen > 20, "{primary:?} {what}: the edit shows in only {seen} px of the views");
+            shown = after;
+        }
+    }
+}
+
+// --- the eye kept above the terrain ---------------------------------------------------------------
+
+/// A hosted renderer on a small lit presentation config of its own.
+fn host(name: &str) -> Hosted {
+    let dir = std::env::temp_dir().join(format!("cubarium-frame-tests-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("still.toml");
+    std::fs::write(
+        &config,
+        "tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.0\nvolumetric = false\n",
+    )
+    .unwrap();
+    let root = crate::manifest_dir().join("../..");
+    let host = Hosted::new(HostedOptions { config, root, screen: (96, 64), fps: 120.0, highlight_mix: 0.4 });
+    let _ = std::fs::remove_dir_all(&dir);
+    host.expect("a hosted renderer")
+}
+
+/// Poll `probe` until it gives `Some` (bounded by `within`), failing on a renderer error.
+fn until<T>(host: &Hosted, within: Duration, what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        if let Some(t) = probe() {
+            return t;
+        }
+        assert!(Instant::now() < deadline, "not within {within:?}: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The drawn and the asked free camera.
+fn cameras(host: &Hosted) -> Option<(CoreCamera, CoreCamera)> {
+    let c = host.shared.controls.lock().ok()?;
+    let rig = c.free.as_ref()?.rig?;
+    Some((rig.current, rig.target))
+}
+
+/// **With the lift on, the drawn eye stays a margin above the terrain under it; off, it goes
+/// where the camera puts it.** A world whose near half (z 0..16) is a plateau topping out at
+/// y 12 (the rest floor at y 2), and an asked camera low over it (focus on the floor at
+/// (24, 2, 30), 22 back at 5°: its eye at y 3.9 inside the plateau). With `Lift { margin: 1 }`
+/// the presenter draws it tilted up just far enough that the eye clears 13 (sin p = 11 / 22,
+/// p = 30°, the eye then over z 11 of the plateau), never lower on any poll, the asked tilt
+/// kept at 5°; with the lift off the drawn camera comes down to the asked one, its eye back
+/// inside the plateau. The terrain's tops are this test's own, not the pick map's. Rejects
+/// the presenter's terrain lookup off by an axis or a column, the lift ignored in the app, and
+/// a switch that does not turn it off.
+#[test]
+fn the_lift_keeps_the_drawn_eye_above_the_terrain_and_off_lets_it_in() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 48, height: 16, depth: 40, ..Config::default() };
+    let mut world = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+            if z < 16 {
+                for y in 2..12 {
+                    set(&mut world, x, y, z, Material::Rock);
+                }
+            }
+        }
+    }
+    let top = |_x: i32, z: i32| if (0..16).contains(&z) { 12.0f32 } else { 2.0 };
+    let host = host("lift");
+    let (flora, fauna) = bare();
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    host.free_set_collide(Collide::Lift { margin: 1.0 });
+    let asked = CoreCamera::perspective([24.0, 2.0, 30.0], 0.0, 5.0, free_cam::FOV_Y_DEG, 22.0);
+    assert!(asked.eye()[1] < 12.0 && asked.eye()[2] < 16.0, "the fixture: the asked eye is inside the plateau ({:?})", asked.eye());
+    {
+        let mut c = host.shared.controls.lock().unwrap();
+        c.free.as_mut().unwrap().rig = Some(FreeRig::new(asked));
+    }
+    let want = (11.0f32 / 22.0).asin().to_degrees();
+    let mut seen = Vec::new();
+    let landed = until(&host, Duration::from_secs(90), "the drawn camera landing lifted", || {
+        while host.take_frame().is_some() {}
+        let (cur, target) = cameras(&host)?;
+        if cur == asked {
+            return None; // not advanced yet (the core may still be compiling)
+        }
+        seen.push((cur.pitch_deg, cur.eye(), target.pitch_deg));
+        ((cur.pitch_deg - want).abs() < 0.05).then_some((cur, target))
+    });
+    for &(pitch, eye, target) in &seen {
+        let (x, z) = (eye[0].floor() as i32, eye[2].floor() as i32);
+        let ground = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| top(x + dx, z + dz))).fold(f32::MIN, f32::max);
+        assert!(eye[1] >= ground + 1.0 - 1e-2, "drawn at pitch {pitch} the eye {eye:?} is under the terrain's {ground} + 1");
+        assert_eq!(target, 5.0, "the asked tilt changed");
+    }
+    assert_eq!(landed.1.pitch_deg, 5.0, "the asked tilt is kept");
+    assert!(landed.0.eye()[1] < 13.5, "lifted further than needed: {:?}", landed.0.eye());
+
+    host.free_set_collide(Collide::Off);
+    let down = until(&host, Duration::from_secs(30), "the drawn camera coming down with the lift off", || {
+        while host.take_frame().is_some() {}
+        let (cur, target) = cameras(&host)?;
+        (cur == target).then_some(cur)
+    });
+    assert_eq!(down.pitch_deg, 5.0);
+    assert!(down.eye()[1] < 12.0, "with the lift off the eye goes where the camera puts it: {:?}", down.eye());
+    host.set_free(false);
+}
+
+// --- the core pipelines' claim given up ---------------------------------------------------------------
+
+/// **Giving up a claim frees that key alone, and a later renderer claims and builds it
+/// afresh.** On a still world's renderer (which claims no core itself): two claims, the
+/// world's own key and its plants-as-models twin; releasing the first leaves it unclaimed
+/// (`missing`) and the twin still building; the first is claimed again, built, ready, and a
+/// render core made from the ready pipelines draws; a release after the build leaves the
+/// pipelines ready. Rejects a release that drops every claim or none, one that drops built
+/// pipelines, and a key left `building` for ever.
+#[test]
+fn release_core_frees_only_its_own_claim_and_the_core_is_built_afresh() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let host = host("release");
+    let c = Config { width: 24, height: 10, depth: 6, ..Config::default() };
+    let world = super::super::fast_preview_tests::sheltered(&c, 705);
+    let (flora, fauna) = bare();
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
+    let guard = host.shared.sink.lock().unwrap();
+    let st = guard.as_ref().expect("a world installed");
+    let (gpu, layout, params) = (st.sink.gpu.clone(), st.sink.renderer.world_layout().clone(), st.sink.renderer.params());
+    let twin = cubarium_gpu::voxel::VoxelParams {
+        plants: if params.plants.is_some() { None } else { Some(cubarium_gpu::plants::PlantMotion::default()) },
+        ..params.clone()
+    };
+    assert_eq!(stage_of(&layout, &params), "missing", "a still world before V claims no core");
+    assert!(warm::claim_core(&layout, &params));
+    assert!(warm::claim_core(&layout, &twin), "the twin is a key of its own");
+    warm::release_core(&layout, &params);
+    assert_eq!(stage_of(&layout, &params), "missing", "the released claim");
+    assert_eq!(stage_of(&layout, &twin), "building", "the other claim");
+    assert!(warm::claim_core(&layout, &params), "a later renderer claims the released key afresh");
+    warm::build_core(&gpu, &layout, &params);
+    assert_eq!(stage_of(&layout, &params), "ready");
+    warm::release_core(&layout, &params);
+    assert_eq!(stage_of(&layout, &params), "ready", "a release after the build drops the built pipelines");
+    let CoreWarm::Ready(pipes) = warm::core_for(&st.sink.renderer) else { panic!("the renderer is not handed the ready pipelines") };
+    let mut core = cubarium_gpu::wgpu_backend::render_core::RenderCore::with_pipelines(&gpu, &st.sink.renderer, &pipes).expect("a core from the rebuilt pipelines");
+    let view = CoreCamera::perspective([12.0, 2.0, 3.0], 0.0, 40.0, free_cam::FOV_Y_DEG, 14.0).view(SIZE);
+    let (rgba, _) = core.render(&gpu, &st.sink.renderer, &view, CoreLook::default(), SIZE).expect("a frame");
+    assert!(rgba.chunks_exact(4).any(|p| p != &rgba[0..4]), "the rebuilt core draws nothing");
+    warm::release_core(&layout, &twin);
+    assert_eq!(stage_of(&layout, &twin), "missing");
+    drop(guard);
+}
+
+// --- ASTRA D4: the pick under the cursor read with its frame ------------------------------------
+
+/// **A free frame's pick is read in the frame's own submission and handed over with it,
+/// waiting on nothing.** Two views drawn by the synchronous path give the reference texels at
+/// the cursor (`free_surface_at`, the tools' read). Then through one flight, each frame
+/// submitted with a probe at the cursor: the submits issue no blocking wait, no pick is handed
+/// over before its frame, and after the frames are handed over the picks come in order, each
+/// with its own frame's tag and camera and the reference texel of its own view. A pick read
+/// between frames (`free_probe`, the pointer moved, nothing redrawn) issues no wait either and
+/// reads the last frame's surface there. Rejects a pick of another frame's view, picks ahead
+/// of their frames, and a pick that waits for the GPU.
+#[test]
+fn a_free_frames_pick_is_read_with_it_and_handed_over_with_it_without_waiting() {
+    use free_cam::ProbeAt;
+    let _queues = preview_queues();
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let world = terrain(&c);
+    stage(&mut sink, &world);
+    let cams: Vec<CoreCamera> = [20.0f32, 160.0].iter().map(|&yaw| CoreCamera::perspective([16.0, 3.0, 8.0], yaw, 35.0, free_cam::FOV_Y_DEG, 30.0)).collect();
+    let (at, other) = ((48u32, 32u32), (20u32, 50u32));
+    let refs: Vec<_> = cams
+        .iter()
+        .enumerate()
+        .map(|(i, cam)| {
+            sink.free_frame(&cam.view(SIZE), look(), SIZE, i == 0).unwrap();
+            (sink.free_surface_at(at.0, at.1).unwrap(), sink.free_surface_at(other.0, other.1).unwrap())
+        })
+        .collect();
+    assert!(refs[0].0.is_some() && refs[1].0.is_some() && refs[0].0 != refs[1].0, "the fixture: both views meet different terrain at the cursor ({refs:?})");
+
+    let mut flight = FreeFlight::<usize>::default();
+    let waits = sink.gpu.waits();
+    for (i, cam) in cams.iter().enumerate() {
+        flight.set_probe(Some(ProbeAt { at, radius: 0.0, cam: *cam, size: SIZE }));
+        let sub = sink.free_submit(&mut flight, &cam.view(SIZE), look(), SIZE, false, i).unwrap();
+        assert!(sub.submitted && sub.probed, "frame {i}: {sub:?}");
+    }
+    let mut picks = Vec::new();
+    sink.free_picks(&mut flight, |tag, p, hit| picks.push((tag, p, hit))).unwrap();
+    assert!(picks.is_empty(), "picks handed over before their frames: {picks:?}");
+    assert_eq!(sink.gpu.waits(), waits, "submitting frames with their picks waited for the GPU");
+    sink.free_poll(&mut flight, true, |_, _, _, _| {}).unwrap();
+    sink.free_picks(&mut flight, |tag, p, hit| picks.push((tag, p, hit))).unwrap();
+    assert_eq!(picks.len(), 2, "one pick a frame: {picks:?}");
+    for (i, (tag, p, hit)) in picks.iter().enumerate() {
+        assert_eq!((*tag, p.cam, p.at), (i as u64, cams[i], at), "pick {i} names another frame");
+        assert_eq!(*hit, refs[i].0, "pick {i} is not its own view's texel");
+    }
+
+    let waits = sink.gpu.waits();
+    assert!(sink.free_probe(&mut flight, ProbeAt { at: other, radius: 0.0, cam: cams[1], size: SIZE }).unwrap());
+    assert_eq!(sink.gpu.waits(), waits, "a pick between frames waited for the GPU");
+    sink.gpu.wait(None, Duration::from_secs(10)).unwrap();
+    let mut between = Vec::new();
+    sink.free_picks(&mut flight, |tag, p, hit| between.push((tag, p.at, hit))).unwrap();
+    assert_eq!(between, vec![(1, other, refs[1].1)], "the pick between frames reads the last frame's surface");
+}
+
+/// **Hovering over the world while the free camera turns waits on no GPU work** through the
+/// hosted presenter: after the first pick arrives, ten turns of the camera with the pointer
+/// held draw new frames, the pick keeps arriving at the pointer, and the device's blocking
+/// waits do not grow. Rejects a presenter that picks synchronously after each frame (ASTRA D4).
+#[test]
+fn hovering_while_the_free_camera_turns_waits_on_no_gpu_work() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let world = terrain(&c);
+    let host = host("hover");
+    let (flora, fauna) = bare();
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = SunPath::March);
+    let at = (48u32, 32u32);
+    host.free_set_pointer(Some(at), 2.0);
+    until(&host, Duration::from_secs(90), "the first pick", || {
+        while host.take_frame().is_some() {}
+        host.free_pick().filter(|p| p.hit.is_some())
+    });
+    let waits = || host.shared.sink.lock().unwrap().as_ref().map(|st| st.sink.gpu.waits()).unwrap();
+    let before = waits();
+    let mut frames = 0;
+    for _ in 0..10 {
+        host.free_orbit(9.0, 0.0);
+        until(&host, Duration::from_secs(10), "a frame of the turned camera", || host.take_frame());
+        frames += 1;
+    }
+    let after = waits();
+    let pick = host.free_pick().expect("the pick under the held pointer");
+    assert_eq!(pick.at, at);
+    assert_eq!(after - before, 0, "{} blocking GPU waits over {frames} hovered frames", after - before);
+    host.set_free(false);
+}
+
+// ASTRA-RENDER-TESTS-1: D4 picks paired with their frames (independent pass).
+#[path = "hosted_pick_tests.rs"]
+mod pick_tests;

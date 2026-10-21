@@ -77,7 +77,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, lift: f64) -> u64 {
             stores: StartingStores::FULL,
         }
     ));
-    let id = fauna.animals.last().unwrap().id;
+    let id = fauna.animals().last().unwrap().id;
     drive(fauna, id, 0.0, false);
     id
 }
@@ -85,7 +85,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, lift: f64) -> u64 {
 fn seedporter(fauna: &mut Fauna, world: &World, x: f64) -> u64 {
     let id = introduce(fauna, world, SP, HUNTING);
     place(fauna, id, x, LANE_Z, EAST);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = SURFACE_M;
     a.eating = true;
     id
@@ -97,9 +97,10 @@ fn pair(c: FaunaConfig, lift: f64) -> (Fauna, u64, u64) {
     let mut fauna = Fauna::new(c);
     let sp = seedporter(&mut fauna, &world, 3.0);
     let bw = bellwing(&mut fauna, &world, 3.5, lift);
-    let b = animal_mut(&mut fauna, bw);
+    let mut b = animal_mut(&mut fauna, bw);
     b.mobility.mode = MobilityMode::Perched;
     b.mobility.falling = false;
+    drop(b);
     (fauna, sp, bw)
 }
 
@@ -176,13 +177,13 @@ fn with_catching_off_a_bellwing_does_not_flee_a_seedporter_nor_does_it_sense_one
         let flora = Flora::new(FloraConfig::default());
         let (mut fauna, sp, bw) = pair(c, 0.0);
         fauna.tick += 1;
-        crate::perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+        crate::perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
         let tracked = |who: u64, of: u64, class: u8| {
             fauna.percept(who).is_some_and(|p| p.tracks[..usize::from(p.n)].iter().any(|t| t.id == of && t.class == class))
         };
         assert_eq!(tracked(sp, bw, crate::perception::class::PREY), on, "catch on={on}: the seedporter tracks the bellwing as prey");
         assert_eq!(tracked(bw, sp, crate::perception::class::THREAT), on, "catch on={on}: the bellwing tracks the seedporter as a threat");
-        let i = fauna.animals.iter().position(|a| a.id == bw).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == bw).unwrap();
         let mut grid = crate::senses::LiveGrid::default();
         grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, true));
         let occ = crate::senses::Occ::Live(grid.view(&world.view(), crate::senses::Flavour::Volume));
@@ -236,15 +237,17 @@ fn foray(c: FaunaConfig, count: usize, d: f64) -> (World, Flora, Fauna, u64) {
             crate::Track { known: true, id: bw, lineage: BW.index() as u8, modes: crate::perception::SIGHT, x, z: LANE_Z, y_m: SURFACE_M, tick: fauna.tick, ..Default::default() }
         })
         .collect();
-    let p = fauna.percepts.entry(sp).or_default();
-    p.n = tracks.len() as u8;
-    p.tracks[..tracks.len()].copy_from_slice(&tracks);
+    fauna.side_mut(|s| {
+        let p = s.percepts.entry(sp).or_default();
+        p.n = tracks.len() as u8;
+        p.tracks[..tracks.len()].copy_from_slice(&tracks);
+    });
     (world, flora, fauna, sp)
 }
 
 fn catch_step(world: &World, flora: &Flora, fauna: &mut Fauna, sp: u64) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
-    crate::hunt::catch_step(fauna, i, &world.view(), &flora.view())
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
+    fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view()))
 }
 
 #[test]
@@ -306,11 +309,12 @@ fn foray_or_flight(threat: bool, ticks: u32) -> (Vec<Sample>, (f64, f64)) {
     let sp = introduce(&mut fauna, &world, SP, StartingStores { body: 1.0, reserve: 0.1 });
     place(&mut fauna, sp, 4.0, LANE_Z, EAST);
     animal_mut(&mut fauna, sp).eating = true;
-    fauna.controllers.set(sp, crate::controller::heuristic(SP, fauna.config.teachers));
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(sp, crate::controller::heuristic(SP, teachers));
     let cluster = (6.5, LANE_Z);
     for k in 0..3 {
         let bw = bellwing(&mut fauna, &world, cluster.0 + 0.05 * k as f64, 0.0);
-        let b = animal_mut(&mut fauna, bw);
+        let mut b = animal_mut(&mut fauna, bw);
         b.mobility.mode = MobilityMode::Perched;
         b.mobility.falling = false;
     }
@@ -322,12 +326,12 @@ fn foray_or_flight(threat: bool, ticks: u32) -> (Vec<Sample>, (f64, f64)) {
     let mut out = Vec::new();
     for _ in 0..ticks {
         fauna.step_with(&world, &mut flora, 1);
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == sp) {
+        if let Some(mut a) = fauna.try_body_mut(sp) {
             a.eating = true;
         }
         let a = animal(&fauna, sp);
         let fleeing = fauna.percept(sp).is_some_and(|p| p.vigil.fleeing);
-        out.push((fauna.steer.get(&sp).copied(), a.hunt.mode, a.hunt.samples, a.hunt.patch, a.pose.x, fleeing));
+        out.push((fauna.side().steer.get(&sp).copied(), a.hunt.mode, a.hunt.samples, a.hunt.patch, a.pose.x, fleeing));
     }
     (out, cluster)
 }
@@ -360,7 +364,8 @@ fn the_ledgers_of_both_layers_close_through_a_catch_and_its_meal() {
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let sp = seedporter(&mut fauna, &world, 3.0);
-    fauna.controllers.set(sp, crate::controller::heuristic(SP, fauna.config.teachers));
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(sp, crate::controller::heuristic(SP, teachers));
     let phys = fauna.config.founder(SP);
     let h = phys.hunter.unwrap();
     let g = phys.body_at(animal(&fauna, sp).body);
@@ -369,7 +374,7 @@ fn the_ledgers_of_both_layers_close_through_a_catch_and_its_meal() {
     crate::testpass3_support::ledgers(&fauna, &flora);
     let mut killed = false;
     for t in 0..200 {
-        if let Some(a) = fauna.animals.iter_mut().find(|a| a.id == bw) {
+        if let Some(mut a) = fauna.try_body_mut(bw) {
             a.pose.x = 3.0 + ahead;
             a.pose.z = LANE_Z;
             a.pose.y_m = SURFACE_M;
@@ -396,7 +401,7 @@ fn lure_scene(c: FaunaConfig, d: f64) -> (World, Flora, Fauna, u64, (f64, f64)) 
     let lj = introduce(&mut fauna, &world, LJ, HUNTING);
     place(&mut fauna, lj, 5.0, LANE_Z, EAST);
     {
-        let a = animal_mut(&mut fauna, lj);
+        let mut a = animal_mut(&mut fauna, lj);
         a.pose.y_m = SURFACE_M;
         a.founder_state.lure = 1.0;
     }
@@ -425,7 +430,7 @@ fn cap_config(near_m: f64, light_m: f64) -> FaunaConfig {
 }
 
 fn glow(world: &World, flora: &Flora, fauna: &mut Fauna, id: u64) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
     light::steer_glow(fauna, i, &world.view(), &flora.view(), 1.0, Actions { forward: 1.0, turn: 0.0, feed: 0.0 }, None)
 }
 

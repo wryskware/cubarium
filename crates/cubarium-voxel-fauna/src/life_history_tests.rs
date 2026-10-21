@@ -113,7 +113,7 @@ fn conceptions(fauna: &mut Fauna, world: &mut World, flora: &mut Flora, n: u64) 
         let tick = world.tick();
         fauna.step_with(world, flora, 1);
         if fauna.ledger.gestations_opened > before {
-            let young = fauna.animals.iter().filter_map(|a| a.reproduction.escrow.filter(|e| e.ticks == 1)).map(|e| e.young.max(1)).sum();
+            let young = fauna.animals().iter().filter_map(|a| a.reproduction.escrow.filter(|e| e.ticks == 1)).map(|e| e.young.max(1)).sum();
             opened.push((tick, young));
         }
         world.advance_tick();
@@ -241,7 +241,7 @@ fn pups_go_unprovisioned_when_the_pack_has_no_food_and_an_unfed_pup_starves() {
         let mut fauna = Fauna::new(config);
         let pack = found_pack(&mut fauna, &world, StartingStores::FULL);
         let t = fauna.config.founder(C).pack.expect("pack");
-        let adults: Vec<u64> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+        let adults: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
         for &id in &adults {
             let f = if fed { 0.5 * (1.0 + t.provision_reserve_fraction) } else { 0.5 * t.provision_reserve_fraction };
             set_reserve_fraction(&mut fauna, id, f);
@@ -252,7 +252,7 @@ fn pups_go_unprovisioned_when_the_pack_has_no_food_and_an_unfed_pup_starves() {
         let sc = crate::body::effective_config(&fauna.config, &animal(&fauna, pup));
         let upkeep_tick = sc.maintenance_per_s * sc.body_min * crate::DT;
         {
-            let p = animal_mut(&mut fauna, pup);
+            let mut p = animal_mut(&mut fauna, pup);
             p.pack = Some(PackMember { pack, pup: true, calling_ticks: 0 });
             p.body = sc.body_min;
             p.reserve = 20.0 * upkeep_tick;

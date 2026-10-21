@@ -74,7 +74,7 @@ fn fungal_read(world: &World, flora: &Flora, cap_x: f64) -> f64 {
     for _ in 0..(8.0 * 300.0 / crate::senses::UPDATE_S).ceil() as usize {
         senses.update(&world.view(), &flora.view());
     }
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let manifest = fauna.config().manifest(GNAWER);
     let m = *manifest.modules.iter().find(|m| m.name == "Chem(fungal)").expect("the fungal chem");
     let obs = crate::body::observation(&fauna, i, &world.view(), &flora.view(), &manifest, Some(&mut senses), None);

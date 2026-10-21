@@ -182,5 +182,16 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
     same in both arms.
   - The Veilhounds never struck in either arm. They rested full the whole 2 h, gut fullness
     ≥ 0.985, so the pack's hunting is untested at this length.
-  - Next: log each animal's scores in the vitals life log, then check score against
-    behaviour within the on arm.
+  - Score against behaviour (36f93249 put the scores and activity shares in life.csv; job
+    1019-113919-temperament-traits-b467; `scripts/studies/trait-behaviour-read.py`).
+    - Off-arm correlations reach ±0.13 at n ≈ 400–800, beyond the 2/√n mark, because kin
+      share both scores and surroundings. So only on-versus-off differences count.
+    - Clear of the off arm:
+      - restless snails move more (ρ +0.19 vs +0.06 off; metres per awake minute +0.13 vs
+        +0.03);
+      - social frondgrazers flee less (−0.22 vs −0.04);
+      - bold seedporters rest more and feed less (+0.23 / −0.22 vs −0.02 / 0.00, n 83).
+    - Everything else is indistinguishable from off: bellwing, littershredder, capgnawer.
+      Lanternjaw (n ≈ 35) and loftstrider (16) are too few to tell. The hounds never moved.
+    - Bold mostly moves threat responses (flight distances, hunt tactics), which a quiet 2 h
+      world barely exercises.

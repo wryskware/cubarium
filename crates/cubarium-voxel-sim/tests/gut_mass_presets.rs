@@ -127,7 +127,8 @@ fn a_lanternjaw_larvas_hosts_are_the_lineages_that_host_it_at_one_mass() {
     for path in PRESETS {
         let fauna = resolved(path).fauna;
         let one = at_one_mass(&fauna);
-        for host in Founder::ALL.into_iter().filter(|&f| f != Founder::Lanternjaw) {
+        // COLONY C1: an anchored colony is no host at any mass (`step::bearing_host`).
+        for host in Founder::ALL.into_iter().filter(|&f| f != Founder::Lanternjaw && f != Founder::Colony) {
             for share in [0.0, 0.5, 1.0] {
                 assert_eq!(
                     bears(&fauna, host, share),

@@ -140,8 +140,8 @@ fn a_big_bite_gives_up_an_almost_empty_patch_but_keeps_a_rich_one() {
         let mut cfg = config(0.5);
         cfg.teachers.give_up_window_s = 0.0;
         let (mut fauna, world, _, id) = on_patch(cfg.clone(), cfg.founder(SHREDDER).core.bite_half_stock);
-        let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-        let a = fauna.animals[i];
+        let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+        let a = fauna.animals()[i];
         let mut phys = *cfg.founder(SHREDDER);
         let period = SHREDDER.manifest().controller_period_s;
         let speed = phys.gut.throughput_factor(a.body, phys.core.body_max);
@@ -158,13 +158,13 @@ fn a_big_bite_gives_up_an_almost_empty_patch_but_keeps_a_rich_one() {
         assert!(want * stock / (stock + phys.core.bite_half_stock) / fill > cfg.teachers.give_up_fraction,
             "the uncapped offer would hide the thin patch");
         let stop = Actions { forward: cfg.teachers.forage_stay_forward, turn: 0.0, feed: 1.0 };
-        fauna.animals[i].founder_state.held = stop;
+        fauna.body_mut(fauna.animals()[i].id).founder_state.held = stop;
         fauna.tick = ticks(cfg.teachers.give_up_min_s) + SHREDDER.manifest().cadence_ticks();
-        fauna.forage.insert(id, Patch {
+        fauna.side_mut(|s| { s.forage.insert(id, Patch {
             stay: Some(Stay { at: (a.pose.x, a.pose.z, a.pose.y_m), since: 0, rate: None, key: None }),
             ..Patch::default()
-        });
-        note_bite(&mut fauna, i, &phys, Food::Litter, period, 1.0, stock, None);
+        }); });
+        fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period, 1.0, stock, None));
         let ring = f64::from(world.config().width) * world.config().voxel_m;
         let leave = leave(&mut fauna, i, stop, ring);
         assert_eq!(leave.is_some(), !rich);
@@ -241,10 +241,10 @@ fn a_given_up_stand_is_shunned_and_the_walk_off_holds_only_in_its_zone_and_time(
     place(&mut fauna, s, 4.1, 1.6, EAST);
     animal_mut(&mut fauna, s).eating = true;
     fauna.tick = 100_000;
-    let i = fauna.animals.iter().position(|a| a.id == s).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == s).expect("alive");
     let a = animal(&fauna, s);
     let here = (a.pose.x, a.pose.z, a.pose.y_m);
-    fauna.forage.insert(
+    fauna.side_mut(|t| { t.forage.insert(
         s,
         Patch {
             stay: Some(Stay {
@@ -255,7 +255,7 @@ fn a_given_up_stand_is_shunned_and_the_walk_off_holds_only_in_its_zone_and_time(
             }),
             ..Patch::default()
         },
-    );
+    ); });
     let ring = f64::from(world.config().width) * world.config().voxel_m;
     let stop = Actions {
         forward: cfg.teachers.forage_stay_forward,

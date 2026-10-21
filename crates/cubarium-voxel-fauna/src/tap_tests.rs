@@ -128,7 +128,8 @@ fn a_tapped_world_steps_exactly_as_an_untapped_one() {
     let build = || {
         let mut flora = Flora::new(FloraConfig::default());
         let mut fauna = Fauna::new(hunting_config());
-        for (k, f) in Founder::ALL.into_iter().enumerate() {
+        // COLONY C1: the colony is no walker; it is introduced only anchored.
+        for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
             let id = introduce(&mut fauna, &world, f, StartingStores { body: 1.0, reserve: 0.3 });
             place(&mut fauna, id, 0.5 + 1.25 * k as f64, 1.0 + 0.2 * k as f64, 0.7 * k as f64);
         }

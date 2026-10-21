@@ -349,8 +349,9 @@ pub struct PackConfig {
     /// once every this many ticks** (like the Godot feed's `pore_sweep`): soil wetness on
     /// screen catches up with the simulation over this many ticks (16 is 0.8 s at 20
     /// ticks a second) rather than at once. Free water, plants and animals are copied every
-    /// tick. `1` copies all of it every tick. A new world or a terrain edit copies all of
-    /// it once.
+    /// tick. `1` copies all of it every tick. A new world copies all of it once, and so
+    /// does a terrain edit that moved the saturated zone or that the change record does not
+    /// list; a listed edit, only the soil columns it re-laid (DIG-512).
     pub pore_sweep: u32,
 }
 

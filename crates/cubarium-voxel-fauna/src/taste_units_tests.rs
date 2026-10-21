@@ -145,7 +145,7 @@ fn the_food_reference_knob_scales_the_observation_without_mass() {
             &world.view(),
             &flora.view(),
             fauna.config(),
-            &fauna.animals[0],
+            &fauna.animals()[0],
         )
         .expect("in-band food")
         .1

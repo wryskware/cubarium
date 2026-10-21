@@ -31,6 +31,11 @@ scanout = ["dep:drm", "dep:rustix"]
 # wgpu's internal resource and memory counters (diagnostics only).
 counters = ["wgpu/counters"]
 gpu-counters = ["counters"]
+# RTX-APP (2026-10-20; Wrysk: "yes enable in app"): hardware ray queries for the free
+# camera's sun on the app's own device, where the adapter has them and the app allows them
+# (`wgpu_backend::allow_ray_queries`), and on RTX-TRIAL's headless device. The one approved
+# `unsafe` (`src/rtx_token.rs`) is compiled only with this feature.
+rtx = []
 
 [[example]]
 name = "synthetic"

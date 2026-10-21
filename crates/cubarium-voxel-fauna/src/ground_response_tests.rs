@@ -50,7 +50,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64, heading: f64, spee
 }
 
 fn set_speed(fauna: &mut Fauna, id: u64, speed: f64) {
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.speed_m_s = speed;
     a.still_ticks = if speed > 0.0 { 0 } else { u64::MAX / 2 };
 }
@@ -63,14 +63,14 @@ fn move_to(fauna: &mut Fauna, id: u64, x: f64) {
 /// One remote sensing for every live body, at the next tick.
 fn sense(fauna: &mut Fauna, world: &World) {
     fauna.tick += 1;
-    perception::sense_pass(fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(fauna, &world.view(), false, 1.0, 1);
 }
 
 /// The body's ground response to `held`, after its tick-rate senses (the tremor).
 fn respond(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, held: Actions) -> Option<Actions> {
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     let want = perception::Want { tremor: true, ..Default::default() };
-    perception::refresh(fauna, i, &world.view(), &flora.view(), None, want);
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
     crate::vigil::respond(fauna, i, &world.view(), &flora.view(), held)
 }
 
@@ -125,7 +125,7 @@ fn a_grazer_that_hears_a_bolting_neighbour_bolts_and_one_out_of_hearing_does_not
         let speed = cruise(&fauna, GRAZER);
         let runner = body(&mut fauna, &world, GRAZER, 2.0 + d, 0.0, speed);
         if running {
-            fauna.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+            fauna.side_mut(|s| { s.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2; });
         }
         sense(&mut fauna, &world);
         let got = respond(&mut fauna, &world, &flora, listener, CROP);
@@ -156,7 +156,7 @@ fn an_alarm_bolt_is_refractory() {
     let listener = body(&mut fauna, &world, GRAZER, 2.0, EAST, 0.0);
     let speed = cruise(&fauna, GRAZER);
     let runner = body(&mut fauna, &world, GRAZER, 3.5, EAST, speed);
-    fauna.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+    fauna.side_mut(|s| { s.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2; });
     let refractory = cubarium_voxel::ticks_at_least_one(10.0);
     for _ in 0..refractory / 2 {
         sense(&mut fauna, &world);
@@ -307,7 +307,7 @@ fn a_stalking_veilhound_under_the_hearing_floor_is_not_heard_and_the_rush_is() {
         let g = body(&mut fauna, &world, GRAZER, 1.0 + d, EAST, 0.0);
         let t = Track { known: true, id: g, x: 1.0 + d, z: LANE_Z, ..Track::default() };
         let a = animal(&fauna, vh);
-        let forward = crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0).expect("the pack stalks");
+        let forward = fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)).expect("the pack stalks");
         if stalks {
             assert!(forward < 1.0, "beyond the commit distance it slows: {forward}");
         } else {
@@ -317,7 +317,7 @@ fn a_stalking_veilhound_under_the_hearing_floor_is_not_heard_and_the_rush_is() {
         sense(&mut fauna, &world);
         let heard = modes(&fauna, g, vh) & HEARING != 0;
         assert_eq!(heard, !stalks, "d {d}: forward {forward}, heard {heard}");
-        fauna.animals.retain(|o| o.id != g);
+        fauna.lane(|cx| cx.animals.retain(|o| o.id != g));
     }
 }
 
@@ -329,16 +329,17 @@ fn the_stalker_freezes_while_its_prey_looks_up() {
     let pk = c.founders[VH.index()].pack.expect("a pack lineage");
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
-    fauna.config.founders[VH.index()].pack = Some(crate::Pack { stalk_freeze: true, ..pk });
+    fauna.config_mut().founders[VH.index()].pack = Some(crate::Pack { stalk_freeze: true, ..pk });
     let vh = body(&mut fauna, &world, VH, 1.0, EAST, 0.0);
     let d = pk.commit_m + 1.0;
     let g = body(&mut fauna, &world, GRAZER, 1.0 + d, EAST, 0.0);
     let t = Track { known: true, id: g, x: 1.0 + d, z: LANE_Z, modes: SIGHT, ..Track::default() };
-    fauna.percepts.entry(g).or_default().vigil.scan_until = fauna.tick + 10;
+    let side_value = fauna.tick + 10;
+    fauna.side_mut(|s| { s.percepts.entry(g).or_default().vigil.scan_until = side_value; });
     let a = animal(&fauna, vh);
-    assert_eq!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0), Some(0.0), "still while it looks up");
-    fauna.percepts.entry(g).or_default().vigil.scan_until = 0;
-    assert!(crate::vigil::stalk(&mut fauna, &a, &t, d, 1.0).is_some_and(|f| f > 0.0), "moving again once it crops");
+    assert_eq!(fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)), Some(0.0), "still while it looks up");
+    fauna.side_mut(|s| { s.percepts.entry(g).or_default().vigil.scan_until = 0; });
+    assert!(fauna.lane(|cx| crate::vigil::stalk(cx, &a, &t, d, 1.0)).is_some_and(|f| f > 0.0), "moving again once it crops");
 }
 
 // ------------------------------------------------------------------ D5: awareness
@@ -433,7 +434,7 @@ fn a_live_blind_forager_flees_its_hunters_footfall_not_a_grazers() {
         sense(&mut fauna, &world);
         let felt = crate::tremor_of(&animal(&fauna, w), 0.3, fauna.config.predation.tremor_near_m);
         assert!(felt >= fauna.config.predation.flee_tremor, "{}: the step reaches the flee line", walker_of.name());
-        let i = fauna.animals.iter().position(|a| a.id == s).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == s).unwrap();
         let act = super::flee(&mut fauna, i, &world.view(), &flora.view(), None, CROP);
         assert_eq!(act.is_some(), flees, "{}: flees only its hunter", walker_of.name());
     }
@@ -504,7 +505,7 @@ fn each_lineage_live_switch_off_restores_s1() {
         let sp = 4.0 * cruise(&fauna, hunter);
         body(&mut fauna, &world, hunter, 2.3, EAST, sp);
         sense(&mut fauna, &world);
-        let i = fauna.animals.iter().position(|a| a.id == s).unwrap();
+        let i = fauna.animals().iter().position(|a| a.id == s).unwrap();
         let act = super::flee(&mut fauna, i, &world.view(), &flora.view(), None, CROP).expect("it answers the tremor");
         assert_eq!(act.forward > 0.0, !live, "live {live}: forward {}", act.forward);
     }

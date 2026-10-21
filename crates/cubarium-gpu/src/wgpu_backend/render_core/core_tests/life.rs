@@ -1,0 +1,666 @@
+//! LIFE-TESTS: independent checks of RC-LIFE, the animals and plants in the render core
+//! (`render_core/life.rs`, `shaders/rcore_figure.wgsl`, `rcore_plant.wgsl`). Expectations come
+//! from geometry worked by hand (a unit model cube seen straight down, the ring's slab), tiny
+//! hand-built scenes and frames, and the core's own outputs (its surface key and depth with
+//! the passes off); never from recorded pictures. GPU tests skip without an adapter.
+//!
+//! A child of `core_tests`, so it shares that module's rig, scenes and readbacks.
+#![forbid(unsafe_code)]
+
+use super::*;
+use crate::figures::{
+    CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, MAX_FIGS, MAX_TILES,
+    MAX_VOXELS, PaletteEntry, pack_core,
+};
+use crate::plants::{PlantMotion, PlantRec, SETTLED, pack_cell};
+use crate::wgpu_backend::render_core::life::laps;
+
+// --- the ring's laps (CPU) ---------------------------------------------------------------------
+
+/// Where the ray `(o, d)` is inside the slab `0 <= y <= h`, `0 <= z <= d` for `0 <= t <= reach`:
+/// the slab clip worked out here, independently of `laps`.
+fn in_slab(o: Vec3, dir: Vec3, h: f32, d: f32, reach: f32) -> Option<(f32, f32)> {
+    let (mut t0, mut t1) = (0.0f32, reach);
+    for (lo, hi, oa, da) in [(0.0, h, o[1], dir[1]), (0.0, d, o[2], dir[2])] {
+        if da == 0.0 {
+            if oa < lo || oa > hi {
+                return None;
+            }
+        } else {
+            let (a, b) = ((lo - oa) / da, (hi - oa) / da);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// The laps a ray of the picture meets inside today's wide strip (640 x 128 x 96) that `laps`
+/// (margin 8) leaves out, over views at each of `zooms` from along the ring both ways and
+/// across it, steep and shallow, both projections, focused mid-lap and either side of the
+/// seam: for a grid four times finer than the pass's own (with the picture's corners), each
+/// ray's x where it enters and leaves the slab (x is monotone along a ray, so the laps
+/// between are met too), with no margin at all; the margin `laps` is given is only slack.
+fn missed_laps(zooms: &[f32]) -> Vec<String> {
+    const SIZE: (u32, u32) = (192, 108);
+    const N: u32 = 128;
+    let world = (640u32, 128u32, 96u32);
+    let mut missed = Vec::new();
+    for yaw in [0.0f32, 45.0, 90.0, 180.0, 270.0, 315.0] {
+        for pitch in [5.0f32, 30.0, 90.0] {
+            for &zoom in zooms {
+                for fx in [3.0f32, 320.0, 637.0] {
+                    for (what, cam) in [
+                        ("perspective", CoreCamera::perspective([fx, 40.0, 48.0], yaw, pitch, 35.0, zoom)),
+                        ("parallel", CoreCamera::orthographic([fx, 40.0, 48.0], yaw, pitch, zoom)),
+                    ] {
+                        let view = cam.view(SIZE);
+                        let got = laps(&view, SIZE, world, 8.0);
+                        let mut met = std::collections::BTreeSet::new();
+                        for j in 0..=N {
+                            for i in 0..=N {
+                                let q = [SIZE.0 as f32 * i as f32 / N as f32, SIZE.1 as f32 * j as f32 / N as f32];
+                                let (o, d) = view.rays.at(q);
+                                let Some((t0, t1)) = in_slab(o, d, world.1 as f32, world.2 as f32, view.rays.reach) else { continue };
+                                for t in [t0, t1] {
+                                    met.insert(((o[0] + d[0] * t) / world.0 as f32).floor() as i32);
+                                }
+                            }
+                        }
+                        let out: Vec<_> = met.iter().filter(|l| !got.contains(l)).collect();
+                        if !out.is_empty() {
+                            missed.push(format!("{what} yaw {yaw} pitch {pitch} zoom {zoom} focus x {fx}: rays meet laps {met:?}, laps gives {got:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    missed
+}
+
+/// Every lap a ray of the picture meets inside the world is drawn, from close up to an
+/// overview of the strip (zoom 1500). A cap that kept the far laps and dropped the near
+/// ones, or a coarse grid that missed a corner, fails here.
+#[test]
+fn laps_hold_every_lap_the_pictures_rays_meet_in_the_world() {
+    let missed = missed_laps(&[60.0, 300.0, 1500.0]);
+    assert!(missed.is_empty(), "{} views miss laps, e.g.\n{}", missed.len(), missed[..missed.len().min(6)].join("\n"));
+}
+
+/// DEFECT (LIFE-TESTS, 2026-10-20): at the farthest zoom (`ZOOM_MAX`) the animals and plants
+/// are left out of laps the core's rays reach, so terrain is drawn there without them. Two
+/// causes. (1) `laps` keeps at most `MAX_LAPS` (8) laps from its first: a parallel overview
+/// at zoom 4096 is 7282 voxels wide and sees 11 to 13 laps of the 640 strip (yaw 0 pitch 30,
+/// focus x 320: rays meet laps -6..=6, `laps` gives -6..2), and a perspective view across
+/// the strip sees 9 (-4..=4 against -4..4). (2) Its 33 x 33 ray grid assumes the x extremes
+/// lie on rays through the picture's border, but a ray's reach (zoom + 1200) bounds the
+/// visible region by a sphere, so the extreme can lie inside the picture: perspective yaw 45
+/// pitch 30 zoom 4096 (192 x 108) has an interior ray, at pixel (138.75, 31.2), meeting the
+/// world 151.6 voxels past the last lap given (margin 8 or 48 alike); zooms up to 3500 are
+/// clear. Minimal repro: this test (`missed_laps` lists each view). Fixed in RC-LOD: `laps` is
+/// the mesh raster's lap law, exact over the frustum and the slab, with no lap cap of its own.
+#[test]
+fn laps_hold_every_lap_the_pictures_rays_meet_at_the_farthest_zoom() {
+    let missed = missed_laps(&[ZOOM_MAX]);
+    assert!(missed.is_empty(), "{} views miss laps, e.g.\n{}", missed.len(), missed[..missed.len().min(6)].join("\n"));
+}
+
+// --- packing the frame for the core (CPU) ------------------------------------------------------
+
+fn tile(pos: [f32; 3], palette: u32) -> FigureTile {
+    FigureTile {
+        first: 0,
+        count: 1,
+        pos,
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        centre: [0.0, 0.5, 0.0],
+        radius: 1.0,
+        pose: [0.0; 4],
+        palette,
+        bones: None,
+    }
+}
+
+fn figure(id: u64, a: FigureTile, b: Option<FigureTile>, weight_b: f32) -> FigureInstance {
+    FigureInstance {
+        id,
+        a,
+        b,
+        weight_b,
+        alpha: 1.0,
+        highlight: 0.0,
+    }
+}
+
+fn palette(colours: &[[f32; 3]]) -> Vec<PaletteEntry> {
+    colours.iter().map(|&base| PaletteEntry { base, emit: None }).collect()
+}
+
+/// A packed figure as the GPU reads it (`Fig` in `figure.wgsl`, 48 bytes): `anchor` (-, -,
+/// tile B's weight, the fade), `tiles` (A, B or -1, the frame index, -).
+#[derive(Clone, Copy, Debug)]
+struct Fig {
+    anchor: [f32; 4],
+    tiles: [i32; 4],
+}
+
+fn figs(p: &crate::figures::Packed) -> Vec<Fig> {
+    let word = |b: &[u8], i: usize| [b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]];
+    p.core_bytes()[1]
+        .chunks_exact(48)
+        .map(|b| Fig {
+            anchor: std::array::from_fn(|i| f32::from_le_bytes(word(b, i))),
+            tiles: std::array::from_fn(|i| i32::from_le_bytes(word(b, 4 + i))),
+        })
+        .collect()
+}
+
+/// Tile `t`'s first bone in the packed bone list (`rig.x`, the tile's ninth vec4), or -1.
+fn tile_rig(p: &crate::figures::Packed, t: i32) -> i32 {
+    let b = &p.core_bytes()[0][t as usize * 144 + 128..];
+    i32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// A packed figure names the frame figure it came from (the surface's kind 3 x, for
+/// picking), not its place in the packed list: here the frame's first figure cannot be
+/// held (its palette entry is not in the frame) and is dropped, so packed figure 0 is frame
+/// figure 1. A cross-fade keeps tile B and its weight; a figure without tile B gets weight
+/// 0 whatever the frame says (the composite would otherwise fade its only tile out). The
+/// draws name each figure's tiles, A then B, with their cells.
+#[test]
+fn pack_core_names_frame_figures_and_keeps_b_weights_only_with_a_tile_b() {
+    let mut b = tile([5.5, 2.0, 3.5], 1);
+    b.first = 7;
+    b.count = 3;
+    let frame = FigureFrame {
+        figures: vec![
+            figure(10, tile([1.5, 2.0, 3.5], 9), None, 0.0),
+            figure(11, tile([5.5, 2.0, 3.5], 0), Some(b), 0.25),
+            figure(12, tile([9.5, 2.0, 3.5], 1), None, 0.6),
+        ],
+        palette: palette(&[[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        ..Default::default()
+    };
+    let p = pack_core(&frame, 4);
+    assert_eq!((p.figs.len(), p.dropped), (2, 1));
+    let f = figs(&p);
+    let (f0, f1) = (f[0], f[1]);
+    assert_eq!(f0.tiles[2], 1, "packed figure 0 is frame figure 1");
+    assert_eq!(f1.tiles[2], 2, "packed figure 1 is frame figure 2");
+    assert!(f0.tiles[0] >= 0 && f0.tiles[1] >= 0 && f0.tiles[0] != f0.tiles[1]);
+    assert_eq!(f0.anchor[2], 0.25, "a cross-fade keeps tile B's weight");
+    assert_eq!(f1.tiles[1], -1);
+    assert_eq!(f1.anchor[2], 0.0, "no tile B: no B weight");
+    assert!(p.core_has_b());
+    let draws: Vec<_> = p.core_draws().collect();
+    assert_eq!(draws, vec![
+        (f0.tiles[0] as u32, 0, 1, 0, false),
+        (f0.tiles[1] as u32, 7, 3, 0, true),
+        (f1.tiles[0] as u32, 0, 1, 1, false),
+    ]);
+    // Without any tile B the composite skips layer B.
+    let a_only = FigureFrame { figures: vec![frame.figures[2]], ..frame.clone() };
+    assert!(!pack_core(&a_only, 4).core_has_b());
+}
+
+/// A rigged tile's bones are copied into the packed bone list and the tile points at its own
+/// copy; a tile whose bones run past the frame's is drawn unrigged (-1), never pointing at
+/// another figure's or unwritten bones.
+#[test]
+fn pack_core_gives_each_rigged_tile_its_own_bones() {
+    let bone = |k: f32| [[1.0, 0.0, 0.0, k], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let rigged = |first: u32, n: u32| FigureTile { bones: Some((first, n)), ..tile([1.5, 2.0, 3.5], 0) };
+    let frame = FigureFrame {
+        figures: vec![
+            figure(1, rigged(1, 2), None, 0.0),
+            figure(2, rigged(3, 2), None, 0.0),
+            figure(3, rigged(4, 3), None, 0.0),
+        ],
+        palette: palette(&[[1.0, 0.0, 0.0]]),
+        bones: (0..5).map(|k| bone(k as f32)).collect(),
+        ..Default::default()
+    };
+    let p = pack_core(&frame, 4);
+    assert_eq!(p.figs.len(), 3);
+    let f = figs(&p);
+    let rig = |k: usize| tile_rig(&p, f[k].tiles[0]);
+    assert_eq!(p.bones.len(), 4);
+    for (f, from) in [(0usize, 1usize), (1, 3)] {
+        let at = rig(f) as usize;
+        assert_eq!(&p.bones[at..at + 2], &frame.bones[from..from + 2], "figure {f}'s bones");
+    }
+    assert_eq!(rig(2), -1, "bones past the frame's: unrigged");
+}
+
+/// When the buffers fill, figures are left out whole, never half written: tiles and figures
+/// stay within the pass's limits, every draw names a held tile of a held figure with cells
+/// inside the model buffer, and a cross-fade whose tile B no longer fits keeps tile A at full
+/// weight. 1023 cross-fades (2046 tiles), one plain figure (2047), then a cross-fade whose
+/// tile A is the last tile that fits, then more than the figure limit.
+#[test]
+fn pack_core_leaves_whole_figures_out_when_the_buffers_are_full() {
+    let pal = palette(&[[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+    let fade = |id| figure(id, tile([1.5, 2.0, 3.5], 0), Some(tile([1.5, 2.0, 3.5], 1)), 0.4);
+    let mut figures: Vec<_> = (0..1023).map(fade).collect();
+    figures.push(figure(5000, tile([1.5, 2.0, 3.5], 0), None, 0.0));
+    figures.push(fade(5001));
+    figures.extend((0..MAX_FIGS as u64).map(|id| figure(6000 + id, tile([1.5, 2.0, 3.5], 0), None, 0.0)));
+    // And one whose cells run past the model buffer.
+    figures.insert(3, figure(9000, FigureTile { first: MAX_VOXELS as u32 - 1, count: 2, ..tile([1.5, 2.0, 3.5], 0) }, None, 0.0));
+    let n = figures.len();
+    let p = pack_core(&FigureFrame { figures, palette: pal, ..Default::default() }, 4);
+    assert!(p.tiles.len() <= MAX_TILES && p.figs.len() <= MAX_FIGS);
+    assert_eq!(p.tiles.len(), MAX_TILES, "the tiles fill");
+    assert_eq!(p.figs.len() + p.dropped, n, "every figure is held or counted dropped");
+    let f = figs(&p);
+    let last = f.iter().find(|f| f.tiles[2] == 1025).expect("the cross-fade on the last tile is held");
+    assert_eq!((last.tiles[1], last.anchor[2]), (-1, 0.0), "tile B did not fit: tile A at full weight");
+    assert!(f.iter().all(|f| f.tiles[2] != 3), "the figure past the model buffer is left out");
+    for (t, first, count, f, _) in p.core_draws() {
+        assert!((t as usize) < p.tiles.len() && (f as usize) < p.figs.len());
+        assert!((first + count) as usize <= MAX_VOXELS);
+    }
+}
+
+// --- the passes on the GPU -----------------------------------------------------------------------
+
+/// The core's rig, with the plant pass when `plants` (the renderer then draws plants as
+/// models, at the default supersample).
+fn life_rig(plants: bool) -> Option<Rig> {
+    let gpu = match Gpu::open() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("skipped: no GPU device ({e})");
+            return None;
+        }
+    };
+    let p = VoxelParams {
+        plants: plants.then(PlantMotion::default),
+        ..params()
+    };
+    let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
+    let target = Headless::new(&gpu, &r).expect("headless target");
+    Some(Rig { gpu, r, target, key: 0 })
+}
+
+/// [`Rig::load`] with the plant pass's cell list (plant 0, the still plant).
+fn load_plants(rig: &mut Rig, scene: &Scene, cells: Vec<[u32; 4]>) {
+    rig.key += 1;
+    let p = rig.r.params();
+    let ok = rig.r.stage([rig.key; SLOW_PLANES], |st| {
+        st.owed.mark_full();
+        write_upload(&scene.cells, p.width, p.height, p.depth, st.owed, st.voxels, st.carried);
+        st.roof.fill(0);
+        st.glyphs.fill(0);
+        st.sky.copy_from_slice(&scene.sky);
+        st.canopy.fill(0);
+        st.glow.fill(0);
+        st.styles[1] = VoxelStyle::new([0.7, 0.2, 0.1], [0.7, 0.2, 0.1], [0.7, 0.2, 0.1]);
+        let list = st.plants.expect("the plant pass's list");
+        list.cells = cells;
+        list.plants = vec![PlantRec::default()];
+    });
+    assert!(ok, "no staging slot free");
+    rig.r.force_look_for_test(crate::weather::noon(&p));
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+}
+
+/// One model cell, every face open: at a tile's P it fills x and z within half a voxel of
+/// P and y from P up one voxel.
+fn one_cell_model(rig: &mut Rig) {
+    assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
+}
+
+fn life() -> CoreLook {
+    CoreLook { life: true, ..plain() }
+}
+
+/// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
+fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
+    let f16 = |b: u16| -> f32 {
+        let (s, e, m) = (b >> 15, (b >> 10) & 31, f32::from(b & 1023));
+        let v = match e {
+            0 => m * 2f32.powi(-24),
+            31 => f32::NAN,
+            _ => (1.0 + m / 1024.0) * 2f32.powi(i32::from(e) - 15),
+        };
+        if s == 1 { -v } else { v }
+    };
+    read_raw(gpu, &core.targets.as_ref().unwrap().final_.texture, 8)
+        .chunks_exact(8)
+        .map(|c| std::array::from_fn(|i| f16(u16::from_le_bytes([c[2 * i], c[2 * i + 1]]))))
+        .collect()
+}
+
+/// The pixel centre's ray of a straight-down orthographic view: where it starts, (x, z).
+fn ground(view: &CoreView, p: usize) -> (Vec3, f32, f32) {
+    let (o, _) = view.rays.at([(p % PIC.0 as usize) as f32 + 0.5, (p / PIC.0 as usize) as f32 + 0.5]);
+    (o, o[0], o[2])
+}
+
+/// How far (pixels, signed: + inside) a straight-down pixel centre at (x, z) is inside the
+/// square `[x0, x0 + 1] x [z0, z0 + 1]`, for `px` voxels a pixel.
+fn inside(x: f32, z: f32, x0: f32, z0: f32, px: f32) -> f32 {
+    [x - x0, x0 + 1.0 - x, z - z0, z0 + 1.0 - z].into_iter().fold(f32::MAX, f32::min) / px
+}
+
+/// Straight down on the floor (top at y 2): an animal under a roof (y 8) is hidden and an
+/// animal in the open shows. Exactly the open animal's top square (x 20..21, z 9..10, at y 3)
+/// is surface kind 3, naming frame figure 1 (the hidden one is figure 0), at the top face's
+/// view depth; no pixel under the roof shows an animal, and the roof is what the hidden
+/// animal's pixel meets. Then a perspective view from above at an angle: each kind 3 pixel
+/// wholly on the top face has a depth between its corners' (the nearest of its samples).
+#[test]
+fn an_animal_under_a_roof_is_hidden_and_one_in_the_open_names_its_frame_index() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![
+            figure(1, tile([8.5, 2.0, 9.5], 0), None, 0.0),
+            figure(2, tile([20.5, 2.0, 9.5], 0), None, 0.0),
+        ],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    for z in 6..13 {
+        for x in 4..13 {
+            scene.solid(x, 8, z, 2);
+        }
+    }
+    rig.load(&scene);
+    let mut core = rig.core();
+    let height = 16.0;
+    let view = CoreCamera::orthographic([14.0, 3.0, 10.0], 0.0, 90.0, height).view(PIC);
+    let px = height / PIC.1 as f32;
+    let shot = rig.shot(&mut core, &view, life());
+    let mut shown = 0;
+    for (p, s) in shot.surface.iter().enumerate() {
+        let (o, x, z) = ground(&view, p);
+        let into = inside(x, z, 20.0, 9.0, px);
+        if kind(*s) == 3 {
+            shown += 1;
+            assert_eq!(s[0], 1, "pixel {p} names frame figure {}", s[0]);
+            assert!(into > -1.0, "pixel {p} at ({x}, {z}) is kind 3 outside the open animal's top");
+            let depth = f32::from_bits(s[2]);
+            assert!((depth - (o[1] - 3.0)).abs() < 1e-2, "pixel {p}: depth {depth}, the top face is at {}", o[1] - 3.0);
+        } else {
+            assert!(into < 1.0, "pixel {p} at ({x}, {z}) is inside the open animal's top but kind {}", kind(*s));
+        }
+        if inside(x, z, 8.0, 9.0, px) > 0.0 {
+            assert_eq!((kind(*s), s[0]), (1, cell(x as u32, 8, z as u32)), "pixel {p}: the roof hides the animal");
+        }
+    }
+    assert!(shown >= 9, "{shown} pixels show the open animal");
+
+    let persp = CoreCamera::perspective([20.5, 3.0, 9.5], 30.0, 60.0, 35.0, 12.0).view(PIC);
+    let shot = rig.shot(&mut core, &persp, life());
+    let mut checked = 0;
+    for (p, s) in shot.surface.iter().enumerate() {
+        if kind(*s) != 3 {
+            continue;
+        }
+        assert_eq!(s[0], 1);
+        let (px_, py) = ((p % PIC.0 as usize) as f32, (p / PIC.0 as usize) as f32);
+        let corners: Option<Vec<f32>> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .into_iter()
+            .map(|(dx, dy)| {
+                let (o, d) = persp.rays.at([px_ + dx, py + dy]);
+                let t = (o[1] - 3.0) / -d[1];
+                let (x, z) = (o[0] + d[0] * t, o[2] + d[2] * t);
+                (inside(x, z, 20.0, 9.0, 1.0) > 0.0).then(|| t * dot(d, persp.forward))
+            })
+            .collect();
+        let Some(c) = corners else { continue };
+        let (lo, hi) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        let depth = f32::from_bits(s[2]);
+        assert!(depth >= lo - 1e-2 && depth <= hi + 1e-2, "pixel {p}: depth {depth} outside its corners' {lo}..{hi}");
+        checked += 1;
+    }
+    assert!(checked >= 20, "{checked} perspective pixels wholly on the top face");
+    rig.no_errors();
+}
+
+/// Over the sky (an empty world), the final colour's alpha is the share of each pixel the
+/// animal covers: 1 inside its top square, 0 well outside, and in all the square's area in
+/// pixels (64 at 1/8 voxel a pixel), within half the edge pixels' count (4 samples a pixel).
+/// No pixel goes above 1. Kind 3 is written exactly where the pixel is at least half
+/// covered.
+#[test]
+fn coverage_over_the_sky_is_the_share_of_each_pixel_the_animal_covers() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let height = 8.0;
+    let view = CoreCamera::orthographic([20.3, 3.0, 12.6], 0.0, 90.0, height).view(PIC);
+    let px = height / PIC.1 as f32;
+    let shot = rig.shot(&mut core, &view, life());
+    let colour = final_colour(&rig.gpu, &core);
+    let (mut sum, mut edges) = (0.0f32, 0);
+    for (p, c) in colour.iter().enumerate() {
+        let (_, x, z) = ground(&view, p);
+        let into = inside(x, z, 20.0, 12.0, px);
+        let a = c[3];
+        assert!(a <= 1.0 + 1e-3, "pixel {p}: alpha {a}");
+        if into >= 1.0 {
+            assert!((a - 1.0).abs() < 1e-3, "pixel {p} inside the square: alpha {a}");
+        } else if into <= -1.0 {
+            assert_eq!(a, 0.0, "pixel {p} outside the square: alpha {a}");
+        } else {
+            edges += 1;
+        }
+        sum += a;
+        assert_eq!(kind(shot.surface[p]) == 3, a >= 0.5, "pixel {p}: alpha {a}, kind {}", kind(shot.surface[p]));
+    }
+    let area = 1.0 / (px * px);
+    assert!((sum - area).abs() <= 0.5 * edges as f32, "covered {sum} pixels, the square is {area} ({edges} edge pixels)");
+    rig.no_errors();
+}
+
+/// A cross-fade (tile A and tile B of one figure, here the same cube in red and in blue)
+/// covers its pixels fully at any weight, and its colour is A's and B's mixed by tile B's
+/// weight: at 0.3, 0.7 of the weight-0 picture and 0.3 of the weight-1 picture. A figure in
+/// the same frame without a tile B, whatever weight the frame gives it, stays fully covered.
+#[test]
+fn a_cross_fade_covers_fully_and_mixes_tile_b_by_its_weight() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let pal = palette(&[[0.8, 0.1, 0.05], [0.05, 0.2, 0.9]]);
+    let frame = |w: f32| FigureFrame {
+        figures: vec![
+            figure(1, tile([18.5, 2.0, 12.5], 0), Some(tile([18.5, 2.0, 12.5], 1)), w),
+            figure(2, tile([22.5, 2.0, 12.5], 0), None, 0.6),
+        ],
+        palette: pal.clone(),
+        ..Default::default()
+    };
+    rig.r.set_figures(frame(0.0));
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let height = 8.0;
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, height).view(PIC);
+    let px = height / PIC.1 as f32;
+    let mut at = |w: f32| {
+        rig.r.set_figures(frame(w));
+        rig.shot(&mut core, &view, life());
+        final_colour(&rig.gpu, &core)
+    };
+    let (c0, c1, mid) = (at(0.0), at(1.0), at(0.3));
+    let (mut faded, mut plain_) = (0, 0);
+    for p in 0..c0.len() {
+        let (_, x, z) = ground(&view, p);
+        if inside(x, z, 18.0, 12.0, px) >= 1.0 {
+            faded += 1;
+            for (w, c) in [(0.0, c0[p]), (1.0, c1[p]), (0.3, mid[p])] {
+                assert!((c[3] - 1.0).abs() < 1e-3, "pixel {p} at weight {w}: alpha {}", c[3]);
+            }
+            let apart = (0..3).map(|i| (c0[p][i] - c1[p][i]).abs()).fold(0.0, f32::max);
+            assert!(apart > 0.05, "pixel {p}: tiles A and B look alike ({:?} {:?})", c0[p], c1[p]);
+            for i in 0..3 {
+                let want = 0.7 * c0[p][i] + 0.3 * c1[p][i];
+                assert!((mid[p][i] - want).abs() <= 2e-3 + 2e-3 * want, "pixel {p} channel {i}: {} at weight 0.3, want {want}", mid[p][i]);
+            }
+        }
+        if inside(x, z, 22.0, 12.0, px) >= 1.0 {
+            plain_ += 1;
+            assert!((mid[p][3] - 1.0).abs() < 1e-3, "pixel {p} of the figure without tile B: alpha {}", mid[p][3]);
+        }
+    }
+    assert!(faded >= 20 && plain_ >= 20, "{faded} cross-fade and {plain_} plain pixels checked");
+    rig.no_errors();
+}
+
+/// More figures than the buffers hold: those past the figure limit are left out, nothing
+/// else is drawn in their place, and the frame draws without a validation error. 2048 figures
+/// at one place (drawn), the 2049th alone at another (left out).
+#[test]
+fn figures_past_the_buffers_are_left_out_and_draw_nothing() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut figures: Vec<_> = (0..MAX_FIGS as u64).map(|id| figure(id, tile([18.5, 2.0, 12.5], 0), None, 0.0)).collect();
+    figures.push(figure(99_999, tile([22.5, 2.0, 12.5], 0), None, 0.0));
+    rig.r.set_figures(FigureFrame { figures, palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default() });
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let height = 8.0;
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, height).view(PIC);
+    let px = height / PIC.1 as f32;
+    let shot = rig.shot(&mut core, &view, life());
+    let colour = final_colour(&rig.gpu, &core);
+    let mut held = 0;
+    for (p, s) in shot.surface.iter().enumerate() {
+        let (_, x, z) = ground(&view, p);
+        if kind(*s) == 3 {
+            assert!((s[0] as usize) < MAX_FIGS, "pixel {p} names frame figure {}", s[0]);
+            held += 1;
+        }
+        if inside(x, z, 22.0, 12.0, px) > -1.0 {
+            assert_eq!((kind(*s), colour[p][3]), (0, 0.0), "pixel {p}: the left-out figure drew");
+        }
+    }
+    assert!(held >= 20, "{held} pixels show the held figures");
+    rig.no_errors();
+}
+
+// --- the plant pass ------------------------------------------------------------------------------
+
+const DRY: (u32, u32, u32) = (20, 2, 12);
+const WET: (u32, u32, u32) = (24, 2, 12);
+
+/// The floor, a dry trunk cell and a wet one on it.
+fn trunks() -> Scene {
+    let mut s = Scene::empty().floor();
+    s.part(DRY.0, DRY.1, DRY.2, PART_TRUNK);
+    s.cells[idx(WET.0, WET.1, WET.2)] = VoxelTexel::pack(0, PART_TRUNK, 0.5, false, 0.0, 1);
+    s
+}
+
+/// The surface at the pixel straight down over cell (x, z)'s centre.
+fn over(view: &CoreView, shot: &Shot, (x, _, z): (u32, u32, u32)) -> [u32; 4] {
+    let q = view.project([x as f32 + 0.5, 2.5, z as f32 + 0.5], PIC).expect("on screen");
+    shot.surface[q[1] as usize * PIC.0 as usize + q[0] as usize]
+}
+
+fn down() -> CoreView {
+    CoreCamera::orthographic([22.0, 3.0, 12.0], 0.0, 90.0, 12.0).view(PIC)
+}
+
+/// The core's walk leaves a dry plant cell out only when the plant pass draws it: with the
+/// pass on and an empty plant list, the dry trunk's pixel meets the floor under it; with the
+/// life passes off, or a renderer without the plant pass, it meets the stamped trunk; a wet
+/// trunk (which the plant pass never draws) is met in every case.
+#[test]
+fn the_walk_leaves_a_dry_plant_cell_out_only_when_the_plant_pass_draws() {
+    let view = down();
+    for plants in [true, false] {
+        let Some(mut rig) = life_rig(plants) else { return };
+        if plants {
+            load_plants(&mut rig, &trunks(), vec![]);
+        } else {
+            rig.load(&trunks());
+        }
+        let mut core = rig.core();
+        for on in [true, false] {
+            let shot = rig.shot(&mut core, &view, CoreLook { life: on, ..plain() });
+            let at = format!("plant pass {plants}, life {on}");
+            let dry = over(&view, &shot, DRY);
+            if plants && on {
+                assert_eq!((kind(dry), dry[0]), (1, cell(DRY.0, 1, DRY.2)), "{at}: the dry trunk's pixel");
+            } else {
+                assert_eq!((kind(dry), dry[0]), (2, cell(DRY.0, DRY.1, DRY.2)), "{at}: the dry trunk's pixel");
+            }
+            let wet = over(&view, &shot, WET);
+            assert_eq!((kind(wet), wet[0]), (2, cell(WET.0, WET.1, WET.2)), "{at}: the wet trunk's pixel");
+        }
+        rig.no_errors();
+    }
+}
+
+/// The plant pass draws a settled dry cell where the stamped cell was: the same surface cell,
+/// face and kind 2 (at rest), and the stamped cell's view depth. A cell arriving that has not
+/// begun to grow (scale 0) draws nothing: the picture and surface are the empty list's.
+#[test]
+fn the_plant_pass_draws_a_resting_cell_in_place_and_nothing_at_grow_in_zero() {
+    let Some(mut rig) = life_rig(true) else { return };
+    let view = down();
+    let still = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    load_plants(&mut rig, &trunks(), vec![still]);
+    let mut core = rig.core();
+    let stamped = rig.shot(&mut core, &view, CoreLook { life: false, ..plain() });
+    let drawn = rig.shot(&mut core, &view, life());
+    let (a, b) = (over(&view, &stamped, DRY), over(&view, &drawn, DRY));
+    assert_eq!((kind(b), b[0], face(b)), (2, a[0], face(a)), "the plant pass's cell against the stamped cell");
+    let (da, db) = (f32::from_bits(a[2]), f32::from_bits(b[2]));
+    assert!((da - db).abs() < 1e-2, "depth {db}, the stamped cell's {da}");
+
+    load_plants(&mut rig, &trunks(), vec![]);
+    let empty = rig.shot(&mut core, &view, life());
+    let unborn = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, 1.0e9, 0);
+    load_plants(&mut rig, &trunks(), vec![unborn]);
+    let zero = rig.shot(&mut core, &view, life());
+    assert_eq!(kind(over(&view, &zero, DRY)), 1, "a cell at scale 0 is drawn");
+    assert!(zero.rgba == empty.rgba, "a cell at scale 0 changes the picture");
+    assert!(zero.surface == empty.surface, "a cell at scale 0 changes the surface");
+    rig.no_errors();
+}
+
+/// A plant hides an animal under it: three by three dry trunk cells at y 6 over an animal on
+/// the floor, straight down, and no pixel is an animal. With the plant list empty (the walk
+/// still leaves the cells out, so only the plant pass's occluder could hide it) the animal
+/// shows: the check is not idle.
+#[test]
+fn an_animal_under_a_plant_is_hidden() {
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 11..14 {
+        for x in 19..22 {
+            scene.part(x, 6, z, PART_TRUNK);
+            cells.push(pack_cell([x, 6, z], 0, 0.0, false, SETTLED, 0));
+        }
+    }
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 8.0).view(PIC);
+    load_plants(&mut rig, &scene, vec![]);
+    let mut core = rig.core();
+    let open = rig.shot(&mut core, &view, life());
+    assert!(open.surface.iter().any(|s| kind(*s) == 3), "without the plant the animal shows");
+    load_plants(&mut rig, &scene, cells);
+    let hidden = rig.shot(&mut core, &view, life());
+    let shown = hidden.surface.iter().filter(|s| kind(**s) == 3).count();
+    assert_eq!(shown, 0, "{shown} pixels show the animal under the plant");
+    assert_eq!(kind(over(&view, &hidden, (20, 6, 12))), 2, "the plant is drawn");
+    rig.no_errors();
+}

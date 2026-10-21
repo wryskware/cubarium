@@ -12,7 +12,7 @@
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::{Fauna, FaunaConfig};
+use crate::{Fauna, FaunaCore, FaunaConfig};
 
 /// The animal layer's state format.
 ///
@@ -212,17 +212,40 @@ use crate::{Fauna, FaunaConfig};
 // 90: TEMPERAMENT — `Animal::temperament` (each body's three dials) and `Clutch::temperament`
 //     (the layer's dials for its hatchlings): a state layout change.
 //     `FounderPhysiology::temperament` is named config.
+// 90: COLONY C1 — `Founder::Colony` (every per-founder array gains an entry), `Animal::anchor`
+//     (the colony's anchor), `BodyActions::{focus, defend, release}`, `FaunaLedger::colony`
+//     and `LarvaLedger::{eaten_colony, eaten_colony_out}` (state layout changes). Old worlds
+//     are refused: always fresh. `FaunaConfig::colony` is named config.
+// 91: COLONY C2/C3 — `Animal::colony` (a colony's brood stages and swarm pool, a state
+//     layout change). `ColonyTable::found_per_host` and `Founding::PerHost` are named config.
+// 92: COLONY C4/C5/C6 — `ColonyStores` gains the executed focus/defend, the bites at the
+//     crown and the observation's memory; `ColonyLedger` gains `defend_out`, the kill counts
+//     and `held_samples`; `FaunaLedger::foliage_bites_by_founder_plant` (state layout changes).
+// 93: COLONY after TEMPERAMENT — colony (90–92) merged onto temperament's 90; both layouts.
 // 91: BW-INHERIT — `larva::Cohort::mother` and `larva::ReadyPool::mother` (each cohort's and
 //     pool's one mother, so bellwing young inherit): a state layout change.
 // 92: GC-PERCH — `PerchAnchor::Field` (a perch on a ground-cover field cell's layer, keyed by
 //     cell site and species): a saved perch may hold a variant older builds cannot read.
-pub const SCHEMA: u32 = 92;
+// 94: COLONY after BW-INHERIT and GC-PERCH — both layouts, including colony state.
+// (no bump) ECS-S9: an optional trailer after the envelope, the save extensions' bytes by name
+//     (`crate::ext`); written only when an extension holds state, so other saves are unchanged.
+// 95: ECS-S7a SIDE-COMPONENTS-1 — the bodies are saved as one record each, in id order: the
+//     `Animal` and its saved side state ([`crate::side::SavedSides`]: percept record, rest ask,
+//     tree checks), instead of the roster plus the id-keyed `percepts`, `rest_asks` and
+//     `tree_checks` maps (a state layout change). Old worlds are refused: always fresh.
+// 96: ECS-S7b SIDE-COMPONENTS-2 — the remaining per-body maps join the bodies' records: home
+//     place memory, brain rest bout, call records, Veilhound tactical memory and grooming
+//     contact are saved in each body's `SavedSides` instead of as id-keyed maps on the layer
+//     (a state layout change). Schema-95 worlds are refused: always fresh.
+pub const SCHEMA: u32 = 96;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
     schema: u32,
     config: Vec<u8>,
-    fauna: &'a Fauna,
+    fauna: &'a FaunaCore,
+    /// ECS-S7a: each body's record, in id order: its `Animal` and its saved side state.
+    bodies: Vec<(&'a crate::Animal, crate::side::SavedSides)>,
     /// CONTRACTS: each brain's memory that has one (§11.3), restored before its next sample.
     brains: Vec<(u64, crate::BrainMemory)>,
 }
@@ -231,7 +254,8 @@ struct EnvelopeOut<'a> {
 struct EnvelopeIn {
     _schema: u32,
     config: Vec<u8>,
-    fauna: Fauna,
+    fauna: FaunaCore,
+    bodies: Vec<(crate::Animal, crate::side::SavedSides)>,
     brains: Vec<(u64, crate::BrainMemory)>,
 }
 
@@ -240,14 +264,39 @@ struct EnvelopeIn {
 /// light channel is near-IR, not UV (Wrysk: "its a red dwarf sun").
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
+/// **The whole layer's save** ([`Fauna::save`]): the core's envelope and the installed save
+/// extensions' state ([`crate::ext`]). This is what a save writes; [`decode`] reads it back.
 pub fn encode(fauna: &Fauna) -> Vec<u8> {
+    encode_with_exts(fauna, &fauna.save_exts())
+}
+
+/// **The core's envelope alone** (ASTRA-FIX-1 R1): the bodies, ledger and the rest of
+/// [`FaunaCore`], **without** the save extensions' state (a colonist's components, the colony's
+/// resources), so it is not a save of a layer that has any. For comparing a layer's core
+/// bytes in tests and tools; a save goes through [`encode`] / [`Fauna::save`]. Named apart so a
+/// `&Fauna` cannot reach it by deref coercion where [`encode`] was meant.
+pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
+    let fauna = &fauna.see();
+    assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
     postcard::to_stdvec(&EnvelopeOut {
         schema: SCHEMA,
-        config: cubarium_voxel::savedoc::to_doc(&fauna.config),
-        fauna,
+        config: cubarium_voxel::savedoc::to_doc(&*fauna.config),
+        fauna: fauna.core(),
+        bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: fauna.controllers.memories(),
     })
     .expect("a Fauna always serializes")
+}
+
+/// [`encode_core_only`], then the save extensions' bytes (`crate::ext`) as a trailer when there
+/// are any.
+pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let fauna = &fauna.see();
+    let mut out = encode_core_only(fauna);
+    if !exts.is_empty() {
+        out.extend(postcard::to_stdvec(exts).expect("extension bytes always serialize"));
+    }
+    out
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
@@ -255,7 +304,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
         postcard::take_from_bytes(bytes).context("not a voxel fauna snapshot")?;
     let mut fauna = match tag {
         SCHEMA => {
-            let env: EnvelopeIn = postcard::from_bytes(bytes).with_context(|| {
+            let (env, rest): (EnvelopeIn, &[u8]) = postcard::take_from_bytes(bytes).with_context(|| {
                 format!(
                     "the voxel fauna state does not read as schema {SCHEMA} (a damaged file, or a \
                      build that changed the state layout without bumping the schema)"
@@ -265,9 +314,34 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                 cubarium_voxel::savedoc::from_doc_renamed(&env.config, &FaunaConfig::default(), RENAMED_KNOBS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
-            let mut fauna = env.fauna;
-            *fauna.config = config;
-            fauna.brain_memory = env.brains.into_iter().collect();
+            let mut core = env.fauna;
+            core.config = std::sync::Arc::new(config);
+            // ECS-S8b: the bodies and their side state into the roster before the layer is made
+            // (its entities spawn from them); the stocks' float dust cleared first.
+            let mut rows = Vec::with_capacity(env.bodies.len());
+            let mut table = crate::side::SideTable::default();
+            for (a, sides) in env.bodies {
+                table.put_saved(a.id, sides);
+                rows.push(a);
+            }
+            for (id, m) in env.brains {
+                table.load_brain_memory(id, m);
+            }
+            clear_dust(&mut rows);
+            let mut fauna = Fauna::from_parts(core, crate::live::Roster::of(rows, table));
+            if !rest.is_empty() {
+                let (exts, tail): (Vec<(String, Vec<u8>)>, &[u8]) =
+                    postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;
+                if !tail.is_empty() {
+                    bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
+                }
+                // ASTRA-FIX-1 R2: a save writes each extension once, by name in order; two
+                // under one name would otherwise keep the last silently.
+                if let Some(w) = exts.windows(2).find(|w| w[0].0 >= w[1].0) {
+                    bail!("the voxel fauna snapshot's extension trailer has {:?} twice or out of order", w[1].0);
+                }
+                fauna.set_pending_exts(exts);
+            }
             fauna
         }
         found => bail!(
@@ -278,11 +352,10 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = fauna.config().validate() {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    clear_dust(&mut fauna);
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    crate::pack::tactics::seed_lying_up(&mut fauna);
+    fauna.lane(crate::pack::tactics::seed_lying_up);
     Ok(fauna)
 }
 
@@ -297,8 +370,9 @@ const DUST_PER_BODY: f64 = 1e-9;
 /// [`DUST_PER_BODY`]: every animal's stock that is negative within its dust is set to zero
 /// before [`validate`] reads it. Anything further below zero, or not finite, is left for
 /// [`validate`] to refuse.
-fn clear_dust(fauna: &mut Fauna) {
-    for a in &mut fauna.animals {
+fn clear_dust(rows: &mut [crate::Animal]) {
+    // A decoder's write, before the layer is made from the rows (ECS-S8b).
+    for a in rows.iter_mut() {
         let dust = DUST_PER_BODY * if a.body.is_finite() { a.body.abs() } else { 0.0 };
         for stock in [
             &mut a.reserve,
@@ -577,7 +651,7 @@ mod tests {
         let mut fauna = Fauna::new(FaunaConfig::default());
         let before = encode(&fauna);
         fauna.set_census_readout(true);
-        let r = fauna.census_readout.as_mut().unwrap();
+        let r = fauna.census_readout_mut().as_mut().unwrap();
         r.introduced[0] = 2;
         r.organic_given[0] = 0.25;
         r.predation.push(crate::CensusPredation { prey_id: 1, predator: crate::Founder::Lanternjaw,
@@ -655,12 +729,12 @@ mod tests {
 
     fn layer_with(config: FaunaConfig, animals: Vec<Animal>, births: u64) -> Fauna {
         let mut fauna = Fauna::new(config);
-        fauna.ledger = FaunaLedger {
+        *fauna.ledger_mut() = FaunaLedger {
             births,
             ..FaunaLedger::default()
         };
-        fauna.animals = animals;
-        fauna
+        // ECS-S8b: the rows as given (sorted or not: what a hand-built snapshot holds).
+        Fauna::from_parts(fauna.core().clone(), crate::live::Roster::of(animals, Default::default()))
     }
 
     fn animal(id: u64, body: f64) -> Animal {
@@ -710,6 +784,8 @@ mod tests {
         kick: crate::kick::KickState::default(),
         stance: 0,
             bite: crate::LastBite::default(),
+            anchor: None,
+            colony: crate::colony::ColonyStores::default(),
         }
     }
 
@@ -753,8 +829,8 @@ mod tests {
         let mut fauna = layer(vec![body], 1);
         fauna.set_policy_driven(crate::Founder::Browser, true);
         fauna.set_policy_digest(crate::Founder::Browser, 0xdead_beef_cafe_1234);
-        fauna.ledger.bites_by_founder[crate::Founder::Browser.index()] = 3;
-        fauna.ledger.assimilated_by_founder[crate::Founder::Browser.index()] = 2.5e-4;
+        fauna.ledger_mut().bites_by_founder[crate::Founder::Browser.index()] = 3;
+        fauna.ledger_mut().assimilated_by_founder[crate::Founder::Browser.index()] = 2.5e-4;
         // A mind installed before the save is not part of the save.
         assert!(fauna.set_controller(
             0,
@@ -793,8 +869,8 @@ mod tests {
         let fauna = layer(vec![a], 1);
         let mut bytes = encode(&fauna);
         let back = decode(&bytes).expect("fuel world round trip");
-        assert_eq!(back.animals[0].fuel, a.fuel);
-        assert_eq!(back.animals[0].fuel_energy, a.fuel_energy);
+        assert_eq!(back.animals()[0].fuel, a.fuel);
+        assert_eq!(back.animals()[0].fuel_energy, a.fuel_energy);
         assert_eq!(back.view().energy(), fauna.view().energy());
         bytes[0] = 77;
         let err = format!("{:#}", decode(&bytes).expect_err("schema 77 refused"));
@@ -802,7 +878,8 @@ mod tests {
     }
 
     fn with_doc(fauna: &Fauna, doc: Vec<u8>) -> Vec<u8> {
-        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, brains: Vec::new() }).unwrap()
+        let bodies = fauna.animals().iter().map(|a| (a, fauna.side().saved_of(a.id))).collect();
+        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() }).unwrap()
     }
 
     /// The config document as a CBOR tree, edited by `f`.
