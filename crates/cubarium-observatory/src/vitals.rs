@@ -115,6 +115,46 @@ pub struct LifeRow {
     pub prey_body: Option<f64>,
     /// The body's temperament scores (fixed for life), on the −1..+1 scale.
     pub temperament: Temperament,
+    /// TEMPER-VIS: awake seconds with a living same-lineage body to measure to, and the
+    /// integral of the ground distance (x, z, ring-wrapped) to the nearest one over them, m·s.
+    pub kin_s: f64,
+    pub kin_m_s: f64,
+    /// TEMPER-VIS: flee onsets with a known threat (the sample whose steer turns to
+    /// [`Steer::Flee`] or whose body enters the hunker), and the sum of the ground distance to
+    /// that threat at each, m.
+    pub flee_onsets: u64,
+    pub flee_start_sum_m: f64,
+}
+
+impl LifeRow {
+    /// Time-mean ground distance to the nearest living kin over awake samples, m.
+    pub fn kin_m(&self) -> Option<f64> {
+        (self.kin_s > 0.0).then(|| self.kin_m_s / self.kin_s)
+    }
+    /// Mean ground distance to the threat at a flee onset, m.
+    pub fn flee_start_m(&self) -> Option<f64> {
+        (self.flee_onsets > 0).then(|| self.flee_start_sum_m / self.flee_onsets as f64)
+    }
+    /// Account one sample's flight state: `fleeing` now, `was` at the body's previous sample
+    /// (`None` at its first, which is no observed onset), and the distance to the threat it
+    /// knows now. An onset with no known threat (or no voxel size to read it with) is not counted.
+    fn flee_sample(&mut self, was: Option<bool>, fleeing: bool, threat_m: Option<f64>) {
+        if was == Some(false) && fleeing {
+            if let Some(d) = threat_m.filter(|d| d.is_finite()) {
+                self.flee_onsets += 1;
+                self.flee_start_sum_m += d;
+            }
+        }
+    }
+}
+
+/// Ground distance (x, z; x wrapped on the ring) from body `me` at `pos` to the nearest other
+/// body in `kin` (`(id, position)`), or `None` when it has none.
+fn nearest_kin(me: u64, pos: [f64; 3], kin: &[(u64, [f64; 3])], ring_m: f64) -> Option<f64> {
+    kin.iter()
+        .filter(|(id, _)| *id != me)
+        .map(|(_, p)| distance([pos[0], 0.0, pos[2]], [p[0], 0.0, p[2]], ring_m))
+        .min_by(f64::total_cmp)
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +262,8 @@ struct Track {
     bites: u64,
     history: VecDeque<Sample>,
     boundary: Option<Boundary>,
+    /// Whether it was fleeing or hunkered at its last sample (`None` before its first).
+    fled: Option<bool>,
 }
 
 /// Owns all histories. Keep it across checkpoints; create a new one after loading.
@@ -241,6 +283,9 @@ pub struct Recorder {
     last_sample: Option<f64>,
     /// `stuck_dump=FILE`: one row per body the stuck rule exposes, per minute.
     stuck_dump: Option<Box<dyn Write + Send>>,
+    /// The world's voxel size, m, which the fauna's threat readout needs; `None` leaves
+    /// `flee_start_m` unmeasured ([`Recorder::set_voxel_m`]).
+    voxel_m: Option<f64>,
 }
 
 fn position(a: &Animal) -> [f64; 3] {
@@ -380,11 +425,17 @@ impl Recorder {
             last_minute: minute,
             last_sample: None,
             stuck_dump: None,
+            voxel_m: None,
         };
         r.observe(fauna, (minute * 60.0 / DT).round() as u64);
         r.sample(fauna, minute * 60.0);
         r.reset_boundary(fauna, minute);
         r
+    }
+
+    /// The world's voxel size, m: lets `flee_start_m` read the threat a body flees.
+    pub fn set_voxel_m(&mut self, voxel_m: f64) {
+        self.voxel_m = (voxel_m.is_finite() && voxel_m > 0.0).then_some(voxel_m);
     }
 
     /// Cheap per-tick life polling and continuous 3-D path integration. Activity and
@@ -424,6 +475,10 @@ impl Recorder {
                         segment: self.segment,
                         prey_body: None,
                         temperament: a.temperament,
+                        kin_s: 0.0,
+                        kin_m_s: 0.0,
+                        flee_onsets: 0,
+                        flee_start_sum_m: 0.0,
                     },
                     open_intake: [0.0; Food::COUNT],
                     position: pos,
@@ -432,6 +487,7 @@ impl Recorder {
                     bites: 0,
                     history: VecDeque::new(),
                     boundary: None,
+                    fled: None,
                 }
             });
             track.row.path_m += distance(track.position, pos, self.ring_m);
@@ -541,9 +597,39 @@ impl Recorder {
         let dt = self.last_sample.map_or(0.0, |s| seconds - s);
         assert!(dt >= 0.0);
         self.last_sample = Some(seconds);
+        // TEMPER-VIS: every living body by lineage, for each awake body's nearest kin.
+        let mut kin: BTreeMap<&str, Vec<(u64, [f64; 3])>> = BTreeMap::new();
         for a in fauna.view().animals {
+            let t = self.tracks.get(&a.id).expect("observe before sample");
+            kin.entry(t.row.lineage.as_str()).or_default().push((a.id, position(a)));
+        }
+        let kin_m: Vec<Option<f64>> = fauna
+            .view()
+            .animals
+            .iter()
+            .map(|a| {
+                let lineage = self.tracks[&a.id].row.lineage.as_str();
+                nearest_kin(a.id, position(a), &kin[lineage], self.ring_m)
+            })
+            .collect();
+        drop(kin);
+        let (now, ring_m, voxel_m) = (fauna.view().tick, self.ring_m, self.voxel_m);
+        for (a, kin_m) in fauna.view().animals.iter().zip(kin_m) {
             let row = query::animal_row(fauna, a);
             let t = self.tracks.get_mut(&a.id).expect("observe before sample");
+            // TEMPER-VIS: a flee onset, and the distance to the threat it flees (the nearest
+            // pressing one its own record holds, as the flight and the hunker take it).
+            let steer = fauna.steer_of(a.id);
+            let percept = fauna.percept(a.id);
+            let fleeing = steer == Some(Steer::Flee) || percept.is_some_and(|p| p.vigil.hunkered);
+            if t.fled == Some(false) && fleeing {
+                let threat_m = voxel_m.zip(percept).and_then(|(vm, p)| {
+                    let th = cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), a, p, now, ring_m, vm);
+                    th.iter().find(|t| t.2).or(th.first()).map(|t| t.1)
+                });
+                t.row.flee_sample(t.fled, fleeing, threat_m);
+            }
+            t.fled = Some(fleeing);
             t.row.peak_size = t.row.peak_size.max(row.size);
             t.row.min_fullness = t.row.min_fullness.min(row.fullness);
             t.row.adult = row.stage == LifeStage::Adult;
@@ -570,6 +656,10 @@ impl Recorder {
             let moving = matches!(a.state, State::Walking | State::Climbing)
                 || matches!(a.mobility.mode, MobilityMode::Fly | MobilityMode::Glide);
             let feeding = row.activity.contains("feeding");
+            if let Some(d) = kin_m.filter(|_| awake && dt > 0.0) {
+                t.row.kin_s += dt;
+                t.row.kin_m_s += d * dt;
+            }
             for sum in [
                 &mut t.row.activity,
                 self.activity.entry(row.species).or_default(),
@@ -1203,7 +1293,7 @@ impl LifeRow {
     pub fn write_header(out: &mut impl Write) -> io::Result<()> {
         let mut c: Vec<String> = "id,lineage,native,origin,parent_id,generation,observed_minute,born_minute,matured_minute,independent_minute,died_minute,last_seen_minute,alive,cause,killer_lineage,adult,meals".split(',').map(str::to_string).collect();
         c.extend(Food::ALL.map(|f| format!("intake_{}", f.name())));
-        c.extend("kills,offspring,organic_given,peak_size,min_fullness,path_m,awake_body_s,moving_share,feeding_share,resting_share,fleeing_share,hunting_share,bold,social,restless,segment,prey_body".split(',').map(str::to_string));
+        c.extend("kills,offspring,organic_given,peak_size,min_fullness,path_m,awake_body_s,moving_share,feeding_share,resting_share,fleeing_share,hunting_share,bold,social,restless,kin_m,flee_start_m,flee_onsets,segment,prey_body".split(',').map(str::to_string));
         csv(out, c)
     }
     pub fn write_csv(&self, out: &mut impl Write) -> io::Result<()> {
@@ -1243,6 +1333,7 @@ impl LifeRow {
         );
         let t = r.temperament;
         c.extend([t.bold, t.social, t.restless].map(|n| n.to_string()));
+        c.extend([val(r.kin_m()), val(r.flee_start_m()), r.flee_onsets.to_string()]);
         c.push(r.segment.to_string());
         c.push(val(r.prey_body));
         csv(out, c)
@@ -1736,6 +1827,82 @@ mod tests {
         let header = life_header();
         assert_eq!(header.split(',').count(), csv.trim_end().split(',').count());
         assert_eq!(csv.trim_end().split(',').last().unwrap().parse::<f64>().unwrap(), kill.prey_body);
+    }
+
+    #[test]
+    fn nearest_kin_takes_the_closest_other_body_on_the_ground_across_the_seam() {
+        let kin = [(1, [0.5, 0.0, 0.0]), (2, [9.0, 4.0, 0.0]), (3, [4.5, 0.0, 3.0])];
+        // On a 10 m ring, body 2 at x 9 is 1.5 m from body 1 across the seam; its height
+        // (4 m up) is not ground distance. Body 3 is 5 m away (3-4-5).
+        assert_eq!(nearest_kin(1, kin[0].1, &kin, 10.0), Some(1.5));
+        // Without the ring, body 3's 5 m beats body 2's 8.5 m.
+        assert_eq!(nearest_kin(1, kin[0].1, &kin, 0.0), Some(5.0));
+        // A body is never its own kin; alone, it has none.
+        assert_eq!(nearest_kin(1, kin[0].1, &kin[..1], 10.0), None);
+    }
+
+    #[test]
+    fn flee_onsets_count_each_start_once_and_only_with_a_known_threat() {
+        let (_, _, fauna) = crate::tests::small_world();
+        let mut r = Recorder::new(opts(2.0), RING_M, 0, &fauna, 0.0).tracks.into_values().next().unwrap().row;
+        assert_eq!((r.flee_onsets, r.flee_start_m()), (0, None));
+        // Already fleeing at its first sample: no onset observed.
+        r.flee_sample(None, true, Some(9.0));
+        // Calm, then a start at 4 m, held (no second onset), ended, and a start at 6 m.
+        r.flee_sample(Some(false), false, Some(1.0));
+        r.flee_sample(Some(false), true, Some(4.0));
+        r.flee_sample(Some(true), true, Some(2.0));
+        r.flee_sample(Some(true), false, None);
+        r.flee_sample(Some(false), true, Some(6.0));
+        // A start with no threat it knows is not counted.
+        r.flee_sample(Some(false), true, None);
+        assert_eq!(r.flee_onsets, 2);
+        assert_eq!(r.flee_start_m(), Some(5.0));
+    }
+
+    #[test]
+    fn life_csv_writes_kin_and_flee_columns_before_segment_and_blank_when_undefined() {
+        let (_, _, fauna) = crate::tests::small_world();
+        let mut r = Recorder::new(opts(2.0), RING_M, 0, &fauna, 0.0).tracks.into_values().next().unwrap().row;
+        let header = life_header();
+        let cols: Vec<&str> = header.split(',').collect();
+        let cells = |r: &LifeRow| {
+            let mut bytes = Vec::new();
+            r.write_csv(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap().trim_end().split(',').map(str::to_string).collect::<Vec<_>>()
+        };
+        let at = |name: &str| cols.iter().position(|c| *c == name).unwrap();
+        assert_eq!(&cols[at("restless") + 1..], ["kin_m", "flee_start_m", "flee_onsets", "segment", "prey_body"]);
+        let c = cells(&r);
+        assert_eq!(c.len(), cols.len());
+        assert_eq!((c[at("kin_m")].as_str(), c[at("flee_start_m")].as_str(), c[at("flee_onsets")].as_str()), ("", "", "0"));
+        // 2 s at 1 m and 2 s at 4 m: a time mean of 2.5 m. Onsets at 3 m and 5 m: 4 m.
+        r.kin_s = 4.0;
+        r.kin_m_s = 2.0 * 1.0 + 2.0 * 4.0;
+        r.flee_onsets = 2;
+        r.flee_start_sum_m = 8.0;
+        let c = cells(&r);
+        assert_eq!((c[at("kin_m")].as_str(), c[at("flee_start_m")].as_str(), c[at("flee_onsets")].as_str()), ("2.5", "4", "2"));
+    }
+
+    #[test]
+    fn sampling_two_kin_gives_each_the_ground_gap_between_them_over_awake_seconds() {
+        let (_, _, fauna) = crate::tests::small_world();
+        let animals = fauna.view().animals;
+        assert_eq!(animals.len(), 2);
+        let gap = (animals[0].pose.x - animals[1].pose.x).hypot(animals[0].pose.z - animals[1].pose.z);
+        let mut recorder = Recorder::new(opts(2.0), 0.0, 0, &fauna, 0.0);
+        recorder.sample(&fauna, 1.0);
+        recorder.sample(&fauna, 3.0);
+        for a in animals {
+            let row = &recorder.tracks[&a.id].row;
+            let awake = a.state != State::Asleep && a.rest.is_none();
+            // The baseline sample adds no time; the next two add 1 s and 2 s if awake.
+            assert_eq!(row.kin_s, if awake { 3.0 } else { 0.0 });
+            if awake {
+                assert!((row.kin_m().unwrap() - gap).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]

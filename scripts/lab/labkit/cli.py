@@ -12,10 +12,10 @@ import time
 import tomllib
 
 from . import budget
-from .core import Context, SpecError, load_kinds
+from .core import Context, SpecError, Task, load_kinds
 from .top import cmd_top
 from .ec2 import fill_label
-from .hosts import Inventory, lane
+from .hosts import Inventory, charges, group_label, lane
 from .preempt import frozen_info, frozen_seconds
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -120,7 +120,7 @@ def cmd_status(args, paths):
             if frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
-            print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
+            print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
                       "ORDER BY job, seq")
@@ -140,7 +140,9 @@ def cmd_status(args, paths):
         line += (f"\n  approval needed {request['id']}: {details.get('eligible_tasks')} tasks, local ETA "
                  f"{fmt_h(details.get('local_eta_h'))}, {details.get('instance_type')} ETA {fmt_h(details.get('ec2_eta_h'))}"
                  f" ~${details.get('est_usd')}  {fill_label(details)}"
-                 f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
+                 + (f"  (transfer now ${details['transfer_usd_gb_now']:g}/GB, {details.get('transfer_month_gb', 0):g} GB"
+                    " out this month)" if details.get("transfer_usd_gb_now") is not None else "")
+                 + f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
                  f" (ec2 budget left ${left['remaining']:.2f})")
     print(line)
     print(budget.status_line(left))
@@ -155,9 +157,12 @@ def budget_summary(store, paths):
     try:
         inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
         price_of = lambda name: inventory.instance_type(name).get("spot_usd_h") if name else None  # noqa: E731
+        egress = inventory.ec2
     except (OSError, ValueError, KeyError):
         price_of = lambda name: None  # noqa: E731
-    return budget.summary(store, store.kv_get("ec2", dict(state="idle")), price_of, time.time(), paths.events)
+        egress = None
+    return budget.summary(store, store.kv_get("ec2", dict(state="idle")), price_of, time.time(), paths.events,
+                          egress=egress)
 
 
 def cmd_budget(args, paths):
@@ -165,6 +170,15 @@ def cmd_budget(args, paths):
         if args.usd is not None or args.note:
             raise SpecError("use `lab budget grant USD --note TEXT`")
         print(budget.report(budget_summary(Store(paths, readonly=True), paths)))
+        return
+    if args.action == "transfer":
+        if args.usd is None:
+            raise SpecError("lab budget transfer needs GB")
+        budget.check_transfer(args.usd, args.note)
+        at = budget.parse_at(args.at, time.time())
+        spool(paths, "control", dict(op="transfer", gb=args.usd, note=args.note.strip(), at=at),
+              f"{time.time():.6f}-transfer")
+        print(f"transfer entry queued: {args.usd:g} GB out \"{args.note.strip()}\" (labd records it on its next tick)")
         return
     if args.usd is None:
         raise SpecError("lab budget grant needs USD")
@@ -196,9 +210,9 @@ def print_hosts(store, paths, brief=False):
         groups = probe.get("groups") or host.groups or []
         per = []
         for index, group in enumerate(groups):
-            used = sum(json.loads(r["spec"])["threads"] for r in mine if r["grp"] == index)
+            used = sum(charges(Task.from_dict(json.loads(r["spec"])), r["grp"]).get(index, 0) for r in mine)
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
-            per.append(f"g{index} {used}/{cap}")
+            per.append(f"g{index} {used:g}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
         if frozen:
             notes += f"; {len(frozen)} frozen ({sum(json.loads(r['spec'])['threads'] for r in frozen)} threads)"
@@ -418,9 +432,11 @@ def main(argv=None):
     p.add_argument("--max-usd", type=float, required=True)
     p.add_argument("--type")
     p = sub.add_parser("budget", help="lab budget: EC2 granted/spent/committed/remaining; "
-                       "lab budget grant USD --note TEXT [--at ISO]: record Wrysk's authorization")
-    p.add_argument("action", nargs="?", choices=["grant"])
-    p.add_argument("usd", nargs="?", type=float)
+                       "lab budget grant USD --note TEXT [--at ISO]: record Wrysk's authorization; "
+                       "lab budget transfer GB --note TEXT [--at ISO]: record EC2 egress labd did not measure "
+                       "(e.g. from the AWS bill)")
+    p.add_argument("action", nargs="?", choices=["grant", "transfer"])
+    p.add_argument("usd", nargs="?", type=float, help="USD for a grant, GB for a transfer entry")
     p.add_argument("--note", help="his words authorizing it (required for a grant)")
     p.add_argument("--at", help="when he authorized it, ISO date/time (default now)")
     p = sub.add_parser("wait", help="block until --job ends, or until any job ends / needs approval")

@@ -32,7 +32,13 @@
 //! pool on a high plateau, the one whose course scores best — how far it falls, how much
 //! of it the camera sees, its waterfalls, how far round the ring it runs — and follows a
 //! channel cut down to the lake. It is groundwater, the aquifer coming up at the spring,
-//! so the weather keeps its own water. The finish applies the
+//! so the weather keeps its own water. The **creek** is cut wide enough to carry it
+//! ([`channel_capacity_m3_per_s`]: in this water a channel carries by its width, not its
+//! depth), with banks standing over the downpour's backwater — raised as a levee where the
+//! ground beside falls away — and a **plunge pool** under a high fall. An **overflow**
+//! leaves the pool (or the head of the creek's flattest stretch) over a sill and runs its
+//! own low line to the lake: dry at base flow, running when a downpour swells the creek
+//! (CREEK, 2026-10-19). The finish applies the
 //! two-voxel rule ([`crate::tidy`]), removes anything unsupported and lays soil on every
 //! open floor, deep on gentle ground. The report counts **grove sites**: floors with the
 //! headroom, crown room and soil the tallest trees need.
@@ -229,6 +235,63 @@ pub struct Terrarium {
     /// ground it runs, graded into the worn heightfield with even banks.
     pub stream_width_m: f64,
     pub stream_depth_m: f64,
+    /// **The creek sized from its flow** (CREEK, 2026-10-19). A channel in this world's water
+    /// carries, per column of its width, what one face passes a substep: `FLOW_PER_SUBSTEP`
+    /// times the surface's fall per column, however deep the water stands
+    /// ([`channel_capacity_m3_per_s`]), so its width is what carries a flow, and its depth
+    /// only the backwater above a flat stretch. The flood bed is sized to carry the stream at
+    /// `1 + storm_stream_gain · creek_flood_share` of its base rate (the downpour swell, the
+    /// rest left to the overflow), over the flattest `creek_slope_window_m` of its course,
+    /// never assuming a slope under `creek_slope_floor` voxels per column, `stream_width_m`
+    /// at the least and `creek_width_max_m` at the most.
+    pub creek_flood_share: f64,
+    pub creek_slope_window_m: f64,
+    pub creek_slope_floor: f64,
+    pub creek_width_max_m: f64,
+    /// The creek's section: the low-water thalweg sits `creek_thalweg_m` under the edge of
+    /// the flood bed; the banks climb over `creek_bank_m` from there to stand at least
+    /// `creek_freeboard_m` over the bed on both sides, raised as a **levee** where the
+    /// ground beside falls away: its outer face spreads `levee_run` columns per voxel it
+    /// stands, and it stands at most `levee_max_m` over the ground (more is a cliff beside
+    /// a fall, left alone).
+    pub creek_thalweg_m: f64,
+    pub creek_bank_m: f64,
+    pub creek_freeboard_m: f64,
+    pub levee_run: f64,
+    pub levee_max_m: f64,
+    /// **Plunge pools**: a fall at least `plunge_fall_m` high gets a bowl at its foot,
+    /// `plunge_m` round and `plunge_depth_m` deep, so the water it drops lands in a pool
+    /// rather than splashing out over the floor.
+    pub plunge_fall_m: f64,
+    pub plunge_m: f64,
+    pub plunge_depth_m: f64,
+    /// **The overflow**: a second channel from the creek to the lake that runs only when the
+    /// creek exceeds its design-flood water level at the inlet — the plunge pool under the
+    /// highest fall, or else the head of the creek's flattest stretch within
+    /// `overflow_inlet_share` of its course, where a swell backs up first. Its trough is
+    /// `overflow_width_m` wide and `overflow_depth_m` deep; its route keeps at least
+    /// `overflow_clear_m` from the creek and pays `overflow_near_cost` per column nearer.
+    /// `overflow = false` cuts none.
+    pub overflow: bool,
+    /// Extra metres above the capacity-law design-flood surface before spilling, rounded
+    /// upward to the next voxel boundary. Zero uses the design flood alone.
+    #[serde(alias = "overflow_sill_m")]
+    pub overflow_margin_m: f64,
+    pub overflow_inlet_share: [f64; 2],
+    pub overflow_width_m: f64,
+    pub overflow_depth_m: f64,
+    pub overflow_clear_m: f64,
+    pub overflow_near_cost: f64,
+    /// **The other way round**: with `overflow_other_way` the overflow leaves its inlet on
+    /// the side away from the creek's run to the lake and goes round the ring the other way,
+    /// to the lake's far shore (or the nearest lake that way). It never enters the arc of
+    /// the ring the creek runs down below the inlet (and `overflow_clear_m` past it) and,
+    /// past the inlet's collar, never comes within `overflow_clear_m` of the creek. Where
+    /// that way is blocked, or longer than `overflow_far_max` times the creek's own course
+    /// below the inlet, it falls back to the route beside the creek
+    /// ([`TerrariumReport::overflow_fallback`] says why).
+    pub overflow_other_way: bool,
+    pub overflow_far_max: f64,
     /// How the parts are drawn: the numbers `build` once hard-coded. Wavelength of the
     /// ground's gentle relief, metres.
     pub ground_relief_wavelength_m: f64,
@@ -381,6 +444,27 @@ impl Terrarium {
         pool_depth_m: 0.25,
         stream_width_m: 0.75,
         stream_depth_m: 0.25,
+        creek_flood_share: 0.5,
+        creek_slope_window_m: 3.0,
+        creek_slope_floor: 0.05,
+        creek_width_max_m: 0.75,
+        creek_thalweg_m: 0.125,
+        creek_bank_m: 0.25,
+        creek_freeboard_m: 0.375,
+        levee_run: 1.5,
+        levee_max_m: 0.375,
+        plunge_fall_m: 1.0,
+        plunge_m: 0.375,
+        plunge_depth_m: 0.25,
+        overflow: true,
+        overflow_margin_m: 0.0,
+        overflow_inlet_share: [0.15, 0.75],
+        overflow_width_m: 0.5,
+        overflow_depth_m: 0.25,
+        overflow_clear_m: 1.0,
+        overflow_near_cost: 4.0,
+        overflow_other_way: true,
+        overflow_far_max: 3.0,
         ground_relief_wavelength_m: 3.0,
         crest_contrast: 1.6,
         riser_contrast: 1.3,
@@ -514,8 +598,33 @@ impl Terrarium {
         yard: 0.32,
         pool_m: [0.75, 1.25],
         pool_depth_m: 0.375,
-        stream_width_m: 1.0,
-        stream_depth_m: 0.25,
+        // The least the creek's flood bed is cut, bank foot to bank foot: its flow sizes it
+        // from here (`creek_flood_share`; CREEK, 2026-10-19, was a 1 m V).
+        stream_width_m: 0.375,
+        // Three voxels under the ground (was two): the creek's banks stand over the
+        // downpour's backwater, not a voxel over the base flow (CREEK, 2026-10-19).
+        stream_depth_m: 0.375,
+        creek_flood_share: 0.5,
+        creek_slope_window_m: 4.0,
+        creek_slope_floor: 0.05,
+        creek_width_max_m: 1.0,
+        creek_thalweg_m: 0.125,
+        creek_bank_m: 0.25,
+        creek_freeboard_m: 0.375,
+        levee_run: 1.5,
+        levee_max_m: 0.375,
+        plunge_fall_m: 1.0,
+        plunge_m: 0.5,
+        plunge_depth_m: 0.25,
+        overflow: true,
+        overflow_margin_m: 0.0,
+        overflow_inlet_share: [0.15, 0.75],
+        overflow_width_m: 0.625,
+        overflow_depth_m: 0.25,
+        overflow_clear_m: 1.25,
+        overflow_near_cost: 4.0,
+        overflow_other_way: true,
+        overflow_far_max: 3.0,
         ground_relief_wavelength_m: 3.0,
         crest_contrast: 1.6,
         riser_contrast: 1.3,
@@ -644,6 +753,16 @@ impl Terrarium {
             ("warp_wavelength_m", self.warp_wavelength_m),
             ("stream_width_m", self.stream_width_m),
             ("stream_depth_m", self.stream_depth_m),
+            ("creek_slope_window_m", self.creek_slope_window_m),
+            ("creek_slope_floor", self.creek_slope_floor),
+            ("creek_width_max_m", self.creek_width_max_m),
+            ("creek_bank_m", self.creek_bank_m),
+            ("levee_run", self.levee_run),
+            ("plunge_fall_m", self.plunge_fall_m),
+            ("plunge_m", self.plunge_m),
+            ("overflow_width_m", self.overflow_width_m),
+            ("overflow_depth_m", self.overflow_depth_m),
+            ("overflow_far_max", self.overflow_far_max),
             ("lowland_wavelength_m", self.lowland_wavelength_m),
             ("lowland_blend_m", self.lowland_blend_m),
             ("lake_wavelength_m", self.lake_wavelength_m),
@@ -667,12 +786,26 @@ impl Terrarium {
             ("lake_flat_m", self.lake_flat_m),
             ("lake_end_m", self.lake_end_m),
             ("ring_m", self.ring_m),
+            ("creek_flood_share", self.creek_flood_share),
+            ("creek_thalweg_m", self.creek_thalweg_m),
+            ("creek_freeboard_m", self.creek_freeboard_m),
+            ("levee_max_m", self.levee_max_m),
+            ("plunge_depth_m", self.plunge_depth_m),
+            ("overflow_margin_m", self.overflow_margin_m),
+            ("overflow_clear_m", self.overflow_clear_m),
+            ("overflow_near_cost", self.overflow_near_cost),
         ] {
             anyhow::ensure!(
                 v >= 0.0 && v.is_finite(),
                 "terrarium.{name} must be nonnegative"
             );
         }
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.overflow_inlet_share[0])
+                && self.overflow_inlet_share[0] <= self.overflow_inlet_share[1]
+                && self.overflow_inlet_share[1] <= 1.0,
+            "terrarium.overflow_inlet_share is a [least, most] share of the creek's course"
+        );
         anyhow::ensure!(
             (0.0..1.0).contains(&self.lake_width_waver),
             "terrarium.lake_width_waver must be in 0..1"
@@ -713,6 +846,19 @@ pub struct Report {
     pub river_drop_m: f64,
     /// The stream's course, spring first, as `(x, z)` columns.
     pub river: Vec<(u32, u32)>,
+    /// The overflow channel's course, from where it leaves the creek to the lake, as
+    /// `(x, z)` columns; empty when none was cut.
+    pub overflow: Vec<(u32, u32)>,
+    /// Why the overflow runs beside the creek rather than the other way round the ring
+    /// ([`Terrarium::overflow_other_way`]); `None` when it went the other way or was not
+    /// asked to.
+    pub overflow_fallback: Option<&'static str>,
+    /// The creek's flood bed as sized from its flow, metres bank foot to bank foot, and the
+    /// plunge pools cut under its falls.
+    pub creek_width_m: f64,
+    /// The flattest fall the sizing read along the course, voxels per column.
+    pub creek_slope: f64,
+    pub plunges: usize,
     /// What the two-voxel rule changed.
     pub tidied: crate::tidy::Thin,
     /// Solid cells with no path to the floor, removed.
@@ -885,6 +1031,12 @@ struct Build<'a> {
     /// erosion; and the columns its trough lowered, which no arch is built over.
     course: Vec<(i64, i32)>,
     stream: Vec<bool>,
+    /// The overflow's course, from where it leaves the creek to the lake, and the index in
+    /// the creek's course it leaves at (the plunge pool's foot, or the head of a flat).
+    overflow: Vec<(i64, i32)>,
+    inlet: Option<usize>,
+    /// The columns the creek's own trough graded, before the overflow's.
+    creek: Vec<bool>,
     /// The rows the water fills: everything below this row, open to the sky and joined
     /// to the lake, is under water.
     water_y: i32,
@@ -917,6 +1069,9 @@ impl<'a> Build<'a> {
             arch: vec![false; cells],
             course: Vec::new(),
             stream: vec![false; cells],
+            overflow: Vec::new(),
+            inlet: None,
+            creek: Vec::new(),
             report: Report::default(),
         }
     }
@@ -1683,11 +1838,23 @@ fn heightfield(b: &mut Build) {
     let mut surf: Vec<f64> = (0..n).map(|i| field.surface_m(i) / vm).collect();
     let mut soft: Vec<f64> = (0..n).map(|i| field.sediment_m[i] / vm).collect();
     if let Some(course) = route(b, &surf) {
-        for (i, cut) in trough(b, &surf, &course).into_iter().enumerate() {
-            let Some(to) = cut else { continue };
-            soft[i] = (soft[i] - (surf[i] - to)).max(0.0);
-            surf[i] = to;
-            b.stream[i] = true;
+        let half = creek_half(b, &surf, &course);
+        let creek = Section::creek(b, half);
+        b.report.creek_width_m = 2.0 * creek.half * vm;
+        let none = vec![false; n];
+        let cut = trough(b, &surf, &course, None, &creek, &none);
+        grade(b, &mut surf, &mut soft, cut);
+        if b.t.overflow
+            && let Some((inlet, path, sill, fallback)) = overflow_route(b, &surf, &course, &creek)
+        {
+            b.report.overflow_fallback = fallback;
+            // Its own trough, never raised over the creek's.
+            let avoid = b.stream.clone();
+            b.creek = avoid.clone();
+            let cut = trough(b, &surf, &path, Some(sill), &Section::overflow(b), &avoid);
+            grade(b, &mut surf, &mut soft, cut);
+            b.overflow = path;
+            b.inlet = Some(inlet);
         }
         b.course = course;
     }
@@ -2237,23 +2404,173 @@ fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
     best.map(|c| c.path)
 }
 
-/// The trough the stream runs in, as the height each column is cut down to (voxels), `None`
-/// where it is left alone. The bed runs `stream_depth_m` under the ground, never rising
-/// and falling a little on the flat so the water moves, but never more than a voxel
-/// deeper than that; the banks climb from it evenly to the ground `stream_width_m` apart.
-/// Past a column beyond that the ground is left as it stands: a cliff beside the stream
-/// stays a cliff.
-fn trough(b: &Build, top: &[f64], course: &[(i64, i32)]) -> Vec<Option<f64>> {
+/// **What a channel carries** in this world's water, m³/s: `width` columns of water whose
+/// surface falls `slope` voxels per column, at `substeps` exchange substeps a tick.
+///
+/// The exchange moves `FLOW_PER_SUBSTEP` of a head difference across a face each substep,
+/// and a stack of water sends across one face what its best single row would (package P),
+/// so a column passes the same downstream however deep it stands: a channel's capacity is
+/// its **width** times its surface slope, and depth buys only the backwater a flat stretch
+/// needs before it carries. This is the live tick's (`water_every` 1): a coarse training
+/// world exchanges once in `water_every` ticks and carries that much less.
+pub fn channel_capacity_m3_per_s(width: f64, slope: f64, voxel_m: f64, substeps: u32) -> f64 {
+    let per_second = f64::from(substeps.max(1)) * f64::from(crate::TICK_HZ);
+    width * cubarium_rules::water::FLOW_PER_SUBSTEP * slope * per_second * voxel_m.powi(3)
+}
+
+/// The columns of width that carry `flow_m3_per_s` down a surface falling `slope` voxels
+/// per column: [`channel_capacity_m3_per_s`] turned round.
+pub fn channel_width_for(flow_m3_per_s: f64, slope: f64, voxel_m: f64, substeps: u32) -> f64 {
+    flow_m3_per_s / channel_capacity_m3_per_s(1.0, slope.max(1e-6), voxel_m, substeps)
+}
+
+/// The flattest fall of the bed along `course` over any `window` columns, voxels per column,
+/// a voxel at most per step: the stretch that limits what the creek carries.
+fn flattest_slope(b: &Build, top: &[f64], course: &[(i64, i32)], window: usize) -> f64 {
+    let w = b.g.w;
+    let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
+    let steps: Vec<(f64, f64)> = course
+        .windows(2)
+        .map(|p| {
+            let len = if p[0].0 != p[1].0 && p[0].1 != p[1].1 { 1.4 } else { 1.0 };
+            let drop = (top[col(p[0].0, p[0].1)] - top[col(p[1].0, p[1].1)]).clamp(0.0, 1.0);
+            (drop, len)
+        })
+        .collect();
+    if steps.len() <= window {
+        let (d, l) = steps.iter().fold((0.0, 0.0), |(d, l), s| (d + s.0, l + s.1));
+        return if l > 0.0 { d / l } else { 0.0 };
+    }
+    steps
+        .windows(window)
+        .map(|s| {
+            let (d, l) = s.iter().fold((0.0, 0.0), |(d, l), s| (d + s.0, l + s.1));
+            d / l
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Half the creek's flood bed, columns: wide enough to carry the stream's design flow
+/// ([`Terrarium::creek_flood_share`] of the downpour swell over its base rate) down its
+/// flattest stretch, between `stream_width_m` and `creek_width_max_m`.
+fn creek_half(b: &mut Build, top: &[f64], course: &[(i64, i32)]) -> f64 {
+    let vm = b.c.voxel_m;
+    let window = (b.t.creek_slope_window_m / vm).round().max(1.0) as usize;
+    let slope = flattest_slope(b, top, course, window).max(b.t.creek_slope_floor);
+    b.report.creek_slope = slope;
+    let design = creek_design_flow(b);
+    let width = channel_width_for(design, slope, vm, b.c.water_substeps);
+    let (lo, hi) = (b.t.stream_width_m / vm, (b.t.creek_width_max_m / vm).max(b.t.stream_width_m / vm));
+    (width.clamp(lo, hi) / 2.0).max(1.0)
+}
+
+/// The flow the flood bed is sized for, shared by its width and the overflow's sill.
+fn creek_design_flow(b: &Build) -> f64 {
+    b.t.water.reentry_m3_per_s.max(b.c.reentry_m3_per_s)
+        * (1.0 + b.c.climate.storm_stream_gain * b.t.creek_flood_share)
+}
+
+/// Work upstream from the downstream control: each reach needs Q / (width * exchange)
+/// voxels of surface fall per column. On a flat this accumulates backwater; at a fall
+/// the bed's first open row controls instead. A plunge bowl is controlled by its outlet
+/// further downstream, not by the channel pass's incoming bed. The sill opens above this surface
+/// plus the optional margin, so a whole-voxel sill cannot open below the design flood.
+fn flood_sill(b: &Build, course: &[(i64, i32)], inlet: usize, width: f64, bed: impl Fn(usize) -> f64) -> i32 {
+    let slope = creek_design_flow(b) / channel_capacity_m3_per_s(width, 1.0, b.c.voxel_m, b.c.water_substeps);
+    let mut surface = b.water_y as f64;
+    for k in (inlet..course.len()).rev() {
+        let (x, z) = course[k];
+        if b.lake[(z as i64 * b.g.w + x.rem_euclid(b.g.w)) as usize] {
+            continue;
+        }
+        let len = course.get(k + 1).map_or(1.0, |&(nx, nz)| if nx != x && nz != z { 1.4 } else { 1.0 });
+        surface = surface.max(bed(k) + 1.0) + slope * len;
+    }
+    ((surface + b.t.overflow_margin_m / b.c.voxel_m - 1e-9).ceil() as i32 - 1).clamp(2, b.g.h - 3)
+}
+
+/// A channel's cross-section, voxels: the bed `depth` under the course's ground; a flood bed
+/// `half` columns either side of the thalweg, rising `thalweg` across it; banks climbing
+/// over `bank` columns to stand `freeboard` over the bed.
+struct Section {
+    depth: f64,
+    half: f64,
+    thalweg: f64,
+    bank: f64,
+    freeboard: f64,
+}
+
+impl Section {
+    fn creek(b: &Build, half: f64) -> Section {
+        let vm = b.c.voxel_m;
+        let depth = b.t.stream_depth_m / vm;
+        Section {
+            depth,
+            half,
+            thalweg: b.t.creek_thalweg_m / vm,
+            bank: (b.t.creek_bank_m / vm).max(1.0),
+            freeboard: (b.t.creek_freeboard_m / vm).max(depth),
+        }
+    }
+    fn overflow(b: &Build) -> Section {
+        let vm = b.c.voxel_m;
+        let depth = b.t.overflow_depth_m / vm;
+        Section {
+            depth,
+            half: (b.t.overflow_width_m / vm / 2.0).max(1.0),
+            thalweg: b.t.creek_thalweg_m / vm,
+            bank: (b.t.creek_bank_m / vm).max(1.0),
+            freeboard: (b.t.creek_freeboard_m / vm).max(depth),
+        }
+    }
+    /// How far over the bed the ground is graded `r` columns from the thalweg: the flood
+    /// bed, then the bank, then (raising only) the levee's outer face.
+    fn rise(&self, r: f64, levee_run: f64) -> f64 {
+        if r <= self.half {
+            self.thalweg * r / self.half
+        } else if r <= self.half + self.bank {
+            self.thalweg + (self.freeboard - self.thalweg) * (r - self.half) / self.bank
+        } else {
+            self.freeboard - (r - self.half - self.bank) / levee_run
+        }
+    }
+}
+
+/// Lower (or raise) the heightfield to a trough's grade, and mark its columns as the
+/// stream's: no arch stands on them.
+///
+/// A cut is taken down to the whole voxel under its grade, not rounded: a bank rounded up
+/// beside a sill, or a bed rounded up over the one below it, is a dam.
+fn grade(b: &mut Build, surf: &mut [f64], soft: &mut [f64], cut: Vec<Option<f64>>) {
+    for (i, to) in cut.into_iter().enumerate() {
+        let Some(mut to) = to else { continue };
+        if to < surf[i] {
+            to = to.floor();
+            soft[i] = (soft[i] - (surf[i] - to)).max(0.0);
+        }
+        surf[i] = to;
+        b.stream[i] = true;
+    }
+}
+
+/// The trough a channel runs in, as the height each column is graded to (voxels), `None`
+/// where it is left alone. The bed runs `s.depth` under the ground, falling a little on the
+/// flat so the water moves but never more than a voxel deeper than that, from `start` (the
+/// overflow's sill) if given; across it the section ([`Section::rise`]) is cut where the
+/// ground stands over it and raised as a **levee** where the ground beside falls away, by
+/// at most `levee_max_m` and never on an `avoid` column. Past the levee the ground is left
+/// as it stands: a cliff beside the stream stays a cliff.
+fn trough(b: &Build, top: &[f64], course: &[(i64, i32)], start: Option<f64>, s: &Section, avoid: &[bool]) -> Vec<Option<f64>> {
     let (w, d) = (b.g.w, b.g.d);
     let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
-    let depth = b.t.stream_depth_m / b.c.voxel_m;
-    let half = (b.t.stream_width_m / b.c.voxel_m / 2.0).max(1.0);
     let slope = b.t.river_bed_slope;
+    let (levee_run, levee_max) = (b.t.levee_run, b.t.levee_max_m / b.c.voxel_m);
     let mut bed = Vec::with_capacity(course.len());
     for (k, &(x, z)) in course.iter().enumerate() {
-        let under = top[col(x, z)] - depth;
-        bed.push(match k {
-            0 => under,
+        let under = top[col(x, z)] - s.depth;
+        bed.push(match (k, start) {
+            (0, Some(sill)) => sill,
+            (0, None) => under,
             _ => {
                 let (px, pz) = course[k - 1];
                 let len = if px != x && pz != z { 1.4 } else { 1.0 };
@@ -2261,14 +2578,15 @@ fn trough(b: &Build, top: &[f64], course: &[(i64, i32)]) -> Vec<Option<f64>> {
             }
         });
     }
-    let reach = half + 1.0;
-    // A shallow V: the columns beside the thalweg already stand a voxel or so up, so the
-    // water keeps to a line instead of spreading into a sheet.
-    let bank = |r: f64| depth * r / half;
+    let cut_reach = s.half + s.bank;
+    let reach = cut_reach + s.freeboard * levee_run;
     let mut cut = vec![None; (w * d as i64) as usize];
     for z in 0..d {
         for x in 0..w {
             let i = col(x, z);
+            if b.lake[i] {
+                continue;
+            }
             // Banks stand on the nearest reach of the bed: where the course falls steeply
             // the bed further down must not pull its banks down into a wide chute.
             let near = course
@@ -2281,24 +2599,234 @@ fn trough(b: &Build, top: &[f64], course: &[(i64, i32)]) -> Vec<Option<f64>> {
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
             let Some((r, y)) = near.filter(|&(r, _)| r <= reach) else { continue };
-            let floor = y + bank(r);
-            if floor < top[i] && !b.lake[i] {
-                cut[i] = Some(floor);
+            let to = y + s.rise(r, levee_run);
+            let cuts = r <= cut_reach && to < top[i];
+            let raises = to > top[i] && (r > s.half || r == 0.0) && to - top[i] <= levee_max && !avoid[i];
+            if cuts || raises {
+                cut[i] = Some(to);
             }
         }
     }
     cut
 }
 
-/// The stream in voxels, along the graded course: a pool at the spring, and the bed made
-/// sure after rounding to whole voxels — it never rises and still falls a voxel every
-/// few columns, cutting no more than a voxel under the ground to do it — with a lip
-/// wherever the bank beside it rounded down under the water.
+/// The overflow as routed: the inlet (an index into the creek's course), its course, its
+/// sill's height (voxels) and, when it fell back to the route beside the creek, why.
+type Overflow = (usize, Vec<(i64, i32)>, f64, Option<&'static str>);
+
+/// Where the overflow leaves the creek and how it runs to the lake: `(inlet, course, sill)`,
+/// the inlet an index into the creek's course, the course from the first column past the
+/// creek's flood bed (or the plunge pool) to the lake, and the sill's height (voxels).
+///
+/// The inlet is the foot of the creek's highest fall when that fall earns a plunge pool —
+/// the pool is where a swell lands and rises — and otherwise the head of the flattest
+/// stretch within [`Terrarium::overflow_inlet_share`] of the course, where the backwater
+/// stands deepest. The route is the creek's own search run again with the creek fenced off
+/// and a cost for every column nearer it than `overflow_clear_m`, so the overflow follows
+/// its own low line rather than shadowing the creek.
+fn overflow_route(b: &Build, top: &[f64], course: &[(i64, i32)], creek: &Section) -> Option<Overflow> {
+    let (w, d) = (b.g.w, b.g.d);
+    let n = (w * d as i64) as usize;
+    let vm = b.c.voxel_m;
+    let col = |x: i64, z: i32| (z.clamp(0, d - 1) as i64 * w + x.rem_euclid(w)) as usize;
+    if course.len() < 8 {
+        return None;
+    }
+    let ground = |k: usize| top[col(course[k].0, course[k].1)];
+    // The inlet.
+    let fall_min = b.t.plunge_fall_m / vm;
+    let highest = (1..course.len())
+        .map(|k| (k, ground(k - 1) - ground(k)))
+        .filter(|&(_, f)| f >= fall_min)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let (inlet, pool) = match highest {
+        Some((k, _)) => (k, b.v(b.t.plunge_m).max(2) as f64),
+        None => {
+            let window = (b.t.creek_slope_window_m / vm).round().max(1.0) as usize;
+            let (lo, hi) = (
+                (b.t.overflow_inlet_share[0] * course.len() as f64) as usize,
+                ((b.t.overflow_inlet_share[1] * course.len() as f64) as usize).min(course.len() - 1),
+            );
+            let k = (lo.max(1)..=hi)
+                .map(|k| (k, ground(k) - ground((k + window).min(course.len() - 1))))
+                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?
+                .0;
+            (k, 0.0)
+        }
+    };
+    let (ix, iz) = course[inlet];
+    // The sill, over the bed the creek runs at there (its pool's notch, a row under the
+    // brim, when the inlet is a plunge pool).
+    let notch = if pool > 0.0 { ground(inlet) - 1.0 } else { ground(inlet) };
+    let sill = flood_sill(b, course, inlet, 2.0 * creek.half, |k| if k == inlet { notch } else { ground(k) }) as f64;
+    // Distance from the creek, columns.
+    let dist: Vec<f64> = (0..n)
+        .map(|i| {
+            let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+            course
+                .iter()
+                .map(|&(cx, cz)| {
+                    let dx = (x - cx).rem_euclid(w).min((cx - x).rem_euclid(w)) as f64;
+                    let dz = (z - cz) as f64;
+                    dx * dx + dz * dz
+                })
+                .fold(f64::INFINITY, f64::min)
+                .sqrt()
+        })
+        .collect();
+    let from_inlet = |x: i64, z: i32| {
+        let dx = (x - ix).rem_euclid(w).min((ix - x).rem_euclid(w)) as f64;
+        let dz = (z - iz) as f64;
+        (dx * dx + dz * dz).sqrt()
+    };
+    // The fence: the creek, its banks and a column more, and the pool with its rim.
+    let fence = creek.half + creek.bank + 1.0;
+    let fenced = |i: usize| {
+        let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+        dist[i] <= fence || (pool > 0.0 && from_inlet(x, z) <= pool + 2.0)
+    };
+    let clear = b.t.overflow_clear_m / vm;
+    let (climb_cost, fall_cost, side_cost) = (b.t.river_climb_cost, b.t.river_fall_cost, b.t.river_side_cost);
+    // How far from the inlet the start may lie, and the collar round the inlet past which the
+    // way round keeps its full clearance from the creek.
+    let reach = if pool > 0.0 { pool + 2.0 } else { fence } + 3.0;
+    let collar = reach + clear;
+    // Which way the creek runs round the ring below the inlet (+1 or -1 in x, 0 if it ends
+    // where it left), and how far round it reaches, columns.
+    let (way, span) = {
+        let (mut u, mut lo, mut hi) = (0i64, 0i64, 0i64);
+        for k in inlet + 1..course.len() {
+            let o = (course[k].0 - course[k - 1].0).rem_euclid(w);
+            u += if o > w / 2 { o - w } else { o };
+            (lo, hi) = (lo.min(u), hi.max(u));
+        }
+        (u.signum(), if u > 0 { hi } else { -lo })
+    };
+    let arc = span + clear.ceil() as i64;
+    let below = (course.len() - inlet) as f64;
+    let depth = b.t.overflow_depth_m / vm;
+    // The route to a lake from the inlet: with `other`, shut out of the creek's arc below
+    // the inlet and, past the collar, out of its clearance.
+    let search = |other: bool| -> Option<Vec<(i64, i32)>> {
+        let shut = |i: usize| {
+            if !other {
+                return false;
+            }
+            let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+            let o = (way * (x - ix)).rem_euclid(w);
+            (1..=arc).contains(&o) || (dist[i] < clear && from_inlet(x, z) > collar)
+        };
+        let mut cost = vec![f64::INFINITY; n];
+        let mut next = vec![usize::MAX; n];
+        let mut heap = std::collections::BinaryHeap::new();
+        for (i, c) in cost.iter_mut().enumerate() {
+            if b.lake[i] {
+                *c = 0.0;
+                heap.push(std::cmp::Reverse((0u64, i)));
+            }
+        }
+        let steps = [(1i64, 0i32, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.4), (1, -1, 1.4), (-1, 1, 1.4), (-1, -1, 1.4)];
+        while let Some(std::cmp::Reverse((c, i))) = heap.pop() {
+            let c = c as f64 / 1000.0;
+            if c > cost[i] {
+                continue;
+            }
+            let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
+            for &(dx, dz, len) in &steps {
+                // The way round crosses the ring's seam; the route beside the creek, as it
+                // always has, does not.
+                let (ax, az) = (if other { (x + dx).rem_euclid(w) } else { x + dx }, z + dz);
+                if az < 0 || az >= d || ax < 0 || ax >= w {
+                    continue;
+                }
+                let a = col(ax, az);
+                if b.lake[a] || fenced(a) || shut(a) {
+                    continue;
+                }
+                let climb = (top[i] - top[a]).max(0.0);
+                let fall = (top[a] - top[i] - 1.0).max(0.0);
+                let side: f64 = [(dz as i64, -dx as i32), (-dz as i64, dx as i32)]
+                    .iter()
+                    .filter(|&&(_, sz)| (0..d).contains(&(az + sz)))
+                    .map(|&(sx, sz)| (top[a] - 1.0 - top[col(ax + sx, az + sz)]).max(0.0))
+                    .sum();
+                let near = b.t.overflow_near_cost * (clear - dist[a]).max(0.0);
+                let ca = c + len + fall_cost * fall + climb_cost * climb + side_cost * side + near;
+                if ca < cost[a] {
+                    cost[a] = ca;
+                    next[a] = i;
+                    heap.push(std::cmp::Reverse(((ca * 1000.0) as u64, a)));
+                }
+            }
+        }
+        // Where it starts: just past the fence beside the inlet, the cheapest way on, paying
+        // for any notch it must cut through ground standing over the sill.
+        let r = reach.ceil() as i64;
+        let start = (-r..=r)
+            .flat_map(|dx| (-r as i32..=r as i32).map(move |dz| (ix + dx, iz + dz)))
+            .filter(|&(x, z)| (0..d).contains(&z) && from_inlet(x, z) <= reach)
+            .map(|(x, z)| (x.rem_euclid(w), z))
+            .filter(|&(x, z)| cost[col(x, z)].is_finite() && !shut(col(x, z)))
+            .map(|(x, z)| {
+                let i = col(x, z);
+                (i, cost[i] + climb_cost * (top[i] - depth - sill).max(0.0) + from_inlet(x, z))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?
+            .0;
+        let (sx, sz) = (start as i64 % w, (start as i64 / w) as i32);
+        // The spillway: a straight cut from the inlet out to the start, from the first column
+        // past the creek's flood bed (or the pool's bowl).
+        let mut path: Vec<(i64, i32)> = Vec::new();
+        let (ddx, ddz) = {
+            let o = (sx - ix).rem_euclid(w);
+            (if o > w / 2 { o - w } else { o }, sz - iz)
+        };
+        let steps_n = ddx.abs().max(ddz.abs() as i64).max(1);
+        let inside = if pool > 0.0 { pool } else { creek.half };
+        for t in 1..steps_n {
+            let x = ix + (ddx as f64 * t as f64 / steps_n as f64).round() as i64;
+            let z = iz + (ddz as f64 * t as f64 / steps_n as f64).round() as i32;
+            let (x, z) = (x.rem_euclid(w), z);
+            let past = dist[col(x, z)] > creek.half && (pool == 0.0 || from_inlet(x, z) > inside);
+            if past && path.last() != Some(&(x, z)) {
+                path.push((x, z));
+            }
+        }
+        let mut j = start;
+        path.push((sx, sz));
+        while !b.lake[j] && next[j] != usize::MAX {
+            j = next[j];
+            path.push((j as i64 % w, (j as i64 / w) as i32));
+        }
+        if !b.lake[j] || path.len() < 3 {
+            return None;
+        }
+        Some(path)
+    };
+    if !b.t.overflow_other_way {
+        return Some((inlet, search(false)?, sill, None));
+    }
+    let why = if way == 0 {
+        "the creek ends where it left the inlet, round the ring"
+    } else if arc >= w - 1 {
+        "the creek runs most of the way round the ring"
+    } else {
+        match search(true) {
+            Some(path) if path.len() as f64 <= b.t.overflow_far_max * below => return Some((inlet, path, sill, None)),
+            Some(_) => "the other way round is longer than overflow_far_max",
+            None => "the other way round reaches no lake",
+        }
+    };
+    Some((inlet, search(false)?, sill, Some(why)))
+}
+
+/// The stream in voxels, along the graded course: a pool at the spring, the creek's bed made
+/// sure after rounding to whole voxels with a plunge pool under every fall that earns one,
+/// and the overflow from its sill (see [`channel`]).
 fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
-    let (w, h, d) = (b.g.w, b.g.h, b.g.d);
+    let (w, h) = (b.g.w, b.g.h);
     let path = std::mem::take(&mut b.course);
     let &(sx, sz) = path.first()?;
-    let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
     let top = |g: &Grid, x: i64, z: i32| (0..h).rev().find(|&y| g.solid(x, y, z)).unwrap_or(0);
     let ys = top(&b.g, sx, sz);
     b.report.river_m = path.len() as f64 * b.c.voxel_m;
@@ -2313,9 +2841,133 @@ fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
     let spring = Some((sx.rem_euclid(w) as u32, (ys - 1) as u32, sz as u32));
 
     // It leaves the pool a row under the brim, so the pool's way out is the stream.
-    let mut bed = ys - 1;
-    for k in 1..path.len() {
-        let (px, pz) = path[k - 1];
+    let inlet = b.inlet;
+    let notch = channel(b, &path, 1, ys - 1, Some((sx, sz, rx)), true, inlet, &[]);
+    let overflow = std::mem::take(&mut b.overflow);
+    if notch.is_some() && !overflow.is_empty()
+    {
+        let k = inlet.expect("an overflow has a creek inlet");
+        let width = b.report.creek_width_m / b.c.voxel_m;
+        let sill = flood_sill(b, &path, k, width, |j| {
+            let (x, z) = path[j];
+            ((1..h).find(|&y| !b.g.solid(x, y, z)).unwrap_or(h) - 1) as f64
+        });
+        // No lip of its own walls it off from the creek it spills from.
+        let creek = std::mem::take(&mut b.creek);
+        channel(b, &overflow, 0, sill, None, false, None, &creek);
+        hold_sill(b, &path, k, &overflow, sill);
+        b.report.overflow = overflow.iter().map(|&(x, z)| (x.rem_euclid(w) as u32, z as u32)).collect();
+    }
+    spring
+}
+
+/// A low saddle around the spillway, across the creek bank, the gap and the overflow's
+/// first stretch. Raising just its centre leaves a route round either side. Keep the
+/// flood bed and plunge bowl open; bring their outside boundary only up to the sill.
+/// The overflow drops away once past that collar, with no long flat bench to throttle
+/// it. A narrow approach through higher ground opens at exactly the sill.
+fn hold_sill(b: &mut Build, creek: &[(i64, i32)], inlet: usize, overflow: &[(i64, i32)], sill: i32) {
+    let (w, h, d) = (b.g.w, b.g.h, b.g.d);
+    let centre = creek[inlet];
+    let distance = |a: (i64, i32), c: (i64, i32)| {
+        let dx = (a.0 - c.0).rem_euclid(w).min((c.0 - a.0).rem_euclid(w)) as f64;
+        (dx * dx + ((a.1 - c.1) as f64).powi(2)).sqrt()
+    };
+    let half = b.report.creek_width_m / (2.0 * b.c.voxel_m);
+    let pool = if inlet > 0 {
+        let top = |p: (i64, i32)| (0..h).rev().find(|&y| b.g.solid(p.0, y, p.1)).unwrap_or(0);
+        top(creek[inlet - 1]) - top(centre) >= b.v(b.t.plunge_fall_m).max(2)
+    } else { false };
+    let bowl = if pool { b.v(b.t.plunge_m).max(2) as f64 } else { 0.0 };
+    let reach = distance(centre, overflow[0]) + (b.t.overflow_width_m / 2.0 + 2.0 * b.t.creek_bank_m) / b.c.voxel_m + 1.0;
+    let from_creek = |p| creek.iter().map(|&c| distance(p, c)).fold(f64::INFINITY, f64::min);
+    // Every face-connected path leaving the flood bed crosses this one-column collar.
+    // Keep the overflow beyond it descending: a broad level bench throttles the spill.
+    let boundary = |p| from_creek(p) <= half + 1.0 || (bowl > 0.0 && distance(p, centre) <= bowl + 1.0);
+    for z in 0..d {
+        for x in 0..w {
+            let p = (x, z);
+            let i = (z as i64 * w + x) as usize;
+            if b.lake[i] || distance(p, centre) > reach || distance(p, centre) <= bowl
+                || from_creek(p) <= half || !boundary(p) {
+                continue;
+            }
+            let floor = (1..h).find(|&y| !b.g.solid(x, y, z)).unwrap_or(h) - 1;
+            for y in floor + 1..=sill {
+                // The overflow pass kept its water rows open. This saddle replaces
+                // those rows with supported ground before opening the spillway above.
+                if let Some(j) = b.g.at(x, y, z) { b.g.tag[j] = Tag::Air; }
+                b.g.put(x, y, z, Tag::Basin);
+            }
+        }
+    }
+    // Restore the nominal sill even if an earlier creek/pool pass kept a void under
+    // it. A saddle must have a solid foundation, and its course must not rise partway
+    // across the raised ground. Keep the full water run above it open against tidy.
+    let last = overflow.iter().rposition(|&p| {
+        !b.lake[(p.1 as i64 * w + p.0.rem_euclid(w)) as usize] && distance(p, centre) <= reach && boundary(p)
+    }).unwrap_or(0);
+    for &(x, z) in &overflow[..=last] {
+        let floor = (1..h).find(|&y| !b.g.solid(x, y, z)).unwrap_or(h) - 1;
+        for y in floor.min(sill)..=sill {
+            if let Some(j) = b.g.at(x, y, z) { b.g.tag[j] = Tag::Air; }
+            b.g.put(x, y, z, Tag::Basin);
+        }
+        for y in sill + 1..h { b.g.keep(x, y, z); }
+    }
+    // Face-connected approach: lower a high bank too, otherwise the nominal sill can
+    // be hidden behind it. Stop at the first overflow column; never cut the creek bed.
+    let end = overflow[0];
+    let dx = (end.0 - centre.0 + w / 2).rem_euclid(w) - w / 2;
+    let dz = end.1 - centre.1;
+    let steps = dx.abs().max(dz.abs() as i64).max(1);
+    let mut prev = centre;
+    for k in 1..=steps {
+        let p = ((centre.0 + (dx as f64 * k as f64 / steps as f64).round() as i64).rem_euclid(w),
+            centre.1 + (dz as f64 * k as f64 / steps as f64).round() as i32);
+        for (x, z) in [p, (p.0, prev.1)] {
+            for y in sill + 1..h {
+                if b.g.solid(x, y, z) { b.g.keep(x, y, z); }
+            }
+            // Preserve the open approach against tidy, including empty cells.
+            b.g.keep(x, sill + 1, z);
+            b.g.keep(x, sill + 2, z);
+        }
+        prev = p;
+    }
+}
+
+/// One channel's bed in voxels along `path` from index `first`, starting at row `bed0`: it
+/// never rises and still falls a voxel every few columns, cutting no more than a voxel under
+/// the ground to do it, with a lip wherever the bank beside it rounded down under the water.
+/// A start standing under `bed0` is built up to it (the overflow's sill). Columns inside
+/// `pool` (centre and radius around the ring; two across) are its bowl, not its bed. With
+/// `plunge`, a fall of at least `plunge_fall_m` gets a plunge pool at its foot and the bed
+/// leaves it a row under the brim. No lip is built on an `unlipped` column. Returns the bed
+/// at index `mark`.
+#[allow(clippy::too_many_arguments)]
+fn channel(
+    b: &mut Build,
+    path: &[(i64, i32)],
+    first: usize,
+    bed0: i32,
+    pool: Option<(i64, i32, i32)>,
+    plunge: bool,
+    mark: Option<usize>,
+    unlipped: &[bool],
+) -> Option<i32> {
+    let (w, h, d) = (b.g.w, b.g.h, b.g.d);
+    let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
+    let top = |g: &Grid, x: i64, z: i32| (0..h).rev().find(|&y| g.solid(x, y, z)).unwrap_or(0);
+    let fall_min = b.v(b.t.plunge_fall_m).max(2);
+    let (pr, pdep) = (b.v(b.t.plunge_m).max(2), b.v(b.t.plunge_depth_m).max(1));
+    let rim = b.v(b.t.creek_freeboard_m).max(1);
+    // Bowls to step over: the spring's (two across), then each plunge pool (round).
+    let mut bowls: Vec<(i64, i32, f64, f64)> = pool.map(|(x, z, r)| (x, z, r as f64, 2.0)).into_iter().collect();
+    let mut bed = bed0;
+    let mut marked = None;
+    for k in first..path.len() {
+        let (px, pz) = if k == 0 { path[0] } else { path[k - 1] };
         let (x, z) = path[k];
         if b.lake[col(x, z)] {
             // Into the lake: keep the last fall open.
@@ -2326,15 +2978,29 @@ fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
             }
             break;
         }
-        // Still in the pool: its floor is not the stream's bed.
-        let (u, v) = ((x - sx) as f64 / rx as f64, (z - sz) as f64 / 2.0);
-        if u * u + v * v <= 1.0 {
+        // Still in a bowl: its floor is not the stream's bed.
+        let in_bowl = bowls.iter().any(|&(cx, cz, rx, rz)| {
+            let dx = (x - cx).rem_euclid(w).min((cx - x).rem_euclid(w)) as f64;
+            let (u, v) = (dx / rx, (z - cz) as f64 / rz);
+            u * u + v * v <= 1.0
+        });
+        if in_bowl {
+            if mark == Some(k) {
+                marked = Some(bed);
+            }
             continue;
         }
-        let here = top(&b.g, x, z);
+        let mut here = top(&b.g, x, z);
+        if k == 0 && here < bed {
+            // The overflow's sill where the ground beside the creek stands under it.
+            for y in here + 1..=bed {
+                b.g.put(x, y, z, Tag::Basin);
+            }
+            here = bed;
+        }
         let lip = bed;
         bed = bed.min(here);
-        if k % b.t.river_drop_every as usize == 0 {
+        if k % b.t.river_drop_every as usize == 0 && k > 0 {
             bed = (bed - 1).max(here - 1).min(bed);
         }
         // Water only passes between cells that share a face: a diagonal step also cuts
@@ -2360,7 +3026,7 @@ fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
         };
         for (sx, sz) in [(1i64, 0i32), (-1, 0), (0, 1), (0, -1)] {
             let (nx, nz) = (x + sx, z + sz);
-            if !(0..d).contains(&nz) || along(nx, nz) || b.lake[col(nx, nz)] {
+            if !(0..d).contains(&nz) || along(nx, nz) || b.lake[col(nx, nz)] || unlipped.get(col(nx, nz)) == Some(&true) {
                 continue;
             }
             let t = top(&b.g, nx, nz);
@@ -2374,8 +3040,65 @@ fn river(b: &mut Build) -> Option<(u32, u32, u32)> {
         for y in here + 1..=lip {
             b.g.keep_air(x, y, z);
         }
+        // A plunge pool under a fall that earns one: the water it drops lands in a bowl,
+        // rimmed to stand the creek's freeboard over its notch, and leaves a row under
+        // the brim.
+        if plunge && k > first && lip - here >= fall_min {
+            carve_plunge(b, x, here, z, pr, pdep, here - 1 + rim);
+            bowls.push((x, z, pr as f64, pr as f64));
+            b.report.plunges += 1;
+            bed = here - 1;
+        }
+        if mark == Some(k) {
+            marked = Some(bed);
+        }
     }
-    spring
+    marked
+}
+
+/// A plunge pool sunk into the floor at row `ys` around `(x, z)`: a bowl `r` round and `dep`
+/// deep, rock-bedded two voxels round, its rim built up to row `rim` where the floor stands
+/// lower. A column whose top stands more than a voxel over `ys` — the cliff the water fell
+/// from — is neither undercut nor walled.
+fn carve_plunge(b: &mut Build, x: i64, ys: i32, cz: i32, r: i32, dep: i32, rim: i32) {
+    let h = b.g.h;
+    let top = |g: &Grid, x: i64, z: i32| (0..h).rev().find(|&y| g.solid(x, y, z)).unwrap_or(0);
+    let (rf, df) = (r as f64, dep as f64);
+    let mut cells: Vec<(i64, i32, i32, bool)> = Vec::new();
+    for xx in x - r as i64 - 2..=x + r as i64 + 2 {
+        for zz in cz - r - 2..=cz + r + 2 {
+            if !(0..b.g.d).contains(&zz) || top(&b.g, xx, zz) > ys + 1 {
+                continue;
+            }
+            let i = (zz as i64 * b.g.w + xx.rem_euclid(b.g.w)) as usize;
+            // The lake is left alone, and so is a channel's graded trough: the creek leaves
+            // the pool across its whole flood bed, and the overflow's sill keeps its height.
+            let (lake, graded) = (b.lake[i], b.stream[i]);
+            if lake {
+                continue;
+            }
+            let (u, v) = ((xx - x) as f64, (zz - cz) as f64);
+            let plan = (u / rf).powi(2) + (v / rf).powi(2);
+            let ring = (u / (rf + 2.0)).powi(2) + (v / (rf + 2.0)).powi(2);
+            for yy in ys - dep - 2..=rim.max(ys) {
+                let s = (ys - yy).max(0) as f64;
+                let inner = plan + (s / df).powi(2);
+                let outer = ring + (s / (df + 2.0)).powi(2);
+                if inner <= 1.0 {
+                    cells.push((xx, yy, zz, true));
+                } else if outer <= 1.0 && (!graded || b.g.solid(xx, yy, zz)) {
+                    cells.push((xx, yy, zz, false));
+                }
+            }
+        }
+    }
+    for (xx, yy, zz, open) in cells {
+        if open {
+            b.g.keep(xx, yy, zz);
+        } else {
+            b.g.put(xx, yy, zz, Tag::Basin);
+        }
+    }
 }
 
 /// A bowl sunk into the floor at row `ys`, rock-bedded two voxels round, with open sky
@@ -2626,4 +3349,1024 @@ pub fn floor_visibility(world: &World) -> (usize, usize) {
         }
     }
     (seen, all)
+}
+
+/// CREEK-TESTS (2026-10-19): the creek sized from its flow, its section and levee, plunge
+/// pools, and the overflow. Expectations come from the capacity law as the brief states it,
+/// geometry worked by hand on tiny fixtures, and the water solver itself; never from a
+/// generated world's current numbers.
+#[cfg(test)]
+mod creek_tests {
+    use super::*;
+
+    const VM: f64 = 0.125;
+
+    fn cfg(width: u32, height: u32, depth: u32) -> Config {
+        Config {
+            width,
+            height,
+            depth,
+            voxel_m: VM,
+            seed: 1,
+            water_substeps: 4,
+            ..Config::default()
+        }
+    }
+
+    fn col(w: i64, x: i64, z: i32) -> usize {
+        (z as i64 * w + x.rem_euclid(w)) as usize
+    }
+
+    fn top_row(g: &Grid, x: i64, z: i32) -> i32 {
+        (0..g.h).rev().find(|&y| g.solid(x, y, z)).unwrap_or(-1)
+    }
+
+    /// The row a channel's water stands on: under its lowest open cell. (The top solid row
+    /// can be a deck or a tidied voxel standing over the channel.)
+    fn bed_row(g: &Grid, x: i64, z: i32) -> i32 {
+        (1..g.h).find(|&y| !g.solid(x, y, z)).unwrap_or(g.h) - 1
+    }
+
+    /// Distance between two columns around the ring, columns.
+    fn ring_dist(w: i64, a: (i64, i32), b: (i64, i32)) -> f64 {
+        let dx = (a.0 - b.0).rem_euclid(w).min((b.0 - a.0).rem_euclid(w)) as f64;
+        let dz = (a.1 - b.1) as f64;
+        (dx * dx + dz * dz).sqrt()
+    }
+
+    fn dist_to(w: i64, course: &[(i64, i32)], p: (i64, i32)) -> f64 {
+        course.iter().map(|&c| ring_dist(w, c, p)).fold(f64::INFINITY, f64::min)
+    }
+
+    // --- 1. the capacity law -----------------------------------------------------------------
+
+    #[test]
+    fn channel_capacity_follows_width_and_slope_and_the_width_for_a_flow_inverts_it() {
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        // Worked by hand from the law in the brief: a face passes half its head drop a
+        // substep, four substeps a tick, 20 ticks a second, a 0.125 m cell holds 1/512 m³:
+        // 0.5 x 4 x 20 / 512 = 0.078125 m³/s per column of width per voxel of fall a column.
+        assert!(close(channel_capacity_m3_per_s(1.0, 1.0, 0.125, 4), 0.078125));
+        for vm in [0.125, 0.25] {
+            for sub in [1, 4] {
+                for w in [0.5, 1.0, 3.0, 8.0] {
+                    for s in [0.05, 0.125, 0.5, 1.0] {
+                        let q = channel_capacity_m3_per_s(w, s, vm, sub);
+                        assert!(q.is_finite() && q > 0.0, "{w} {s} {vm} {sub}: {q}");
+                        let back = channel_width_for(q, s, vm, sub);
+                        assert!(close(back, w), "width for its own capacity: {back} vs {w}");
+                        // Width carries, and so does slope; depth is not an input at all.
+                        assert!(close(channel_capacity_m3_per_s(2.0 * w, s, vm, sub), 2.0 * q));
+                        assert!(close(channel_capacity_m3_per_s(w, 2.0 * s, vm, sub), 2.0 * q));
+                        // Twice the substeps exchange twice as often.
+                        assert!(close(channel_capacity_m3_per_s(w, s, vm, 2 * sub), 2.0 * q));
+                        // A cell twice the size moves eight times the volume per column.
+                        assert!(close(channel_capacity_m3_per_s(w, s, 2.0 * vm, sub), 8.0 * q));
+                    }
+                }
+            }
+        }
+        assert_eq!(channel_capacity_m3_per_s(3.0, 0.0, 0.125, 4), 0.0, "a flat surface carries nothing");
+        assert!(channel_width_for(0.01, 0.0, 0.125, 4).is_finite(), "a flat course still gets a finite width");
+    }
+
+    // --- 2. the section on a cross-slope -------------------------------------------------------
+
+    /// Knobs for the section tests, in metres at 0.125 m: bed 3 voxels down, thalweg 1, bank
+    /// 2 columns, freeboard 3, a levee at most 3.2 voxels over the ground.
+    fn section_knobs() -> Terrarium {
+        Terrarium {
+            stream_depth_m: 0.375,
+            creek_thalweg_m: 0.125,
+            creek_bank_m: 0.25,
+            creek_freeboard_m: 0.375,
+            levee_run: 1.5,
+            levee_max_m: 0.4,
+            river_bed_slope: 0.2,
+            ..Terrarium::SMALL
+        }
+    }
+
+    const ZC: i32 = 12;
+
+    /// A straight course along x at z = ZC on ground that rises half a voxel a column
+    /// uphill (z > ZC) and falls a voxel a column downhill (z < ZC).
+    fn cross_slope(c: &Config) -> (Vec<f64>, Vec<(i64, i32)>) {
+        let ground = |z: i32| {
+            let r = (z - ZC) as f64;
+            20.0 + if r >= 0.0 { 0.5 * r } else { r }
+        };
+        let top = (0..(c.width * c.depth) as usize).map(|i| ground((i / c.width as usize) as i32)).collect();
+        (top, (2..=29).map(|x| (x, ZC)).collect())
+    }
+
+    #[test]
+    fn the_creek_banks_stand_freeboard_over_the_bed_with_a_capped_levee_only_downhill() {
+        let (c, t) = (cfg(32, 48, 24), section_knobs());
+        let b = Build::new(&c, &t);
+        let (top, course) = cross_slope(&c);
+        let s = Section::creek(&b, 2.0);
+        let cut = trough(&b, &top, &course, None, &s, &vec![false; top.len()]);
+        let w = b.g.w;
+        // By hand: depth 3, flood bed 2 either side, bank 2 more, freeboard 3, levee cap 3.2.
+        let (depth, crest, freeboard, levee_max) = (3.0, 4, 3.0, 3.2);
+        // Clear of the course's ends, where the bed is still settling into its fall.
+        for x in 8..=23 {
+            let at = |z: i32| col(w, x, z);
+            let h = |z: i32| cut[at(z)].unwrap_or(top[at(z)]);
+            let bed = cut[at(ZC)].expect("the thalweg is cut");
+            assert!((top[at(ZC)] - depth - 1.0..=top[at(ZC)] - depth).contains(&bed), "x {x}: bed {bed}");
+            assert!(h(ZC + crest) >= bed + freeboard - 1e-9, "x {x}: uphill bank {} over bed {bed}", h(ZC + crest));
+            assert!(h(ZC - crest) >= bed + freeboard - 1e-9, "x {x}: downhill bank {} over bed {bed}", h(ZC - crest));
+            for z in ZC + 1..c.depth as i32 {
+                assert!(h(z) <= top[at(z)] + 1e-9, "x {x} z {z}: raised {} over the uphill ground", h(z) - top[at(z)]);
+            }
+            for z in 0..ZC {
+                assert!(h(z) - top[at(z)] <= levee_max + 1e-9, "x {x} z {z}: a levee {} high", h(z) - top[at(z)]);
+            }
+            assert!(h(ZC - crest) > top[at(ZC - crest)], "x {x}: no levee where the ground falls away");
+            // Five out, the levee's outer face would stand 3 - 1/1.5 over the bed, 3.33 over
+            // ground that has fallen five: over the cap, so the ground is left as it stands.
+            assert_eq!(cut[at(ZC - 5)], None, "x {x}: a levee past its cap");
+        }
+    }
+
+    #[test]
+    fn a_cut_is_taken_down_to_the_whole_voxel_under_its_grade_and_a_raise_is_not() {
+        let (c, t) = (cfg(32, 48, 24), section_knobs());
+        let (top, course) = cross_slope(&c);
+        let mut b = Build::new(&c, &t);
+        let cut = trough(&b, &top, &course, None, &Section::creek(&b, 2.0), &vec![false; top.len()]);
+        let (mut surf, mut soft) = (top.clone(), vec![10.0; top.len()]);
+        grade(&mut b, &mut surf, &mut soft, cut.clone());
+        let mut fractional = 0;
+        for i in 0..top.len() {
+            match cut[i] {
+                Some(to) if to < top[i] => {
+                    fractional += usize::from(to.fract() != 0.0);
+                    assert_eq!(surf[i], to.floor(), "column {i}: graded {} for a cut to {to}", surf[i]);
+                    assert!((soft[i] - (10.0 - (top[i] - surf[i]))).abs() < 1e-9, "the loose cover goes with the cut");
+                    assert!(b.stream[i]);
+                }
+                Some(to) => {
+                    assert_eq!(surf[i], to, "a levee is raised to its grade");
+                    assert_eq!(soft[i], 10.0);
+                    assert!(b.stream[i]);
+                }
+                None => assert!(surf[i] == top[i] && !b.stream[i]),
+            }
+        }
+        assert!(fractional > 0, "the fixture never cut to a fractional grade");
+    }
+
+    // --- 3. the creek's width from its flow ----------------------------------------------------
+
+    /// A straight course falling a quarter voxel a column, an eighth over eight columns.
+    fn sized_half(q: f64, share: f64, flat: bool) -> (f64, f64) {
+        let c = Config {
+            reentry_m3_per_s: q,
+            climate: crate::weather::Climate { storm_stream_gain: 4.0, ..Config::default().climate },
+            ..cfg(32, 48, 24)
+        };
+        let t = Terrarium {
+            stream_width_m: 0.375,
+            creek_width_max_m: 1.0,
+            creek_flood_share: share,
+            creek_slope_window_m: 0.5,
+            creek_slope_floor: 0.05,
+            water: Water { reentry_m3_per_s: 0.0, ..Terrarium::SMALL.water },
+            ..Terrarium::SMALL
+        };
+        let mut b = Build::new(&c, &t);
+        let course: Vec<(i64, i32)> = (2..=29).map(|x| (x, ZC)).collect();
+        let mut top = vec![0.0; (c.width * c.depth) as usize];
+        let mut h = 30.0;
+        for &(x, z) in &course {
+            if !flat && x > 2 {
+                h -= if (15..=22).contains(&x) { 0.125 } else { 0.25 };
+            }
+            top[col(b.g.w, x, z)] = h;
+        }
+        let half = creek_half(&mut b, &top, &course);
+        (half, b.report.creek_slope)
+    }
+
+    #[test]
+    fn the_creek_widens_with_its_flow_between_its_clamps() {
+        // The flattest four columns fall an eighth of a voxel each.
+        let (_, slope) = sized_half(0.01, 0.5, false);
+        assert_eq!(slope, 0.125);
+        // At that slope a column carries 0.078125 / 8 m³/s (the law, by hand); the design
+        // flow is the base times 1 + 4 x 0.5 = 3. Five columns' worth: half of 5.
+        let per_col = 0.078125 * 0.125;
+        let q5 = 5.0 * per_col / 3.0;
+        let (half, _) = sized_half(q5, 0.5, false);
+        assert!((half - 2.5).abs() < 1e-9, "five columns' flow: half {half}");
+        // Without the downpour share the same base needs 5/3 columns: the least, 3, rules.
+        assert_eq!(sized_half(q5, 0.0, false).0, 1.5);
+        // A trickle gets the least (stream_width_m, 3 columns), a torrent the most (8).
+        assert_eq!(sized_half(1e-6, 0.5, false).0, 1.5);
+        assert_eq!(sized_half(1.0, 0.5, false).0, 4.0);
+        let mut last = 0.0;
+        for k in 0..24 {
+            let q = 1e-4 * 1.4f64.powi(k);
+            let (half, _) = sized_half(q, 0.5, false);
+            assert!((1.5..=4.0).contains(&half) && half >= last, "q {q}: half {half} after {last}");
+            last = half;
+        }
+        // A dead-flat course is sized at the slope floor, not divided by zero.
+        let (half, slope) = sized_half(q5, 0.5, true);
+        assert_eq!(slope, 0.05);
+        assert!(half.is_finite() && (1.5..=4.0).contains(&half));
+    }
+
+    // --- 4. plunge pools -------------------------------------------------------------------------
+
+    #[test]
+    fn a_high_fall_gets_a_rimmed_plunge_pool_without_undercutting_the_cliff() {
+        let c = cfg(32, 32, 24);
+        // A fall of 4 voxels earns a pool 3 round and 2 deep; the rim stands 3 over the notch.
+        let t = Terrarium {
+            plunge_fall_m: 0.5,
+            plunge_m: 0.375,
+            plunge_depth_m: 0.25,
+            creek_freeboard_m: 0.375,
+            river_drop_every: 5,
+            ..Terrarium::SMALL
+        };
+        let mut b = Build::new(&c, &t);
+        // An upper terrace (top row 20) for x < 16, a floor (top row 12) from x = 16: an
+        // eight-voxel cliff the course falls over.
+        let (upper, ys, foot) = (20, 12, 16i64);
+        for z in 0..c.depth as i32 {
+            for x in 0..c.width as i64 {
+                for y in 0..=(if x < foot { upper } else { ys }) {
+                    b.g.put(x, y, z, Tag::Ground);
+                }
+            }
+        }
+        let before = b.g.mat.clone();
+        let path: Vec<(i64, i32)> = (4..=28).map(|x| (x, ZC)).collect();
+        channel(&mut b, &path, 1, upper - 1, None, true, None, &[]);
+        assert_eq!(b.report.plunges, 1);
+        // The bowl at the foot: open down through the old floor, rock-bedded under it.
+        let (pr, dep, rim) = (3, 2, ys - 1 + 3);
+        for y in ys - dep..=ys {
+            assert!(!b.g.solid(foot, y, ZC), "the pool's centre is solid at row {y}");
+        }
+        assert!(b.g.solid(foot, ys - dep - 1, ZC), "a bottomless pool");
+        for dz in [-(pr - 1), pr - 1] {
+            assert!(top_row(&b.g, foot, ZC + dz) < ys, "the pool is not {pr} round across the course");
+        }
+        // Its rim, just outside the bowl on the floor, stands to the creek's freeboard over
+        // the notch it leaves by.
+        for dz in [-(pr + 1), pr + 1] {
+            assert_eq!(top_row(&b.g, foot, ZC + dz), rim, "rim at dz {dz}");
+        }
+        let notch = top_row(&b.g, foot + pr as i64 + 1, ZC);
+        assert!((ys - 2..ys).contains(&notch), "the creek leaves the pool at row {notch}");
+        // The cliff it fell from is neither undercut nor walled: every cell of the terrace
+        // beside the course is as it was.
+        for x in foot - pr as i64 - 2..foot {
+            for z in ZC - pr - 2..=ZC + pr + 2 {
+                if z == ZC {
+                    continue;
+                }
+                for y in 0..c.height as i32 {
+                    let i = b.g.at(x, y, z).unwrap();
+                    assert_eq!(b.g.mat[i], before[i], "the terrace changed at ({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+
+    // --- 5. the overflow's route on generated worlds ---------------------------------------------
+
+    struct Built<'a> {
+        b: Build<'a>,
+        course: Vec<(i64, i32)>,
+        inlet: Option<usize>,
+        overflow: Vec<(i64, i32)>,
+    }
+
+    /// `build`'s passes, keeping what `river` consumes.
+    fn pipeline<'a>(c: &'a Config, t: &'a Terrarium) -> Built<'a> {
+        let mut b = Build::new(c, t);
+        let site = layout(&mut b);
+        for (x, z, _) in lake_bed(&b, &site) {
+            b.lake[(z as i64 * b.g.w + x.rem_euclid(b.g.w)) as usize] = true;
+        }
+        heightfield(&mut b);
+        lay_lake(&mut b, &site);
+        lay_ground(&mut b);
+        halls(&mut b);
+        arches(&mut b);
+        let (course, inlet, overflow) = (b.course.clone(), b.inlet, b.overflow.clone());
+        river(&mut b);
+        finish(&mut b);
+        Built { b, course, inlet, overflow }
+    }
+
+    fn panel(seed: u64) -> Config {
+        Config { seed, ..cfg(160, 72, 24) }
+    }
+
+    /// The panel ring's shape with the knobs these tests read stated outright. `pool` keeps
+    /// the plunge pools; without them the inlet is the head of a flat.
+    fn overflow_knobs(pool: bool) -> Terrarium {
+        Terrarium {
+            stream_depth_m: 0.25,
+            creek_bank_m: 0.25,
+            creek_freeboard_m: 0.375,
+            levee_run: 1.5,
+            overflow: true,
+            overflow_margin_m: 0.0,
+            overflow_inlet_share: [0.15, 0.75],
+            plunge_fall_m: if pool { 1.0 } else { 100.0 },
+            ..Terrarium::SMALL
+        }
+    }
+
+    #[test]
+    fn the_overflow_leaves_over_its_sill_keeps_clear_of_the_creek_and_ends_in_the_lake() {
+        let mut routed = [0; 2];
+        for (v, pool) in [false, true].into_iter().enumerate() {
+            let t = overflow_knobs(pool);
+            for seed in 1..=4 {
+                let c = panel(seed);
+                let r = pipeline(&c, &t);
+                let (w, g) = (r.b.g.w, &r.b.g);
+                let path = &r.overflow;
+                assert_eq!(r.b.report.overflow.len(), path.len());
+                if path.is_empty() {
+                    continue;
+                }
+                routed[v] += 1;
+                let tag = format!("seed {seed} pool {pool}");
+                let half = r.b.report.creek_width_m / (2.0 * VM);
+                let fence = half + 2.0 + 1.0;
+                let (last, inner) = path.split_last().unwrap();
+                assert!(r.b.lake[col(w, last.0, last.1)], "{tag}: it ends at {last:?}, not in the lake");
+                assert!(inner.iter().all(|&(x, z)| !r.b.lake[col(w, x, z)]), "{tag}: it reaches the lake early");
+                let dist: Vec<f64> = inner.iter().map(|&p| dist_to(w, &r.course, p)).collect();
+                // It starts past the creek's flood bed (with pools, past the pool's bowl).
+                assert!(pool || dist.iter().all(|&d| d > half), "{tag}: on the creek's flood bed: {dist:?}");
+                let out = dist.iter().position(|&d| d > fence).unwrap_or_else(|| panic!("{tag}: never leaves the fence"));
+                assert!(
+                    dist[out..].iter().all(|&d| d > fence),
+                    "{tag}: back inside the creek's fence ({fence} columns) after leaving it: {dist:?}"
+                );
+                // It never climbs on its way down.
+                let rows: Vec<i32> = inner.iter().map(|&(x, z)| bed_row(g, x, z)).collect();
+                assert!(rows.windows(2).all(|p| p[1] <= p[0]), "{tag}: the overflow's bed climbs: {rows:?}");
+                if !pool {
+                    // The head of a flat inside its share of the course, and the first column
+                    // standing above the creek's bed, at its design-flood control.
+                    let k = r.inlet.expect("an inlet");
+                    let n = r.course.len() as f64;
+                    assert!(k >= (0.15 * n) as usize && k <= (0.75 * n) as usize, "{tag}: inlet {k} of {n}");
+                    let expected = flood_sill(&r.b, &r.course, k, 2.0 * half, |j| {
+                        let (x, z) = r.course[j];
+                        bed_row(g, x, z) as f64
+                    });
+                    assert_eq!(rows[0], expected, "{tag}: the capacity-law sill");
+                }
+            }
+        }
+        assert!(routed.iter().all(|&n| n > 0), "no overflow routed on any seed: {routed:?}");
+    }
+
+    #[test]
+    fn without_the_overflow_nothing_is_cut_outside_the_creek() {
+        let c = panel(1);
+        let on = overflow_knobs(true);
+        let off = Terrarium { overflow: false, ..on };
+        let reach = |r: &Built| {
+            let half = r.b.report.creek_width_m / (2.0 * VM);
+            // The trough's whole reach: flood bed, bank, and the levee's outer face.
+            half + 2.0 + 3.0 * 1.5 + 1.0
+        };
+        let beyond = |r: &Built| {
+            let w = r.b.g.w;
+            (0..r.b.stream.len())
+                .filter(|&i| r.b.stream[i])
+                .filter(|&i| dist_to(w, &r.course, (i as i64 % w, (i as i64 / w) as i32)) > reach(r))
+                .count()
+        };
+        let with = pipeline(&c, &on);
+        assert!(!with.overflow.is_empty() && beyond(&with) > 0, "the fixture's overflow cut nothing past the creek");
+        let without = pipeline(&c, &off);
+        assert!(without.overflow.is_empty() && without.inlet.is_none() && without.b.report.overflow.is_empty());
+        assert_eq!(beyond(&without), 0, "a channel cut past the creek with the overflow off");
+    }
+
+    // --- 6. the sill holds the creek's water --------------------------------------------------
+
+    /// The lowest row water standing in the creek at `from` must fill to reach an open cell
+    /// of any `to` column, through face-connected open cells within `r` columns of `from`
+    /// and never through the lake: the hydrostatic spill level, as a minimax path.
+    fn spill_row(b: &Build, from: (i64, i32), to: &[(i64, i32)], r: f64) -> i32 {
+        let (w, h, d) = (b.g.w, b.g.h, b.g.d);
+        let target: std::collections::HashSet<(i64, i32)> = to.iter().map(|&(x, z)| (x.rem_euclid(w), z)).collect();
+        let start = (from.0.rem_euclid(w), bed_row(&b.g, from.0, from.1) + 1, from.1);
+        let mut done = std::collections::HashSet::new();
+        let mut heap = std::collections::BinaryHeap::new();
+        heap.push(std::cmp::Reverse((start.1, start)));
+        while let Some(std::cmp::Reverse((m, (x, y, z)))) = heap.pop() {
+            if !done.insert((x, y, z)) {
+                continue;
+            }
+            if target.contains(&(x, z)) {
+                return m;
+            }
+            for (dx, dy, dz) in [(1i64, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let (nx, ny, nz) = ((x + dx).rem_euclid(w), y + dy, z + dz);
+                if ny < 1 || ny >= h || nz < 0 || nz >= d || b.g.solid(nx, ny, nz) || b.lake[col(w, nx, nz)] {
+                    continue;
+                }
+                if ring_dist(w, (nx, nz), from) <= r && !done.contains(&(nx, ny, nz)) {
+                    heap.push(std::cmp::Reverse((m.max(ny), (nx, ny, nz))));
+                }
+            }
+        }
+        i32::MAX
+    }
+
+    /// Each generated overflow on the panel ring, seeds 1-4, with and without plunge pools:
+    /// the world, the creek's column at the inlet, the overflow's course short of the lake,
+    /// its sill row and the search radius round the inlet (out past the overflow's first
+    /// column).
+    fn each_overflow(mut f: impl FnMut(&str, &Build, (i64, i32), &[(i64, i32)], i32, f64)) -> usize {
+        let mut n = 0;
+        for pool in [false, true] {
+            let t = overflow_knobs(pool);
+            for seed in 1..=4 {
+                let c = panel(seed);
+                let r = pipeline(&c, &t);
+                let Some(k) = r.inlet.filter(|_| !r.overflow.is_empty()) else { continue };
+                let (w, inlet) = (r.b.g.w, r.course[k]);
+                let path = &r.overflow[..r.overflow.len() - 1];
+                let sill = bed_row(&r.b.g, path[0].0, path[0].1);
+                f(&format!("seed {seed} pool {pool}"), &r.b, inlet, path, sill, ring_dist(w, inlet, path[0]) + 3.0);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn water_over_the_overflows_sill_spills_into_it() {
+        // Its first column's water row is the row over the sill: water standing in the creek
+        // fills to that row and no higher to reach it, so no lip walls it off.
+        let n = each_overflow(|tag, b, inlet, path, sill, r| {
+            assert_eq!(spill_row(b, inlet, &path[..1], r), sill + 1, "{tag}: the way over the sill");
+        });
+        assert!(n > 0);
+    }
+
+    /// No path around the sill may open at a lower water level.
+    #[test]
+    fn water_under_the_overflows_sill_stays_out_of_it() {
+        let mut leaks = Vec::new();
+        let n = each_overflow(|tag, b, inlet, path, sill, r| {
+            let m = spill_row(b, inlet, &path[1..], r);
+            if m <= sill {
+                leaks.push(format!("{tag}: sill {sill}, the overflow reached at row {m}"));
+            }
+        });
+        assert!(n > 0);
+        assert!(leaks.is_empty(), "water under the sill reaches the overflow:\n{}", leaks.join("\n"));
+    }
+
+    // --- 7. the law against the water solver ---------------------------------------------------
+
+    /// A trench `width` columns wide cut into a rock block, its bed falling a voxel every
+    /// eight columns (slope 1/8) along z, its walls three voxels high, fed `q` m³/s at its
+    /// head and emptying over a fall into a sink that takes everything. After `ticks` live
+    /// ticks (`water_every` 1): what came in and what reached the sink over the last quarter,
+    /// and the water standing anywhere outside the trench (cells).
+    fn trench(width: i64, q: f64, ticks: u32) -> (f64, f64, f64) {
+        let (w, d, h) = (12u32, 40u32, 20u32);
+        let c = Config { width: w, height: h, depth: d, ..cfg(w, h, d) };
+        let mut world = World::empty(c.clone());
+        let x0 = 4i64;
+        let inside = |x: i64| (x0..x0 + width).contains(&x);
+        let bed = |z: u32| 4 + z.saturating_sub(2) / 8;
+        for z in 2..d {
+            for x in 0..w as i64 {
+                for y in 1..=bed(z) + if inside(x) { 0 } else { 3 } {
+                    world.material[c.index(x, y, z)] = Material::Rock;
+                }
+            }
+        }
+        world.rebuild_active_sets();
+        let (mut came, mut left_by_sink) = (0.0, 0.0);
+        for tick in 0..ticks {
+            let mut got = 0.0;
+            for x in x0..x0 + width {
+                // Into the head's column, stacking upward when it is full, so a trench that
+                // cannot carry its inflow backs up and spills rather than refusing it.
+                let mut left = q * crate::DT / width as f64;
+                for y in bed(d - 1) + 1..h {
+                    if left <= 1e-15 {
+                        break;
+                    }
+                    let g = world.apply(crate::Command::AddWater { x, y, z: d - 1, volume_m3: left });
+                    left -= g;
+                    got += g;
+                }
+            }
+            world.step_with(1);
+            let mut sunk = 0.0;
+            for z in 0..2 {
+                for x in 0..w as i64 {
+                    for y in 0..h {
+                        let i = c.index(x, y, z);
+                        sunk += world.free[i] * c.voxel_volume();
+                        world.free[i] = 0.0;
+                    }
+                }
+            }
+            world.rebuild_active_sets();
+            if tick >= ticks - ticks / 4 {
+                came += got;
+                left_by_sink += sunk;
+            }
+        }
+        let outside = (2..d)
+            .flat_map(|z| (0..w as i64).filter(|&x| !inside(x)).flat_map(move |x| (0..h).map(move |y| (x, y, z))))
+            .map(|(x, y, z)| world.free[c.index(x, y, z)])
+            .sum();
+        (came, left_by_sink, outside)
+    }
+
+    #[test]
+    fn a_channel_sized_by_the_law_carries_its_flow_and_a_narrower_one_overtops() {
+        let slope = 1.0 / 8.0;
+        // Four columns' worth at the live tick, by the law; the width the law asks for it.
+        let q = channel_capacity_m3_per_s(4.0, slope, VM, 4);
+        let width = channel_width_for(q, slope, VM, 4).round() as i64;
+        assert_eq!(width, 4);
+        let (came, out, outside) = trench(width, q, 2400);
+        assert!(out >= 0.98 * came && came > 0.0, "the sized trench passed {out} of {came} m³");
+        assert_eq!(outside, 0.0, "the sized trench overtopped its walls");
+        // Half as wide, the same flow: twice what the law says it carries. Its backwater has
+        // three voxels to rise in before the walls; the solver's own surface slope stays
+        // the bed's, so it overtops.
+        let (_, _, outside) = trench(width / 2, q, 2400);
+        assert!(outside > 1.0, "a trench half the width carried twice its capacity ({outside} cells outside)");
+    }
+
+    #[test]
+    fn the_sill_tracks_design_flow_width_backwater_and_its_margin() {
+        let c = Config { climate: crate::weather::Climate { storm_stream_gain: 2.0, ..Config::default().climate }, ..cfg(24, 24, 8) };
+        let q = channel_capacity_m3_per_s(4.0, 0.25, VM, c.water_substeps);
+        let t = Terrarium {
+            water: crate::recipe::Water { reentry_m3_per_s: q / 2.0, ..Terrarium::SMALL.water },
+            creek_flood_share: 0.5,
+            overflow_margin_m: 0.0,
+            ..Terrarium::SMALL
+        };
+        let b = Build::new(&c, &t);
+        let course: Vec<_> = (2..10).map(|x| (x, 4)).collect();
+        // Eight flat reaches at slope Q / C = 1/4: surface 5 + 8/4 = 7.
+        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 6);
+        assert_eq!(flood_sill(&b, &course, 4, 4.0, |_| 4.0), 5);
+        assert_eq!(flood_sill(&b, &course, 0, 8.0, |_| 4.0), 5);
+        let margin = Terrarium { overflow_margin_m: VM, ..t };
+        let b = Build::new(&c, &margin);
+        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 7);
+        let more = Terrarium { water: crate::recipe::Water { reentry_m3_per_s: q, ..t.water }, ..t };
+        let b = Build::new(&c, &more);
+        assert_eq!(flood_sill(&b, &course, 0, 4.0, |_| 4.0), 8);
+    }
+
+    #[test]
+    fn an_overflow_lip_leaves_the_creek_open_but_holds_on_the_other_bank() {
+        let c = cfg(16, 12, 12);
+        let t = Terrarium { river_drop_every: 8, ..section_knobs() };
+        let mut b = Build::new(&c, &t);
+        for z in 0..b.g.d {
+            for x in 0..b.g.w {
+                for y in 0..=4 { b.g.put(x, y, z, Tag::Mass); }
+            }
+        }
+        let path = [(8, 6), (8, 5), (8, 4)];
+        let mut creek = vec![false; (b.g.w * b.g.d as i64) as usize];
+        creek[col(b.g.w, 7, 6)] = true;
+        channel(&mut b, &path, 0, 4, None, false, None, &creek);
+        assert_eq!(top_row(&b.g, 7, 6), 4, "the adjoining creek must stay open");
+        assert_eq!(top_row(&b.g, 9, 6), 5, "the other bank needs its lip");
+    }
+
+    /// A five-column creek emptying into a drained lake across one face per column,
+    /// with a lateral overflow. One exchange per live tick makes the source-to-sink
+    /// head exactly Q / C, without a stepped bed's transient vertical redistribution.
+    /// Use the same capacity rule and sill repair as generated terrain.
+    fn flood_fixture() -> (World, Vec<(i64, i32)>, i32, f64) {
+        let c = Config { water_substeps: 1, ..cfg(24, 18, 8) };
+        let design = channel_capacity_m3_per_s(5.0, 0.75, VM, c.water_substeps);
+        let mut t = Terrarium {
+            water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },
+            creek_flood_share: 0.5,
+            creek_bank_m: VM,
+            overflow_width_m: 3.0 * VM,
+            overflow_margin_m: 0.0,
+            plunge_fall_m: 100.0,
+            river_drop_every: 8,
+            ..Terrarium::SMALL
+        };
+        let c = Config { climate: crate::weather::Climate { storm_stream_gain: 2.0, ..c.climate }, ..c };
+        // Keep the flow specification independent of future defaults.
+        t.water.reentry_m3_per_s = design / (1.0 + c.climate.storm_stream_gain * t.creek_flood_share);
+        let mut b = Build::new(&c, &t);
+        let creek = vec![(6, 3), (6, 2)];
+        let overflow: Vec<_> = (9..=16).map(|x| (x, 3)).chain([(16, 2)]).collect();
+        let bed = |_z: i32| 4;
+        b.report.creek_width_m = 5.0 * VM;
+        for z in 0..b.g.d {
+            for x in 0..b.g.w {
+                let y = if (4..=8).contains(&x) && z <= 3 { bed(z) }
+                    else if overflow.iter().any(|&p| ring_dist(b.g.w, (x, z), p) <= 1.0) { 3 }
+                    else { 13 };
+                for yy in 0..=y { b.g.put(x, yy, z, Tag::Mass); }
+                b.lake[col(b.g.w, x, z)] = z <= 2 && ((4..=8).contains(&x) || x >= 14);
+            }
+        }
+        let sill = flood_sill(&b, &creek, 0, 5.0, |k| bed(creek[k].1) as f64);
+        let mut unlipped = vec![false; b.lake.len()];
+        for z in 0..=3 {
+            for x in 4..=8 { unlipped[col(b.g.w, x, z)] = true; }
+        }
+        channel(&mut b, &overflow, 0, sill, None, false, None, &unlipped);
+        hold_sill(&mut b, &creek, 0, &overflow, sill);
+        let mut world = World::empty(c.clone());
+        world.material = b.g.mat;
+        world.rebuild_active_sets();
+        (world, overflow, sill, design)
+    }
+
+    #[test]
+    fn the_design_flood_stays_in_the_creek_and_twice_it_spills_a_clear_share() {
+        let (fixture, overflow, sill, design) = flood_fixture();
+        let run = |multiple: f64| {
+            let mut w = fixture.clone();
+            let c = w.config.clone();
+            let q = design * multiple;
+            let mut spilled = 0.0;
+            let mut supplied = 0.0;
+            for tick in 0..400 {
+                for x in 4..=8 {
+                    let mut left = q * crate::DT / 5.0;
+                    for y in 5..c.height {
+                        if left <= 1e-15 { break; }
+                        let got = w.apply(crate::Command::AddWater { x, y, z: 3, volume_m3: left });
+                        left -= got;
+                        if tick >= 300 { supplied += got; }
+                    }
+                    assert!(left < 1e-12, "the fixture must accept its entire inflow");
+                }
+                w.step_with(1);
+                for z in 0..=2 {
+                    for x in 0..c.width as i64 {
+                        if !(4..=8).contains(&x) && x < 14 { continue; }
+                        for y in 0..c.height {
+                            let i = c.index(x, y, z);
+                            if tick >= 300 && x >= 14 { spilled += w.free[i] * c.voxel_volume(); }
+                            w.free[i] = 0.0;
+                        }
+                    }
+                }
+                w.rebuild_active_sets();
+            }
+            let wet: f64 = overflow.iter().filter(|&&(_, z)| z > 2)
+                .flat_map(|&(x, z)| (0..c.height).map(move |y| (x, y, z)))
+                .map(|(x, y, z)| w.free[c.index(x, y, z as u32)] * c.voxel_volume()).sum();
+            (spilled / supplied, wet)
+        };
+        let (share, wet) = run(1.0);
+        assert!(share < 0.01 && wet < 0.01 * design, "design flood: share {share}, overflow {wet} m³, sill {sill}");
+        let (share, _) = run(2.0);
+        assert!(share > 0.05, "twice the design flood must spill a clear share, got {share}, sill {sill}");
+    }
+
+    /// The same isolation with the live water solver, including transient filling.
+    #[test]
+    fn the_overflow_takes_creek_water_only_once_it_stands_over_the_sill() {
+        let (c, t) = (panel(1), overflow_knobs(true));
+        let r = pipeline(&c, &t);
+        let k = r.inlet.expect("an inlet");
+        let path = &r.overflow[1..r.overflow.len() - 1];
+        let (ix, iz) = r.course[k];
+        let sill = bed_row(&r.b.g, r.overflow[0].0, r.overflow[0].1);
+        let bed = bed_row(&r.b.g, ix, iz);
+        let mut w = World::empty(c.clone());
+        w.material = r.b.g.mat.clone();
+        w.rebuild_active_sets();
+        // Forty times the base stream (1.6 cells a tick): far past anything the creek carries.
+        let per_tick = 40.0 * t.water.reentry_m3_per_s * crate::DT;
+        let at = |x: i64, y: i32, z: i32| c.index(x, y as u32, z as u32);
+        let surface = |w: &World| (bed + 1..c.height as i32).filter(|&y| w.free[at(ix, y, iz)] > 1e-6).map(|y| y as f64 + w.free[at(ix, y, iz)]).fold(0.0, f64::max);
+        let in_overflow = |w: &World| -> f64 { path.iter().flat_map(|&(x, z)| (0..c.height as i32).map(move |y| (x, y, z))).map(|(x, y, z)| w.free[at(x, y, z)]).sum() };
+        let mut highest: f64 = 0.0;
+        for tick in 0..400 {
+            let mut left = per_tick;
+            for y in bed + 1..c.height as i32 {
+                if left <= 1e-15 {
+                    break;
+                }
+                left -= w.apply(crate::Command::AddWater { x: ix, y: y as u32, z: iz as u32, volume_m3: left });
+            }
+            w.step_with(1);
+            highest = highest.max(surface(&w));
+            if in_overflow(&w) > 1e-3 {
+                assert!(highest >= (sill + 1) as f64, "tick {tick}: the overflow took water with the inlet at {highest:.2}, the sill's water row is {}", sill + 1);
+                return;
+            }
+        }
+        panic!("the flood never reached the overflow (inlet at {highest:.2}, sill {sill})");
+    }
+
+    // --- 8. the overflow the other way round the ring (Wrysk 2026-10-20) ------------------------
+    //
+    // Hand-built flat rings fed straight to `overflow_route`. On flat ground with no soft cost
+    // near the creek (`overflow_near_cost` 0) the search is pure distance, so only the hard
+    // limits keep a route off the creek; every expectation below is the intent's geometry.
+
+    /// The ring's knobs, stated outright: clearance 5 columns, no pools (flat ground has no
+    /// fall to earn one), the inlet at the head of the flat in the course's second half, and
+    /// `overflow_far_max` out of the way unless a test sets it.
+    fn ring_knobs() -> Terrarium {
+        Terrarium {
+            overflow: true,
+            overflow_other_way: true,
+            overflow_far_max: 100.0,
+            overflow_clear_m: 5.0 * VM,
+            overflow_near_cost: 0.0,
+            overflow_margin_m: 0.0,
+            overflow_inlet_share: [0.5, 0.75],
+            plunge_fall_m: 100.0,
+            ..Terrarium::SMALL
+        }
+    }
+
+    const RING_CLEAR: f64 = 5.0;
+    /// The creek's section in these fixtures: flood bed 1 column either side, 1-column bank,
+    /// so its fence is 1 + 1 + 1 = 3 columns, the start's reach 3 + 3 = 6 and the collar,
+    /// reach + clearance, 11 columns from the inlet.
+    const RING_COLLAR: f64 = 6.0 + RING_CLEAR;
+
+    struct RingRoute {
+        w: i64,
+        course: Vec<(i64, i32)>,
+        lake: Vec<bool>,
+        routed: Option<Overflow>,
+    }
+
+    /// A flat ring 64 columns round and `d` deep: a straight creek along row `cz` from x 10
+    /// to x 40 (running +x), into a lake across the whole depth at x 41..=48, all turned
+    /// `shift` columns round the ring.
+    fn ring_route(t: &Terrarium, d: u32, cz: i32, shift: i64) -> RingRoute {
+        let c = cfg(64, 24, d);
+        let mut b = Build::new(&c, t);
+        let w = b.g.w;
+        let course: Vec<(i64, i32)> = (10..=40).map(|x| ((x + shift).rem_euclid(w), cz)).collect();
+        for z in 0..b.g.d {
+            for x in 41..=48 {
+                b.lake[col(w, x + shift, z)] = true;
+            }
+        }
+        let top = vec![10.0; (w * b.g.d as i64) as usize];
+        let creek = Section { depth: 2.0, half: 1.0, thalweg: 0.0, bank: 1.0, freeboard: 3.0 };
+        let routed = overflow_route(&b, &top, &course, &creek);
+        RingRoute { w, course, lake: b.lake.clone(), routed }
+    }
+
+    /// Signed run round the ring, columns, from `from` along `path`.
+    fn ring_run(w: i64, from: i64, path: &[(i64, i32)]) -> i64 {
+        let mut prev = from;
+        let mut run = 0;
+        for &(x, _) in path {
+            let o = (x - prev).rem_euclid(w);
+            run += if o > w / 2 { o - w } else { o };
+            prev = x;
+        }
+        run
+    }
+
+    /// How far round the ring (+x, the creek's way in these fixtures) `x` lies past the inlet.
+    fn ahead(w: i64, ix: i64, x: i64) -> i64 {
+        (x - ix).rem_euclid(w)
+    }
+
+    #[test]
+    fn the_other_way_round_keeps_out_of_the_creeks_arc_and_clear_of_it_past_the_collar() {
+        // Shift 0: the overflow's way round crosses the seam. Shift 32: the creek does.
+        for shift in [0, 32] {
+            let tag = format!("shift {shift}");
+            let r = ring_route(&ring_knobs(), 20, 10, shift);
+            let (inlet, path, _, why) = r.routed.unwrap_or_else(|| panic!("{tag}: no overflow"));
+            assert_eq!(why, None, "{tag}: fell back though the other way is open");
+            let w = r.w;
+            let (ix, iz) = r.course[inlet];
+            let end = ahead(w, ix, r.course.last().unwrap().0);
+            assert!(end > 0, "{tag}: the fixture's inlet must lie above the creek's end");
+            let (last, inner) = path.split_last().unwrap();
+            assert!(r.lake[col(w, last.0, last.1)], "{tag}: ends at {last:?}, not in the lake");
+            assert!(inner.iter().all(|&(x, z)| !r.lake[col(w, x, z)]), "{tag}: reaches the lake early");
+            for &p in &path {
+                let o = ahead(w, ix, p.0);
+                assert!(
+                    !(1..=end + RING_CLEAR as i64).contains(&o),
+                    "{tag}: {p:?} is in the creek's arc below the inlet (+{o}, creek to +{end}): {path:?}"
+                );
+                if ring_dist(w, (ix, iz), p) > RING_COLLAR {
+                    let near = dist_to(w, &r.course, p);
+                    assert!(near >= RING_CLEAR - 1e-9, "{tag}: {p:?} past the collar is {near:.2} from the creek: {path:?}");
+                }
+            }
+            // It leaves the other way (-x) and comes to the lake from its far shore.
+            let run = ring_run(w, ix, inner);
+            assert!(run < -(w / 4), "{tag}: ran {run} columns round, not the other way: {path:?}");
+            let o = ahead(w, ix, inner.last().unwrap().0);
+            assert!(o > end + RING_CLEAR as i64, "{tag}: met the lake at +{o}, on the creek's side");
+        }
+    }
+
+    #[test]
+    fn the_other_way_round_crosses_the_ring_seam_without_a_gap() {
+        let r = ring_route(&ring_knobs(), 20, 10, 0);
+        let (_, path, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let w = r.w;
+        assert!(path.iter().all(|&(x, _)| (0..w).contains(&x)), "columns off the ring: {path:?}");
+        for p in path.windows(2) {
+            let dx = (p[1].0 - p[0].0).rem_euclid(w).min((p[0].0 - p[1].0).rem_euclid(w));
+            let dz = (p[1].1 - p[0].1).abs();
+            assert!(dx <= 1 && dz <= 1 && p[0] != p[1], "a gap or a repeat between {:?} and {:?}", p[0], p[1]);
+        }
+        let seams = path.windows(2).filter(|p| (p[1].0 - p[0].0).abs() == w - 1).count();
+        assert_eq!(seams, 1, "the way round from x 25 to the lake's far shore crosses the seam once: {path:?}");
+    }
+
+    #[test]
+    fn a_blocked_other_way_falls_back_to_the_switch_off_route_and_says_why() {
+        // Nine rows deep with the creek on row 4: past the collar every row lies within the
+        // clearance of the creek above the inlet, so the way round is shut; the route beside
+        // the creek still has rows 0 and 8, past its 3-column fence.
+        let on = ring_knobs();
+        let off = Terrarium { overflow_other_way: false, ..on };
+        let (inlet, path, sill, why) = ring_route(&on, 9, 4, 0).routed.expect("the route beside the creek");
+        let why = why.expect("a fallback reason");
+        assert!(why.contains("no lake"), "the reason given: {why}");
+        let (inlet_off, path_off, sill_off, why_off) = ring_route(&off, 9, 4, 0).routed.expect("switch-off route");
+        assert_eq!(why_off, None, "with the switch off there is nothing to fall back from");
+        assert_eq!((inlet, &path, sill), (inlet_off, &path_off, sill_off));
+    }
+
+    #[test]
+    fn the_other_way_round_is_taken_only_within_overflow_far_max_of_the_creek() {
+        let t = ring_knobs();
+        let r = ring_route(&t, 20, 10, 0);
+        let (inlet, far, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let (l, below) = (far.len() as f64, (r.course.len() - inlet) as f64);
+        // Either count of "the creek below the inlet" (with or without the inlet's column):
+        // 0.9 x the route's length under the limit falls back, 1.1 x over it does not.
+        let short = Terrarium { overflow_far_max: 0.9 * l / below, ..t };
+        let (_, path, _, why) = ring_route(&short, 20, 10, 0).routed.expect("the route beside the creek");
+        let why = why.expect("a fallback for a route longer than overflow_far_max");
+        assert!(why.contains("overflow_far_max"), "the reason given: {why}");
+        let off = Terrarium { overflow_other_way: false, ..t };
+        assert_eq!(path, ring_route(&off, 20, 10, 0).routed.expect("switch-off route").1);
+        let long = Terrarium { overflow_far_max: 1.1 * l / (below - 1.0), ..t };
+        let (_, path, _, why) = ring_route(&long, 20, 10, 0).routed.expect("an overflow");
+        assert_eq!((why, &path), (None, &far), "within overflow_far_max it goes the other way");
+    }
+
+    #[test]
+    fn with_the_switch_off_the_overflow_runs_beside_the_creek_as_before() {
+        let t = Terrarium { overflow_other_way: false, ..ring_knobs() };
+        let r = ring_route(&t, 20, 10, 0);
+        let (inlet, path, _, why) = r.routed.expect("an overflow");
+        assert_eq!(why, None);
+        let w = r.w;
+        let ix = r.course[inlet].0;
+        // Straight on to the lake the creek runs into: the creek's way round, no seam.
+        let (_, inner) = path.split_last().unwrap();
+        assert!(ring_run(w, ix, inner) > 0, "the switch-off route left the other way: {path:?}");
+        assert!(path.windows(2).all(|p| (p[1].0 - p[0].0).abs() <= 1), "the switch-off route crossed the seam: {path:?}");
+    }
+
+    #[test]
+    fn a_forced_fallback_on_a_generated_ring_reports_why_and_cuts_the_switch_off_route() {
+        // `overflow_far_max` 0: no way round is short enough, so every overflow falls back.
+        // (Seed 1 with pools routes one: `the_overflow_takes_creek_water_only_once_...`.)
+        let mut routed = 0;
+        for seed in [1] {
+            let c = panel(seed);
+            let forced = Terrarium { overflow_far_max: 0.0, ..overflow_knobs(true) };
+            let off = Terrarium { overflow_other_way: false, ..forced };
+            let (a, b) = (pipeline(&c, &forced), pipeline(&c, &off));
+            assert_eq!(b.b.report.overflow_fallback, None, "seed {seed}: a fallback with the switch off");
+            assert_eq!((a.inlet, &a.overflow), (b.inlet, &b.overflow), "seed {seed}: the fallback is not the switch-off route");
+            if !a.overflow.is_empty() {
+                routed += 1;
+                assert!(a.b.report.overflow_fallback.is_some(), "seed {seed}: fell back without saying why");
+            }
+        }
+        assert!(routed > 0, "no overflow routed");
+    }
+
+    /// `flood_fixture` turned round: a 32-column ring, the creek at x 12..=16 into its lake,
+    /// and the overflow leaving its west bank, running west over the seam and back east to
+    /// a lake of its own at x 22..=26: 21 columns, over twice the original's.
+    fn flood_fixture_round_the_seam() -> (World, Vec<(i64, i32)>, i32, f64) {
+        let c = Config { water_substeps: 1, ..cfg(32, 18, 8) };
+        let design = channel_capacity_m3_per_s(5.0, 0.75, VM, c.water_substeps);
+        let mut t = Terrarium {
+            water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },
+            creek_flood_share: 0.5,
+            creek_bank_m: VM,
+            overflow_width_m: 3.0 * VM,
+            overflow_margin_m: 0.0,
+            plunge_fall_m: 100.0,
+            river_drop_every: 8,
+            ..Terrarium::SMALL
+        };
+        let c = Config { climate: crate::weather::Climate { storm_stream_gain: 2.0, ..c.climate }, ..c };
+        t.water.reentry_m3_per_s = design / (1.0 + c.climate.storm_stream_gain * t.creek_flood_share);
+        let mut b = Build::new(&c, &t);
+        let creek = vec![(14, 3), (14, 2)];
+        let overflow: Vec<_> = (0..=11).rev().map(|x| (x, 3)).chain((24..=31).rev().map(|x| (x, 3))).chain([(24, 2)]).collect();
+        b.report.creek_width_m = 5.0 * VM;
+        for z in 0..b.g.d {
+            for x in 0..b.g.w {
+                let y = if (12..=16).contains(&x) && z <= 3 { 4 }
+                    else if overflow.iter().any(|&p| ring_dist(b.g.w, (x, z), p) <= 1.0) { 3 }
+                    else { 13 };
+                for yy in 0..=y { b.g.put(x, yy, z, Tag::Mass); }
+                b.lake[col(b.g.w, x, z)] = z <= 2 && ((12..=16).contains(&x) || (22..=26).contains(&x));
+            }
+        }
+        let sill = flood_sill(&b, &creek, 0, 5.0, |_| 4.0);
+        let mut unlipped = vec![false; b.lake.len()];
+        for z in 0..=3 {
+            for x in 12..=16 { unlipped[col(b.g.w, x, z)] = true; }
+        }
+        channel(&mut b, &overflow, 0, sill, None, false, None, &unlipped);
+        hold_sill(&mut b, &creek, 0, &overflow, sill);
+        let mut world = World::empty(c.clone());
+        world.material = b.g.mat;
+        world.rebuild_active_sets();
+        (world, overflow, sill, design)
+    }
+
+    #[test]
+    fn on_a_long_route_round_the_seam_the_design_flood_stays_in_the_creek_and_twice_it_spills() {
+        let (fixture, overflow, sill, design) = flood_fixture_round_the_seam();
+        let ticks = 400;
+        let run = |multiple: f64| {
+            let mut w = fixture.clone();
+            let c = w.config.clone();
+            let q = design * multiple;
+            let (mut spilled, mut supplied) = (0.0, 0.0);
+            for tick in 0..ticks {
+                for x in 12..=16 {
+                    let mut left = q * crate::DT / 5.0;
+                    for y in 5..c.height {
+                        if left <= 1e-15 { break; }
+                        let got = w.apply(crate::Command::AddWater { x, y, z: 3, volume_m3: left });
+                        left -= got;
+                        if tick >= ticks - 100 { supplied += got; }
+                    }
+                    assert!(left < 1e-12, "the fixture must accept its entire inflow");
+                }
+                w.step_with(1);
+                for z in 0..=2 {
+                    for x in 0..c.width as i64 {
+                        let own = (22..=26).contains(&x);
+                        if !(12..=16).contains(&x) && !own { continue; }
+                        for y in 0..c.height {
+                            let i = c.index(x, y, z);
+                            if tick >= ticks - 100 && own { spilled += w.free[i] * c.voxel_volume(); }
+                            w.free[i] = 0.0;
+                        }
+                    }
+                }
+                w.rebuild_active_sets();
+            }
+            let wet: f64 = overflow.iter().filter(|&&(_, z)| z > 2)
+                .flat_map(|&(x, z)| (0..c.height).map(move |y| (x, y, z)))
+                .map(|(x, y, z)| w.free[c.index(x, y, z as u32)] * c.voxel_volume()).sum();
+            (spilled / supplied, wet)
+        };
+        let (share, wet) = run(1.0);
+        assert!(share < 0.01 && wet < 0.01 * design, "design flood: share {share}, overflow {wet} m³, sill {sill}");
+        // Spilling means more than the 1 % the design flood may lose: water that crossed
+        // the seam and reached the overflow's own lake. (This 21-column flat ditch carries
+        // a smaller share than the 9-column `flood_fixture`'s, so its 5 % is not the bound.)
+        let (share, _) = run(2.0);
+        assert!(share > 0.01, "twice the design flood must spill round the seam, got {share}, sill {sill}");
+    }
 }

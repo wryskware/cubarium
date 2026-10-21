@@ -9,7 +9,7 @@ import shutil
 import sys
 import time
 
-from .hosts import Host, Inventory, lane
+from .hosts import Host, Inventory, group_label, lane
 from .preempt import frozen_info
 from .store import Store, TERMINAL
 from .stops import rule_labels
@@ -243,7 +243,7 @@ class Dashboard:
             for row in mine:
                 if row['state'] == 'running':
                     label = self.task(job, row, now).label()
-                    location = f"{row['host']}:g{row['grp'] if row['grp'] is not None and row['grp'] >= 0 else '-'}"
+                    location = f"{row['host']}:{group_label(row['grp'])}"
                     prefix = f"  {location} {row['name']}" + (" FROZEN" if frozen_info(row) else "")
                     lines.append(f'{prefix[:max(10, width - len(label) - 1)]} {label}')
         incoming = self.paths.state / 'incoming'

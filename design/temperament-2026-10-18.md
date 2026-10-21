@@ -30,6 +30,7 @@ model is trained on its answers. Paid API calls need his go when it comes up.
 | 4 | Do age and state shift it | **fixed for life** (Wrysk, 2026-10-18: "yeah A, fixed for life works."). The scores set each animal's baseline; the rules' existing state effects (hunger, wounds, age roaming, sleeping alone, §1.4) work on top. Learning from experience (a kicked animal turns shyer) is a possible later extra, not now |
 | 5 | Guard rails | **the ±40% cap plus fresh blood** (Wrysk, 2026-10-18: "sg"). Scores never leave −1..+1; about 1 birth in 10 draws a fresh score instead of copying its mother, so small groups like the pack keep variety. Selection otherwise runs free; if the web breaks, fix the world, not the dials. A switch turns inheritance off (every birth fresh) as a fallback. Knobs: fresh share 0.1, the switch |
 | 6 | A pack's single breeder | **one parent for now** (Wrysk, 2026-10-19: "A is fine for now"). Every birth has one parent, so there is no mating and no inbreeding today; the 1 in 10 fresh birth stands in for an outsider. When two-parent mixing comes (each trait from the mother or a mate, plus the nudge; with several packs), Wrysk's constraint: "any way we could not have oedipus incestual lineages in this game?" A mate is never close kin: a breeder pairs only with an outsider (a disperser from another family), as wolves do |
+| 7 | Make it visible | **yes, lightly** (Wrysk, 2026-10-20: "yeah lets do B but we dont need to weigh everything on it. its also a dial we can always adjust at some point"). The 2 h checks (§2) found ±40% barely shows. Next: measure what the dials act on (distance from the group, threat distance at flight), one test at about ±80%, and a short clip of a bold and a shy animal side by side; he picks the strength from what he sees. Amplitude stays a knob to revisit, not a gate Clip (`voxel_temperament_capture`, art/gen/runs/temperament-clip-2026-10-20/): a seedporter runs from a Veilhound at 4.5 m bold vs 11 m shy at ±40%, 1.5 vs 14 m at ±80%. **Kept at ±40%** (Wrysk, 2026-10-20: "40% is good. 80% is way too strong") |
 
 ## 1. What the rules have today (TEMPER-MAP, 2026-10-18)
 
@@ -195,3 +196,22 @@ Paths are under `crates/cubarium-voxel-fauna/src/`. Knobs are per-founder physio
       Lanternjaw (n ≈ 35) and loftstrider (16) are too few to tell. The hounds never moved.
     - Bold mostly moves threat responses (flight distances, hunt tactics), which a quiet 2 h
       world barely exercises.
+- Everyday measures (TEMPER-VIS 290fc789; job 1020-182106-temperament-vis-3ccc: arms off, on40
+  and on80, 8 seeds × 2 h, read 2026-10-21). life.csv now has `kin_m` (mean distance to the
+  nearest living kin while awake), `flee_start_m` (mean threat distance at each flight or
+  hunker onset) and `flee_onsets`. The ±80% arm is a reference only (call 7 closed at ±40%).
+  - Social shows at ±40% in the herding species. Social frondgrazers stay nearer kin (ρ −0.24
+    vs −0.08 off; −0.23 at ±80%) and flee less (−0.28 vs 0.00; −0.46 at ±80%). The other
+    species show no clear kin-distance effect: most don't herd, and loftstrider (16, one
+    family) is too few to tell.
+  - Bold doesn't show in flight distance in ordinary life, even at ±80%. Frondgrazer onsets
+    (66–76 bodies) average 4.8–5.5 m in every arm, with ρ −0.05 off, −0.04 at ±40%, −0.16 at
+    ±80% (n.s.). The configured thresholds are 4 m (flight) and 2.5 m (hunker), so onsets
+    mostly fall beyond them, plausibly because the herd bolts together when one bolts.
+    Capgnawers and littershredders flee at about 1–1.6 m, from rules the flight-distance dial
+    doesn't set. Seedporters had 3–4 onsets in all. The staged clip (34c953d4) shows the dial
+    plainly, 4.5 m vs 11 m, because a lone animal watches the hound walk in from afar.
+  - Restless is faint at ±40% and clear at ±80% in snails (moving share ρ +0.06 / +0.22 vs
+    −0.02 off; metres per awake minute +0.12 / +0.28 vs +0.08). Bellwings and capgnawers move a
+    little at ±80% only.
+  - Cost: the readout runs 0.11–0.15 ms a tick, against 0.09–0.10 before `kin_m`.

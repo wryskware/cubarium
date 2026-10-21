@@ -39,6 +39,8 @@ pub mod column;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
 #[cfg(not(target_arch = "nvptx64"))]
+pub mod pipes;
+#[cfg(not(target_arch = "nvptx64"))]
 pub mod sleep;
 
 /// The fraction of a head difference that crosses one face in one substep. Placeholder.
@@ -239,6 +241,15 @@ pub struct Field<'a, L = Stride> {
     pub free: &'a [f64],
     /// Non-solid rows.
     pub void: &'a [u128],
+    /// Soil rows (WATER-FILM): which retention depth a floor holds
+    /// ([`Params::retain_soil`] over soil, [`Params::retain_rock`] over any other solid).
+    /// Empty: every floor is rock.
+    pub soil: &'a [u128],
+    /// Per column, the lowest row of its sky-open void run, or `height` for none
+    /// (PIPES): a horizontal face whose row is in both columns' sky-open runs belongs to the
+    /// virtual pipes ([`pipes`](mod@pipes)), and this exchange makes no offer across it.
+    /// Empty: every face is this exchange's, the rule before PIPES.
+    pub sky: &'a [u32],
     /// Rows holding free water (`free > 0`).
     pub wet: &'a [u128],
     /// Wet rows that are full ([`is_full`]).
@@ -264,6 +275,37 @@ pub struct Params {
     /// a relaxation that goes on trading slivers forever, which is what lets settled water
     /// sleep exactly ([`sleep`](mod@sleep)).
     pub deadband: f64,
+    /// `Config::film_retention_rock_m` in cell units (WATER-FILM): the depth of free water
+    /// a cell standing on rock or bedrock keeps against horizontal flow. Zero is the rule
+    /// before it (only [`Params::min_spread`] holds a film).
+    pub retain_rock: f64,
+    /// `Config::film_retention_soil_m` in cell units: the same over soil.
+    pub retain_soil: f64,
+}
+
+impl Params {
+    /// **The retention depth** (WATER-FILM, Wrysk 2026-10-19: "surface tension would never
+    /// allow this") of row `y` of column `col`: what a cell standing on a floor — the row
+    /// under it solid, or the world floor — keeps against horizontal flow, by the floor's
+    /// material; zero for a cell over void (hanging or falling water, a cell over water).
+    ///
+    /// The giver offers sideways only when it holds more than this, and gives at most the
+    /// excess, so its own flow never takes it below the depth: a level film at or under it
+    /// makes no offers at all (an exact fixed point, nothing traded at the threshold), and
+    /// above it only the excess spreads. Full floor-standing cells obey the same cap;
+    /// water above can refill them on the next fall. It still falls, evaporates,
+    /// infiltrates and is drunk; a deeper neighbour still flows into it.
+    #[inline]
+    pub fn retain<L: Layout>(&self, f: &Field<L>, col: usize, y: usize) -> f64 {
+        if y > 0 && f.layout.has(f.layout.column(f.void, col), y - 1) {
+            return 0.0;
+        }
+        if y > 0 && !f.soil.is_empty() && f.layout.has(f.layout.column(f.soil, col), y - 1) {
+            self.retain_soil
+        } else {
+            self.retain_rock
+        }
+    }
 }
 
 #[inline]
@@ -461,6 +503,9 @@ struct RowOffers {
     q: [f64; 4],
     placed: [f64; 4],
     down: f64,
+    /// What the giver may give: its water over its retention depth ([`Params::retain`]) when
+    /// it offers sideways, all of it otherwise.
+    give: f64,
 }
 
 /// **Displacement** up a neighbour's void run: `q` goes into the lowest cells with room at
@@ -542,13 +587,24 @@ fn row_offers<L: Layout>(
     let i = y * plane + col;
     let have = f.free[i];
     let here = f.drive[i];
-    let mut o = RowOffers::default();
+    let mut o = RowOffers {
+        give: have,
+        ..RowOffers::default()
+    };
     // A giver shallower than the spreading depth offers across none of the four faces
-    // (package C); it still offers downward.
-    if have >= p.min_spread {
+    // (package C), and neither does one at or under its floor's retention depth
+    // (WATER-FILM); both still offer downward. A floored giver over it gives only the
+    // excess. (A floored cell has no room below, so it never offers down as well.)
+    let keep = p.retain(f, col, y);
+    if have >= p.min_spread && have > keep {
+        o.give = have - keep;
         for face in 0..4 {
             let n = nb[face];
             if n == NONE || !f.layout.has(f.layout.column(f.void, n), y) {
+                continue;
+            }
+            // Both cells open to the sky: the face is the pipes' (PIPES).
+            if !f.sky.is_empty() && y >= f.sky[col] as usize && y >= f.sky[n] as usize {
                 continue;
             }
             let there = if f.layout.has(f.layout.column(f.wet, n), y) {
@@ -672,7 +728,7 @@ pub fn column_edges<L: Layout>(
             } else {
                 row_offers(f, p, col, &nb, y)
             };
-            let have = f.free[y * plane + col];
+            let have = o.give;
             let mut total = 0.0;
             for face in 0..4 {
                 if o.placed[face] > 0.0 {

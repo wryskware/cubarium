@@ -18,6 +18,13 @@ use cubarium_voxel::{Command, Config, DT, Material, WaterSleep, World};
 const EPS: f64 = 1e-3;
 /// The test's own rest window, in substeps. Not the shipped default.
 const REST: u32 = 4;
+/// Substeps a nudged pool gets to relevel: 1,200 (15 s of 12.5 ms substeps), not the 300–400
+/// the level-relaxation exchange needed. Since PIPES the water between these sky-open columns
+/// moves by the virtual pipes, as a flow with momentum that Manning friction and
+/// `Pipes::damping_per_s` settle; 1.5 m of water on 1 m cells relevels to `EPS` in about
+/// 10 s (measured: 600 substeps short for the opened rock, 1,000 enough for all three). Only
+/// how long the run is changed, not what it must reach.
+const RELEVEL: usize = 1200;
 
 fn sleep_on() -> WaterSleep {
     WaterSleep {
@@ -210,7 +217,7 @@ fn a_raised_column_wakes_its_sleeping_neighbours_and_the_pool_relevels() {
     settle_until_asleep(&mut w, 3, 4 * REST as usize);
     let s0 = w.water_sleep_stats();
     nudge(&mut w, 2, 0.3);
-    for _ in 0..300 {
+    for _ in 0..RELEVEL {
         substep(&mut w);
     }
     let s1 = w.water_sleep_stats();
@@ -280,7 +287,7 @@ fn opening_the_rock_beside_a_sleeping_pool_lets_it_spill() {
     settle_until_asleep(&mut w, 3, 4 * REST as usize);
     set(&mut w, 3, 1, Material::Air);
     set(&mut w, 3, 2, Material::Air);
-    for _ in 0..400 {
+    for _ in 0..RELEVEL {
         substep(&mut w);
     }
     let mean = 4.5 / 4.0;
@@ -474,7 +481,7 @@ fn sleep_and_wake_across_the_x_wrap_match_an_interior_pool() {
             }
             settle_until_asleep(&mut w, 4, 4 * REST as usize);
             nudge(&mut w, cols[0], 0.4);
-            for _ in 0..300 {
+            for _ in 0..RELEVEL {
                 substep(&mut w);
             }
             assert!(residual(&w).abs() < 1e-12);

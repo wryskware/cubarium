@@ -567,7 +567,8 @@ pub struct WaterCounts {
     pub units_max: u32,
     pub wg_wet: u32,
     /// WATER-FAR: the samples the mesh's listed pixels under water asked to lend their floors
-    /// for, and the room there was (`msFloors`).
+    /// for, room or not, and the room there was (`msFloors`). Past the room (WATER-FAR-3) no
+    /// pixel lent that frame.
     pub floor_want: u32,
     pub floor_room: u32,
     /// Shade: the walks' cell steps, the marches' (`rcFirst`), sun queries, mirror rays the

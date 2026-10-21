@@ -126,9 +126,6 @@ struct DeviceExtras {
     features: wgpu::Features,
     experimental: wgpu::ExperimentalFeatures,
     acceleration_structures: bool,
-    /// The trial's device also takes the adapter's buffer sizes; the app's keeps the
-    /// portable defaults (`design/render-architecture-2026-10-20.md` §1.7).
-    adapter_buffers: bool,
 }
 
 static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
@@ -169,7 +166,6 @@ fn app_extras(adapter: &wgpu::Adapter) -> DeviceExtras {
             features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             experimental: crate::rtx_token::experimental_features(),
             acceleration_structures: true,
-            adapter_buffers: false,
         };
     }
     let _ = adapter;
@@ -272,9 +268,10 @@ impl Gpu {
     }
 
     /// RTX-TRIAL's own headless Vulkan device (Wrysk, 2026-10-20): asks for
-    /// `EXPERIMENTAL_RAY_QUERY`, the acceleration-structure limits and the adapter's buffer
-    /// sizes. Built only with the `rtx` feature, which is off by default. (The app's own
-    /// device asks for ray queries too where allowed, [`allow_ray_queries`], RTX-APP.)
+    /// `EXPERIMENTAL_RAY_QUERY` and the acceleration-structure limits (every device takes
+    /// the adapter's buffer sizes). Built only with the `rtx` feature, which is off by
+    /// default. (The app's own device asks for ray queries too where allowed,
+    /// [`allow_ray_queries`], RTX-APP.)
     #[cfg(feature = "rtx")]
     pub fn open_ray_query_trial() -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
@@ -284,7 +281,6 @@ impl Gpu {
             features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             experimental: crate::rtx_token::experimental_features(),
             acceleration_structures: true,
-            adapter_buffers: true,
         };
         pollster::block_on(Self::open_instance(wgpu::Instance::new(descriptor), backends, None, None, extras))
     }
@@ -379,18 +375,20 @@ impl Gpu {
             } else {
                 0
             },
+            // WATER-FAR-3: the adapter's buffer sizes, on every device: the mesh's floor room
+            // under water (`mesh_core.rs` `floor_bytes`) is 16 B a sample of every pixel,
+            // 133 MB at 1080p on 4 samples and 531 MB at 4K, over wgpu's default binding of
+            // 128 MiB (the room is clamped to what the device has; past it no pixel lends).
+            // RTX-MESH's trial device took them already (the walk's upload ring for a
+            // 512x128x512 world is 418 MB, over the default 256 MB; it splits where smaller).
+            max_buffer_size: adapter.limits().max_buffer_size,
+            max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
             ..wgpu::Limits::default().using_resolution(adapter.limits())
         };
-        let required_limits = match (extras.acceleration_structures, extras.adapter_buffers) {
-            // The trial's own device also takes the adapter's buffer sizes (RTX-MESH: the
-            // walk's upload ring for a 512x128x512 world is 418 MB, over the default 256).
-            (true, true) => wgpu::Limits {
-                max_buffer_size: adapter.limits().max_buffer_size,
-                max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
-                ..required_limits.using_acceleration_structure_values(adapter.limits())
-            },
-            (true, false) => required_limits.using_acceleration_structure_values(adapter.limits()),
-            _ => required_limits,
+        let required_limits = if extras.acceleration_structures {
+            required_limits.using_acceleration_structure_values(adapter.limits())
+        } else {
+            required_limits
         };
         adapter
             .request_device(&wgpu::DeviceDescriptor {

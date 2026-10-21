@@ -100,6 +100,9 @@ pub struct Config {
     /// while the lake stands higher and up while the table does. Zero, the default, is no
     /// drain.
     pub lake_drain_m2_per_s: f64,
+    /// **The Core** (CORE-SEASON): `[world.core]`, the reservoir and pump between the
+    /// aquifer and an aquifer-fed spring.
+    pub core: Core,
     /// Largest change in one cell's `free` fraction that a single equalization substep
     /// may apply, so a filling region can be watched travelling. Zero (the default)
     /// disables the cap and a region settles to its level in one substep.
@@ -111,9 +114,39 @@ pub struct Config {
     /// stays level to within this per column. Zero is the old rule. Applied the same with
     /// sleeping on or off.
     pub free_flow_deadband: f64,
+    /// **Film retention over rock** (WATER-FILM, Wrysk 2026-10-19: "surface tension would
+    /// never allow this"), metres: free water a cell standing on rock or bedrock keeps
+    /// against horizontal flow. A film at or under it stays put (it still falls, evaporates,
+    /// infiltrates and is drunk); over it only the excess spreads, so a level film is an
+    /// exact fixed point (`cubarium_rules::water::Params::retain`). 2 mm: the middle of
+    /// depression storage on impervious surfaces, 1.3–2.5 mm (ASCE 1992 via the SWMM
+    /// Reference Manual vol. I, EPA/600/R-15/162A), and the deepest stationary puddle on a
+    /// level, partly wetting surface, 2·l_c·sin(θ/2) with l_c ≈ 2.7 mm: 2.1 mm at θ = 45°
+    /// (de Gennes, Brochard-Wyart & Quéré 2004, ch. 2). Zero is the rule before it.
+    pub film_retention_rock_m: f64,
+    /// **Film retention over soil**, metres: the same over soil. 4 mm: the middle of
+    /// depression storage on pervious ground, lawns and grass 2.5–5.1 mm, pasture 5.1 mm
+    /// (the same ASCE table): rough ground's microrelief holds more than a smooth slab.
+    pub film_retention_soil_m: f64,
+    /// **The held film** (FILM-HOLD, PIPES-SLEEP 2026-10-20), metres: over open sky, water
+    /// standing above its retention by no more than this does not conduct; the face it would
+    /// run through stops dead. Under Manning friction a film running off a lip thins as a power
+    /// law and never reaches the retention, so without a hold every wetted slope trickles (and
+    /// stays awake) for ever. This is the contact line pinning: a film this thin over a wetted,
+    /// rough surface does not advance (contact-angle hysteresis, de Gennes, Brochard-Wyart &
+    /// Quéré 2004, ch. 3). 0.5 mm, a quarter of the rock retention, so a drained slope keeps at
+    /// most that over its dead storage: a working value, not a measurement. On PIPES-TESTS-2's
+    /// stepped slope (0.125 m cells) 0.5 mm puts 18 of its 20 wet columns to sleep a minute
+    /// after the feed stops; 0.3 mm puts 5, 0.2 mm 1, as the slope still trickles from the top.
+    /// Zero is the rule before it.
+    pub film_hold_m: f64,
     /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
     /// skipped by the fall and the exchange until something changes it.
     pub water_sleep: WaterSleep,
+    /// **Virtual pipes** (PIPES, Wrysk 2026-10-20): `[world.pipes]`, the law that moves water
+    /// standing open to the sky between neighbouring columns (`cubarium_rules::water::pipes`,
+    /// `design/water-pipes-2026-10-20.md`).
+    pub pipes: Pipes,
     /// The fill a cell must hold for the water above it to count as **standing** on it:
     /// [`crate::VoxelView::standing_depth_m`]'s one threshold, a fraction of a cell. Half a
     /// cell: a pool's cells sit 0.87–0.96 full, a shower's falling column a third or less.
@@ -170,6 +203,142 @@ pub struct WaterSleep {
     pub rest_substeps: u32,
 }
 
+/// **Virtual pipes** (PIPES, Wrysk 2026-10-20: "yes option 1 pipes"): the surface water's
+/// law. Every face between two neighbouring columns' sky-open void runs carries a discharge
+/// per metre of face, `q` m²/s, that is kept from substep to substep and updated by the
+/// local-inertial rule with semi-implicit Manning friction (Bates, Horritt & Fewtrell 2010,
+/// *J. Hydrol.* 387, the LISFLOOD-FP "acceleration" solver): water keeps moving, a deeper
+/// stream carries more at the same slope, and a lake at rest has no force on it. Water
+/// under a roof keeps the local exchange (caves keep the old rule). Numbers, not ecology,
+/// except the roughness. `design/water-pipes-2026-10-20.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pipes {
+    /// The switch. Off, every face is the local exchange's, as before PIPES (and the spring
+    /// is delivered once at the end of the tick, into its one column).
+    pub enabled: bool,
+    /// **Manning roughness over rock and bedrock**, s/m^(1/3): the face's bed is the higher
+    /// of its two columns' floors. 0.035: rock cut, smooth and uniform to jagged and
+    /// irregular, 0.025–0.045 (Chow 1959, *Open-Channel Hydraulics*, table 5-6), its middle.
+    pub manning_rock: f64,
+    /// **Manning roughness over soil**, s/m^(1/3). 0.03: an earth channel, clean, winding,
+    /// no vegetation, 0.023–0.030 (Chow 1959, table 5-6), and bare soil under overland flow,
+    /// 0.010–0.032 (Engman 1986, *J. Irrig. Drain. Eng.* 112(1)), at their top.
+    pub manning_soil: f64,
+    /// The **Courant number** the hydraulic substep is split to: every exchange takes as many
+    /// pipe steps as `dt (|u| + sqrt(g h)) <= cfl · voxel_m` needs, over the fastest face and
+    /// the deepest awake column. 0.7, Bates et al. 2010's.
+    pub cfl: f64,
+    /// The most pipe steps one exchange takes; past it the step is longer than `cfl` asks.
+    pub max_steps: u32,
+    /// The **flux-centring weight** θ of de Almeida et al. 2012 (*Water Resour. Res.* 48,
+    /// W05528): the momentum a face carries in is `θ q + (1 − θ)` times the mean of the two
+    /// faces in line with it, a little numerical diffusion that damps the scheme's own
+    /// checkerboard in deep, nearly frictionless water. 1 (the default) is Bates et al.'s
+    /// unmodified rule: below it, a face whose in-line neighbours carry nothing (a sill, a
+    /// stream's first face, the second of two outlets) is held back, and [`Pipes::damping_per_s`]
+    /// already settles the checkerboard.
+    pub theta: f64,
+    /// The largest **Froude number** a face may carry, `|q| <= froude_max · h sqrt(g h)`; zero
+    /// is no cap. A cap at 1 would hold every face to critical flow, as a weir does; off, a
+    /// steep stream runs supercritical as the friction law lets it.
+    pub froude_max: f64,
+    /// **Damping of the water's momentum**, per second, beside the bed's friction: `q` relaxes
+    /// at this rate as well, so a disturbed lake levels in seconds instead of sloshing for
+    /// minutes (Wrysk 2026-10-20: lakes stay level, no wave physics). It is the drag the
+    /// Manning term does not give deep, slow water (its rate falls as `h^(-4/3)`). The full
+    /// rate holds at a flow depth of [`Pipes::damping_depth_m`] and over, and shrinks in
+    /// proportion below it, so shallow water keeps the bed's friction alone: a uniform rate
+    /// held a 2 cm film draining off a crest to a fifth of its Manning flow. Zero is Bates et
+    /// al.'s rule.
+    pub damping_per_s: f64,
+    /// The flow depth, m, at which [`Pipes::damping_per_s`] reaches its full rate. Zero
+    /// damps every depth at the full rate.
+    pub damping_depth_m: f64,
+    /// The **spring's pool**: how many columns of the standing water around the spring cell
+    /// its delivery is spread over, nearest first, each substep. 1 is the spring column alone.
+    pub spring_pool_columns: u32,
+    /// **The stopping discharge**, m²/s (PIPES-SLEEP): a face with no head drive (its two
+    /// surfaces within [`Config::free_flow_deadband`]) whose discharge has decayed to this or
+    /// less stops exactly, so momentum left over after a level is reached does not keep two
+    /// columns trading slivers. 1e-6 m²/s: a millimetre per second over a millimetre of
+    /// depth, slower than any flow the world shows. Zero leaves only the deadband's stop.
+    pub stop_m2_per_s: f64,
+}
+
+impl Default for Pipes {
+    fn default() -> Pipes {
+        Pipes {
+            enabled: true,
+            manning_rock: 0.035,
+            manning_soil: 0.03,
+            cfl: 0.7,
+            max_steps: 16,
+            theta: 1.0,
+            froude_max: 0.0,
+            damping_per_s: 1.0,
+            damping_depth_m: 0.05,
+            spring_pool_columns: 9,
+            stop_m2_per_s: 1e-6,
+        }
+    }
+}
+
+/// **The Core** (CORE-SEASON, Wrysk 2026-10-19; lore: `design/colony-sim-roadmap-2026-10-19.md`
+/// §8): the progenitor machine that pumps the spring. "core pumps from its reservoir.. ground
+/// water always flowing into it. the pump shuts down during maintenance or it's self repair
+/// cycle". The dry season ([`crate::weather::Climate::dry_season`]) is that maintenance.
+///
+/// It stands between the aquifer and an **aquifer-fed** stream
+/// ([`Config::reentry_from_aquifer`]): groundwater seeps from the aquifer into a lumped
+/// reservoir ([`crate::World::reservoir_m3`]) and the pump lifts the stream out of it.
+/// - **Wet season:** the pump runs at today's flow, [`Config::reentry_m3_per_s`] swollen by
+///   the storm, and the seep refills the reservoir up to its set point, so the stream is the
+///   one the spring always had. Above the set point (the season's store coming back) the pump
+///   adds the return surge.
+/// - **Dry season:** the pump runs at `dry_pump_share` of its flow (none by default); the
+///   seep keeps running, up to the reservoir's capacity, and that is the season's draw on the
+///   water table (the lake stands on it).
+///
+/// Every rate and volume is in units of the stream's base flow, so one table fits every
+/// preset. Off (or a sky-fed or zero stream) is the stream exactly as before. Booked as
+/// [`crate::Ledger::core_seep`] and [`crate::Ledger::core_pumped`]: internal to the in-world
+/// stores, so the closed identity is untouched and the reservoir has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Core {
+    /// The switch.
+    pub enabled: bool,
+    /// The seep from the aquifer, in multiples of the base flow.
+    pub seep_per_pump: f64,
+    /// The reservoir's set point, seconds of base flow: the wet season's seep tops it up to
+    /// here (the reservoir is founded empty and fills at the seep rate). The storms' buffer.
+    pub reservoir_set_s: f64,
+    /// The reservoir's capacity, seconds of base flow: the seep stops here.
+    pub reservoir_cap_s: f64,
+    /// The return surge, in multiples of the base flow, added to the pump outside a season
+    /// while the reservoir stands over its set point (full over `surge_band_s` of base flow
+    /// above it, in proportion below that).
+    pub surge_per_pump: f64,
+    pub surge_band_s: f64,
+    /// The pump inside a dry season, a share of its wet-season flow (0: the spring stops).
+    pub dry_pump_share: f64,
+}
+
+impl Default for Core {
+    fn default() -> Core {
+        Core {
+            enabled: true,
+            seep_per_pump: 2.0,
+            reservoir_set_s: 1800.0,
+            reservoir_cap_s: 21600.0,
+            surge_per_pump: 1.5,
+            surge_band_s: 300.0,
+            dry_pump_share: 0.0,
+        }
+    }
+}
+
 impl Default for WaterSleep {
     fn default() -> WaterSleep {
         WaterSleep {
@@ -207,9 +376,14 @@ impl Default for Config {
             reentry_from_aquifer: false,
             reentry_floor_head_m: 0.0,
             lake_drain_m2_per_s: 0.0,
+            core: Core::default(),
             free_transfer_cap: 0.0,
             free_flow_deadband: 1e-6,
+            film_retention_rock_m: 0.002,
+            film_retention_soil_m: 0.004,
+            film_hold_m: 0.0005,
             water_sleep: WaterSleep::default(),
+            pipes: Pipes::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
             ridge: crate::recipe::RidgeShape::default(),

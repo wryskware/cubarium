@@ -68,8 +68,9 @@ cpus = 24
 groups = "auto"             # probed from eidolon's own sysfs, never desktop numbers
 mem_gb = 62
 max_mem_gb = 48
-max_cpu_fraction = 0.9
-reserve_cpus = 2
+# Wrysk, 2026-10-20: eidolon needs no CPU reserve.
+max_cpu_fraction = 1.0
+reserve_cpus = 0
 idle = true
 external_load = true        # other eidolon jobs are respected via its loadavg
 launcher = "auto"
@@ -114,6 +115,12 @@ s3_bucket = "cubarium-lab-360d2fe4c5"
 s3_region = "us-east-1"
 instance_profile = "cubarium-lab-ec2"  # bucket-only role (Wrysk ran the setup 2026-10-13); `up` fails if it is deleted
 s3_timeout_s = 900          # one in-region S3 copy (a ~145 MB checkpoint takes seconds)
+# Internet egress (EC2 -> home) is billed; EC2 <-> S3 in-region is free. `lab budget` counts the
+# bytes labd's rsyncs receive (plus `lab budget transfer GB` entries) per UTC month: past the free
+# allowance at this price. October 2026: ~200 GB of census checkpoints, so EC2 mirrors now bring
+# results only, zstd-compressed; checkpoints stay on the instance and in S3 (fetch_checkpoints opts in).
+egress_usd_gb = 0.09        # us-east-1 internet egress, first 10 TB/month
+egress_free_gb_month = 100  # AWS free tier, all services and regions together
 
 # Spot prices are planning assumptions: the 2026-09-28 sample's $0.75/h
 # scaled proportionally as 0.75 * cpus / 64, not live quotes.

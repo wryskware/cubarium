@@ -119,24 +119,53 @@ def verify_threads(pid, cpus):
             pass
 
 
-def execute(out, jobs, parallel, groups, threads):
+def labd_quota(groups, text=None):
+    """Worlds allowed per L3 group index when labd placed this batch: LABD_INSTANCE_CPUS has one
+    CPU list per instance (`;`-separated); each instance counts for the group it overlaps most.
+    None outside labd."""
+    text = os.environ.get("LABD_INSTANCE_CPUS") if text is None else text
+    if not text:
+        return None
+    quota = {}
+    for item in text.split(";"):
+        cpus = {int(cpu) for cpu in item.split(",") if cpu}
+        index = max(range(len(groups)), key=lambda i: len(cpus & set(groups[i])))
+        if not cpus & set(groups[index]):
+            raise RuntimeError(f"LABD_INSTANCE_CPUS group {item} is outside this batch's CPUs")
+        quota[index] = quota.get(index, 0) + 1
+    return quota
+
+
+def choose_group(job, groups, running, threads, quota=None):
+    """L3 group index for a queued run, or None while it must wait. running: {index: runs}.
+    Alone, a run takes its slot's group (slot modulo group count) while that group has CPUs for it.
+    Under labd, a run takes its slot's group if labd gave that group a free place, else the first
+    group with one: every world stays in one group, the batch spans the groups labd chose."""
+    home = job["slot"] % len(groups)
+    if quota is None:
+        return home if (running.get(home, 0) + 1) * threads <= len(groups[home]) else None
+    return next((index for index in [home, *range(len(groups))]
+                 if running.get(index, 0) < quota.get(index, 0)), None)
+
+
+def execute(out, jobs, parallel, groups, threads, quota=None):
     active = {}
     pending = [job for job in jobs if job["state"] == "queued"]
     while active or pending:
         while len(active) < parallel and pending:
             # Unequal L3 groups must not be oversubscribed by the global budget.
-            occupied = {}
-            for _, _, cpus in active.values():
-                occupied[tuple(cpus)] = occupied.get(tuple(cpus), 0) + threads
-            index = next((index for index, job in enumerate(pending)
-                          if occupied.get(tuple(groups[job["slot"] % len(groups)]), 0) + threads
-                          <= len(groups[job["slot"] % len(groups)])), None)
-            if index is None:
+            running = {}
+            for _, _, group in active.values():
+                running[group] = running.get(group, 0) + 1
+            choice = next(((index, group) for index, job in enumerate(pending)
+                           if (group := choose_group(job, groups, running, threads, quota)) is not None), None)
+            if choice is None:
                 break
+            index, group = choice
             job = pending.pop(index)
             root = out / job["arm"] / f's{job["seed"]}'
             root.mkdir(parents=True, exist_ok=True)
-            cpus = groups[job["slot"] % len(groups)]
+            cpus = groups[group]
 
             def confine():
                 os.sched_setaffinity(0, cpus)
@@ -146,7 +175,7 @@ def execute(out, jobs, parallel, groups, threads):
                 with (root / "census.csv").open(mode) as stdout, (root / "err.log").open(mode) as stderr:
                     process = subprocess.Popen(job["command"], stdout=stdout, stderr=stderr,
                                                stdin=subprocess.DEVNULL, preexec_fn=confine)
-                active[process.pid] = (process, job, cpus)
+                active[process.pid] = (process, job, group)
                 job["state"] = "running"
                 job["pid"] = process.pid
                 verify_threads(process.pid, cpus)
@@ -163,8 +192,8 @@ def execute(out, jobs, parallel, groups, threads):
             job["state"], _ = status(out / job["arm"] / f's{job["seed"]}' / "run")
             if process.returncode:
                 job["state"] = "failed"
-            for live_pid, (_, _, cpus) in active.items():
-                verify_threads(live_pid, cpus)
+            for live_pid, (_, _, group) in active.items():
+                verify_threads(live_pid, groups[group])
             write_state(out, jobs)
     atomic(out / "DONE", "all runs ended; see STATE.tsv\n")
 
@@ -182,7 +211,7 @@ def detach(out):
     return True
 
 
-def resume(out, binary, wrapper, parallel, groups, threads):
+def resume(out, binary, wrapper, parallel, groups, threads, quota=None):
     """Continue incomplete children; completed children and their telemetry stay intact."""
     manifest = json.loads((out / "batch.json").read_text())
     if sha256(binary) != manifest["binary_sha256"]:
@@ -241,7 +270,7 @@ def resume(out, binary, wrapper, parallel, groups, threads):
     for marker in ("DONE", "PAUSED", "STOP"):
         (out / marker).unlink(missing_ok=True)
     write_state(out, jobs)
-    execute(out, jobs, parallel, groups, threads)
+    execute(out, jobs, parallel, groups, threads, quota=quota)
 
 
 def main(argv=None):
@@ -281,6 +310,10 @@ def main(argv=None):
             raise ValueError("--threads exceeds an assigned L3 group's CPU count")
         cpus = len(os.sched_getaffinity(0))
         ceiling = min(math.floor(cpus * 0.9), cpus - 1) // args.threads
+        quota = labd_quota(groups)
+        if quota is not None:
+            # labd already budgeted these worlds (its own host reserve); its count is the ceiling.
+            ceiling = sum(quota.values())
         # Default: one world per physical core. Measured 2026-10-08 on the desktop (16 cores,
         # 32 threads, mature d72 at 1 thread): 16 worlds gave 35 sim-h per wall-h, 24 gave 26
         # and 30 gave 31; SMT siblings add contention, not throughput.
@@ -290,7 +323,7 @@ def main(argv=None):
             raise ValueError(f"--max-parallel must be between 1 and {ceiling} (CPU reserve)")
         print(f"parallel cap: {parallel} (CPU ceiling {ceiling})", flush=True)
         if args.resume:
-            resume(args.out.resolve(), binary, wrapper, parallel, groups, args.threads)
+            resume(args.out.resolve(), binary, wrapper, parallel, groups, args.threads, quota=quota)
             return
         starts = {}
         load_minutes = {}
@@ -389,7 +422,7 @@ def main(argv=None):
         if args.detach and not detach(out):
             print(f"detached batch: {out}")
             return
-        execute(out, jobs, parallel, groups, args.threads)
+        execute(out, jobs, parallel, groups, args.threads, quota=quota)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"batch: {error}\n")
 

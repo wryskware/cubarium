@@ -19,8 +19,26 @@ fn cfg(width: u32, height: u32) -> Config {
             enabled: false,
             ..cubarium_voxel::WaterSleep::default()
         },
+        // And no film retention (WATER-FILM): on these 1 m cells its millimetres are 0.002
+        // of a cell, which the fixtures would read as water left on a sill or shelf (a
+        // dry shelf to 1e-6, a level passage to 1e-3). The retention has tests of its own.
+        film_retention_rock_m: 0.0,
+        film_retention_soil_m: 0.0,
         ..Config::default()
     }
+}
+
+/// **The local exchange alone** (PIPES): `config` with the virtual pipes off. Since PIPES the
+/// exchange is the law only under a roof (caves), but its rule is the same, and the fixtures
+/// that use this pin that rule to the cell: a spill that stops dry on the sill top to 1e-9, a
+/// shelf drained dry to 1e-6 in twenty ticks, the transfer cap's per-face limit. Over open
+/// sky the pipes' flow drains a crest towards a film that thins without end (no retention in
+/// these fixtures) and has no transfer cap, so those claims are the exchange's and not the
+/// water's; the pipes' versions of the same physics are `tests/water_physics.rs` (the bowl,
+/// the overfull bowl, the crest) and `tests/pipes.rs` (mirror symmetry).
+fn exchange_only(mut config: Config) -> Config {
+    config.pipes.enabled = false;
+    config
 }
 
 fn wall(w: &mut World, x: i64, ys: std::ops::RangeInclusive<u32>) {
@@ -72,14 +90,18 @@ fn run(w: &mut World, ticks: u32) {
 // ------------------------------------------------------------------ spill threshold
 
 /// Beds `[0, 1, 0]`: two one-cell sills on a four-column ring, so the water poured into
-/// column 0 has to clear a sill to reach column 2.
-fn spill(units: f64) -> World {
-    let mut w = World::empty(cfg(4, 6));
+/// column 0 has to clear a sill to reach column 2. Run `ticks` under `config`.
+fn spill_with(config: Config, units: f64, ticks: u32) -> World {
+    let mut w = World::empty(config);
     wall(&mut w, 1, 1..=1);
     wall(&mut w, 3, 1..=1);
     pour(&mut w, 0, units);
-    run(&mut w, 20);
+    run(&mut w, ticks);
     w
+}
+
+fn spill(units: f64) -> World {
+    spill_with(cfg(4, 6), units, 20)
 }
 
 #[test]
@@ -92,7 +114,10 @@ fn spill_threshold_below_the_sill_stays_put() {
 
 #[test]
 fn spill_threshold_just_over_the_sill_spills_and_leaves_the_sides_unequal() {
-    let w = spill(1.4);
+    // The exchange's own stop (`exchange_only`): under the pipes the crest's last water
+    // drains as a thinning film, never to 1e-9, and some of what is on the crest when the
+    // near side reaches the sill runs back into it.
+    let w = spill_with(exchange_only(cfg(4, 6)), 1.4, 20);
     // The near column can only hold one unit below the sill top; the rest crosses.
     assert!((column(&w, 0) - 1.0).abs() < 0.02, "near {}", column(&w, 0));
     assert!((column(&w, 2) - 0.4).abs() < 0.02, "far {}", column(&w, 2));
@@ -111,7 +136,9 @@ fn spill_threshold_just_over_the_sill_spills_and_leaves_the_sides_unequal() {
 
 #[test]
 fn spill_threshold_well_over_the_sill_equalizes_above_it() {
-    let w = spill(3.2);
+    // 400 ticks (20 s), not 20 (PIPES): 2.2 m of water levelling over 1 m cells is a flow
+    // that takes about 15 s to settle to 1e-3 (measured), where the old relaxation took one.
+    let w = spill_with(cfg(4, 6), 3.2, 400);
     // Level 2.3: both floors full, then four cells at y = 2 (two basins, two sills)
     // share the remaining 1.2 evenly.
     assert!((column(&w, 0) - 1.3).abs() < 1e-3, "near {}", column(&w, 0));
@@ -127,7 +154,9 @@ fn spill_threshold_well_over_the_sill_equalizes_above_it() {
 /// `x -> 5 - x`, so the water perched on the supports has two identical ways down and no
 /// substep may prefer one of them.
 fn symmetric_spill() -> World {
-    let mut w = World::empty(cfg(6, 5));
+    // The exchange's own rule (`exchange_only`): its shelf drains dry to 1e-6 in twenty
+    // ticks; the pipes' mirror symmetry is `tests/pipes.rs`'s.
+    let mut w = World::empty(exchange_only(cfg(6, 5)));
     for x in [0, 5] {
         for y in 1..=4 {
             w.apply(Command::SetMaterial {
@@ -344,7 +373,10 @@ fn roofed(left: f64, right: f64) -> World {
     // 200 ticks, not 20: the local exchange relaxes a body toward its level at half a head
     // difference per substep instead of re-levelling it in one, so a ten-column passage
     // takes a few seconds rather than a tick (`design/7_Research/voxel-tick-profile-2026-09-18.md`).
-    run(&mut w, 200);
+    // 400 since PIPES: the shafts are sky-open and move by the virtual pipes, a damped flow
+    // with momentum that the passage under the roof (still the exchange) has to settle with;
+    // at 200 ticks (10 s) the passage was 2.5e-3 short of its level, at 400 within 1e-3.
+    run(&mut w, 400);
     w
 }
 
@@ -353,13 +385,26 @@ fn a_roofed_passage_fills_and_the_far_side_rises() {
     let w = roofed(6.0, 0.0);
     let v = w.view();
     // Six units over the eight passage cells: level 1.75 under the roof, everywhere.
+    // Since PIPES the six-cell tower poured into the shaft collapses as a flow, and its surge
+    // throws a little water over the roof top (sky-open there), which then drains back as a
+    // film that thins without end (no retention in these fixtures): 0.012 of a cell still
+    // stood on the roof at 80 s, measured. So the passage is held level to 1e-3 at its own
+    // mean, and that mean to 1e-3 of what reaches it — 6 less the roof's film and what the
+    // rock walls took up — instead of to 0.75 itself.
+    let passage: f64 = (1..=8).map(|x| v.free_at(x, 1, 0)).sum();
+    let roof: f64 = (3..=6).map(|x| (3..8).map(|y| v.free_at(x, y, 0)).sum::<f64>()).sum();
+    let free: f64 = (0..10).map(|x| (0..8).map(|y| v.free_at(x, y, 0)).sum::<f64>()).sum();
+    assert!(roof < 0.05, "the roof top holds {roof}");
+    assert!((passage - (free - roof)).abs() < 1e-3, "water outside the passage: {}", free - roof - passage);
     for x in 1..=8 {
         assert!(
-            (v.free_at(x, 1, 0) - 0.75).abs() < 1e-3,
-            "passage {x}: {}",
-            v.free_at(x, 1, 0)
+            (v.free_at(x, 1, 0) - passage / 8.0).abs() < 1e-3,
+            "passage {x}: {} against its mean {}",
+            v.free_at(x, 1, 0),
+            passage / 8.0
         );
     }
+    assert!((passage / 8.0 - 0.75).abs() < 0.01, "passage level {}", passage / 8.0);
     assert!(column(&w, 7) > 0.5, "far side dry: {}", column(&w, 7));
     assert!(residual(&w).abs() < 1e-9);
 }
@@ -500,7 +545,11 @@ fn a_basin_fills_and_spills_at_its_lowest_exit() {
     for x in 3..=5 {
         pour(&mut w, x, 1.2);
     }
-    run(&mut w, 200);
+    // 4,000 ticks (200 s), not 200 (PIPES): the last centimetres over a one-metre crest drain
+    // as a flow whose rate falls with the head left on it (Manning over the sill's film),
+    // so the far side reaches 0.3 to 1e-2 only after about two minutes (0.290 at 120 s,
+    // measured); the old relaxation passed whole slivers per substep and took ten seconds.
+    run(&mut w, 4000);
 
     let v = w.view();
     // The 0.6 that stood above the low sill's top drained over it and spread over the two
@@ -592,7 +641,10 @@ fn water_runs_off_a_ledge_falls_and_pools_below() {
     }
     assert!(falling, "nothing was ever in mid-air beside the lip");
 
-    run(&mut w, 400);
+    // 1,200 ticks (60 s), not 400 (PIPES): the plateau's last half metre runs off as a flow
+    // over one-metre cells that slows as it thins, so under 0.05 is left only after a
+    // minute.
+    run(&mut w, 1200);
     let v = w.view();
     let pool: f64 = (4..11)
         .map(|x| (0..3).map(|y| v.free_at(x, y, 0)).sum::<f64>())
@@ -630,7 +682,9 @@ fn a_dry_ridge_stays_dry_until_overtopped() {
     for x in 0..3 {
         pour(&mut w, x, 4.0);
     }
-    run(&mut w, 24);
+    // 200 ticks (10 s), not 24 (PIPES): two cells over a four-cell ridge pour across as a
+    // flow that takes seconds, where the old relaxation re-levelled in a tick.
+    run(&mut w, 200);
     let across = column(&w, 4) + column(&w, 5);
     assert!(across > 1.5, "ridge did not overtop: {across}");
     assert!((w.view().stored_m3() - 14.0).abs() < 1e-6);
@@ -717,17 +771,26 @@ fn spring_world(aquifer_m3: f64, sealed: bool) -> World {
 #[test]
 fn a_full_or_roofed_spring_cell_discharges_nothing_and_the_aquifer_keeps_it() {
     // The control: the same sealed cell, empty. Head 10 m over a 3 m spring drives
-    // 0.5 * 7 * DT = 0.175 m3 into it, which is well inside the cell's room.
+    // 0.5 * 7 * DT = 0.175 m3 into it over a tick at that head, which is well inside the
+    // cell's room. Since PIPES the spring is delivered every substep, a quarter tick at a
+    // time, each at the head the last one left: four steps of
+    // `a -= 0.5 * (a / 0.4 - 3) * DT / 4` from 4 m3 (0.1709 in all, a little under 0.175
+    // as the head falls).
+    let mut aquifer = 4.0_f64;
+    for _ in 0..4 {
+        aquifer -= 0.5 * (aquifer / 0.4 - 3.0) * DT / 4.0;
+    }
+    let delivered = 4.0 - aquifer;
     let mut open = spring_world(4.0, true);
     open.step();
     assert!(
-        (open.view().free_at(1, 3, 0) - 0.175).abs() < 1e-9,
-        "{}",
+        (open.view().free_at(1, 3, 0) - delivered).abs() < 1e-9,
+        "{} against {delivered}",
         open.view().free_at(1, 3, 0)
     );
     assert!(
-        (open.view().aquifer_m3 - 3.825).abs() < 1e-9,
-        "{}",
+        (open.view().aquifer_m3 - aquifer).abs() < 1e-9,
+        "{} against {aquifer}",
         open.view().aquifer_m3
     );
 
@@ -1017,7 +1080,8 @@ fn a_full_recipient_is_skipped_and_the_next_shell_takes_the_water() {
 #[test]
 fn the_transfer_cap_makes_a_fill_travel_more_slowly() {
     fn ring(cap: f64, ticks: u32) -> World {
-        let mut config = cfg(8, 4);
+        // The cap is the exchange's knob (`exchange_only`): the pipes have none.
+        let mut config = exchange_only(cfg(8, 4));
         config.free_transfer_cap = cap;
         let mut w = World::empty(config);
         pour(&mut w, 0, 2.0);

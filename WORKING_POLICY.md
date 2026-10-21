@@ -120,22 +120,30 @@ keep working. labd's cache is `/build/labd`: reflinks only work within one files
 
 ### Simulation study CPU placement — Wrysk, 2026-10-06
 
-Keep each multithreaded simulation study (censuses, probes, staged arms and soaks)
-within one shared L3 cache group. Distribute independent runs between groups;
-do not rely on the scheduler to keep a process's threads on one chiplet.
+**Scope clarified by Wrysk, 2026-10-20:** keep each multithreaded simulation
+instance within one shared L3 cache group, not the entire study, batch or labd
+job. Independent simulation instances in the same run may use different groups
+concurrently. Do not rely on the scheduler to keep an instance's threads on one
+chiplet.
 
-- Launch through `scripts/run-study.py --slot N -- <headless command...>` on the
+- Launch each instance through `scripts/run-study.py --slot N -- <headless command...>` on the
   execution host. Use the zero-based arm/run index as `N`; it wraps over the
   available groups. `--list` shows the topology. The wrapper detects sysfs L3
   sharing, respects inherited CPU restrictions, and applies affinity before
   execution so new threads and children inherit it. It refuses to launch if it
-  cannot determine the topology. Programs must not widen this inherited mask.
+  cannot determine the topology. A simulation instance must not widen this
+  inherited mask. Apply the wrapper to each child simulation, not to an entire
+  batch launcher: restricting the parent would keep every child in the same group.
 - For SSH runs, invoke the wrapper **on the remote host**, with that host's copy
   of the script; desktop CPU numbers must not be sent to eidolon. With standalone
   uploaded study binaries, upload this wrapper alongside them.
-- Set the study's worker/pool options to fit its assigned group; wrapping does
-  not shrink an explicitly sized pool. Budget concurrency across simultaneous
-  runs, counting shared groups rather than granting each process the full host.
+- Set each instance's worker/pool options to fit its assigned group; wrapping
+  does not shrink an explicitly sized pool. A batch's aggregate thread budget
+  may span the host's groups; only each individual instance must fit one group.
+  Use labd's task-level `l3 = true` when the task represents one instance, not
+  to constrain a multi-instance batch whose launcher pins each child separately.
+  Budget concurrency across simultaneous instances, counting shared groups
+  rather than granting each process the full host.
   The existing CPU reserve, memory limit and staged-run rules still apply.
 - Slots distribute a batch; they do not reserve CPUs or coordinate separate
   batches. Check existing jobs and the live world's affinity before choosing
@@ -170,6 +178,11 @@ the machine is no longer otherwise idle. Keep the experiment's wall-time and
 episode limits; this resource allowance does not authorize unbounded searches
 or make ordinary tests larger. The voxel episode trainer is capped at 16 workers:
 measurements on this machine showed diminishing returns above that point.
+
+**Eidolon exception — Wrysk, 2026-10-20:** eidolon needs no CPU reserve. Its labd
+host budget may use all logical CPUs (`max_cpu_fraction = 1.0`, `reserve_cpus = 0`).
+Keep each simulation instance within one shared L3 group; a batch may use both
+groups. Account for other running jobs.
 
 ## Jobs go through labd — Wrysk, 2026-10-10
 

@@ -8,6 +8,11 @@ It scrubs display variables (no task can reach a compositor), applies idle prior
 writes rc.json atomically when the child ends. labd reads rc.json to reconcile, so a
 daemon restart never loses a result. CPU numbers for a group come from this host's
 own sysfs (run-study.py beside it) unless the launch names explicit local CPUs.
+
+A task of several instances (instance_groups: one group index per instance) is confined to
+the union of its instances' groups, and LABD_INSTANCE_CPUS tells its launcher where each
+instance goes: one CPU list per instance, `;`-separated (scripts/studies/batch.py pins each
+child world to one of them).
 """
 
 import importlib.util
@@ -30,16 +35,36 @@ def atomic(path, text):
     temporary.replace(path)
 
 
-def group_cpus(spec):
-    if spec.get("cpus"):
-        return set(spec["cpus"])
-    if spec.get("group") is None:
-        return None
+def host_groups(spec):
     module_spec = importlib.util.spec_from_file_location("run_study", spec["run_study"])
     module = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(module)
-    groups = module.l3_groups(os.sched_getaffinity(0))
+    return module.l3_groups(os.sched_getaffinity(0))
+
+
+def instance_cpus(spec):
+    """One CPU set per instance, or None for a single-instance task."""
+    if spec.get("instance_cpus"):
+        return [set(cpus) for cpus in spec["instance_cpus"]]
+    if not spec.get("instance_groups"):
+        return None
+    groups = host_groups(spec)
+    return [set(groups[index % len(groups)]) for index in spec["instance_groups"]]
+
+
+def group_cpus(spec, instances=None):
+    if spec.get("cpus"):
+        return set(spec["cpus"])
+    if instances:
+        return set().union(*instances)
+    if spec.get("group") is None:
+        return None
+    groups = host_groups(spec)
     return set(groups[spec["group"] % len(groups)])
+
+
+def cpu_text(cpus):
+    return ",".join(str(cpu) for cpu in sorted(cpus))
 
 
 def verify(pid, cpus, log):
@@ -115,7 +140,10 @@ def main():
     argv = list(spec["argv"])
     if spec.get("hidden_script"):
         argv = [spec["hidden_script"], *argv]
-    cpus = group_cpus(spec)
+    instances = instance_cpus(spec)
+    cpus = group_cpus(spec, instances)
+    if instances:
+        env["LABD_INSTANCE_CPUS"] = ";".join(cpu_text(group) for group in instances)
 
     def prepare():
         if cpus:

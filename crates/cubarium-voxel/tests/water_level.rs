@@ -211,7 +211,12 @@ fn basin(
     sleep: WaterSleep,
     db: f64,
 ) -> World {
-    let mut w = World::empty(cfg(width, height, sleep, db));
+    basin_with(cfg(width, height, sleep, db), floors, water)
+}
+
+fn basin_with(config: Config, floors: &[u32], water: &[f64]) -> World {
+    let width = config.width;
+    let mut w = World::empty(config);
     for (x, (&f, &u)) in floors.iter().zip(water).enumerate() {
         floor_and_pour(&mut w, x as i64, f, u);
     }
@@ -395,7 +400,17 @@ fn water_in_an_open_lake_never_flows_to_a_higher_surface() {
         .zip(surfaces)
         .map(|(&f, s)| s - (f as f64 + 1.0))
         .collect();
-    let mut w = basin(9, 8, &floors, &water, awake_only(), DB);
+    // The local exchange alone (PIPES): "never against the surface" is a level-relaxation
+    // law's invariant, and it is still the exchange's (under a roof, where it pins the
+    // borrowed-head defect this catches). The virtual pipes carry momentum, and a flow
+    // decelerating into a rising surface crosses a face against it for a substep or two,
+    // as real water does (Astra's review, `design/7_Research/astra-water-flow-review-
+    // 2026-10-20.md`: "free-surface elevation can rise through a hydraulic jump or
+    // deceleration ... monotonically decreasing η is appropriate for the ... diffusive
+    // approximation"); their dissipation is `tests/water_physics.rs`'s lake at rest.
+    let mut config = cfg(9, 8, awake_only(), DB);
+    config.pipes.enabled = false;
+    let mut w = basin_with(config, &floors, &water);
     let n = floors.len() as i64;
     let mut moved = 0.0;
     for s in 0..200 {

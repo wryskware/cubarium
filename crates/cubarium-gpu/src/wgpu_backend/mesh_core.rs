@@ -217,8 +217,10 @@ struct ExtraJobs {
     jobs: wgpu::Buffer,
     base: wgpu::Buffer,
     /// WATER-FAR: the floors under the water the extra pass lends the water layer
-    /// (`msFloors`: a count, then each entry's samples' colours; room for a quarter of the
-    /// pixels) and each pixel's entry (`msFloorAt`).
+    /// (`msFloors`: the counters' count, then each entry's samples' colours; WATER-FAR-2: room
+    /// for every pixel, a listed pixel's entry its place in the list, so none runs out:
+    /// 16 B x samples x pixels, 133 MB at 1080p and 531 MB at 4K on 4 samples) and each
+    /// pixel's entry (`msFloorAt`).
     pub(crate) floors: wgpu::Buffer,
     pub(crate) floor_at: wgpu::Buffer,
     /// The head copied out for the job pass's indirect arguments (a dispatch may not read
@@ -226,7 +228,25 @@ struct ExtraJobs {
     args: wgpu::Buffer,
 }
 
-fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32) -> ExtraJobs {
+/// WATER-FAR-2: the floors buffer's bytes, room for every pixel's samples (a listed pixel's
+/// entry is its place in the list), within a binding of `limit` bytes. On a device whose limit
+/// is smaller, a frame whose listed pixels' samples pass the room lends none (WATER-FAR-3:
+/// the shade lists them, the extra pass shades their floors; nothing hangs on the threads'
+/// order). Every device asks for the adapter's limits (`wgpu_backend.rs` `open_instance`).
+fn floor_bytes(px: u64, samples: u32, limit: u64) -> u64 {
+    let want = 16 + 16 * u64::from(samples) * px.max(16);
+    want.min(limit / 16 * 16).max(16 + 16 * u64::from(samples))
+}
+
+/// The floors buffer's most bytes: the device's storage binding and buffer limits, and
+/// `room_cap` (0: none; a diagnostic's smaller room, [`MeshCore::set_floor_room_cap`]).
+fn floor_limit(gpu: &Gpu, room_cap: u64) -> u64 {
+    let l = gpu.device.limits();
+    let device = u64::from(l.max_storage_buffer_binding_size).min(l.max_buffer_size);
+    if room_cap == 0 { device } else { device.min(room_cap) }
+}
+
+fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
     let room = (px * 3).div_ceil(2).max(64);
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
@@ -240,7 +260,7 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32) -> ExtraJobs {
     ExtraJobs {
         jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
-        floors: buffer("mesh floors under water", 16 + 16 * u64::from(samples) * px.div_ceil(4).max(16), wgpu::BufferUsages::COPY_DST),
+        floors: buffer("mesh floors under water", floor_bytes(px, samples, floor_limit(gpu, room_cap)), wgpu::BufferUsages::COPY_DST),
         floor_at: buffer("mesh floor entries", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra job arguments"),
@@ -428,6 +448,9 @@ pub struct MeshCore {
     cap: Option<Cap>,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
+    /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
+    /// device's), [`MeshCore::set_floor_room_cap`].
+    floor_room_cap: u64,
     /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
     counts: super::work_count::WorkCounter,
     /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
@@ -1300,6 +1323,7 @@ impl MeshCore {
             targets: None,
             cap: None,
             shade_cap: ShadeCap::OFF,
+            floor_room_cap: 0,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
             split_extra: true,
@@ -1734,6 +1758,18 @@ impl MeshCore {
         self.shade_cap = cap;
     }
 
+    /// WATER-FAR-3, diagnostics only: cap the floors the mesh lends the water at `bytes`
+    /// (0: the device's limit), as on a device whose storage binding is that small. The
+    /// buffers are made again on the next frame.
+    #[doc(hidden)]
+    pub fn set_floor_room_cap(&mut self, bytes: u64) {
+        if bytes != self.floor_room_cap {
+            self.floor_room_cap = bytes;
+            self.targets = None;
+            self.attached = None;
+        }
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -1779,7 +1815,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -2314,7 +2350,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),

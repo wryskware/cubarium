@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (390 rows)
+**`world.*`** (438 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -17,8 +17,21 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
 | `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
+| `world.film_retention_rock_m` | 0.002 | m | [0, inf) |  | B | measured | free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none) |
+| `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
+| `world.film_hold_m` | 0.0005 | m | [0, inf) |  | C | placeholder | free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none) |
 | `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
+| `world.pipes.manning_rock` | 0.035 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is rock or bedrock |
+| `world.pipes.manning_soil` | 0.03 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is soil |
+| `world.pipes.cfl` | 0.7 | Courant number | (0, inf) |  | N | numerics | virtual pipes: the Courant number the hydraulic substep is split to, dt (|u| + sqrt(g h)) <= cfl * voxel_m |
+| `world.pipes.max_steps` | 16 | steps per substep | [1, inf) |  | N | numerics | virtual pipes: the most pipe steps one hydraulic substep takes |
+| `world.pipes.theta` | 1.0 | weight | [0, 1] |  | N | numerics | virtual pipes: flux-centring weight (1: Bates 2010 unmodified; below it a face's momentum mixes with its in-line neighbours') |
+| `world.pipes.froude_max` | 0.0 | Froude number | [0, inf) |  | N | numerics | virtual pipes: the largest Froude number a face carries (0: no cap) |
+| `world.pipes.damping_per_s` | 1.0 | 1/s | [0, inf) |  | N | numerics | virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none); full at pipes.damping_depth_m of flow depth |
+| `world.pipes.damping_depth_m` | 0.05 | m | [0, inf) |  | N | numerics | virtual pipes: the flow depth at which the momentum damping reaches its full rate, in proportion below it (0: full at every depth) |
+| `world.pipes.spring_pool_columns` | 9 | columns | [1, inf) |  | N | placeholder | the standing-water columns round the spring its delivery is spread over each substep, nearest first |
+| `world.pipes.stop_m2_per_s` | 0.000001 | m²/s | [0, inf) |  | N | numerics | virtual pipes: a face with no head drive (surfaces within free_flow_deadband) whose discharge has decayed to this or less stops exactly (0: the deadband's stop alone) |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |
 | `world.soil_layer_growth` | 2.0 | ratio | [1, inf) |  | N | numerics | each soil layer below the second is this many times the one above |
 | `world.soil_layer_max` | 6 | layers | [1, 8] |  | N | numerics | bucket layers per soil run; the last takes every row below |
@@ -32,6 +45,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.reentry_m3_per_s` | 0.0 | m3/s | [0, inf) |  | C | tuned | closed budget: the stream returned at the spring cell |
 | `world.reentry_floor_head_m` | 0.0 | m above y=0 | [0, inf) |  | - | structural | water table at which the aquifer-fed stream stops |
 | `world.lake_drain_m2_per_s` | 0.0 | m3/s per m of head | [0, inf) |  | C | derived | lake floor joined to the aquifer: flow = k * (lake - table) |
+| `world.core.seep_per_pump` | 2.0 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (a 2 h season draws ~0.25 m off the wide world's table at 2) | the Core: groundwater seeping from the aquifer into its reservoir; in a dry season, the season's draw on the water table |
+| `world.core.reservoir_set_s` | 1800.0 | s of base flow | [0, inf) | 600–3600 | C | budget:CORE-SEASON (a 5 min downpour at the swell's 5x draws ~1200 s of base flow) | the Core: the reservoir's set point (the wet season's seep tops it up to here; founded empty); the storms' buffer |
+| `world.core.reservoir_cap_s` | 21600.0 | s of base flow | [0, inf) | 7200–43200 | C | budget:CORE-SEASON (set point + a 2 h season's seep at 2x with room) | the Core: the reservoir's capacity; the seep stops here |
+| `world.core.surge_per_pump` | 1.5 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (returns a season's store in ~1 h) | the Core: the return surge added outside a season while the reservoir stands over its set point |
+| `world.core.surge_band_s` | 300.0 | s of base flow | (0, inf) |  | N | numerics | the Core: the surge is full this far over the set point, in proportion below |
+| `world.core.dry_pump_share` | 0.0 | fraction of the wet flow | [0, inf) | 0–0.3 | C | decision (Wrysk: 'stream could maybe trickle but doesn't have to') | the Core: the pump inside a dry season (0: the spring stops; a trickle above) |
 | `world.spring_offset_fraction` | 0.125 | fraction of the ring | [0, 1] | 0.05–0.5 | - | design | where the spring stands, along the ring from the lowest ground |
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
@@ -66,7 +85,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_season_every_days` | 5.0 | world days | [0, inf) | 3–20 | C | model:meadow §11.6 | one dry season starts every this many world days (0: none) |
 | `world.climate.dry_season_len_days` | 1.0 | world days | [0, inf) | 0.25–2 | C | model:meadow §11.6 | how long a dry season lasts (0: none) |
 | `world.climate.dry_season_phase_days` | 5.0 | world days | [0, inf) |  | - | decision | world days from the founding to the first season |
-| `world.climate.dry_season_rain` | 0.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture | the natural rain hazards' multiplier inside a season (0: no natural rain) |
+| `world.climate.dry_season_rain` | 1.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season) | the natural rain hazards' multiplier inside a season (0: no natural rain) |
+| `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
+| `world.climate.dry_season_warm_min` | 30.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -81,7 +102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.strike_max_s` | 60.0 | s | [0, inf] |  | - | visual | longest lightning interval (visual only) |
 | `world.climate.storm_stream_gain` | 4.0 | x stream flow | [0, inf] |  | C | decision | stream swell at a downpour's peak (0: off) |
 | `world.climate.cc_per_c` | 0.07 | per degC | [0, inf) | 0.05–0.09 | - | physical | Clausius-Clapeyron: what the air holds grows by this fraction per degC |
-| `world.climate.rh_max` | 1.5 | RH | (0, inf) | 1.1–2 | D | tuned:WX1 | relative humidity never passes this outside a dry season: reaching it starts a forced downpour |
+| `world.climate.rh_max` | 1.5 | RH | (0, inf) | 1.1–2 | D | tuned:WX1 | relative humidity never passes this: reaching it starts a forced downpour (the whole sky's RH under the cloud stage: a far safety valve there) |
 | `world.climate.evaporation_rh_span` | 0.4 | RH | (0, inf) | 0.2–0.8 | - | design | evaporation scales with max(0, 1 - RH) / this: the configured rate at RH 1 - span |
 | `world.climate.stream_floor_rh` | 0.5 | RH | [0, inf) | 0.3–0.7 | - | tuned:WX1b | the atmosphere-fed stream draws only while the sky stands above this RH |
 | `world.climate.swell_rise_s` | 45.0 | s | (0, inf) | 15–120 log | - | decision (Wrysk) | the stream swell rises toward its target over this while it rains |
@@ -93,6 +114,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.cloud_floor_drizzle` | 0.6 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a drizzle falls from (visual only) |
 | `world.climate.cloud_floor_shower` | 0.75 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a shower falls from (visual only) |
 | `world.climate.cloud_floor_downpour` | 0.9 | fraction of the sky | [0, 1] |  | - | visual | least cloud cover a downpour falls from (visual only) |
+| `world.climate.cloud_condense_min` | 1.0 | min of nature | [0, inf] | 0.25–5 log | - | physical (saturation adjustment: seconds to minutes) | cloud stage: vapour past saturation condenses into the cloud store over this |
+| `world.climate.cloud_evaporate_min` | 2.0 | min of nature | [0, inf] | 0.5–10 log | - | physical (saturation adjustment) | cloud stage: cloud evaporates into an unsaturated sky over this (the burn-off) |
+| `world.climate.cloud_rain_min` | 16.666666666666668 | min of nature | [0, inf] | 5–60 log | C | physical (Kessler 1969: k = 1e-3 /s) | cloud stage: cloud over the threshold rains out over this (autoconversion) |
+| `world.climate.cloud_rain_threshold` | 0.025 | fraction of what the air holds at the mean | [0, inf) | 0–0.1 | C | physical (Kessler 1969: 0.5 g/kg against ~20 g/kg saturation) | cloud stage: cloud under this does not rain |
+| `world.climate.cloud_full_share` | 0.15 | fraction of what the air holds at the mean | (0, inf) | 0.05–0.3 | - | visual | cloud stage: the drawn cover is full at this much cloud (visual only) |
+| `world.climate.cloud_drizzle_r0` | 0.01 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as drizzle at this rate (stops under half) |
+| `world.climate.cloud_shower_r0` | 0.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a shower at this rate |
+| `world.climate.cloud_downpour_r0` | 1.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a downpour at this rate |
 | `world.climate.opening_min_s` | 60.0 | s | [0, inf] |  | N | preset | the host's opening rain falls at least this long |
 | `world.rock_founding.residual_fill` | 0.2 | fraction of pore capacity | [0, 1] | 0.2–0.5 | - | placeholder | the fill rock is founded at far from the table, the rain and the spring (default rock's wilting point) |
 | `world.rock_founding.fringe_m` | 0.5 | m | [0, inf) | 0.125–2 | - | placeholder | e-folding height of the founding's capillary fringe over the water table (0: none) |
@@ -360,6 +389,25 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.pool_depth_m` | (absent) | m | [0, inf) | 0.125–0.75 | - | placeholder | a pool's depth |
 | `world.landform.terrarium.stream_width_m` | (absent) | m | (0, inf) | 0.25–1.5 | - | placeholder | the stream's bed: how wide its trough is bank to bank |
 | `world.landform.terrarium.stream_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the stream runs |
+| `world.landform.terrarium.creek_flood_share` | (absent) | share of the downpour swell | [0, inf) | 0–1 | - | placeholder | how much of the stream's downpour swell the creek's flood bed is sized to carry (the rest is the overflow's) |
+| `world.landform.terrarium.creek_slope_window_m` | (absent) | m | (0, inf) | 1–8 | - | placeholder | the stretch of course the creek's sizing reads its flattest slope over |
+| `world.landform.terrarium.creek_slope_floor` | (absent) | voxels per column | (0, inf) | 0.02–0.2 | - | placeholder | the least slope the creek's sizing assumes |
+| `world.landform.terrarium.creek_width_max_m` | (absent) | m | (0, inf) | 0.5–2 | - | placeholder | the widest flood bed the creek's sizing may cut |
+| `world.landform.terrarium.creek_thalweg_m` | (absent) | m | [0, inf) | 0–0.25 | - | placeholder | how far the low-water thalweg sits under the edge of the creek's flood bed |
+| `world.landform.terrarium.creek_bank_m` | (absent) | m | (0, inf) | 0.125–0.75 | - | placeholder | how far across the creek's bank climbs from the flood bed to its top |
+| `world.landform.terrarium.creek_freeboard_m` | (absent) | m | [0, inf) | 0.25–0.75 | - | placeholder | how far both of the creek's banks stand over its bed at least |
+| `world.landform.terrarium.levee_run` | (absent) | columns per voxel | (0, inf) | 0.5–3 | - | placeholder | how many columns a levee's outer face spreads per voxel it stands |
+| `world.landform.terrarium.levee_max_m` | (absent) | m | [0, inf) | 0–0.75 | - | placeholder | the most a levee stands over the ground beside the creek |
+| `world.landform.terrarium.plunge_fall_m` | (absent) | m | (0, inf) | 0.5–3 | - | placeholder | the least fall that gets a plunge pool at its foot |
+| `world.landform.terrarium.plunge_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | a plunge pool's radius around the ring |
+| `world.landform.terrarium.plunge_depth_m` | (absent) | m | [0, inf) | 0.125–0.5 | - | placeholder | a plunge pool's depth |
+| `world.landform.terrarium.overflow_margin_m` | (absent) | m | [0, inf) | 0–0.125 | - | placeholder | extra height above the capacity-law design-flood surface before the overflow spills (rounded upward to a voxel boundary) |
+| `world.landform.terrarium.overflow_inlet_share.*` | (absent) | share of the course | [0, 1] | 0–1 | - | placeholder | where along the creek the overflow may leave it, when no plunge pool is its inlet |
+| `world.landform.terrarium.overflow_width_m` | (absent) | m | (0, inf) | 0.25–1 | - | placeholder | the overflow's trough, bank to bank |
+| `world.landform.terrarium.overflow_depth_m` | (absent) | m | (0, inf) | 0.125–0.5 | - | placeholder | how deep under the ground the overflow runs |
+| `world.landform.terrarium.overflow_clear_m` | (absent) | m | [0, inf) | 0.5–3 | - | placeholder | how far the overflow's route keeps from the creek |
+| `world.landform.terrarium.overflow_near_cost` | (absent) | cost per column | [0, inf) | 0–20 | - | placeholder | what the overflow's route pays per column nearer the creek than its clearance |
+| `world.landform.terrarium.overflow_far_max` | (absent) | x the creek's course below the inlet | (0, inf) | 1.5–6 | - | placeholder | the longest the overflow's way round the ring the other way may run before it falls back to the route beside the creek |
 | `world.landform.terrarium.ground_relief_wavelength_m` | (absent) | m | (0, inf) | 1.5–8 | - | placeholder | wavelength of the ground's gentle relief |
 | `world.landform.terrarium.crest_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the crest field (1: plain; above 1 pushes it toward its ends) |
 | `world.landform.terrarium.riser_contrast` | (absent) | x | (0, inf) | 1–3 | - | placeholder | contrast of the riser field |
@@ -399,7 +447,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1183 rows)
+**`flora.*`** (1185 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1537,6 +1585,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
 | `flora.latticevine.seep_drinker` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
+| `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
+| `flora.transpiration_vpd_floor` | 0.05 | fraction of full transpiration | [0, 1] | 0–0.2 | C | literature: g_min a few % of g_max, Duursma et al. 2019 | VPD-TRANSPIRE: transpiration left in saturated air (cuticle and leaf warming) |
 | `flora.decomposition` | 0.001 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
 | `flora.litter_fragment_boost` | 0.25 | fraction | [0, inf) |  | - | placeholder | extra local microbial decay after shredder feeding |
 | `flora.litter_fragment_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | radius of shredder fragmentation |

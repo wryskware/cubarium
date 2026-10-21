@@ -1404,8 +1404,11 @@ pub(crate) fn drink_wants(
     wants.clear();
     let Flora { config, cover, .. } = flora;
     let vc = &config.latticevine;
+    // The air's cut on every demand (VPD-TRANSPIRE). The vine's income reads the share of
+    // this cut demand met, so humid air is no drought.
+    let air = config.transpiration_scale_of(view);
     if vc.seep_drinker {
-        return seep_wants(cover, vc, view, box_, drinkable, wants, dt);
+        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt);
     }
     for vi in 0..cover.vines.len() {
         // A stand's root box and read. The vine has no aeration rule, so no cell counts
@@ -1422,7 +1425,7 @@ pub(crate) fn drink_wants(
         let avail = if band > 0.0 { water / band } else { 0.0 };
         let mu = step::ramp(avail, vc.wilt_water, vc.full_water);
         let a = &mut cover.rt.aux[vi];
-        let demand = (vc.transpiration_m3_per_s * a.leaf * mu * dt).max(0.0);
+        let demand = (vc.transpiration_m3_per_s * a.leaf * mu * air * dt).max(0.0);
         a.mu = mu;
         a.demand = demand;
         a.drank = 0.0;
@@ -1465,6 +1468,7 @@ fn seep_wants(
     box_: &mut Vec<usize>,
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
+    air: f64,
     dt: f64,
 ) -> usize {
     #[derive(Clone, Copy, Default)]
@@ -1522,7 +1526,7 @@ fn seep_wants(
         let light = if x.light.is_finite() { x.light } else { 0.0 };
         a.light_eff += light * leaf * eff;
         a.leaf_eff += leaf * eff;
-        let demand = (vc.transpiration_m3_per_s * leaf * eff * dt).max(0.0);
+        let demand = (vc.transpiration_m3_per_s * leaf * eff * air * dt).max(0.0);
         if demand <= 0.0 {
             continue;
         }

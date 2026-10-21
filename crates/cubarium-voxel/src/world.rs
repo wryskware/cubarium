@@ -169,8 +169,14 @@ pub struct VoxelView<'a> {
     pub ledger: &'a Ledger,
     /// Aquifer store in cubic metres.
     pub aquifer_m3: f64,
-    /// The lumped atmosphere store in cubic metres; zero under the open budget.
+    /// The lumped atmosphere store in cubic metres; zero under the open budget. The
+    /// **vapour**: the cloud stage keeps condensed water apart, in `cloud_m3`.
     pub atmosphere_m3: f64,
+    /// The cloud store (CORE-SEASON), cubic metres: water aloft past saturation.
+    pub cloud_m3: f64,
+    /// The Core's reservoir (CORE-SEASON), cubic metres: groundwater the spring's pump
+    /// draws on. An in-world store, in [`VoxelView::stored_m3`].
+    pub reservoir_m3: f64,
     /// Whether the named outlet is exporting.
     pub outlet_open: bool,
     /// The outlet cell `(x, y, z)`, if the world names one.
@@ -245,6 +251,8 @@ impl<'a> VoxelView<'a> {
             ledger,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             outlet_open: false,
             outlet: None,
             spring: None,
@@ -885,7 +893,7 @@ impl<'a> VoxelView<'a> {
     /// under either budget; [`VoxelView::total_water_m3`] adds it.
     pub fn stored_m3(&self) -> f64 {
         let v = self.config.voxel_volume();
-        let mut total = self.aquifer_m3;
+        let mut total = self.aquifer_m3 + self.reservoir_m3;
         for (i, m) in self.material.iter().enumerate() {
             total += self.free[i] * v * if m.is_solid() { 0.0 } else { 1.0 };
         }
@@ -895,9 +903,10 @@ impl<'a> VoxelView<'a> {
         total
     }
 
-    /// Every store the world owns: [`VoxelView::stored_m3`] plus the atmosphere.
+    /// Every store the world owns: [`VoxelView::stored_m3`] plus the atmosphere (vapour and
+    /// cloud).
     pub fn total_water_m3(&self) -> f64 {
-        self.stored_m3() + self.atmosphere_m3
+        self.stored_m3() + self.atmosphere_m3 + self.cloud_m3
     }
 
     /// The in-world conservation residual, `stored - expected`. Zero to floating-point
@@ -909,7 +918,17 @@ impl<'a> VoxelView<'a> {
     /// The atmosphere's own residual, `atmosphere - expected`. Zero under either budget:
     /// an open-budget world never deposits and never draws.
     pub fn atmosphere_residual(&self) -> f64 {
-        self.atmosphere_m3 - self.ledger.expected_atmosphere()
+        self.atmosphere_m3 + self.cloud_m3 - self.ledger.expected_atmosphere()
+    }
+
+    /// The cloud store's own residual, `cloud - expected` (CORE-SEASON).
+    pub fn cloud_residual(&self) -> f64 {
+        self.cloud_m3 - self.ledger.expected_cloud()
+    }
+
+    /// The Core reservoir's own residual, `reservoir - expected` (CORE-SEASON).
+    pub fn reservoir_residual(&self) -> f64 {
+        self.reservoir_m3 - self.ledger.expected_reservoir()
     }
 
     /// Both residuals at once — the one number a closed-budget run asserts on. Not a sum
@@ -1010,6 +1029,15 @@ pub struct World {
     /// open budget. Route C will give the water in here a place to be; route B only
     /// counts it.
     pub(crate) atmosphere_m3: f64,
+    /// **The cloud store** (CORE-SEASON, Wrysk 2026-10-19: "wouldnt normally that extra
+    /// humidity become clouds"): water aloft past saturation, lumped like the vapour in
+    /// `atmosphere_m3`. Condensed from it, evaporated back into it as the air warms, rained
+    /// out by its thickness ([`crate::weather`]). Zero with the stage off.
+    pub(crate) cloud_m3: f64,
+    /// **The Core's reservoir** (CORE-SEASON): groundwater seeping in from the aquifer, which
+    /// the Core's pump lifts to the spring ([`Config::core`], [`crate::water::reentry`]).
+    /// Zero with no Core.
+    pub(crate) reservoir_m3: f64,
     /// The weather: the day clock's sun, the temperature, the rain event now falling, the
     /// dry gap, fog, lightning and the counts ([`crate::weather`]). Drawn from the
     /// world's own seed, so the weather is a property of the world.
@@ -1035,6 +1063,13 @@ pub struct World {
     /// when no outlet marks it. Read once, by [`crate::hydrate::hydrate`].
     #[serde(default)]
     pub(crate) lake_datum_y: Option<u32>,
+    /// **The surface water's face discharges** (PIPES, [`crate::water::PipeFlow`]): what the
+    /// virtual pipes keep from substep to substep. State, saved (schema 27).
+    pub(crate) pipe_flow: crate::water::PipeFlow,
+    /// The spring's delivery so far this tick, m³ (PIPES: it is delivered every substep and
+    /// read once, at the tick's end, as the stream's rate). Zero between ticks.
+    #[serde(skip)]
+    pub(crate) spring_tick_m3: f64,
     /// **A cache, not state:** the void cells that hold free water — the active set the
     /// free-water phases iterate instead of the grid
     /// (`design/7_Research/voxel-tick-profile-2026-09-18.md`). Maintained by the store
@@ -1295,6 +1330,9 @@ pub(crate) struct VoidRuns {
     /// This is the same geometry as `runs`, in a form the water exchange can query
     /// without filling a dense per-cell displacement table every substep.
     pub(crate) mask: Vec<u128>,
+    /// One bit per soil row, laid out as [`Self::mask`]: which retention depth a floor
+    /// holds in the water exchange (WATER-FILM, `cubarium_rules::water::Params::retain`).
+    pub(crate) soil: Vec<u128>,
     /// Per column: the lowest row of the run that is open to the sky — the run whose top
     /// is the world's top row — or `height` when the top cell itself is solid and the
     /// sky meets nothing it can wet. Rain and evaporation read it instead of walking every
@@ -1313,6 +1351,7 @@ impl Default for VoidRuns {
             offset: Vec::new(),
             runs: Vec::new(),
             mask: Vec::new(),
+            soil: Vec::new(),
             sky_floor: Vec::new(),
             version: 0,
             dirty: true,
@@ -1427,6 +1466,8 @@ impl World {
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
             tick: 0,
@@ -1437,6 +1478,8 @@ impl World {
             spring_cell: None,
             lake_drain: Vec::new(),
             lake_datum_y: None,
+            pipe_flow: crate::water::PipeFlow::default(),
+            spring_tick_m3: 0.0,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -1498,6 +1541,8 @@ impl World {
             soil,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
+            cloud_m3: 0.0,
+            reservoir_m3: 0.0,
             weather: crate::weather::Weather::default(),
             outlet_open: false,
             tick: 0,
@@ -1508,6 +1553,8 @@ impl World {
             spring_cell: None,
             lake_drain: Vec::new(),
             lake_datum_y: None,
+            pipe_flow: crate::water::PipeFlow::default(),
+            spring_tick_m3: 0.0,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -1612,6 +1659,16 @@ impl World {
         self.atmosphere_m3
     }
 
+    /// The cloud store in cubic metres (CORE-SEASON).
+    pub fn cloud_m3(&self) -> f64 {
+        self.cloud_m3
+    }
+
+    /// The Core's reservoir in cubic metres (CORE-SEASON).
+    pub fn reservoir_m3(&self) -> f64 {
+        self.reservoir_m3
+    }
+
     pub fn aquifer_head_m(&self) -> f64 {
         self.config.aquifer_head_m(self.aquifer_m3)
     }
@@ -1628,6 +1685,8 @@ impl World {
             ledger: &self.ledger,
             aquifer_m3: self.aquifer_m3,
             atmosphere_m3: self.atmosphere_m3,
+            cloud_m3: self.cloud_m3,
+            reservoir_m3: self.reservoir_m3,
             outlet_open: self.outlet_open,
             outlet: self.outlet_cell,
             spring: self.spring_cell,
@@ -1886,6 +1945,13 @@ impl World {
     /// terrain write ends in ([`World::apply_batch`], [`crate::generate::repair_isolated`]).
     pub(crate) fn commit_terrain(&mut self, edits: &mut [crate::edit_log::Edit]) -> Committed {
         let flips = edits.iter().filter(|e| e.flips()).count();
+        // A solid-to-solid soil change alters a floor's retention and roughness without a
+        // solidity flip, which is all the sleeping water's own wake reads (WATER-FILM).
+        for e in edits.iter() {
+            if !e.flips() && (e.was == Material::Soil) != (e.now == Material::Soil) {
+                crate::water::wake_column(self, e.cell as usize);
+            }
+        }
         if !edits.is_empty() {
             let old = self.terrain_version;
             self.terrain_version += 1;
@@ -1991,23 +2057,30 @@ impl World {
             offset,
             runs,
             mask,
+            soil,
             sky_floor,
             ..
         } = &mut self.void_runs;
         runs.clear();
         offset.clear();
         mask.clear();
+        soil.clear();
         sky_floor.clear();
         offset.reserve(plane + 1);
         sky_floor.reserve(plane);
         let words = height.div_ceil(MASK_ROWS);
         mask.resize(plane * words, 0);
+        soil.resize(plane * words, 0);
         for col in 0..plane {
             offset.push(runs.len() as u32);
             let mut floor = height as u32;
             let mut y = 0usize;
             while y < height {
-                if self.material[y * plane + col].is_solid() {
+                let m = self.material[y * plane + col];
+                if m.is_solid() {
+                    if m == Material::Soil {
+                        soil[col * words + y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                    }
                     y += 1;
                     continue;
                 }
@@ -2052,11 +2125,14 @@ impl World {
         let Some(edits) = self.solid_log.edits_since(self.void_runs.version, self.terrain_version) else {
             return false;
         };
-        let mut cols: Vec<usize> = edits.filter(|e| e.flips()).map(|e| e.cell as usize % plane).collect();
+        // A solidity flip moves runs; a solid-to-solid soil change moves only the soil mask
+        // (WATER-FILM's retention, the pipes' bed roughness), and is walked again too.
+        let soil_flip = |e: &crate::edit_log::Edit| (e.was == Material::Soil) != (e.now == Material::Soil);
+        let mut cols: Vec<usize> = edits.filter(|e| e.flips() || soil_flip(e)).map(|e| e.cell as usize % plane).collect();
         cols.sort_unstable();
         cols.dedup();
         let vr = &mut self.void_runs;
-        if cols.len() * VOID_RUNS_LOCAL_SHARE > plane || vr.offset.len() != plane + 1 {
+        if cols.len() * VOID_RUNS_LOCAL_SHARE > plane || vr.offset.len() != plane + 1 || vr.soil.len() != vr.mask.len() {
             return false;
         }
         let words = height.div_ceil(MASK_ROWS);
@@ -2068,9 +2144,15 @@ impl World {
             let mut floor = height as u32;
             let mask = &mut vr.mask[col * words..(col + 1) * words];
             mask.fill(0);
+            let soil = &mut vr.soil[col * words..(col + 1) * words];
+            soil.fill(0);
             let mut y = 0usize;
             while y < height {
-                if self.material[y * plane + col].is_solid() {
+                let m = self.material[y * plane + col];
+                if m.is_solid() {
+                    if m == Material::Soil {
+                        soil[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                    }
                     y += 1;
                     continue;
                 }
