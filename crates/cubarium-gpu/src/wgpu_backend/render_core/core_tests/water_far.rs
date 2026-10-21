@@ -80,8 +80,8 @@ fn scene_rig(scene: Scene, reflections: bool, cap: ShadeCap) -> Option<(Rig, Ren
 
 /// Far views of the lake (a cell 1.6 px or less): straight down over the whole strip (the ring
 /// repeats in x: the seam in view twice), oblique across the seam toward the near end's void,
-/// a nearer one (a cell 3.2 px), and one of the far shore, a sixth of it water (its lenders fit
-/// the floor room, a quarter of the pixels' samples).
+/// a nearer one (a cell 3.2 px), and one of the far shore, a sixth of it water (its lenders
+/// fit in WATER-FAR's floor room, a quarter of the pixels' samples; the others' do not).
 fn far_views() -> Vec<(&'static str, CoreView)> {
     vec![
         ("far, straight down", CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 40.0).view(PIC)),
@@ -132,15 +132,16 @@ fn listed(n: &WorkCounts) -> u32 {
 // --- 1. floors lent by the mesh to the water's extra pass ------------------------------------
 
 /// **The water's extra pass draws the same picture with the mesh's floors lent as shading them
-/// itself, byte for byte, with the floor buffer holding every lender and overflowing.** The lake
+/// itself, byte for byte, and every lender has room (WATER-FAR-2), also where it asks past
+/// WATER-FAR's room of a quarter of the pixels' samples.** The lake
 /// at three far views, uncapped and under a cap of two texels borrowing across materials, with
 /// the shade taking no lent floors (so the extra pass gets the same pixels either way) and its
 /// own terms off and on. The counters show the switch is not idle: the same pixels, walks and
-/// mirror rays in the extra pass, but fewer floor shades there in some view; a view where the
-/// lenders fit the room (`0 < floor_want <= floor_room`) and one past it. Rejects a lent colour
-/// other than the one the extra pass would shade (a wrong sample's entry, another pixel's, a
-/// cap-borrowed colour lent as shaded), an overflowing pixel reading a stale or foreign entry,
-/// and a lent floor that changes what the extra pass is given.
+/// mirror rays in the extra pass, but fewer floor shades there in some view; every view's
+/// lenders within the room (`floor_want <= floor_room`), some past a quarter of it. Rejects a
+/// lent colour other than the one the extra pass would shade (a wrong sample's entry, another
+/// pixel's, a cap-borrowed colour lent as shaded), a lender without room, and a lent floor
+/// that changes what the extra pass is given.
 #[test]
 fn lent_floors_draw_the_extra_pass_picture_exactly_with_and_past_their_room() {
     let Some((rig, mut core, _)) = lake_rig(false, ShadeCap::OFF) else { return };
@@ -169,9 +170,10 @@ fn lent_floors_draw_the_extra_pass_picture_exactly_with_and_past_their_room() {
                 if b.x_floors < a.x_floors {
                     fewer.push(at.clone());
                 }
-                if b.floor_want > 0 && b.floor_want <= b.floor_room {
+                assert!(b.floor_want <= b.floor_room, "{at}: the lenders asked past the room: {b:?}");
+                if b.floor_want > 0 && 4 * b.floor_want <= b.floor_room {
                     fits.push(at.clone());
-                } else if b.floor_want > b.floor_room {
+                } else if 4 * b.floor_want > b.floor_room {
                     overflows.push(at.clone());
                 }
                 eprintln!("{at}: extra px {}, floors {} -> {}, lent {}/{}", a.x_pixels, a.x_floors, b.x_floors, b.floor_want, b.floor_room);
@@ -179,8 +181,8 @@ fn lent_floors_draw_the_extra_pass_picture_exactly_with_and_past_their_room() {
         }
     }
     assert!(!fewer.is_empty(), "no view took a lent floor in place of a shade: the switch is idle");
-    assert!(!fits.is_empty(), "no view's lenders fit the floor room: the fitting case is idle");
-    assert!(!overflows.is_empty(), "no view's lenders passed the floor room: the fallback is idle");
+    assert!(!fits.is_empty(), "no view's lenders fit a quarter of the floor room: the small case is idle");
+    assert!(!overflows.is_empty(), "no view's lenders passed a quarter of the floor room (WATER-FAR's room): the large case is idle");
     core.set_water_floors(true, true);
     core.set_water_own_terms(true);
     rig.no_errors();
@@ -262,10 +264,7 @@ fn edge_view(left: f32, z: f32, height: f32) -> CoreView {
 fn culled_water_chunks_never_drop_a_chunk_in_view() {
     let Some((rig, mut core, _)) = lake_rig(false, ShadeCap::OFF) else { return };
     let look = far_look();
-    // The shade's lent floors off: with the floor room overflowing (as the whole-ring lake's
-    // does) which pixels the shade draws varies frame to frame (the DEFECT test below), and
-    // culling is checked byte for byte.
-    core.set_water_floors(true, false);
+    core.set_water_floors(true, true);
     let views = [
         ("half a cell left of the seam", edge_view(-0.5, 16.0, 16.0)),
         ("half a cell left of a chunk boundary", edge_view(15.5, 16.0, 16.0)),
@@ -377,8 +376,7 @@ fn water_counters_read_nothing_off_and_add_up_on_without_changing_the_picture() 
     let look = far_look();
     let (_, view) = far_views().swap_remove(1);
     core.set_water_own_terms(false);
-    // The shade's lent floors off (byte for byte: see the DEFECT test below).
-    core.set_water_floors(true, false);
+    core.set_water_floors(true, true);
     let plain = frame(&rig, &mut core, &view, look, PIC);
     let off = core.work_counts(&rig.gpu).expect("work counts").water;
     let counters_off = [off.pixels, off.shaded, off.no_water, off.asks, off.terms_slot, off.terms_own, off.mirrors, off.traces, off.units, off.walk_steps, off.suns, off.x_pixels, off.x_walks, off.x_floors, off.floor_want, off.floor_room];
@@ -407,8 +405,8 @@ fn water_counters_read_nothing_off_and_add_up_on_without_changing_the_picture() 
 // --- defects ----------------------------------------------------------------------------------
 
 /// **A still view draws the same water twice.** The whole-ring lake far and oblique across the
-/// seam, every water switch at its default and again with the shade's lent floors switched on
-/// (off by default since WATER-FAR-FIX; the room overflows either way), drawn five times each:
+/// seam, its lenders asking past WATER-FAR's room (a quarter of the pixels' samples), with the
+/// shade's lent floors off and on (on by default since WATER-FAR-2), drawn five times each:
 /// each frame byte for byte the last.
 ///
 /// DEFECT (WATER-FAR-TESTS, 2026-10-20): consecutive frames differ at tens of pixels (14 to 118
@@ -422,18 +420,18 @@ fn water_counters_read_nothing_off_and_add_up_on_without_changing_the_picture() 
 /// sample per pixel (`mesh_core.rs` extra_jobs, a diagnostic edit, reverted) they are identical
 /// too; own terms on makes it worse (226 px at once with both on, 14-35 px with the shade's
 /// floors alone). Fixed (WATER-FAR-FIX): the shade takes no lent floor in a frame whose room ran
-/// out, and its lent floors are off by default.
+/// out, and its lent floors are off by default. WATER-FAR-2: room for every listed pixel (its
+/// entry its place in the mesh's list), so none runs out, and the shade's floors on again.
 #[test]
 fn a_still_view_draws_the_same_water_twice_when_the_floor_room_overflows() {
     let Some((rig, mut core, _)) = lake_rig(false, ShadeCap::OFF) else { return };
     let look = far_look();
     let (_, view) = far_views().swap_remove(1);
     for shade_floors in [false, true] {
-        if shade_floors {
-            core.set_water_floors(true, true);
-        }
+        core.set_water_floors(true, shade_floors);
         let (mut last, n) = counted(&rig, &mut core, &view, look);
-        assert!(n.water.floor_want > n.water.floor_room, "the repro needs the floor room to overflow: {:?}", n.water);
+        assert!(4 * n.water.floor_want > n.water.floor_room, "the repro needs the lenders past WATER-FAR's room (a quarter of the samples): {:?}", n.water);
+        assert!(n.water.floor_want <= n.water.floor_room, "the lenders asked past the room: {:?}", n.water);
         for i in 0..4 {
             let next = frame(&rig, &mut core, &view, look, PIC);
             let px = (0..next.depth.len()).filter(|&p| step(&next.rgba, &last.rgba, p) > 0).count();
@@ -445,10 +443,11 @@ fn a_still_view_draws_the_same_water_twice_when_the_floor_room_overflows() {
 }
 
 
-/// **The water's every-pixel shade at the defaults (its own terms on, its lent floors off since
-/// WATER-FAR-FIX) draws within the parity rule of neither lever.** The whole-ring lake with
-/// reflections, far and oblique across the seam; floors lent to the extra pass in both (exact);
-/// four frames of the defaults each against one with the shade's floors and own terms off.
+/// **The water's every-pixel shade with both levers (its own terms and its lent floors, the
+/// defaults since WATER-FAR-2) draws within the parity rule of neither lever.** The whole-ring
+/// lake with reflections, far and oblique across the seam; floors lent to the extra pass in
+/// both (exact); four frames of both levers each against one with the shade's floors and own
+/// terms off.
 ///
 /// DEFECT (WATER-FAR-TESTS, 2026-10-20): mean 0.76, p99 12, max 33 of 255 (rule: mean 0.3,
 /// p99 5). Each lever alone stays near the rule here (shade floors alone: mean 0.07-0.09, p99 2,
@@ -458,8 +457,13 @@ fn a_still_view_draws_the_same_water_twice_when_the_floor_room_overflows() {
 /// (a pixel with both a floor no mesh pass shaded nearby and a third or fourth texel without a
 /// slot), and there the shade's single walk from the first entry (or a fault in how the lent
 /// floor and the own terms meet) is far from the extra pass's per-entry walks. Minimal repro:
-/// this test. Resolved (WATER-FAR-FIX) by turning the shade's lent floors off by default: the
-/// test now draws the defaults (the two together stay a switch combination outside the rule).
+/// this test. WATER-FAR-FIX turned the shade's lent floors off by default. Cause (WATER-FAR-2):
+/// the shade composed every sample with its first entry's walk (`rcore_water_pass.wgsl`
+/// waterShade, `rcWaterCompose(w, ..)`): the pixels the two levers together keep there are the
+/// ones whose entries' paths differ (side faces, where the path hangs on the entry's height;
+/// shores, pillars, the hole and the cut face at the near end). Fixed: such a pixel walks each
+/// entry itself, as the extra pass did (with the per-entry walks this view measured mean 0.016,
+/// p99 0, max 8, 14 px).
 #[test]
 fn the_shade_with_lent_floors_and_own_terms_draws_within_parity_of_neither() {
     let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
@@ -469,7 +473,9 @@ fn the_shade_with_lent_floors_and_own_terms_draws_within_parity_of_neither() {
     core.set_water_own_terms(false);
     let neither = frame(&rig, &mut core, &view, look, PIC);
     core.set_water_own_terms(true);
+    core.set_water_floors(true, true);
     let rows: Vec<_> = (0..4).map(|_| parity(&frame(&rig, &mut core, &view, look, PIC), &neither)).collect();
-    assert!(rows.iter().all(|&(mean, p99, n)| n > 1000 && mean <= 0.3 && p99 <= 5), "the defaults vs neither lever (mean, p99, water px) over four frames: {rows:?}");
+    assert!(rows.iter().all(|&(mean, p99, n)| n > 1000 && mean <= 0.3 && p99 <= 5), "both levers vs neither (mean, p99, water px) over four frames: {rows:?}");
     rig.no_errors();
 }
+

@@ -114,11 +114,14 @@ struct MsJobs {
 @group(2) @binding(18) var<storage, read_write> msJobBase: array<u32>;
 
 // WATER-FAR: the floors under the water (`cam.opts2.w` bit 0, with the water on). Each listed
-// pixel with a texel under water (a face whose open cell holds water) takes an entry of its
+// pixel with a texel under water (a face whose open cell holds water) fills an entry of its
 // samples' colours, each as `extra` took its texel (rgb's bits) and whether the water may take
 // it (w 1; 2 a texel the cap borrowed a colour for, which the water shades itself unless told
 // otherwise; 0 the sky); per
-// pixel its entry + 1, 0 for none (no texel under water, or no room). The water's floors are
+// pixel its entry + 1, 0 for none (no texel under water). WATER-FAR-2: a listed pixel's entry
+// is its place in the extra pass's list (room for every pixel's samples, as the list has room
+// for every pixel), so every lender has one whatever order the threads ran in; the head's
+// count is only the counters' (the samples asked, with counting on). The water's floors are
 // then these colours (`rcore_water_pass.wgsl`), the same as it shaded them before.
 struct MsFloorHead {
     count: atomic<u32>,
@@ -533,7 +536,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let n = f32(max(g.n, 1));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(p, size, g, col, lent); }
+    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(gid.x, p, size, g, col, lent); }
     if (msCount.on != 0u) {
         var stampedOther = 0u;
         for (var i = 0; i < g.known; i++) {
@@ -553,8 +556,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // WATER-FAR: the listed pixel's samples' colours for the water's floors (`msFloors`), where
-// any of its texels lies under water.
-fn msLendFloors(p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
+// any of its texels lies under water; its entry is its place `li` in the list (WATER-FAR-2).
+fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
     let px = u32(p.y) * u32(size.x) + u32(p.x);
     var wet = false;
     for (var i = 0; i < g.known; i++) {
@@ -563,20 +566,19 @@ fn msLendFloors(p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>
         wet = wet || (rcShown(o) && at(o.x, o.y, o.z).g != 0u);
     }
     var e = 0u;
-    if (wet) {
-        let n = u32(g.n);
-        let b = atomicAdd(&msFloors.head.count, n);
-        if (b + n <= arrayLength(&msFloors.col)) {
-            for (var s = 0; s < g.n; s++) {
-                let i = g.sampleOf[s];
-                var w = vec4(0u);
-                if (i >= 0) {
-                    w = vec4(bitcast<vec3<u32>>(col[i]), select(1u, 2u, (lent & (1u << u32(i))) != 0u));
-                }
-                msFloors.col[b + u32(s)] = w;
+    let n = u32(g.n);
+    let b = li * n;
+    if (wet && b + n <= arrayLength(&msFloors.col)) {
+        if (msCount.on != 0u) { atomicAdd(&msFloors.head.count, n); }
+        for (var s = 0; s < g.n; s++) {
+            let i = g.sampleOf[s];
+            var w = vec4(0u);
+            if (i >= 0) {
+                w = vec4(bitcast<vec3<u32>>(col[i]), select(1u, 2u, (lent & (1u << u32(i))) != 0u));
             }
-            e = b + 1u;
+            msFloors.col[b + u32(s)] = w;
         }
+        e = b + 1u;
     }
     msFloorAt[px] = e;
 }

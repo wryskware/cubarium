@@ -543,15 +543,6 @@ fn mwFloorEntry(p: vec2<i32>, isize: vec2<i32>, bit: u32) -> u32 {
     return msFloorAt[p.y * isize.x + p.x];
 }
 
-// WATER-FAR-FIX: whether every listed pixel under water found room for its floors this frame.
-// The entries are handed out in the mesh threads' order, so where they run out which pixels
-// have one changes from frame to frame; the extra pass takes them either way (the same colours
-// as it shades), but the every-pixel shade takes them only when none ran out (the count asked
-// does not hang on the order), or the same frame twice would differ.
-fn mwFloorsWhole() -> bool {
-    return atomicLoad(&msFloors.head.count) <= arrayLength(&msFloors.col);
-}
-
 fn mwFloorKey(v: vec4<u32>) -> vec2<u32> {
     let h = msDecode(v);
     let f = rcFrame(h.c, h.n, h.p);
@@ -877,7 +868,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
                     // listed pixel's (the pixel's main texel is not the sky's: it met two
                     // texels), whose floors the mesh lent.
                     fe = 0u;
-                    if ((msKeys[p.y * isize.x + p.x].y & 7u) != 7u && mwFloorsWhole()) { fe = mwFloorEntry(p, isize, MW_FLOORS_SHADE); }
+                    if ((msKeys[p.y * isize.x + p.x].y & 7u) != 7u) { fe = mwFloorEntry(p, isize, MW_FLOORS_SHADE); }
                 }
                 if (code == MW_FLOOR_NONE && fe != 0xFFFFFFFFu && fe > 0u) {
                     let lend = msFloors.col[fe - 1u + u32(s)].w;
@@ -1059,6 +1050,46 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             units += 1u;
             mwWgTally(MW_N_TERMS_OWN, 1u);
             if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
+        }
+    }
+    // WATER-FAR-2: a pixel only the levers keep here (a floor the mesh lent, or a third or
+    // fourth texel's terms worked here) walks each entry texel's water from its own sample,
+    // as the extra pass that drew it before does: its samples may sit on a side face (the
+    // path's length then hangs on the entry's height) or by a shore, pillar, hole or the cut
+    // face at the world's edge, where the first entry's walk is not theirs. The pixels the
+    // shade kept without them keep the one walk. An entry whose walk meets no water lists the
+    // pixel (the extra pass draws its samples dry).
+    var ownWalks = false;
+    var wgTrans: array<vec3<f32>, MW_KEYS>;
+    var wgScatter: array<vec3<f32>, MW_KEYS>;
+    var wgHaze: array<f32, MW_KEYS>;
+    var wgNearest = SKY_DEPTH;
+    if (state == 3u && nk > 1) {
+        var lentFloor = false;
+        for (var s = 0; s < n; s++) { lentFloor = lentFloor || ((floorBits >> (4u * u32(s))) & 15u) == MW_FLOOR_MESH; }
+        ownWalks = lentFloor || (ownT & 12u) != 0u;
+    }
+    if (ownWalks) {
+        for (var g = 1; g < nk; g++) {
+            let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
+            let rg = mwRay(p, fk[g], n, hg.p, hg.n);
+            var tE = cam.originY.w;
+            let tv = textureLoad(visTex, p, fk[g]);
+            if (mesh && (tv.w & 1u) != 0u) {
+                let th = msDecode(tv);
+                tE = mwRay(p, fk[g], n, th.p, th.n).t + 0.05;
+            }
+            RC_SEEN = BIT_WATER;
+            let wg = rcWaterWalk(rg.o, rg.d, max(rg.t - 0.02, 0.0), tE);
+            if (wg.t < 0.0) {
+                state = 2u;
+                why = MW_N_L_FLOOR;
+                break;
+            }
+            wgTrans[g] = wg.trans;
+            wgScatter[g] = wg.scatter;
+            wgHaze[g] = wg.hazeW;
+            wgNearest = min(wgNearest, wg.t * dot(rg.d, cam.fwd.xyz));
         }
     }
     // Each sample's own mirror, traced (`msrc`: -1 none; 0..3 the distinct face texels the
@@ -1262,17 +1293,23 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         }
         var b = vec4(dry.rgb, dry.a);
         if (mesh) { b = mwFloorOf((floorBits >> (4u * u32(s))) & 15u, p, isize, centreDry.rgb, dPix, fe, s); }
-        let x = rcWaterCompose(w, tr, b.rgb);
+        var wc = w;
+        if (g > 0 && ownWalks) {
+            wc.trans = wgTrans[g];
+            wc.scatter = wgScatter[g];
+            wc.hazeW = wgHaze[g];
+        }
+        let x = rcWaterCompose(wc, tr, b.rgb);
         delta += x - b.rgb;
         aDelta += 1.0 - b.a;
-        trans += w.trans;
+        trans += wc.trans;
         if (s == f0) { xFirst = rcWaterCompose(w, tr, centreDry.rgb); }
     }
     let nf = f32(n);
     let k = f32(nw);
     textureStore(outFinal, p, vec4(life.rgb + (1.0 - life.a) * (dry.rgb + delta / nf), life.a + (1.0 - life.a) * (dry.a + aDelta / nf)));
     textureStore(outCentre, p, select(centreDry, vec4(xFirst, 1.0), 2 * nw >= n));
-    let nearest = w.t * dot(r.d, cam.fwd.xyz);
+    let nearest = min(w.t * dot(r.d, cam.fwd.xyz), wgNearest);
     textureStore(outWater, p, vec4(nearest, 0.0, 0.0, 0.0));
     textureStore(outWetSurface, p, mwWetSurface(surf, nearest, (trans + vec3(nf - k)) / nf));
 }

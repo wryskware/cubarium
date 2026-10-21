@@ -491,7 +491,7 @@ pub struct RenderCore {
     /// water's depth output reads "none" everywhere (cleared with the water off).
     water_layer: super::mesh_core::water::WaterLayer,
     /// WATER-FAR's water levers (`cam.opts2.w`): bit 0 the water's extra pass takes its floors
-    /// from the mesh, bit 1 (off) its every-pixel shade too ([`RenderCore::set_water_floors`]), bit
+    /// from the mesh, bit 1 its every-pixel shade too ([`RenderCore::set_water_floors`]), bit
     /// 2 the shade works a pixel's third and fourth texels' terms itself
     /// ([`RenderCore::set_water_own_terms`]), bit 3 (a study, off) the shade takes the cap's
     /// borrowed floors ([`RenderCore::set_water_borrowed_floors`]).
@@ -1069,7 +1069,7 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
-            water_far: 5,
+            water_far: 7,
             counting: false,
             drew_water: false,
             water_none: false,
@@ -1472,18 +1472,18 @@ impl RenderCore {
     /// colours it took for its listed pixels' texels) in place of shading them again: in the
     /// water's extra pass (`extra`: the same colours, the same picture) and in its every-pixel
     /// shade (`shade`: a pixel whose floor no mesh pass shaded nearby is then no longer listed
-    /// for that alone). The extra pass's on by default; the shade's off (WATER-FAR-FIX: with
-    /// own terms on it leaves the parity rule, mean 0.76 and p99 12 on the far lake, and it
-    /// bought little at 512² far), a switch. Where the mesh's floor room runs out in a frame
-    /// the shade takes none (the entries go in thread order), so a still view draws the same.
+    /// for that alone). Both on by default (WATER-FAR-2): every listed pixel has room for its
+    /// floors (its entry is its place in the mesh's list), so which pixels take them does not
+    /// hang on the order the GPU ran the mesh's threads, and a pixel the levers keep in the
+    /// shade walks each of its entries' water as the extra pass did.
     pub fn set_water_floors(&mut self, extra: bool, shade: bool) {
         self.water_far = (self.water_far & !3) | u32::from(extra) | (u32::from(shade) << 1);
     }
 
     /// WATER-FAR: the water's every-pixel shade works a pixel's third and fourth entry
     /// texels' terms itself where they found no slot (on, the default), rather than listing
-    /// the pixel for the extra pass (off, as before). Such a pixel is then drawn as the shade
-    /// draws a pixel (one walk from its first entry), not as the extra pass does.
+    /// the pixel for the extra pass (off, as before). Such a pixel walks each entry's water
+    /// itself (WATER-FAR-2), as the extra pass does; its mirrors are the shade's.
     pub fn set_water_own_terms(&mut self, on: bool) {
         self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
     }

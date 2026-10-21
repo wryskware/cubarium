@@ -217,13 +217,23 @@ struct ExtraJobs {
     jobs: wgpu::Buffer,
     base: wgpu::Buffer,
     /// WATER-FAR: the floors under the water the extra pass lends the water layer
-    /// (`msFloors`: a count, then each entry's samples' colours; room for a quarter of the
-    /// pixels) and each pixel's entry (`msFloorAt`).
+    /// (`msFloors`: the counters' count, then each entry's samples' colours; WATER-FAR-2: room
+    /// for every pixel, a listed pixel's entry its place in the list, so none runs out:
+    /// 16 B x samples x pixels, 133 MB at 1080p and 531 MB at 4K on 4 samples) and each
+    /// pixel's entry (`msFloorAt`).
     pub(crate) floors: wgpu::Buffer,
     pub(crate) floor_at: wgpu::Buffer,
     /// The head copied out for the job pass's indirect arguments (a dispatch may not read
     /// its arguments from a buffer it writes).
     args: wgpu::Buffer,
+}
+
+/// WATER-FAR-2: the floors buffer's bytes, room for every pixel's samples (a listed pixel's
+/// entry is its place in the list), within a binding of `limit` bytes. On a device whose limit
+/// is smaller, the pixels past the room shade their own floors (the shade lists them).
+fn floor_bytes(px: u64, samples: u32, limit: u64) -> u64 {
+    let want = 16 + 16 * u64::from(samples) * px.max(16);
+    want.min(limit / 16 * 16).max(16 + 16 * u64::from(samples))
 }
 
 fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32) -> ExtraJobs {
@@ -240,7 +250,7 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32) -> ExtraJobs {
     ExtraJobs {
         jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
-        floors: buffer("mesh floors under water", 16 + 16 * u64::from(samples) * px.div_ceil(4).max(16), wgpu::BufferUsages::COPY_DST),
+        floors: buffer("mesh floors under water", floor_bytes(px, samples, gpu.device.limits().max_storage_buffer_binding_size.into()), wgpu::BufferUsages::COPY_DST),
         floor_at: buffer("mesh floor entries", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra job arguments"),
