@@ -1,0 +1,19 @@
+# J-WOOD-MEAT quick: wide world seed 1, six colonists placed at minute 2 (COLONIST-BODY's spawn),
+# colony_quick=wood_meat (a dev-placed store, a hunt designation on the grown frondgrazer nearest
+# the first colonist, a fell designation on the nearest woody stand; no grants), followed to
+# minute 32 (30 sim-min with colonists). Staged, so every boundary also checks the ledgers
+# (staged::Residuals, with the colony's books and the cross-layer equalities). Read the
+# wood_meat_quick: lines in the task's stderr; the end prints PASS/FAIL lines.
+kind = "command"
+name = "j-wood-meat-quick-wide"
+argv = ["{bin}", "0.54", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/j-wood-meat/config/desktop/terrarium-wide.toml", "seed=1", "threads=8", "colonists=/home/wrysk/wryskware/cubarium/.claude/worktrees/j-wood-meat/design/7_Research/j-wood-meat-quick-2026-10-21/colonists.toml", "colonists_out={out}/colonists.csv", "colony_quick=wood_meat", "run={out}/run", "check_min=3", "segment_min=16", "keep=1"]
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/j-wood-meat", commit = "b7dcceea0713c21e792fde17e53f1c019018dd67", name = "voxel_census" }
+threads = 8
+mem_gb = 8
+l3 = true
+hosts = ["desktop"]
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"
+liveness = { stall_min = 30, paths = ["run/status"] }
+est_h = 0.7
+timeout_h = 2
