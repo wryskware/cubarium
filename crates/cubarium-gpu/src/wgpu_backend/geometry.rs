@@ -475,6 +475,10 @@ impl Figures {
     pub fn voxels(&self) -> usize {
         self.models.len()
     }
+    /// RC-LIFE: the append-only model cells every slot shares, for the render core's pass.
+    pub(crate) fn models_buffer(&self) -> &wgpu::Buffer {
+        &self.buffers[0][0]
+    }
     pub fn atlas_stats(&self) -> FigureAtlasStats {
         self.stats
     }
@@ -719,6 +723,9 @@ pub struct Plants {
     stats: PlantStats,
     images: wgpu::BindGroup,
     data: Option<wgpu::BindGroup>,
+    /// FAR-512: the staging slot `data` binds (the render core's compute passes bind its
+    /// buffers in a group of their own).
+    data_slot: usize,
     vis_pipeline: wgpu::RenderPipeline,
     shade_pipeline: wgpu::RenderPipeline,
 }
@@ -837,6 +844,7 @@ impl Plants {
             stats: PlantStats::default(),
             images,
             data: None,
+            data_slot: 0,
             vis_pipeline,
             shade_pipeline,
         })
@@ -914,6 +922,7 @@ impl Plants {
             bytemuck::cast_slice(&self.drawn_tips),
         )?;
         self.data = Some(self.groups[slot].clone());
+        self.data_slot = slot;
         Ok(())
     }
     pub fn discarded(&mut self, slot: usize) {
@@ -949,6 +958,25 @@ impl Plants {
     }
     pub fn drawing(&self) -> bool {
         !self.drawn.cells.is_empty()
+    }
+    /// RC-LIFE: the last prepared slot's cells and tips, how many cells it draws, its layer
+    /// samples a pixel axis, the seconds since the list's epoch and a voxel's grow time.
+    /// FAR-512: the cells and tips buffers [`Self::core_inputs`]'s group binds.
+    pub(crate) fn core_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
+        self.data.as_ref()?;
+        let [cells, tips] = self.buffers.get(self.data_slot)?;
+        Some((cells, tips))
+    }
+
+    pub(crate) fn core_inputs(&self) -> Option<(&wgpu::BindGroup, u32, u32, f32, f32)> {
+        let n = self.drawn.cells.len().min(plants::MAX_PLANT_CELLS) as u32;
+        Some((
+            self.data.as_ref()?,
+            n,
+            self.aa,
+            (self.seconds - self.drawn.epoch) as f32,
+            self.motion.grow_s,
+        ))
     }
     fn push(&self, (s, rise, base): (u32, u32, i32), view_x: i32, cord_reach: f32) -> PlantPush {
         PlantPush {

@@ -176,7 +176,11 @@ yield_by_food.nectar = 0.95
 # 384-m2 floor), so a world starts settled (was 6).
 founding_count = 36
 # Bellwing crowding (BW-CYCLE), off by default (Wrysk 2026-10-16: eaters should hold numbers;
-# cycles are fine). A switch to hold bellwings steady in unrelated runs: uncomment all three.
+# cycles are fine). A switch to hold bellwings steady in unrelated runs: uncomment all three,
+# and turn the tree-guard colonies off (`[fauna.colony] found_per_host = false`). With the
+# colonies on (COLONY C2, the default) the code's background larval death is 0.3/h
+# (8.3e-5/s) and the colonies carry the rest; a colony-off run without crowding restores the
+# old 0.55/h with `larva.death_per_s = 1.5e-4`.
 # larva.crowd_per_m2 = 0.5
 # larva.death_per_s = 2.78e-5
 # larva.founding_emerge_per_h = 17.0
@@ -201,7 +205,7 @@ grooming.groom_seek_m = 4.0
 # SP-FLUSH: a short arm grab gives less visual warning than a whole-body lunge.
 hunter.strike_warning_scale = 0.065
 # SP-SHREDDER: small ground prey supplements fruit; the catch switch gates this table.
-hunter.prey = [true, false, true, false, false, false, true, false, false]
+hunter.prey = [true, false, true, false, false, false, true, false, false, false]
 # GUT-MASS-2 (Wrysk's decision A: seedporters eat shredders, adults included): sizes compare
 # as body / mass_scale, so the catch window, not a mass, covers a grown littershredder.
 hunter.prey_max_ratio = 1.25

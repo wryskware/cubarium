@@ -77,7 +77,7 @@ fn body(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, a
     let mass = f.config.founder(kind).core.birth_body;
     place(f, id, x, z, heading);
     drive(f, id, 0.0, false);
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.body = if adult { mass } else { 0.4 * mass };
     a.state = State::Cropping;
     a.speed_m_s = 0.0;
@@ -88,7 +88,7 @@ fn body(f: &mut Fauna, w: &World, kind: Founder, x: f64, z: f64, heading: f64, a
 fn hunter(f: &mut Fauna, w: &World, x: f64, z: f64) -> u64 {
     let id = body(f, w, VH, x, z, WEST, true);
     let cruise = f.config.manifest(VH).cruise_m_per_s;
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.speed_m_s = cruise;
     a.still_ticks = 0;
     a.state = State::Walking;
@@ -97,22 +97,24 @@ fn hunter(f: &mut Fauna, w: &World, x: f64, z: f64) -> u64 {
 
 fn sense(f: &mut Fauna, w: &World) {
     f.tick += 1;
-    crate::perception::sense_pass(f, &w.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(f, &w.view(), false, 1.0, 1);
 }
 
 fn respond(f: &mut Fauna, w: &World, flora: &Flora, id: u64) -> Actions {
-    let i = f.animals.iter().position(|a| a.id == id).expect("alive");
-    crate::perception::refresh(
-        f,
-        i,
-        &w.view(),
-        &flora.view(),
-        None,
-        crate::perception::Want {
-            tremor: true,
-            ..Default::default()
-        },
-    );
+    let i = f.animals().iter().position(|a| a.id == id).expect("alive");
+    f.lane(|cx| {
+        crate::perception::refresh(
+            cx,
+            i,
+            &w.view(),
+            &flora.view(),
+            None,
+            crate::perception::Want {
+                tremor: true,
+                ..Default::default()
+            },
+        )
+    });
     crate::vigil::respond(f, i, &w.view(), &flora.view(), CROP).unwrap_or(CROP)
 }
 
@@ -123,9 +125,11 @@ fn vigil(f: &Fauna, id: u64) -> Vigil {
 fn hunker(f: &mut Fauna, id: u64) {
     animal_mut(f, id).hunkered = true;
     let now = f.tick;
-    let v = &mut f.percepts.entry(id).or_default().vigil;
-    v.hunkered = true;
-    v.hunker_close = now;
+    f.side_mut(|s| {
+        let v = &mut s.percepts.entry(id).or_default().vigil;
+        v.hunkered = true;
+        v.hunker_close = now;
+    });
 }
 
 fn ring(w: &World) -> f64 {
@@ -397,9 +401,9 @@ fn shelter_requires_a_closed_adult_at_the_juveniles_height() {
     assert_exposed(&f);
     animal_mut(&mut f, adult).site.y = prey.site.y;
     let open_until = f.tick + 10;
-    f.percepts.entry(adult).or_default().vigil.opened_until = open_until;
+    f.side_mut(|s| { s.percepts.entry(adult).or_default().vigil.opened_until = open_until; });
     assert_exposed(&f);
-    f.percepts.entry(adult).or_default().vigil.opened_until = 0;
+    f.side_mut(|s| { s.percepts.entry(adult).or_default().vigil.opened_until = 0; });
     let soft_body = 0.5 * f.config.founder(GRAZER).core.birth_body;
     animal_mut(&mut f, adult).body = soft_body;
     assert_exposed(&f);
@@ -495,7 +499,7 @@ fn a_herd_unhunkers_after_the_pack_leaves_and_does_not_hold_a_lost_flight_foreve
         assert!(animal(&f, id).hunkered);
     }
     for id in pack {
-        f.animals.retain(|a| a.id != id);
+        f.lane(|cx| cx.animals.retain(|a| a.id != id));
     }
     let c = f.config.founder(GRAZER);
     let horizon = cubarium_voxel::ticks_at_least_one(c.hunker.calm_s + c.vigilance.lost_calm_s)
@@ -536,7 +540,7 @@ fn an_alarm_beside_kin_still_runs_along_the_runners_escape_heading() {
     let speed = f.config.manifest(GRAZER).cruise_m_per_s;
     animal_mut(&mut f, runner).speed_m_s = speed;
     animal_mut(&mut f, runner).still_ticks = 0;
-    f.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2;
+    f.side_mut(|s| { s.percepts.entry(runner).or_default().vigil.bolt_until = u64::MAX / 2; });
     sense(&mut f, &w);
     let act = respond(&mut f, &w, &flora, listener);
     let v = vigil(&f, listener);
@@ -562,7 +566,7 @@ fn a_herd_flight_ends_after_the_pack_goes_unseen_for_its_lost_calm() {
         assert!(vigil(&f, id).fleeing, "fixture: the herd starts a flight");
     }
     for id in pack {
-        f.animals.retain(|a| a.id != id);
+        f.lane(|cx| cx.animals.retain(|a| a.id != id));
     }
     let vg = f.config.founder(GRAZER).vigilance;
     let horizon = cubarium_voxel::ticks_at_least_one(vg.lost_calm_s + vg.calm_s)
@@ -611,7 +615,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     }
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -623,7 +627,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     animal_mut(&mut f, pack[0]).eating = true;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -637,7 +641,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;
@@ -674,7 +678,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
             3.0 + 0.25 * theta.cos(),
             LANE_Z + 0.25 * theta.sin(),
         );
-        let a = animal_mut(&mut f, id);
+        let mut a = animal_mut(&mut f, id);
         a.eating = true;
         a.emergency = false;
         a.pack = Some(crate::PackMember {
@@ -684,10 +688,11 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         });
         members.push(id);
     }
+    let den = animal(&f, grazer).site;
     f.packs.push(crate::PackRecord {
         id: pack_id,
         lineage: VH,
-        den: animal(&f, grazer).site,
+        den,
         breeder: Some(members[0]),
         den_choice: None,
         last_litter_tick: None,
@@ -709,14 +714,14 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
     let aim = |f: &mut Fauna, target: Option<u64>| {
         f.pack_mut(pack_id).unwrap().target = target;
         for &id in &members {
-            f.hounds.entry(id).or_default().target = target;
+            f.side_mut(|s| { s.hounds.entry(id).or_default().target = target; });
         }
     };
     for target in [None, Some(other_prey)] {
         aim(&mut f, target);
         for _ in 0..bound {
             f.tick += 1;
-            crate::vigil::pry(&mut f, ring(&w));
+            f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         }
         assert_eq!(
             vigil(&f, grazer).pry,
@@ -737,7 +742,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        crate::vigil::pry(&mut f, ring(&w));
+        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;

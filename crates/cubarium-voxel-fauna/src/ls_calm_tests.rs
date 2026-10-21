@@ -18,7 +18,7 @@ const FG: Founder = Founder::Browser;
 /// Whether body `me` reads threat `id` in its record now as pressing.
 fn pressing_of(f: &Fauna, me: u64, id: u64) -> bool {
     let a = animal(f, me);
-    let p = f.percepts.get(&me).expect("a record");
+    let p = f.side().percepts.get(&me).expect("a record");
     crate::vigil::threat_readout(&f.config, &a, p, f.tick, RING, VOXEL_M)
         .into_iter()
         .find(|t| t.0 == id)
@@ -26,13 +26,13 @@ fn pressing_of(f: &Fauna, me: u64, id: u64) -> bool {
         .2
 }
 
-/// Body `me`'s track of body `id`.
-fn track_mut(f: &mut Fauna, me: u64, id: u64) -> &mut Track {
-    f.percepts.get_mut(&me).expect("a record").tracks.iter_mut().find(|t| t.known && t.id == id).expect("a track of it")
+/// Body `me`'s track of body `id`, edited by `edit` (ECS-S8b: a side write, in a lane).
+fn with_track(f: &mut Fauna, me: u64, id: u64, edit: impl FnOnce(&mut Track)) {
+    f.side_mut(|s| edit(s.percepts.get_mut(&me).expect("a record").tracks.iter_mut().find(|t| t.known && t.id == id).expect("a track of it")));
 }
 
 fn kicked(f: &Fauna, me: u64) -> bool {
-    f.ls_teach.get(&me).is_some_and(|t| t.kick)
+    f.side().ls_teach.get(&me).is_some_and(|t| t.kick)
 }
 
 fn pos(f: &Fauna, id: u64) -> (f64, f64) {
@@ -69,7 +69,7 @@ fn resting_in_reach(seed: u64, pose: u8, heading: f64, contact: bool, calf: bool
     let dd = d(&f);
     assert!(ahead <= dd.guard_m && ahead < dd.keep_m, "the premise: kick reach lies inside guard_m and keep_m");
     if contact {
-        f.config.predation.still_threat_near_m = ahead + 0.25;
+        f.config_mut().predation.still_threat_near_m = ahead + 0.25;
     }
     place(&mut f, vh, 20.0 + ahead, MID_Z, heading);
     let mut bodies = vec![(vh, class::THREAT, false)];
@@ -78,7 +78,7 @@ fn resting_in_reach(seed: u64, pose: u8, heading: f64, contact: bool, calf: bool
         bodies.push((c, class::KIN, false));
     }
     sees(&mut f, adult, &bodies);
-    track_mut(&mut f, adult, vh).posture = pose;
+    with_track(&mut f, adult, vh, |t| t.posture = pose);
     let act = decide(&mut f, &w, adult);
     let at = act.is_some_and(|act| heads_toward(&f, adult, act, pos(&f, vh)));
     (held(&f, adult), kicked(&f, adult), animal(&f, adult).kick.phase, act, at)
@@ -126,18 +126,18 @@ fn ls_calm_a_resting_asleep_or_dozing_hound_in_kick_reach_is_moved_off_never_gua
 fn ls_calm_fear2_contact_no_longer_presses_a_loftstrider_but_still_presses_a_frondgrazer() {
     for heading in [EAST, WEST] {
         let (w, mut f) = world(260);
-        f.config.predation.still_threat_near_m = 2.0;
+        f.config_mut().predation.still_threat_near_m = 2.0;
         let near = f.config.predation.still_threat_near_m;
         let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
         let fg = body_of(&mut f, &w, FG, 20.0, MID_Z + 10.0, EAST);
         let vh = hound(&mut f, &w, 20.0 + 0.5 * near, MID_Z, heading);
         sees(&mut f, ls, &[(vh, class::THREAT, false)]);
-        track_mut(&mut f, ls, vh).posture = posture::REST;
+        with_track(&mut f, ls, vh, |t| t.posture = posture::REST);
         assert!(!pressing_of(&f, ls, vh), "heading {heading:.2}: a resting hound in contact does not press a loftstrider");
         // The frondgrazer with the same hound the same distance off.
         let vh2 = hound(&mut f, &w, 20.0 + 0.5 * near, MID_Z + 10.0, heading);
         sees(&mut f, fg, &[(vh2, class::THREAT, false)]);
-        track_mut(&mut f, fg, vh2).posture = posture::REST;
+        with_track(&mut f, fg, vh2, |t| t.posture = posture::REST);
         assert!(pressing_of(&f, fg, vh2), "heading {heading:.2}: FEAR-2 still makes it press a frondgrazer");
     }
 }
@@ -150,7 +150,7 @@ fn ls_calm_fear2_contact_no_longer_presses_a_loftstrider_but_still_presses_a_fro
 #[test]
 fn ls_calm_a_hound_walking_off_presses_at_no_distance_and_one_walking_at_a_kin_presses() {
     let (w, mut f) = world(270);
-    f.config.predation.still_threat_near_m = 2.0;
+    f.config_mut().predation.still_threat_near_m = 2.0;
     let near = f.config.predation.still_threat_near_m;
     let dd = d(&f);
     let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
@@ -198,7 +198,7 @@ struct Keep {
 fn keep_case(seed: u64, keep: Option<f64>, dist: f64, walking: bool, kin_dz: Option<f64>) -> Keep {
     let (w, mut f) = world(seed);
     if let Some(k) = keep {
-        f.config.founders[LS.index()].defence.keep_m = k;
+        f.config_mut().founders[LS.index()].defence.keep_m = k;
     }
     let adult = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
     let vh = hound(&mut f, &w, 20.0 - dist, MID_Z, WEST);
@@ -210,7 +210,7 @@ fn keep_case(seed: u64, keep: Option<f64>, dist: f64, walking: bool, kin_dz: Opt
     });
     sees(&mut f, adult, &bodies);
     if !walking {
-        track_mut(&mut f, adult, vh).posture = posture::REST;
+        with_track(&mut f, adult, vh, |t| t.posture = posture::REST);
     }
     assert!(!pressing_of(&f, adult, vh), "the premise: the hound is not hunting (walking {walking})");
     let act = decide(&mut f, &w, adult);
@@ -219,7 +219,7 @@ fn keep_case(seed: u64, keep: Option<f64>, dist: f64, walking: bool, kin_dz: Opt
         act,
         away: act.is_some_and(|a| a.forward > 0.0 && bearing_off(&f, adult, pos(&f, vh)).abs() > std::f64::consts::FRAC_PI_2),
         at_kin: kin.map(|k| act.is_some_and(|a| heads_toward(&f, adult, a, pos(&f, k)))),
-        on_hound: f.ls_teach.get(&adult).and_then(|t| t.subject.body()) == Some(vh),
+        on_hound: f.side().ls_teach.get(&adult).and_then(|t| t.subject.body()) == Some(vh),
     }
 }
 
@@ -265,7 +265,7 @@ fn ls_calm_a_calf_goes_to_its_adults_from_a_non_hunting_hound_within_keep_m() {
         let vh = hound(&mut f, &w, 20.0 - 0.5 * keep, MID_Z, WEST);
         sees(&mut f, calf, &[(vh, class::THREAT, walking), (adult, class::KIN, false)]);
         if !walking {
-            track_mut(&mut f, calf, vh).posture = posture::REST;
+            with_track(&mut f, calf, vh, |t| t.posture = posture::REST);
         }
         assert!(!pressing_of(&f, calf, vh), "the premise: the hound is not hunting (walking {walking})");
         decide(&mut f, &w, calf);
@@ -290,13 +290,13 @@ fn ls_calm_no_move_off_from_a_non_hunting_hound_beyond_keep_m_or_with_keep_m_zer
         assert_ne!(intent, Some("guard"), "walking {walking}: keep_m 0: no guard");
         // A calf, keep_m 0.
         let (w, mut f) = world(303);
-        f.config.founders[LS.index()].defence.keep_m = 0.0;
+        f.config_mut().founders[LS.index()].defence.keep_m = 0.0;
         let calf = strider(&mut f, &w, true, 20.0, MID_Z, EAST);
         let adult = strider(&mut f, &w, false, 22.0, MID_Z + 1.0, WEST);
         let vh = hound(&mut f, &w, 20.0 - 0.5 * dd.keep_m, MID_Z, WEST);
         sees(&mut f, calf, &[(vh, class::THREAT, walking), (adult, class::KIN, false)]);
         if !walking {
-            track_mut(&mut f, calf, vh).posture = posture::REST;
+            with_track(&mut f, calf, vh, |t| t.posture = posture::REST);
         }
         decide(&mut f, &w, calf);
         assert_ne!(held(&f, calf), Some("go_to_adults"), "walking {walking}: keep_m 0: the calf stays");
@@ -346,8 +346,8 @@ fn ls_calm_a_hound_closing_on_a_calf_is_met_with_go_to_calf_guard_and_kick() {
 #[test]
 fn ls_calm_read_hunt_off_restores_the_old_threat_rule() {
     let (w, mut f) = world(320);
-    f.config.founders[LS.index()].vigilance.read_hunt = false;
-    f.config.predation.still_threat_near_m = 2.0;
+    f.config_mut().founders[LS.index()].vigilance.read_hunt = false;
+    f.config_mut().predation.still_threat_near_m = 2.0;
     let near = f.config.predation.still_threat_near_m;
     let dd = d(&f);
     let ls = strider(&mut f, &w, false, 20.0, MID_Z, EAST);
@@ -362,16 +362,16 @@ fn ls_calm_read_hunt_off_restores_the_old_threat_rule() {
     for heading in [EAST, WEST] {
         place(&mut f, vh, 20.0 + 0.5 * near, MID_Z, heading);
         sees(&mut f, ls, &[(vh, class::THREAT, false)]);
-        track_mut(&mut f, ls, vh).posture = posture::REST;
+        with_track(&mut f, ls, vh, |t| t.posture = posture::REST);
         assert!(pressing_of(&f, ls, vh), "FEAR-2: still and resting in contact, heading {heading:.2}: pressing");
         place(&mut f, vh, 20.0 + near + 1.0, MID_Z, heading);
         sees(&mut f, ls, &[(vh, class::THREAT, false)]);
-        track_mut(&mut f, ls, vh).posture = posture::REST;
+        with_track(&mut f, ls, vh, |t| t.posture = posture::REST);
         assert!(!pressing_of(&f, ls, vh), "still beyond contact, heading {heading:.2}: not pressing");
     }
     // The defence on the old rule: a hound walking off in reach is guarded.
     let (w, mut f, adult, vh) = kick_scene(321, 0.0);
-    f.config.founders[LS.index()].vigilance.read_hunt = false;
+    f.config_mut().founders[LS.index()].vigilance.read_hunt = false;
     let ahead = in_reach(&f, adult, vh);
     place(&mut f, vh, 20.0 + ahead, MID_Z, EAST);
     sees(&mut f, adult, &[(vh, class::THREAT, true)]);
@@ -392,9 +392,10 @@ fn ls_calm_a_heard_only_or_felt_only_hound_still_presses() {
     for mode in [HEARING, TREMOR] {
         for moving in [false, true] {
             sees(&mut f, ls, &[(vh, class::THREAT, moving)]);
-            let t = track_mut(&mut f, ls, vh);
-            t.modes = mode;
-            t.posture = posture::REST;
+            with_track(&mut f, ls, vh, |t| {
+                t.modes = mode;
+                t.posture = posture::REST;
+            });
             assert!(pressing_of(&f, ls, vh), "mode {mode}, moving {moving}: pressing");
         }
     }
@@ -452,28 +453,29 @@ fn kick_booked(seed: u64, memory: &str) -> (u64, u64) {
     let mut flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
     let set = |f: &mut Fauna| match memory {
         "target" => {
-            f.hounds.insert(vh, crate::Hound { target: Some(adult), ..Default::default() });
+            f.side_mut(|s| { s.hounds.insert(vh, crate::Hound { target: Some(adult), ..Default::default() }); });
         }
         "gave_up" => {
-            f.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: f.tick, ..Default::default() });
+            let now = f.tick;
+            f.side_mut(|s| { s.hounds.insert(vh, crate::Hound { target: None, gave_up_tick: now, ..Default::default() }); });
         }
         "none" => {
-            f.hounds.remove(&vh);
+            f.side_mut(|s| { s.hounds.remove(&vh); });
         }
         "strike" => {
-            f.hounds.remove(&vh);
+            f.side_mut(|s| { s.hounds.remove(&vh); });
             animal_mut(f, vh).strike = Some(crate::Strike { phase: crate::StrikePhase::Windup, ticks_left: u32::MAX / 2, prey: adult, from_x: 20.0 + ahead, from_z: MID_Z, lure: false });
         }
         _ => unreachable!(),
     };
     let i = index(&f, adult);
-    crate::kick::request(&mut f, i, vh, Source::Aimed).expect("ready");
+    f.lane(|cx| crate::kick::request(cx, i, vh, Source::Aimed)).expect("ready");
     let windup = (k.windup_s / crate::DT).round() as usize;
     for _ in 0..windup {
         set(&mut f);
         f.step(&w, &mut flora);
     }
-    let hunting_after = f.hounds.get(&vh).is_some_and(|h| h.target.is_some()) || f.animals.iter().find(|a| a.id == vh).is_some_and(|a| a.strike.is_some());
+    let hunting_after = f.side().hounds.get(&vh).is_some_and(|h| h.target.is_some()) || f.animals().iter().find(|a| a.id == vh).is_some_and(|a| a.strike.is_some());
     assert_eq!(hunting_after, matches!(memory, "target" | "strike"), "the premise ({memory}): the hound's hunt state held through the landing");
     (f.ledger.kicks_landed_by_founder[LS.index()], f.ledger.kicks_at_hunters_by_founder[LS.index()])
 }

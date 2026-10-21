@@ -407,14 +407,16 @@ fn json_edits_hold_and_set_down_by_token_and_a_save_keeps_the_held_at_its_lift_s
 fn every_lineage_places_where_it_can_live() {
     let (world, mut flora, mut fauna) = layers();
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    for (k, f) in Founder::ALL.into_iter().enumerate() {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`);
+    // the editor places it on a host (COLONY C3, `Edit::place_colony`), not in this sweep.
+    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
         let at = if f == Founder::RippleSnail { At::Column { x: 43, z: 13 } } else { At::Column { x: 26 + 4 * k as i64, z: 24 } };
         let placed = e.place_animal(f, at, adult());
         assert!(placed.is_ok(), "{}: {placed:?}", f.name());
     }
     let eggs = e.place_animal(Founder::Lanternjaw, At::Column { x: 4, z: 4 }, BodySpec { stage: BodyStage::Egg, ..adult() });
     assert!(matches!(eggs, Ok(Placed::Eggs { eggs: 1, .. })), "{eggs:?}");
-    assert_eq!(fauna.view().animals.len(), Founder::COUNT);
+    assert_eq!(fauna.view().animals.len(), Founder::COUNT - 1, "every lineage but the colony");
     closes(&flora, &fauna);
 }
 
@@ -481,4 +483,41 @@ fn calve_entries_with_shares_give_each_mother_one_age() {
     }
     let bad = Scenario::from_toml("[[calve]]\nlineage = \"loftstrider\"\nshare = [2, 2]\n").unwrap();
     assert_eq!(bad.apply(&mut Edit::new(&world, &mut flora, &mut fauna)).refused.len(), 1);
+}
+
+/// **COLONY C6: the editor places a tree-guard colony on the host nearest the point** (a
+/// crowned vaulttree here), anchored to it at `world_found_workers` with its lineage's
+/// controller; a second colony is refused at a guarded host, and so is one with no host near;
+/// both layers' books close and the colony never moves.
+#[test]
+fn a_placed_colony_is_anchored_to_the_nearest_unguarded_host() {
+    let (world, mut flora, mut fauna) = layers();
+    crate::habitat::install_heuristics(&mut fauna);
+    let wood = flora.config().species(Species::Vaulttree).wood_max;
+    assert!(flora.apply(&world, cubarium_voxel_flora::Command::Seed { x: 30, z: 20, species: Species::Vaulttree, wood }), "fixture: a vaulttree");
+    let tree = flora.view().stand_at(Site { x: 30, y: 2, z: 20 }).map(|s| s.id).expect("the tree");
+    {
+        let fv = flora.view();
+        assert!(cubarium_voxel_fauna::larva::stand_hosts(&fv, fv.stand_at(Site { x: 30, y: 2, z: 20 }).expect("tree")), "fixture: a crowned host");
+    }
+    let mut e = Edit::new(&world, &mut flora, &mut fauna);
+    let id = body_id(e.place_animal(Founder::Colony, At::Column { x: 31, z: 21 }, adult()).expect("a colony on the tree"));
+    let again = e.place_animal(Founder::Colony, At::Column { x: 30, z: 20 }, adult());
+    assert!(again.is_err(), "a guarded host takes no second colony: {again:?}");
+    let far = e.place_animal(Founder::Colony, At::Column { x: 4, z: 28 }, adult());
+    assert!(far.is_err(), "no host near: {far:?}");
+    let a = *fauna.view().animal(id).expect("placed");
+    assert_eq!(a.founder, Some(Founder::Colony));
+    assert_eq!(a.anchor.map(|x| x.host), Some(cubarium_voxel_fauna::larva::LarvaHost::Stand(tree)), "anchored to the tree");
+    let t = fauna.config().colony;
+    assert!((a.body - t.world_found_workers * t.worker_organic).abs() <= 1e-12, "placed grown at world_found_workers");
+    assert_eq!(fauna.view().animals.len(), 1, "one body, the refusals changed nothing");
+    closes(&flora, &fauna);
+    let before = (a.site, a.pose);
+    for _ in 0..50 {
+        fauna.step(&world, &mut flora);
+    }
+    let b = *fauna.view().animal(id).expect("alive");
+    assert_eq!((b.site, b.pose), before, "it never moves");
+    closes(&flora, &fauna);
 }

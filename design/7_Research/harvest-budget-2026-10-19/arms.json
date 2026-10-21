@@ -1,0 +1,128 @@
+{
+ "h0": 363,
+ "h1": 408,
+ "h2": 438,
+ "light": 0.25,
+ "arms": [
+  {
+   "arm": "control-s1",
+   "path": "control",
+   "rate": 0,
+   "seed": 1
+  },
+  {
+   "arm": "fruit-3-s1",
+   "path": "fruit",
+   "rate": 3,
+   "seed": 1
+  },
+  {
+   "arm": "fruit-9-s1",
+   "path": "fruit",
+   "rate": 9,
+   "seed": 1
+  },
+  {
+   "arm": "fruit-20-s1",
+   "path": "fruit",
+   "rate": 20,
+   "seed": 1
+  },
+  {
+   "arm": "fell-2-s1",
+   "path": "fell",
+   "rate": 2,
+   "seed": 1
+  },
+  {
+   "arm": "fell-6-s1",
+   "path": "fell",
+   "rate": 6,
+   "seed": 1
+  },
+  {
+   "arm": "fell-15-s1",
+   "path": "fell",
+   "rate": 15,
+   "seed": 1
+  },
+  {
+   "arm": "hunt-1-s1",
+   "path": "hunt",
+   "rate": 1,
+   "seed": 1
+  },
+  {
+   "arm": "hunt-4-s1",
+   "path": "hunt",
+   "rate": 4,
+   "seed": 1
+  },
+  {
+   "arm": "hunt-10-s1",
+   "path": "hunt",
+   "rate": 10,
+   "seed": 1
+  },
+  {
+   "arm": "control-s3",
+   "path": "control",
+   "rate": 0,
+   "seed": 3
+  },
+  {
+   "arm": "fruit-3-s3",
+   "path": "fruit",
+   "rate": 3,
+   "seed": 3
+  },
+  {
+   "arm": "fruit-9-s3",
+   "path": "fruit",
+   "rate": 9,
+   "seed": 3
+  },
+  {
+   "arm": "fruit-20-s3",
+   "path": "fruit",
+   "rate": 20,
+   "seed": 3
+  },
+  {
+   "arm": "fell-2-s3",
+   "path": "fell",
+   "rate": 2,
+   "seed": 3
+  },
+  {
+   "arm": "fell-6-s3",
+   "path": "fell",
+   "rate": 6,
+   "seed": 3
+  },
+  {
+   "arm": "fell-15-s3",
+   "path": "fell",
+   "rate": 15,
+   "seed": 3
+  },
+  {
+   "arm": "hunt-1-s3",
+   "path": "hunt",
+   "rate": 1,
+   "seed": 3
+  },
+  {
+   "arm": "hunt-4-s3",
+   "path": "hunt",
+   "rate": 4,
+   "seed": 3
+  },
+  {
+   "arm": "hunt-10-s3",
+   "path": "hunt",
+   "rate": 10,
+   "seed": 3
+  }
+ ]
+}

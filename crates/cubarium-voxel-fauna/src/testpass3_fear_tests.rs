@@ -73,7 +73,7 @@ fn ring(w: &World) -> f64 {
 #[test]
 fn facing_boundary_is_a_threat_on_both_sides_of_heading() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     for sign in [-1.0, 1.0] {
         let mut t = track(&a);
         t.heading = sign * FRAC_PI_2;
@@ -92,8 +92,8 @@ fn facing_boundary_is_a_threat_on_both_sides_of_heading() {
 #[test]
 fn facing_reads_short_bearing_across_the_ring_seam() {
     let (w, _, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.calm_facing_deg = 45.0;
-    let mut a = f.animals[0];
+    f.config_mut().founders[SP.index()].vigilance.calm_facing_deg = 45.0;
+    let mut a = f.animals()[0];
     a.pose.x = 0.1;
     let mut t = track(&a);
     t.x = ring(&w) - 2.0;
@@ -107,7 +107,7 @@ fn facing_reads_short_bearing_across_the_ring_seam() {
 #[test]
 fn hearing_tremor_and_movement_override_sleeping_posture() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     for modes in [SIGHT | HEARING, SIGHT | TREMOR, HEARING, TREMOR] {
         let mut t = track(&a);
         t.posture = posture::ASLEEP;
@@ -123,7 +123,7 @@ fn hearing_tremor_and_movement_override_sleeping_posture() {
 #[test]
 fn contact_boundary_overrides_facing_away_but_not_sleep() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut t = track(&a);
     t.z = a.pose.z - f.config.predation.still_threat_near_m;
     assert!(!calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
@@ -137,8 +137,8 @@ fn contact_boundary_overrides_facing_away_but_not_sleep() {
 #[test]
 fn watch_off_restores_unwatched_contact_threat() {
     let (w, _, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.watch_calm = false;
-    let a = f.animals[0];
+    f.config_mut().founders[SP.index()].vigilance.watch_calm = false;
+    let a = f.animals()[0];
     let mut t = track(&a);
     t.posture = posture::ASLEEP;
     t.z = a.pose.z - f.config.predation.still_threat_near_m;
@@ -149,7 +149,7 @@ fn watch_off_restores_unwatched_contact_threat() {
 #[test]
 fn calm_margin_boundary_uses_height_and_walks_without_food() {
     let (w, _, f) = fixture();
-    let mut a = f.animals[0];
+    let mut a = f.animals()[0];
     a.pose.heading_rad = -FRAC_PI_2;
     let margin = vg(&f).calm_margin_m;
     let t = Threat {
@@ -191,7 +191,7 @@ fn calm_margin_boundary_uses_height_and_walks_without_food() {
 #[test]
 fn refused_calm_walk_stops_at_replan_boundary() {
     let (w, _, mut f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let t = Threat {
         gait: 0.0,
         d: 1.0,
@@ -204,9 +204,9 @@ fn refused_calm_walk_stops_at_replan_boundary() {
         pressing: false,
     };
     let limit = cubarium_voxel::ticks_at_least_one(f.config.teachers.press_replan_s);
-    f.pressed.insert(a.id, limit - 1);
+    f.side_mut(|s| { s.pressed.insert(a.id, limit - 1); });
     assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_some());
-    f.pressed.insert(a.id, limit);
+    f.side_mut(|s| { s.pressed.insert(a.id, limit); });
     assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_none());
 }
 
@@ -224,7 +224,7 @@ fn fleeing(a: &Animal) -> Vigil {
 #[test]
 fn lost_hunter_timer_ends_exactly_at_its_boundary() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut v = fleeing(&a);
     let due = v.close_tick + ticks(vg(&f).lost_calm_s);
     flight(&mut v, &vg(&f), &a, &[], 1, due - 1, ring(&w));
@@ -236,7 +236,7 @@ fn lost_hunter_timer_ends_exactly_at_its_boundary() {
 #[test]
 fn lost_hunter_release_obeys_the_longer_calm() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut rule = vg(&f);
     rule.calm_s = 9.0 * DT;
     let mut v = fleeing(&a);
@@ -257,7 +257,7 @@ fn lost_hunter_release_obeys_the_longer_calm() {
 #[test]
 fn a_reappearing_hunter_restarts_the_lost_clock() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut v = fleeing(&a);
     let t = Threat {
         gait: 0.0,
@@ -289,7 +289,7 @@ fn a_reappearing_hunter_restarts_the_lost_clock() {
 #[test]
 fn zero_lost_calm_preserves_unseen_flight_hold() {
     let (w, _, f) = fixture();
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let mut rule = vg(&f);
     rule.lost_calm_s = 0.0;
     let mut v = fleeing(&a);
@@ -308,15 +308,15 @@ fn zero_lost_calm_preserves_unseen_flight_hold() {
 #[test]
 fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
     let (w, flora, mut f) = fixture();
-    f.animals[0].mobility.mode = MobilityMode::Perched;
-    f.animals[0].pose.y_m += crate::step::refuge_height_m(&f.config) + V;
-    let mut t = track(&f.animals[0]);
+    f.body_mut(f.animals()[0].id).mobility.mode = MobilityMode::Perched;
+    f.body_mut(f.animals()[0].id).pose.y_m += crate::step::refuge_height_m(&f.config) + V;
+    let mut t = track(&f.animals()[0]);
     t.y_m -= crate::step::refuge_height_m(&f.config) + V;
     t.posture = posture::ACTIVE;
-    t.z = f.animals[0].pose.z - vg(&f).flee_start_m;
+    t.z = f.animals()[0].pose.z - vg(&f).flee_start_m;
     t.tick = 10;
-    let id = f.animals[0].id;
-    f.percepts.insert(id, record(t));
+    let id = f.animals()[0].id;
+    f.side_mut(|s| { s.percepts.insert(id, record(t)); });
     f.tick = 10;
     let held = Actions {
         forward: 1.0,
@@ -329,13 +329,13 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
         (act.forward, act.turn, act.feed),
         (0.0, held.turn, held.feed)
     );
-    assert!(f.percepts[&id].vigil.refuge && !f.percepts[&id].vigil.fleeing);
-    t.z = f.animals[0].pose.z - vg(&f).flee_stop_m;
+    assert!(f.side().percepts[&id].vigil.refuge && !f.side().percepts[&id].vigil.fleeing);
+    t.z = f.animals()[0].pose.z - vg(&f).flee_stop_m;
     t.tick = 11;
-    f.percepts.get_mut(&id).unwrap().tracks[0] = t;
+    f.side_mut(|s| { s.percepts.get_mut(&id).unwrap().tracks[0] = t; });
     f.tick = 11;
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
-    f.percepts.get_mut(&id).unwrap().n = 0;
+    f.side_mut(|s| { s.percepts.get_mut(&id).unwrap().n = 0; });
     f.tick = 11 + ticks(vg(&f).lost_calm_s) - 1;
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
     f.tick += 1;
@@ -345,14 +345,14 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
 #[test]
 fn zero_lost_calm_preserves_unseen_refuge_hold() {
     let (w, flora, mut f) = fixture();
-    f.config.founders[SP.index()].vigilance.lost_calm_s = 0.0;
-    f.animals[0].mobility.mode = MobilityMode::Perched;
-    f.animals[0].pose.y_m += crate::step::refuge_height_m(&f.config) + V;
-    let id = f.animals[0].id;
+    f.config_mut().founders[SP.index()].vigilance.lost_calm_s = 0.0;
+    f.body_mut(f.animals()[0].id).mobility.mode = MobilityMode::Perched;
+    f.body_mut(f.animals()[0].id).pose.y_m += crate::step::refuge_height_m(&f.config) + V;
+    let id = f.animals()[0].id;
     let mut p = Percept::default();
     p.vigil.refuge = true;
     p.vigil.close_tick = 10;
-    f.percepts.insert(id, p);
+    f.side_mut(|s| { s.percepts.insert(id, p); });
     f.tick = 10 + 10 * ticks(vg(&f).calm_s);
     let got = arboreal(
         &mut f,
@@ -366,10 +366,10 @@ fn zero_lost_calm_preserves_unseen_refuge_hold() {
         got.is_some(),
         "zero lost-calm should hold: now={}, close_tick={}, response={got:?}, refuge={}",
         f.tick,
-        f.percepts[&id].vigil.close_tick,
-        f.percepts[&id].vigil.refuge
+        f.side().percepts[&id].vigil.close_tick,
+        f.side().percepts[&id].vigil.refuge
     );
-    assert!(f.percepts[&id].vigil.refuge);
+    assert!(f.side().percepts[&id].vigil.refuge);
 }
 
 #[test]
@@ -377,29 +377,29 @@ fn held_young_hunter_reads_still_only_after_configured_ticks() {
     let (w, _, mut f) = fixture();
     let i = introduce(&mut f, &w, Founder::Chorister, 20, 6);
     let limit = f.config.predation.still_after_ticks();
-    f.animals[i].state = State::Walking;
-    f.animals[i].speed_m_s = 0.0;
-    f.animals[i].still_ticks = limit - 1;
-    assert_eq!(posture_of(&f.config, &f.animals[i]), posture::ACTIVE);
-    f.animals[i].still_ticks = limit;
-    assert_eq!(posture_of(&f.config, &f.animals[i]), posture::REST);
-    f.animals[i].state = State::Cropping;
-    assert_eq!(posture_of(&f.config, &f.animals[i]), posture::ACTIVE);
+    f.body_mut(f.animals()[i].id).state = State::Walking;
+    f.body_mut(f.animals()[i].id).speed_m_s = 0.0;
+    f.body_mut(f.animals()[i].id).still_ticks = limit - 1;
+    assert_eq!(posture_of(&f.config, &f.animals()[i]), posture::ACTIVE);
+    f.body_mut(f.animals()[i].id).still_ticks = limit;
+    assert_eq!(posture_of(&f.config, &f.animals()[i]), posture::REST);
+    f.body_mut(f.animals()[i].id).state = State::Cropping;
+    assert_eq!(posture_of(&f.config, &f.animals()[i]), posture::ACTIVE);
 }
 
 #[test]
 fn reaching_a_perch_ends_flight_and_a_waking_facing_hunter_holds_refuge() {
     let (w, flora, mut f) = fixture();
-    f.animals[0].mobility.mode = MobilityMode::Perched;
-    f.animals[0].pose.y_m += crate::step::refuge_height_m(&f.config) + V;
-    let a = f.animals[0];
+    f.body_mut(f.animals()[0].id).mobility.mode = MobilityMode::Perched;
+    f.body_mut(f.animals()[0].id).pose.y_m += crate::step::refuge_height_m(&f.config) + V;
+    let a = f.animals()[0];
     let mut t = track(&a);
     t.y_m -= crate::step::refuge_height_m(&f.config) + V;
     t.posture = posture::ASLEEP;
     t.tick = 10;
     let mut p = record(t);
     p.vigil = fleeing(&a);
-    f.percepts.insert(a.id, p);
+    f.side_mut(|s| { s.percepts.insert(a.id, p); });
     f.tick = 10;
     let held = Actions {
         forward: 1.0,
@@ -407,15 +407,15 @@ fn reaching_a_perch_ends_flight_and_a_waking_facing_hunter_holds_refuge() {
         feed: 1.0,
     };
     assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_none());
-    assert!(!f.percepts[&a.id].vigil.fleeing && !f.percepts[&a.id].vigil.refuge);
+    assert!(!f.side().percepts[&a.id].vigil.fleeing && !f.side().percepts[&a.id].vigil.refuge);
     t.posture = posture::REST;
     t.heading = 0.0; // still but facing the prey from the north
     t.tick = 11;
     f.tick = 11;
-    f.percepts.get_mut(&a.id).unwrap().tracks[0] = t;
+    f.side_mut(|s| { s.percepts.get_mut(&a.id).unwrap().tracks[0] = t; });
     let act = arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held)
         .expect("awake threat holds the perch");
-    assert!(f.percepts[&a.id].vigil.refuge && !f.percepts[&a.id].vigil.fleeing);
+    assert!(f.side().percepts[&a.id].vigil.refuge && !f.side().percepts[&a.id].vigil.fleeing);
     assert_eq!(
         (act.forward, act.turn, act.feed),
         (0.0, held.turn, held.feed)

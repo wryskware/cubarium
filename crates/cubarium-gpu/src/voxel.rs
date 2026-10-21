@@ -1671,6 +1671,10 @@ pub struct VoxelStaging<'a> {
     /// [`PLANE_GLOW`], [`PLANE_STYLES`], [`PLANE_CANOPY`]). A plane marked false already
     /// holds the content its key names and must be left alone. See [`SlowPlanes`].
     pub write: [bool; SLOW_PLANES],
+    /// SKY-PLANES: where a plane marked in [`VoxelStaging::write`] differs from what this
+    /// buffer holds, when that is known ([`SlowPlanes::note`]): the pack may write only these
+    /// boxes. `None`: the whole plane. A pack that writes the whole plane anyway is right too.
+    pub regions: [Option<Vec<PlaneBox>>; SLOW_PLANES],
     /// The voxel bricks the images do not hold yet ([`BrickOwed`]): the pack marks the
     /// bricks it changed, then writes every owed brick into [`VoxelStaging::voxels`]
     /// ([`write_upload`]).
@@ -1817,6 +1821,7 @@ pub(crate) fn image_upload_bytes(
     p: &VoxelParams,
     carried: &Carried,
     slow: [bool; SLOW_PLANES],
+    regions: &[Option<Vec<PlaneBox>>; SLOW_PLANES],
 ) -> usize {
     let n = p.voxel_count();
     let voxels = if carried.full {
@@ -1839,7 +1844,10 @@ pub(crate) fn image_upload_bytes(
             .filter(|&(k, &up)| {
                 up && (p.lit || !matches!(k, PLANE_SKY | PLANE_GLOW | PLANE_CANOPY))
             })
-            .map(|(k, _)| sizes[k])
+            .map(|(k, _)| match &regions[k] {
+                Some(boxes) => boxes.iter().map(PlaneBox::texels).sum(),
+                None => sizes[k],
+            })
             .sum::<usize>()
 }
 
@@ -2132,6 +2140,81 @@ pub const SLOW_PLANES: usize = 6;
 pub struct SlowPlanes {
     buffers: Vec<[Option<u64>; SLOW_PLANES]>,
     images: [Option<u64>; SLOW_PLANES],
+    /// SKY-PLANES: per plane, the newest changes noted ([`SlowPlanes::note`]), oldest first:
+    /// the content at key `to` is the content at key `from` but in `boxes`.
+    notes: [std::collections::VecDeque<PlaneNote>; SLOW_PLANES],
+}
+
+#[derive(Debug)]
+struct PlaneNote {
+    from: u64,
+    to: u64,
+    boxes: Vec<PlaneBox>,
+}
+
+/// How many changes of each plane [`SlowPlanes`] keeps: a buffer or the images further behind
+/// than this take the whole plane.
+const PLANE_NOTES: usize = 16;
+/// A span of noted changes with more boxes than this goes whole instead.
+const PLANE_SPAN_BOXES: usize = 2048;
+
+/// **A box of a volume plane's texels** (SKY-PLANES): `x0..x1` × `y0..y1` × `z0..z1` in the
+/// voxel texture's coordinates (plane order `(z · height + y) · width + x`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaneBox {
+    pub x0: u32,
+    pub x1: u32,
+    pub y0: u32,
+    pub y1: u32,
+    pub z0: u32,
+    pub z1: u32,
+}
+
+impl PlaneBox {
+    pub fn texels(&self) -> usize {
+        (self.x1 - self.x0) as usize * (self.y1 - self.y0) as usize * (self.z1 - self.z0) as usize
+    }
+
+    /// Copy this box of a one-byte-a-texel `w × h × d` plane from `src` into `dst`.
+    pub fn copy(&self, w: u32, h: u32, dst: &mut [u8], src: &[u8]) {
+        let (w, h) = (w as usize, h as usize);
+        for z in self.z0 as usize..self.z1 as usize {
+            for y in self.y0 as usize..self.y1 as usize {
+                let at = (z * h + y) * w;
+                let r = at + self.x0 as usize..at + self.x1 as usize;
+                dst[r.clone()].copy_from_slice(&src[r]);
+            }
+        }
+    }
+
+    /// The boxes of a one-byte-a-texel `w × h × d` plane where `new` differs from `old`: per
+    /// slab, the rows and columns its differing bytes span; consecutive slabs of the same
+    /// span in one box. Empty when they are equal.
+    pub fn diff(w: u32, h: u32, old: &[u8], new: &[u8]) -> Vec<PlaneBox> {
+        let (wu, hu) = (w as usize, h as usize);
+        let mut boxes: Vec<PlaneBox> = Vec::new();
+        for (z, (a, b)) in old.chunks(wu * hu).zip(new.chunks(wu * hu)).enumerate() {
+            if a == b {
+                continue;
+            }
+            let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+            for (y, (ra, rb)) in a.chunks(wu).zip(b.chunks(wu)).enumerate() {
+                if ra == rb {
+                    continue;
+                }
+                let first = ra.iter().zip(rb).position(|(p, q)| p != q).unwrap_or(0);
+                let last = wu - ra.iter().rev().zip(rb.iter().rev()).position(|(p, q)| p != q).unwrap_or(0);
+                (x0, x1) = (x0.min(first as u32), x1.max(last as u32));
+                (y0, y1) = (y0.min(y as u32), y1.max(y as u32 + 1));
+            }
+            let z = z as u32;
+            match boxes.last_mut() {
+                Some(b) if b.z1 == z && (b.x0, b.x1, b.y0, b.y1) == (x0, x1, y0, y1) => b.z1 = z + 1,
+                _ => boxes.push(PlaneBox { x0, x1, y0, y1, z0: z, z1: z + 1 }),
+            }
+        }
+        boxes
+    }
 }
 
 impl SlowPlanes {
@@ -2139,16 +2222,54 @@ impl SlowPlanes {
         SlowPlanes {
             buffers: vec![[None; SLOW_PLANES]; n.max(1)],
             images: [None; SLOW_PLANES],
+            notes: Default::default(),
+        }
+    }
+
+    /// `plane`'s content at key `to` is its content at key `from` but in `boxes`: a buffer or
+    /// the images holding `from` (or a key a chain of notes leads from to `to`) take only the
+    /// boxes. Only for the one-byte volume planes ([`PLANE_ROOF`], [`PLANE_SKY`]).
+    pub fn note(&mut self, plane: usize, from: u64, to: u64, boxes: Vec<PlaneBox>) {
+        debug_assert!(matches!(plane, PLANE_ROOF | PLANE_SKY), "boxes only for the volume planes");
+        let notes = &mut self.notes[plane];
+        if notes.len() == PLANE_NOTES {
+            notes.pop_front();
+        }
+        notes.push_back(PlaneNote { from, to, boxes });
+    }
+
+    /// The boxes that take `plane` from key `from` to key `to`, if the notes lead there.
+    fn span(&self, plane: usize, from: Option<u64>, to: u64) -> Option<Vec<PlaneBox>> {
+        let mut at = from?;
+        let mut boxes = Vec::new();
+        let notes = &self.notes[plane];
+        // Each key is noted at most once as a `from` in a live chain; walk forward from `from`.
+        let mut i = notes.iter().position(|n| n.from == at)?;
+        loop {
+            let n = &notes[i];
+            boxes.extend_from_slice(&n.boxes);
+            at = n.to;
+            if at == to {
+                return (boxes.len() <= PLANE_SPAN_BOXES).then_some(boxes);
+            }
+            i = i + 1 + notes.iter().skip(i + 1).position(|n| n.from == at)?;
         }
     }
 
     /// A pack into `buffer` will hold `keys`: which planes it must write. The buffer is
     /// taken to hold them from here on, so the pack must write every plane named.
     pub fn pack(&mut self, buffer: usize, keys: [u64; SLOW_PLANES]) -> [bool; SLOW_PLANES] {
-        let held = &mut self.buffers[buffer];
+        self.pack_regions(buffer, keys).0
+    }
+
+    /// [`SlowPlanes::pack`], with the boxes each plane to write differs in where the notes
+    /// know them (`None`: whole).
+    pub fn pack_regions(&mut self, buffer: usize, keys: [u64; SLOW_PLANES]) -> ([bool; SLOW_PLANES], [Option<Vec<PlaneBox>>; SLOW_PLANES]) {
+        let held = self.buffers[buffer];
         let write = std::array::from_fn(|p| held[p] != Some(keys[p]));
-        *held = keys.map(Some);
-        write
+        let regions = std::array::from_fn(|p| if write[p] { self.span(p, held[p], keys[p]) } else { None });
+        self.buffers[buffer] = keys.map(Some);
+        (write, regions)
     }
 
     /// `buffer` holds `key` for `plane` after all: a plane whose content is known only
@@ -2163,12 +2284,28 @@ impl SlowPlanes {
         std::array::from_fn(|p| held[p].is_none() || held[p] != self.images[p])
     }
 
+    /// [`SlowPlanes::would_upload`] with the boxes, as [`SlowPlanes::upload_regions`].
+    pub fn would_upload_regions(&self, buffer: usize) -> ([bool; SLOW_PLANES], [Option<Vec<PlaneBox>>; SLOW_PLANES]) {
+        let held = self.buffers[buffer];
+        let copy = self.would_upload(buffer);
+        let regions = std::array::from_fn(|p| match held[p] {
+            Some(k) if copy[p] => self.span(p, self.images[p], k),
+            _ => None,
+        });
+        (copy, regions)
+    }
+
     /// A frame uploads from `buffer`: which planes it must copy into their images.
     pub fn upload(&mut self, buffer: usize) -> [bool; SLOW_PLANES] {
-        let held = self.buffers[buffer];
-        let copy = std::array::from_fn(|p| held[p].is_none() || held[p] != self.images[p]);
-        self.images = held;
-        copy
+        self.upload_regions(buffer).0
+    }
+
+    /// [`SlowPlanes::upload`], with the boxes each plane to copy differs in from what the
+    /// images hold, where the notes know them (`None`: whole).
+    pub fn upload_regions(&mut self, buffer: usize) -> ([bool; SLOW_PLANES], [Option<Vec<PlaneBox>>; SLOW_PLANES]) {
+        let out = self.would_upload_regions(buffer);
+        self.images = self.buffers[buffer];
+        out
     }
 
     /// A frame that carried an upload was displaced before it ran.
@@ -2245,6 +2382,16 @@ mod fog_occlude_tests;
 #[cfg(test)]
 #[path = "still_pipelines_tests.rs"]
 mod still_pipelines_tests;
+
+/// RCG-TESTS: the free camera's hooks (upload-only frames, the surface texel) on a device.
+#[cfg(test)]
+#[path = "rcg_gpu_tests.rs"]
+mod rcg_gpu_tests;
+
+/// SKY-PLANES-TESTS: the changed-only slow-plane uploads, independently.
+#[cfg(test)]
+#[path = "voxel_sky_planes_tests.rs"]
+mod sky_planes_tests;
 
 #[cfg(test)]
 #[path = "water_film_tests.rs"]
@@ -2723,6 +2870,65 @@ pub(crate) mod tests {
             [false, false, true, false, false, false]
         );
         assert_eq!(slow.upload(0), [false, false, true, false, false, false]);
+    }
+
+    /// SKY-PLANES: a buffer and the images a noted change behind take only its boxes; two
+    /// changes behind, both changes' boxes; behind a change nobody noted, the whole plane.
+    #[test]
+    fn a_noted_plane_change_packs_and_uploads_only_its_boxes() {
+        let b = |x0, z0| PlaneBox { x0, x1: x0 + 2, y0: 0, y1: 3, z0, z1: z0 + 1 };
+        let keys = |k| {
+            let mut a = [0; SLOW_PLANES];
+            a[PLANE_SKY] = k;
+            a
+        };
+        let mut slow = SlowPlanes::new(2);
+        // Key 0 everywhere: buffer 0 packed, uploaded.
+        assert!(slow.pack_regions(0, keys(0)).1[PLANE_SKY].is_none(), "a buffer holding nothing writes whole");
+        assert!(slow.upload_regions(0).1[PLANE_SKY].is_none(), "images holding nothing take it whole");
+        slow.pack(1, keys(0));
+        slow.note(PLANE_SKY, 0, 1, vec![b(4, 1)]);
+        let (write, regions) = slow.pack_regions(0, keys(1));
+        assert!(write[PLANE_SKY]);
+        assert_eq!(regions[PLANE_SKY], Some(vec![b(4, 1)]));
+        let (copy, up) = slow.upload_regions(0);
+        assert!(copy[PLANE_SKY]);
+        assert_eq!(up[PLANE_SKY], Some(vec![b(4, 1)]));
+        // Buffer 1 still holds 0: two notes behind.
+        slow.note(PLANE_SKY, 1, 2, vec![b(8, 2)]);
+        assert_eq!(slow.pack_regions(1, keys(2)).1[PLANE_SKY], Some(vec![b(4, 1), b(8, 2)]));
+        assert_eq!(slow.upload_regions(1).1[PLANE_SKY], Some(vec![b(8, 2)]), "the images held 1");
+        // A key reached without a note: whole for both.
+        let (write, regions) = slow.pack_regions(0, keys(5));
+        assert!(write[PLANE_SKY] && regions[PLANE_SKY].is_none());
+        assert!(slow.upload_regions(0).1[PLANE_SKY].is_none());
+        // Images forgotten (a displaced frame): whole again, though the buffer's chain is known.
+        slow.note(PLANE_SKY, 5, 6, vec![b(0, 0)]);
+        slow.pack(0, keys(6));
+        slow.forget_images();
+        assert!(slow.upload_regions(0).1[PLANE_SKY].is_none());
+    }
+
+    /// The boxes of a plane difference cover every byte that moved, and nothing in a slab
+    /// that did not.
+    #[test]
+    fn a_plane_diff_boxes_every_moved_byte() {
+        let (w, h, d) = (7u32, 5u32, 6u32);
+        let old: Vec<u8> = (0..w * h * d).map(|i| (i * 31 % 251) as u8).collect();
+        let mut new = old.clone();
+        let at = |x: u32, y: u32, z: u32| ((z * h + y) * w + x) as usize;
+        for (x, y, z) in [(1, 1, 2), (5, 3, 2), (0, 4, 3), (6, 0, 3), (2, 2, 5)] {
+            new[at(x, y, z)] ^= 0x55;
+        }
+        let boxes = PlaneBox::diff(w, h, &old, &new);
+        let mut rebuilt = old.clone();
+        for b in &boxes {
+            b.copy(w, h, &mut rebuilt, &new);
+            assert!(b.z0 != 0 && b.z0 != 1 && b.z0 != 4, "no box over an unchanged slab: {b:?}");
+        }
+        assert_eq!(rebuilt, new);
+        assert_eq!(boxes[0], PlaneBox { x0: 1, x1: 6, y0: 1, y1: 4, z0: 2, z1: 3 });
+        assert!(PlaneBox::diff(w, h, &old, &old).is_empty());
     }
 
     /// A displaced frame's upload never ran: whatever it carried is owed again, so the

@@ -38,6 +38,8 @@
 pub mod column;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
+#[cfg(not(target_arch = "nvptx64"))]
+pub mod sleep;
 
 /// The fraction of a head difference that crosses one face in one substep. Placeholder.
 pub const FLOW_PER_SUBSTEP: f64 = 0.5;
@@ -256,6 +258,12 @@ pub struct Params {
     /// `Config::free_transfer_cap`: the most one face may move in one substep, cell
     /// units; zero is uncapped.
     pub transfer_cap: f64,
+    /// `Config::free_flow_deadband`: the head difference, cell units, a horizontal offer
+    /// needs to exceed. Zero is the rule before SLEEPING-WATER-R2 (any positive drop moves
+    /// water). Above zero, level water is an exact fixed point of the exchange instead of
+    /// a relaxation that goes on trading slivers forever, which is what lets settled water
+    /// sleep exactly ([`sleep`](mod@sleep)).
+    pub deadband: f64,
 }
 
 #[inline]
@@ -353,10 +361,55 @@ pub fn column_heads_words<L: Layout>(
     }
 }
 
-/// **One pass of head through submerged water**, one column: every **full** wet cell
-/// takes the highest driving head among itself and its wet horizontal neighbours on its
-/// row, read from `drive_in`. `out(cell, drive)` for the full cells only (the others keep
-/// their head, which the caller has in both buffers). Returns whether any drive rose.
+/// **Confined** rows of one column: its full rows with no free surface of their own — a run
+/// of full rows whose next row up is solid or past the world top (a flooded passage, the
+/// water under a roof). Only these carry head through submerged water
+/// ([`column_drive_pass`]). A full row under a partial cell or an open dry cell has its
+/// pressure from its own column's surface, which is its head; letting it borrow a higher
+/// neighbour's head as well (the rule until SLEEPING-WATER-R2) made every full cell of a
+/// lake push with the highest surface within [`HEAD_PASSES`] columns against each
+/// neighbour's own, so a lake whose surface varied by a thousandth of a cell traded water
+/// from its deep cells up into its lower columns in every direction, every substep, and
+/// never came to rest. `void` and `full` are one column's words; `out` gets the mask.
+#[inline]
+pub fn confined_words<L: Layout>(grid: Grid, layout: L, void: &[u128], full: &[u128], out: &mut [u128]) {
+    if layout.words() == 1 {
+        let (f, v) = (full[0], void[0]);
+        let mut m = f;
+        let mut c = 0u128;
+        while m != 0 {
+            let y = m.trailing_zeros() as usize;
+            let run = (m >> y).trailing_ones() as usize;
+            let r = y + run;
+            if r >= grid.height || r >= MASK_ROWS || (v >> r) & 1 == 0 {
+                c |= run_bits(y, run);
+            }
+            m &= !run_bits(y, run);
+        }
+        out[0] = c;
+        return;
+    }
+    out.fill(0);
+    let mut rows = mask_rows(full).peekable();
+    while let Some(bottom) = rows.next() {
+        let mut top = bottom;
+        while rows.peek() == Some(&(top + 1)) {
+            top = rows.next().expect("peeked row");
+        }
+        let r = top + 1;
+        if r >= grid.height || !has_row(void, r) {
+            for y in bottom..=top {
+                out[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+            }
+        }
+    }
+}
+
+/// **One pass of head through submerged water**, one column: every **confined** wet cell
+/// (`full` is the [`confined_words`] mask) takes the highest driving head among itself and
+/// its wet horizontal neighbours on its row, read from `drive_in`. `out(cell, drive)` for
+/// those cells only (the others keep their head, which the caller has in both buffers).
+/// Returns whether any drive rose.
 #[inline]
 pub fn column_drive_pass<L: Layout>(
     grid: Grid,
@@ -504,7 +557,7 @@ fn row_offers<L: Layout>(
                 y as f64
             };
             let drop = here - there;
-            if drop <= 0.0 {
+            if drop <= p.deadband {
                 continue;
             }
             let q = cap_flux(p.transfer_cap, FLOW_PER_SUBSTEP * drop);

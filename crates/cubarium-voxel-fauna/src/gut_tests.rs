@@ -142,7 +142,7 @@ fn capacity(fauna: &Fauna, id: u64) -> f64 {
 /// introduced so the books still close.
 fn fill_stomach(fauna: &mut Fauna, id: u64, fraction: f64) {
     let k = capacity(fauna, id);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     let old = a.stomach.total();
     let organic = fraction * k;
     let new = Taken {
@@ -153,7 +153,8 @@ fn fill_stomach(fauna: &mut Fauna, id: u64, fraction: f64) {
     a.stomach = crate::Stomach::default();
     a.stomach.pools[Food::Carrion.index()] = new;
     a.eating = false;
-    let l = &mut fauna.ledger;
+    drop(a);
+    let l = fauna.ledger_mut();
     l.introduced_organic_in += new.organic - old.organic;
     l.introduced_mineral_in += new.mineral - old.mineral;
     l.introduced_energy_in += new.energy - old.energy;
@@ -171,13 +172,14 @@ fn set_reserve(fauna: &mut Fauna, id: u64, fraction: f64) {
         a.mineral / (a.body + a.reserve) * d,
         a.energy / (a.body + a.reserve) * d,
     );
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.reserve = want;
     a.mineral += dm;
     a.energy += de;
-    fauna.ledger.introduced_organic_in += d;
-    fauna.ledger.introduced_mineral_in += dm;
-    fauna.ledger.introduced_energy_in += de;
+    drop(a);
+    fauna.ledger_mut().introduced_organic_in += d;
+    fauna.ledger_mut().introduced_mineral_in += dm;
+    fauna.ledger_mut().introduced_energy_in += de;
 }
 
 fn bites(fauna: &Fauna, f: Founder) -> u64 {
@@ -455,7 +457,7 @@ fn a_sated_hunter_starts_no_lure_or_strike() {
     let sated = hunter_case(0.99, true);
     assert_eq!(strikes(&sated), 0, "a full stomach strikes nothing");
     assert_eq!(sated.ledger.respired_hunt_out, 0.0, "and pays no lure");
-    let lj = sated.animals.iter().find(|a| a.founder == Some(Founder::Lanternjaw)).expect("alive");
+    let lj = sated.animals().iter().find(|a| a.founder == Some(Founder::Lanternjaw)).expect("alive");
     assert_eq!(lj.founder_state.lure, 0.0, "its lure is dark");
 
     let hungry = hunter_case(0.0, true);
@@ -471,7 +473,7 @@ fn a_hungry_hunter_with_no_prey_makes_no_strike() {
     assert_eq!(strikes(&fauna), 0);
     assert_eq!(bites(&fauna, Founder::Lanternjaw), 0);
     assert_eq!(meals(&fauna, Founder::Lanternjaw), 0);
-    let lj = fauna.animals.iter().find(|a| a.founder == Some(Founder::Lanternjaw)).expect("alive");
+    let lj = fauna.animals().iter().find(|a| a.founder == Some(Founder::Lanternjaw)).expect("alive");
     assert!(lj.eating, "it still wants food");
     assert_eq!(lj.stomach.organic(), 0.0);
     let cap = fauna.config.founder(Founder::Lanternjaw).core.reserve_of(lj.body);
@@ -507,7 +509,7 @@ fn a_pack_hunts_when_half_want_food_or_one_is_in_emergency() {
             }
         ));
         let adults: Vec<u64> = fauna
-            .animals
+            .animals()
             .iter()
             .filter(|a| a.pack.is_some_and(|m: PackMember| !m.pup))
             .map(|a| a.id)
@@ -570,7 +572,7 @@ fn regurgitation_conserves_and_keeps_composition() {
         }
     ));
     let pack = fauna.packs()[0].id;
-    let adult = fauna.animals[0].id;
+    let adult = fauna.animals()[0].id;
     place(&mut fauna, adult, 2.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.6);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.2 });
@@ -633,7 +635,7 @@ fn books_case(ticks: u64) {
     let r = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores { body: 0.1, reserve: 0.5 });
     {
         let h = animal(&fauna, g);
-        let a = animal_mut(&mut fauna, r);
+        let mut a = animal_mut(&mut fauna, r);
         a.attached = Some(Attachment { host: g });
         a.site = h.site;
         a.pose = h.pose;
@@ -641,7 +643,7 @@ fn books_case(ticks: u64) {
     // A chorister adult at its den with a full stomach, and a hungry pup there.
     let mut p = fauna.config.founder(Founder::Chorister).pack.expect("a pack");
     p.pack_size = 1;
-    fauna.config.founders[Founder::Chorister.index()].pack = Some(p);
+    fauna.config_mut().founders[Founder::Chorister.index()].pack = Some(p);
     let den = Site { x: 32, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(
         &world,
@@ -653,7 +655,7 @@ fn books_case(ticks: u64) {
         }
     ));
     let pack = fauna.packs()[0].id;
-    let adult = fauna.animals.iter().find(|a| a.pack.is_some()).expect("the adult").id;
+    let adult = fauna.animals().iter().find(|a| a.pack.is_some()).expect("the adult").id;
     place(&mut fauna, adult, 8.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.9);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.1 });
@@ -664,7 +666,7 @@ fn books_case(ticks: u64) {
     });
     place(&mut fauna, pup, 8.125, 2.125, EAST);
     fill_stomach(&mut fauna, pup, 0.0);
-    let held0: Taken = fauna.animals.iter().fold(Taken::default(), |s, a| {
+    let held0: Taken = fauna.animals().iter().fold(Taken::default(), |s, a| {
         let t = a.stomach.total();
         Taken {
             organic: s.organic + t.organic,
@@ -677,7 +679,7 @@ fn books_case(ticks: u64) {
         fauna.step_with(&world, &mut flora, 1);
     }
     let l = fauna.ledger;
-    let held: Taken = fauna.animals.iter().fold(Taken::default(), |s, a| {
+    let held: Taken = fauna.animals().iter().fold(Taken::default(), |s, a| {
         let t = a.stomach.total();
         Taken {
             organic: s.organic + t.organic,
@@ -812,7 +814,7 @@ fn mineral_free_food_passes_and_frees_the_stomach() {
         fill_stomach(&mut fauna, id, 0.0);
         let k = capacity(&fauna, id);
         {
-            let a = animal_mut(&mut fauna, id);
+            let mut a = animal_mut(&mut fauna, id);
             a.stomach.pools[Food::Nectar.index()] = Taken {
                 organic: 0.5 * k,
                 mineral: 0.0,
@@ -827,9 +829,9 @@ fn mineral_free_food_passes_and_frees_the_stomach() {
             }
         }
         let fed = animal(&fauna, id).stomach.total();
-        fauna.ledger.introduced_organic_in += fed.organic;
-        fauna.ledger.introduced_mineral_in += fed.mineral;
-        fauna.ledger.introduced_energy_in += fed.energy;
+        fauna.ledger_mut().introduced_organic_in += fed.organic;
+        fauna.ledger_mut().introduced_mineral_in += fed.mineral;
+        fauna.ledger_mut().introduced_energy_in += fed.energy;
         let a0 = animal(&fauna, id);
         let (dig0, resp0) = (fauna.ledger.digested.organic, fauna.ledger.respired_digestion_out);
         fauna.step_with(&world, &mut flora, 1);
@@ -897,13 +899,13 @@ fn a_two_pool_digestion_by_the_numbers() {
     let yields = 0.5 * dc + 0.2 * df;
     let room = 0.3 * yields;
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.stomach.pools[Food::Carrion.index()] = Taken { organic: oc, mineral: mc, energy: ec };
         a.stomach.pools[Food::Foliage.index()] = Taken { organic: of, mineral: mf, energy: ef };
     }
-    fauna.ledger.introduced_organic_in += oc + of;
-    fauna.ledger.introduced_mineral_in += mc + mf;
-    fauna.ledger.introduced_energy_in += ec + ef;
+    fauna.ledger_mut().introduced_organic_in += oc + of;
+    fauna.ledger_mut().introduced_mineral_in += mc + mf;
+    fauna.ledger_mut().introduced_energy_in += ec + ef;
     let cap = fauna.config.founder(f).core.reserve_of(animal(&fauna, id).body);
     set_reserve(&mut fauna, id, (cap - room) / cap);
     let a0 = animal(&fauna, id);
@@ -1017,7 +1019,7 @@ fn pack_scene_on(world: World, at: &[(f64, f64, bool)], prey: (f64, f64)) -> (Wo
             heading_rad: EAST,
         }
     ));
-    let adults: Vec<u64> = fauna.animals.iter().filter(|a| a.pack.is_some()).map(|a| a.id).collect();
+    let adults: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some()).map(|a| a.id).collect();
     for (&id, &(x, z, hungry)) in adults.iter().zip(at) {
         place(&mut fauna, id, x, z, EAST);
         let teacher = crate::controller::heuristic(Founder::Chorister, fauna.config.teachers);
@@ -1053,9 +1055,9 @@ fn only_participants_drive_flank_and_count_in_the_window() {
         pack_scene(&[(2.0, 1.5, true), (2.9, 1.5, false), (2.0, 2.3, true)], (3.6, 1.5));
     // The participant rule at a walk: a sprinting rush (GAIT) would reach the prey before the
     // sampling this case reads.
-    fauna.config.founders[Founder::Chorister.index()].sprint = crate::Sprint::default();
+    fauna.config_mut().founders[Founder::Chorister.index()].sprint = crate::Sprint::default();
     // The drive and the flank, not STRIKE's last metres (whose walk slows to the stand-off).
-    fauna.config.founders[Founder::Chorister.index()].pack.as_mut().expect("a pack table").close_in_m = 0.0;
+    fauna.config_mut().founders[Founder::Chorister.index()].pack.as_mut().expect("a pack table").close_in_m = 0.0;
     let (a, fed, b) = (adults[0], adults[1], adults[2]);
     let pack = fauna.packs()[0].id;
     let set = step_until(&mut fauna, &world, &mut flora, 40, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
@@ -1067,7 +1069,7 @@ fn only_participants_drive_flank_and_count_in_the_window() {
     let held = animal(&fauna, a).founder_state.held;
     assert!(held.turn.abs() < 0.2 && held.forward > 0.5, "A drives straight at the prey: {held:?}");
     let ring = f64::from(world.view().config.width) * world.view().config.voxel_m;
-    let i = fauna.animals.iter().position(|x| x.id == a).expect("A");
+    let i = fauna.animals().iter().position(|x| x.id == a).expect("A");
     let window = crate::pack::window_body(&fauna, i, ring);
     let phys = fauna.config.founder(Founder::Chorister);
     let want = phys.size(animal(&fauna, a).body) + phys.size(animal(&fauna, b).body);
@@ -1194,7 +1196,7 @@ fn a_pack_never_targets_prey_on_a_ledge_it_cannot_climb() {
                     }
                 }
             }
-            let a = animal_mut(&mut fauna, prey);
+            let mut a = animal_mut(&mut fauna, prey);
             a.site.y = SURFACE_Y + 4;
             a.pose.y_m = f64::from(SURFACE_Y + 5) * 0.25;
         }
@@ -1257,9 +1259,10 @@ fn cliff_scene(wide: bool, narrow: bool) -> (World, Flora, Fauna, Vec<u64>, u64)
             }
         }
     }
-    let a = animal_mut(&mut fauna, prey);
+    let mut a = animal_mut(&mut fauna, prey);
     a.site.y = SURFACE_Y + 4;
     a.pose.y_m = f64::from(SURFACE_Y + 5) * 0.25;
+    drop(a);
     (world, flora, fauna, adults, prey)
 }
 
@@ -1271,7 +1274,7 @@ fn cliff_scene(wide: bool, narrow: bool) -> (World, Flora, Fauna, Vec<u64>, u64)
 fn a_pack_skips_prey_whose_route_is_beyond_its_reach() {
     let (world, mut flora, mut fauna, _adults, _prey) = cliff_with_stair_scene();
     let c = Founder::Chorister.index();
-    fauna.config.founders[c].pack.as_mut().expect("a pack").route_reach_fraction = 0.1;
+    fauna.config_mut().founders[c].pack.as_mut().expect("a pack").route_reach_fraction = 0.1;
     let pack = fauna.packs()[0].id;
     let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
     assert!(set.is_none(), "the grazer 10.5 m away on foot is beyond a 2.8 m reach");
@@ -1349,7 +1352,7 @@ fn the_reserve_fallback_does_not_need_the_pups_latch() {
         }
     ));
     let pack = fauna.packs()[0].id;
-    let adult = fauna.animals[0].id;
+    let adult = fauna.animals()[0].id;
     place(&mut fauna, adult, 2.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.0);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.0 });
@@ -1397,7 +1400,7 @@ fn a_fed_bellwing_perches_and_rests() {
             stores: StartingStores::FULL,
         }
     ));
-    let id = fauna.animals.last().expect("aloft").id;
+    let id = fauna.animals().last().expect("aloft").id;
     fill_stomach(&mut fauna, id, 0.99);
     let teacher = crate::controller::heuristic(Founder::Bellwing, fauna.config.teachers);
     fauna.controllers.set(id, teacher);
@@ -1421,7 +1424,7 @@ fn a_snapshot_keeps_a_mixed_stomach_and_refuses_a_bad_one() {
     let mut fauna = Fauna::new(crate::rhythm::fixed_config());
     let id = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.stomach.pools[Food::Foliage.index()] = Taken { organic: 0.01, mineral: 2e-4, energy: 0.02 };
         a.stomach.pools[Food::Carrion.index()] = Taken { organic: 0.02, mineral: 1e-3, energy: 0.05 };
         a.eating = true;
@@ -1429,7 +1432,7 @@ fn a_snapshot_keeps_a_mixed_stomach_and_refuses_a_bad_one() {
         a.bout = Some(crate::Bout { start_tick: 7, kind: BoutKind::Growth });
     }
     let loaded = Fauna::load(&fauna.save()).expect("round trip");
-    assert_eq!(loaded.animals, fauna.animals);
+    assert_eq!(loaded.animals(), fauna.animals());
     let b = loaded.view().animal(id).copied().expect("back");
     assert!(b.eating && b.emergency && b.bout.is_some_and(|x| x.kind == BoutKind::Growth));
     for bad in [f64::NAN, -1e-3, f64::INFINITY] {
@@ -1457,7 +1460,7 @@ fn a_founder_given_its_arrival_stomach_holds_share_times_capacity() {
             if !placed {
                 continue;
             }
-            let id = fauna.animals.last().expect("just introduced").id;
+            let id = fauna.animals().last().expect("just introduced").id;
             assert!(fauna.set_arrival_stomach(id, share));
             let a = animal(&fauna, id);
             let p = *fauna.config.founder(f);

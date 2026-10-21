@@ -358,13 +358,31 @@ def cmd_daemon(args, paths):
     daemon.run(tick=args.tick)
 
 
+def cmd_install_cli(args, paths):
+    """Link the live checkout's launcher without touching the daemon or shell config."""
+    target = paths.repo / "scripts/lab/lab"
+    link = Path(args.bin_dir).expanduser() / "lab"
+    if link.is_symlink() and link.resolve() == target.resolve():
+        print(f"already installed: {link}")
+        return
+    if link.exists() or link.is_symlink():
+        raise SpecError(f"{link} already exists; choose another --bin-dir")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    print(f"installed {link} -> {target}")
+    if str(link.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print(f"add {link.parent} to PATH to run lab from any directory")
+    print("Run lab to open the dashboard, or lab --help for commands.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="lab", description=__doc__)
     parser.add_argument("--state", help="state dir (default ~/.local/state/labd or $LABD_STATE)")
     parser.add_argument("--cache")
     parser.add_argument("--runs")
     parser.add_argument("--hosts")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.set_defaults(command="top", once=False)
+    sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("submit", help="validate SPEC (toml/json), pin commits, spool it; prints the job id")
     p.add_argument("spec")
     p.add_argument("--name")
@@ -380,7 +398,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--limit", type=int, default=200)
     p.add_argument("--recent", type=int, default=8)
-    p = sub.add_parser("top", help="live read-only dashboard (q quits)")
+    p = sub.add_parser("top", help="interactive jobs, tasks, logs and events (default command)")
     p.add_argument("--once", action="store_true", help="print one plain-text frame and exit")
     sub.add_parser("hosts")
     p = sub.add_parser("cancel")
@@ -417,9 +435,13 @@ def main(argv=None):
     p = sub.add_parser("install", help="write ~/.config/systemd/user/labd.service and start it")
     p.add_argument("--no-start", action="store_true")
     p.add_argument("--print", action="store_true")
+    p = sub.add_parser("install-cli", help="install the lab command without changing the daemon")
+    p.set_defaults(command="install_cli")
+    p.add_argument("--bin-dir", default="~/.local/bin", help="command directory (default ~/.local/bin)")
     p = sub.add_parser("daemon", help="run labd in the foreground")
     p.add_argument("--tick", type=float)
     args = parser.parse_args(argv)
+    args.command = args.command or "top"
     paths = Paths.from_env(args.state, args.cache, args.runs, args.hosts)
     handler = globals()[f"cmd_{args.command}"]
     try:

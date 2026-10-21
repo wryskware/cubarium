@@ -110,12 +110,13 @@ fn config() -> FaunaConfig {
 /// An adult seedporter on `site` at `(x, z)`, facing `heading`, driven by its own heuristic.
 fn place(fauna: &mut Fauna, world: &World, site: Site, (x, z): (f64, f64), heading: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: 2, z: 2, founder: SP, stores: StartingStores::FULL, heading_rad: heading }));
-    let id = fauna.animals.last().expect("just placed").id;
-    let k = fauna.animals.len() - 1;
-    let a = &mut fauna.animals[k];
+    let id = fauna.animals().last().expect("just placed").id;
+    let k = fauna.animals().len() - 1;
+    let mut a = fauna.body_mut(fauna.animals()[k].id);
     (a.pose.x, a.pose.z, a.pose.heading_rad) = (x, z, heading);
     a.site = site;
     a.pose.y_m = crate::surface_m(site.y, V);
+    drop(a);
     let t = fauna.config.teachers;
     fauna.controllers.set(id, crate::controller::heuristic(SP, t));
     id
@@ -136,7 +137,7 @@ fn shelf() -> Site {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("the body")
+    fauna.animals().iter().position(|a| a.id == id).expect("the body")
 }
 
 /// The adult's walking geometry: (radius, headroom, step, wade depth, own columns).
@@ -176,13 +177,13 @@ fn a_body_on_a_shelf_it_cannot_walk_off_drops_and_lands_where_it_can_walk_on() {
     let mut fauna = Fauna::new(c.clone());
     fauna.set_births_enabled(false);
     let id = place(&mut fauna, &world, shelf(), pressed(), NORTH);
-    let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "on the shelf it is cornered");
+    let a = fauna.animals()[index(&fauna, id)];
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "on the shelf it is cornered");
     let bound = drop_bound_s(&c);
     let mut landed = None;
     for _ in 0..ticks(bound) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if a.site.y < T {
             landed = Some(a);
             break;
@@ -191,7 +192,7 @@ fn a_body_on_a_shelf_it_cannot_walk_off_drops_and_lands_where_it_can_walk_on() {
     let a = landed.unwrap_or_else(|| panic!("it jumps down within {bound:.2} s"));
     assert_eq!(fauna.view().ledger.drops_by_founder[SP.index()], 1, "one drop booked");
     assert_eq!(a.mobility.mode, MobilityMode::Ground, "a jump, not a glide");
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::On, "where it lands it walks on its graph ({:?})", a.site);
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::On, "where it lands it walks on its graph ({:?})", a.site);
 }
 
 /// **The planner gives no `Way` up a step the motor refuses from the body's pose.** The
@@ -244,7 +245,7 @@ fn a_stalled_step_at_a_riser_it_cannot_top_starts_no_climb() {
         let mut aloft = 0;
         for _ in 0..ticks(s) {
             fauna.step(&world, &mut flora);
-            if fauna.animals[index(&fauna, id)].mobility.mode != MobilityMode::Ground {
+            if fauna.animals()[index(&fauna, id)].mobility.mode != MobilityMode::Ground {
                 aloft += 1;
             }
         }
@@ -272,16 +273,16 @@ fn a_brief_cling_keeps_the_trapped_clock_and_a_long_climb_restarts_it() {
     let at = |s: f64| (s / DT).round() as u64;
     fauna.tick = at(10.0);
     assert!(reflex(&mut fauna, i, &view, &fv).is_none(), "fixture: not yet due");
-    let since = |f: &Fauna| f.trapped.get(&id).map(|t: &Trapped| (t.since, t.cornered));
+    let since = |f: &Fauna| f.side().trapped.get(&id).map(|t: &Trapped| (t.since, t.cornered));
     let t0 = fauna.tick;
     assert_eq!(since(&fauna), Some((t0, true)), "fixture: cornered, its clock started");
     let hop = |fauna: &mut Fauna, from_s: f64, for_s: f64| {
-        fauna.animals[i].mobility.mode = MobilityMode::Climb;
+        fauna.body_mut(fauna.animals()[i].id).mobility.mode = MobilityMode::Climb;
         fauna.tick = at(from_s);
         let _ = reflex(fauna, i, &view, &fv);
         fauna.tick = at(from_s + for_s);
         let _ = reflex(fauna, i, &view, &fv);
-        fauna.animals[i].mobility.mode = MobilityMode::Ground;
+        fauna.body_mut(fauna.animals()[i].id).mobility.mode = MobilityMode::Ground;
     };
     hop(&mut fauna, 10.0 + 0.2 * wait, 0.5 * wait);
     fauna.tick = at(10.0 + 0.8 * wait);
@@ -320,8 +321,8 @@ fn a_body_on_open_ground_is_on_its_graph_and_never_drops() {
         assert_eq!(g.node_under(&view, site, at, r, headroom, step, wade, own), plain, "the same node");
         assert!(!g.island(plain.expect("a node"), RouteGraph::island_side(own)), "fixture: open ground");
         assert_eq!(g.way_on(&view, site, at, r, headroom, step, wade, own, 32), None, "no way back on: it is on");
-        let a = fauna.animals[index(&fauna, id)];
-        assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::On);
+        let a = fauna.animals()[index(&fauna, id)];
+        assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::On);
     }
     for _ in 0..ticks(3.0 * drop_bound_s(&c)) {
         fauna.step(&world, &mut flora);

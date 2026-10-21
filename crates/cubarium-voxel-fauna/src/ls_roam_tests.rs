@@ -38,7 +38,7 @@ fn body(cfg: FaunaConfig) -> (Fauna, World, usize) {
     let s = introduce(&mut fauna, &world, SHREDDER, StartingStores { body: 1.0, reserve: 0.3 });
     place(&mut fauna, s, 4.1, 1.6, EAST);
     animal_mut(&mut fauna, s).eating = true;
-    let i = fauna.animals.iter().position(|a| a.id == s).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == s).unwrap();
     (fauna, world, i)
 }
 
@@ -52,23 +52,23 @@ fn period() -> f64 {
 
 /// The offer of a bite at `stock` for body `i`.
 fn offer_at(fauna: &Fauna, i: usize, stock: f64) -> f64 {
-    offer(&fauna.animals[i], fauna.config.founder(SHREDDER), Food::Litter, period(), 1.0, stock)
+    offer(&fauna.animals()[i], fauna.config.founder(SHREDDER), Food::Litter, period(), 1.0, stock)
 }
 
 /// One controller sample of body `i` on a stay begun long enough ago, after a bite at
 /// `stock`, its memory at `memory`: whether the layer walked it off.
 fn sample_on_patch(fauna: &mut Fauna, w: &World, i: usize, stock: f64, memory: Option<f64>) -> bool {
-    let id = fauna.animals[i].id;
-    let a = fauna.animals[i];
-    fauna.animals[i].founder_state.held = STOP;
+    let id = fauna.animals()[i].id;
+    let a = fauna.animals()[i];
+    fauna.body_mut(fauna.animals()[i].id).founder_state.held = STOP;
     fauna.tick = cubarium_voxel::ticks_at_least_one(fauna.config.teachers.give_up_min_s) + SHREDDER.manifest().cadence_ticks();
-    fauna.forage.insert(id, Patch {
+    fauna.side_mut(|s| { s.forage.insert(id, Patch {
         stay: Some(Stay { at: (a.pose.x, a.pose.z, a.pose.y_m), since: 0, rate: None, key: None }),
         memory,
         ..Patch::default()
-    });
+    }); });
     let phys = *fauna.config.founder(SHREDDER);
-    note_bite(fauna, i, &phys, Food::Litter, period(), 1.0, stock, None);
+    fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
     leave(fauna, i, STOP, ring(w)).is_some()
 }
 
@@ -104,33 +104,33 @@ fn a_rich_patch_is_left_once_it_offers_less_than_the_body_remembers() {
 #[test]
 fn the_memory_starts_at_a_bite_counts_the_walks_and_holds_while_sated() {
     let (mut fauna, w, i) = body(config(1.0, 4.0 * period()));
-    let id = fauna.animals[i].id;
+    let id = fauna.animals()[i].id;
     let stock = rich_stock(&fauna, i);
     let q = offer_at(&fauna, i, stock);
 
     // Hungry and walking, never having bitten: nothing to remember yet.
-    fauna.forage.insert(id, Patch::default());
-    fauna.animals[i].founder_state.held = WALK;
+    fauna.side_mut(|s| { s.forage.insert(id, Patch::default()); });
+    fauna.body_mut(fauna.animals()[i].id).founder_state.held = WALK;
     assert!(leave(&mut fauna, i, WALK, ring(&w)).is_none());
     assert_eq!(fauna.forage_memory(id), None, "no bite yet, no memory");
 
     // The first bitten interval starts it at that interval's offer.
-    fauna.forage.insert(id, Patch::default());
-    fauna.animals[i].founder_state.held = STOP;
+    fauna.side_mut(|s| { s.forage.insert(id, Patch::default()); });
+    fauna.body_mut(fauna.animals()[i].id).founder_state.held = STOP;
     let phys = *fauna.config.founder(SHREDDER);
-    note_bite(&mut fauna, i, &phys, Food::Litter, period(), 1.0, stock, None);
+    fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
     leave(&mut fauna, i, STOP, ring(&w));
     let m0 = fauna.forage_memory(id).expect("a bite starts the memory");
     assert!((m0 - q).abs() <= 1e-12 * q.max(1.0), "{m0} vs {q}");
 
     // A hungry interval that bit nothing (walking between patches) pulls it down.
-    fauna.animals[i].founder_state.held = WALK;
+    fauna.body_mut(fauna.animals()[i].id).founder_state.held = WALK;
     leave(&mut fauna, i, WALK, ring(&w));
     let m1 = fauna.forage_memory(id).expect("kept");
     assert!(m1 < m0 && m1 > 0.0, "a walk counts as zero intake: {m0} -> {m1}");
 
     // Sated, it holds.
-    fauna.animals[i].eating = false;
+    fauna.body_mut(fauna.animals()[i].id).eating = false;
     leave(&mut fauna, i, WALK, ring(&w));
     assert_eq!(fauna.forage_memory(id), Some(m1), "sated, the memory holds");
 }

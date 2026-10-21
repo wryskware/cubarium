@@ -51,7 +51,7 @@ fn water(w: &mut World, site: Site) {
 fn sense(f: &mut Fauna, w: &World, flora: &Flora, id: u64) {
     let n = f.config.perception.stagger_ticks();
     f.tick += (id % n + n - f.tick % n) % n;
-    refresh(f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
 }
 
 fn block(f: &Fauna, w: &World, id: u64, kind: &str) -> [f64; 5] {
@@ -73,7 +73,7 @@ fn water_bearing_is_the_reflex_target_and_queries_require_a_reader() {
     let id = body(&mut f, &w, Founder::RippleSnail);
     let flora = Flora::new(FloraConfig::default());
     sense(&mut f, &w, &flora, id);
-    assert!(f.place_cache.is_empty(), "heuristics do not query the tail");
+    assert!(f.side().place_cache.is_empty(), "heuristics do not query the tail");
     f.start_tap();
     sense(&mut f, &w, &flora, id);
     let b = block(&f, &w, id, "water");
@@ -82,17 +82,17 @@ fn water_bearing_is_the_reflex_target_and_queries_require_a_reader() {
         (b[1] - 1.0).abs() < 1e-12 && b[2].abs() < 1e-12,
         "right: {b:?}"
     );
-    let i = f.animals.iter().position(|a| a.id == id).unwrap();
+    let i = f.animals().iter().position(|a| a.id == id).unwrap();
     let am = f.config.founder(Founder::RippleSnail).amphibious.unwrap();
     assert_eq!(
         crate::step::water_target(&f, i, &w.view(), am.water_search_m, |_| true),
         Some(site)
     );
-    let go = crate::step::walk_to_place(&f.animals[i], &w.view(), site, 0.0);
+    let go = crate::step::walk_to_place(&f.animals()[i], &w.view(), site, 0.0);
     assert!(go.turn > 0.0, "the reflex walks right too");
-    let range = f.place_cache[&id].range_m;
+    let range = f.side().place_cache[&id].range_m;
     assert!((b[3] - (1.0 - VOXEL_M * 4.0 / range)).abs() < 1e-12);
-    assert!(f.walk_pending.is_empty(), "observing sets no walking goal");
+    assert!(f.side().walk_pending.is_empty(), "observing sets no walking goal");
     assert!(
         f.pack_routes.is_empty(),
         "observing moves no heuristic cache clock"
@@ -121,20 +121,20 @@ fn water_is_empty_past_range_out_of_field_or_behind_terrain() {
     });
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water")[0], 1.0, "it sees the surface");
-    let p = &mut f.config.founders[Founder::RippleSnail.index()];
+    let p = &mut f.config_mut().founders[Founder::RippleSnail.index()];
     p.senses.sight_m = 0.5;
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water"), [0.0; 5]);
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_m = 4.0;
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_half_angle_deg = 30.0;
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "water"), [0.0; 5]);
-    f.config.founders[Founder::RippleSnail.index()]
+    f.config_mut().founders[Founder::RippleSnail.index()]
         .senses
         .sight_half_angle_deg = 180.0;
     w.apply(WCommand::SetMaterial {
@@ -162,15 +162,15 @@ fn sensed_places_refresh_on_remote_ticks_and_encode_the_current_heading() {
     let flora = Flora::new(FloraConfig::default());
     f.start_tap();
     sense(&mut f, &w, &flora, id);
-    let at = f.place_cache[&id].tick;
+    let at = f.side().place_cache[&id].tick;
     let period = f.config.perception.stagger_ticks();
     assert!(period > 1);
     w = clock_off(13); // The source disappears between remote samples.
     animal_mut(&mut f, id).pose.heading_rad = EAST;
     for _ in 1..period {
         f.tick += 1;
-        refresh(&mut f, &w.view(), &flora.view(), &sky());
-        assert_eq!(f.place_cache[&id].tick, at);
+        f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
+        assert_eq!(f.side().place_cache[&id].tick, at);
         let b = block(&f, &w, id, "water");
         assert_eq!(b[0], 1.0, "the old sample is held");
         assert!(
@@ -179,8 +179,8 @@ fn sensed_places_refresh_on_remote_ticks_and_encode_the_current_heading() {
         );
     }
     f.tick += 1;
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
-    assert_eq!(f.place_cache[&id].tick, at + period);
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
+    assert_eq!(f.side().place_cache[&id].tick, at + period);
     assert_eq!(block(&f, &w, id, "water"), [0.0; 5]);
 }
 
@@ -244,26 +244,26 @@ fn physical_home_visits_refresh_memory_without_a_tap_and_recall_fades() {
         )),
     });
     let flora = Flora::new(FloraConfig::default());
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
-    assert!(f.place_cache.is_empty());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
+    assert!(f.side().place_cache.is_empty());
     for (id, kind) in [(roost, "roost"), (wet, "water"), (nest, "nest")] {
         assert_eq!(block(&f, &w, id, kind)[4], 1.0, "used {kind}");
         animal_mut(&mut f, id).mobility.mode = MobilityMode::Ground;
         place(&mut f, id, 7.0, 1.125, 0.0);
     }
     f.tick += 2;
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     for (id, kind) in [(roost, "roost"), (wet, "water"), (nest, "nest")] {
         let b = block(&f, &w, id, kind);
         assert_eq!(b[0], 1.0, "remembered beyond sight");
         assert!(b[4] > 0.0 && b[4] < 1.0);
     }
     place(&mut f, wet, 2.125, 1.125, 0.0);
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     assert_eq!(block(&f, &w, wet, "water")[4], 1.0, "a visit restores it");
     place(&mut f, wet, 7.0, 1.125, 0.0);
     f.tick += cubarium_voxel::ticks_at_least_one(f.config.perception.place_memory_fade_s);
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     for (id, kind) in [(roost, "roost"), (wet, "water"), (nest, "nest")] {
         assert_eq!(block(&f, &w, id, kind), [0.0; 5], "{kind} forgotten");
     }
@@ -277,11 +277,11 @@ fn a_save_keeps_used_places_and_drops_the_derived_cache() {
     water(&mut w, animal(&f, id).site);
     f.start_tap();
     sense(&mut f, &w, &Flora::new(FloraConfig::default()), id);
-    assert!(!f.place_cache.is_empty());
+    assert!(!f.side().place_cache.is_empty());
     let bytes = crate::snapshot::encode(&f);
     let loaded = crate::snapshot::decode(&bytes).unwrap();
-    assert_eq!(loaded.place_memory, f.place_memory);
-    assert!(loaded.place_cache.is_empty());
+    assert_eq!(loaded.side().place_memory, f.side().place_memory);
+    assert!(loaded.side().place_cache.is_empty());
 }
 
 #[test]
@@ -322,14 +322,14 @@ fn roost_and_fruit_use_the_reflexes_climbable_tree_queries() {
     let site = flora.view().stands[0].site;
     let mut f = Fauna::new(cfg);
     let id = body(&mut f, &w, Founder::Seedporter);
-    let i = f.animals.iter().position(|a| a.id == id).unwrap();
+    let i = f.animals().iter().position(|a| a.id == id).unwrap();
     assert!(
-        matches!(crate::step::better_roost(&mut f, i, &w.view(), &flora.view()), Some(glider::Roost::Crown(_, s)) if s == site)
+        matches!(f.lane(|cx| crate::step::better_roost(cx, i, &w.view(), &flora.view())), Some(glider::Roost::Crown(_, s)) if s == site)
     );
     f.start_tap();
     sense(&mut f, &w, &flora, id);
     assert_eq!(
-        f.place_cache[&id].sensed[4],
+        f.side().place_cache[&id].sensed[4],
         Some(Point::site(&w.view(), site))
     );
     assert_eq!(block(&f, &w, id, "roost")[0], 1.0);
@@ -342,19 +342,19 @@ fn roost_and_fruit_use_the_reflexes_climbable_tree_queries() {
     let keep = flora.config().clone();
     flora = serde_json::from_value(doc).unwrap();
     flora.set_config_rebinned(keep);
-    f.config.founders[Founder::Seedporter.index()]
+    f.config_mut().founders[Founder::Seedporter.index()]
         .senses
         .sight_m = 8.0;
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     let seen =
-        glider::fruit_candidates(&f, i, &w.view(), &flora.view(), f.place_cache[&id].range_m)
+        glider::fruit_candidates(&f, i, &w.view(), &flora.view(), f.side().place_cache[&id].range_m)
             .unwrap();
     let cands: Vec<_> = seen.iter().map(|s| (s.0, s.1, s.2)).collect();
-    let (_, k) = glider::walk_target(&mut f, i, &w.view(), &flora.view(), &cands, 8.0, 1.0)
+    let (_, k) = f.lane(|cx| glider::walk_target(cx, i, &w.view(), &flora.view(), &cands, 8.0, 1.0))
         .expect("fruit is reachable");
     assert_eq!(
-        f.place_cache[&id].sensed[5],
+        f.side().place_cache[&id].sensed[5],
         Some(Point::site(&w.view(), cands[k].2))
     );
 }
@@ -432,9 +432,9 @@ fn a_vine_nest_bearing_points_where_the_nest_reflex_flies() {
             stores: StartingStores::FULL
         }
     ));
-    let id = f.animals[0].id;
-    f.animals[0].reproduction.eligible_now = true;
-    f.animals[0].reproduction.surplus_ticks = f
+    let id = f.animals()[0].id;
+    f.body_mut(f.animals()[0].id).reproduction.eligible_now = true;
+    f.body_mut(f.animals()[0].id).reproduction.surplus_ticks = f
         .config
         .founder(Founder::Bellwing)
         .core
@@ -456,12 +456,12 @@ fn a_vine_nest_bearing_points_where_the_nest_reflex_flies() {
         crate::step::nest_reflex(&mut f, 0, &w.view(), &flora).expect("flies to the nest");
     let b = block(&f, &w, id, "nest");
     let frame =
-        crate::observe_v3::Frame::of(&f.animals[0], f64::from(w.config().width) * VOXEL_M, f.tick);
+        crate::observe_v3::Frame::of(&f.animals()[0], f64::from(w.config().width) * VOXEL_M, f.tick);
     let (sin, cos, _) = frame.toward(t.x, t.z);
     assert_eq!(b[0], 1.0);
     assert!((b[1] - sin).abs() < 1e-12 && (b[2] - cos).abs() < 1e-12);
     assert!(b[1] > 0.0 && go.turn > 0.0, "both point at the vine face");
-    f.config.founders[Founder::Bellwing.index()].senses.light_m = 0.2;
+    f.config_mut().founders[Founder::Bellwing.index()].senses.light_m = 0.2;
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     assert_eq!(block(&f, &w, id, "nest"), [0.0; 5]);
@@ -479,15 +479,15 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     );
     let mut f = Fauna::new(config());
     let id = body(&mut f, &w, Founder::Loftstrider);
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_m = 20.0;
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_night_m = 20.0;
     // A thin film beyond this fixture body's wade, with its surface below the
     // exposed bank point. The shoreline is actually visible above that water.
-    f.config.founders[Founder::Loftstrider.index()].wade_height_fraction = 0.0;
+    f.config_mut().founders[Founder::Loftstrider.index()].wade_height_fraction = 0.0;
     let rows = 1;
     for z in 0..w.config().depth {
         for x in 4..=12 {
@@ -504,7 +504,7 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     f.tick = 7;
     let reach = f.config.life.shallows_search_m;
     let face =
-        crate::step::shallows_target(&mut f, 0, &w.view(), reach, |_| true).expect("a way out");
+        f.lane(|cx| crate::step::shallows_target(cx, 0, &w.view(), reach, |_| true)).expect("a way out");
     let before: Vec<_> = f
         .pack_routes
         .iter()
@@ -518,7 +518,7 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     }
     let b = block(&f, &w, id, "shore");
     let frame =
-        crate::observe_v3::Frame::of(&f.animals[0], f64::from(w.config().width) * VOXEL_M, f.tick);
+        crate::observe_v3::Frame::of(&f.animals()[0], f64::from(w.config().width) * VOXEL_M, f.tick);
     let p = Point::site(&w.view(), face);
     let (sin, cos, _) = frame.toward(p.x, p.z);
     assert_eq!(b[0], 1.0);
@@ -526,7 +526,7 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
         (b[1] - sin).abs() < 1e-12 && (b[2] - cos).abs() < 1e-12,
         "same face: {b:?}"
     );
-    f.config.founders[Founder::Loftstrider.index()]
+    f.config_mut().founders[Founder::Loftstrider.index()]
         .senses
         .sight_m = 0.1;
     f.tick += f.config.perception.stagger_ticks();
@@ -553,11 +553,11 @@ fn an_eyeless_shore_is_contact_local_and_cannot_borrow_tremor_range() {
     let r = f
         .config
         .founder(Founder::Blind)
-        .body_at(f.animals[0].body)
+        .body_at(f.animals()[0].body)
         .footprint_radius();
-    assert!(f.place_cache[&id].range_m <= r + std::f64::consts::SQRT_2 * 0.5 * VOXEL_M);
-    f.config.founders[Founder::Blind.index()].wade_height_fraction = 0.0;
-    water(&mut w, f.animals[0].site);
+    assert!(f.side().place_cache[&id].range_m <= r + std::f64::consts::SQRT_2 * 0.5 * VOXEL_M);
+    f.config_mut().founders[Founder::Blind.index()].wade_height_fraction = 0.0;
+    water(&mut w, f.animals()[0].site);
     f.tick += f.config.perception.stagger_ticks();
     sense(&mut f, &w, &flora, id);
     assert_eq!(
@@ -578,12 +578,12 @@ fn the_current_den_is_always_known_and_a_used_former_den_fades() {
     };
     f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 1)
         .expect("a pack at its den");
-    let id = f.animals[0].id;
-    let member = f.animals[0].pack;
+    let id = f.animals()[0].id;
+    let member = f.animals()[0].pack;
     let flora = Flora::new(FloraConfig::default());
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     assert!(
-        f.place_memory[&id].get("den").is_some(),
+        f.side().place_memory[&id].get("den").is_some(),
         "a physical den visit is learned"
     );
     place(&mut f, id, 7.0, 1.125, 0.0);
@@ -600,9 +600,9 @@ fn the_current_den_is_always_known_and_a_used_former_den_fades() {
     );
     animal_mut(&mut f, id).pack = member;
     place(&mut f, id, 2.125, 1.125, 0.0);
-    refresh(&mut f, &w.view(), &flora.view(), &sky());
+    f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     assert_eq!(
-        f.place_memory[&id].get("den").unwrap().visited,
+        f.side().place_memory[&id].get("den").unwrap().visited,
         f.tick,
         "returning refreshes it"
     );
@@ -631,7 +631,7 @@ fn shore_search_fixture(seed: u64) -> (World, Fauna) {
 #[test]
 fn a_seeded_shore_search_preserves_ties_when_the_square_wraps_repeatedly() {
     let (w, mut f) = shore_search_fixture(23);
-    let id = f.animals[0].id;
+    let id = f.animals()[0].id;
     place(&mut f, id, 0.5 * VOXEL_M, 4.5 * VOXEL_M, 0.0);
     let first = Site { x: 1, y: SURFACE_Y, z: 4 };
     let last = Site { x: w.config().width - 1, ..first };
@@ -639,7 +639,7 @@ fn a_seeded_shore_search_preserves_ties_when_the_square_wraps_repeatedly() {
     // Both are equally near. At k=width the original -k..=k scan meets x=1
     // before x=width-1, although the local seed meets the latter first.
     assert_eq!(
-        crate::step::shallows_target(&mut f, 0, &w.view(), reach, |s| s == first || s == last),
+        f.lane(|cx| crate::step::shallows_target(cx, 0, &w.view(), reach, |s| s == first || s == last)),
         Some(first)
     );
 }
@@ -647,10 +647,10 @@ fn a_seeded_shore_search_preserves_ties_when_the_square_wraps_repeatedly() {
 #[test]
 fn an_unseen_local_shore_does_not_truncate_the_remaining_search() {
     let (w, mut f) = shore_search_fixture(24);
-    let a = f.animals[0];
+    let a = f.animals()[0];
     let farther = Site { x: a.site.x + 4, ..a.site };
     assert_eq!(
-        crate::step::shallows_target(&mut f, 0, &w.view(), 5.0 * VOXEL_M, |s| s == farther),
+        f.lane(|cx| crate::step::shallows_target(cx, 0, &w.view(), 5.0 * VOXEL_M, |s| s == farther)),
         Some(farther)
     );
 }
@@ -658,13 +658,13 @@ fn an_unseen_local_shore_does_not_truncate_the_remaining_search() {
 #[test]
 fn a_bounded_shore_rescan_stays_inside_the_original_site_square() {
     let (w, mut f) = shore_search_fixture(25);
-    let site = f.animals[0].site;
+    let site = f.animals()[0].site;
     // Deliberately separate pose and site to exercise both bounds. A candidate
     // near the pose can still lie outside the original square about the site.
-    f.animals[0].pose.x += 4.0 * VOXEL_M;
+    f.body_mut(f.animals()[0].id).pose.x += 4.0 * VOXEL_M;
     let outside = Site { x: site.x + 5, ..site };
     assert_eq!(
-        crate::step::shallows_target(&mut f, 0, &w.view(), 4.0 * VOXEL_M, |s| s == site || s == outside),
+        f.lane(|cx| crate::step::shallows_target(cx, 0, &w.view(), 4.0 * VOXEL_M, |s| s == site || s == outside)),
         Some(site)
     );
 }

@@ -63,6 +63,16 @@ impl WorldRenderer {
         }
     }
 
+    /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): let the free camera trace its sun in
+    /// hardware where the GPU has ray queries (`true`, the app's default setting) or keep it
+    /// marched (`false`); the picture is the same. Process-wide: the device the first renderer
+    /// opens asks for ray queries only if they are allowed then (`CUBARIUM_RTX=0` refuses them
+    /// whatever this says); turning it off later marches from the next frame.
+    #[func]
+    fn set_ray_queries(on: bool) {
+        cubarium_gpu::wgpu_backend::allow_ray_queries(on);
+    }
+
     /// Draw `session`'s running world (and every world it runs from now on).
     #[func]
     fn attach(&mut self, session: Gd<CubariumSession>) {
@@ -132,6 +142,7 @@ impl WorldRenderer {
         d.set("generation", &(frame.generation as i64).to_variant());
         d.set("lighting_ready", frame.lighting_ready);
         d.set("settled", frame.settled);
+        d.set("free", frame.free);
         h.recycle(frame);
         d.to_variant()
     }
@@ -149,6 +160,232 @@ impl WorldRenderer {
         if let Some(h) = &self.hosted {
             h.set_camera(zoom as f32, [center.x, center.y], (screen.x.max(1) as u32, screen.y.max(1) as u32));
         }
+    }
+
+    // --- the free camera (RC-GODOT): the render core from a camera the app steers ---------
+
+    /// Draw through the free camera (`true`) or today's view (`false`, the default). The free
+    /// camera starts where today's view is looking; its frames come at `free_set_size`'s
+    /// size, `take_frame`'s `free` true, shown one to one.
+    #[func]
+    fn set_free(&self, on: bool) {
+        if let Some(h) = &self.hosted {
+            h.set_free(on);
+        }
+    }
+
+    #[func]
+    fn free_on(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_on())
+    }
+
+    /// Frame the free camera from today's view again.
+    #[func]
+    fn free_reset(&self) {
+        if let Some(h) = &self.hosted {
+            h.free_reset();
+        }
+    }
+
+    /// The free camera's picture size, pixels.
+    #[func]
+    fn free_set_size(&self, size: Vector2i) {
+        if let Some(h) = &self.hosted {
+            h.free_set_size((size.x.max(1) as u32, size.y.max(1) as u32));
+        }
+    }
+
+    /// Turn by `dyaw` and tilt by `dpitch` degrees (tilt held in 5–90).
+    #[func]
+    fn free_orbit(&self, dyaw: f64, dpitch: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_orbit(dyaw as f32, dpitch as f32);
+        }
+    }
+
+    /// Zoom by `factor` toward the focus (under 1 moves in).
+    #[func]
+    fn free_zoom(&self, factor: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_zoom(factor as f32);
+        }
+    }
+
+    /// A drag of `delta` picture pixels: the ground follows the cursor.
+    #[func]
+    fn free_pan_pixels(&self, delta: Vector2) {
+        if let Some(h) = &self.hosted {
+            h.free_pan_pixels(delta.x, delta.y);
+        }
+    }
+
+    /// Move `right` and `forward` picture heights over the ground, as the camera faces.
+    #[func]
+    fn free_pan_views(&self, right: f64, forward: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_pan_views(right as f32, forward as f32);
+        }
+    }
+
+    /// Step the max visible level by `steps` (positive shows more). Returns the level shown,
+    /// −1 for all.
+    #[func]
+    fn free_step_slice(&self, steps: i64) -> i64 {
+        self.hosted.as_ref().and_then(|h| h.free_step_slice(steps as i32)).map_or(-1, i64::from)
+    }
+
+    /// Hide everything above `level` (−1: show all).
+    #[func]
+    fn free_set_slice(&self, level: i64) {
+        if let Some(h) = &self.hosted {
+            h.free_set_slice((level >= 0).then_some(level as i32));
+        }
+    }
+
+    /// Perspective (the default) or orthographic.
+    #[func]
+    fn free_set_perspective(&self, perspective: bool) {
+        if let Some(h) = &self.hosted {
+            h.free_set_perspective(perspective);
+        }
+    }
+
+    /// The core's edge rules: "fixed" (today's, the default), "facing" or "off". Returns ""
+    /// or why not.
+    #[func]
+    fn free_set_edges(&self, edges: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{CoreLook, EdgeRules};
+        let e = match edges.to_string().as_str() {
+            "fixed" => EdgeRules::Fixed,
+            "facing" => EdgeRules::Facing,
+            "off" => EdgeRules::Off,
+            other => return GString::from(format!("no edge rules \"{other}\" (fixed, facing, off)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.free_edit_look(|l| *l = CoreLook { edges: e, ..*l });
+        }
+        GString::new()
+    }
+
+    /// What finds each pixel's surface: "mesh" (the chunk meshes at 4x MSAA, the default),
+    /// "mesh8" (at 8x) or "ray" (the ray core, the reference). Returns "" or why not.
+    #[func]
+    fn free_set_primary(&self, primary: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{MESH_4X, Primary};
+        let p = match primary.to_string().as_str() {
+            "mesh" => MESH_4X,
+            "mesh8" => Primary::Mesh { samples: 8 },
+            "ray" => Primary::Ray,
+            other => return GString::from(format!("no primary \"{other}\" (mesh, mesh8, ray)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.free_edit_look(|l| l.primary = p);
+        }
+        GString::new()
+    }
+
+    /// The falling water's look (a study choice): "sheet" (RC-STREAM's C, the app's
+    /// default), "flat" (RC-WATER's rule), "noedges" (A) or "smooth" (B). Returns "" or why
+    /// not.
+    #[func]
+    fn free_set_stream(&self, stream: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::{CoreLook, StreamLook};
+        let s = match stream.to_string().as_str() {
+            "sheet" => StreamLook::Sheet,
+            "flat" => StreamLook::Flat,
+            "noedges" => StreamLook::NoEdges,
+            "smooth" => StreamLook::Smooth,
+            other => return GString::from(format!("no stream look \"{other}\" (sheet, flat, noedges, smooth)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            let look = h.free_look().unwrap_or_else(cubarium::sink::gpu::voxel::hosted::free_cam::app_look);
+            h.free_set_look(CoreLook { stream: s, ..look });
+        }
+        GString::new()
+    }
+
+    /// Study choice (APP-FRAME): the free camera tilts up to keep its eye `margin` voxels
+    /// above the terrain under it (1, the default); a negative margin turns that off.
+    #[func]
+    fn free_set_collide(&self, margin: f64) {
+        use cubarium::sink::gpu::voxel::hosted::free_cam::Collide;
+        if let Some(h) = &self.hosted {
+            h.free_set_collide(if margin < 0.0 { Collide::Off } else { Collide::Lift { margin: margin as f32 } });
+        }
+    }
+
+    /// Read the free camera's frames back synchronously (`true`, the fallback) or through
+    /// the asynchronous ring (`false`, the default).
+    #[func]
+    fn free_set_sync(&self, sync: bool) {
+        if let Some(h) = &self.hosted {
+            h.free_set_sync(sync);
+        }
+    }
+
+    /// Keep animal `id` at the free camera's focus (−1: stop).
+    #[func]
+    fn free_follow(&self, id: i64) {
+        if let Some(h) = &self.hosted {
+            h.free_follow(u64::try_from(id).ok());
+        }
+    }
+
+    /// The cursor in picture pixels (negative: off the view) and the pick radius round it.
+    #[func]
+    fn free_set_pointer(&self, at: Vector2, radius: f64) {
+        if let Some(h) = &self.hosted {
+            let p = (at.x >= 0.0 && at.y >= 0.0).then(|| (at.x as u32, at.y as u32));
+            h.free_set_pointer(p, radius as f32);
+        }
+    }
+
+    /// What the cursor is over (the newest frame's pick, a frame behind the cursor): `at`
+    /// (Vector2i), `animal` (−1 for none), `sky`, and over a surface `cell` (Vector3i, voxels),
+    /// `face` (0 −z front, 1 +y top, 2 +z back, 3 −x, 4 +x, 5 −y bottom), `kind` (1 terrain,
+    /// 2 a stamped plant or animal cell), `material`, `depth` (voxels); {} before a pick.
+    #[func]
+    fn free_pick(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(p) = self.hosted.as_ref().and_then(|h| h.free_pick()) else { return d };
+        d.set("at", Vector2i::new(p.at.0 as i32, p.at.1 as i32));
+        d.set("animal", p.animal.map_or(-1, |id| id as i64));
+        d.set("sky", p.hit.is_none());
+        if let Some(h) = p.hit {
+            d.set("cell", Vector3i::new(h.cell[0] as i32, h.cell[1] as i32, h.cell[2] as i32));
+            d.set("face", h.face as i64);
+            d.set("kind", h.kind as i64);
+            d.set("material", h.material as i64);
+            d.set("depth", f64::from(h.depth));
+        }
+        d
+    }
+
+    /// The camera asked for: `focus` (Vector3, voxels), `yaw`, `pitch` (degrees), `zoom`
+    /// (voxels: the eye's distance, or the picture's height orthographic), `perspective`,
+    /// `slice` (−1: all); {} while off or before its first frame.
+    #[func]
+    fn free_camera(&self) -> VarDictionary {
+        use cubarium_gpu::wgpu_backend::render_core::Projection;
+        let mut d = VarDictionary::new();
+        let Some(c) = self.hosted.as_ref().and_then(|h| h.free_camera()) else { return d };
+        d.set("focus", Vector3::new(c.focus[0], c.focus[1], c.focus[2]));
+        d.set("yaw", f64::from(c.yaw_deg));
+        d.set("pitch", f64::from(c.pitch_deg));
+        d.set("zoom", f64::from(c.zoom));
+        d.set("perspective", matches!(c.projection, Projection::Perspective { .. }));
+        d.set("slice", c.slice.map_or(-1, i64::from));
+        d
+    }
+
+    /// Where animal `id` is in the free camera's newest frame, picture pixels; (−1, −1) when
+    /// it is not known.
+    #[func]
+    fn free_animal_screen(&self, id: i64) -> Vector2 {
+        u64::try_from(id)
+            .ok()
+            .and_then(|id| self.hosted.as_ref()?.free_animal_screen(id))
+            .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
     }
 
     /// Draw animal `id` highlighted (−1: none).
@@ -248,6 +485,12 @@ impl WorldRenderer {
             d.set("packs_refused", &(s.packs_refused as i64).to_variant());
             d.set("displaced", &(s.displaced as i64).to_variant());
             d.set("unlit", &s.unlit.to_variant());
+            d.set("free_frames", s.free_frames as i64);
+            d.set("free_gpu_ms", s.free_gpu_ms);
+            d.set("free_wall_ms", s.free_wall_ms);
+            d.set("free_uploads", s.free_uploads as i64);
+            d.set("free_latency_ms", s.free_latency_ms);
+            d.set("free_uploads_owed", s.free_uploads_owed as i64);
         }
         d
     }

@@ -11,7 +11,7 @@ use bevy_ecs::prelude::{IntoScheduleConfigs, Res, ResMut, Resource};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site, Species};
-use cubarium_voxel_sim::{Sim, SimConfig, TickPhase, VoxelWorld};
+use cubarium_voxel_sim::{Sim, SimConfig, TickPhase, VoxelWorld, WaterLeg};
 
 fn config(threads: usize, overlap: bool) -> SimConfig {
     SimConfig { threads, overlap, water_every: 1 }
@@ -317,7 +317,7 @@ fn a_drink_from_a_cell_emptied_this_tick_gets_what_is_left() {
             left_m3: left,
             taken_m3: 0.0,
         });
-        sim.add_live_systems(|| drain_hook.in_set(TickPhase::Water));
+        sim.add_live_systems(|| drain_hook.in_set(TickPhase::Water).after(WaterLeg));
         let world_before = sim.world().view().ledger.transpiration_out;
         let flora_before = sim.flora().view().ledger.transpired_m3;
         sim.step();
@@ -434,7 +434,10 @@ fn an_animal_sees_the_water_of_the_tick_before() {
         ));
         let mut sim = Sim::new(world, flora, fauna, config(threads, overlap), None);
         sim.ecs().insert_resource(Flood { on_tick: 0 });
-        sim.add_live_systems(|| flood_hook.in_set(TickPhase::Water));
+        // After the water leg (its restore of the read copy's water would otherwise undo a
+        // flood that ran first: the two are ambiguous inside `Water`, so their order was the
+        // executor's), before the animals' writes.
+        sim.add_live_systems(|| flood_hook.after(TickPhase::Water).before(TickPhase::Fauna));
         let name = format!("overlap {overlap}, {threads} threads");
 
         sim.step();

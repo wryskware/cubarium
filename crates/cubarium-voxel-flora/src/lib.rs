@@ -101,7 +101,7 @@ pub use cubarium_voxel::{DT, TICK_HZ};
 
 /// The latticevine face cover (D15 Revision 2): see [`cover`].
 pub use cover::{
-    Cover, CoveredFace, Face, FaceDir, FaceDraw, SpurPhase, Vine, VineConfig, VineId, VineSeed,
+    Cover, CoveredFace, Face, FaceDir, FaceDraw, SpurPhase, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
     face_eligible, face_light, vine_seed_package,
 };
 
@@ -5635,6 +5635,11 @@ pub struct Flora {
     sky: Vec<(Site, f64)>,
     /// The `terrain_version` `sky` was filled against, `None` before the first tick.
     sky_version: Option<u64>,
+    /// The runtime identity of the world `sky` was filled against
+    /// ([`VoxelView::terrain_cache_key`]): only then may a terrain edit drop just the sites
+    /// in its sky cone (TERRAIN-EDITS). A cache, not saved.
+    #[serde(skip)]
+    sky_world: Option<u64>,
     /// This tick's [`DeliveryReceipt`]s, in the order `propagate` sent them. Cleared at the
     /// start of every tick: **observation, not state** (see [`DeliveryReceipt`]).
     deliveries: Vec<DeliveryReceipt>,
@@ -5767,6 +5772,7 @@ impl Flora {
             cover: Cover::default(),
             sky: Vec::new(),
             sky_version: None,
+            sky_world: None,
             deliveries: Vec::new(),
             bank_wheel: Vec::new(),
             was_raining: false,
@@ -6396,6 +6402,28 @@ impl Flora {
         self.withdraw_foliage(site, FaceLayer::Plant, want, None, false)
     }
 
+    /// **Sap from the plant's reserve** (COLONY C2, `design/colony-plan-2026-10-18.md` §3,
+    /// §6: the tree-guard colony's top-up): up to `want` of the reserve `Q` of the site's
+    /// plant, never its wood or foliage, with the mineral by the stand's fraction rule
+    /// ([`Stand::mineral`]) and the energy at the species' `energy_density`, booked
+    /// `consumed_*_out` as every consumer's take is. `None`, booking nothing, when there is
+    /// no plant on the site, its reserve is empty, or `want` is not a positive finite number.
+    pub fn take_sap(&mut self, site: Site, want: f64) -> Option<Taken> {
+        if !(want > 0.0) || !want.is_finite() {
+            return None;
+        }
+        let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        let organic = want.min(self.stands[i].reserve);
+        if !(organic > 0.0) {
+            return None;
+        }
+        let sp = self.stands[i].species;
+        let before = self.stands[i].material();
+        self.stands[i].reserve -= organic;
+        let mineral = step::pull_mineral(&mut self.stands[i], before, organic);
+        Some(self.book_consumed(Taken { organic, mineral, energy: self.config.species(sp).energy_density * organic }))
+    }
+
     /// **A grazer's bite of the ground-cover field** (GROUNDCOVER-3, `Meal::Field`, Wrysk's
     /// D4): up to `want` of `species`' foliage on the field cell `site`, from the layers
     /// whose cell lies in `layers` (the mouth's band), above their grazing floors and after
@@ -6941,6 +6969,23 @@ impl Flora {
         self.ledger.consumed_mineral_out += taken.mineral;
         self.ledger.consumed_energy_out += taken.energy;
         taken
+    }
+
+    /// **Re-book a withdrawal as an export** (HARVEST-PROBE,
+    /// `design/colony-sim-roadmap-2026-10-19.md` §5 P0): what one of the `take_*`
+    /// withdrawals handed out and booked as `consumed_*_out` is carried off the world by a
+    /// harvester instead of feeding an animal. Moves exactly `taken` from the three
+    /// `consumed_*_out` flows to `removed_*_out`, so this layer's books still close and
+    /// `consumed_*` stays what the animals ate. Pass only a [`Taken`] a `take_*` on this
+    /// layer returned.
+    pub fn book_export(&mut self, taken: Taken) {
+        let l = &mut self.ledger;
+        l.consumed_organic_out -= taken.organic;
+        l.consumed_mineral_out -= taken.mineral;
+        l.consumed_energy_out -= taken.energy;
+        l.removed_organic_out += taken.organic;
+        l.removed_mineral_out += taken.mineral;
+        l.removed_energy_out += taken.energy;
     }
 }
 

@@ -159,7 +159,7 @@ fn a_bellwing_at_dusk_approaches_a_lit_lure_and_can_be_struck_there() {
         let teachers = fauna.config.teachers;
         fauna.controllers.set(lj, crate::controller::heuristic(LJ, teachers));
         {
-            let a = animal_mut(&mut fauna, lj);
+            let mut a = animal_mut(&mut fauna, lj);
             a.pose.y_m = SURFACE_M;
             a.eating = true;
             a.hunt.mode = crate::hunt::HuntMode::Wait;
@@ -174,11 +174,11 @@ fn a_bellwing_at_dusk_approaches_a_lit_lure_and_can_be_struck_there() {
         let mut lure_strike = false;
         for _ in 0..(60 * crate::TICK_HZ as usize) {
             fauna.step_with(&world, &mut flora, 1);
-            lit |= fauna.animals.iter().any(|a| a.id == lj && a.founder_state.lure > 0.0);
+            lit |= fauna.animals().iter().any(|a| a.id == lj && a.founder_state.lure > 0.0);
             drawn |= fauna.percept(bw).is_some_and(|p| {
                 p.light.beacon && p.light.beacon_kind == crate::light::BeaconKind::Lure.index() as u8
             });
-            lure_strike |= fauna.animals.iter().any(|a| a.id == lj && a.strike.is_some_and(|s| s.lure));
+            lure_strike |= fauna.animals().iter().any(|a| a.id == lj && a.strike.is_some_and(|s| s.lure));
             if fauna.ledger.lure_kills[LJ.index()] + fauna.ledger.lure_kills[BW.index()] > 0 {
                 break;
             }

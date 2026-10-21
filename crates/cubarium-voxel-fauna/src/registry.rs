@@ -215,7 +215,7 @@ fn founder_rows() -> Vec<Row> {
         r("larva_sight_m", "m", nonneg, "LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae)").prov("decision"),
         r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5)").optional().prov("decision"),
         r("larva.period_s", "s", Range::positive(), "LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h)").optional().log().prov("decision"),
-        r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (parasitoids, disease); 0.55/h, set so emergence matches the adults of its day; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
+        r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
         r("larva.crowd_death_per_s", "1/s", nonneg, "BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers").optional().log(),
         r("larva.crowd_per_m2", "larvae/m2 of floor", nonneg, "BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h)").optional().log(),
         r("larva.emerge_body_fraction", "x body_max", Range::positive(), "LARVA: an adult emerges at this body (adult insects do not grow)").optional().prov("decision"),
@@ -415,8 +415,8 @@ fn founder_rows() -> Vec<Row> {
         r("grooming.groom_s", "s", nonneg, "SP-GROOM: continuous contact per larva (0 off); bouts take minutes, one parasite seconds to tens of seconds"),
         r("grooming.groom_seek_m", "m", nonneg, "SP-GROOM: notice infested kin within actual sight; primates approach nearby troop members to groom"),
         // CONTRACTS (`IntentKnobs`, behaviour-AI §2.2, §11.1, §11.3).
-        r("intent.hold_s", "s", nonneg, "CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples"),
-        r("intent.switch_margin", "probability", fraction, "CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable"),
+        r("intent.hold_s", "s", nonneg, "CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples; the tree-guard colony's is minutes (COLONY C5: its change runs in hours, a sample every 10 s)"),
+        r("intent.switch_margin", "probability", fraction, "CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable (the colony's read once its minutes-long hold has passed)"),
         r("intent.temperature", "logit units", Range::positive(), "CONTRACTS: the fixed softmax temperature the margin's probabilities are taken at"),
         r("intent.subject_lost_s", "s", nonneg, "CONTRACTS: a subject unsensed for this long becomes none and ends its hold; an animal that loses sight of another searches for seconds, not minutes"),
         r("intent.kin_slots", "slots", nonneg, "CONTRACTS: kin rows a menu lineage's brain sees (a sensed mother or calf keeps one); a family or pack member sees its group (§2.1 kin 1 -> 4)").digest(),
@@ -796,6 +796,37 @@ fn knob_rows() -> Vec<Row> {
     let fraction = Range::fraction();
     let mut rows = Vec::new();
 
+    // `fauna.colony.*` (COLONY C1, `design/colony-plan-2026-10-18.md` §3): the tree-guard
+    // colony's numbers, the model's values (`runs/bw-colony/recommended.txt`, plan §3),
+    // read by the colony phase (`crate::colony::step`, COLONY C2/C3) and only by colony
+    // bodies.
+    let c = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.colony.{path}"), unit, range, what)
+    };
+    rows.extend([
+        c("attack_m2_per_h", "leaf m2 per worker-hour", nonneg, "COLONY: search rate per worker (the Holling a)"),
+        c("handling_s", "s per larva", nonneg, "COLONY: handling time per larva (the Holling Th)"),
+        c("colony_yield", "brood org per larva org", nonneg, "COLONY: brood made per organic unit of larva killed"),
+        c("worker_organic", "org-units", pos, "COLONY: one worker's organic matter; body = workers x this"),
+        c("worker_death_per_s", "1/s", nonneg, "COLONY: worker turnover, the colony's upkeep"),
+        c("brood_s", "s", nonneg, "COLONY: the brood lag, three stages of brood_s / 3"),
+        c("sap_workers_per_m2", "workers per leaf m2", nonneg, "COLONY: the sap or fruit top-up"),
+        c("forage_m", "m", nonneg, "COLONY: its reach, wrapped horizontal distance from the nest"),
+        c("vine_efficiency", "fraction", fraction, "COLONY: efficiency on a host in reach other than its own"),
+        c("min_workers", "workers", pos, "COLONY: the floor; body_min = min_workers x worker_organic"),
+        c("split_workers", "workers", nonneg, "COLONY: above this its excess fills the swarm pool"),
+        c("found_workers", "workers", pos, "COLONY: a pool of this many founds one daughter"),
+        c("world_found_workers", "workers", pos, "COLONY: a world-founded colony's workers"),
+        c("swarm_per_h", "1/h", nonneg, "COLONY: share of the excess over the split moved to the pool an hour"),
+        c("deter_below", "fraction", fraction, "COLONY: the heuristic defends a bitten crown under this foliage fraction"),
+        c("deter", "fraction", fraction, "COLONY: share of a foliage bite a defended crown withholds"),
+        c("leaf_m2_per_foliage", "leaf m2 per foliage unit", nonneg, "COLONY: leaf area per unit of edible foliage (0.42 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 55 m2)").prov("derived"),
+        c("bud_range_m", "m", nonneg, "COLONY: how far a bud may go (0: anywhere, nearest first)"),
+        c("big_vine_leaf", "x full vaulttree crown foliage", nonneg, "COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown"),
+        c("defend_cost", "workers per deterred bite", nonneg, "COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3)"),
+        // `found_per_host` (world founding per host, on by default) is a switch: no row.
+    ]);
+
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.predation.{path}"), unit, range, what)
@@ -1060,6 +1091,10 @@ fn knob_rows() -> Vec<Row> {
 /// The cross-field rules no single row can state: the body thresholds in an order that
 /// builds a living animal, and an egg-layer's clutch that can build a hatchling.
 pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
+    let host_slots = Founder::Colony.manifest().modules.iter().filter(|m| m.name.starts_with("Host(")).count();
+    if c.founder(Founder::Colony).intent.place_slots as usize != host_slots {
+        return Err(format!("fauna.founders.colony.intent.place_slots must match the manifest's {host_slots} Host slots"));
+    }
     species_rules("fauna.frondgrazer", &c.frondgrazer, false)?;
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.

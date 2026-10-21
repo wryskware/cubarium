@@ -65,7 +65,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64) -> u64 {
     let id = introduce(fauna, world, f, StartingStores::FULL);
     place(fauna, id, x, LANE_Z, EAST);
     brain(fauna, id, Actions::REST, BodyActions::default());
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = crate::surface_m(a.site.y, world.config().voxel_m);
     a.state = State::Resting;
     a.mobility.mode = MobilityMode::Ground;
@@ -75,7 +75,7 @@ fn body(fauna: &mut Fauna, world: &World, f: Founder, x: f64) -> u64 {
 
 fn index(fauna: &Fauna, id: u64) -> usize {
     fauna
-        .animals
+        .animals()
         .iter()
         .position(|a| a.id == id)
         .expect("alive")
@@ -94,7 +94,7 @@ fn control_at(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, sky: &su
     fauna.tick += 1;
     let founder = animal(fauna, id).founder.expect("a founder");
     animal_mut(fauna, id).age_ticks = founder.manifest().cadence_ticks();
-    super::controllers(fauna, &world.view(), flora, None, sky, 1, None);
+    fauna.with_parts(|core, bodies| super::controllers(core, bodies, &world.view(), flora, None, sky, 1, None));
 }
 
 fn control(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64) {
@@ -103,15 +103,9 @@ fn control(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64) {
 
 fn act(fauna: &mut Fauna, world: &World, flora: &mut Flora) {
     let tick = fauna.tick;
-    super::act(
-        fauna,
-        &world.view(),
-        flora,
-        1,
-        tick,
-        &sky(false, 1.0),
-        &mut Vec::new(),
-    );
+    fauna.with_bodies(|core, bodies| {
+        super::act(core, bodies, &world.view(), flora, 1, tick, &sky(false, 1.0), &mut Vec::new());
+    });
 }
 
 fn executed(fauna: &Fauna, id: u64) -> crate::Held {
@@ -190,7 +184,7 @@ fn a_winded_brain_body_refuses_sprint_and_taps_zero() {
         },
     );
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.founder_state.sprint_spent = 1.0;
         a.founder_state.winded = true;
     }
@@ -233,7 +227,7 @@ fn a_strike_owns_the_tick_and_taps_no_sprint() {
         },
     );
     let i = index(&fauna, id);
-    super::start_strike(&mut fauna, i, prey);
+    fauna.lane(|cx| super::start_strike(cx, i, prey));
     fauna.start_tap();
     control(&mut fauna, &world, &flora, id);
     let before = animal(&fauna, id).pose;
@@ -263,10 +257,10 @@ fn an_off_ground_seedporter_taps_no_sprint_and_recovers_stamina() {
         },
     );
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.pose.y_m = SURFACE_M;
         let site = a.site;
-        crate::flight::perch_on_face(a, site);
+        crate::flight::perch_on_face(&mut a, site);
         a.founder_state.sprint_spent = 0.5;
     }
     fauna.start_tap();
@@ -354,7 +348,7 @@ fn a_zero_brain_hunker_does_not_auto_hunker_at_a_seen_approaching_threat() {
     place(&mut fauna, threat, 3.0, LANE_Z, WEST);
     let cruise = fauna.config.manifest(Founder::Chorister).cruise_m_per_s;
     {
-        let a = animal_mut(&mut fauna, threat);
+        let mut a = animal_mut(&mut fauna, threat);
         a.speed_m_s = cruise;
         a.still_ticks = 0;
         a.state = State::Walking;
@@ -389,13 +383,13 @@ fn holding_the_brain_hunker_preserves_pry_work_and_the_opened_interval() {
     );
     control(&mut fauna, &world, &flora, id);
     let ring = f64::from(world.view().config.width) * world.view().config.voxel_m;
-    crate::vigil::pry(&mut fauna, ring);
+    fauna.lane(|cx| crate::vigil::pry(cx, ring));
     let pry = fauna.percept(id).expect("vigil").vigil.pry;
     assert!(pry > 0.0 && pry < 1.0, "the hunter did some work");
     control(&mut fauna, &world, &flora, id);
     assert_eq!(fauna.percept(id).expect("vigil").vigil.pry, pry);
     for _ in 0..3 {
-        crate::vigil::pry(&mut fauna, ring);
+        fauna.lane(|cx| crate::vigil::pry(cx, ring));
     }
     let until = fauna.percept(id).expect("vigil").vigil.opened_until;
     assert!(until > fauna.tick, "the completed pry opens the body");

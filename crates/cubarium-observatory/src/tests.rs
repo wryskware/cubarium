@@ -203,6 +203,7 @@ fn the_clock_counts_days_from_the_start_hour() {
 fn body(id: u64, founder: Founder) -> BodyState {
     BodyState {
         id,
+        mother: None,
         founder: Some(founder),
         site: Site { x: id as u32, y: 2, z: 1 },
         x: id as f64,
@@ -269,6 +270,28 @@ fn the_first_census_is_observed_and_a_birth_names_the_body_whose_gestation_ended
     r.observe_census(&mut census(12, vec![mother, other, calf, stranger]));
     let ev = r.take_events();
     assert!(matches!(&ev[0].what, What::Born { how, parent: None, .. } if how == "introduced"));
+}
+
+/// COLONY C6: a colony's bud (its `given` rises with no gestation) is a birth, and the bud's
+/// row names the colony as its parent.
+#[test]
+fn a_colony_bud_names_its_mother_colony() {
+    let mut r = LifeRecorder::new();
+    let mother = body(1, Founder::Colony);
+    let other = body(2, Founder::Colony);
+    r.observe_census(&mut census(10, vec![mother, other]));
+    let _ = r.take_events();
+    let mut mother = mother;
+    mother.given = 0.0026;
+    let mut bud = body(3, Founder::Colony);
+    bud.mother = Some(mother.id);
+    bud.native = true;
+    bud.age_ticks = 0;
+    r.observe_census(&mut census(11, vec![mother, other, bud]));
+    let ev = r.take_events();
+    let born = ev.iter().find(|e| e.animal == 3).expect("the bud's birth");
+    assert!(matches!(&born.what, What::Born { parent: Some(1), .. }), "{:?}", born.what);
+    assert!(ev.iter().any(|e| e.animal == 1 && e.what == What::GaveBirth { young: vec![3] }));
 }
 
 #[test]
@@ -649,4 +672,48 @@ mod server {
         assert!(parse_control(br#"{}"#).is_err());
         assert!(parse_control(b"speed=4").is_err());
     }
+}
+
+#[test]
+fn colony_buds_keep_explicit_mothers_across_simultaneous_births_and_death() {
+    for mother_dies in [false, true] {
+        let mut r = LifeRecorder::new();
+        let mut first = body(1, Founder::Colony);
+        let mut second = body(2, Founder::Colony);
+        r.observe_census(&mut census(10, vec![first, second]));
+        let _ = r.take_events();
+        first.given += 1.0;
+        second.given += 1.0;
+        let mut a = body(3, Founder::Colony);
+        a.native = true;
+        a.mother = Some(first.id);
+        a.x = second.x;
+        let mut b = body(4, Founder::Colony);
+        b.native = true;
+        b.mother = Some(second.id);
+        b.x = first.x;
+        let mut bodies = if mother_dies {
+            vec![second]
+        } else {
+            vec![first, second]
+        };
+        bodies.extend([a, b]);
+        r.observe_census(&mut census(11, bodies));
+        let events = r.take_events();
+        for (child, parent) in [(a.id, first.id), (b.id, second.id)] {
+            assert!(
+                events.iter().any(|e| e.animal == child
+                    && matches!(e.what, What::Born { parent: Some(p), .. } if p == parent)),
+                "{events:?}"
+            );
+            assert!(events.iter().any(|e| e.animal == parent && e.what == What::GaveBirth { young: vec![child] }));
+        }
+    }
+    let (_world, _flora, mut fauna) = small_world();
+    let id = fauna.view().animals[0].id;
+    assert!(fauna.stage_identity(id, 0, Some(123)));
+    assert_eq!(
+        BodyState::of(fauna.config(), &fauna.view().animals[0]).mother,
+        Some(123)
+    );
 }

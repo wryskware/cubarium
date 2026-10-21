@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use cubarium_voxel::{DT, VoxelView};
 
-use crate::{Animal, Fauna, Founder};
+use crate::{Animal, FaunaCore, Founder};
 
 /// The most call kinds a lineage has.
 pub const MAX_CALL_KINDS: usize = 2;
@@ -243,8 +243,10 @@ pub struct Heard {
 
 /// **Emit** call kind `kind` from body `i`: `false` when its lineage has no such kind, no
 /// range, or the kind is cooling down.
-pub fn emit(fauna: &mut Fauna, i: usize, kind: usize) -> bool {
-    let a = &fauna.animals[i];
+pub(crate) fn emit(fauna: &mut crate::live::Cx<'_>, i: usize, kind: usize) -> bool {
+    // ECS-S8a: the caller as the lane has it; the rest is the core's.
+    let a = &fauna.animals[i].clone();
+    let fauna: &mut FaunaCore = fauna;
     let Some(f) = a.founder else { return false };
     let t = fauna.config.founder(f).calls;
     if kind >= kinds_of(f).len() || !(t.range_m > 0.0) || t.sensed_kind(kind) {
@@ -262,6 +264,36 @@ pub fn emit(fauna: &mut Fauna, i: usize, kind: usize) -> bool {
     true
 }
 
+/// [`emit`] for the deciding body ([`crate::own`]): the call goes into the buffer, and its
+/// cooldown starts, when the decision's writes are applied, in body order. A kind it already
+/// emitted in this decision is cooling down (every kind's cooldown is at least a tick).
+pub(crate) fn emit_own(fauna: &mut crate::own::Own<'_>, kind: usize) -> bool {
+    let a = *fauna.me;
+    let Some(f) = a.founder else { return false };
+    let t = fauna.config.founder(f).calls;
+    if kind >= kinds_of(f).len() || !(t.range_m > 0.0) || t.sensed_kind(kind) {
+        return false;
+    }
+    if fauna.called & (1 << kind) != 0 {
+        return false;
+    }
+    let key = (a.id, kind as u8);
+    let cool = (t.cooldown_s[kind] / DT).round() as u64;
+    let tick = fauna.tick;
+    if fauna.last_call.get(&key).is_some_and(|&at| tick < at + cool.max(1)) {
+        return false;
+    }
+    let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
+    let head = crate::perception::base_m(&a, v) + crate::body_of(&fauna.config, &a).map_or(0.0, |g| g.height_m);
+    let event = CallEvent { caller: a.id, lineage: f, kind: kind as u8, x: a.pose.x, y_m: head, z: a.pose.z, tick };
+    fauna.called |= 1 << kind;
+    fauna.claim(move |fz| {
+        fz.calls.push(event);
+        fz.last_call.insert(key, tick);
+    });
+    true
+}
+
 fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
     if !t.recognise_voice {
         0
@@ -274,19 +306,20 @@ fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
     }
 }
 
-/// **Hear** every call in the buffer (module note), then empty it; drop old records.
-pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
+/// **Hear** every call in the buffer (module note), then empty it; drop old records. ECS-S8b:
+/// an apply over the frozen view ([`crate::ecs::Bodies::frozen_lane`]): it reads the bodies and
+/// writes their call records.
+pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let now = fauna.tick;
-    if !fauna.heard.is_empty() && now % 16 == 0 {
-        let alive: rustc_hash::FxHashSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
-        fauna.heard.retain(|id, _| alive.contains(id));
+    // The records of the dead go at the barrier, with their entities (ECS-S7b).
+    if !fauna.side.heard.is_empty() && now % 16 == 0 {
         let keep = |f: Option<Founder>| f.map_or(0.0, |f| fauna.config.founder(f).calls.keep_s);
         let keeps: rustc_hash::FxHashMap<u64, f64> = fauna.animals.iter().map(|a| (a.id, keep(a.founder))).collect();
-        for (id, h) in fauna.heard.iter_mut() {
+        for (id, h) in fauna.side.heard.iter_mut() {
             let k = keeps.get(id).copied().unwrap_or(0.0);
             h.records.retain(|r| now.saturating_sub(r.tick) as f64 * DT <= k);
         }
-        fauna.heard.retain(|_, h| !h.records.is_empty());
+        fauna.side.heard.retain(|_, h| !h.records.is_empty());
     }
     if fauna.calls.is_empty() {
         return;
@@ -305,7 +338,7 @@ pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
         let Ok(c) = fauna.animals.binary_search_by_key(&e.caller, |a| a.id) else { continue };
         let caller = fauna.animals[c];
         let mut got: Vec<(u64, CallRecord)> = Vec::new();
-        for h in &fauna.animals {
+        for h in fauna.animals.iter() {
             if h.id == e.caller || h.founder != Some(e.lineage) || h.attached.is_some() {
                 continue;
             }
@@ -344,7 +377,7 @@ pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
             ));
         }
         for (id, r) in got {
-            let rec = fauna.heard.entry(id).or_default();
+            let rec = fauna.side.heard.entry(id).or_default();
             let same = rec.records.iter().position(|o| {
                 let (dx, dz) = crate::pose::wrapped_delta(o.x, o.z, r.x, r.z, ring);
                 o.kind == r.kind && (dx * dx + dz * dz).sqrt() <= t.dedup_m
@@ -363,9 +396,15 @@ pub(crate) fn hear(fauna: &mut Fauna, view: &VoxelView<'_>) {
     }
 }
 
-/// Body `id`'s call records.
-pub fn heard(fauna: &Fauna, id: u64) -> &[CallRecord] {
-    fauna.heard.get(&id).map_or(&[], |h| h.records.as_slice())
+/// Body `id`'s call records, as `fauna` sees them.
+pub fn heard(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> &[CallRecord] {
+    fauna.see().side.heard().get(&id).map_or(&[], |h| h.records.as_slice())
+}
+
+/// [`hear`] between ticks (tests), in a lane.
+#[cfg(test)]
+pub(crate) fn hear_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>) {
+    fauna.lane(|cx| hear(cx, view));
 }
 
 /// The `Calls` block's channels per kind.
@@ -373,7 +412,8 @@ pub const PER_KIND: usize = 6;
 
 /// **Encode** body `a`'s freshest record of each kind as `valid, sin, cos, proximity, fresh,
 /// mine` (mine: its mother's or its own young's voice).
-pub(crate) fn encode(fauna: &Fauna, a: &Animal, frame: &crate::observe_v3::Frame, out: &mut [f64]) {
+pub(crate) fn encode(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, frame: &crate::observe_v3::Frame, out: &mut [f64]) {
+    let fauna = &fauna.see();
     let Some(f) = a.founder else { return };
     let keep = fauna.config.founder(f).calls.keep_s;
     for (k, chunk) in out.chunks_mut(PER_KIND).enumerate() {
@@ -421,8 +461,8 @@ pub fn heeds(config: &crate::FaunaConfig, f: Founder, a: &Animal, k: usize) -> b
 /// (the alarm); a calf chased within the second kind's `trigger_m`, `struck` since its last
 /// sample, or with a pressing threat known and no adult-sized kin known within `alone_m` calls
 /// the second (its distress). Reads only its record. Returns the kind emitted.
-pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
-    let a = fauna.animals[i];
+pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
+    let a = *fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
     let t = phys.calls;
@@ -432,7 +472,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
     }
     if !is_calf(&fauna.config, f, &a) {
         let alarm = t.trigger_m[0] > 0.0 && ts.seen_m.is_some_and(|d| d <= t.trigger_m[0]);
-        return (alarm && emit(fauna, i, 0)).then_some(0);
+        return (alarm && emit_own(fauna, 0)).then_some(0);
     }
     if n < 2 {
         return None;
@@ -442,7 +482,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
         let fresh = 2 * fauna.config.perception.stagger_ticks();
         let adult_len = phys.body_at(phys.core.birth_body).length_m;
         let now = fauna.tick;
-        !fauna.percepts.get(&a.id).is_some_and(|p| {
+        !fauna.percept(a.id).is_some_and(|p| {
             p.tracks().iter().any(|k| {
                 k.class == crate::perception::class::KIN && now.saturating_sub(k.tick) <= fresh && k.size_m >= adult_len * (1.0 - 1e-9) && {
                     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.x, k.z, ring);
@@ -451,7 +491,7 @@ pub(crate) fn heuristic_calls(fauna: &mut Fauna, i: usize, ts: ThreatSense, stru
             })
         })
     };
-    ((chased || struck || alone) && emit(fauna, i, 1)).then_some(1)
+    ((chased || struck || alone) && emit_own(fauna, 1)).then_some(1)
 }
 
 /// **A hearer's reaction** to a heeded call (module note), from its own records.
@@ -469,7 +509,8 @@ pub(crate) enum Reaction {
 /// `heed_s` and, for a voice it does not recognise, heard at least `stranger_delay_s` ago
 /// (`heard_from`: the tick its current heeding began; 0 none). Returns it and the new
 /// `heard_from` (0 when it heeds nothing).
-pub(crate) fn heeded(fauna: &Fauna, i: usize, heard_from: u64) -> (Option<CallRecord>, u64) {
+pub(crate) fn heeded(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, heard_from: u64) -> (Option<CallRecord>, u64) {
+    let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let Some(f) = a.founder else { return (None, 0) };
     let t = fauna.config.founder(f).calls;
@@ -501,18 +542,18 @@ pub(crate) fn heeded(fauna: &Fauna, i: usize, heard_from: u64) -> (Option<CallRe
 /// by the caller; 0 none). An alarm walks it to its nearest known kin, then stands it facing
 /// the call; a distress call walks it to where the call came from, until within `arrive_m`.
 /// Returns the reaction and the new `heard_from`.
-pub(crate) fn reaction(fauna: &Fauna, i: usize, heard_from: u64, ring: f64) -> (Option<Reaction>, u64) {
-    let a = &fauna.animals[i];
+pub(crate) fn reaction<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, heard_from: u64, ring: f64) -> (Option<Reaction>, u64) {
+    let a = &fauna.animal(i);
     let Some(f) = a.founder else { return (None, 0) };
-    let t = fauna.config.founder(f).calls;
-    let now = fauna.tick;
-    let (best, from) = heeded(fauna, i, heard_from);
+    let t = fauna.layer().core().config.founder(f).calls;
+    let now = fauna.layer().tick;
+    let (best, from) = heeded(&fauna.layer(), i, heard_from);
     let Some(r) = best else { return (None, from) };
     let (cx, cz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, r.x, r.z, ring);
     let out = if r.kind == 0 {
         // The alarm: to the nearest kin it knows, then head up facing the call.
-        let fresh = 2 * fauna.config.perception.stagger_ticks();
-        let kin = fauna.percepts.get(&a.id).and_then(|p| {
+        let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
+        let kin = fauna.percept_now(a.id).and_then(|p| {
             p.tracks()
                 .iter()
                 .filter(|k| k.class == crate::perception::class::KIN && k.id != a.id && now.saturating_sub(k.tick) <= fresh)
@@ -553,18 +594,18 @@ fn bolting_kin(config: &crate::FaunaConfig, f: Founder, t: &crate::Track, now: u
 /// sensing's: the nearest kin it heard running loud enough ([`bolting_kin`]), at the runner's
 /// point and heading, or none. So the record says exactly what the sensing's tracks say, as
 /// the herd alarm read them before (S2).
-pub(crate) fn sense_alarms(fauna: &mut Fauna, id: u64, f: Founder) {
+pub(crate) fn sense_alarms(fauna: &mut crate::live::Cx<'_>, id: u64, f: Founder) {
     let t = fauna.config.founder(f).calls;
     let n = kinds_of(f).len();
     if !(0..n).any(|k| t.sensed_kind(k)) {
         return;
     }
     let now = fauna.tick;
-    let Some(p) = fauna.percepts.get(&id) else { return };
+    let Some(p) = fauna.side.percepts.get(&id) else { return };
     let found = p.tracks().iter().find(|tr| bolting_kin(&fauna.config, f, tr, now)).copied();
     for k in (0..n).filter(|&k| t.sensed_kind(k)) {
         let kind = k as u8;
-        if let Some(h) = fauna.heard.get_mut(&id) {
+        if let Some(h) = fauna.side.heard.get_mut(&id) {
             h.records.retain(|r| r.kind != kind);
         }
         if let Some(tr) = found {
@@ -580,11 +621,11 @@ pub(crate) fn sense_alarms(fauna: &mut Fauna, id: u64, f: Founder) {
                 asleep: false,
                 heading: tr.heading,
             };
-            fauna.heard.entry(id).or_default().records.push(r);
+            fauna.side.heard.entry(id).or_default().records.push(r);
         }
     }
-    if fauna.heard.get(&id).is_some_and(|h| h.records.is_empty()) {
-        fauna.heard.remove(&id);
+    if fauna.side.heard.get(&id).is_some_and(|h| h.records.is_empty()) {
+        fauna.side.heard.remove(&id);
     }
 }
 
@@ -592,7 +633,8 @@ pub(crate) fn sense_alarms(fauna: &mut Fauna, id: u64, f: Founder) {
 /// lineage's first sensed kind, heard at a sensing within the last two staggers (as the herd
 /// alarm read a track), when it heeds that kind; `None` else. The frondgrazer's herd alarm
 /// and its observation's kin-alarm channel read this.
-pub fn sensed_alarm(fauna: &Fauna, a: &Animal, now: u64) -> Option<CallRecord> {
+pub fn sensed_alarm(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, now: u64) -> Option<CallRecord> {
+    let fauna = &fauna.see();
     let f = a.founder?;
     let t = fauna.config.founder(f).calls;
     let k = (0..kinds_of(f).len()).find(|&k| t.sensed_kind(k))?;

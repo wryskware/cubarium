@@ -57,7 +57,7 @@ fn pack(fauna: &mut Fauna, world: &World) -> Vec<u64> {
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
     let breeder = fauna.packs()[0].breeder;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
     members.sort_by_key(|&id| Some(id) != breeder);
     for (k, &id) in members.iter().enumerate() {
         fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -68,7 +68,7 @@ fn pack(fauna: &mut Fauna, world: &World) -> Vec<u64> {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 fn grazer(fauna: &mut Fauna, world: &World, x: f64, z: f64, fraction: f64) -> u64 {
@@ -128,7 +128,8 @@ fn an_opened_target_has_a_prospect_for_a_single_member() {
     let g = grazer(&mut fauna, &world, 4.0, LANE_Z, 1.0);
     let t = ground_track(&fauna, g);
     assert_eq!(prospect(&fauna, members[0], g, &t, 1), 0.0);
-    fauna.percepts.entry(g).or_default().vigil.opened_until = fauna.tick + 100;
+    let side_value = fauna.tick + 100;
+    fauna.side_mut(|s| { s.percepts.entry(g).or_default().vigil.opened_until = side_value; });
     assert!(prospect(&fauna, members[0], g, &t, 1) > 0.0, "opened: one member may take it");
 }
 
@@ -182,9 +183,11 @@ fn the_awareness_factor_reads_a_grown_member_not_a_pup() {
     let unaware = prospect(&fauna, members[0], g, &t, 4);
     let now = fauna.tick;
     let hold = |fauna: &mut Fauna, id: u64| {
-        let p = fauna.percepts.entry(g).or_default();
-        p.tracks[0] = Track { known: true, id, tick: now, ..Track::default() };
-        p.n = 1;
+        fauna.side_mut(|s| {
+            let p = s.percepts.entry(g).or_default();
+            p.tracks[0] = Track { known: true, id, tick: now, ..Track::default() };
+            p.n = 1;
+        });
     };
     hold(&mut fauna, members[1]);
     let aware = prospect(&fauna, members[0], g, &t, 4);
@@ -205,7 +208,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, lift: f64, mode: MobilityM
     ));
     let id = fauna.view().ledger.births - 1;
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = SURFACE_M + lift;
     a.mobility.mode = mode;
     a.mobility.falling = false;

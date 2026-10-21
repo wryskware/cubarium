@@ -11,6 +11,20 @@ use super::{
 use crate::voxel::*;
 use anyhow::{Result, bail, ensure};
 use std::collections::HashMap;
+
+/// Diagnostics only: cap each upload buffer at `bytes` for renderers built after the
+/// call (0 restores the device's `max_buffer_size`), so a small world takes the
+/// split path (UPLOAD-SPLIT's parity check).
+#[doc(hidden)]
+pub fn set_upload_segment_cap(bytes: u64) {
+    upload::set_segment_cap(bytes);
+}
+
+/// The stages that read the world inputs: the walk's and the figures' render passes, and the
+/// render core's compute passes (`super::render_core`). Visibility only: the walk's picture
+/// does not depend on it.
+const WORLD_STAGES: wgpu::ShaderStages =
+    wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
 struct Plane {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -50,6 +64,8 @@ pub struct VoxelRenderer {
     plants: Option<Plants>,
     plant_recorded: Vec<bool>,
     world_layout: wgpu::BindGroupLayout,
+    /// The device it was made on ([`Gpu::id`]).
+    device_id: u64,
     pipelines: Pipelines,
     sky_lift: f32,
     walk: Vec<Option<wgpu::RenderPipeline>>,
@@ -69,6 +85,9 @@ pub struct VoxelRenderer {
     frame_uploads: Vec<(u64, u64)>,
     dirty: bool,
     raster_current: bool,
+    /// RC-GODOT: record the world's uploads and nothing else (the free camera's render core
+    /// reads the volume, never the walk's raster). Off by default: the walk is unchanged.
+    upload_only: bool,
     staged: bool,
     pose_tables: Vec<PoseTable>,
     drawn_poses: PoseTable,
@@ -371,6 +390,16 @@ impl VoxelRenderer {
         self.ring.for_pack().is_some()
     }
 
+    /// RC-GODOT: while on, a recorded frame carries the world's uploads and draws nothing
+    /// (no sky, walk, plants, figures, weather or bloom): what the free camera's render core
+    /// needs to stay current. Turning it off redraws the walk's raster on the next frame.
+    pub fn set_upload_only(&mut self, on: bool) {
+        if self.upload_only != on {
+            self.upload_only = on;
+            self.raster_current = false;
+        }
+    }
+
     pub fn retire_frame(&mut self) {
         self.timing.retire();
         self.present_frames.pop_front();
@@ -670,7 +699,7 @@ impl VoxelRenderer {
         let sunvis = SunVisVolume::new(gpu, p.effects.volume_on(p.lit), p.width, p.height, p.depth);
         let mut entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: WORLD_STAGES,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,
@@ -682,7 +711,7 @@ impl VoxelRenderer {
             if binding == 14 {
                 entries.push(wgpu::BindGroupLayoutEntry {
                     binding,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: WORLD_STAGES,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -700,7 +729,7 @@ impl VoxelRenderer {
             };
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: WORLD_STAGES,
                 ty: wgpu::BindingType::Texture {
                     sample_type,
                     view_dimension: if matches!(binding, 1 | 2 | 7 | 9 | 10) {
@@ -719,7 +748,7 @@ impl VoxelRenderer {
         ] {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: WORLD_STAGES,
                 ty: wgpu::BindingType::Sampler(kind),
                 count: None,
             });
@@ -924,6 +953,7 @@ impl VoxelRenderer {
             + 4096;
         let uploads = UploadRing::new(gpu, upload_capacity, STAGING_RING);
         let mut renderer = Self {
+            device_id: gpu.id(),
             uploads,
             uniforms,
             uniform_stride,
@@ -967,6 +997,7 @@ impl VoxelRenderer {
             frame_uploads: vec![(0, 0); STAGING_RING],
             dirty: false,
             raster_current: false,
+            upload_only: false,
             staged: false,
             pose_tables: vec![PoseTable::EMPTY; STAGING_RING],
             drawn_poses: PoseTable::EMPTY,
@@ -1100,14 +1131,67 @@ impl VoxelRenderer {
     pub(super) fn plant_tips(&self) -> &[f32] {
         self.plants.as_ref().unwrap().drawn_tips()
     }
+    /// The world inputs of the newest finished frame (its uniform block and every world
+    /// texture) and their layout, for a pass of its own: the render core
+    /// (`super::render_core`) draws the same world from a free camera.
+    pub fn world_inputs(&self) -> Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)> {
+        let slot = self.last_done?;
+        Some((&self.world_layout, &self.world_groups[slot][0]))
+    }
+    /// What the pack waiting for a frame carries (the whole volume, or these 8³ bricks):
+    /// what the next frame uploads, and what the free camera's render core rebuilds its
+    /// bricks under (APP-FRAME). `None` while no pack waits.
+    pub fn waiting_carried(&self) -> Option<&crate::voxel::Carried> {
+        if !self.ring.for_pack_waiting() {
+            return None;
+        }
+        self.ring.for_pack().map(|i| &self.carried[i])
+    }
+    /// The world inputs' layout, from construction on (no frame needed): what the render
+    /// core's pipelines are compiled against ahead of its first frame.
+    pub fn world_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.world_layout
+    }
+    /// The device this renderer was made on ([`Gpu::id`]): its resources, layouts among
+    /// them, belong to that device alone.
+    pub fn device_id(&self) -> u64 {
+        self.device_id
+    }
+    /// The voxel cells (`rgba8uint`, one texel a voxel, x round the ring), which the render
+    /// core's brick hierarchy is built from.
+    pub fn volume_view(&self) -> &wgpu::TextureView {
+        &self.world[0].view
+    }
+    /// RC-LIFE: what the render core's animal and plant passes draw from: the figures this
+    /// frame draws, the figure pass (its model cells), and the plant pass, if any.
+    pub(crate) fn life_inputs(
+        &self,
+    ) -> (
+        &crate::figures::FigureFrame,
+        &Figures,
+        Option<&super::geometry::Plants>,
+    ) {
+        (&self.figure_frame, &self.figures, self.plants.as_ref())
+    }
+    /// How many buffers each frame's upload slot is split into (1 unless the ring
+    /// is over the device's `max_buffer_size`, as a 512x128x512 world's is).
+    pub fn upload_segments(&self) -> usize {
+        self.uploads.segments()
+    }
     pub fn params(&self) -> VoxelParams {
         self.params
+    }
+    /// SKY-PLANES: slow plane `plane` (the roof or the sky) at key `to` is its content at key
+    /// `from` but in `boxes` ([`SlowPlanes::note`]): packs and uploads from a buffer or images
+    /// holding `from` move only the boxes.
+    pub fn note_plane_change(&mut self, plane: usize, from: u64, to: u64, boxes: Vec<crate::voxel::PlaneBox>) {
+        self.slow.note(plane, from, to, boxes);
     }
     pub fn stage(&mut self, keys: [u64; SLOW_PLANES], fill: impl FnOnce(VoxelStaging<'_>)) -> bool {
         let Some(into) = self.ring.for_pack() else {
             return false;
         };
-        let write = self.slow.pack(into, keys);
+        let (write, regions) = self.slow.pack_regions(into, keys);
         let b = &mut self.staging[into];
         self.pose_tables[into] = PoseTable::EMPTY;
         self.emit_curve_tables[into].fill(0);
@@ -1125,16 +1209,14 @@ impl VoxelRenderer {
             poses: &mut self.pose_tables[into],
             emit_curves: &mut self.emit_curve_tables[into],
             write,
+            regions,
             owed: &mut self.owed,
             carried: &mut self.carried[into],
             styles_key: &mut styles_key,
         });
         self.slow.restamp(into, PLANE_STYLES, styles_key);
-        self.last_upload = image_upload_bytes(
-            &self.params,
-            &self.carried[into],
-            self.slow.would_upload(into),
-        );
+        let (copy, boxes) = self.slow.would_upload_regions(into);
+        self.last_upload = image_upload_bytes(&self.params, &self.carried[into], copy, &boxes);
         self.ring.packed(into);
         self.dirty = true;
         self.staged = true;
@@ -1277,15 +1359,15 @@ impl VoxelRenderer {
         self.dirty = false;
         // Which of the roof and the atlas this upload carries: only the ones the images
         // do not already hold.
-        let slow = match frame.staging {
-            Some(i) if upload => self.slow.upload(i),
-            _ => [false; SLOW_PLANES],
+        let (slow, boxes) = match frame.staging {
+            Some(i) if upload => self.slow.upload_regions(i),
+            _ => ([false; SLOW_PLANES], Default::default()),
         };
         if upload && let Some(i) = frame.staging {
             self.owed.taken(&self.carried[i]);
         }
         let bytes = frame.staging.filter(|_| upload).map_or(0, |i| {
-            image_upload_bytes(&self.params, &self.carried[i], slow) as u64
+            image_upload_bytes(&self.params, &self.carried[i], slow, &boxes) as u64
         });
         let batches = u64::from(upload);
         self.frame_uploads[frame.slot] = (bytes, batches);
@@ -1294,8 +1376,10 @@ impl VoxelRenderer {
         // The raster already holds this picture unless something changed it, and the
         // upload only ever comes with a change.
         let redraw = !self.raster_current || self.sunvis.owed();
-        self.raster_current = true;
-        self.redrew = redraw;
+        self.raster_current = !self.upload_only;
+        // Upload-only frames (RC-GODOT) keep every upload `redraw` gates and skip the draws.
+        let draw = redraw && !self.upload_only;
+        self.redrew = draw;
         // This frame's own uniform block, written now and read by the GPU when it runs:
         // `set_params` and `update_weather` only moved `self.params`.
         if upload && let Some(i) = frame.staging {
@@ -1454,8 +1538,24 @@ impl VoxelRenderer {
                     &b.glow,
                 ),
             ];
-            for (on, i, size, bytes, data) in planes {
-                if on {
+            for (k, (on, i, size, bytes, data)) in planes.into_iter().enumerate() {
+                // SKY-PLANES: the roof and the sky only where they changed, when known.
+                let plane = [PLANE_ROOF, PLANE_STYLES, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][k];
+                if on && let Some(list) = &boxes[plane] {
+                    for bx in list {
+                        let at = ((bx.z0 * h + bx.y0) * w + bx.x0) as usize;
+                        writer.texture_rows(
+                            encoder,
+                            &self.world[i].texture,
+                            wgpu::Origin3d { x: bx.x0, y: bx.y0, z: bx.z0 },
+                            extent((bx.x1 - bx.x0, bx.y1 - bx.y0, bx.z1 - bx.z0)),
+                            1,
+                            &data[at..],
+                            w,
+                            h,
+                        )?;
+                    }
+                } else if on {
                     writer.texture(
                         encoder,
                         &self.world[i].texture,
@@ -1501,7 +1601,7 @@ impl VoxelRenderer {
             plant_world,
             figure_world,
         ] = &self.world_groups[frame.slot];
-        if redraw {
+        if draw {
             if let Some(pipeline) = &self.sky_pipeline {
                 draw_fullscreen(
                     encoder,
@@ -1594,7 +1694,7 @@ impl VoxelRenderer {
             }
         }
         if let Some(t) = &timing {
-            if !redraw {
+            if !draw {
                 for i in 4..12 {
                     t.stamp(encoder, i);
                 }
@@ -1759,3 +1859,8 @@ impl VoxelRenderer {
         ))
     }
 }
+
+/// SKY-PLANES-TESTS: the roof's and the sky's box uploads on a device.
+#[cfg(test)]
+#[path = "voxel_sky_planes_upload_tests.rs"]
+mod sky_planes_upload_tests;

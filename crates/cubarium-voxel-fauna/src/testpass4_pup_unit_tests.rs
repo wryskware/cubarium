@@ -65,11 +65,11 @@ fn scene(edit: impl FnOnce(&mut Pack), adults: usize, young: u32) -> (World, Fau
     f.set_births_enabled(false);
     assert!(f.apply(&w, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: 0.0 }));
     let pack = f.packs().last().unwrap().id;
-    let adults: Vec<u64> = f.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let adults: Vec<u64> = f.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
     let pups = f.whelp(&w.view(), pack, young).expect("fixture: the breeder pays");
     let (cx, cz) = centre(den(), V);
     for id in adults.iter().chain(pups.iter()) {
-        let a = get_mut(&mut f, *id);
+        let mut a = get_mut(&mut f, *id);
         a.pose.x = cx;
         a.pose.z = cz;
         a.site = den();
@@ -80,11 +80,11 @@ fn scene(edit: impl FnOnce(&mut Pack), adults: usize, young: u32) -> (World, Fau
 }
 
 fn get(f: &Fauna, id: u64) -> Animal {
-    *f.animals.iter().find(|a| a.id == id).unwrap()
+    *f.animals().iter().find(|a| a.id == id).unwrap()
 }
 
-fn get_mut(f: &mut Fauna, id: u64) -> &mut Animal {
-    f.animals.iter_mut().find(|a| a.id == id).unwrap()
+fn get_mut(f: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    f.body_mut(id)
 }
 
 fn cap(f: &Fauna, id: u64) -> f64 {
@@ -94,7 +94,7 @@ fn cap(f: &Fauna, id: u64) -> f64 {
 
 /// Put carrion worth `organic` in `id`'s stomach.
 fn feed(f: &mut Fauna, id: u64, organic: f64) {
-    let a = get_mut(f, id);
+    let mut a = get_mut(f, id);
     a.stomach.pools[Food::Carrion.index()] = Taken { organic, mineral: 0.01 * organic, energy: 2.0 * organic };
 }
 
@@ -123,7 +123,7 @@ fn a_giver_exactly_at_its_regurgitation_fraction_feeds_and_a_hair_under_keeps_th
         let m = meal(&f, g);
         feed(&mut f, g, m);
         get_mut(&mut f, pup).eating = true;
-        provision(&mut f, &w.view());
+        f.lane(|cx| provision(cx, &w.view()));
         let got = get(&f, pup).stomach.organic();
         if gives {
             assert!(got > 0.0, "at the fraction the giver regurgitates");
@@ -144,7 +144,7 @@ fn a_zero_regurgitation_fraction_is_the_old_rule_an_empty_reserve_still_feeds() 
     let m = meal(&f, g);
     feed(&mut f, g, m);
     get_mut(&mut f, pup).eating = true;
-    provision(&mut f, &w.view());
+    f.lane(|cx| provision(cx, &w.view()));
     assert!(get(&f, pup).stomach.organic() > 0.0, "with the fraction at 0 the giver's condition never matters");
     assert_eq!(f.ledger.provision_withheld_ticks, 0);
     assert!(f.ledger.pup_regurgitated_lean > 0.0 && f.ledger.pup_regurgitated_surplus == 0.0);
@@ -164,7 +164,7 @@ fn a_meal_is_booked_withheld_only_while_a_pup_with_room_begs() {
             let k = f.config.founder(C).gut.capacity(get(&f, pup).body);
             feed(&mut f, pup, k);
         }
-        provision(&mut f, &w.view());
+        f.lane(|cx| provision(cx, &w.view()));
         assert_eq!(f.ledger.provision_withheld_ticks, 0, "begging={begging} full={full}: no pup asked, so no meal was withheld");
         assert_eq!(get(&f, g).stomach.organic(), m);
     }
@@ -183,7 +183,7 @@ fn a_regurgitated_meal_moves_whole_and_is_split_surplus_or_lean_by_the_provision
         feed(&mut f, g, m);
         get_mut(&mut f, pup).eating = true;
         let before_g = get(&f, g).stomach.total();
-        provision(&mut f, &w.view());
+        f.lane(|cx| provision(cx, &w.view()));
         let after_g = get(&f, g).stomach.total();
         let got = get(&f, pup).stomach.total();
         for (lost, gained) in [
@@ -216,7 +216,7 @@ fn fed_pup(scramble: bool, bodies: [f64; 3], fractions: [f64; 3], fallback: bool
     for (k, &id) in pups.iter().enumerate() {
         get_mut(&mut f, id).body = bodies[k] * birth;
         let c = cap(&f, id);
-        let a = get_mut(&mut f, id);
+        let mut a = get_mut(&mut f, id);
         a.reserve = fractions[k] * c;
         a.eating = true;
     }
@@ -232,7 +232,7 @@ fn fed_pup(scramble: bool, bodies: [f64; 3], fractions: [f64; 3], fallback: bool
         feed(&mut f, g, m);
     }
     let before: Vec<Animal> = pups.iter().map(|&id| get(&f, id)).collect();
-    provision(&mut f, &w.view());
+    f.lane(|cx| provision(cx, &w.view()));
     let fed: Vec<u64> = pups
         .iter()
         .zip(before.iter())
@@ -291,7 +291,7 @@ fn a_withholding_giver_with_a_meal_does_not_fall_back_on_its_reserve() {
     get_mut(&mut f, pup).reserve = 0.1 * c;
     get_mut(&mut f, pup).eating = true;
     let before = get(&f, pup);
-    provision(&mut f, &w.view());
+    f.lane(|cx| provision(cx, &w.view()));
     let after = get(&f, pup);
     assert_eq!((after.reserve, after.stomach.organic()), (before.reserve, 0.0));
     assert_eq!(f.ledger.provision_given_organic, 0.0);
@@ -324,7 +324,7 @@ fn a_sated_pup_gets_no_reserve_transfer_while_a_littermate_begs() {
     let c = cap(&f, g);
     get_mut(&mut f, g).reserve = c;
     let before = (get(&f, sated).reserve, get(&f, begging).reserve);
-    provision(&mut f, &w.view());
+    f.lane(|cx| provision(cx, &w.view()));
     let after = (get(&f, sated).reserve, get(&f, begging).reserve);
     assert_eq!(after.0, before.0, "the sated pup got nothing while its littermate begged");
     assert!(after.1 > before.1, "the begging littermate was fed: {before:?} -> {after:?}");

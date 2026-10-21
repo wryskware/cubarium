@@ -56,8 +56,8 @@ fn put(fauna: &mut Fauna, world: &World, f: Founder, (x_m, z_m): (f64, f64), hea
     let (x, z) = ((x_m / V).floor() as i64, (z_m / V).floor() as u32);
     let stores = StartingStores { body: 1.0, reserve: 0.5 };
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder: f, stores, heading_rad: heading }), "placing a {}", f.name());
-    let id = fauna.animals.last().expect("just placed").id;
-    let a = animal_mut(fauna, id);
+    let id = fauna.animals().last().expect("just placed").id;
+    let mut a = animal_mut(fauna, id);
     a.pose.x = x_m;
     a.pose.z = z_m;
     a.pose.heading_rad = heading;
@@ -140,7 +140,7 @@ fn a_reflex_walk_on_a_face_reads_ahead_as_the_way_the_climb_goes() {
     let mut fauna = Fauna::new(config());
     let id = put(&mut fauna, &world, SHREDDER, (10.5 * V, 4.5 * V), EAST + PI);
     let from = animal(&fauna, id).site;
-    let a = animal_mut(&mut fauna, id);
+    let mut a = animal_mut(&mut fauna, id);
     a.mobility.climb = Some(WallClimb {
         ascending: false,
         from,
@@ -149,6 +149,7 @@ fn a_reflex_walk_on_a_face_reads_ahead_as_the_way_the_climb_goes() {
         progress_m: 0.1,
         rise_m: 4.0 * V,
     });
+    drop(a);
     let a = animal(&fauna, id);
     let on = super::glider::walk_toward(&a, 3.0, 0.0, 0.0);
     assert!(on.forward > 0.0, "target beyond the foot, the way it climbs: {on:?}");
@@ -174,12 +175,13 @@ fn at_a_carcass(mode: MobilityMode) -> (Fauna, u64, Option<Actions>) {
         assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Bellwing.index() as u8, heading_rad: EAST, organic: 0.1 }));
     }
     assert!(crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g), "fixture: its mouth is over the carcass");
-    let a = animal_mut(&mut fauna, id);
+    let mut a = animal_mut(&mut fauna, id);
     a.eating = true;
     a.mobility.mode = mode;
     a.mobility.falling = false;
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
-    let act = crate::hunt::meal_step(&mut fauna, i, &world.view(), &flora.view());
+    drop(a);
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
+    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()));
     (fauna, id, act)
 }
 

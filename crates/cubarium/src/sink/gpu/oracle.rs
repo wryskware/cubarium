@@ -81,6 +81,7 @@ impl Planes {
             poses: &mut self.poses,
             emit_curves: &mut self.emit_curves,
             write,
+            regions: Default::default(),
             owed,
             carried,
             styles_key,

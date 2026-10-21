@@ -158,7 +158,9 @@ fn every_lineages_v3_observation_is_finite_and_bounded() {
     let mut fauna = Fauna::new(hunting_config());
     let stores = StartingStores { body: 1.0, reserve: 0.5 };
     let mut ids = Vec::new();
-    for (k, f) in Founder::ALL.into_iter().enumerate() {
+    // COLONY C1: the colony is no walker (introduced only anchored) and its observation is
+    // its own phase's (C5), not the shared v3 encoder's.
+    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
         let id = introduce(&mut fauna, &world, f, stores);
         place(&mut fauna, id, 1.0 + 1.2 * k as f64, 1.5, 0.3 * k as f64);
         ids.push((id, f));
@@ -189,7 +191,7 @@ fn every_lineages_v3_observation_is_finite_and_bounded() {
             assert!((phase[0].powi(2) + phase[1].powi(2) - 1.0).abs() < 1e-9, "the day's phase is a unit vector");
         }
     }
-    assert_eq!(checked, Founder::COUNT, "every lineage was sampled");
+    assert_eq!(checked, Founder::COUNT - 1, "every lineage but the colony was sampled");
 }
 
 /// CLONE-AGREE: the Veilhound's `Rhythm.rest_bout` reads its own rest bout — 1 while
@@ -201,7 +203,7 @@ fn a_veilhounds_rest_bout_reads_on_its_rhythm_channel() {
     let mut fauna = Fauna::new(hunting_config());
     let id = introduce(&mut fauna, &world, Founder::Chorister, StartingStores::FULL);
     place(&mut fauna, id, 4.0, 1.5, 0.0);
-    let i = fauna.animals.iter().position(|a| a.id == id).expect("the hound");
+    let i = fauna.animals().iter().position(|a| a.id == id).expect("the hound");
     let m = Founder::Chorister.manifest();
     let rhythm = m.modules.iter().find(|x| x.name == "Rhythm").expect("the Veilhound reads its rhythm");
     let clock = crate::observe_v3::Clock { clock_on: true, daylight: 1.0, day_phase: 0.5 };
@@ -210,9 +212,9 @@ fn a_veilhounds_rest_bout_reads_on_its_rhythm_channel() {
         crate::observe_v3::encode(fauna, i, &world.view(), &flora.view(), &m, clock, &mut obs);
         obs
     };
-    fauna.animals[i].rest_ticks = 0;
+    fauna.body_mut(fauna.animals()[i].id).rest_ticks = 0;
     let awake = read(&fauna);
-    fauna.animals[i].rest_ticks = 5;
+    fauna.body_mut(fauna.animals()[i].id).rest_ticks = 5;
     let bout = read(&fauna);
     assert_eq!(awake[rhythm.offset], 0.0, "awake");
     assert_eq!(bout[rhythm.offset], 1.0, "in a rest bout");

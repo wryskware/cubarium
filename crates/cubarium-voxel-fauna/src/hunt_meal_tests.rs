@@ -355,12 +355,12 @@ fn the_patrol_never_picks_a_patch_it_cannot_walk_to() {
         litter_at(&mut flora, 6.5, LANE_Z, top);
         litter_at(&mut flora, 0.5, LANE_Z, SURFACE_Y);
         let lj = patroller(&mut fauna, &world, 3.0, LANE_Z, EAST);
-        let i = fauna.animals.iter().position(|a| a.id == lj).expect("alive");
+        let i = fauna.animals().iter().position(|a| a.id == lj).expect("alive");
         let h = hunter(&fauna);
         let (mut on_ledge, mut on_floor) = (0, 0);
         for t in 0..64 {
             fauna.tick = t * 1000;
-            let (x, _) = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+            let (x, _) = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
             let x = x.rem_euclid(48.0 * VOXEL_M);
             if (x0..x1).contains(&x) {
                 on_ledge += 1;
@@ -390,19 +390,19 @@ fn a_remembered_kill_makes_its_patch_preferred() {
     litter_at(&mut flora, p.0, p.1, SURFACE_Y);
     litter_at(&mut flora, q.0, q.1, SURFACE_Y);
     let lj = patroller(&mut fauna, &world, 3.5, LANE_Z, EAST);
-    let i = fauna.animals.iter().position(|a| a.id == lj).expect("alive");
+    let i = fauna.animals().iter().position(|a| a.id == lj).expect("alive");
     let h = hunter(&fauna);
     let ring = 48.0 * VOXEL_M;
     let near = |(x, z): (f64, f64), (tx, tz): (f64, f64)| {
         let (dx, dz) = crate::pose::wrapped_delta(x, z, tx, tz, ring);
         (dx * dx + dz * dz).sqrt() <= 1.0
     };
-    let first = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+    let first = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(first, q), "with nothing remembered it takes the nearer patch: {first:?}");
     let until = fauna.tick + 1_000_000;
     let tick = fauna.tick;
-    fauna.animals[i].hunt.remember_productive(&hunt, p.0, p.1, tick, until, ring);
-    let second = crate::hunt::choose_patch(&mut fauna, i, &world.view(), &flora.view(), &h);
+    fauna.body_mut(fauna.animals()[i].id).hunt.remember_productive(&hunt, p.0, p.1, tick, until, ring);
+    let second = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(second, p), "with a kill remembered there it takes P: {second:?}");
 }
 
@@ -425,7 +425,7 @@ fn veilhound_meal(meal_first: bool) -> f64 {
     let den = Site { x: 16, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
+    let members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
     for (k, &id) in members.iter().enumerate() {
         place(&mut fauna, id, 4.0 + 0.5 * k as f64, 0.75 + 1.5 * (k % 2) as f64, EAST);
         fauna.controllers.set(id, crate::controller::heuristic(Founder::Chorister, teachers));
@@ -450,7 +450,7 @@ fn hungry_pack(fauna: &mut Fauna, world: &World, den: Site) -> Vec<u64> {
     assert!(fauna.apply(world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
     let breeder = fauna.packs()[0].breeder;
-    let mut members: Vec<u64> = fauna.animals.iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
+    let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
     members.sort_by_key(|&id| Some(id) != breeder);
     for &id in &members {
         fauna.controllers.set(id, crate::controller::heuristic(Founder::Chorister, teachers));
@@ -570,7 +570,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
     let (mut fauna, mut flora, id) = fresh(StartingStores::FULL);
     let k = fauna.config.founder(LJ).gut.capacity(animal(&fauna, id).body);
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.stomach = crate::Stomach::default();
         a.stomach.pools[crate::Food::Carrion.index()] = cubarium_voxel_flora::Taken { organic: k, mineral: 0.05 * k, energy: 2.0 * k };
         a.eating = false;
@@ -580,7 +580,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
     // Waiting on a patch where it stands.
     let (mut fauna, mut flora, id) = fresh(HUNTING);
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.eating = true;
         a.hunt.mode = crate::HuntMode::Wait;
         a.hunt.patch = (a.pose.x, a.pose.z);
@@ -592,7 +592,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
     // Walking to a patch far off.
     let (mut fauna, mut flora, id) = fresh(HUNTING);
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.eating = true;
         a.hunt.mode = crate::HuntMode::Travel;
         a.hunt.patch = (a.pose.x + 6.0, a.pose.z);
@@ -618,7 +618,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
     let (mut fauna, mut flora, id) = fresh(StartingStores::FULL);
     let k = fauna.config.founder(LJ).gut.capacity(animal(&fauna, id).body);
     {
-        let a = animal_mut(&mut fauna, id);
+        let mut a = animal_mut(&mut fauna, id);
         a.stomach = crate::Stomach::default();
         a.stomach.pools[crate::Food::Carrion.index()] = cubarium_voxel_flora::Taken { organic: k, mineral: 0.05 * k, energy: 2.0 * k };
         a.eating = false;

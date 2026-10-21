@@ -1696,22 +1696,20 @@ pub fn isolated_voids(world: &World) -> Vec<usize> {
 
 /// Fill every void the sky cannot reach with rock. Run after every carve.
 ///
-/// Bumps `terrain_version` once if it filled anything: this is the other path besides
-/// [`crate::Command::SetMaterial`] that changes a material, and a cached sky visibility
-/// has to notice it. Each filled pocket cell is a solidity flip, logged with its own solid
-/// version ([`crate::edit_log`]).
+/// Commits its fills as **one batch** of the terrain change record if it filled anything
+/// ([`crate::edit_log`]): one terrain version and one solid version — this is the other path
+/// besides [`crate::World::apply_batch`] that changes a material, and every cache built from
+/// terrain has to notice it. Every pocket is void, so every fill is a solidity flip.
 pub fn repair_isolated(world: &mut World) -> usize {
     let pockets = isolated_voids(world);
+    let mut edits = Vec::with_capacity(pockets.len());
     for &i in &pockets {
+        edits.push(crate::edit_log::Edit { cell: i as u32, was: world.material[i], now: Material::Rock, version: 0 });
         world.material[i] = Material::Rock;
         world.solid.set(&world.config, i, Material::Rock);
         world.free[i] = 0.0;
-        // Every pocket is void, so every fill is a solidity flip.
-        world.solid_log.record(i);
     }
-    if !pockets.is_empty() {
-        world.terrain_version += 1;
-    }
+    world.commit_terrain(&mut edits);
     pockets.len()
 }
 

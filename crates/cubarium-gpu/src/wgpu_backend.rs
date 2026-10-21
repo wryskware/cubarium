@@ -8,9 +8,15 @@ pub mod geometry;
 pub mod headless;
 #[cfg(test)]
 mod perf_tests;
+pub mod mesh_core;
+pub mod render_core;
 pub mod shader;
+pub mod sky_bake;
 pub mod sunvis;
 pub mod timing;
+pub(crate) mod work_count;
+mod texel_probe;
+pub use texel_probe::TexelProbe;
 pub(crate) mod upload;
 pub mod voxel;
 pub mod window;
@@ -106,9 +112,72 @@ pub struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
+    /// Blocking waits through [`Gpu::wait`] ([`Gpu::waits`]).
+    waits: std::sync::atomic::AtomicU64,
+    /// This device's number in the process ([`Gpu::id`]).
+    id: u64,
+}
+
+/// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
+/// ([`Gpu::open_ray_query_trial`]), and ray queries on a device opened while they are
+/// allowed ([`allow_ray_queries`]) where the adapter has them (RTX-APP).
+#[derive(Default)]
+struct DeviceExtras {
+    features: wgpu::Features,
+    experimental: wgpu::ExperimentalFeatures,
+    acceleration_structures: bool,
+    /// The trial's device also takes the adapter's buffer sizes; the app's keeps the
+    /// portable defaults (`design/render-architecture-2026-10-20.md` §1.7).
+    adapter_buffers: bool,
 }
 
 static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): devices opened from now on ask for
+/// wgpu's experimental ray queries where the adapter has them. Off until a caller turns it
+/// on: the Godot app does (unless its setting says no), the cube, the panel and the tools
+/// never do. `CUBARIUM_RTX=0` keeps it off whatever the caller says. Only with the `rtx`
+/// feature; without it, nothing asks.
+static RAY_QUERIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Let devices opened from now on ask for ray queries where the adapter has them
+/// ([`RAY_QUERIES`]). A device already open keeps what it has.
+pub fn allow_ray_queries(on: bool) {
+    RAY_QUERIES.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether devices opened now ask for ray queries: allowed, not refused by `CUBARIUM_RTX=0`,
+/// and built with the `rtx` feature.
+pub fn ray_queries_allowed() -> bool {
+    cfg!(feature = "rtx")
+        && RAY_QUERIES.load(std::sync::atomic::Ordering::SeqCst)
+        && !std::env::var("CUBARIUM_RTX").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether a device opened on an adapter with `features` asks for ray queries, given they are
+/// `allowed`: only where the adapter has them, so an adapter without them gets the march.
+pub fn asks_ray_queries(allowed: bool, features: wgpu::Features) -> bool {
+    allowed && features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+}
+
+/// The extras a device on `adapter` asks for when nobody asked for any: ray queries where
+/// allowed and the adapter has them (RTX-APP).
+fn app_extras(adapter: &wgpu::Adapter) -> DeviceExtras {
+    #[cfg(feature = "rtx")]
+    if asks_ray_queries(ray_queries_allowed(), adapter.features()) {
+        return DeviceExtras {
+            features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            experimental: crate::rtx_token::experimental_features(),
+            acceleration_structures: true,
+            adapter_buffers: false,
+        };
+    }
+    let _ = adapter;
+    DeviceExtras::default()
+}
+
+/// The next [`Gpu::id`].
+static NEXT_GPU_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Keep rendering on the host's adapter when possible. `CUBARIUM_GPU` takes priority.
 pub fn prefer_device(name: &str) {
@@ -128,6 +197,20 @@ fn preferred_device() -> Option<String> {
 }
 
 impl Gpu {
+    /// This device's number, unique in the process: wgpu numbers its resource ids per
+    /// instance, so two devices' layouts made in the same order compare equal, and only this
+    /// tells them apart (WARM-TESTS, 2026-10-20).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Whether this device traces rays in hardware: it was opened with wgpu's experimental
+    /// ray queries (RTX-APP, [`allow_ray_queries`]; or RTX-TRIAL's own device). Without them
+    /// the free camera's sun is marched, the same picture.
+    pub fn ray_queries(&self) -> bool {
+        self.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    }
+
     pub fn open() -> Result<Self> {
         #[cfg(test)]
         let directory = None;
@@ -177,6 +260,7 @@ impl Gpu {
             backends,
             Some(&surface),
             directory,
+            DeviceExtras::default(),
         ))?;
         Ok((gpu, surface))
     }
@@ -184,7 +268,25 @@ impl Gpu {
     async fn open_async(directory: Option<std::path::PathBuf>) -> Result<Self> {
         let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         let backends = descriptor.backends;
-        Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory).await
+        Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory, DeviceExtras::default()).await
+    }
+
+    /// RTX-TRIAL's own headless Vulkan device (Wrysk, 2026-10-20): asks for
+    /// `EXPERIMENTAL_RAY_QUERY`, the acceleration-structure limits and the adapter's buffer
+    /// sizes. Built only with the `rtx` feature, which is off by default. (The app's own
+    /// device asks for ray queries too where allowed, [`allow_ray_queries`], RTX-APP.)
+    #[cfg(feature = "rtx")]
+    pub fn open_ray_query_trial() -> Result<Self> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.backends = wgpu::Backends::VULKAN;
+        let backends = descriptor.backends;
+        let extras = DeviceExtras {
+            features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            experimental: crate::rtx_token::experimental_features(),
+            acceleration_structures: true,
+            adapter_buffers: true,
+        };
+        pollster::block_on(Self::open_instance(wgpu::Instance::new(descriptor), backends, None, None, extras))
     }
 
     async fn open_instance(
@@ -192,6 +294,7 @@ impl Gpu {
         backends: wgpu::Backends,
         surface: Option<&wgpu::Surface<'_>>,
         cache_directory: Option<std::path::PathBuf>,
+        extras: DeviceExtras,
     ) -> Result<Self> {
         let preferred = if let Some(name) = preferred_device() {
             let name = name.to_lowercase();
@@ -218,37 +321,19 @@ impl Gpu {
                 .context("request wgpu adapter")?,
         };
         let name = adapter.get_info().name;
-        let required_features = adapter.features()
-            & (wgpu::Features::IMMEDIATES
-                | wgpu::Features::TIMESTAMP_QUERY
-                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-                | wgpu::Features::PIPELINE_CACHE);
-        // Portable defaults cover our 4096x2048 figure atlas, <=4 MiB storage
-        // records, <=4 KiB uniforms, six storage buffers and four attachments.
-        // Figure composites add four images to the world's seventeen; plants
-        // use the largest immediate block (64 bytes). Preserve adapter texture
-        // resolution for wide worlds/displays; those caps reserve no images.
-        let required_limits = wgpu::Limits {
-            max_sampled_textures_per_shader_stage: WORLD_SAMPLED_TEXTURES
-                .min(adapter.limits().max_sampled_textures_per_shader_stage),
-            max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
-                64
-            } else {
-                0
-            },
-            ..wgpu::Limits::default().using_resolution(adapter.limits())
+        // RTX-APP: a device nobody asked extras of asks for ray queries where allowed and
+        // the adapter has them; if the driver then refuses the device, it is asked for again
+        // without them (the march draws the sun).
+        let asked_app = extras.features.is_empty() && !extras.acceleration_structures;
+        let extras = if asked_app { app_extras(&adapter) } else { extras };
+        let opened = Self::request(&adapter, &name, &extras).await;
+        let (device, queue) = match opened {
+            Err(e) if asked_app && extras.acceleration_structures => {
+                eprintln!("cubarium GPU: {name} refused a device with ray queries ({e:#}); opening one without");
+                Self::request(&adapter, &name, &DeviceExtras::default()).await?
+            }
+            other => other?,
         };
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Cubarium"),
-                required_features,
-                required_limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            })
-            .await
-            .context("request wgpu device")?;
         let errors = Arc::new(Mutex::new(Vec::new()));
         let reported = errors.clone();
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
@@ -258,6 +343,78 @@ impl Gpu {
                 errors.push(error.to_string());
             }
         }));
+        Self::finish_open(instance, adapter, device, queue, name, errors, cache_directory)
+    }
+
+    /// The device and queue for `extras` on `adapter`.
+    async fn request(adapter: &wgpu::Adapter, name: &str, extras: &DeviceExtras) -> Result<(wgpu::Device, wgpu::Queue)> {
+        let required_features = adapter.features()
+            & (wgpu::Features::IMMEDIATES
+                | wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                | wgpu::Features::PIPELINE_CACHE);
+        ensure!(
+            adapter.features().contains(extras.features),
+            "{name} lacks {:?}",
+            extras.features - adapter.features()
+        );
+        let required_features = required_features | extras.features;
+        // Portable defaults cover our 4096x2048 figure atlas, <=4 MiB storage
+        // records, <=4 KiB uniforms, six storage buffers and four attachments.
+        // Figure composites add four images to the world's seventeen; plants
+        // use the largest immediate block (64 bytes). Preserve adapter texture
+        // resolution for wide worlds/displays; those caps reserve no images.
+        let required_limits = wgpu::Limits {
+            // WATER-SPEED: six more where the adapter has them (the water shade then reads the
+            // core's images directly rather than copies of them).
+            max_sampled_textures_per_shader_stage: mesh_core::water::DIRECT_SAMPLED_TEXTURES
+                .min(adapter.limits().max_sampled_textures_per_shader_stage),
+            // WATER-FAR: the water shade's storage buffers (its copies of the core's images on
+            // a device short of sampled images, its counters, the mesh's floors) past the
+            // portable eight, where the adapter has them.
+            max_storage_buffers_per_shader_stage: 12.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
+            max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
+                64
+            } else {
+                0
+            },
+            ..wgpu::Limits::default().using_resolution(adapter.limits())
+        };
+        let required_limits = match (extras.acceleration_structures, extras.adapter_buffers) {
+            // The trial's own device also takes the adapter's buffer sizes (RTX-MESH: the
+            // walk's upload ring for a 512x128x512 world is 418 MB, over the default 256).
+            (true, true) => wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+                ..required_limits.using_acceleration_structure_values(adapter.limits())
+            },
+            (true, false) => required_limits.using_acceleration_structure_values(adapter.limits()),
+            _ => required_limits,
+        };
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Cubarium"),
+                required_features,
+                required_limits,
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: extras.experimental,
+                ..Default::default()
+            })
+            .await
+            .context("request wgpu device")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_open(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        name: String,
+        errors: Arc<Mutex<Vec<String>>>,
+        cache_directory: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         let lost = Arc::new(Mutex::new(None));
         let reported = lost.clone();
         device.set_device_lost_callback(move |reason, message| {
@@ -275,6 +432,8 @@ impl Gpu {
             errors,
             lost,
             creations: Default::default(),
+            waits: Default::default(),
+            id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             instance,
             adapter,
             device,
@@ -339,6 +498,18 @@ impl Gpu {
             anyhow::bail!("{error}");
         }
         Ok(())
+    }
+    /// Block until `submission` (`None`: everything submitted) finishes on the GPU, or
+    /// `timeout`; counted ([`Self::waits`]). ASTRA D4: the free camera's asynchronous frames
+    /// and picks wait through none of these.
+    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> std::result::Result<wgpu::PollStatus, wgpu::PollError> {
+        self.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) })
+    }
+    /// How many blocking waits went through [`Self::wait`] on this device (the readback
+    /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
+    pub fn waits(&self) -> u64 {
+        self.waits.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn creation_counts(&self) -> CreationCounts {
         use std::sync::atomic::Ordering::Relaxed;
@@ -974,10 +1145,7 @@ impl ReadbackRing {
     ) -> Result<usize> {
         let mut count = 0;
         while let Some(&i) = self.flight.front() {
-            if let Err(error) = gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: self.slots[i].submission.clone(),
-                timeout: Some(Duration::from_secs(30)),
-            }) {
+            if let Err(error) = gpu.wait(self.slots[i].submission.clone(), Duration::from_secs(30)) {
                 self.cancel();
                 return Err(error.into());
             }
@@ -1029,5 +1197,20 @@ impl Drop for Gpu {
         if let Err(error) = crate::pipeline_cache::save(self) {
             eprintln!("cubarium: save pipeline cache: {error:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ray_query_tests {
+    use super::asks_ray_queries;
+    use wgpu::Features as F;
+
+    #[test]
+    fn a_device_asks_for_ray_queries_only_where_allowed_and_the_adapter_has_them() {
+        let with = F::EXPERIMENTAL_RAY_QUERY | F::TIMESTAMP_QUERY;
+        assert!(asks_ray_queries(true, with));
+        assert!(!asks_ray_queries(false, with), "not allowed: the march");
+        assert!(!asks_ray_queries(true, F::TIMESTAMP_QUERY), "an adapter without them: the march");
+        assert!(!asks_ray_queries(false, F::empty()));
     }
 }

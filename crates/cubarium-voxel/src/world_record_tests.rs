@@ -1,0 +1,176 @@
+//! TERRAIN-EDITS (independent tests): the world's own terrain caches brought along from the
+//! change record — the sky memo by the edits' sky cone, the void runs by the touched
+//! columns — equal a fresh world's after random orders. The fresh world is a decoded save:
+//! its memo is empty and its void runs dirty, so it computes everything from `material`.
+
+use super::*;
+
+const MATS: [Material; 4] = [Material::Air, Material::Soil, Material::Rock, Material::Bedrock];
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        let mut x = self.0.max(1);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x % n
+    }
+}
+
+fn ce(x: i64, y: u32, z: u32, material: Material) -> CellEdit {
+    CellEdit { x, y, z, material }
+}
+
+/// 64 columns (two record chunks, a seam at 0 / 63) × 20 × 10 rows: hills of soil and rock
+/// on bedrock over `x < 40`, a cave under them, and an open pit (bedrock only) over
+/// `x ≥ 40`, nine open rows tall.
+fn hills() -> World {
+    let (wd, dp, ht) = (64u32, 20u32, 10u32);
+    let mut w = World::empty(Config {
+        width: wd,
+        depth: dp,
+        height: ht,
+        voxel_m: 1.0,
+        rain_m_per_s: 0.0,
+        evaporation_m_per_s: 0.0,
+        initial_aquifer_head_m: 0.0,
+        ..Config::default()
+    });
+    let mut order = Vec::new();
+    for z in 0..dp {
+        for x in 0..40i64 {
+            let top = 1 + ((x as u32 * 7 + z * 3) % 4);
+            for y in 1..=top {
+                order.push(ce(x, y, z, if (x + i64::from(y)) % 5 == 0 { Material::Rock } else { Material::Soil }));
+            }
+        }
+    }
+    w.apply_batch(&order);
+    // A cave: its cells void below solid.
+    w.apply_batch(&[ce(10, 2, 5, Material::Air), ce(11, 2, 5, Material::Air)]);
+    w
+}
+
+/// Every face's sky visibility read through `w`'s memo, filling it.
+fn fill_memo(w: &World) -> Vec<f64> {
+    let c = &w.config;
+    let v = w.view();
+    let mut out = Vec::with_capacity(c.cells());
+    for y in 0..c.height - 1 {
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                out.push(v.sky_visibility(x, y, z));
+            }
+        }
+    }
+    out
+}
+
+fn random_order(rng: &mut Rng, c: &Config) -> Vec<CellEdit> {
+    // Columns on the seam, the chunk border, the pit and anywhere.
+    let xs = [0i64, 63, -1, 31, 32, 45, 50, 64];
+    let mut order = Vec::new();
+    for _ in 0..1 + rng.below(6) {
+        let x = if rng.below(2) == 0 {
+            xs[rng.below(xs.len() as u64) as usize]
+        } else {
+            rng.below(u64::from(c.width)) as i64
+        };
+        let (y, z) = (1 + rng.below(u64::from(c.height) - 1) as u32, rng.below(u64::from(c.depth)) as u32);
+        order.push(ce(x, y, z, MATS[rng.below(4) as usize]));
+        if rng.below(3) == 0 {
+            // The same cell again, another way round the ring.
+            order.push(ce(x - i64::from(c.width), y, z, MATS[rng.below(4) as usize]));
+        }
+    }
+    order
+}
+
+/// The orders for the memo and void-run checks: a floating block high over the open pit
+/// (whose 30° rays reach faces on the pit floor 12–14 columns away), its removal, a dig into
+/// the hills across the chunk border, a cave cell filled (a void run closes) and opened (one
+/// splits), a swap, a row-wide wall (a cone over most of the world), then random orders.
+fn orders(c: &Config) -> Vec<Vec<CellEdit>> {
+    let mut list = vec![
+        vec![ce(52, 8, 10, Material::Rock)],
+        vec![ce(52, 8, 10, Material::Air)],
+        vec![ce(31, 3, 9, Material::Air), ce(32, 3, 9, Material::Air), ce(32, 2, 9, Material::Air)],
+        vec![ce(10, 2, 5, Material::Soil)],
+        vec![ce(20, 1, 12, Material::Air)],
+        vec![ce(5, 1, 3, Material::Rock), ce(5, 1, 3, Material::Soil), ce(6, 1, 3, Material::Bedrock)],
+        (0..64).map(|x| ce(x, 7, 4, Material::Rock)).collect(),
+        (0..64).map(|x| ce(x, 7, 4, Material::Air)).collect(),
+    ];
+    let mut rng = Rng(0x7E44_A1E5);
+    for _ in 0..8 {
+        list.push(random_order(&mut rng, c));
+    }
+    list
+}
+
+/// The sky memo after each order reads, at every face, what a fresh world computes — the
+/// memo filled at every face before each order, so a slot the cone missed would be read
+/// stale. A floating block high over the open pit must clear faces on the pit floor a cone
+/// of `dy · cot 30°` away. Orders small enough to stay local must actually do so (the memo
+/// moves to the new version without a global clear), or this would test only the fallback.
+/// Catches a cone too narrow or too short, a cone that does not wrap the seam, and the memo
+/// following the version without clearing the cone.
+#[test]
+fn the_sky_memo_after_orders_reads_as_a_fresh_world() {
+    let mut w = hills();
+    let c = w.config.clone();
+    let mut before = fill_memo(&w);
+    let mut local = 0;
+    for (k, order) in orders(&c).iter().enumerate() {
+        let got = w.apply_batch(order);
+        if got.changed == 0 {
+            continue;
+        }
+        local += usize::from(w.sky_memo.version.load(std::sync::atomic::Ordering::Relaxed) == w.terrain_version);
+        let memo = fill_memo(&w);
+        let fresh = World::load(&w.save()).expect("round trip");
+        let truth = fill_memo(&fresh);
+        let stale = memo.iter().zip(&truth).position(|(a, b)| a != b);
+        if let Some(i) = stale {
+            let (x, z, y) = (i % 64, (i / 64) % 20, i / (64 * 20));
+            panic!("order {k}: face ({x}, {y}, {z}) reads {} through the memo, {} fresh", memo[i], truth[i]);
+        }
+        if k == 0 {
+            // Fixture: the block changed some pit-floor face 12 or more columns off.
+            let far = (0..20usize).any(|z| (40..=64 - 12).filter(|x| 52 - x >= 12).any(|x| truth[z * 64 + x] != before[z * 64 + x]));
+            assert!(far, "fixture: the block shades a pit-floor face 12+ columns away");
+        }
+        before = truth;
+    }
+    assert!(local >= 4, "fixture: small orders followed locally ({local})");
+}
+
+/// The void runs, patched column by column after each order (`patch_void_runs`), equal a
+/// whole build of a fresh world: runs, offsets, row masks and sky floors. Orders that keep
+/// every column's run count and ones that change it (a cave closed, a ledge dug) both come.
+/// Catches a column missed (an edit across the seam or chunk border), a splice that shifts
+/// the other columns' runs, a stale mask word or sky floor, and a patch that reports success
+/// for an order it did not apply.
+#[test]
+fn void_runs_patched_after_orders_equal_a_whole_build() {
+    let mut w = hills();
+    let c = w.config.clone();
+    w.ensure_void_runs();
+    let mut patched = 0;
+    for (k, order) in orders(&c).iter().enumerate() {
+        w.apply_batch(order);
+        patched += usize::from(w.patch_void_runs());
+        w.ensure_void_runs();
+        let mut fresh = World::load(&w.save()).expect("round trip");
+        fresh.ensure_void_runs();
+        let (a, b) = (&w.void_runs, &fresh.void_runs);
+        assert_eq!(a.offset, b.offset, "order {k}: offsets");
+        assert_eq!(a.runs, b.runs, "order {k}: runs");
+        assert_eq!(a.mask, b.mask, "order {k}: masks");
+        assert_eq!(a.sky_floor, b.sky_floor, "order {k}: sky floors");
+    }
+    assert!(patched >= 8, "fixture: most orders patched locally ({patched})");
+}

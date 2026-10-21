@@ -13,7 +13,7 @@ use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, Species, SpurPhase
 
 fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool) -> Option<Vec<Offer>> {
     use crate::crave::Fare;
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let glider = phys.glider?;
@@ -255,19 +255,19 @@ fn scene(seed: u64) -> (World, Flora, Fauna) {
         let x = if k % 2 == 0 { (W - 4 + 3 * k) % W } else { 20 + 37 * k };
         let z = (3 * k) % D;
         if fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder: Founder::Seedporter, stores: StartingStores::HUNGRY, heading_rad: k as f64 }) {
-            let id = fauna.animals.last().unwrap().id;
+            let id = fauna.animals().last().unwrap().id;
             fauna.set_controller(id, crate::heuristic(Founder::Seedporter, teachers));
         }
     }
-    assert!(fauna.animals.len() >= 4, "fixture: seedporters");
+    assert!(fauna.animals().len() >= 4, "fixture: seedporters");
     (world, flora, fauna)
 }
 
 /// Every seedporter of `fauna`: the column scans equal the linear ones.
 fn assert_same(fauna: &Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, what: &str) -> usize {
     let mut seen = 0;
-    for i in 0..fauna.animals.len() {
-        let a = fauna.animals[i];
+    for i in 0..fauna.animals().len() {
+        let a = fauna.animals()[i];
         let Some(phys) = a.founder.map(|f| *fauna.config.founder(f)) else { continue };
         let Some(glider) = phys.glider else { continue };
         let sight = phys.senses.sight_range_m(true) * phys.senses.sight_still_fraction.max(0.0);
@@ -307,12 +307,12 @@ fn column_scans_equal_the_linear_passes() {
                 offers += assert_same(&fauna, &view, &fv, &format!("seed {seed} tick {tick}"));
                 if tick % 10 == 0 {
                     let mut moved = fauna.clone();
-                    for a in &mut moved.animals {
+                    moved.each_body_mut(|a| {
                         a.pose.x = rng.unit() * f64::from(W) * V;
                         a.pose.z = (0.5 + rng.unit() * f64::from(D - 1)) * V;
                         a.pose.heading_rad = rng.unit() * std::f64::consts::TAU;
                         a.site.x = (a.pose.x / V) as u32 % W;
-                    }
+                    });
                     offers += assert_same(&moved, &view, &fv, &format!("seed {seed} tick {tick} moved"));
                 }
             }

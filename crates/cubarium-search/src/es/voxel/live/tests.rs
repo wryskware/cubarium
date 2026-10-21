@@ -378,7 +378,9 @@ fn a_live_world_runs_one_window_with_every_founders_v3_gru() {
         }
     }
     let mut fauna = Fauna::new(FaunaConfig::placeholder());
-    for founder in Founder::ALL {
+    // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
+    // COLONY C5: a window with a colony anchored on a host.
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         assert!(
             fauna.apply(
                 &world,
@@ -425,7 +427,7 @@ fn a_live_world_runs_one_window_with_every_founders_v3_gru() {
         window.step(&mut sim);
     }
     let report = window.finish(&sim, 0);
-    for founder in Founder::ALL {
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
         assert!(
             report.scores.iter().any(|score| score.founder == founder),
             "{} scored",

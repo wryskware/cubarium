@@ -109,14 +109,15 @@ fn config() -> FaunaConfig {
 /// `(x, FLOOR, z)` at `(px, pz)`, facing `heading`, driven by its own heuristic.
 fn place(fauna: &mut Fauna, world: &World, body: f64, (x, z): (u32, u32), (px, pz): (f64, f64), heading: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: 12, z: 4, founder: SNAIL, stores: StartingStores::FULL, heading_rad: heading }));
-    let k = fauna.animals.len() - 1;
-    let id = fauna.animals[k].id;
-    let a = &mut fauna.animals[k];
+    let k = fauna.animals().len() - 1;
+    let id = fauna.animals()[k].id;
+    let mut a = fauna.body_mut(fauna.animals()[k].id);
     (a.pose.x, a.pose.z, a.pose.heading_rad) = (px, pz, heading);
     a.site = Site { x, y: FLOOR, z };
     a.body = body;
     a.reserve = 0.0;
     a.pose.y_m = crate::surface_m(FLOOR, V);
+    drop(a);
     let t = fauna.config.teachers;
     fauna.controllers.set(id, crate::controller::heuristic(SNAIL, t));
     id

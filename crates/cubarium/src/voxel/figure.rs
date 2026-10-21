@@ -1254,7 +1254,8 @@ pub fn specs(
     let lib = lib.filter(|l| l.serves(v));
     let emission = animals.emission_on();
     for a in fauna.animals {
-        if !a.pose.is_finite() {
+        // COLONY C1: a colony is undrawn (colony plan §8): no figure and no glyph.
+        if !a.pose.is_finite() || cubarium_voxel_fauna::anchored(a) {
             continue;
         }
         let flash_level = animals.flash_level(a);
@@ -2360,6 +2361,9 @@ mod tests {
 #[cfg(test)]
 #[path = "rider_tests.rs"]
 mod rider_tests;
+#[cfg(test)]
+#[path = "colony_render_tests.rs"]
+mod colony_render_tests;
 
 #[cfg(test)]
 #[path = "rig_states_tests.rs"]

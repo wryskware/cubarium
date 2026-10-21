@@ -150,18 +150,23 @@ class TopTests(unittest.TestCase):
             def erase(self):
                 pass
 
-            def addstr(self, y, x, line):
+            def addstr(self, y, x, line, attr=0):
                 assert len(line) < 80
+
+            def keypad(self, value):
+                pass
 
             def refresh(self):
                 pass
 
-            def getch(self):
-                return ord('q')
+            def get_wch(self):
+                return 'q'
 
         from labkit.top import cmd_top
         from types import SimpleNamespace
         with patch('curses.wrapper', side_effect=lambda draw: draw(Screen())), \
+                patch('labkit.top.sys.stdin.isatty', return_value=True), \
+                patch('labkit.top.sys.stdout.isatty', return_value=True), \
                 patch('labkit.top.Dashboard', return_value=self.dashboard):
             cmd_top(SimpleNamespace(once=False), self.paths)
         with self.assertRaises(sqlite3.ProgrammingError):

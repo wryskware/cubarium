@@ -37,9 +37,20 @@ extends Control
 ## arrows/WASD and the left stick pan in both axes. The camera lives in baseline raster
 ## coordinates: Rust renders integer detail tiers and cropped frames, while Godot smooths
 ## the fractional camera movement and zoom without changing the world projection.
+##
+## **Free camera** (RC-GODOT, roadmap §8 Q9; the keys and speeds are a study choice, the
+## UI is Wrysk's): V toggles it (`set_free_camera`); today's view stays the default. The
+## Rust renderer draws the world through its render core from a camera it eases toward the
+## one asked: right or middle drag orbits (turn and tilt), the wheel zooms toward the
+## focus, Alt+wheel steps the max visible level, WASD/arrows, the left stick and the
+## screen's edge pan, Q/E turn, left drag pans with the ground under the cursor, Home
+## frames it from today's view again. A click picks what the core's surface output names
+## under the cursor: `animal_clicked(id)`, and `cell_clicked(cell)` for the voxel.
 
 signal animal_hovered(id: int)
 signal animal_clicked(id: int)
+## Free camera only: the voxel under a click (−1s for sky).
+signal cell_clicked(cell: Vector3i)
 
 ## The presentation config (lighting tier, `[light]`, haze, `px_per_voxel`), relative to the
 ## repository root.
@@ -60,6 +71,17 @@ const STICK_DEADZONE := 0.2
 const CLICK_SLOP_PX := 5.0
 ## The smallest pick box round an animal, screen pixels.
 const PICK_MIN_PX := 10.0
+## The free camera's controls (study choices): the toggle, degrees a dragged pixel turns
+## and tilts, degrees a second Q/E turns, and the screen edge that pans, pixels.
+const FREE_KEY := KEY_V
+## Study choice (APP-FRAME, Wrysk 2026-10-20): the free camera's falling water is RC-STREAM's
+## soft sheet ("sheet", C) by default; this key toggles RC-WATER's flat rule ("flat") and back.
+const STREAM_KEY := KEY_B
+const FREE_STREAM_DEFAULT := "sheet"
+const FREE_TURN_PER_PX := 0.25
+const FREE_TILT_PER_PX := 0.2
+const FREE_TURN_PER_S := 90.0
+const FREE_EDGE_PX := 6.0
 
 ## Area-average in linear light for fractional fits; nearest at whole pixel scales.
 ## All samples use the same baseline camera transform as picking, follow and captures.
@@ -133,6 +155,11 @@ var config_path := ""
 
 var session = null
 var renderer = null
+## The free camera is asked for (it draws once the renderer's free frames arrive), and the
+## latest frame shown is one of its frames.
+var free_camera := false
+var frame_free := false
+var _orbiting := false
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -160,6 +187,8 @@ var settled := false
 var still_lighting := "refined"
 ## Milliseconds spent turning frames into the texture (create + upload), cumulative.
 var upload_ms := 0.0
+## The free camera's falling-water look ([constant STREAM_KEY]).
+var free_stream := FREE_STREAM_DEFAULT
 
 ## Camera centre in baseline raster pixels; x remains unwrapped round the ring.
 var _center := Vector2.ZERO
@@ -234,6 +263,8 @@ func show_view(view: Dictionary) -> void:
 
 
 func reset_framing() -> void:
+	if free_camera and renderer != null:
+		renderer.free_reset()
 	stop_follow()
 	_zoom_anchor_active = false
 	_zoom = ZOOM_MIN
@@ -247,6 +278,13 @@ func set_scope_enabled(enabled: bool) -> void:
 	scope_enabled = enabled
 	if _scope_material != null:
 		_scope_material.set_shader_parameter("enabled", enabled)
+
+
+## RTX-APP: whether the free camera may trace its sun in hardware (the app's setting; the GPU
+## must have ray queries too, else the march draws the same picture). Process-wide: the first
+## renderer to start opens the device with ray queries only if they are allowed then.
+func set_ray_queries(on: bool) -> void:
+	WorldRenderer.set_ray_queries(on)
 
 
 func set_highlight(id: int) -> void:
@@ -278,10 +316,31 @@ func _apply_motion() -> void:
 
 func follow(id: int) -> void:
 	following = id
+	if free_camera and renderer != null:
+		renderer.free_follow(id)
 
 
 func stop_follow() -> void:
 	following = -1
+	if free_camera and renderer != null:
+		renderer.free_follow(-1)
+
+
+## Draw through the free camera (true) or today's view (false).
+func set_free_camera(on: bool) -> void:
+	free_camera = on
+	_orbiting = false
+	if renderer != null:
+		_apply_free()
+
+
+func _apply_free() -> void:
+	renderer.set_free(free_camera)
+	if free_camera:
+		renderer.free_set_size(Vector2i(size))
+		renderer.free_follow(following)
+		if free_stream != FREE_STREAM_DEFAULT:
+			renderer.free_set_stream(free_stream)
 
 
 ## The latest frame as framed now (its turn round the ring included), fitted into `size`
@@ -347,7 +406,10 @@ func _process(delta: float) -> void:
 	else:
 		_center = _center.lerp(_center_to, 1.0 - exp(-delta / _ease_s))
 	_apply_pan()
-	if _mouse.x >= 0.0 and input_enabled and not _dragging:
+	if free_camera and renderer != null:
+		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
+		renderer.free_set_pointer(_screen_to_picture(_mouse) if inside else Vector2(-1, -1), PICK_MIN_PX * 0.5)
+	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
 
@@ -371,6 +433,8 @@ func _begin() -> void:
 		if highlighted >= 0:
 			renderer.set_highlight(highlighted)
 		_apply_motion()
+		if free_camera:
+			_apply_free()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)
 	if lighting_refused != "":
 		push_warning("WorldView: " + lighting_refused)
@@ -408,10 +472,12 @@ func _take_frame() -> void:
 	frame_view_y = int(f.get("view_y", 0))
 	frame_generation = int(f["generation"])
 	frame_tick = int(f["tick"])
+	frame_free = bool(f.get("free", false))
+	material = null if frame_free else _material
 	frames_shown += 1
 	lighting_ready = bool(f.get("lighting_ready", true))
 	settled = bool(f.get("settled", lighting_ready))
-	if fresh:
+	if fresh and not frame_free:
 		reset_framing()
 	_material.set_shader_parameter("raster_size", Vector2(raster_size))
 	queue_redraw()
@@ -500,6 +566,9 @@ func _baseline_at(p: Vector2) -> Vector2:
 
 ## Shared source transform for snapshots and the presentation shader.
 func _screen_to_frame(p: Vector2) -> Vector2:
+	if frame_free:
+		var q := _screen_to_picture(p)
+		return q if q.x >= 0.0 else Vector2(-1, -1)
 	if _baseline_at(p).x < 0.0:
 		return Vector2(-1, -1)
 	var source := _source_center() + (p - size * 0.5) * _step() * frame_factor
@@ -508,6 +577,13 @@ func _screen_to_frame(p: Vector2) -> Vector2:
 	if source.x < 0.0 or source.x >= raster_size.x or source.y < 0.0 or source.y >= raster_size.y:
 		return Vector2(-1, -1)
 	return source
+
+
+## A screen point in the free camera's picture (drawn over the whole view); (-1, -1) off it.
+func _screen_to_picture(p: Vector2) -> Vector2:
+	if size.x <= 0.0 or size.y <= 0.0 or raster_size.x <= 0 or not Rect2(Vector2.ZERO, size).has_point(p):
+		return Vector2(-1, -1)
+	return Vector2(floorf(p.x * raster_size.x / size.x), floorf(p.y * raster_size.y / size.y))
 
 
 ## Baseline world raster pixel for picking; (-1, -1) outside the shown picture.
@@ -527,6 +603,10 @@ func raster_to_screen(r: Vector2) -> Vector2:
 func _gui_input(event: InputEvent) -> void:
 	if not _input_allowed():
 		_dragging = false
+		_orbiting = false
+		return
+	if free_camera and renderer != null:
+		_free_gui_input(event)
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
@@ -553,6 +633,50 @@ func _gui_input(event: InputEvent) -> void:
 				_drag_by(event.relative)
 
 
+func _free_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+		if event.alt_pressed:
+			renderer.free_step_slice(int(direction))
+		else:
+			renderer.free_zoom(pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0)))
+		accept_event()
+	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		_orbiting = event.pressed
+		accept_event()
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_dragging = true
+			_drag_moved = false
+			_press_at = event.position
+		else:
+			if _dragging and not _drag_moved:
+				_hover(event.position)
+				animal_clicked.emit(hovered)
+				var d: Dictionary = renderer.free_pick()
+				cell_clicked.emit(d.get("cell", Vector3i(-1, -1, -1)))
+			_dragging = false
+		accept_event()
+	elif event is InputEventMouseMotion:
+		_mouse = event.position
+		if _orbiting:
+			renderer.free_orbit(-event.relative.x * FREE_TURN_PER_PX, event.relative.y * FREE_TILT_PER_PX)
+		elif _dragging:
+			if not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX:
+				_drag_moved = true
+				stop_follow()
+				renderer.free_pan_pixels(_picture_delta(event.position - _press_at))
+			elif _drag_moved:
+				renderer.free_pan_pixels(_picture_delta(event.relative))
+
+
+## Screen pixels as picture pixels (the free camera's picture covers the view).
+func _picture_delta(d: Vector2) -> Vector2:
+	if size.x <= 0.0 or size.y <= 0.0 or raster_size.x <= 0:
+		return d
+	return Vector2(d.x * raster_size.x / size.x, d.y * raster_size.y / size.y)
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_MOUSE_EXIT:
 		_mouse = Vector2(-1, -1)
@@ -560,6 +684,8 @@ func _notification(what: int) -> void:
 			_set_hovered(-1)
 	elif what == NOTIFICATION_RESIZED:
 		_apply_pan()
+		if free_camera and renderer != null:
+			renderer.free_set_size(Vector2i(size))
 
 
 func _drag_by(px: Vector2) -> void:
@@ -570,6 +696,9 @@ func _drag_by(px: Vector2) -> void:
 
 
 func _input_pan(delta: float) -> void:
+	if free_camera and renderer != null:
+		_free_input_pan(delta)
+		return
 	if not _input_allowed() or baseline_size.x <= 0:
 		return
 	var dir := Vector2.ZERO
@@ -594,6 +723,46 @@ func _input_pan(delta: float) -> void:
 	_ease_s = PAN_EASE_S
 
 
+func _free_input_pan(delta: float) -> void:
+	if not _input_allowed():
+		return
+	var dir := Vector2.ZERO
+	if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
+		dir.x -= 1.0
+	if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
+		dir.x += 1.0
+	if Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W):
+		dir.y -= 1.0
+	if Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S):
+		dir.y += 1.0
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	if stick.length() > STICK_DEADZONE:
+		dir += stick
+	# The screen's edge, while the pointer is in the view and the window has the focus.
+	if _mouse.x >= 0.0 and not _dragging and not _orbiting and get_window().has_focus():
+		if _mouse.x < FREE_EDGE_PX:
+			dir.x -= 1.0
+		elif _mouse.x >= size.x - FREE_EDGE_PX:
+			dir.x += 1.0
+		if _mouse.y < FREE_EDGE_PX:
+			dir.y -= 1.0
+		elif _mouse.y >= size.y - FREE_EDGE_PX:
+			dir.y += 1.0
+	if dir != Vector2.ZERO:
+		stop_follow()
+		# Today's pan speed: PAN_SPEED view widths a second, here in picture heights.
+		var k := PAN_SPEED * size.x / maxf(size.y, 1.0) * delta
+		var d := dir.limit_length(1.0) * k
+		renderer.free_pan_views(d.x, -d.y)
+	var turn := 0.0
+	if Input.is_key_pressed(KEY_Q):
+		turn -= 1.0
+	if Input.is_key_pressed(KEY_E):
+		turn += 1.0
+	if turn != 0.0:
+		renderer.free_orbit(turn * FREE_TURN_PER_S * delta, 0.0)
+
+
 ## Pan by a scripted amount (view widths round the ring, view heights down), eased: the dev
 ## scene's pan.
 func pan_by(views: Vector2) -> void:
@@ -604,7 +773,7 @@ func pan_by(views: Vector2) -> void:
 
 
 func _follow() -> void:
-	if following < 0 or renderer == null or baseline_size.x <= 0:
+	if free_camera or following < 0 or renderer == null or baseline_size.x <= 0:
 		return
 	var at: Vector2 = renderer.animal_at(following)
 	if at.x < 0.0:
@@ -624,8 +793,17 @@ func _input_allowed() -> bool:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if _input_allowed() and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_HOME:
+	if not (_input_allowed() and event is InputEventKey and event.pressed and not event.echo):
+		return
+	if event.physical_keycode == KEY_HOME:
 		reset_framing()
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == FREE_KEY:
+		set_free_camera(not free_camera)
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == STREAM_KEY and free_camera and renderer != null:
+		free_stream = "flat" if free_stream == "sheet" else "sheet"
+		renderer.free_set_stream(free_stream)
 		get_viewport().set_input_as_handled()
 
 
@@ -651,6 +829,8 @@ func zoom_at(value: float, p: Vector2) -> void:
 func pick(p: Vector2) -> int:
 	if renderer == null:
 		return -1
+	if free_camera:
+		return int(renderer.free_pick().get("animal", -1))
 	var r := screen_to_raster(p)
 	if r.x < 0:
 		return -1
@@ -661,6 +841,9 @@ func pick(p: Vector2) -> int:
 func animal_screen(id: int) -> Vector2:
 	if renderer == null:
 		return Vector2(-1, -1)
+	if frame_free:
+		var q: Vector2 = renderer.free_animal_screen(id)
+		return Vector2(-1, -1) if q.x < 0.0 or raster_size.x <= 0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
 	var at: Vector2 = renderer.animal_at(id)
 	return Vector2(-1, -1) if at.x < 0.0 else raster_to_screen(at)
 

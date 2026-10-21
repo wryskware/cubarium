@@ -51,7 +51,7 @@ fn waiting_lanternjaw(fauna: &mut Fauna, world: &World) -> u64 {
     place(fauna, lj, STRIKER_X, LANE_Z, EAST);
     let teachers = fauna.config.teachers;
     fauna.controllers.set(lj, crate::controller::heuristic(LJ, teachers));
-    let a = animal_mut(fauna, lj);
+    let mut a = animal_mut(fauna, lj);
     a.hunt = HuntMemory { mode: HuntMode::Wait, patch: (STRIKER_X, LANE_Z), ..HuntMemory::default() };
     a.eating = true;
     lj
@@ -106,7 +106,7 @@ fn a_bellwing_at_a_waiting_lanternjaws_lure_is_struck() {
         &world,
         Command::IntroduceAloft { pose: Pose { x, z, heading_rad: WEST, y_m: y }, founder: Founder::Bellwing, stores: StartingStores::FULL },
     ));
-    let bw = fauna.animals.last().expect("just introduced").id;
+    let bw = fauna.animals().last().expect("just introduced").id;
     assert_eq!(animal(&fauna, bw).mobility.mode, MobilityMode::Fly, "the fixture has it hovering at the lure");
     let (struck, engaged) = run(&mut fauna, &world, &mut flora, Founder::Bellwing, 60);
     assert_eq!(engaged, 0, "the fixture: the blind patrol never engages it");
@@ -129,9 +129,9 @@ fn seen(masks: bool, lured: bool, striking: bool) -> crate::perception::LightRea
         &world,
         Command::IntroduceAloft { pose: Pose { x, z, heading_rad: WEST, y_m: y }, founder: Founder::Bellwing, stores: StartingStores::FULL },
     ));
-    let bw = fauna.animals.last().expect("just introduced").id;
+    let bw = fauna.animals().last().expect("just introduced").id;
     {
-        let a = animal_mut(&mut fauna, lj);
+        let mut a = animal_mut(&mut fauna, lj);
         a.founder_state.lure = 1.0;
         a.speed_m_s = 1.0;
         a.still_ticks = 0;
@@ -148,7 +148,7 @@ fn seen(masks: bool, lured: bool, striking: bool) -> crate::perception::LightRea
     }
     if lured {
         let lure = crate::BeaconKind::Lure.index() as u8;
-        fauna.percepts.entry(bw).or_default().visit = crate::perception::Visit { active: true, kind: lure, x, z, since: 0 };
+        fauna.side_mut(|s| { s.percepts.entry(bw).or_default().visit = crate::perception::Visit { active: true, kind: lure, x, z, since: 0 }; });
     }
     let a = animal(&fauna, bw);
     crate::light::light_reading(&fauna, &a, &world.view(), 1.0).expect("a bellwing has a light sense")
@@ -209,7 +209,7 @@ fn a_lunge_off_a_ledge_sweeps_its_band_from_the_face_it_began_on() {
             &world,
             Command::IntroduceAloft { pose: Pose { x: STRIKER_X + IN_CAPSULE_M, z: LANE_Z, heading_rad: WEST, y_m: y }, founder: Founder::Bellwing, stores: StartingStores::FULL },
         ));
-        let bw = fauna.animals.last().expect("just introduced").id;
+        let bw = fauna.animals().last().expect("just introduced").id;
         if lunging {
             animal_mut(&mut fauna, lj).strike = Some(crate::Strike {
                 phase: crate::StrikePhase::Lunge,

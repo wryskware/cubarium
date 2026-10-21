@@ -72,20 +72,21 @@ fn config() -> FaunaConfig {
 /// its own heuristic.
 fn place(fauna: &mut Fauna, world: &World, founder: Founder, body: f64, site: Site, (x, z): (f64, f64), heading: f64) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x: 2, z: 2, founder, stores: StartingStores::FULL, heading_rad: heading }));
-    let id = fauna.animals.last().expect("just placed").id;
-    let k = fauna.animals.len() - 1;
-    let a = &mut fauna.animals[k];
+    let id = fauna.animals().last().expect("just placed").id;
+    let k = fauna.animals().len() - 1;
+    let mut a = fauna.body_mut(fauna.animals()[k].id);
     (a.pose.x, a.pose.z, a.pose.heading_rad) = (x, z, heading);
     a.site = site;
     a.body = body;
     a.pose.y_m = crate::surface_m(site.y, V);
+    drop(a);
     let t = fauna.config.teachers;
     fauna.controllers.set(id, crate::controller::heuristic(founder, t));
     id
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("the body")
+    fauna.animals().iter().position(|a| a.id == id).expect("the body")
 }
 
 fn ticks(s: f64) -> usize {
@@ -129,7 +130,7 @@ fn a_body_down_a_cliff_reads_no_ground_under_it_until_its_climb_ends() {
     for _ in 0..ticks(60.0) {
         fauna.step(&world, &mut flora);
         let i = index(&fauna, id);
-        let a = fauna.animals[i];
+        let a = fauna.animals()[i];
         let Some(on) = a.mobility.climb else {
             if climb.is_some() {
                 break;
@@ -152,7 +153,7 @@ fn a_body_down_a_cliff_reads_no_ground_under_it_until_its_climb_ends() {
     }
     let on = climb.expect("fixture: it climbed down the cliff");
     assert!(faced > 0 && last_half > 0, "fixture: read along the face and in its last half voxel ({faced}, {last_half})");
-    let a = fauna.animals[index(&fauna, id)];
+    let a = fauna.animals()[index(&fauna, id)];
     assert!(a.mobility.climb.is_none(), "its climb ended");
     assert_eq!(a.site, on.to, "it stands on the foot");
 }
@@ -185,7 +186,7 @@ fn a_heuristic_body_in_the_last_half_voxel_of_a_cliff_ends_its_climb() {
     let mut set = None;
     for _ in 0..ticks(60.0) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if let Some(on) = a.mobility.climb
             && on.progress_m > on.rise_m - 0.5 * V
         {
@@ -204,7 +205,7 @@ fn a_heuristic_body_in_the_last_half_voxel_of_a_cliff_ends_its_climb() {
     let mut down = false;
     for _ in 0..ticks(bound) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if a.mobility.climb.is_none() {
             assert_eq!(a.site, on.to, "it ends its climb on the foot");
             down = true;
@@ -266,8 +267,8 @@ fn a_climber_on_a_ledge_under_a_roof_walks_off_its_edge_and_climbs_down() {
     fauna.set_births_enabled(false);
     let adult = c.founder(GNAWER).core.body_max;
     let id = place(&mut fauna, &world, GNAWER, adult, Site { x: 18, y: L, z: 11 }, (18.5 * V, 11.5 * V), 0.0);
-    let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &world.view(), &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "fixture: cornered on the ledge");
+    let a = fauna.animals()[index(&fauna, id)];
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &world.view(), &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "fixture: cornered on the ledge");
     let p = c.founder(GNAWER);
     let cruise = c.manifest(GNAWER).cruise_m_per_s;
     let climb_s = f64::from(L - FLOOR) * V / (p.climb_speed_fraction * cruise);
@@ -276,7 +277,7 @@ fn a_climber_on_a_ledge_under_a_roof_walks_off_its_edge_and_climbs_down() {
     let mut down = None;
     for t in 0..ticks(bound) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if a.site.y == FLOOR && a.mobility.climb.is_none() {
             down = Some(t);
             break;
@@ -330,8 +331,8 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let at = (20.0 * V, 11.5 * V);
     let id = place(&mut fauna, &world, SP, p.core.body_max, upper, at, -EAST);
     let view = world.view();
-    let a = fauna.animals[index(&fauna, id)];
-    assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::Cornered, "fixture: cornered on the upper shelf");
+    let a = fauna.animals()[index(&fauna, id)];
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::Cornered, "fixture: cornered on the upper shelf");
     let own = (r / V).ceil() as u32;
     let g = fauna.routes(&view, SP);
     let way = g.drop_way(&view, upper, at, r, head, step, reach, wade, own, 32).expect("a way down");
@@ -341,7 +342,7 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let mut landed = None;
     for _ in 0..ticks(2.0 * one) {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if a.site.y == FLOOR {
             landed = Some(a);
             break;
@@ -350,5 +351,5 @@ fn a_body_whose_only_jumps_land_in_a_lower_pocket_jumps_twice_and_walks_away() {
     let a = landed.unwrap_or_else(|| panic!("on the floor within {:.2} s", 2.0 * one));
     assert_eq!(fauna.view().ledger.drops_by_founder[SP.index()], 2, "two drops booked");
     assert_eq!(a.mobility.mode, MobilityMode::Ground, "jumps, not a glide");
-    assert_eq!(off_graph_exit(&mut fauna, &view, &flora.view(), &a, (0.0, 0.0)), OffGraph::On, "on its graph where it lands ({:?})", a.site);
+    assert_eq!(fauna.lane(|cx| off_graph_exit(cx, &view, &flora.view(), &a, (0.0, 0.0))), OffGraph::On, "on its graph where it lands ({:?})", a.site);
 }

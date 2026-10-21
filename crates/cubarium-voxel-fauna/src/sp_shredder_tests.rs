@@ -72,9 +72,9 @@ fn scene(on: bool) -> (World, Flora, Fauna, u64, u64, f64) {
 }
 
 fn target(world: &World, fauna: &Fauna, sp: u64) -> Option<u64> {
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     let phys = fauna.config.founder(SP);
-    let geometry = phys.body_at(fauna.animals[i].body);
+    let geometry = phys.body_at(fauna.animals()[i].body);
     crate::step::prey_in_capsule(fauna, i, &world.view(), &geometry, &phys.hunter.unwrap())
 }
 
@@ -231,7 +231,7 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
             .is_some_and(|c| c.spur == SpurPhase::Fruit && c.fruit > 0.0),
         "fixture hangs fruit at ground height"
     );
-    let i = fauna.animals.iter().position(|a| a.id == sp).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     assert!(
         crate::step::glider_fruit_in_reach(
             &world.view(),
@@ -248,7 +248,7 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
         "prey also physically reachable"
     );
     assert!(
-        crate::hunt::catch_step(&mut fauna, i, &world.view(), &flora.view()).is_none(),
+        fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none(),
         "catch steering leaves reachable fruit to normal feeding"
     );
     for _ in 0..40 {

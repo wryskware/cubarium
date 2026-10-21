@@ -204,9 +204,9 @@ fn the_motor_walks_every_edge_the_fix_adds() {
         fauna.set_births_enabled(false);
         let mut flora = Flora::new(FloraConfig::default());
         assert!(fauna.apply(&world, Command::IntroduceFounder { x: i64::from(from), z: zc, founder: f, stores: StartingStores::FULL, heading_rad: heading }));
-        let id = fauna.animals.last().expect("just placed").id;
+        let id = fauna.animals().last().expect("just placed").id;
         {
-            let a = fauna.animals.iter_mut().find(|a| a.id == id).expect("the body");
+            let mut a = fauna.body_mut(id);
             (a.pose.x, a.pose.z, a.pose.heading_rad) = ((f64::from(from) + 0.5) * V, z, heading);
         }
         assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 1.0, turn: 0.0, feed: 0.0 }]))));
@@ -214,13 +214,13 @@ fn the_motor_walks_every_edge_the_fix_adds() {
         let mut through = false;
         for _ in 0..bound {
             fauna.step(&world, &mut flora);
-            let a = fauna.animals.iter().find(|a| a.id == id).expect("the body");
+            let a = fauna.animals().iter().find(|a| a.id == id).expect("the body");
             if (heading > 0.0 && a.pose.x >= target) || (heading < 0.0 && a.pose.x <= target) {
                 through = true;
                 break;
             }
         }
-        let a = fauna.animals.iter().find(|a| a.id == id).expect("the body");
+        let a = fauna.animals().iter().find(|a| a.id == id).expect("the body");
         assert!(through, "driven {} it walks the corridor end to end within {bound} ticks (at x = {:.3}, z = {:.3}, {:?})", if heading > 0.0 { "east" } else { "west" }, a.pose.x, a.pose.z, a.site);
     }
 }

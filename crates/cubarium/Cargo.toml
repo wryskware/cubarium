@@ -18,6 +18,22 @@ path = "src/main.rs"
 name = "voxel_export"
 test = true
 
+[[example]]
+name = "rtx_trial"
+required-features = ["rtx", "gpu-counters"]
+
+[[example]]
+name = "rtx_mesh"
+required-features = ["rtx", "gpu-counters"]
+
+[[example]]
+name = "rtx_app_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "far512_capture"
+required-features = ["rtx"]
+
 [features]
 # `examples/pack_profile.rs`'s per-phase pack times. Off, the phase marks compile to
 # nothing (`sink/gpu/pack_timer.rs`).
@@ -25,6 +41,11 @@ pack-profile = []
 # wgpu's internal resource and memory counters, for the GPU memory probe in
 # `sink/gpu/hosted.rs` (diagnostics only).
 gpu-counters = ["cubarium-gpu/counters"]
+# RTX-APP (2026-10-20): the free camera's sun traced by the RTX cores on the app's device
+# where the adapter has ray queries and the app allows them (the Godot extension turns it
+# on); the march everywhere else. Off by default here: the cube, the panel and the tools
+# never ask for ray queries.
+rtx = ["cubarium-gpu/rtx"]
 
 [dependencies]
 # Byte views of `Pod` data with no `unsafe` (the pack's terrain compare).

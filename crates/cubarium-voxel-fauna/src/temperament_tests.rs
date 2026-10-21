@@ -53,15 +53,15 @@ fn founders_draw_in_range_and_not_all_alike() {
     for x in 0..30 {
         introduce(&mut f, &w, Founder::Browser, 2 + 2 * x, 4 + (x as u32 % 8));
     }
-    assert_eq!(f.animals.len(), 30, "fixture: thirty founders");
-    for a in &f.animals {
+    assert_eq!(f.animals().len(), 30, "fixture: thirty founders");
+    for a in f.animals() {
         assert!(in_range(a.temperament), "#{} {:?}", a.id, a.temperament);
     }
     for t in Trait::ALL {
-        let first = f.animals[0].temperament.score(t);
-        assert!(f.animals.iter().any(|a| a.temperament.score(t) != first), "every founder scored {first} on {}", t.name());
-        assert!(f.animals.iter().any(|a| a.temperament.score(t) > 0.0), "no founder on the + end of {}", t.name());
-        assert!(f.animals.iter().any(|a| a.temperament.score(t) < 0.0), "no founder on the - end of {}", t.name());
+        let first = f.animals()[0].temperament.score(t);
+        assert!(f.animals().iter().any(|a| a.temperament.score(t) != first), "every founder scored {first} on {}", t.name());
+        assert!(f.animals().iter().any(|a| a.temperament.score(t) > 0.0), "no founder on the + end of {}", t.name());
+        assert!(f.animals().iter().any(|a| a.temperament.score(t) < 0.0), "no founder on the - end of {}", t.name());
     }
 }
 
@@ -96,7 +96,7 @@ fn pack_world() -> (cubarium_voxel::World, Fauna, u64) {
 }
 
 fn set_inheritance(fauna: &mut Fauna, f: Founder, nudge_sd: f64, fresh_share: f64, inherit: bool) {
-    let t = &mut fauna.config.founders[f.index()].temperament;
+    let t = &mut fauna.config_mut().founders[f.index()].temperament;
     t.nudge_sd = nudge_sd;
     t.fresh_share = fresh_share;
     t.inherit = inherit;
@@ -107,11 +107,11 @@ fn a_litter_pup_copies_its_mother_exactly_without_nudge_or_fresh_blood() {
     let (w, mut fauna, pack) = pack_world();
     set_inheritance(&mut fauna, Founder::Chorister, 0.0, 0.0, true);
     let mother = Temperament { bold: 0.7, social: -0.35, restless: 0.55 };
-    fauna.animals[0].temperament = mother;
+    fauna.body_mut(fauna.animals()[0].id).temperament = mother;
     let pups = fauna.whelp(&w.view(), pack, 3).expect("the breeder pays for a litter");
     assert_eq!(pups.len(), 3);
     for id in pups {
-        let pup = fauna.animals.iter().find(|a| a.id == id).expect("the pup is in the world");
+        let pup = fauna.animals().iter().find(|a| a.id == id).expect("the pup is in the world");
         assert_eq!(pup.temperament, mother, "pup #{id}");
     }
 }
@@ -149,7 +149,7 @@ fn a_hatchling_copies_its_clutch_exactly_without_nudge_or_fresh_blood() {
         }
     }
     assert!(fauna.clutches.is_empty(), "fixture: the clutch hatched");
-    let young: Vec<_> = fauna.animals.iter().filter(|a| a.founder == Some(f)).collect();
+    let young: Vec<_> = fauna.animals().iter().filter(|a| a.founder == Some(f)).collect();
     assert_eq!(young.len(), 2, "fixture: two hatchlings");
     for a in young {
         assert_eq!(a.temperament, layer, "hatchling #{}", a.id);
@@ -163,15 +163,15 @@ fn the_shared_newborn_construction_copies_the_scores_it_is_given() {
     set_inheritance(&mut fauna, Founder::Browser, 0.0, 0.0, true);
     let mother = Temperament { bold: 0.1, social: 0.9, restless: -0.2 };
     let site = Site { x: 1, y: 2, z: 1 };
-    let n = crate::step::newborn(
-        &mut fauna,
+    let n = fauna.lane(|cx| crate::step::newborn(
+        cx,
         (Species::Frondgrazer, Some(Founder::Browser)),
         (site, crate::Pose::at_site(site, 0.25)),
         0.01,
         Taken { organic: 0.02, mineral: 0.001, energy: 0.1 },
         100.0,
         Some(mother),
-    );
+    ));
     assert_eq!(n.temperament, mother);
 }
 
@@ -179,15 +179,15 @@ fn births(fauna: &mut Fauna, f: Founder, mother: Temperament, n: usize) -> Vec<T
     (0..n)
         .map(|k| {
             let site = Site { x: (k % 40) as u32, y: 2, z: (k / 40) as u32 % 20 };
-            crate::step::newborn(
-                fauna,
+            fauna.lane(|cx| crate::step::newborn(
+                cx,
                 (Species::Frondgrazer, Some(f)),
                 (site, crate::Pose::at_site(site, 0.25)),
                 0.01,
                 Taken { organic: 0.02, mineral: 0.001, energy: 0.1 },
                 100.0,
                 Some(mother),
-            )
+            ))
             .temperament
         })
         .collect()
@@ -250,23 +250,24 @@ fn scores_do_not_change_over_steps_or_a_save_and_load() {
     for (k, f) in [Founder::Browser, Founder::Loftstrider, Founder::Seedporter, Founder::Blind].into_iter().enumerate() {
         introduce(&mut fauna, &w, f, 6 + 9 * k as i64, 8);
     }
-    let before: Vec<(u64, Temperament)> = fauna.animals.iter().map(|a| (a.id, a.temperament)).collect();
+    let before: Vec<(u64, Temperament)> = fauna.animals().iter().map(|a| (a.id, a.temperament)).collect();
     for _ in 0..300 {
         fauna.step(&w, &mut flora);
     }
     for (id, t) in &before {
-        if let Some(a) = fauna.animals.iter().find(|a| a.id == *id) {
+        if let Some(a) = fauna.animals().iter().find(|a| a.id == *id) {
             assert_eq!(a.temperament, *t, "#{id} changed over 300 ticks");
         }
     }
-    assert!(fauna.animals.iter().any(|a| before.iter().any(|(id, _)| *id == a.id)), "fixture: a founder lived");
+    assert!(fauna.animals().iter().any(|a| before.iter().any(|(id, _)| *id == a.id)), "fixture: a founder lived");
+    let laid_tick = fauna.tick;
     fauna.clutches.push(Clutch {
         site: Site { x: 3, y: 2, z: 3 },
         count: 1,
         organic: 0.1,
         mineral: 0.005,
         energy: 0.5,
-        laid_tick: fauna.tick,
+        laid_tick,
         lineage: Founder::Blind,
         dormancy: None,
         wet_ticks: 0,
@@ -276,8 +277,8 @@ fn scores_do_not_change_over_steps_or_a_save_and_load() {
     });
     let back = Fauna::load(&fauna.save()).expect("a round trip");
     assert_eq!(
-        back.animals.iter().map(|a| a.temperament).collect::<Vec<_>>(),
-        fauna.animals.iter().map(|a| a.temperament).collect::<Vec<_>>()
+        back.animals().iter().map(|a| a.temperament).collect::<Vec<_>>(),
+        fauna.animals().iter().map(|a| a.temperament).collect::<Vec<_>>()
     );
     assert_eq!(back.clutches.iter().map(|c| c.temperament).collect::<Vec<_>>(), fauna.clutches.iter().map(|c| c.temperament).collect::<Vec<_>>());
 }
@@ -525,7 +526,7 @@ fn a_body_of_no_lineage_and_a_neutral_body_read_todays_rules() {
     let w = plain(32, 16, 24);
     let mut fauna = Fauna::new(config_with(TemperamentTable::default()));
     introduce(&mut fauna, &w, Founder::Loftstrider, 6, 8);
-    let mut a = fauna.animals[0];
+    let mut a = fauna.animals()[0];
     a.temperament = Temperament::NEUTRAL;
     let d = Dials::of(&c, &a);
     let p = c.founder(Founder::Loftstrider);
@@ -545,10 +546,10 @@ fn the_trait_lines_name_each_living_lineage_once() {
         introduce(&mut fauna, &w, Founder::Browser, 4 + 4 * x, 6);
     }
     introduce(&mut fauna, &w, Founder::Loftstrider, 40, 8);
-    let lines = crate::temperament::lines(&fauna.animals, "start");
+    let lines = crate::temperament::lines(&fauna.animals(), "start");
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines.iter().any(|l| l.contains(Founder::Browser.name()) && l.contains("n=6")), "{lines:?}");
-    let t = crate::temperament::tally(&fauna.animals)[Founder::Browser.index()];
+    let t = crate::temperament::tally(&fauna.animals())[Founder::Browser.index()];
     assert_eq!(t.count, 6);
     for j in 0..3 {
         assert!((-1.0..=1.0).contains(&t.mean[j]) && t.sd[j] >= 0.0);

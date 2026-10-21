@@ -62,7 +62,7 @@
 //! no stand poorer than the ones it remembers.
 
 use crate::controller::Actions;
-use crate::{Fauna, Food, Founder, FounderPhysiology};
+use crate::{FaunaCore, Food, Founder, FounderPhysiology};
 use cubarium_voxel::DT;
 
 /// One body's patch record (session state, not saved).
@@ -131,13 +131,13 @@ pub(crate) fn offer(a: &crate::Animal, phys: &FounderPhysiology, food: Food, per
 /// A bite taken by body `i` (or tried: `stock` may be zero): its offer joins the interval's,
 /// when the body has a patch record. `key` is the stand it came from, if any.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn note_bite(fauna: &mut Fauna, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
-    let a = &fauna.animals[i];
+pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, i: usize, phys: &FounderPhysiology, food: Food, period_s: f64, effort: f64, stock: f64, key: Option<u64>) {
+    let a = &fauna.animals[i].clone();
     if !a.eating {
         return;
     }
     let q = offer(a, phys, food, period_s, effort, stock);
-    if let Some(p) = fauna.forage.get_mut(&a.id) {
+    if let Some(p) = fauna.side.forage.get_mut(&a.id) {
         p.offer += q;
         p.bites += 1;
         if key.is_some() {
@@ -149,9 +149,16 @@ pub(crate) fn note_bite(fauna: &mut Fauna, i: usize, phys: &FounderPhysiology, f
 /// **The giving-up layer**, at body `i`'s controller sample: `actions` is what its own
 /// heuristic (and the reflexes before this one) asked. `Some` replaces them: the walk off
 /// a patch given up. `ring` is the world's x circumference, metres.
-pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+#[cfg(test)]
+pub(crate) fn leave(fauna: &mut crate::Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| leave_own(o, actions, ring)))
+}
+
+/// [`leave`] for the deciding body ([`crate::own`]).
+pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: f64) -> Option<Actions> {
+    use crate::own::side;
     let tc = fauna.config.teachers;
-    let a = fauna.animals[i];
+    let a = *fauna.me;
     let founder = a.founder?;
     let id = a.id;
     let now = fauna.tick;
@@ -164,7 +171,7 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
     // A stop to feed: still, not turning (an escape's stop turns away from what refused it,
     // and is never walked on), feeding.
     let stopping = actions.feed > 0.5 && actions.forward <= tc.forage_stay_forward && actions.turn == 0.0;
-    if !fauna.forage.contains_key(&id) && !(stopping && a.eating) {
+    if !side!(fauna, forage).contains() && !(stopping && a.eating) {
         return None;
     }
     // Whether the interval just ended was spent trying to feed where it stood: one that a
@@ -181,7 +188,7 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
     };
     let period_s = founder.manifest().cadence_ticks().max(1) as f64 * DT;
     let ticks = |s: f64| if s.is_finite() && s > 0.0 { cubarium_voxel::ticks_at_least_one(s) } else { 0 };
-    let p = fauna.forage.entry(id).or_default();
+    let p = side!(fauna, forage).entry();
     // The interval just ended: the mean offer of its bites, zero when it bit nothing.
     let sample = if p.bites > 0 { p.offer / f64::from(p.bites) } else { 0.0 };
     // LS-ROAM: its intake while hungry, the interval just ended folded in (zero when it bit
@@ -269,46 +276,33 @@ pub(crate) fn leave(fauna: &mut Fauna, i: usize, actions: Actions, ring: f64) ->
         }
     }
     if p.stay.is_none() && p.shun.is_none() && p.memory.is_none() {
-        fauna.forage.remove(&id);
+        side!(fauna, forage).delete();
     }
     if let Some((k, until)) = shun_key {
         fauna.shun_target(id, k, until);
     }
-    let t = &mut fauna.forage_tally[founder.index()];
-    t.stays += tally.stays;
-    t.stay_samples += tally.stay_samples;
-    t.stay_s += tally.stay_s;
-    t.stay_max_s = t.stay_max_s.max(tally.stay_max_s);
-    t.offer_samples += tally.offer_samples;
-    t.offer_sum += tally.offer_sum;
-    t.offer_low += tally.offer_low;
-    t.give_ups += tally.give_ups;
-    t.leave_samples += tally.leave_samples;
+    fauna.claim(move |f| {
+        let t = &mut f.forage_tally[founder.index()];
+        t.stays += tally.stays;
+        t.stay_samples += tally.stay_samples;
+        t.stay_s += tally.stay_s;
+        t.stay_max_s = t.stay_max_s.max(tally.stay_max_s);
+        t.offer_samples += tally.offer_samples;
+        t.offer_sum += tally.offer_sum;
+        t.offer_low += tally.offer_low;
+        t.give_ups += tally.give_ups;
+        t.leave_samples += tally.leave_samples;
+    });
     out
 }
 
-impl Fauna {
+impl FaunaCore {
     /// FORAGE-LEAVE's readout per lineage ([`ForageTally`]), indexed by [`Founder::index`].
     pub fn forage_tally(&self) -> [ForageTally; Founder::COUNT] {
         self.forage_tally
     }
 
-    /// LS-ROAM: body `id`'s remembered intake while foraging (fractions of its fill rate),
-    /// if it keeps one ([`crate::FounderPhysiology::give_up_vs_memory`]).
-    pub fn forage_memory(&self, id: u64) -> Option<f64> {
-        self.forage.get(&id).and_then(|p| p.memory)
-    }
 
-    /// FORAGE-LEAVE: the stays under way, `(id, seconds on the patch so far, trailing offer)`.
-    pub fn forage_stays(&self) -> Vec<(u64, f64, Option<f64>)> {
-        let mut v: Vec<_> = self
-            .forage
-            .iter()
-            .filter_map(|(&id, p)| p.stay.map(|s| (id, self.tick.saturating_sub(s.since) as f64 * DT, s.rate)))
-            .collect();
-        v.sort_by_key(|e| e.0);
-        v
-    }
 }
 
 #[cfg(test)]
@@ -322,3 +316,24 @@ mod ls_roam_tests;
 #[cfg(test)]
 #[path = "ls_browse_tests.rs"]
 mod ls_browse_tests;
+
+/// ECS-S8b: the readouts of the side state, over the frozen view.
+impl crate::Fauna {
+    /// LS-ROAM: body `id`'s remembered intake while foraging (fractions of its fill rate),
+    /// if it keeps one ([`crate::FounderPhysiology::give_up_vs_memory`]).
+    pub fn forage_memory(&self, id: u64) -> Option<f64> {
+        self.side().forage.get(&id).and_then(|p| p.memory)
+    }
+
+    /// FORAGE-LEAVE: the stays under way, `(id, seconds on the patch so far, trailing offer)`.
+    pub fn forage_stays(&self) -> Vec<(u64, f64, Option<f64>)> {
+        let mut v: Vec<_> = self
+            .side()
+            .forage
+            .iter()
+            .filter_map(|(&id, p)| p.stay.map(|s| (id, self.tick.saturating_sub(s.since) as f64 * DT, s.rate)))
+            .collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+}

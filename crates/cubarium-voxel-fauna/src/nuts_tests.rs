@@ -150,7 +150,7 @@ fn centre(site: Site) -> (f64, f64) {
 fn on_ground(f: &mut Fauna, w: &World, x_m: f64, heading: f64, stores: StartingStores) -> u64 {
     let x = (x_m / V).floor() as i64;
     assert!(f.apply(w, Command::IntroduceFounder { x, z: ROW, founder: SP, stores, heading_rad: heading }));
-    let id = f.animals.last().expect("introduced").id;
+    let id = f.animals().last().expect("introduced").id;
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(SP, teachers));
     id
@@ -161,7 +161,7 @@ fn perched(f: &mut Fauna, w: &World, flora: &Flora, site: Site, stores: Starting
     let (x, z) = centre(site);
     let y_m = crown_top(flora, site);
     assert!(f.apply(w, Command::IntroduceAloft { pose: Pose { x, z, heading_rad: EAST, y_m }, founder: SP, stores }));
-    let id = f.animals.last().expect("introduced").id;
+    let id = f.animals().last().expect("introduced").id;
     assert!(f.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]))));
     id
 }
@@ -170,8 +170,8 @@ fn animal(f: &Fauna, id: u64) -> crate::Animal {
     *f.view().animal(id).expect("alive")
 }
 
-fn animal_mut(f: &mut Fauna, id: u64) -> &mut crate::Animal {
-    f.animals.iter_mut().find(|a| a.id == id).expect("alive")
+fn animal_mut(f: &mut Fauna, id: u64) -> crate::BodyMut<'_> {
+    f.body_mut(id)
 }
 
 /// The stand a body is perched on.
@@ -324,8 +324,8 @@ fn nuts_beyond_their_sight_give_no_food_track() {
         }
         let tree = stand_id(&flora, site);
         let food = crate::perception::class::FOOD as usize;
-        let track = f.percepts.get(&id).map(|p| p.best[food]).unwrap_or_default();
-        let i = f.animals.iter().position(|a| a.id == id).expect("alive");
+        let track = f.side().percepts.get(&id).map(|p| p.best[food]).unwrap_or_default();
+        let i = f.animals().iter().position(|a| a.id == id).expect("alive");
         let range = f.config.founder(SP).senses.sight_m;
         let seen = crate::step::glider_fruit_candidates(&f, i, &w.view(), &flora.view(), range)
             .unwrap_or_default()
@@ -378,7 +378,7 @@ fn a_hungry_seedporter_checks_a_vaulttree_climbs_into_its_crown_and_eats_its_nut
     assert_eq!(on_tree_at_bite, Some(true), "it eats the nuts from the tree it climbed: {:?}", animal(&f, id).mobility);
     assert!(fruit(&flora, site) < before, "the tree lost nuts");
     let a = animal(&f, id);
-    let track = f.percepts.get(&id).map(|p| p.best[crate::perception::class::FOOD as usize]).unwrap_or_default();
+    let track = f.side().percepts.get(&id).map(|p| p.best[crate::perception::class::FOOD as usize]).unwrap_or_default();
     assert!(!(track.known && track.id == stand_id(&flora, site)) || a.mobility.mode != MobilityMode::Ground, "no sight of the nuts sent it");
     closes(&f, &flora, "after the meal");
 }
@@ -462,7 +462,7 @@ fn the_checks_order_drops_remembered_empty_trees_until_the_memory_lapses_and_put
     let host = crate::larva::LarvaHost::Stand(stand_id(&flora, near));
     let g = f.config.founder(SP).glider.expect("a glider");
     let ticks = cubarium_voxel::ticks_at_least_one(g.check_memory_s);
-    f.tree_checks.entry(id).or_default().seen.push(Checked { host, tick: 0, held_food: false });
+    f.side_mut(|s| { s.tree_checks.entry(id).or_default().seen.push(Checked { host, tick: 0, held_food: false }); });
     let _ = w;
     assert!(crate::treecheck::recall(&f, id, host, ticks - 1, ticks).is_some(), "remembered within its memory");
     assert!(crate::treecheck::recall(&f, id, host, ticks, ticks).is_none(), "forgotten once its memory lapses");
@@ -483,7 +483,7 @@ fn a_tree_remembered_with_food_is_checked_before_an_unchecked_one_at_equal_dista
         f.set_births_enabled(false);
         let id = on_ground(&mut f, &w, 10.125, 0.0, HUNGRY);
         let host = crate::larva::LarvaHost::Stand(stand_id(&flora, if remember_east { east } else { west }));
-        f.tree_checks.entry(id).or_default().seen.push(crate::treecheck::Checked { host, tick: 0, held_food: true });
+        f.side_mut(|s| { s.tree_checks.entry(id).or_default().seen.push(crate::treecheck::Checked { host, tick: 0, held_food: true }); });
         for _ in 0..6000 {
             step(&mut f, &w, &mut flora);
             if let Some(s) = perched_on(&f, id) {
@@ -561,9 +561,11 @@ fn a_check_walk_keeps_its_aim_until_it_arrives_though_its_route_is_lost_on_a_led
     assert!(centre(below).0 - a.pose.x < g.check_search_m, "fixture: the aim is in the check's range");
     let below_id = crate::larva::LarvaHost::Stand(stand_id(&flora, below));
     {
-        let m = f.tree_checks.entry(id).or_default();
-        m.aim = Some(below_id);
-        m.aim_since = 0;
+        f.side_mut(|s| {
+            let m = s.tree_checks.entry(id).or_default();
+            m.aim = Some(below_id);
+            m.aim_since = 0;
+        });
     }
     let mut first_stand = None;
     for _ in 0..8000 {
@@ -602,7 +604,7 @@ fn a_sated_seedporter_does_not_check() {
         if sated {
             // Sated: a full stomach, the eating latch off (the books are not this case's).
             let gut = f.config.founder(SP).gut;
-            let a = animal_mut(&mut f, id);
+            let mut a = animal_mut(&mut f, id);
             a.stomach.pools[Food::Fruit.index()].organic = gut.capacity(a.body);
             a.eating = false;
         }
@@ -632,7 +634,7 @@ fn a_fleeing_seedporter_flees_rather_than_checking() {
         if threat {
             let x = ((sx - 5.0 + 1.2) / V).floor() as i64;
             assert!(f.apply(&w, Command::IntroduceFounder { x, z: ROW, founder: Founder::Lanternjaw, stores: StartingStores { body: 1.0, reserve: 0.95 }, heading_rad: WEST }));
-            let lj = f.animals.last().expect("introduced").id;
+            let lj = f.animals().last().expect("introduced").id;
             assert!(f.set_controller(lj, Box::new(Scripted::new(vec![Actions::REST]))));
         }
         for _ in 0..8 {
@@ -672,9 +674,10 @@ fn a_dependent_young_keeps_to_its_mother_rather_than_checking() {
         assert!(f.set_controller(m, Box::new(Scripted::new(vec![Actions::REST]))));
         let core = f.config.founder(SP).core;
         let y = on_ground(&mut f, &w, sx - 5.0, EAST, StartingStores { body: core.body_min / core.body_max, reserve: 0.1 });
-        let a = animal_mut(&mut f, y);
+        let mut a = animal_mut(&mut f, y);
         a.mother = Some(m);
         a.age_ticks = (10.0 * f64::from(crate::TICK_HZ)) as u64;
+        drop(a);
         for _ in 0..8 {
             step(&mut f, &w, &mut flora);
         }
@@ -718,7 +721,7 @@ fn other_lineages_and_other_fruit_behave_as_with_the_nuts_and_the_check_off() {
         on_ground(&mut f, &w, 10.0, EAST, HUNGRY);
         let x = (16.0 / V) as i64;
         assert!(f.apply(&w, Command::IntroduceFounder { x, z: ROW + 6, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: EAST }));
-        let g = f.animals.last().expect("introduced").id;
+        let g = f.animals().last().expect("introduced").id;
         let teachers = f.config.teachers;
         f.controllers.set(g, crate::heuristic(Founder::Browser, teachers));
         for _ in 0..400 {
@@ -728,6 +731,6 @@ fn other_lineages_and_other_fruit_behave_as_with_the_nuts_and_the_check_off() {
     };
     let (on, off) = (run(true), run(false));
     assert!(on.ledger.eaten_by_food[Food::Fruit.index()] > 0.0, "fixture: the seedporter eats the bush's fruit");
-    assert_eq!(on.animals, off.animals, "no body differs");
+    assert_eq!(on.animals(), off.animals(), "no body differs");
     assert_eq!(on.ledger, off.ledger, "no book differs");
 }

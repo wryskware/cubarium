@@ -63,7 +63,7 @@ use crate::controller::Actions;
 use crate::intent::{LOFTSTRIDER, PlaceKind, Subject, Teach};
 use crate::perception::{SIGHT, Track, class};
 use crate::vigil::Threat;
-use crate::{Animal, Fauna, Founder};
+use crate::{Animal, Founder};
 
 /// **A lineage's defence** (module note): its knobs. Placeholders at the terrarium's scale,
 /// untuned: the topic-8 target is reached by turning them, not asserted.
@@ -292,46 +292,46 @@ pub(crate) struct Scene {
 }
 
 /// **The scene** of body `i` (module note): read from its own record and calls only.
-pub(crate) fn scene(fauna: &Fauna, i: usize, view: &VoxelView<'_>) -> Option<Scene> {
-    let a = fauna.animals[i];
+pub(crate) fn scene<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, view: &VoxelView<'_>) -> Option<Scene> {
+    let a = fauna.animal(i);
     let f = a.founder?;
-    let phys = fauna.config.founder(f);
+    let phys = fauna.layer().core().config.founder(f);
     let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let now = fauna.tick;
-    let p = fauna.percept(a.id).copied().unwrap_or_default();
+    let now = fauna.layer().tick;
+    let p = fauna.percept_now(a.id).copied().unwrap_or_default();
     let meet_young = phys.defence.meet_young;
-    let threats: Vec<Threat> = crate::vigil::threats(&fauna.config, &a, &p, now, ring, view.config.voxel_m)
+    let threats: Vec<Threat> = crate::vigil::threats(&fauna.layer().config, &a, &p, now, ring, view.config.voxel_m)
         .into_iter()
-        .filter(|t| meet_young || !p.track(t.id).is_some_and(|k| looks_young(&fauna.config, k)))
+        .filter(|t| meet_young || !p.track(t.id).is_some_and(|k| looks_young(&fauna.layer().config, k)))
         .collect();
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let kin: Vec<Track> = p
         .tracks()
         .iter()
         .filter(|t| t.known && t.class == class::KIN && t.id != a.id && t.lineage == f.index() as u8 && now.saturating_sub(t.tick) <= fresh)
         .copied()
         .collect();
-    let (calves, adults): (Vec<Track>, Vec<Track>) = kin.into_iter().partition(|t| looks_young(&fauna.config, t));
-    let (call, _) = crate::calls::heeded(fauna, i, p.vigil.heard_from);
+    let (calves, adults): (Vec<Track>, Vec<Track>) = kin.into_iter().partition(|t| looks_young(&fauna.layer().config, t));
+    let (call, _) = crate::calls::heeded(&fauna.layer(), i, p.vigil.heard_from);
     let body = phys.body_at(a.body);
     let mother = crate::nurse::mother_track(fauna, i).map(|t| t.id);
     let own = calves
         .iter()
-        .filter(|c| fauna.animals.binary_search_by_key(&c.id, |o| o.id).ok().is_some_and(|j| crate::mother_body(&fauna.animals[j]) == Some(a.id)))
+        .filter(|c| fauna.layer().animals.binary_search_by_key(&c.id, |o| o.id).ok().is_some_and(|j| crate::mother_body(&fauna.layer().animals[j]) == Some(a.id)))
         .map(|c| c.id)
         .collect();
-    Some(Scene { me: a, young: crate::intent::young(fauna, &a, f), radius: body.footprint_radius(), length: body.length_m, threats, adults, calves, call, mother, own, meet_young })
+    Some(Scene { me: a, young: crate::intent::young(&fauna.layer(), &a, f), radius: body.footprint_radius(), length: body.length_m, threats, adults, calves, call, mother, own, meet_young })
 }
 
 /// Whether lineage `f`'s body `a` knows a grown kin (a fresh kin track that looks grown):
 /// a young one that does runs to it, never off on its own.
-pub(crate) fn knows_adult(fauna: &Fauna, a: &Animal) -> bool {
+pub(crate) fn knows_adult<L: crate::own::Layer + ?Sized>(fauna: &L, a: &Animal) -> bool {
     let Some(f) = a.founder else { return false };
-    let now = fauna.tick;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
-    fauna.percept(a.id).is_some_and(|p| {
+    let now = fauna.layer().tick;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
+    fauna.percept_now(a.id).is_some_and(|p| {
         p.tracks().iter().any(|t| {
-            t.known && t.class == class::KIN && t.id != a.id && t.lineage == f.index() as u8 && now.saturating_sub(t.tick) <= fresh && !looks_young(&fauna.config, t)
+            t.known && t.class == class::KIN && t.id != a.id && t.lineage == f.index() as u8 && now.saturating_sub(t.tick) <= fresh && !looks_young(&fauna.layer().config, t)
         })
     })
 }
@@ -371,7 +371,7 @@ fn nearest_pressing(s: &Scene, x: f64, z: f64, ring: f64) -> Option<(Threat, f64
 
 /// **Go to adults** (young, §3.1): run to the far side of an adult from the threat it fears
 /// and settle there. The adult: its mother first, the nearest after.
-fn go_to_adults(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn go_to_adults<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     if !s.young || s.adults.is_empty() {
         return None;
     }
@@ -394,7 +394,7 @@ fn go_to_adults(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, rin
     // Each adult's far point; the first reachable and safe one (§11.5), else the first.
     let point = |k: &Track| {
         let h = nearest_pressing(s, k.x, k.z, ring).map(|(t, _)| (t.x, t.z)).or(kept.map(|t| (t.x, t.z)));
-        calf_point(&fauna.config, d, s, k, h, ring)
+        calf_point(&fauna.layer().config, d, s, k, h, ring)
     };
     let ok = |k: &Track| {
         let p = point(k);
@@ -458,26 +458,26 @@ fn guard_point(d: &Defence, s: &Scene, (cx, cz): (f64, f64), rc: f64, h: Option<
 }
 
 /// **Go to calf** (adult, §3.1): run to the guard point between the calf and its threat.
-fn go_to_calf(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn go_to_calf<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     if s.young {
         return None;
     }
     let me = &s.me;
     let t = calf_target(d, s, ring)?;
-    let rc = t.calf.map_or(0.0, |c| radius_est(&fauna.config, &c));
+    let rc = t.calf.map_or(0.0, |c| radius_est(&fauna.layer().config, &c));
     let (gx, gz) = guard_point(d, s, (t.x, t.z), rc, t.threat.map(|h| (h.x, h.z)), ring);
     let (_, _, dist) = gap(me.pose.x, me.pose.z, gx, gz, ring);
     if dist <= d.arrive_m + if t.threat.is_some() { 0.0 } else { rc + s.radius } {
         return None;
     }
-    let subject = t.calf.map_or(Subject::Place { kind: PlaceKind::GuardPoint, x: gx, z: gz, y_m: me.pose.y_m, seen_tick: fauna.tick }, |c| track_subject(&c));
+    let subject = t.calf.map_or(Subject::Place { kind: PlaceKind::GuardPoint, x: gx, z: gz, y_m: me.pose.y_m, seen_tick: fauna.layer().tick }, |c| track_subject(&c));
     let score = d.w_go_to_calf * if t.mine { d.mother_weight } else { 1.0 };
     Some(Plan { name: "go_to_calf", score, subject, act: walk(me, gx, gz, 1.0, ring) })
 }
 
 /// **Guard** (adult, §3.1): a pressing threat within `guard_m` of it, or of the calf it
 /// stands by (the nearest it senses within `guard_m`): hold the guard point facing it.
-fn guard(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn guard<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     if s.young {
         return None;
     }
@@ -507,7 +507,7 @@ fn guard(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64)
         Some(c) => {
             // Between the calf and its hound, never past the hound; where it cannot walk, it
             // stands where it is.
-            let rc = radius_est(&fauna.config, &c);
+            let rc = radius_est(&fauna.layer().config, &c);
             let room = gap(c.x, c.z, h.x, h.z, ring).2 - s.radius;
             let g = along(c.x, c.z, h.x, h.z, (rc + s.radius + d.guard_gap_m).min(room.max(0.0)), ring);
             if reachable(fauna, view, me, g, ring) { g } else { (me.pose.x, me.pose.z) }
@@ -517,7 +517,7 @@ fn guard(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64)
     let (_, _, off) = gap(me.pose.x, me.pose.z, gx, gz, ring);
     // Charge and return (§3.1): with its kick ready, a hound that comes within `charge_m` of
     // its post but out of the kick's reach is charged, at most `leash_m` out; then back.
-    let ready = me.kick.phase == crate::kick::Phase::Ready && me.founder.is_some_and(|f| fauna.config.founder(f).kick.is_some());
+    let ready = me.kick.phase == crate::kick::Phase::Ready && me.founder.is_some_and(|f| fauna.layer().core().config.founder(f).kick.is_some());
     let charge = ready && d.charge_m > 0.0 && gap(gx, gz, h.x, h.z, ring).2 <= d.charge_m && off <= d.leash_m && !in_kick_reach(fauna, s, h, ring);
     let act = if charge {
         walk(me, h.x, h.z, 1.0, ring)
@@ -526,7 +526,7 @@ fn guard(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64)
     } else {
         face(me, h.x, h.z, ring)
     };
-    Some(Plan { name: "guard", score: d.w_guard, subject: threat_subject(h, fauna.tick), act })
+    Some(Plan { name: "guard", score: d.w_guard, subject: threat_subject(h, fauna.layer().tick), act })
 }
 
 /// **Adults bunch** (§3.1): a grown body with no calf to stand by keeps within `bunch_m` of its
@@ -538,9 +538,9 @@ fn bunch_point(d: &Defence, s: &Scene, ring: f64) -> Option<(f64, f64)> {
 }
 
 /// **Watch** (§3.1): a threat seen within `threat_m`: stand, face it.
-fn watch(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn watch<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     let t = s.threats.iter().find(|t| !t.calm && t.seen && t.d <= d.threat_m)?;
-    Some(Plan { name: "watch", score: d.w_watch, subject: threat_subject(t, fauna.tick), act: face(&s.me, t.x, t.z, ring) })
+    Some(Plan { name: "watch", score: d.w_watch, subject: threat_subject(t, fauna.layer().tick), act: face(&s.me, t.x, t.z, ring) })
 }
 
 /// **Move off** (§3.1): a threat approaching within `threat_m`, beyond `guard_m` of it and of
@@ -549,7 +549,7 @@ fn watch(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
 /// **LS-CALM, keep distance**: with no such threat, a hound kept off ([`kept_off`]: seen within
 /// `keep_m`, not hunting) is walked away from the same way, at cruise: a family that avoids
 /// the place, not one that flees.
-fn move_off(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
     let me = &s.me;
     let pressing = nearest_pressing(s, me.pose.x, me.pose.z, ring)
         .filter(|&(_, dh)| dh <= d.threat_m && dh > d.guard_m)
@@ -574,7 +574,7 @@ fn move_off(fauna: &Fauna, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
         }
     }
     let act = crate::vigil::head(me, wx.atan2(wz), 1.0, 0.0);
-    Some(Plan { name: "move_off", score: d.w_move_off, subject: threat_subject(&h, fauna.tick), act })
+    Some(Plan { name: "move_off", score: d.w_move_off, subject: threat_subject(&h, fauna.layer().tick), act })
 }
 
 /// **LS-CALM: the hound it keeps off** ([`Defence::keep_m`]): the nearest threat it sees within
@@ -593,7 +593,7 @@ fn kept_off(d: &Defence, s: &Scene, ring: f64) -> Option<Threat> {
 }
 
 /// Every defence plan scored this sample.
-pub(crate) fn plans(fauna: &Fauna, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Vec<Plan> {
+pub(crate) fn plans<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Vec<Plan> {
     // A young body that knows no adult has no one to run to: its flight stands.
     if s.young && s.adults.is_empty() {
         return Vec::new();
@@ -619,13 +619,21 @@ fn calm(k: usize) -> bool {
 /// **The defence layer** (module note) for body `i`, after its ground response: `Some` holds
 /// a defence intent and replaces the actions; `None` leaves them (a calm intent held). Its
 /// teacher labels go to [`Fauna::ls_teach`] for its intent record.
-pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
-    let a = fauna.animals[i];
+#[cfg(test)]
+pub(crate) fn steer(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
+    fauna.lane(|cx| crate::own::Own::run(cx, i, |o| steer_own(o, view)))
+}
+
+/// [`steer`] for the deciding body ([`crate::own`]).
+pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -> Option<(Actions, Option<u64>)> {
+    use crate::own::side;
+    let i = fauna.i;
+    let a = *fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
     // TEMPERAMENT: its own defence, its dials on the lineage's.
     let d = crate::temperament::Dials::of(&fauna.config, &a).defence(&phys.defence);
-    fauna.ls_teach.remove(&a.id);
+    side!(fauna, ls_teach).delete();
     if !d.enabled || crate::intent::menu_of(f) != &LOFTSTRIDER {
         return None;
     }
@@ -657,7 +665,7 @@ pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option
     let k = crate::intent::arbitrate(&knobs, &valid, &probs, held, age_s, first);
     let proposal = (0..n).filter(|&j| valid[j]).fold(calm_k, |b, j| if probs[j] > probs[b] { j } else { b });
     if k != held || first {
-        let v = &mut fauna.percepts.entry(a.id).or_default().vigil;
+        let v = &mut side!(fauna, percepts).entry().vigil;
         v.defend_held = k as u8;
         v.defend_since = now.max(1);
     }
@@ -668,12 +676,12 @@ pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option
         // Held calm under the hold while a defence intent is proposed: today's rules run,
         // the proposal recorded.
         let p = ps.iter().find(|p| ix(p.name) == proposal)?;
-        fauna.ls_teach.insert(a.id, Teach { name: Some(p.name), subject: p.subject, held: None, call: 0, kick: false });
+        side!(fauna, ls_teach).insert(Teach { name: Some(p.name), subject: p.subject, held: None, call: 0, kick: false });
         return None;
     }
     let plan = ps.iter().find(|p| ix(p.name) == k)?;
     let prop = ps.iter().find(|p| ix(p.name) == proposal).copied().unwrap_or(*plan);
-    let call = called_now(fauna, a.id, f);
+    let call = called_now(fauna, f);
     // The aimed kick (§3.3): a grown body in guard (any defence intent with
     // `kick_any_intent`) whose kick is ready kicks a hound it sees in reach and in its front
     // arc; it stands for the windup. The write side starts it ([`kick_now`]) once no later
@@ -688,17 +696,18 @@ pub(crate) fn steer(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option
         act.forward = 0.0;
         act.feed = 0.0;
     }
-    fauna.ls_teach.insert(a.id, Teach { name: Some(prop.name), subject: plan.subject, held: Some(plan.name), call, kick: false });
-    fauna.ledger.defence_samples[ix(plan.name)] += 1;
+    side!(fauna, ls_teach).insert(Teach { name: Some(prop.name), subject: plan.subject, held: Some(plan.name), call, kick: false });
+    let k = ix(plan.name);
+    fauna.claim(move |f| f.ledger_mut().defence_samples[k] += 1);
     Some((act, target))
 }
 
 /// **Start the aimed kick** [`steer`] chose for body `i` at `target` (the write side, after
 /// the layers that may replace its steering); recorded on its teacher label.
-pub(crate) fn kick_now(fauna: &mut Fauna, i: usize, target: u64) -> bool {
+pub(crate) fn kick_now(fauna: &mut crate::own::Own<'_>, target: u64) -> bool {
+    let i = fauna.i;
     let ok = crate::kick::request(fauna, i, target, crate::kick::Source::Aimed).is_ok();
-    let id = fauna.animals[i].id;
-    if let Some(t) = fauna.ls_teach.get_mut(&id) {
+    if let Some(t) = crate::own::side!(fauna, ls_teach).get_mut() {
         t.kick |= ok;
     }
     ok
@@ -707,21 +716,20 @@ pub(crate) fn kick_now(fauna: &mut Fauna, i: usize, target: u64) -> bool {
 /// **The hound to kick** (§3.3), from what body `s.me` sees: the nearest threat it sees whose
 /// footprint (estimated from its size) its kick reaches from its origin, inside the front arc;
 /// unless `not_closing` ([`Defence::kick_not_closing`]), one it sees closing ([`closing`]).
-fn kick_target(fauna: &Fauna, k: &crate::kick::Kick, s: &Scene, not_closing: bool, ring: f64) -> Option<u64> {
+fn kick_target<L: crate::own::Layer + ?Sized>(fauna: &L, k: &crate::kick::Kick, s: &Scene, not_closing: bool, ring: f64) -> Option<u64> {
     let me = &s.me;
-    let now = fauna.tick;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+    let now = fauna.layer().tick;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let (ox, oz) = crate::step::jaw_of(me.pose.x, me.pose.z, me.pose.heading_rad, s.length, k.origin_forward_fraction);
-    fauna
-        .percept(me.id)?
+    fauna.percept_now(me.id)?
         .tracks()
         .iter()
         .filter(|t| t.known && t.class == class::THREAT && t.modes & SIGHT != 0 && now.saturating_sub(t.tick) <= fresh)
-        .filter(|t| s.meet_young || !looks_young(&fauna.config, t))
+        .filter(|t| s.meet_young || !looks_young(&fauna.layer().config, t))
         .filter(|t| not_closing || closing(s, t, ring))
         .filter(|t| {
             let (dx, dz, dd) = gap(me.pose.x, me.pose.z, t.x, t.z, ring);
-            dd > 1e-9 && angle_between(me.pose.heading_rad, dx.atan2(dz)) <= k.arc_deg.to_radians() && gap(ox, oz, t.x, t.z, ring).2 <= k.reach_m + radius_est(&fauna.config, t)
+            dd > 1e-9 && angle_between(me.pose.heading_rad, dx.atan2(dz)) <= k.arc_deg.to_radians() && gap(ox, oz, t.x, t.z, ring).2 <= k.reach_m + radius_est(&fauna.layer().config, t)
         })
         .min_by(|p, q| gap(me.pose.x, me.pose.z, p.x, p.z, ring).2.total_cmp(&gap(me.pose.x, me.pose.z, q.x, q.z, ring).2).then(p.id.cmp(&q.id)))
         .map(|t| t.id)
@@ -740,16 +748,19 @@ fn closing(s: &Scene, t: &Track, ring: f64) -> bool {
 
 /// Whether body `s.me`'s kick would reach threat `h` now, from what it sees (the charge
 /// stops there; [`kick_target`]'s test).
-fn in_kick_reach(fauna: &Fauna, s: &Scene, h: &Threat, ring: f64) -> bool {
-    let Some(k) = s.me.founder.and_then(|f| fauna.config.founder(f).kick) else { return false };
-    let Some(t) = fauna.percept(s.me.id).and_then(|p| p.track(h.id)) else { return false };
+fn in_kick_reach<L: crate::own::Layer + ?Sized>(fauna: &L, s: &Scene, h: &Threat, ring: f64) -> bool {
+    let Some(k) = s.me.founder.and_then(|f| fauna.layer().core().config.founder(f).kick) else { return false };
+    let Some(t) = fauna.percept_now(s.me.id).and_then(|p| p.track(h.id)) else { return false };
     let (ox, oz) = crate::step::jaw_of(s.me.pose.x, s.me.pose.z, s.me.pose.heading_rad, s.length, k.origin_forward_fraction);
-    gap(ox, oz, t.x, t.z, ring).2 <= k.reach_m + radius_est(&fauna.config, t)
+    gap(ox, oz, t.x, t.z, ring).2 <= k.reach_m + radius_est(&fauna.layer().config, t)
 }
 
 /// The call kind body `id` emitted this tick (0 none, `k + 1` its lineage's kind `k`).
-fn called_now(fauna: &Fauna, id: u64, f: Founder) -> u8 {
-    (0..crate::calls::kinds_of(f).len()).find(|&k| fauna.last_call.get(&(id, k as u8)) == Some(&fauna.tick)).map_or(0, |k| k as u8 + 1)
+fn called_now(fauna: &crate::own::Own<'_>, f: Founder) -> u8 {
+    let id = fauna.id;
+    (0..crate::calls::kinds_of(f).len())
+        .find(|&k| fauna.called & (1 << k) != 0 || fauna.last_call.get(&(id, k as u8)) == Some(&fauna.tick))
+        .map_or(0, |k| k as u8 + 1)
 }
 
 /// Whether sight shows track `t` heading at `(x, z)` within `deg`.
@@ -760,9 +771,9 @@ fn faces(t: &Track, x: f64, z: f64, deg: f64, ring: f64) -> bool {
 
 /// **A point checked as reachable** (§11.5): body `a` walks straight to `(x, z)` by its own
 /// motor's rule (footprint, steps, headroom, water) from where it stands.
-fn reachable(fauna: &Fauna, view: &VoxelView<'_>, a: &Animal, (x, z): (f64, f64), ring: f64) -> bool {
+fn reachable<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: &Animal, (x, z): (f64, f64), ring: f64) -> bool {
     let (dx, dz, dd) = gap(a.pose.x, a.pose.z, x, z, ring);
-    dd <= 1e-6 || crate::vigil::walk_clear(fauna, view, a, (dx, dz))
+    dd <= 1e-6 || crate::vigil::walk_clear(&fauna.layer(), view, a, (dx, dz))
 }
 
 /// **A way checked as safe** (§3.5, §11.5): the walk from `a` to `b` passes no pressing threat

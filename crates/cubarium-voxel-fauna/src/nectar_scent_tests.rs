@@ -32,7 +32,8 @@ fn flower_scene(hour: f64, seed: u64) -> (World, Flora, (f64, f64, f64)) {
     }
     assert!(flora.view().stands.iter().any(|s| s.nectar > 0.0), "fixture: the flower holds nectar");
     let mut fauna = Fauna::new(FaunaConfig::default());
-    fauna.beacons.refresh(&world.view(), &flora.view(), fauna.config.scent.nectar_full);
+    let full = fauna.config.scent.nectar_full;
+    fauna.beacons.refresh(&world.view(), &flora.view(), full);
     let b = *fauna.beacons.list().iter().find(|b| b.kind == BeaconKind::Flower).expect("fixture: the flower is a beacon");
     assert!(b.y_m > SURFACE_M + 0.5, "fixture: the flower head stands over the ground: {} vs {SURFACE_M}", b.y_m);
     (world, flora, (b.x, b.y_m, b.z))
@@ -42,7 +43,8 @@ fn flower_scene(hour: f64, seed: u64) -> (World, Flora, (f64, f64, f64)) {
 fn smell_at(world: &World, flora: &Flora, p: (f64, f64, f64)) -> Plume {
     let mut fauna = Fauna::new(FaunaConfig::default());
     let (view, fv) = (world.view(), flora.view());
-    fauna.beacons.refresh(&view, &fv, fauna.config.scent.nectar_full);
+    let full = fauna.config.scent.nectar_full;
+    fauna.beacons.refresh(&view, &fv, full);
     let sources = nectar_sources(&fauna, &view, None);
     nectar_plume(&view, &fauna.config, &sources, p, 0, 0.0)
 }
@@ -170,7 +172,7 @@ fn indexed_plume_matches_complete_sources() {
     let mut world = plain_of_height(DayClock::default(), 806, 24);
     let flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(FaunaConfig::default());
-    fauna.config.scent.threshold = 0.0;
+    fauna.config_mut().scent.threshold = 0.0;
     let ring = f64::from(world.config().width) * world.config().voxel_m;
     let flowers: Vec<_> = (0..96)
         .map(|i| {

@@ -26,6 +26,25 @@ macro_rules! voxel_phase {
     }};
 }
 
+/// Time the rest of the enclosing block as a terrain refresh of reader `$reader`
+/// (`profile::Reader`), with the `profile` feature; nothing without it. `voxel_reader!(R,
+/// whole)` books it as a global rebuild.
+#[macro_export]
+macro_rules! voxel_reader {
+    ($reader:ident) => {
+        #[cfg(feature = "profile")]
+        let _reader_timer = $crate::profile::reader_timer($crate::profile::Reader::$reader);
+    };
+    ($reader:ident, whole) => {
+        #[cfg(feature = "profile")]
+        let _reader_timer = {
+            let mut t = $crate::profile::reader_timer($crate::profile::Reader::$reader);
+            t.whole();
+            t
+        };
+    };
+}
+
 pub mod config;
 /// The machine's CPU and cache topology from sysfs: the trainer's worker pinning and the
 /// live loop's chiplet. Execution only.
@@ -79,7 +98,7 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::Config;
+pub use config::{Config, WaterSleep};
 pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};
@@ -93,7 +112,7 @@ pub use recipe::{
 pub use snapshot::SchemaMismatch;
 pub use viability::{BandResult, PoreBand, Viability, ViabilitySpec};
 pub use world::{
-    Command, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
+    CellEdit, Command, Committed, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
     set_thread_override, thread_override,
 };
 

@@ -14,7 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Actions, Fauna, FaunaConfig, Founder, FounderState};
+use crate::own::Own;
+use crate::{Actions, FaunaConfig, Founder, FounderState};
 
 /// **A lineage's sprint**: the gait above cruise its rush or ground flight asks for, and the
 /// stamina that limits it. A top speed at or below the cruise, or no endurance, is no sprint.
@@ -125,30 +126,53 @@ pub(crate) fn dash(config: &FaunaConfig, founder: Founder, close: bool, act: Act
     if close { Actions { forward: act.forward * sprint_forward(config, founder), ..act } } else { act }
 }
 
-/// **The sprint gate** on the body at `i` this tick (founder tick): `held.forward` becomes
-/// what the gate allows, and the ledger counts sprint ticks and windings by lineage.
-pub(crate) fn gate(fauna: &mut Fauna, i: usize, founder: Founder, may: bool, held: &mut Actions) {
-    let p = *fauna.config.founder(founder);
-    let fs = &mut fauna.animals[i].founder_state;
-    let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, fs, held.forward, may, cubarium_voxel::DT);
+/// **The sprint gate** on the acting body this tick (founder tick; [`crate::own`]):
+/// `held.forward` becomes what the gate allows, its stamina is written now, and the ledger's
+/// sprint ticks and windings by lineage and the tap are claims (ECS-S4: the act's parallel
+/// motion pass).
+pub(crate) fn gate_own(o: &mut Own<'_>, founder: Founder, may: bool, held: &mut Actions) {
+    let p = *o.base.get().config.founder(founder);
+    let (forward, winded) = p.sprint.gate(p.cruise_body_lengths_per_s, &mut o.me.founder_state, held.forward, may, cubarium_voxel::DT);
+    let k = founder.index();
     if forward > 1.0 {
-        fauna.ledger.sprint_ticks_by_founder[founder.index()] += 1;
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().sprint_ticks_by_founder[k] += 1);
     }
     if winded {
-        fauna.ledger.winded_by_founder[founder.index()] += 1;
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().winded_by_founder[k] += 1);
     }
     held.forward = forward;
-    if let Some(tap) = fauna.tap.as_mut() {
-        tap.gait(fauna.animals[i].id, fauna.tick, forward, p.sprint.effort(p.cruise_body_lengths_per_s));
+    if o.tap.is_some() {
+        let (id, top) = (o.id, p.sprint.effort(p.cruise_body_lengths_per_s));
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| {
+            let now = fauna.tick;
+            if let Some(tap) = fauna.tap.as_mut() {
+                tap.gait(id, now, forward, top);
+            }
+        });
     }
 }
 
 /// A tick off its feet (a glider climbing, perched or gliding): stamina rests.
-pub(crate) fn rest(fauna: &mut Fauna, i: usize, founder: Founder) {
+pub(crate) fn rest(fauna: &mut crate::live::Cx<'_>, i: usize, founder: Founder) {
     let sp = fauna.config.founder(founder).sprint;
     sp.rest(&mut fauna.animals[i].founder_state, cubarium_voxel::DT);
+    let (a, tick) = (fauna.animals[i], fauna.tick);
     if let Some(tap) = fauna.tap.as_mut() {
-        let a = &fauna.animals[i];
-        tap.gait(a.id, fauna.tick, a.founder_state.held.forward.min(1.0), 1.0);
+        tap.gait(a.id, tick, a.founder_state.held.forward.min(1.0), 1.0);
+    }
+}
+
+/// [`rest`] on the acting body ([`crate::own`]): its stamina rests now, the tap is a claim.
+pub(crate) fn rest_own(o: &mut Own<'_>, founder: Founder) {
+    let sp = o.base.get().config.founder(founder).sprint;
+    sp.rest(&mut o.me.founder_state, cubarium_voxel::DT);
+    if o.tap.is_some() {
+        let (id, forward) = (o.id, o.me.founder_state.held.forward.min(1.0));
+        o.claim(move |fauna: &mut crate::live::Cx<'_>| {
+            let now = fauna.tick;
+            if let Some(tap) = fauna.tap.as_mut() {
+                tap.gait(id, now, forward, 1.0);
+            }
+        });
     }
 }

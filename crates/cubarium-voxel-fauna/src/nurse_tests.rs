@@ -86,9 +86,10 @@ fn adult(f: &mut Fauna, w: &World, x: f64, z: f64, fill: f64) -> u64 {
 fn young_with(f: &mut Fauna, w: &World, x: f64, z: f64, mother: Option<u64>, age_s: f64, stores: StartingStores) -> u64 {
     let id = introduce(f, w, SP, stores);
     place(f, id, x, z, NORTH);
-    let a = animal_mut(f, id);
+    let mut a = animal_mut(f, id);
     a.mother = mother;
     a.age_ticks = (age_s * f64::from(crate::TICK_HZ)) as u64;
+    drop(a);
     drive(f, id, 0.0, false);
     id
 }
@@ -116,7 +117,7 @@ fn pair(edit: impl FnOnce(&mut Nursing), gap_m: f64, age_s: f64) -> (World, Faun
 }
 
 fn nurse(f: &mut Fauna, w: &World) {
-    crate::nurse::nurse(f, &w.view());
+    f.in_stage(|c, b| crate::nurse::nurse(c, b, &w.view(), 1));
 }
 
 #[test]
@@ -186,7 +187,7 @@ fn nothing_passes_past_weaning_beyond_reach_to_a_young_not_hers_or_after_she_die
     );
     // After she dies.
     let (w, mut f, m, y) = pair(|_| {}, 0.2, 10.0);
-    f.animals.retain(|a| a.id != m);
+    f.lane(|cx| cx.animals.retain(|a| a.id != m));
     let ry = animal(&f, y).reserve;
     nurse(&mut f, &w);
     assert_eq!(animal(&f, y).reserve, ry, "after she dies: nothing");
@@ -240,11 +241,11 @@ fn ring(w: &World) -> f64 {
 
 fn sense(f: &mut Fauna, w: &World) {
     f.tick += 1;
-    crate::perception::sense_pass(f, &w.view(), false, 1.0, 1);
+    crate::perception::sense_pass_on(f, &w.view(), false, 1.0, 1);
 }
 
 fn index(f: &Fauna, id: u64) -> usize {
-    f.animals.iter().position(|a| a.id == id).expect("alive")
+    f.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// A walking young facing north at x = 6 m, its mother 2.5 m east, two troop-mates 3 m west
@@ -260,7 +261,7 @@ fn follow_scene(linked: bool) -> Option<Actions> {
     animal_mut(&mut f, y).state = State::Walking;
     sense(&mut f, &w);
     let i = index(&f, y);
-    crate::herding::steer(&mut f, i, WALK, Seek::Search, ring(&w))
+    f.lane(|cx| crate::herding::steer(cx, i, WALK, Seek::Search, ring(&w)))
 }
 
 #[test]
@@ -325,9 +326,9 @@ fn mixed(seedporter_on: bool, linked: bool, secs: u32) -> Fauna {
     for _ in 0..secs * crate::TICK_HZ {
         f.step_with(&w, &mut flora, 1);
     }
-    for a in f.animals.iter_mut() {
+    f.each_body_mut(|a| {
         a.mother = None;
-    }
+    });
     f
 }
 
@@ -337,9 +338,40 @@ fn with_nursing_off_the_step_is_unchanged() {
     // turning its table on changes nothing for any lineage (the loftstrider's calf is linked,
     // its lineage's table off).
     let (a, b) = (mixed(false, true, 20), mixed(false, false, 20));
-    assert_eq!(a.animals, b.animals, "table off: the link alone changes no body");
+    assert_eq!(a.animals(), b.animals(), "table off: the link alone changes no body");
     assert_eq!(a.ledger, b.ledger, "table off: the link alone changes no book");
     let (c, d) = (mixed(true, false, 20), mixed(false, false, 20));
-    assert_eq!(c.animals, d.animals, "no seedporter link: the table on changes no body");
+    assert_eq!(c.animals(), d.animals(), "no seedporter link: the table on changes no body");
     assert_eq!(c.ledger, d.ledger, "no seedporter link: the table on changes no book");
+}
+
+/// ASTRA-FIX-1 R3, the accepted one-tick lag (the parent's call, 2026-10-20): grandmother G
+/// nurses mother M, who is herself still dependent, at her floor, and has a young C; all in
+/// reach, ids G < M < C. Every mother gives from her reserve as the pass began, so on the
+/// first pass M gives C nothing and takes in G's share; C is fed from the next pass on.
+#[test]
+fn a_mother_still_nursed_passes_on_what_she_takes_in_a_tick_later() {
+    let w = clock_off(52);
+    let mut f = Fauna::new(config(|_| {}));
+    f.set_births_enabled(false);
+    let g = adult(&mut f, &w, 3.0, LANE_Z, 0.9);
+    let m = young_with(&mut f, &w, 3.2, LANE_Z, Some(g), 10.0, StartingStores { body: 1.0, reserve: FLOOR });
+    let c = young(&mut f, &w, 3.4, LANE_Z, Some(m), 10.0);
+    assert!(g < m && m < c, "fixture: ids in generation order");
+    assert!(animal(&f, m).reserve <= FLOOR * cap(&f, m), "fixture: M starts at her floor");
+    assert!(crate::nurse::dependent(&f, f.animals().iter().position(|a| a.id == m).unwrap()), "fixture: M is still nursed");
+    let (g0, m0, c0, l0) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    nurse(&mut f, &w);
+    let (g1, m1, c1, l1) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    let given = g0 - g1;
+    assert!(given > 0.0, "G nurses M ({given})");
+    assert_eq!(c1, c0, "C gets nothing the tick M is at her floor and receives from G");
+    let close = |a: f64, b: f64, what: &str| assert!((a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1e-12), "{what}: {a} vs {b}");
+    close(m1 - m0, EFF * given, "M takes in G's share and gives nothing");
+    close(l1.respired_out - l0.respired_out, (1.0 - EFF) * given, "the rest is respired");
+    assert_closes(&f, "three generations, first pass");
+    // The next pass: M, now above her floor, nurses C.
+    nurse(&mut f, &w);
+    assert!(animal(&f, c).reserve > c1, "C is fed a tick later");
+    assert_closes(&f, "three generations, second pass");
 }

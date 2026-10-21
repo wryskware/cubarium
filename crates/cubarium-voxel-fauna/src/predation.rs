@@ -103,6 +103,10 @@ pub(crate) fn is_prey_in_window(
     let (Some(hf), Some(pf)) = (hunter.founder, prey.founder) else {
         return false;
     };
+    // COLONY C1: an anchored body (a colony nest) is no hunter's prey, whatever its table says.
+    if crate::anchored(prey) || crate::anchored(hunter) {
+        return false;
+    }
     let Some(h) = config.founder(hf).active_hunter() else {
         return false;
     };
@@ -313,7 +317,8 @@ pub fn apply_hit(
     damage: f64,
     by: Founder,
 ) {
-    crate::step::apply_hit(fauna, flora, prey, damage, by, None);
+    // ECS-S8b: a lane between ticks (a tool, a test).
+    fauna.lane(|cx| crate::step::apply_hit(cx, flora, prey, damage, by, None));
 }
 
 /// The tremor one body makes at a point `d` metres away: `mass × speed / d²`, its mass

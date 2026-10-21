@@ -121,11 +121,11 @@ fn egg(fauna: &Fauna) -> f64 {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("the body")
+    fauna.animals().iter().position(|a| a.id == id).expect("the body")
 }
 
 fn animal(fauna: &Fauna, id: u64) -> crate::Animal {
-    fauna.animals[index(fauna, id)]
+    fauna.animals()[index(fauna, id)]
 }
 
 fn larva_bites(fauna: &Fauna) -> u64 {
@@ -235,7 +235,7 @@ fn a_seedporter_beside_a_latticevine_with_larvae_in_reach_eats_them_until_sated_
             &world,
             Command::IntroduceFounder { x: WALL_X - 1, z: WALL_Z, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: heading },
         ));
-        let id = fauna.animals.last().expect("introduced").id;
+        let id = fauna.animals().last().expect("introduced").id;
         let teachers = fauna.config.teachers;
         fauna.controllers.set(id, crate::heuristic(SP, teachers));
         assert_eq!(larvae_at_mouth(&fauna, &world, &flora, id), Some(host), "fixture: the vine's larvae at its mouth (heading {heading})");
@@ -268,11 +268,11 @@ fn a_vines_larvae_are_seen_on_any_leafy_face_of_the_vine_within_larva_sight() {
         &world,
         Command::IntroduceFounder { x: col, z: WALL_Z, founder: SP, stores: StartingStores { body: 1.0, reserve: 0.3 }, heading_rad: EAST },
     ));
-    let id = fauna.animals.last().expect("introduced").id;
+    let id = fauna.animals().last().expect("introduced").id;
     let i = index(&fauna, id);
     let view = world.view();
     let d_eye = |f: Face| {
-        let a = fauna.animals[i];
+        let a = fauna.animals()[i];
         let g = crate::body_of(fauna.config(), &a).expect("a body");
         let o = crate::senses::cone_origin(&view, &a.pose, a.sense_layer(V), &g);
         let (x, y, z) = f.front(&view).expect("a front");

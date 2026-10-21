@@ -104,8 +104,8 @@ fn config(handling: f64, strip: f64) -> FaunaConfig {
 /// A hungry `founder` at `(x, z)` facing `+x`, its eating latch on: its id.
 fn body(fauna: &mut Fauna, world: &World, founder: Founder, x: i64, z: u32) -> u64 {
     assert!(fauna.apply(world, Command::IntroduceFounder { x, z, founder, stores: HUNGRY, heading_rad: EAST }));
-    let id = fauna.animals.last().expect("just introduced").id;
-    fauna.animals.iter_mut().find(|a| a.id == id).expect("alive").eating = true;
+    let id = fauna.animals().last().expect("just introduced").id;
+    fauna.body_mut(id).eating = true;
     id
 }
 
@@ -115,13 +115,13 @@ fn feed_still(fauna: &mut Fauna, id: u64) {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// The mouth's band and columns for body `id`, and the stand its foliage bite would take
 /// from: `(root, edible in reach)`.
 fn mouth(fauna: &Fauna, world: &World, flora: &Flora, id: u64) -> Option<(Site, f64)> {
-    let a = fauna.animals[index(fauna, id)];
+    let a = fauna.animals()[index(fauna, id)];
     let geometry = crate::body_of(&fauna.config, &a)?;
     let view = world.view();
     let cols = crate::body::mouth_columns(&view, &a.pose, &geometry);
@@ -163,7 +163,7 @@ fn strip(cfg: &FaunaConfig, world: &World, flora: &mut Flora, founder: Founder, 
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, world, founder, x, z);
     let (root, stock) = mouth(&fauna, world, flora, id).expect("fixture: the mouth reaches the stand");
-    let a = fauna.animals[index(&fauna, id)];
+    let a = fauna.animals()[index(&fauna, id)];
     let band = crate::body_of(&fauna.config, &a).expect("a body").mouth_layers(a.site.y, V);
     flora.take_foliage_of(root, FaceLayer::Plant, fraction * stock, &band).expect("fixture: a withdrawal");
 }
@@ -206,7 +206,7 @@ fn fill_time(cfg: &FaunaConfig, limit: u64) -> Option<(u64, f64)> {
     feed_still(&mut fauna, id);
     for t in 1..=limit {
         fauna.step(&world, &mut flora);
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         if !a.eating {
             return Some((t, a.stomach.organic()));
         }
@@ -254,8 +254,8 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
     let i = index(&fauna, id);
     let phys = *cfg.founder(LS);
     let period = LS.manifest().controller_period_s;
-    let full = offer(&fauna.animals[i], &phys, Food::Foliage, period, 1.0, stock);
-    fauna.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() });
+    let full = offer(&fauna.animals()[i], &phys, Food::Foliage, period, 1.0, stock);
+    fauna.side_mut(|s| { s.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() }); });
     let k = phys.bite_half_stock_for(Food::Foliage);
     let limit = 200_000;
     for _ in 0..limit {
@@ -265,7 +265,7 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
             assert!(left > 50.0 * k, "left before the stand was bare: {left} at its mouth, K {k}");
             return;
         }
-        let a = fauna.animals[index(&fauna, id)];
+        let a = fauna.animals()[index(&fauna, id)];
         assert!(a.eating, "the meal ended at the stand without a leave");
     }
     panic!("no leave in {limit} ticks");
@@ -298,7 +298,7 @@ fn a_frondgrazer_bites_as_before_whatever_the_loftstriders_knobs() {
         for _ in 0..3 {
             let mut fauna = Fauna::new(cfg.clone());
             let id = body(&mut fauna, &world, FG, 19, 8);
-            let a = fauna.animals[index(&fauna, id)];
+            let a = fauna.animals()[index(&fauna, id)];
             let want = p.gut.bite_per_body_s * p.gut.throughput_factor(a.body, p.core.body_max) * a.body * FG.manifest().controller_period_s;
             let (bite, stock) = first_bite(&cfg, &world, &mut flora, FG, 19, 8);
             // The gut's bite at the stock's saturation (the body's upkeep moves it by a hair

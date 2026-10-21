@@ -374,6 +374,9 @@ pub(crate) fn held_actions(manifest: &Manifest, held: &cubarium_voxel_fauna::Hel
             "retract_effort" => held.body.retract,
             "lure_effort" => held.body.lure,
             "lift_effort" => held.body.lift,
+            "focus_effort" => held.body.focus,
+            "defend_effort" => held.body.defend,
+            "release_effort" => held.body.release,
             other => panic!("manifest action {other} has no recorded label"),
         })
         .collect()
@@ -1602,6 +1605,9 @@ mod tests {
                     retract: 0.8,
                     lure: 0.8,
                     lift: 0.8,
+                    focus: 0.8,
+                    defend: 0.8,
+                    release: 0.8,
                 },
             };
             let samples = (0..4)

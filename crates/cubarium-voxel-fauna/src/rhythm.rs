@@ -342,7 +342,8 @@ pub fn rhythm_of(founder: Founder) -> Rhythm {
             rest_min_h: 0.5,
             ..r
         },
-        Founder::Lanternjaw | Founder::RippleSnail => r,
+        // COLONY C1: the colony keeps no leaning (it is never in the circadian stage).
+        Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => r,
     }
 }
 
@@ -363,7 +364,9 @@ pub fn cadence_of(founder: Founder) -> Cadence {
         Founder::Browser | Founder::Loftstrider => paced(10.0, 1.0, 3.0),
         Founder::Seedporter => paced(8.0, 0.5, 2.0),
         Founder::Chorister => paced(12.0, 1.0, 3.0),
-        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail => Cadence::default(),
+        // COLONY C5: no pace; the colony samples its controller in its own phase, on its
+        // manifest's period (the larva field's clock, `colony::step`).
+        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => Cadence::default(),
     }
 }
 
@@ -395,8 +398,16 @@ pub(crate) enum Wake {
 ///
 /// This replaces RHYTHMS-CADENCE's alarm wake (a running body's emission with no terrain ray):
 /// that is the footfall clause, now through the ray.
-pub(crate) fn wakes(fauna: &crate::Fauna, view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
-    let b = &fauna.animals[i];
+#[cfg(test)]
+pub(crate) fn wakes(fauna: &(impl crate::live::AsSee + ?Sized), view: &cubarium_voxel::VoxelView<'_>, i: usize, loud: &[usize]) -> Option<Wake> {
+    let fauna = &fauna.see();
+    wakes_body(fauna, view, &fauna.animals[i], loud)
+}
+
+/// ECS-S2: [`wakes`] for the body `b` as it stands (the circadian stage's component-mode pass
+/// hands its own copy), against the other bodies in the frozen roster (`loud` indexes it).
+pub(crate) fn wakes_body(fauna: &(impl crate::live::AsSee + ?Sized), view: &cubarium_voxel::VoxelView<'_>, b: &crate::Animal, loud: &[usize]) -> Option<Wake> {
+    let fauna = &fauna.see();
     let f = b.founder?;
     let phys = fauna.config.founder(f);
     let since = b.doze.asleep_since;
@@ -425,11 +436,11 @@ pub(crate) fn wakes(fauna: &crate::Fauna, view: &cubarium_voxel::VoxelView<'_>, 
     let now = fauna.tick;
     loud.iter()
         .any(|&k| {
-            if k == i {
+            let o = &fauna.animals[k];
+            if o.id == b.id {
                 return false;
             }
-            let o = &fauna.animals[k];
-            let running = fauna.percepts.get(&o.id).is_some_and(|p| p.vigil.running(now));
+            let running = fauna.side.percepts().get(&o.id).is_some_and(|p| p.vigil.running(now));
             let rushing = rush > 0.0
                 && o.founder.is_some_and(|of| o.speed_m_s > rush * fauna.config.manifest(of).cruise_m_per_s);
             if !(running || rushing) {
@@ -454,7 +465,8 @@ pub(crate) fn wakes(fauna: &crate::Fauna, view: &cubarium_voxel::VoxelView<'_>, 
 
 /// The indices of every awake body that is running (fleeing or bolting) or moving faster than
 /// its lineage's cruise: the footfalls a sleeper may hear ([`wakes`]).
-pub(crate) fn loud_bodies(fauna: &crate::Fauna) -> Vec<usize> {
+pub(crate) fn loud_bodies(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<usize> {
+    let fauna = &fauna.see();
     let now = fauna.tick;
     fauna
         .animals
@@ -462,7 +474,7 @@ pub(crate) fn loud_bodies(fauna: &crate::Fauna) -> Vec<usize> {
         .enumerate()
         .filter(|(_, a)| {
             a.state != crate::State::Asleep
-                && (fauna.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
+                && (fauna.side.percepts().get(&a.id).is_some_and(|p| p.vigil.running(now))
                     || a.founder.is_some_and(|f| a.speed_m_s > fauna.config.manifest(f).cruise_m_per_s))
         })
         .map(|(k, _)| k)

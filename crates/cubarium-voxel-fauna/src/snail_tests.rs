@@ -253,7 +253,7 @@ fn ledgers_close(fauna: &Fauna, flora: &Flora, flora_organic_before: f64) {
 
 fn index_of(fauna: &Fauna, id: u64) -> usize {
     fauna
-        .animals
+        .animals()
         .iter()
         .position(|a| a.id == id)
         .expect("the body is alive")
@@ -596,7 +596,7 @@ fn a_snail_refuses_dry_ground_beyond_its_margin_and_takes_it_within() {
 
 /// The `Chem` response (validity 1) of body `i`, after the field settled.
 fn chem(fauna: &Fauna, i: usize, world: &World, flora: &Flora, senses: &mut crate::Senses) -> f64 {
-    let founder = fauna.animals[i].founder.expect("a founder");
+    let founder = fauna.animals()[i].founder.expect("a founder");
     let m = module(founder, "Chem");
     let manifest = fauna.config().manifest(founder);
     let (view, fv) = (world.view(), flora.view());
@@ -838,7 +838,7 @@ fn a_snails_drying_clock_rises_out_of_water_faster_on_drier_ground_and_resets_in
     }
     let start = 0.5 * a.lethal_fraction.min(1.0);
     let i = index_of(&fauna, in_pond);
-    fauna.animals[i].mobility.dryness = start;
+    fauna.body_mut(fauna.animals()[i].id).mobility.dryness = start;
     let n = 100;
     steps(&mut fauna, &world, &mut flora, n);
     let dry = |id| fauna.view().animal(id).expect("alive").mobility.dryness;
@@ -866,7 +866,7 @@ fn a_snail_held_out_of_water_past_its_clock_dies_of_desiccation_and_the_ledgers_
     let id = introduce(&mut fauna, &world, SNAIL, 12, 2, EAST, HUNGRY_ADULT);
     hold(&mut fauna, id, 0.0, 0.0);
     let i = index_of(&fauna, id);
-    fauna.animals[i].mobility.dryness = a.lethal_fraction - 1e-9;
+    fauna.body_mut(fauna.animals()[i].id).mobility.dryness = a.lethal_fraction - 1e-9;
     steps(&mut fauna, &world, &mut flora, 20);
     let v = fauna.view();
     assert!(v.animal(id).is_none(), "it died");
@@ -891,7 +891,7 @@ fn a_snail_past_its_return_fraction_heads_for_water() {
         let teachers = fauna.config().teachers;
         assert!(fauna.set_controller(id, crate::controller::heuristic(SNAIL, teachers)));
         let i = index_of(&fauna, id);
-        fauna.animals[i].mobility.dryness = dryness;
+        fauna.body_mut(fauna.animals()[i].id).mobility.dryness = dryness;
         let mut cols = vec![column_of(&fauna, id)];
         for _ in 0..300 {
             fauna.step(&world, &mut flora);

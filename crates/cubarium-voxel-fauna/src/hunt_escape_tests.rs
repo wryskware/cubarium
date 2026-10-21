@@ -41,11 +41,11 @@ fn config(flush: bool) -> FaunaConfig {
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 fn alive(fauna: &Fauna, id: u64) -> bool {
-    fauna.animals.iter().any(|a| a.id == id)
+    fauna.animals().iter().any(|a| a.id == id)
 }
 
 /// A striker of lineage `f` on the lane at `STRIKER_X`, facing east, standing still.
@@ -79,21 +79,21 @@ fn perched_bellwing_with(fauna: &mut Fauna, world: &World, (x, z): (f64, f64), s
         world,
         Command::IntroduceAloft { pose: Pose { x, z, heading_rad: WEST, y_m: SURFACE_M }, founder: BW, stores }
     ));
-    let id = fauna.animals.last().unwrap().id;
+    let id = fauna.animals().last().unwrap().id;
     drive(fauna, id, 0.0, false);
     let site = Site { x: (x / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (z / VOXEL_M).floor() as u32 };
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.site = site;
-    crate::flight::perch_on_face(a, site);
+    crate::flight::perch_on_face(&mut a, site);
     id
 }
 
 /// One strike by `by` on `prey`, stepped until the striker is out of its windup and lunge.
 fn strike(fauna: &mut Fauna, world: &World, flora: &mut Flora, by: u64, prey: u64) {
     let i = index(fauna, by);
-    super::start_strike(fauna, i, prey);
+    fauna.lane(|cx| super::start_strike(cx, i, prey));
     let done = step_until(fauna, world, flora, 60, |f| {
-        f.animals.iter().find(|a| a.id == by).is_none_or(|a| a.strike.is_none_or(|s| s.phase == crate::StrikePhase::Recovery))
+        f.animals().iter().find(|a| a.id == by).is_none_or(|a| a.strike.is_none_or(|s| s.phase == crate::StrikePhase::Recovery))
     });
     assert!(done.is_some(), "the strike resolved");
 }
@@ -155,7 +155,7 @@ fn seedporter_warning_checkpoint_probe() {
     let path = std::env::var("SP_FLUSH_CHECKPOINT").expect("SP_FLUSH_CHECKPOINT=.../fauna.bin");
     let saved = crate::snapshot::decode(&std::fs::read(path).unwrap()).unwrap();
     let sizes = |founder| {
-        let mut bodies: Vec<f64> = saved.animals.iter().filter(|a| a.founder == Some(founder)).map(|a| a.body).collect();
+        let mut bodies: Vec<f64> = saved.animals().iter().filter(|a| a.founder == Some(founder)).map(|a| a.body).collect();
         bodies.sort_by(f64::total_cmp);
         assert!(!bodies.is_empty(), "checkpoint has {founder:?}");
         [bodies[0], bodies[bodies.len() / 2], bodies[bodies.len() - 1]]
@@ -249,7 +249,7 @@ fn a_sleeping_bellwing_can_be_caught() {
     let at = in_capsule(&fauna, vh, 0.5, 0.0);
     let bw = perched_bellwing(&mut fauna, &world, at);
     {
-        let a = animal_mut(&mut fauna, bw);
+        let mut a = animal_mut(&mut fauna, bw);
         a.state = State::Asleep;
         a.rest = Some(crate::Rest::Sleep);
     }
@@ -271,8 +271,8 @@ fn lure_case(drawn: bool) -> (bool, u64) {
     let bw = perched_bellwing(&mut fauna, &world, at);
     if drawn {
         let tick = fauna.tick;
-        fauna.percepts.entry(bw).or_default().visit =
-            Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: at.0, z: at.1, since: tick };
+        fauna.side_mut(|s| { s.percepts.entry(bw).or_default().visit =
+            Visit { active: true, kind: BeaconKind::Lure.index() as u8, x: at.0, z: at.1, since: tick }; });
         assert!(crate::light::drawn_to_lure(&fauna, bw), "fixture: it is drawn to the lure");
     }
     strike(&mut fauna, &world, &mut flora, lj, bw);
@@ -304,7 +304,7 @@ fn counter_case(body: f64, counter: bool) -> (f64, bool, f64) {
     drive(&mut fauna, lj, 0.0, false);
     strike(&mut fauna, &world, &mut flora, vh, lj);
     assert_closes(&fauna, "a strike on a lanternjaw");
-    let lj_after = fauna.animals.iter().find(|a| a.id == lj).map(|a| a.wound);
+    let lj_after = fauna.animals().iter().find(|a| a.id == lj).map(|a| a.wound);
     (animal(&fauna, vh).wound, lj_after.is_some(), lj_after.unwrap_or(f64::NAN))
 }
 
@@ -331,6 +331,69 @@ fn the_counter_strike_leaves_the_strike_on_the_lanternjaw_as_it_was() {
         assert_eq!(alive_on, alive_off, "body {body}: whether the lanternjaw survives is unchanged");
         if alive_on {
             assert_eq!(lj_on, lj_off, "body {body}: its own wound is unchanged");
+        }
+    }
+}
+
+/// ASTRA-FIX-1 D2: a Veilhound's lunge that ends this tick on a bellwing 6 m off (a sure miss,
+/// beyond its senses), the bellwing's flush entry set by hand to begin its burst this tick
+/// (`clear` false: `go` passed, no heading yet) or to end this tick (`clear` true: `until`
+/// reached). The two introduced in either id order. After the one tick: (escapes booked,
+/// flushes booked, the bellwing's flush entry left, the strike resolved).
+fn flush_turn_case(flyer_first: bool, clear: bool, threads: usize) -> (u64, u64, bool, bool) {
+    let world = open_world();
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(config(true));
+    fauna.set_births_enabled(false);
+    let far = (STRIKER_X + 6.0, LANE_Z);
+    let (vh, bw) = if flyer_first {
+        let bw = perched_bellwing(&mut fauna, &world, far);
+        (striker(&mut fauna, &world, VH), bw)
+    } else {
+        let vh = striker(&mut fauna, &world, VH);
+        (vh, perched_bellwing(&mut fauna, &world, far))
+    };
+    assert_eq!(flyer_first, bw < vh, "fixture: the id order asked for");
+    let p = animal(&fauna, vh).pose;
+    animal_mut(&mut fauna, vh).strike =
+        Some(crate::Strike { phase: crate::StrikePhase::Lunge, ticks_left: 1, prey: bw, from_x: p.x, from_z: p.z, lure: false });
+    let flush = if clear {
+        crate::flush::Flush { from: vh, from_x: p.x, from_z: p.z, from_heading: EAST, go: 0, burst_until: 0, until: 0, heading: Some(0.0) }
+    } else {
+        let long = fauna.tick + 1000;
+        crate::flush::Flush { from: vh, from_x: p.x, from_z: p.z, from_heading: EAST, go: 0, burst_until: long, until: long, heading: None }
+    };
+    fauna.side_mut(|s| { s.flushes.insert(bw, flush); });
+    assert!(crate::flush::fled(&fauna, bw) == clear, "fixture: before the tick it has fled only in the ending flush");
+    fauna.step_with(&world, &mut flora, threads);
+    assert!(alive(&fauna, bw), "a jaw 6 m off closes on air");
+    let resolved = animal(&fauna, vh).strike.is_some_and(|s| s.phase == crate::StrikePhase::Recovery);
+    (
+        fauna.ledger.flush_escapes_by_founder[BW.index()],
+        fauna.ledger.flushes_by_founder[BW.index()],
+        fauna.side().flushes.get(&bw).is_some(),
+        resolved,
+    )
+}
+
+#[test]
+fn a_strike_reads_the_flush_its_prey_moved_into_this_tick_in_either_id_order() {
+    for threads in [1, 4] {
+        for flyer_first in [false, true] {
+            let what = format!("threads {threads}, flyer first {flyer_first}");
+            // Burst-start tick: the bellwing's burst begins in its motion, so the jaw that
+            // closes on air after the motion closes on a fled bellwing: one escape.
+            let (escapes, flushes, entry, resolved) = flush_turn_case(flyer_first, false, threads);
+            assert!(resolved, "{what}: the lunge ended this tick");
+            assert_eq!(flushes, 1, "{what}: fixture: its burst began this tick");
+            assert!(entry, "{what}: it is in its flush");
+            assert_eq!(escapes, 1, "{what}: the miss is booked as its escape");
+            // Flush-clear tick: its flush ends in its motion, so the miss is not an escape.
+            let (escapes, flushes, entry, resolved) = flush_turn_case(flyer_first, true, threads);
+            assert!(resolved, "{what}: the lunge ended this tick");
+            assert_eq!(flushes, 0, "{what}: fixture: no new burst");
+            assert!(!entry, "{what}: fixture: its flush ended this tick");
+            assert_eq!(escapes, 0, "{what}: a miss on a bellwing whose flush ended is no escape");
         }
     }
 }

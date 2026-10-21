@@ -21,7 +21,7 @@ fn radius_off_is_never_crowded() {
         let mut a = tpl;
         a.id = me + id;
         a.pose = Pose { x: tpl.pose.x, z: tpl.pose.z, heading_rad: 0.0, y_m: 0.0 };
-        fauna.animals.push(a);
+        fauna.insert_body(a);
     }
     let (px, pz) = (tpl.pose.x, tpl.pose.z);
     let mut rule = fauna.config.founders[f0.index()].core.reproduction;

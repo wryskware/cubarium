@@ -210,10 +210,10 @@ fn alarm_scene(bolting: bool, keep: f64) -> bool {
     fauna.horizon = Horizon::of(&world.weather().sun());
     let daylight = world.life_daylight();
     // Fall asleep (both: neither is hungry and the hour is off its chance).
-    super::circadian(&mut fauna, &view, &flora.view(), true, daylight);
+    fauna.in_stage(|c, b| super::circadian(c, b, &view, &flora.view(), true, daylight, 1));
     assert_eq!(animal(&fauna, sleeper).state, State::Asleep, "the scene's sleeper sleeps");
     {
-        let r = animal_mut(&mut fauna, runner);
+        let mut r = animal_mut(&mut fauna, runner);
         r.state = State::Resting;
         r.rest = None;
         r.rest_ticks = 0;
@@ -221,9 +221,9 @@ fn alarm_scene(bolting: bool, keep: f64) -> bool {
     }
     if bolting {
         let now = fauna.tick;
-        fauna.percepts.entry(runner).or_default().vigil.bolt_until = now + 100;
+        fauna.side_mut(|s| { s.percepts.entry(runner).or_default().vigil.bolt_until = now + 100; });
     }
-    super::circadian(&mut fauna, &view, &flora.view(), true, daylight);
+    fauna.in_stage(|c, b| super::circadian(c, b, &view, &flora.view(), true, daylight, 1));
     animal(&fauna, sleeper).state != State::Asleep
 }
 
@@ -264,12 +264,12 @@ fn gated(cadence: Cadence, src: Steer, ticks: u64) -> (Vec<f64>, u64) {
     c.founders[GRAZER.index()].cadence = cadence;
     let mut fauna = Fauna::new(c);
     let id = introduce(&mut fauna, &world, GRAZER, StartingStores::FULL);
-    let i = fauna.animals.iter().position(|a| a.id == id).unwrap();
+    let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
     let ask = Actions { forward: 1.0, turn: 0.2, feed: 0.0 };
     let mut out = Vec::new();
     for _ in 0..ticks {
         fauna.tick += 1;
-        out.push(super::pace(&mut fauna, i, 5, src, ask, 1).forward);
+        out.push(fauna.lane(|cx| super::pace(cx, i, 5, src, ask, 1)).forward);
     }
     (out, fauna.ledger.paced_ticks_by_founder[GRAZER.index()])
 }
@@ -330,17 +330,17 @@ fn sensed(table: SenseTable, observer_still: bool) -> u8 {
     let prey = introduce(&mut fauna, &world, GRAZER, StartingStores::FULL);
     place(&mut fauna, prey, 6.0, LANE_Z, EAST);
     {
-        let p = animal_mut(&mut fauna, prey);
+        let mut p = animal_mut(&mut fauna, prey);
         p.speed_m_s = 0.75;
         p.still_ticks = 0;
     }
     {
-        let o = animal_mut(&mut fauna, me);
+        let mut o = animal_mut(&mut fauna, me);
         o.speed_m_s = if observer_still { 0.0 } else { 1.4 };
         o.still_ticks = if observer_still { u64::MAX / 2 } else { 0 };
     }
     fauna.tick += 1;
-    perception::sense_pass(&mut fauna, &world.view(), false, 1.0, 1);
+    perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
     fauna.percept(me).and_then(|p| p.track(prey)).map_or(0, |t| t.modes)
 }
 

@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::Seek;
 use crate::perception::class;
-use crate::{Actions, Fauna, Founder, MobilityMode};
+use crate::{Actions, FaunaCore, Founder, MobilityMode};
 
 /// **A lineage's group pull** (module note): its knobs. Off with `comfort_m` 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,15 +130,15 @@ fn ticks(s: f64) -> u64 {
 /// SP-NURSE: a dependent young that senses its mother is pulled toward her instead, on its
 /// lineage's nursing table's `follow_m` and `follow_pull` and not `comfort_m`
 /// ([`crate::nurse::mother_pull`]).
-pub fn group_pull(fauna: &Fauna, i: usize, ring: f64, comfort_m: f64) -> Option<Pull> {
+pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64, comfort_m: f64) -> Option<Pull> {
     if let Some(follow) = crate::nurse::mother_pull(fauna, i, ring) {
         return follow;
     }
-    let a = fauna.animals.get(i)?;
-    let h = crate::temperament::Dials::of(&fauna.config, a).herding(&fauna.config.founder(a.founder?).herding);
-    let p = fauna.percept(a.id)?;
-    let now = fauna.tick;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+    let a = fauna.layer().animals.get(i)?;
+    let h = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().core().config.founder(a.founder?).herding);
+    let p = fauna.percept_now(a.id)?;
+    let now = fauna.layer().tick;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let comfort = comfort_m.max(0.0);
     let (mut sx, mut sz, mut n, mut nearest) = (0.0, 0.0, 0usize, f64::INFINITY);
     for t in p.tracks().iter().filter(|t| t.class == class::KIN && t.id != a.id && now.saturating_sub(t.tick) <= fresh) {
@@ -182,9 +182,11 @@ fn turn_to(heading: f64, want: f64) -> f64 {
 /// walk at full forward toward the kin's mean point (turning in place when it lies more than
 /// 60° off), not feeding; `None` within it, or knowing no kin. Any lineage may call it; a
 /// lineage with no table is comfortable nowhere but beside its kin (`comfort_m` 0).
-pub fn stay_with_group(fauna: &Fauna, i: usize, ring: f64) -> Option<Actions> {
-    let a = fauna.animals.get(i)?;
-    let comfort = crate::temperament::Dials::of(&fauna.config, a).herding(&fauna.config.founder(a.founder?).herding).comfort_m;
+pub fn stay_with_group(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> Option<Actions> {
+    let fauna = &fauna.see();
+    use crate::own::Layer;
+    let a = fauna.layer().animals.get(i)?;
+    let comfort = crate::temperament::Dials::of(&fauna.layer().config, a).herding(&fauna.layer().core().config.founder(a.founder?).herding).comfort_m;
     let g = group_pull(fauna, i, ring, comfort)?;
     if g.dx == 0.0 && g.dz == 0.0 {
         return None;
@@ -198,11 +200,11 @@ pub fn stay_with_group(fauna: &Fauna, i: usize, ring: f64) -> Option<Actions> {
 /// the kin it senses walking beyond `comfort_m` (fresh tracks of its record only), at full
 /// forward, turning on the spot when they lie more than 60° off, not feeding. `None` when
 /// none is.
-pub fn go_with_moving(fauna: &Fauna, i: usize, ring: f64, comfort_m: f64) -> Option<Actions> {
-    let a = fauna.animals.get(i)?;
-    let p = fauna.percept(a.id)?;
-    let now = fauna.tick;
-    let fresh = 2 * fauna.config.perception.stagger_ticks();
+pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64, comfort_m: f64) -> Option<Actions> {
+    let a = fauna.layer().animals.get(i)?;
+    let p = fauna.percept_now(a.id)?;
+    let now = fauna.layer().tick;
+    let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
     let comfort = comfort_m.max(0.0);
     let (mut sx, mut sz, mut n) = (0.0, 0.0, 0usize);
     for t in p.tracks().iter().filter(|t| t.class == class::KIN && t.id != a.id && t.moving && now.saturating_sub(t.tick) <= fresh) {
@@ -227,25 +229,25 @@ pub fn go_with_moving(fauna: &Fauna, i: usize, ring: f64, comfort_m: f64) -> Opt
 /// toward its kin by the pull's weight. `None` leaves them: within comfort, knowing no kin,
 /// holding still to feed, steering out of the way of something, off the ground, a grown body
 /// under a `young_only` table, or no table.
-pub(crate) fn steer(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, ring: f64) -> Option<Actions> {
-    let a = fauna.animals[i];
+pub(crate) fn steer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, actions: Actions, seek: Seek, ring: f64) -> Option<Actions> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = fauna.config.founder(founder);
+    let phys = fauna.layer().core().config.founder(founder);
     // TEMPERAMENT: its own comfort distance and pull, its dials on the lineage's.
-    let h = crate::temperament::Dials::of(&fauna.config, &a).herding(&phys.herding);
+    let h = crate::temperament::Dials::of(&fauna.layer().config, &a).herding(&phys.herding);
     // SP-NURSE: a dependent young follows its mother whatever its lineage's herd table.
-    let follows = crate::nurse::dependent(fauna, i);
+    let follows = crate::nurse::dependent(&fauna.layer(), i);
     if !follows && (!(h.comfort_m > 0.0) || !(h.pull > 0.0)) {
         return None;
     }
     if !follows && h.young_only && a.body >= phys.core.birth_body {
         return None;
     }
-    let still = actions.forward <= fauna.config.teachers.forage_stay_forward;
+    let still = actions.forward <= fauna.layer().config.teachers.forage_stay_forward;
     // LS-ROAM: a body standing sated is not feeding; it goes with kin walking off.
     if h.follow_moving && !a.eating && still && seek != Seek::Obstacle && a.mobility.mode == MobilityMode::Ground {
         if let Some(go) = go_with_moving(fauna, i, ring, h.comfort_m) {
-            fauna.herd_tally[founder.index()].followed_samples += 1;
+            fauna.defer(move |f| f.herd_tally[founder.index()].followed_samples += 1);
             return Some(go);
         }
     }
@@ -259,7 +261,7 @@ pub(crate) fn steer(fauna: &mut Fauna, i: usize, actions: Actions, seek: Seek, r
     }
     let w = g.weight.clamp(0.0, 1.0);
     let toward = turn_to(a.pose.heading_rad, g.dx.atan2(g.dz));
-    fauna.herd_tally[founder.index()].pulled_samples += 1;
+    fauna.defer(move |f| f.herd_tally[founder.index()].pulled_samples += 1);
     Some(Actions { forward: actions.forward, turn: ((1.0 - w) * actions.turn + w * toward).clamp(-1.0, 1.0), feed: actions.feed })
 }
 
@@ -277,18 +279,20 @@ pub struct HerdTally {
     pub scan_samples: u64,
 }
 
-impl Fauna {
+impl FaunaCore {
     /// The herding readout per lineage ([`HerdTally`]).
     pub fn herd_tally(&self) -> [HerdTally; Founder::COUNT] {
         self.herd_tally
     }
+}
 
+impl crate::Fauna {
     /// **Herd spacing** (a diagnostic, never scored): the mean over the lineage's bodies of
     /// the distance to its nearest other body of the lineage, metres, on the ground plane with
     /// x wrapping on the ring; `None` with fewer than two. `ring` is the world's x
     /// circumference, metres.
     pub fn mean_nearest_kin_m(&self, founder: Founder, ring: f64) -> Option<f64> {
-        let pts: Vec<(f64, f64)> = self.animals.iter().filter(|a| a.founder == Some(founder)).map(|a| (a.pose.x, a.pose.z)).collect();
+        let pts: Vec<(f64, f64)> = self.roster().iter().filter(|a| a.founder == Some(founder)).map(|a| (a.pose.x, a.pose.z)).collect();
         if pts.len() < 2 {
             return None;
         }

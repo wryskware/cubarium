@@ -37,7 +37,7 @@ fn bellwing(fauna: &mut Fauna, world: &World, x: f64, z: f64, up_m: f64, heading
         Command::IntroduceAloft { pose: Pose { x, z, heading_rad: heading, y_m: SURFACE_M + up_m }, founder: BW, stores: StartingStores::FULL },
     ));
     let id = fauna.view().ledger.births - 1;
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.eating = true;
     assert_eq!(a.mobility.mode, MobilityMode::Fly, "fixture: aloft");
     id
@@ -48,7 +48,7 @@ fn lanternjaw(fauna: &mut Fauna, world: &World, x: f64, z: f64, heading: f64, lu
     let id = introduce(fauna, world, LJ, StartingStores::FULL);
     place(fauna, id, x, z, heading);
     drive(fauna, id, 0.0, false);
-    let a = animal_mut(fauna, id);
+    let mut a = animal_mut(fauna, id);
     a.pose.y_m = SURFACE_M;
     a.state = State::Resting;
     a.rest = None;
@@ -59,7 +59,7 @@ fn lanternjaw(fauna: &mut Fauna, world: &World, x: f64, z: f64, heading: f64, lu
 }
 
 fn index(fauna: &Fauna, id: u64) -> usize {
-    fauna.animals.iter().position(|a| a.id == id).expect("alive")
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
 }
 
 /// The bellwing's steer this tick (the tick advanced first).
@@ -175,10 +175,11 @@ fn a_looming_shadow_repels() {
         let g = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
         place(&mut fauna, g, 2.0 + dx, LANE_Z, WEST);
         drive(&mut fauna, g, 0.0, false);
-        let a = animal_mut(&mut fauna, g);
+        let mut a = animal_mut(&mut fauna, g);
         a.pose.y_m = SURFACE_M;
         a.still_ticks = if moving { 0 } else { u64::MAX / 2 };
         a.speed_m_s = if moving && tau > 0.0 { 2.0 * (dx + 1.0) / tau } else { 0.0 };
+        drop(a);
         let got = steer(&mut fauna, &world, &flora, bw, 1.0);
         (got, fauna.ledger.loom_samples[BW.index()])
     };
@@ -315,9 +316,10 @@ fn a_bellwing_hovering_in_reach_is_takeable_and_one_above_reach_is_not() {
     assert!(crate::is_prey_of(&c, &hunter, &prey), "hovering in the band: takeable");
     animal_mut(&mut fauna, bw).pose.y_m = SURFACE_M + 2.0 * band;
     assert!(!crate::is_prey_of(&c, &hunter, &animal(&fauna, bw)), "hovering above the band: not");
-    let a = animal_mut(&mut fauna, bw);
+    let mut a = animal_mut(&mut fauna, bw);
     a.pose.y_m = SURFACE_M + 0.25 * band;
     a.mobility.falling = true;
+    drop(a);
     assert!(!crate::is_prey_of(&c, &hunter, &animal(&fauna, bw)), "dropping: not");
 }
 

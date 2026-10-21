@@ -416,6 +416,79 @@ Asked one at a time; recommendations are provisional.
   "yes on A. C works if we end up having a mode where its like a bare ateroid and the colonists are
   terraforming it". So ecological milestones (C) are kept for a possible bare-asteroid terraforming
   mode; that bears on Q8 (terraforming's place) but doesn't settle it.
+- **Q6, dig/build unit (2026-10-19): single 0.125 m voxels if the engine can take it.** Wrysk: "block
+  size id prefer stay .125 if possible but we'll see what our engine is able to handle. 25cm stair is
+  kinda tall for a 1m person.." So P0's edit and speed readout measures a dig order's cost at 0.125 m
+  (batched, below); 0.25 m blocks are the fallback only if that fails.
+- **Engine lessons (2026-10-19, from design/7_Research/voxel-engines-2026-10-19.md, Minecraft and
+  Veloren):** Wrysk agreed to the first three ("agree with 1,2, 3 probably unless you disagree"):
+  1. one terrain change record (old→new material diffs, grouped by chunk) read by every system built
+     from terrain, with a whole dig order applied as one batch (SC1);
+  2. chunked terrain storage before 512² maps, and free water stored sparsely (only where water is);
+  3. built walls, floors and doors as new terrain materials (each declaring its water behaviour);
+     workstations and stores as entities pinned to a cell, with a per-chunk points-of-interest index.
+  The ECS (bevy, already running the tick) holds the colony layer: colonists' colony data, jobs,
+  claims, items, stores, buildings. Plants and animals stay in their stores, referred to by their
+  stable ids, with a lifecycle feed (born, died, removed, eaten) and a spatial index for job search.
+- **Lore, the Core (2026-10-19):** asked whether the high spring's pumped groundwater is natural or a
+  progenitor machine that also explains the gravity and atmosphere; suggested the machine, revealed
+  slowly (reads as natural until colonists dig deep). Wrysk: "yeah that works", calling it the Core.
+  Game hooks: find it, study it, damage it (the stream fails: a crash pathway); in a bare-asteroid
+  terraforming mode, waking it could be the first goal. He then asked to rethink the water cycle.
+- **Water on big maps (2026-10-19):** the spring stays as a correction to a rain-led cycle (flows tuned
+  later; design/backlog.md §17). Wrysk: "the new large colony maps might want to have more than one
+  spring and with different or smaller volumes that trickle into a larger river/ lake system." A
+  leaning for the 512²+ generator.
+- **Q7, first experience (2026-10-19): a finite scenario ("get the colony through its first dry
+  season, then keep playing"), pausing on close, as the demo.** Wrysk: "yeah that sounds fine. its not
+  enough for a real game but its enough for a demo. i would try to make the scenario more complex. in
+  particular i like timberborn's progression but would be cool if we can find a way to keep engagement
+  after the scenario without just becoming a sandbox. and id tune the default difficulty more towards
+  playing timberborn on hard more. even something like frostpunk could be a good influence to draw from
+  with the psychological and societal aspect later." So: the demo scenario is richer than one squeeze;
+  Timberborn's progression is the model; engagement after the scenario must not collapse into a sandbox;
+  default difficulty like Timberborn on hard; Frostpunk's psychological and societal layer later.
+- **Lore, the seasons (2026-10-19):** Wrysk: "the core is doing a maintenance cycle and circulates less
+  water? this actually could fit into progression so like eventually it will just break and you have to
+  rebuild it to bring back wetness". The dry season is the Core's maintenance cycle; a broken Core (stuck
+  dry) is a progression beat, and rebuilding it restores the wet. Dry-season skies should read clear, not
+  overcast ("being overcast all the time in the dry season will feel weird").
+- **The long game (2026-10-19): the Core wearing out.** From the genre research
+  (design/7_Research/colony-progression-2026-10-19.md, options 1 + 2): each dry season (the Core's
+  maintenance cycle) runs longer and harsher as the Core wears out, warned by real signs in the world,
+  until it breaks; studying the Core is the long thread and rebuilding it the big project. Wrysk: "yeah
+  sounds like a plan". Next: needs that grow with the colony, with wildlife drawn to stores and middens by
+  its own senses (no wealth counter). After the prototype: an asteroid chain, and Frostpunk-style society
+  shown through what colonists do (no hope bar). Safeguard (Timberborn's failure): a P0 probe shows one big
+  water store can't beat every dry season, since the wild web still has to survive it.
+- **Q8, terraforming (2026-10-19): local water works in the main game; the bare-asteroid terraforming
+  mode is its own later mode, unlocked by beating the main game.** Wrysk: "yah A for first mode. beating
+  it would unlock terraform mode". Water works (channels, dams, wells, pumps, a condenser, soil making, a
+  nursery, costed reintroduction; P5) cost real labour and can't beat a dry season alone; the terraform
+  mode reuses them with milestone progress and waking a dormant Core.
+- **Q9, camera and look (2026-10-19): a Timberborn-style free camera, drawn smooth and antialiased,
+  with today's voxel edge rules.** He turned down quarter turns on a map that's tall in the middle and low
+  at the edges: "its like just keep it a regular single facing world then. doesnt add much and makes it
+  feel liek there are four separate worlds now linked on the edges. this is probably how we'll set up a
+  world if we ever do run it on my led cube.. but this isnt the game for me. what would it take if we
+  basically did timberborn style map and camera?" A render study (free-cam branch, dff702ee; sheets in
+  art/gen/runs/free-cam-2026-10-19/quick/) drew one world in a smooth supersampled look and a low-res pixel
+  look, with the edge rules on and off. Wrysk: "i cant tell you which edge effect i like.. do the one that
+  we currently use. but smooth is a lot better look than the pixel version. pixel version would only work
+  with like a crt post processing or screendoor effect". So our own wgpu renderer gets a free-camera core:
+  orbit, tilt, zoom, pan, perspective and a max-visible-level slicer, smooth antialiased edges, and today's
+  edge rules. The pixel look is dropped unless a CRT or screen-door pass is tried later. VR stays its own
+  later track. Terrain rules for the free camera (SC2) are still his call.
+  Falling water (2026-10-20): today's rule reads as glassy boxes from any side; asked for "a softer look", then
+  from three candidates (no box edges / smoothed ribbon / soft sheet): "i guess C is okay. i dont love it though. might
+  wanna keep the RC-WATER still and put it under a toggle or revisit later." So the soft sheet is the default, the
+  original rule stays one toggle away, and the look is open to revisit (the smoothed ribbon gets cheap on meshed water).
+- **Animals move into the ECS (2026-10-19), revising the engine lessons' "plants and animals stay in their
+  stores" for animals.** The animals' ~30 override rules ran one after another only because each took
+  write access to the whole animal store. Wrysk: "once again why i kept suggesting ecs, cuz it woulda
+  forced us to better organize write access", and then: "we should try to get animals moved over the next
+  couple days though". Plants stay in their store. The FAUNA-PAR cleanup (rules read a frozen view and
+  their own body; shared writes go through claims) comes first, then the port.
 
 ## 9. Risks, and what not to build
 

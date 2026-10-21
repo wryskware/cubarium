@@ -101,6 +101,8 @@ const WOUND_RISE: f64 = 1e-9;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyState {
     pub id: u64,
+    /// Explicit parent identity, retained even when the mother has departed.
+    pub mother: Option<u64>,
     pub founder: Option<Founder>,
     pub site: Site,
     /// Its place on the support layer, metres.
@@ -139,6 +141,7 @@ impl BodyState {
         }
         BodyState {
             id: a.id,
+            mother: a.mother,
             founder: a.founder,
             site: a.site,
             x: a.pose.x,
@@ -346,7 +349,9 @@ impl LifeRecorder {
                     self.compare(tick, &prev, &p, &mut next[k]);
                     let n = next[k];
                     if n.given > p.given {
-                        if p.escrow && !n.escrow {
+                        // COLONY C6: a colony's bud passes its swarm to a daughter at once,
+                        // with no gestation: a birth, so the daughter's row names its parent.
+                        if (p.escrow && !n.escrow) || n.founder == Some(Founder::Colony) {
                             gave.push(k);
                         } else {
                             laid.push(k);
@@ -414,6 +419,8 @@ impl LifeRecorder {
             let lineage = n.founder.map(|f| f.index());
             let (how, parent) = if !n.native {
                 ("introduced", None)
+            } else if n.founder == Some(Founder::Colony) {
+                ("live_birth", n.mother)
             } else if let Some((_, parent)) = hatched
                 .iter()
                 .filter(|((l, _, _), _)| Some(*l) == lineage)

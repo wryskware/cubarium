@@ -352,8 +352,8 @@ fn the_shore_state_round_trips_through_save_and_load() {
     let (mut fauna, _flora, _) = laid(&world, cfg, 6, 1);
     fauna.clutches[0].wet_ticks = 3;
     fauna.clutches[0].dry_ticks = 4;
-    fauna.ledger.eggs_drowned_by_founder[SNAIL.index()] = 5;
-    fauna.ledger.eggs_dried_by_founder[SNAIL.index()] = 6;
+    fauna.ledger_mut().eggs_drowned_by_founder[SNAIL.index()] = 5;
+    fauna.ledger_mut().eggs_dried_by_founder[SNAIL.index()] = 6;
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("its own bytes load");
     assert_eq!(back.config, fauna.config, "the shore knobs");
     assert_eq!(back.config.founder(SNAIL).egg_site, crate::EggSite::Shore);
@@ -597,8 +597,8 @@ fn a_film_face_grazed_to_its_refuge_tastes_of_nothing_and_a_snail_leaves_it() {
     let id = introduce(&mut fauna, &world, 3, 2, StartingStores { body: 1.0, reserve: 0.3 });
     {
         let (view, fv) = (world.view(), flora.view());
-        let i = fauna.animals.iter().position(|a| a.id == id).expect("placed");
-        let a = &fauna.animals[i];
+        let i = fauna.animals().iter().position(|a| a.id == id).expect("placed");
+        let a = &fauna.animals()[i];
         let body = fauna.config().founder(SNAIL).body_at(a.body);
         let cols = crate::body::mouth_columns(&view, &a.pose, &body);
         assert!(cols.iter().all(|&(x, _)| (2..=5).contains(&x)), "fixture: the mouth is over grazed faces only: {cols:?}");

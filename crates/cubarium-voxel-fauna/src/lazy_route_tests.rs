@@ -14,7 +14,7 @@ use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species}
 
 /// Choose a reachable flower-side patch instead of a dark detritivore patch by day.
 fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
+    let a = fauna.animals()[i];
     let phys = *fauna.config.founder(a.founder?);
     let radius = phys.flower_ambush_m;
     if radius <= 0.0 {
@@ -39,14 +39,17 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             .then(x.1.x.total_cmp(&y.1.x))
             .then(x.1.z.total_cmp(&y.1.z))
     });
-    let route = route_from(fauna, i, view);
+    let route = fauna.lane(|cx| route_from(cx, i, view));
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
-            let m = &mut fauna.animals[i].hunt;
-            m.mode = HuntMode::Wait;
-            m.patch = (a.pose.x, a.pose.z);
-            m.samples = 0;
-            fauna.ledger.hunt_wait_samples += 1;
+            {
+                let mut b = fauna.body_mut(fauna.animals()[i].id);
+                let m = &mut b.hunt;
+                m.mode = HuntMode::Wait;
+                m.patch = (a.pose.x, a.pose.z);
+                m.samples = 0;
+            }
+            fauna.ledger_mut().hunt_wait_samples += 1;
             return Some(Actions {
                 forward: 0.0,
                 turn: 0.0,
@@ -74,15 +77,18 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         };
         let Some((patch, node)) = goal else { continue };
         let go = match (&route, node) {
-            (Some(r), Some(j)) => waypoint(fauna, i, &r.graph, r.from, j, r.steps),
+            (Some(r), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, r.from, j, r.steps)),
             _ => patch,
         };
-        let m = &mut fauna.animals[i].hunt;
-        m.mode = HuntMode::Travel;
-        m.patch = patch;
-        m.samples = 0;
+        {
+            let mut b = fauna.body_mut(fauna.animals()[i].id);
+            let m = &mut b.hunt;
+            m.mode = HuntMode::Travel;
+            m.patch = patch;
+            m.samples = 0;
+        }
         let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
-        fauna.ledger.hunt_travel_samples += 1;
+        fauna.ledger_mut().hunt_travel_samples += 1;
         return Some(head(
             a.pose.heading_rad,
             dx.atan2(dz),
@@ -153,11 +159,11 @@ fn scene(seed: u64) -> (World, Flora, Fauna) {
     for k in 0..6u32 {
         let (x, z) = (5 + 15 * k, (5 * k) % D);
         if fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder: Founder::Lanternjaw, stores: StartingStores::HUNGRY, heading_rad: k as f64 }) {
-            let id = fauna.animals.last().unwrap().id;
+            let id = fauna.animals().last().unwrap().id;
             fauna.set_controller(id, crate::heuristic(Founder::Lanternjaw, teachers));
         }
     }
-    assert!(fauna.animals.len() >= 4, "fixture: lanternjaws");
+    assert!(fauna.animals().len() >= 4, "fixture: lanternjaws");
     (world, flora, fauna)
 }
 
@@ -165,18 +171,18 @@ fn scene(seed: u64) -> (World, Flora, Fauna) {
 fn state(fauna: &Fauna) -> String {
     let mut routes: Vec<_> = fauna.pack_routes.iter().map(|(k, c)| (*k, c.checked, c.graph.faces.len())).collect();
     routes.sort();
-    format!("{:?}\n{:?}\n{routes:?}", fauna.animals, fauna.ledger)
+    format!("{:?}\n{:?}\n{routes:?}", fauna.animals(), fauna.ledger)
 }
 
 /// Each lanternjaw: the lazy ambush and the eager one decide alike. `(waits, travels)`.
 fn assert_same(fauna: &Fauna, view: &VoxelView<'_>, what: &str) -> (usize, usize) {
     let (mut waits, mut travels) = (0, 0);
-    for i in 0..fauna.animals.len() {
+    for i in 0..fauna.animals().len() {
         let (mut lazy, mut eager) = (fauna.clone(), fauna.clone());
-        let got = flower_ambush(&mut lazy, i, view);
+        let got = lazy.lane(|cx| flower_ambush(cx, i, view));
         let want = flower_ambush_eager(&mut eager, i, view);
-        assert_eq!(got, want, "{what}: body {} actions", fauna.animals[i].id);
-        assert_eq!(state(&lazy), state(&eager), "{what}: body {} state", fauna.animals[i].id);
+        assert_eq!(got, want, "{what}: body {} actions", fauna.animals()[i].id);
+        assert_eq!(state(&lazy), state(&eager), "{what}: body {} state", fauna.animals()[i].id);
         match got {
             Some(a) if a.forward == 0.0 => waits += 1,
             Some(_) => travels += 1,
@@ -198,13 +204,14 @@ fn lazy_route_ambush_decides_as_the_eager_one() {
             flora.step(&mut world);
             {
                 let (view, fv) = (world.view(), flora.view());
-                fauna.beacons.refresh(&view, &fv, fauna.config.scent.nectar_full);
+                let full = fauna.config.scent.nectar_full;
+                fauna.beacons.refresh(&view, &fv, full);
                 let (w, t) = assert_same(&fauna, &view, &format!("seed {seed} tick {tick}"));
                 (waits, travels) = (waits + w, travels + t);
                 if tick % 8 == 0 {
                     let mut moved = fauna.clone();
                     let flowers: Vec<_> = moved.beacons.list().iter().filter(|b| b.kind == crate::light::BeaconKind::Flower).copied().collect();
-                    for a in &mut moved.animals {
+                    moved.each_body_mut(|a| {
                         // Beside a flower half the time (the wait), anywhere else otherwise.
                         let (x, z) = if rng.below(2) == 0 && !flowers.is_empty() {
                             let b = flowers[rng.below(flowers.len() as u64) as usize];
@@ -217,7 +224,7 @@ fn lazy_route_ambush_decides_as_the_eager_one() {
                         a.site.x = (a.pose.x / V) as u32 % W;
                         a.site.z = (a.pose.z / V) as u32;
                         a.pose.heading_rad = rng.unit() * std::f64::consts::TAU;
-                    }
+                    });
                     let (w, t) = assert_same(&moved, &view, &format!("seed {seed} tick {tick} moved"));
                     (waits, travels) = (waits + w, travels + t);
                 }

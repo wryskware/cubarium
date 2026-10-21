@@ -169,7 +169,7 @@ fn a_ray_at_the_height_of_a_lanternjaws_back_hits_it() {
                 heading_rad: std::f64::consts::FRAC_PI_2,
             }
         ));
-        fauna.animals.last().unwrap().id
+        fauna.animals().last().unwrap().id
     };
     let lj = put(Founder::Lanternjaw, 4);
     let grazer = put(Founder::Browser, 11);

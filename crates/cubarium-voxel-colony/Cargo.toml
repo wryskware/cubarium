@@ -1,0 +1,17 @@
+[package]
+name = "cubarium-voxel-colony"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The colony layer's slot in the voxel tick (ECS-S9): colonists as animal bodies plus colony components (Colonist, Job, Carry, Needs), the colony's items, stores, buildings and claims, and their save; the colony boundary that writes colonists' bodies (COLONY-BRIDGE). Probe jobs only."
+
+[dependencies]
+cubarium-voxel = { workspace = true }
+cubarium-voxel-fauna = { workspace = true }
+bevy_ecs = { workspace = true }
+postcard = { version = "1", features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+anyhow = { workspace = true }
+
+[lints]
+workspace = true
