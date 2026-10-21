@@ -16,6 +16,7 @@ cli and instance role; labd never holds AWS credentials.
 """
 
 import inspect
+import json
 import os
 from pathlib import Path
 import re
@@ -74,6 +75,50 @@ def newest_checkpoint(ckpt_dir):
         if minute is not None and (best is None or minute > best[0]):
             best = (minute, child)
     return best
+
+
+def remote_checkpoints(root, wanted=()):
+    """What a mirror needs to know of an execution host's outputs before it copies them:
+    {"newest": {run_rel: name} per run's newest complete checkpoint, "wanted": the entries of
+    `wanted` (paths relative to root) that are complete checkpoint directories}. Runs on the
+    host (checkpoint_list_script), so older python3 builds must parse it."""
+    root = Path(root)
+    newest = {}
+    for dirpath, dirnames, _ in os.walk(root):
+        here = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not d.endswith(".partial"))
+        if here.name == "ckpt" and here != root:
+            dirnames[:] = []
+            best = newest_checkpoint(here)
+            if best:
+                newest[here.parent.relative_to(root).as_posix()] = best[1].name
+    present = [rel for rel in wanted if checkpoint_minute(root / rel) is not None]
+    return dict(newest=newest, wanted=present)
+
+
+def checkpoint_list_script(root, wanted=()):
+    """bash script printing `CKPTLIST <json>` of remote_checkpoints(root, wanted) on the host."""
+    code = ("import json, os, re, sys\nfrom pathlib import Path\n"
+            f"CKPT = re.compile({CKPT.pattern!r})\nLAYERS = {LAYERS!r}\n"
+            + inspect.getsource(checkpoint_minute) + inspect.getsource(newest_checkpoint)
+            + inspect.getsource(remote_checkpoints)
+            + "\nprint('CKPTLIST ' + json.dumps(remote_checkpoints(sys.argv[1], json.loads(sys.argv[2]))))\n")
+    return shlex.join(["python3", "-c", code, str(root), json.dumps(list(wanted))]) + "\n"
+
+
+def parse_checkpoint_list(stdout):
+    for line in stdout.splitlines():
+        if line.startswith("CKPTLIST "):
+            data = json.loads(line[len("CKPTLIST "):])
+            return dict(newest=dict(data.get("newest") or {}), wanted=list(data.get("wanted") or []))
+    raise ValueError(f"no checkpoint listing in {stdout.strip()[-200:]!r}")
+
+
+def rsync_received(stdout, side="received"):
+    """Bytes an rsync pull received over the wire (its --stats line; compressed when -z), or 0.
+    A local rsync's client is the sender: side="sent" reads its count instead."""
+    match = re.search(rf"^Total bytes {side}:\s*([\d,.]+)", stdout, re.M) if isinstance(stdout, str) else None
+    return int(match[1].replace(",", "").replace(".", "")) if match else 0
 
 
 def name_minute(name):

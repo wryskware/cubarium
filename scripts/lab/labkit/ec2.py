@@ -123,9 +123,13 @@ def fill_label(details):
     return f"fill {profile}; idle ${details['idle_usd']:.2f}; mean {details['fill_mean']:.0%}"
 
 
-def tail_progress(task):
-    """Work fractions left and replayed, using absolute minutes relative to the stage start."""
+def tail_progress(task, seen=None):
+    """Work fractions left and replayed, using absolute minutes relative to the stage start.
+
+    `seen` {run_rel: checkpoint name}: the instance's newest checkpoints as the last mirror
+    listed them (EC2 mirrors leave checkpoints there); home's own count too."""
     root = Path(task.outputs)
+    seen = seen or {}
     if task.meta.get("batch"):
         manifest = json.loads((root / "batch/batch.json").read_text())
         pieces = [(root / "batch" / r["arm"] / f"s{r['seed']}",
@@ -148,6 +152,9 @@ def tail_progress(task):
         fields = dict(token.split("=", 1) for token in (run / "status").read_text().split() if "=" in token)
         current = float(fields["minute"])
         checkpoint, _ = latest_checkpoint(run)
+        remote = transfer.name_minute(seen.get(run.relative_to(root).as_posix()))
+        if remote is not None and (checkpoint is None or remote > checkpoint):
+            checkpoint = remote
         if checkpoint is None or not (run / "args").is_file():
             return None
         if not all(math.isfinite(v) for v in (start, work, current, checkpoint)) or work <= 0:
@@ -176,7 +183,12 @@ class Ec2Pool:
     def budget(self):
         """Granted, spent, committed and remaining EC2 dollars (budget.summary)."""
         return budget_mod.summary(self.d.store, self.s, lambda t: self.type_info(t)[1].get("spot_usd_h"),
-                                  self.d.clock(), self.d.paths.events)
+                                  self.d.clock(), self.d.paths.events, egress=self.cfg)
+
+    def transfer_usd(self):
+        """The running instance's transfer dollars (its marginal share of the month's egress bill)."""
+        running = self.budget()["running"]
+        return running["transfer_usd"] if running else 0.0
 
     def ended(self, reason, hours, usd):
         """Record a terminated instance's spend (the budget's source of truth)."""
@@ -347,6 +359,10 @@ class Ec2Pool:
                                       for o in options],
                              **{k: choice[k] for k in ("fill_profile", "fill_mean", "idle_usd")},
                              only_ec2_tasks=len(only_ec2), eligible_tasks=len(tasks))
+        # Results-only mirrors move MBs per task; the price of the next GB says whether it matters.
+        transfer = budget_mod.transfer_now(self.d.store, self.cfg, self.d.clock())
+        estimate_info.update(transfer_month_gb=round(transfer["month_gb"], 2), transfer_free_gb=transfer["free_gb"],
+                             transfer_usd_gb_now=transfer["usd_gb_now"])
         if only_ec2:
             return True, estimate_info
         if local_h is not None and ec2_total is not None and local_h > float(self.cfg.get("suggest_after_h", 4)) \
@@ -440,9 +456,7 @@ class Ec2Pool:
         # Save what the host has before terminating it (best effort; spot loss can't).
         for row in self.on_ec2():
             try:
-                job = self.d.job(row["job"])
-                view = job.tasks[row["name"]]
-                self.d.transports["ec2"].get(self.d.remote_out(self.host, job, view), view.out, timeout=240)
+                self.d.fetch_task(row)  # results and each run's newest checkpoint, compressed
             except Exception as error:  # noqa: BLE001
                 self.d.events.emit("ec2-error", task=row["name"], job=row["job"], reason=f"fetch before down: {error}")
         done = self.script("down", timeout=300)
@@ -512,7 +526,7 @@ class Ec2Pool:
             if not task.resume_argv or not task.est_h or task.est_h <= 0:
                 continue
             try:
-                progress = tail_progress(task)
+                progress = tail_progress(task, self.d.store.kv_get(f"ckptseen:{row['job']}:{row['name']}", {}))
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 self.d.log(f"tail progress {row['job']}/{row['name']}: {error}")
                 continue
@@ -619,6 +633,7 @@ class Ec2Pool:
             return
         if state in ("launching", "up"):
             hours, usd = self.cost()
+            usd += self.transfer_usd()  # the approval's dollar cap covers what its transfers cost too
             if hours >= self.s["max_hours"] or usd >= self.s["max_usd"]:
                 self.d.events.emit("ec2-limit", hours=round(hours, 3), est_usd=round(usd, 2),
                                    max_hours=self.s["max_hours"], max_usd=self.s["max_usd"])

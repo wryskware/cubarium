@@ -24,11 +24,16 @@ class LocalTransport:
         subprocess.run(["mkdir", "-p", str(remote).rsplit("/", 1)[0]], check=True)
         subprocess.run(["cp", "-a", "--reflink=auto", str(local), str(remote)], check=True, timeout=timeout)
 
-    def get(self, remote, local, timeout=600):
+    def get(self, remote, local, timeout=600, exclude=(), compress=False, paths=None):
+        """Copy remote/ into local/. With `exclude` or `paths` (as SshTransport.get) it copies
+        through rsync and returns the bytes moved; the plain copy returns None."""
         if str(local) == str(remote):
-            return
+            return 0
         subprocess.run(["mkdir", "-p", str(local)], check=True)
-        subprocess.run(["cp", "-a", "--reflink=auto", f"{remote}/.", str(local)], check=True, timeout=timeout)
+        if not exclude and paths is None and not compress:
+            subprocess.run(["cp", "-a", "--reflink=auto", f"{remote}/.", str(local)], check=True, timeout=timeout)
+            return None
+        return rsync_get(None, f"{remote}/", f"{local}/", timeout, exclude, compress, paths, side="sent")
 
     def put_dir(self, local, remote, timeout=600):
         self.get(local, remote, timeout)
@@ -62,10 +67,12 @@ class SshTransport:
         subprocess.run(["rsync", "-a", "-e", self._rsh(), str(local), f"{self.address}:{remote}"],
                        check=True, timeout=timeout, capture_output=True)
 
-    def get(self, remote, local, timeout=600):
+    def get(self, remote, local, timeout=600, exclude=(), compress=False, paths=None):
+        """rsync remote/ home; returns the bytes received over the wire (rsync --stats).
+        `exclude`: rsync patterns left behind (e.g. "ckpt/"); `compress`: -z (rsync picks
+        zstd when both ends have it); `paths`: copy only these (relative, recursively)."""
         subprocess.run(["mkdir", "-p", str(local)], check=True)
-        subprocess.run(["rsync", "-a", "-e", self._rsh(), f"{self.address}:{remote}/", f"{local}/"],
-                       check=True, timeout=timeout, capture_output=True)
+        return rsync_get(self._rsh(), f"{self.address}:{remote}/", f"{local}/", timeout, exclude, compress, paths)
 
     def put_dir(self, local, remote, timeout=600):
         self.run(f"mkdir -p {shlex.quote(str(remote))}")
@@ -81,6 +88,22 @@ class SshTransport:
             raise RuntimeError(f"mkdir {remote}: {done.stderr.strip()[-300:]}")
         subprocess.run(["rsync", "-a", "--files-from=-", "-e", self._rsh(), f"{local}/", f"{self.address}:{remote}/"],
                        input="\n".join(files) + "\n", text=True, check=True, timeout=timeout, capture_output=True)
+
+
+def rsync_get(rsh, source, target, timeout, exclude=(), compress=False, paths=None, side="received"):
+    """One rsync pull with --stats; returns the bytes it received. `paths=[]` copies nothing."""
+    if paths is not None and not paths:
+        return 0
+    command = ["rsync", "-a", "--stats", *(["-e", rsh] if rsh else []), *(["-z"] if compress else []),
+               *(f"--exclude={pattern}" for pattern in exclude)]
+    stdin = None
+    if paths is not None:
+        command += ["-r", "--files-from=-"]
+        stdin = "\n".join(paths) + "\n"
+    done = subprocess.run([*command, source, target], input=stdin, text=True, check=True, timeout=timeout,
+                          capture_output=True)
+    from .transfer import rsync_received
+    return rsync_received(done.stdout, side)
 
 
 def write_file(transport, path, text):

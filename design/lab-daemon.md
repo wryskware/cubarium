@@ -544,6 +544,15 @@ approval commits its `max_usd` less what it has spent. `lab approve` and the dae
 approval over the remaining budget before launch; the budget never stops a running instance.
 `lab budget` lists grants and spend; `lab status` shows what is left.
 
+**Transfer** (2026-10-20: October's EC2 egress, ~200 GB of mirrored census checkpoints, cost
+more than the spot compute): every EC2 -> home rsync runs with `--stats`, and the bytes it
+received go into `ec2_egress` with the instance. Per UTC month, GB past
+`[ec2] egress_free_gb_month` (100) cost `[ec2] egress_usd_gb` (0.09); that sum is its own
+`transfer` line in `lab budget` and counts as spent. A running instance's share (the month's
+bill less the bill without its bytes) also counts against its approval's `max_usd`. Egress
+labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --note TEXT
+[--at ISO]`. Approval requests show this month's GB out and the price of the next GB.
+
 1. **idle → approval-needed.** This happens when pending tasks may run on EC2 and either
    only EC2 fits (a job names `ec2`, or the arch is aarch64), or the local queue estimate
    exceeds `suggest_after_h` and the EC2 estimate is shorter. The estimate is
@@ -601,12 +610,13 @@ approval over the remaining budget before launch; the budget never stops a runni
    - At host-up labd runs `aws s3 ls s3://BUCKET/` on the instance and records the answer for
      that instance (`ec2-s3`, `capable`). An incapable instance, or no bucket, turns every S3
      path off, and no other S3 command is issued.
-   - **Checkpoints:** at each remote probe, after the output mirror, the instance copies each
-     run's newest checkpoint that home has just mirrored to
+   - **Checkpoints:** at each remote probe the instance lists each run's newest complete
+     checkpoint, then the output mirror runs, then the instance copies the listed ones to
      `s3://BUCKET/ckpt/<job>/<task>/<run>/<mNNNNNN>/` and removes older ones under that run
-     (`<run>` is `run` or `batch/<arm>/s<seed>/run`; one per batch child). Copying only what
-     home mirrored keeps S3 from getting ahead of home's census. labd records what landed (kv
-     `s3ckpt:<job>:<task>`, event `s3-checkpoint`).
+     (`<run>` is `run` or `batch/<arm>/s<seed>/run`; one per batch child). Listing before the
+     mirror keeps S3 from getting ahead of home's census. labd records what landed (kv
+     `s3ckpt:<job>:<task>`, event `s3-checkpoint`) and what was listed (kv
+     `ckptseen:<job>:<task>`, which tail-move progress reads).
    - **Resume:** on a capable instance, a run whose S3 checkpoint is at least as new as home's
      newest is pulled from S3 (into `mNNNNNN.partial`, validated by the shared completeness
      predicate, then renamed); otherwise home's newest, and only that, is uploaded. A failed
@@ -618,7 +628,16 @@ approval over the remaining budget before launch; the budget never stops a runni
      result with its checksum. A binary input that home already has is fetched from
      `bin/<key>/` when it matches home's sha256, else uploaded from home and then seeded to
      S3 from the instance. `<key>` is the artifact key made path-safe.
-   - Home keeps mirroring every output for analysis as before.
+   - **What comes home from EC2** (egress is billed; see Transfer above): results only,
+     compressed (`rsync -z`; a 159 MB checkpoint crossed as 11 MB). `ckpt/` stays on the
+     instance (the sim's own `keep=N`) and in S3, and goes with the instance's outputs at the
+     task's cleanup. A task or job spec opts in with `fetch_checkpoints`: `true`/`"all"` (every
+     mirror brings them, as before), `"newest"` (each run's newest at the end) or a list of
+     checkpoint dirs relative to the outputs (the ab kind's early stage asks for
+     `run/ckpt/m<early_minute>`, which its continuations load from home). A blocking fetch (a
+     loss with the host up, a tail move, EC2 down) brings each run's newest, since the task
+     may resume at home. An instance without S3 keeps mirroring every checkpoint home
+     (compressed): home then holds the only copy a spot loss leaves. LAN hosts are unchanged.
 
 v1 is tested only against a mocked `aws-graviton.sh` and a local stand-in for the host. No
 instance was launched. The first real launch is still unwatched until someone runs it.
