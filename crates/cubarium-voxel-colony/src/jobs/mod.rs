@@ -275,6 +275,10 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         out.push(Out::Resume);
     }
     if me.job.phase.body_driven() {
+        // The job holds nothing; its kind says when the body's phase is over (J-GATHER).
+        if me.job.kind == JobKind::Sleep {
+            sleep::body_phase(f, me, body, out);
+        }
         return;
     }
     match me.job.kind {

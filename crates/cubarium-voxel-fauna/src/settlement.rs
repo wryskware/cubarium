@@ -46,6 +46,10 @@ pub struct SettlementConfig {
     /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
     /// The UI shows item units; the sim never does arithmetic in them except store capacity.
     pub units: ItemUnits,
+    /// J-GATHER: the gather job's numbers ([`GatherKnobs`]).
+    pub gather: GatherKnobs,
+    /// J-GATHER: when a colonist heads to a shelter to sleep ([`SleepKnobs`]).
+    pub sleep: SleepKnobs,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -91,6 +95,8 @@ impl Default for SettlementConfig {
             pursue_steps: 8,
             store_items: 40.0,
             units: ItemUnits::default(),
+            gather: GatherKnobs::default(),
+            sleep: SleepKnobs::default(),
         }
     }
 }
@@ -104,5 +110,44 @@ impl SettlementConfig {
     /// A seconds knob in ticks at `tick_hz` (rounded, not below zero).
     pub fn ticks(s: f64, tick_hz: u32) -> u64 {
         (s * f64::from(tick_hz)).round().max(0.0) as u64
+    }
+}
+
+/// **The gather job's numbers** (J-GATHER, colony P1 §3 wave 2: fruit from designated stands and
+/// vine faces, and dead wood). Interim engineering values, untuned: a picker's pace of a fruit
+/// portion in ten seconds and a log of dead wood in twenty, a load of four items.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatherKnobs {
+    /// Work seconds per fruit item ([`ItemUnits::fruit`]) picked, off a stand or a vine face.
+    pub fruit_work_s: f64,
+    /// Work seconds per wood item ([`ItemUnits::wood`]) of dead wood gathered off the ground.
+    pub wood_work_s: f64,
+    /// Item units a gatherer carries before it takes its load to a store.
+    pub carry_items: f64,
+    /// A designated face is worth the walk only while it holds at least this many item units.
+    pub min_items: f64,
+}
+
+impl Default for GatherKnobs {
+    fn default() -> GatherKnobs {
+        GatherKnobs { fruit_work_s: 10.0, wood_work_s: 20.0, carry_items: 4.0, min_items: 0.25 }
+    }
+}
+
+/// **When a colonist goes to a shelter to sleep** (J-GATHER, colony P1 §2.5.4: the colony adds
+/// "in the shelter"; the body's own rhythm still decides when it sleeps). Interim.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SleepKnobs {
+    /// An idle colonist with a shelter heads there while its lineage's waking chance
+    /// (`fauna.founders.colonist.rhythm`, at the hour) is below this, and stays until it is not.
+    /// Fraction; 0 never.
+    pub go_below: f64,
+}
+
+impl Default for SleepKnobs {
+    fn default() -> SleepKnobs {
+        SleepKnobs { go_below: 0.6 }
     }
 }

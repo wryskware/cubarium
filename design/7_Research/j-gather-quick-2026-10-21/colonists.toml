@@ -1,0 +1,9 @@
+# J-GATHER quick (voxel_census colonists=THIS colony_quick=gather): six colonists placed by the
+# god tool (Sim::spawn_colonist) on dry land 0.5-6 m from the lake at sim minute 2, at least 1 m
+# apart; gather_quick then places a store and gather designations (no grants).
+seed = 1
+at_min = 2
+count = 6
+min_m = 0.5
+max_m = 6.0
+spacing_m = 1.0

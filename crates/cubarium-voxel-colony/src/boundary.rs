@@ -99,6 +99,9 @@ pub(crate) struct Ctx<'a> {
     pub tick: u64,
     pub voxel_m: f64,
     pub ring_m: f64,
+    /// Where in the day it is (the animals' horizon clock; noon with the day clock off): what
+    /// the sleep job reads (J-GATHER).
+    pub horizon: cubarium_voxel_fauna::Horizon,
 }
 
 /// **What a colonist's plan reads**: the context, the colony's state and the prepared routes.
@@ -191,7 +194,9 @@ impl ColonyParam<'_, '_> {
             }
         }
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
-        let work = !self.state.items.0.is_empty() || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open);
+        let work = !self.state.items.0.is_empty()
+            || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open)
+            || jobs::eat::needs_work(&self.state);
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -201,7 +206,12 @@ impl ColonyParam<'_, '_> {
             self.routes.set_epoch(RouteEpoch { founder, key: r.key, graph: r.graph });
         }
         let view = fauna.ext_view();
-        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, ring_m };
+        let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
+            cubarium_voxel_fauna::Horizon::NOON
+        } else {
+            cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
+        };
+        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, ring_m, horizon };
         // 3. The assignment pass.
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
         pass.assigned = assigned.jobs;

@@ -148,7 +148,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     if idle.is_empty() {
         return out;
     }
-    let any_work = !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open);
+    let any_work = !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state);
     if !any_work {
         out.idle = idle.len() as u32;
         return out;
@@ -180,6 +180,21 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         };
         out.searched += 1;
         let field = epoch.graph.distances(from, f.knobs.work_search_steps);
+        // J-GATHER: the body's needs first (eat from a store, sleep in a shelter, or stay idle
+        // so its own rules feed or rest it).
+        match crate::jobs::eat::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
+            crate::jobs::eat::Need::Job(job) => {
+                let generation = seats[k].job.generation.wrapping_add(1);
+                seats[k].job = Job { generation, since: f.tick, ..job };
+                out.jobs += 1;
+                continue;
+            }
+            crate::jobs::eat::Need::Body => {
+                out.idle += 1;
+                continue;
+            }
+            crate::jobs::eat::Need::Free => {}
+        }
         let mut cands = candidates(f, state, seat, w, d);
         cands.retain(|c| !busy.contains(&c.claim));
         cands.sort_by_key(|c| c.id);
@@ -271,7 +286,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, seat: &Seat, w: u32, d: u32)
     for id in near {
         let Some(des) = state.designations.get(id) else { continue };
         let kind = job_kind(&des.kind);
-        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() {
+        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, &des.kind, seat) {
             continue;
         }
         let Some(goal) = designation_goal(f, state, &des.kind) else { continue };

@@ -851,6 +851,11 @@ fn knob_rows() -> Vec<Row> {
         s("units.meal", "org-units per item", pos, "COLONY P1 display: organic units in one meal"),
         s("units.spoil", "cells per item", pos, "COLONY P1 display: cells in one load of spoil"),
         s("units.water", "m3 per item", pos, "COLONY P1 display: cubic metres in one water load"),
+        s("gather.fruit_work_s", "s per item", nonneg, "COLONY P1 J-GATHER: work seconds per fruit item picked off a stand or a vine face"),
+        s("gather.wood_work_s", "s per item", nonneg, "COLONY P1 J-GATHER: work seconds per wood item of dead wood gathered"),
+        s("gather.carry_items", "item units", pos, "COLONY P1 J-GATHER: item units a gatherer carries before taking its load to a store"),
+        s("gather.min_items", "item units", nonneg, "COLONY P1 J-GATHER: a designated face is worth the walk only while it holds this much"),
+        s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
     ]);
 
     // `fauna.predation.*`: predation-and-flight §2.
