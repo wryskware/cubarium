@@ -266,6 +266,14 @@ pub struct CoreTimes {
     /// RC-SKY: the sky and weather pass, and the bloom.
     pub atmos: f64,
     pub bloom: f64,
+    /// PARTICLE-CORE: the particle pass's GPU time, its base slots (admitted emitters' counts)
+    /// and submitted instances (lap copies in view), and the CPU's preparation (evaluation, laps,
+    /// culling, sort) and upload, ms.
+    pub particles: f64,
+    pub particle_base: u32,
+    pub particle_submitted: u32,
+    pub particle_prep: f64,
+    pub particle_upload: f64,
     pub resolve: f64,
     pub refined: u32,
 }
@@ -278,13 +286,13 @@ impl CoreTimes {
 
     /// The core and the sky passes: the frame but the readback resolve.
     pub fn frame(&self) -> f64 {
-        self.core() + self.atmos + self.bloom
+        self.core() + self.atmos + self.particles + self.bloom
     }
 
     /// The passes' times from [`RenderCore::record`]'s [`STAMPS`] timestamps `t` (ticks of
     /// `period` ms): the one mapping both read-back paths use (the waited frame and APP-FRAME's
     /// retired one), so a stamp moved in `record` moves for both.
-    fn from_stamps(t: &[u64], period: f64, mesh: bool, refined: u32, water_listed: u32) -> Self {
+    fn from_stamps(t: &[u64], period: f64, mesh: bool, refined: u32, water_listed: u32, parts: particles::ParticleStats) -> Self {
         let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
         Self {
             primary: ms(0, 1),
@@ -303,7 +311,12 @@ impl CoreTimes {
             water_extra: ms(13, 7),
             water_listed,
             atmos: ms(7, 8),
-            bloom: ms(8, 9),
+            particles: ms(8, 18),
+            bloom: ms(18, 9),
+            particle_base: parts.counts.base,
+            particle_submitted: parts.counts.submitted,
+            particle_prep: parts.prep_ms,
+            particle_upload: parts.upload_ms,
             resolve: ms(9, 10),
             refined,
         }
@@ -361,7 +374,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 18;
+pub const STAMPS: u32 = 19;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -470,6 +483,8 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
+    particles: particles::CoreParticles,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
@@ -696,6 +711,7 @@ pub struct CorePipelines {
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
+    particles: particles::ParticlePipelines,
     life: life::LifePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
     /// layer's (WATER-RASTER).
@@ -861,6 +877,7 @@ impl CorePipelines {
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
         let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
+        let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, &constants))?;
         let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &source, &constants))?;
         let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
             &[Some(&build1_layout), None, Some(&region_layout)], &[]);
@@ -919,6 +936,7 @@ impl CorePipelines {
             build2_layout,
             region_layout,
             sky,
+            particles,
             life,
             mesh,
             sky_cut,
@@ -1024,6 +1042,7 @@ impl RenderCore {
             mapped_at_creation: false,
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
+        let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
@@ -1061,6 +1080,7 @@ impl RenderCore {
             prev_view_proj: None,
             sky,
             sky_look: SkyLook::default(),
+            particles,
             mesh_pipes,
             mesh: None,
             sample_offer: None,
@@ -1977,10 +1997,27 @@ impl RenderCore {
         let t = self.targets.as_ref().unwrap();
         let resolve_group = if sky.on {
             let params = renderer.params();
-            self.sky.record(gpu, encoder, world, &self.cam_group, view, &sky, &params, &|e, i| stamp(e, 8 + i));
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params);
+            stamp(encoder, 8);
+            // PARTICLE-CORE: over the sky pass's picture, before the bloom.
+            let st = self.sky.targets.as_ref().unwrap();
+            let dims = [self.world_size.0 as f32, self.world_size.1 as f32, self.world_size.2 as f32];
+            let out = particles::ParticleTargets {
+                lit: &st.lit.view,
+                bloom_src: &st.bloom_src.view,
+                surface: &t.surface.view,
+                water: &t.water.view,
+                generation: t.generation,
+            };
+            self.particles.record(gpu, encoder, world, renderer.particle_book(), view, size, dims, out);
+            stamp(encoder, 18);
+            self.sky.record_bloom(gpu, encoder, view, &sky, &params);
+            stamp(encoder, 9);
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {
+            self.particles.stats = particles::ParticleStats::default();
             stamp(encoder, 8);
+            stamp(encoder, 18);
             stamp(encoder, 9);
             &t.resolve_group
         };
@@ -2045,7 +2082,8 @@ impl RenderCore {
         };
         let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
-        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed));
+        let parts = self.particles.stats;
+        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts));
         let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
         Ok((rgba, times))
     }
@@ -2227,7 +2265,8 @@ impl RenderCore {
     pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
         self.timing.retire();
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
-        self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, 0, 0))
+        let parts = self.particles.stats;
+        self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, 0, 0, parts))
     }
 }
 
@@ -2247,6 +2286,7 @@ mod tests {
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
+        validate(&super::particles::source().unwrap());
     }
 
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a

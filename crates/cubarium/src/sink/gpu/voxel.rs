@@ -614,6 +614,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         (&self.gpu, &self.renderer)
     }
 
+    /// The renderer, for a capture that drives it directly (synthetic particle packets).
+    pub fn renderer_mut(&mut self) -> &mut VoxelRenderer {
+        &mut self.renderer
+    }
+
     pub fn params(&self) -> VoxelParams {
         self.renderer.params()
     }
