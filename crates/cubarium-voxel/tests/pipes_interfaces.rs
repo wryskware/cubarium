@@ -24,6 +24,7 @@ fn pipes() -> Pipes {
         damping_per_s: 1.0,
         damping_depth_m: 0.05,
         spring_pool_columns: 9,
+        stop_m2_per_s: 1e-6,
         ..Pipes::default()
     }
 }
@@ -45,6 +46,7 @@ fn cfg(width: u32, height: u32, depth: u32, voxel_m: f64, retention_m: f64) -> C
         spring_k_m2_per_s: 0.0,
         film_retention_rock_m: retention_m,
         film_retention_soil_m: retention_m,
+        film_hold_m: 5e-4,
         free_transfer_cap: 0.0,
         free_flow_deadband: 1e-6,
         water_sleep: WaterSleep {
@@ -271,7 +273,8 @@ fn a_fed_stream_never_sleeps_and_after_it_drains_water_sleeps() {
     assert!(on.view().water_residual().abs() < 1e-12);
 }
 
-/// **DEFECT (PIPES-TESTS-2, 2026-10-20): a drained stepped slope never falls asleep.** The
+/// **Was a DEFECT (PIPES-TESTS-2, 2026-10-20; fixed by the held film, PIPES-SLEEP): a drained
+/// stepped slope never fell asleep.** The
 /// fixture above, one minute after its 10 s feed stopped: of its ~20 wet columns (16 on the
 /// slope, 4 in the sink) about 0.2 are asleep per substep, and still under 0.7 four minutes
 /// on, while the slope holds 3.5 times its 2 mm retention (0.90 cells against 0.26) and keeps
