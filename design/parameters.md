@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (438 rows)
+**`world.*`** (439 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -393,6 +393,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.creek_slope_window_m` | (absent) | m | (0, inf) | 1–8 | - | placeholder | the stretch of course the creek's sizing reads its flattest slope over |
 | `world.landform.terrarium.creek_slope_floor` | (absent) | voxels per column | (0, inf) | 0.02–0.2 | - | placeholder | the least slope the creek's sizing assumes |
 | `world.landform.terrarium.creek_width_max_m` | (absent) | m | (0, inf) | 0.5–2 | - | placeholder | the widest flood bed the creek's sizing may cut |
+| `world.landform.terrarium.creek_inlet_apron_m` | (absent) | m | [0, inf) | 0–4 | - | placeholder | flat bed cut to its lowest reach below the overflow inlet, allowing its backwater and width to meet a whole-voxel crest; zero or a fixed width disables alignment |
 | `world.landform.terrarium.creek_thalweg_m` | (absent) | m | [0, inf) | 0–0.25 | - | placeholder | how far the low-water thalweg sits under the edge of the creek's flood bed |
 | `world.landform.terrarium.creek_bank_m` | (absent) | m | (0, inf) | 0.125–0.75 | - | placeholder | how far across the creek's bank climbs from the flood bed to its top |
 | `world.landform.terrarium.creek_freeboard_m` | (absent) | m | [0, inf) | 0.25–0.75 | - | placeholder | how far both of the creek's banks stand over its bed at least |
