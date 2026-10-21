@@ -128,6 +128,18 @@ pub struct Config {
     /// depression storage on pervious ground, lawns and grass 2.5–5.1 mm, pasture 5.1 mm
     /// (the same ASCE table): rough ground's microrelief holds more than a smooth slab.
     pub film_retention_soil_m: f64,
+    /// **The held film** (FILM-HOLD, PIPES-SLEEP 2026-10-20), metres: over open sky, water
+    /// standing above its retention by no more than this does not conduct; the face it would
+    /// run through stops dead. Under Manning friction a film running off a lip thins as a power
+    /// law and never reaches the retention, so without a hold every wetted slope trickles (and
+    /// stays awake) for ever. This is the contact line pinning: a film this thin over a wetted,
+    /// rough surface does not advance (contact-angle hysteresis, de Gennes, Brochard-Wyart &
+    /// Quéré 2004, ch. 3). 0.5 mm, a quarter of the rock retention, so a drained slope keeps at
+    /// most that over its dead storage: a working value, not a measurement. On PIPES-TESTS-2's
+    /// stepped slope (0.125 m cells) 0.5 mm puts 18 of its 20 wet columns to sleep a minute
+    /// after the feed stops; 0.3 mm puts 5, 0.2 mm 1, as the slope still trickles from the top.
+    /// Zero is the rule before it.
+    pub film_hold_m: f64,
     /// **Sleeping water columns** (SLEEPING-WATER): `[world.water_sleep]`. Settled water is
     /// skipped by the fall and the exchange until something changes it.
     pub water_sleep: WaterSleep,
@@ -246,6 +258,12 @@ pub struct Pipes {
     /// The **spring's pool**: how many columns of the standing water around the spring cell
     /// its delivery is spread over, nearest first, each substep. 1 is the spring column alone.
     pub spring_pool_columns: u32,
+    /// **The stopping discharge**, m²/s (PIPES-SLEEP): a face with no head drive (its two
+    /// surfaces within [`Config::free_flow_deadband`]) whose discharge has decayed to this or
+    /// less stops exactly, so momentum left over after a level is reached does not keep two
+    /// columns trading slivers. 1e-6 m²/s: a millimetre per second over a millimetre of
+    /// depth, slower than any flow the world shows. Zero leaves only the deadband's stop.
+    pub stop_m2_per_s: f64,
 }
 
 impl Default for Pipes {
@@ -261,6 +279,7 @@ impl Default for Pipes {
             damping_per_s: 1.0,
             damping_depth_m: 0.05,
             spring_pool_columns: 9,
+            stop_m2_per_s: 1e-6,
         }
     }
 }
@@ -362,6 +381,7 @@ impl Default for Config {
             free_flow_deadband: 1e-6,
             film_retention_rock_m: 0.002,
             film_retention_soil_m: 0.004,
+            film_hold_m: 0.0005,
             water_sleep: WaterSleep::default(),
             pipes: Pipes::default(),
             standing_support_fill: 0.5,

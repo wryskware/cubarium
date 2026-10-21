@@ -24,6 +24,7 @@ fn pipes() -> Pipes {
         damping_per_s: 1.0,
         damping_depth_m: 0.05,
         spring_pool_columns: 9,
+        ..Pipes::default()
     }
 }
 
@@ -281,7 +282,6 @@ fn a_fed_stream_never_sleeps_and_after_it_drains_water_sleeps() {
 /// awake indefinitely (the design note's "Open" item, here measured). Expected: once the
 /// stream has drained, at least half of the slope's columns are asleep within a minute.
 #[test]
-#[ignore = "DEFECT: drained slopes never sleep under the pipes (exact-rest rule vs asymptotic film drainage)"]
 fn a_drained_stepped_slope_sleeps_within_a_minute() {
     let (mut on, _) = fed_pair();
     for _ in 0..1200 {

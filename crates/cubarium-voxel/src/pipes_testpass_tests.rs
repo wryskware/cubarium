@@ -26,6 +26,7 @@ fn pipes(pool: u32) -> Pipes {
         damping_per_s: 1.0,
         damping_depth_m: 0.05,
         spring_pool_columns: pool,
+        ..Pipes::default()
     }
 }
 

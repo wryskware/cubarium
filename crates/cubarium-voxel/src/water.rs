@@ -1776,6 +1776,8 @@ fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParams {
         damping: c.pipes.damping_per_s,
         damping_depth: c.pipes.damping_depth_m,
         deadband: c.free_flow_deadband,
+        hold: c.film_hold_m / c.voxel_m,
+        q_stop: c.pipes.stop_m2_per_s,
     }
 }
 

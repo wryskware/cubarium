@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (417 rows)
+**`world.*`** (419 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
 | `world.film_retention_rock_m` | 0.002 | m | [0, inf) |  | B | measured | free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
+| `world.film_hold_m` | 0.0005 | m | [0, inf) |  | C | placeholder | free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none) |
 | `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
 | `world.pipes.manning_rock` | 0.035 | s/m^(1/3) | (0, inf) |  | B | measured | virtual pipes: Manning roughness of a face whose bed is rock or bedrock |
@@ -30,6 +31,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.pipes.damping_per_s` | 1.0 | 1/s | [0, inf) |  | N | numerics | virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none); full at pipes.damping_depth_m of flow depth |
 | `world.pipes.damping_depth_m` | 0.05 | m | [0, inf) |  | N | numerics | virtual pipes: the flow depth at which the momentum damping reaches its full rate, in proportion below it (0: full at every depth) |
 | `world.pipes.spring_pool_columns` | 9 | columns | [1, inf) |  | N | placeholder | the standing-water columns round the spring its delivery is spread over each substep, nearest first |
+| `world.pipes.stop_m2_per_s` | 0.000001 | m²/s | [0, inf) |  | N | numerics | virtual pipes: a face with no head drive (surfaces within free_flow_deadband) whose discharge has decayed to this or less stops exactly (0: the deadband's stop alone) |
 | `world.soil_layer_first_rows` | 1 | voxel rows | [1, inf) |  | N | numerics | rows in a soil run's top bucket layer (the second has as many again) |
 | `world.soil_layer_growth` | 2.0 | ratio | [1, inf) |  | N | numerics | each soil layer below the second is this many times the one above |
 | `world.soil_layer_max` | 6 | layers | [1, 8] |  | N | numerics | bucket layers per soil run; the last takes every row below |

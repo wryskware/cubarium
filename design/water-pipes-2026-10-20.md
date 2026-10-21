@@ -36,7 +36,9 @@ Code: the rule `crates/cubarium-rules/src/water/pipes.rs`; the host
 Sill `z_f = max(b_a, b_b)`; surfaces clamped `η' = max(η, z_f)` (water below a sill does not
 see the face; a free overfall sees the sill, not the pool far below); flow depth
 `h_f = max(η'_a, η'_b) − z_f`, less the upstream floor's retention when the flow runs off that
-floor; slope `S = (η'_a − η'_b)/Δx`, zero inside `free_flow_deadband`. Then Bates, Horritt &
+floor; a face whose flow depth so taken is no more than the **held film** `film_hold_m`
+carries nothing (surface tension pins it; PIPES-SLEEP); slope `S = (η'_a − η'_b)/Δx`, zero
+inside `free_flow_deadband`. Then Bates, Horritt &
 Fewtrell 2010 with friction semi-implicit, so it never reverses a flow:
 
 ```text
@@ -123,6 +125,9 @@ water drains as a thinning film over its retention, a filling body levels as a d
   (`water_physics.rs`, ignored; Astra finding 2).
 - The creek sizing formula (`channel_capacity_m3_per_s`, branch `creek`) was fitted to the old
   exchange's capacity and is stale under the pipes.
-- Films on slopes thin without end above the retention depth (Manning flux falls as
-  `h^(5/3)`): they stop only at the deadband, so sloped wet columns sleep later than under the
-  old rule.
+- ~~Films on slopes thin without end above the retention depth~~ (PIPES-SLEEP, 2026-10-20):
+  a face whose conducting depth is at most `film_hold_m` (0.5 mm, a working value) carries
+  nothing, and a face with no head drive whose `|q|` has decayed to `pipes.stop_m2_per_s`
+  (1e-6 m²/s) stops; a drained slope keeps at most the held film over its retention and
+  sleeps. On PIPES-TESTS-2's stepped slope, 18 of 20 wet columns sleep a minute after the
+  feed stops (0.2 before).

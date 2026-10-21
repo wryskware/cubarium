@@ -43,7 +43,10 @@
 //! **Retention** (WATER-FILM): the bottom `retain` of each column's water, by its floor's
 //! material, is dead storage — it does not conduct ([`Surface`]'s available water excludes
 //! it), and a face whose flow runs off the upstream column's own floor conducts only the
-//! depth above it.
+//! depth above it. A face whose conducting depth is no more than the **held film**
+//! ([`PipeParams::hold`], PIPES-SLEEP) carries nothing: under Manning friction a film running
+//! off a lip thins as a power law and never reaches the retention, so without the hold a
+//! drained slope would trickle, and stay awake, for ever.
 //!
 //! **Lakes at rest** have `S = 0` on every face, so `q` stays exactly zero: level water is a
 //! fixed point, whatever the floor under it does (the scheme is well-balanced by building
@@ -99,6 +102,16 @@ pub struct PipeParams {
     /// this has no slope, and once its flow moves no more than this per step it stops
     /// exactly (`Config::free_flow_deadband`, the same fixed point the local exchange has).
     pub deadband: f64,
+    /// The **held film**, cells (FILM-HOLD): a face whose conducting depth (its flow depth
+    /// over the retention it runs off) is no more than this carries nothing, and its momentum
+    /// stops. Surface tension pins a film this thin; without it a drained slope's lips trickle
+    /// for ever under Manning friction (the conducting depth decays as a power law and never
+    /// reaches zero) and nothing on it sleeps.
+    pub hold: f64,
+    /// The **stopping discharge**, m²/s: a face with no head drive (its surfaces within
+    /// [`PipeParams::deadband`]) whose discharge has decayed to no more than this stops
+    /// exactly.
+    pub q_stop: f64,
 }
 
 /// One side of a face, as the scan saw it.
@@ -137,7 +150,9 @@ pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) 
         (b.mat, true)
     };
     let hc = if sill_up { hf - p.retain[mat as usize] } else { hf };
-    if !(hc > 0.0) {
+    // A film no deeper than the held one does not conduct: the face stops dead, so a drained
+    // slope comes to rest in finite time (water at most `hold` over its retention stays).
+    if !(hc > p.hold.max(0.0)) {
         return (0.0, 0.0);
     }
     let h = hc * p.voxel_m;
@@ -150,7 +165,7 @@ pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) 
     // draining film keeps the bed's friction alone.
     let damp = if p.damping_depth > 0.0 { p.damping * (h / p.damping_depth).min(1.0) } else { p.damping };
     let mut q = (qt + GRAVITY * h * dt * s) / (1.0 + GRAVITY * dt * n * n * qt.abs() / h73 + damp * dt);
-    if s == 0.0 && q.abs() * dt / (p.voxel_m * p.voxel_m) <= p.deadband {
+    if s == 0.0 && (q.abs() <= p.q_stop || q.abs() * dt / (p.voxel_m * p.voxel_m) <= p.deadband) {
         q = 0.0;
     }
     if p.froude_max > 0.0 {

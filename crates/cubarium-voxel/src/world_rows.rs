@@ -41,6 +41,9 @@ pub(crate) fn rows() -> Vec<Row> {
         p("film_retention_soil_m", "m", nonneg, "free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none)")
             .grade("B")
             .prov("measured"),
+        p("film_hold_m", "m", nonneg, "free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none)")
+            .grade("C")
+            .prov("placeholder"),
         p("water_sleep.eps", "cells of water", nonneg, "sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes")
             .grade("N")
             .prov("numerics"),
@@ -74,6 +77,9 @@ pub(crate) fn rows() -> Vec<Row> {
         p("pipes.spring_pool_columns", "columns", Range::at_least(1.0), "the standing-water columns round the spring its delivery is spread over each substep, nearest first")
             .grade("N")
             .prov("placeholder"),
+        p("pipes.stop_m2_per_s", "m²/s", nonneg, "virtual pipes: a face with no head drive (surfaces within free_flow_deadband) whose discharge has decayed to this or less stops exactly (0: the deadband's stop alone)")
+            .grade("N")
+            .prov("numerics"),
         p("soil_layer_first_rows", "voxel rows", Range::at_least(1.0), "rows in a soil run's top bucket layer (the second has as many again)")
             .grade("N")
             .prov("numerics"),
