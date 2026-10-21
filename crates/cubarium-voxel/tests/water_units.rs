@@ -222,14 +222,24 @@ fn the_aquifer_exchange_moves_the_pre_1c_volume_on_the_reference_grid() {
 /// And the lateral free-water exchange is *not* a conductivity: it levels a share
 /// of the cell and reads no material rate, so this package must leave it exactly
 /// where it stood. Two adjacent void cells, one full, level toward each other.
+///
+/// The local exchange alone (PIPES): it is still the law under a roof, and still
+/// scale-free. The virtual pipes that move sky-open water are not, on purpose: they are a
+/// discharge in m²/s with gravity and the bed's roughness in it, so the same fraction of a
+/// cell moves more slowly on finer cells (`tests/water_physics.rs`'s dt and stream checks).
 #[test]
 fn lateral_free_water_exchange_carries_no_conductivity() {
+    let exchange_only = cubarium_voxel::Pipes {
+        enabled: false,
+        ..cubarium_voxel::Pipes::default()
+    };
     let mut w = World::empty(Config {
         width: 2,
         height: 3,
         depth: 1,
         voxel_m: 0.25,
         seed: 23,
+        pipes: exchange_only,
         ..Config::default()
     });
     let vol = w.config().voxel_volume();
@@ -254,6 +264,7 @@ fn lateral_free_water_exchange_carries_no_conductivity() {
         depth: 1,
         voxel_m: 0.125,
         seed: 23,
+        pipes: exchange_only,
         ..Config::default()
     });
     let fine_vol = fine.config().voxel_volume();

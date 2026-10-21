@@ -234,10 +234,15 @@ pub struct Pipes {
     /// **Damping of the water's momentum**, per second, beside the bed's friction: `q` relaxes
     /// at this rate as well, so a disturbed lake levels in seconds instead of sloshing for
     /// minutes (Wrysk 2026-10-20: lakes stay level, no wave physics). It is the drag the
-    /// Manning term does not give deep, slow water (its rate falls as `h^(-4/3)`), and it is
-    /// small beside that term in a thin fast stream (about 2 s⁻¹ at 2 cm and 1 m/s on rock).
-    /// Zero is Bates et al.'s rule.
+    /// Manning term does not give deep, slow water (its rate falls as `h^(-4/3)`). The full
+    /// rate holds at a flow depth of [`Pipes::damping_depth_m`] and over, and shrinks in
+    /// proportion below it, so shallow water keeps the bed's friction alone: a uniform rate
+    /// held a 2 cm film draining off a crest to a fifth of its Manning flow. Zero is Bates et
+    /// al.'s rule.
     pub damping_per_s: f64,
+    /// The flow depth, m, at which [`Pipes::damping_per_s`] reaches its full rate. Zero
+    /// damps every depth at the full rate.
+    pub damping_depth_m: f64,
     /// The **spring's pool**: how many columns of the standing water around the spring cell
     /// its delivery is spread over, nearest first, each substep. 1 is the spring column alone.
     pub spring_pool_columns: u32,
@@ -254,6 +259,7 @@ impl Default for Pipes {
             theta: 1.0,
             froude_max: 0.0,
             damping_per_s: 1.0,
+            damping_depth_m: 0.05,
             spring_pool_columns: 9,
         }
     }

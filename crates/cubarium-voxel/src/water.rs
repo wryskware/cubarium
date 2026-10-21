@@ -1750,6 +1750,7 @@ fn pipe_params(c: &Config) -> cubarium_rules::water::pipes::PipeParams {
         theta: c.pipes.theta,
         froude_max: c.pipes.froude_max,
         damping: c.pipes.damping_per_s,
+        damping_depth: c.pipes.damping_depth_m,
         deadband: c.free_flow_deadband,
     }
 }

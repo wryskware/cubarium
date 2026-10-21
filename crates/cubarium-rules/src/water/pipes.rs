@@ -89,8 +89,11 @@ pub struct PipeParams {
     pub theta: f64,
     /// The largest Froude number a face carries; zero is no cap.
     pub froude_max: f64,
-    /// Linear damping of a face's momentum, per second, beside friction (zero: none).
+    /// Linear damping of a face's momentum, per second, beside friction (zero: none), at a
+    /// flow depth of `damping_depth` and over; in proportion to the depth below it.
     pub damping: f64,
+    /// The flow depth, m, at which [`PipeParams::damping`] reaches its full rate.
+    pub damping_depth: f64,
     /// Cells of head (and of volume per step): a face whose surfaces differ by no more than
     /// this has no slope, and once its flow moves no more than this per step it stops
     /// exactly (`Config::free_flow_deadband`, the same fixed point the local exchange has).
@@ -142,7 +145,10 @@ pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) 
     let qt = p.theta * q_old + (1.0 - p.theta) * q_line;
     let n = p.manning[mat as usize];
     let h73 = h * h * math::cbrt(h);
-    let mut q = (qt + GRAVITY * h * dt * s) / (1.0 + GRAVITY * dt * n * n * qt.abs() / h73 + p.damping * dt);
+    // The damping is for deep water, where friction is weak: a few-centimetre stream or a
+    // draining film keeps the bed's friction alone.
+    let damp = if p.damping_depth > 0.0 { p.damping * (h / p.damping_depth).min(1.0) } else { p.damping };
+    let mut q = (qt + GRAVITY * h * dt * s) / (1.0 + GRAVITY * dt * n * n * qt.abs() / h73 + damp * dt);
     if s == 0.0 && q.abs() * dt / (p.voxel_m * p.voxel_m) <= p.deadband {
         q = 0.0;
     }

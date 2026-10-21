@@ -145,8 +145,11 @@ fn shipped_landform_composes_chambers_shelves_and_a_local_cascade() {
     // 0.12 L/s stream first fills its shelf to the soil's 4 mm retention depth, which takes
     // 30–40 s on this seed, before any of it runs on (measured 2026-10-19: no fall by the
     // spring at 600 ticks, 53–62 cells from 800 on; without retention 78 at 96).
+    // 1600 (80 s) since PIPES: the stream is now delivered every substep over the spring's
+    // pool and runs off as a flow over each floor's dead storage, so it reaches the shelf's
+    // edge later (measured on this seed: no fall by the spring at 1000 ticks, one at 1400).
     let mut flowing = world.clone();
-    for _ in 0..1000 {
+    for _ in 0..1600 {
         flowing.step();
     }
     let flowing_view = flowing.view();

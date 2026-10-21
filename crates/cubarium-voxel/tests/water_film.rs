@@ -38,8 +38,17 @@ fn awake_only() -> WaterSleep {
     }
 }
 
+/// The local exchange alone (PIPES): these oracles hand-work **its** retention rule one
+/// substep at a time, and since PIPES that exchange is the law under a roof, where the film
+/// rule is unchanged. Over open sky the virtual pipes carry the same depths as dead storage
+/// (water below them does not conduct), with no per-substep fixed numbers to work by hand;
+/// their film is `tests/pipes.rs`'s.
 fn cfg(width: u32, height: u32, rock: f64, soil: f64, sleep: WaterSleep) -> Config {
     Config {
+        pipes: cubarium_voxel::Pipes {
+            enabled: false,
+            ..cubarium_voxel::Pipes::default()
+        },
         width,
         height,
         depth: 1,

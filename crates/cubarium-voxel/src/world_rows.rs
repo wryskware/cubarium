@@ -65,7 +65,10 @@ pub(crate) fn rows() -> Vec<Row> {
         p("pipes.froude_max", "Froude number", nonneg, "virtual pipes: the largest Froude number a face carries (0: no cap)")
             .grade("N")
             .prov("numerics"),
-        p("pipes.damping_per_s", "1/s", nonneg, "virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none)")
+        p("pipes.damping_per_s", "1/s", nonneg, "virtual pipes: linear damping of a face's momentum beside friction, so a disturbed lake levels instead of sloshing (0: none); full at pipes.damping_depth_m of flow depth")
+            .grade("N")
+            .prov("numerics"),
+        p("pipes.damping_depth_m", "m", nonneg, "virtual pipes: the flow depth at which the momentum damping reaches its full rate, in proportion below it (0: full at every depth)")
             .grade("N")
             .prov("numerics"),
         p("pipes.spring_pool_columns", "columns", Range::at_least(1.0), "the standing-water columns round the spring its delivery is spread over each substep, nearest first")
