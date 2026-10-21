@@ -411,10 +411,10 @@ pub(crate) fn found(
 
 // ------------------------------------------------------------------ prep
 
-/// Cells whose face is no longer a support: every stock booked out as removed, its cover
+/// Cells whose face is no longer a support or is built over: every stock booked out as removed, its cover
 /// under [`FloraLedger::cover_removed`]; seed density on such a face goes out with it.
 pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>) {
-    let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z);
+    let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z) && !crate::step::built_site(view, *s);
     if !field.seeds.iter().all(|d| supported(&d.site)) {
         field.seeds.retain(|d| {
             if supported(&d.site) {

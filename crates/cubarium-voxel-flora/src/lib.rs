@@ -6242,6 +6242,9 @@ impl Flora {
                 let Some(site) = highest_support(&view, x, z) else {
                     return false;
                 };
+                if step::built_site(&view, site) {
+                    return false;
+                }
                 self.seed_founder(site, species, wood)
             }
             Command::SeedOnFace {
@@ -6254,6 +6257,7 @@ impl Flora {
                     || site.z >= c.depth
                     || site.y + 1 >= c.height
                     || !view.is_support(i64::from(site.x), site.y, site.z)
+                    || step::built_site(&view, site)
                 {
                     return false;
                 }

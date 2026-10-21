@@ -149,14 +149,7 @@ fn ground_built_over_is_booked_out_as_a_burial_is() {
 /// With the ground-cover field on, a springturf founded on a face, then the face's cell
 /// built over: the field cell goes in the next step, booked out removed (its stocks leave
 /// the layer and the books close), as a burial of the face takes it.
-///
-/// DEFECT (MAT-BUILT): `groundcover::prune` (`crates/cubarium-voxel-flora/src/groundcover.rs:417`)
-/// keeps a field cell whenever its site `is_support`, with no built check, so field cover on
-/// a face built over with a wall or a door lives on (the stand path, `step.rs:580`, has the
-/// check). Repro: this test, `cargo nextest run -p cubarium-voxel-flora --test
-/// built_ground_contract field_cover --run-ignored all`.
 #[test]
-#[ignore = "DEFECT: ground-cover field cells survive on a built cell (groundcover.rs:417 has no built check)"]
 fn field_cover_built_over_is_booked_out() {
     let config = FloraConfig { groundcover_field: true, ..FloraConfig::default() };
     let species = Species::Springturf;
@@ -344,14 +337,7 @@ fn seeds_and_litter_set_down_on_a_wall_top_do_not_stay() {
 /// The edit API's placement check (`Flora::check_plant_site`, used by `place_plant` and so
 /// by the sim's `edit::place_plant` and the session's plant tools) refuses a wall top and a
 /// door top for every stage, where the same column with soil on top takes a plant.
-///
-/// DEFECT (MAT-BUILT, flagged by the implementer and confirmed here):
-/// `crates/cubarium-voxel-flora/src/edit.rs:89` accepts a site when `gates.soil_voxels > 0 ||
-/// gates.pore_ok`, and the stage checks after it read every gate but `ground_ok`, so a seed,
-/// seedling or mature plant is placed on a built cell over soil (then pruned, booked out, a
-/// step later). Repro: this test with `--run-ignored all`.
 #[test]
-#[ignore = "DEFECT: dev placement (edit.rs:89) never reads Gates::ground_ok, so it plants on a wall or door top"]
 fn the_dev_placement_refuses_a_built_site() {
     for built in [Material::Wall, Material::Door] {
         let mut world = plain(8);
@@ -377,12 +363,7 @@ fn the_dev_placement_refuses_a_built_site() {
 /// The founding command the console's `f X Z` sends (`Command::Seed` on a column's highest
 /// support face) refuses a column topped by a built cell, as the plan's "nothing establishes
 /// on a built cell" asks; the same column with rock on top takes it (a support face).
-///
-/// DEFECT (MAT-BUILT): `Command::Seed` (`crates/cubarium-voxel-flora/src/lib.rs:6234-6243`)
-/// and `Command::SeedOnFace` (`:6245-6258`) found a stand on any support face, built or not;
-/// the stand is pruned a step later. Repro: this test with `--run-ignored all`.
 #[test]
-#[ignore = "DEFECT: Command::Seed / SeedOnFace found a stand on a built cell (lib.rs:6234-6258)"]
 fn the_founding_commands_refuse_a_built_column_top() {
     for built in [Material::Wall, Material::Door] {
         let mut world = plain(8);
@@ -407,8 +388,7 @@ fn the_founding_commands_refuse_a_built_column_top() {
 
 /// Whatever a dev placement or a founding command puts on a built cell today does not
 /// outlive the next step, and its mass is booked out, not lost: the books close and nothing
-/// stands or lies on the built face. (The defects above are about the refusal; this is the
-/// conservation that holds meanwhile.)
+/// stands or lies on the built face.
 #[test]
 fn whatever_is_placed_on_a_built_top_is_booked_out_within_a_step() {
     let mut world = plain(8);
