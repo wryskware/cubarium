@@ -616,6 +616,9 @@ mod colonist_indep_tests;
 #[path = "../door_route_tests.rs"]
 mod door_route_tests;
 #[cfg(test)]
+#[path = "../door_route_indep_tests.rs"]
+mod door_route_indep_tests;
+#[cfg(test)]
 #[path = "../testpass_pack_tests.rs"]
 mod testpass_pack_tests;
 #[cfg(test)]
