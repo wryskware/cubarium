@@ -3070,3 +3070,38 @@ pub(crate) mod tests {
         assert_eq!(emit_table(&[], &mut out), 0);
     }
 }
+
+impl BrickOwed {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.owed"), &self.owed);
+        crate::memory::vec(visit, &format!("{path}.list"), &self.list);
+    }
+}
+
+impl Carried {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.bricks"), &self.bricks);
+    }
+}
+
+impl StagingRing {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::deque(visit, &format!("{path}.recorded"), &self.recorded);
+    }
+}
+
+impl SlowPlanes {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.buffers"), &self.buffers);
+        for notes in &self.notes {
+            crate::memory::deque(visit, &format!("{path}.notes"), notes);
+            for n in notes {
+                crate::memory::vec(visit, &format!("{path}.notes.boxes"), &n.boxes);
+            }
+        }
+    }
+}

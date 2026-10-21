@@ -291,3 +291,6 @@ pub mod profile {
 #[cfg(test)]
 #[path = "nest_index_tests.rs"]
 mod tests;
+
+crate::memory::owner!(NestIndex { vectors [starts, items] maps [] fields [] });
+cubarium_voxel::heap_struct!(NestWindow { index });

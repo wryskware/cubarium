@@ -1600,3 +1600,10 @@ mod tests {
         }
     }
 }
+
+cubarium_voxel::heap_struct!(RigBone { name });
+cubarium_voxel::heap_struct!(Clip { state });
+cubarium_voxel::heap_struct!(Key {});
+cubarium_voxel::heap_struct!(RigBin { aims, lowers, heads, keys, bones });
+cubarium_voxel::heap_struct!(Symmetry { image, preimage });
+cubarium_voxel::heap_struct!(AnimalRig { bones, clips, bins, symmetry });

@@ -585,3 +585,6 @@ fn a_cruise(phys: &FounderPhysiology) -> f64 {
     let c = phys.cruise_body_lengths_per_s * phys.adult_length_m;
     if c.is_finite() && c > 0.0 { c } else { 1.0 }
 }
+
+crate::memory::owner!(WadeWay { vectors [faces] maps [] fields [] });
+cubarium_voxel::heap_struct!(Wade { way, read });

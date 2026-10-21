@@ -353,3 +353,5 @@ pub(crate) fn prune(fauna: &mut crate::live::Cx<'_>) {
         true
     });
 }
+
+crate::memory::owner!(TreeChecks { vectors [seen] maps [] fields [] });

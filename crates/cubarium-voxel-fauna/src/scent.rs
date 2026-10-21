@@ -676,3 +676,11 @@ fn nectar_plume_from(
     }
     out
 }
+
+crate::memory::owner!(ScentGraph { vectors [col_start, face_y, face_node, rep, nb_start, nb, nb_w, nb_d] maps [] fields [] });
+cubarium_voxel::heap_struct!(ScentField {
+    graph,
+    value,
+    emit,
+    next
+});

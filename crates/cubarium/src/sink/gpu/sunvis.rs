@@ -831,3 +831,15 @@ mod tests {
         assert_eq!(g.occ.iter().filter(|&&v| v != OPEN).count(), 3);
     }
 }
+
+impl cubarium_voxel::memory::HeapBytes for SunVisDriver {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        if let Some(v) = &self.shown {
+            r.vec(&child(path, "shown"), v);
+        }
+        if let Some(v) = &self.waiting {
+            r.vec(&child(path, "waiting"), v);
+        }
+    }
+}

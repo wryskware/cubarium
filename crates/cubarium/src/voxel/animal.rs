@@ -2708,3 +2708,58 @@ mod tests {
         assert_eq!(steps.condition_of(&starving), 1.0, "no fade: at once");
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Animals {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "grid"), &self.grid);
+        r.vec(&child(path, "stamped"), &self.stamped);
+        r.vec(&child(path, "styles"), &self.styles);
+        r.vec(&child(path, "model_styles"), &self.model_styles);
+        r.vec(&child(path, "emits"), &self.emits);
+        r.vec(&child(path, "pose"), &self.pose);
+        r.vec(&child(path, "entries"), &self.entries);
+        r.vec(&child(path, "owners"), &self.owners);
+        crate::memory::map(
+            r,
+            &child(path, "entry_of.payload_lower_bound"),
+            &self.entry_of,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "sleep_blend.payload_lower_bound"),
+            &self.sleep_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "idle_blend.payload_lower_bound"),
+            &self.idle_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "hunker_blend.payload_lower_bound"),
+            &self.hunker_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "flash_blend.payload_lower_bound"),
+            &self.flash_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "feed_blend.payload_lower_bound"),
+            &self.feed_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "aim_blend.payload_lower_bound"),
+            &self.aim_blend,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "cond_blend.payload_lower_bound"),
+            &self.cond_blend,
+        );
+    }
+}

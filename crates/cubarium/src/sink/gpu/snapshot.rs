@@ -683,3 +683,70 @@ impl Mirror {
         }
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for PackSnapshot {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.world.heap_bytes(r, &child(path, "world"));
+        self.flora.heap_bytes(r, &child(path, "flora"));
+        self.fauna.heap_bytes(r, &child(path, "fauna"));
+        self.wet.heap_bytes(r, &child(path, "wet"));
+        self.wet_free.heap_bytes(r, &child(path, "wet_free"));
+        self.free_all.heap_bytes(r, &child(path, "free_all"));
+        self.pore_ranges.heap_bytes(r, &child(path, "pore_ranges"));
+        self.soil.heap_bytes(r, &child(path, "soil"));
+        self.dirty.heap_bytes(r, &child(path, "dirty"));
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for WorldPart {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.material.heap_bytes(r, &child(path, "material"));
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for FloraPart {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.stands.heap_bytes(r, &child(path, "stands"));
+        self.ground.heap_bytes(r, &child(path, "ground"));
+        self.cover.heap_bytes(r, &child(path, "cover"));
+        self.crowns.heap_bytes(r, &child(path, "crowns"));
+        self.burrs.heap_bytes(r, &child(path, "burrs"));
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for FaunaPart {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.animals.heap_bytes(r, &child(path, "animals"));
+        self.clutches.heap_bytes(r, &child(path, "clutches"));
+        self.config.heap_bytes(r, &child(path, "config"));
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for SnapshotCopier {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.material.heap_bytes(r, &child(path, "material"));
+        self.spare.heap_bytes(r, &child(path, "spare"));
+        self.tufts.heap_bytes(r, &child(path, "tufts"));
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Mirror {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.free.heap_bytes(r, &child(path, "free"));
+        self.set.heap_bytes(r, &child(path, "set"));
+        self.soil.heap_bytes(r, &child(path, "soil"));
+        self.owed.heap_bytes(r, &child(path, "owed"));
+    }
+}

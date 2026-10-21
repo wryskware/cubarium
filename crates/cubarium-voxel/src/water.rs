@@ -6206,3 +6206,33 @@ mod pipes_testpass_tests;
 #[cfg(test)]
 #[path = "lake_sleep_testpass_tests.rs"]
 mod lake_sleep_testpass_tests;
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for PipeFlow {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "x"), &self.x);
+        r.vec(&child(p, "z"), &self.z);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SeepSites {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+    }
+}
+
+impl crate::memory::HeapBytes for ExchangeScratch {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        r.record(p, self.bytes(), self.bytes());
+    }
+}
+impl crate::memory::HeapBytes for SleepCache {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        for (field, capacity, used) in self.state.heap_usage() {
+            r.record(&crate::memory::child(p, field), capacity, used);
+        }
+    }
+}

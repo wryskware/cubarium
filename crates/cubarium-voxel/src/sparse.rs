@@ -428,3 +428,13 @@ mod tests {
         }
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for CellSet {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+        r.vec(&child(p, "slot"), &self.slot);
+        r.vec(&child(p, "cols"), &self.cols);
+    }
+}

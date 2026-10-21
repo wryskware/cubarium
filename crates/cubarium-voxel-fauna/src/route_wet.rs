@@ -801,3 +801,34 @@ impl RouteGraph {
         None
     }
 }
+
+impl<T: cubarium_voxel::memory::HeapBytes> cubarium_voxel::memory::HeapBytes for CowVec<T> {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        cubarium_voxel::memory::HeapBytes::heap_bytes(&self.chunks, r, p);
+    }
+}
+cubarium_voxel::heap_struct!(Comp {});
+cubarium_voxel::heap_struct!(ComponentId {});
+cubarium_voxel::heap_struct!(Components { slot, ids, info });
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use cubarium_voxel::memory::{HeapBytes, Report};
+
+    #[test]
+    fn shared_chunks_count_once_and_each_owners_slots_count() {
+        let a = CowVec::from_vec(vec![3u32; 7]);
+        let b = a.clone();
+        let outer =
+            (a.chunks.capacity() + b.chunks.capacity()) * std::mem::size_of::<Arc<Vec<u32>>>();
+        let chunk = &a.chunks[0];
+        let shared = chunk.capacity() * std::mem::size_of::<u32>()
+            + std::mem::size_of::<Vec<u32>>()
+            + 2 * std::mem::size_of::<usize>();
+        let mut report = Report::default();
+        a.heap_bytes(&mut report, "route");
+        b.heap_bytes(&mut report, "route");
+        assert_eq!(report.total(), outer + shared);
+    }
+}

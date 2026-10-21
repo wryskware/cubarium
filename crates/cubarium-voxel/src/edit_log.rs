@@ -308,3 +308,13 @@ impl TerrainLog {
         self.entries.is_empty()
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for TerrainLog {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        self.entries.heap_bytes(r, &child(p, "entries"));
+    }
+}
+
+crate::heap_struct!(Entry {});

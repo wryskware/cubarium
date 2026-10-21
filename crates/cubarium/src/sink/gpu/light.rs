@@ -2548,3 +2548,103 @@ mod tests {
         assert!(cells.windows(2).all(|p| p[0] > p[1]), "{cells:?}");
     }
 }
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Canopy {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "steps"), &self.steps);
+        r.vec(&child(path, "count"), &self.count);
+        r.vec(&child(path, "discs"), &self.discs);
+        r.vec(&child(path, "slot_of"), &self.slot_of);
+        r.vec(&child(path, "crowns"), &self.crowns);
+        r.vec(&child(path, "pass"), &self.pass);
+        self.inc.heap_bytes(r, &child(path, "inc"));
+        for v in &self.discs {
+            r.vec(&child(path, "discs.items"), v);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for CanopyInc {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "seen"), &self.seen);
+        r.vec(&child(path, "k_of"), &self.k_of);
+        r.vec(&child(path, "free"), &self.free);
+        r.vec(&child(path, "cover"), &self.cover);
+        r.vec(&child(path, "foot"), &self.foot);
+        r.vec(&child(path, "dirty"), &self.dirty);
+        r.vec(&child(path, "marked"), &self.marked);
+        r.vec(&child(path, "scratch"), &self.scratch);
+        crate::memory::map(r, &child(path, "by_id.payload_lower_bound"), &self.by_id);
+        for v in &self.cover {
+            r.vec(&child(path, "cover.items"), v);
+        }
+        for v in &self.foot {
+            r.vec(&child(path, "foot.items"), v);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Glow {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "total"), &self.total);
+        r.vec(&child(path, "air"), &self.air);
+        r.vec(&child(path, "bytes"), &self.bytes);
+        r.vec(&child(path, "light"), &self.light);
+        r.vec(&child(path, "sources"), &self.sources);
+        r.vec(&child(path, "seen"), &self.seen);
+        crate::memory::deque(r, &child(path, "queue"), &self.queue);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for GlowSet {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "bytes"), &self.bytes);
+        r.vec(&child(path, "grids"), &self.grids);
+        r.vec(&child(path, "live"), &self.live);
+        r.vec(&child(path, "support"), &self.support);
+        r.vec(&child(path, "union"), &self.union);
+        r.vec(&child(path, "gains"), &self.gains);
+        r.vec(&child(path, "buckets"), &self.buckets);
+        r.vec(&child(path, "sum"), &self.sum);
+        r.vec(&child(path, "footprint_seen"), &self.footprint_seen);
+        r.vec(&child(path, "anim_src"), &self.anim_src);
+        r.vec(&child(path, "anim"), &self.anim);
+        r.vec(&child(path, "anim_in"), &self.anim_in);
+        r.vec(&child(path, "anim_cells"), &self.anim_cells);
+        r.vec(&child(path, "anim_prev"), &self.anim_prev);
+        crate::memory::map(
+            r,
+            &child(path, "footprints.payload_lower_bound"),
+            &self.footprints,
+        );
+        for v in &self.grids {
+            v.heap_bytes(r, &child(path, "grids.items"));
+        }
+        for v in &self.support {
+            r.vec(&child(path, "support.items"), v);
+        }
+        for v in &self.buckets {
+            r.vec(&child(path, "buckets.items"), v);
+        }
+        for v in self.footprints.values() {
+            r.vec(&child(path, "footprints.values"), v);
+        }
+        crate::memory::deque(r, &child(path, "footprint_queue"), &self.footprint_queue);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for SkyWorker {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.landed.heap_bytes(r, &child(path, "landed"));
+    }
+}
