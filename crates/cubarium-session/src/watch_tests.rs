@@ -31,7 +31,7 @@ pub(crate) fn config() -> WatchConfig {
     }
 }
 
-/// A published snapshot of an empty 8-voxel ring with no bodies; tests add their own.
+/// A published snapshot of an empty 8-metre ring with no bodies; tests add their own.
 /// Built once: publishing even an empty world costs milliseconds, and runs publish hundreds.
 pub(crate) fn base_snapshot() -> Snapshot {
     static BASE: std::sync::OnceLock<Snapshot> = std::sync::OnceLock::new();
@@ -43,6 +43,8 @@ fn build_base() -> Snapshot {
         width: 8,
         height: 4,
         depth: 2,
+        // Both independent grove boxes (through x = 5 m) must fit inside the ring.
+        voxel_m: 1.0,
         ..Default::default()
     });
     let flora = Flora::new(Default::default());
@@ -360,12 +362,9 @@ fn adjacent_boxes_split_bodies_and_plants_on_their_shared_edge_without_overlap()
 }
 
 #[test]
-#[ignore = "DEFECT NOTICES-SEAM: boxes cannot cross the ring seam x = width·voxel_m"]
 fn a_box_across_the_ring_seam_sees_both_sides() {
-    // DEFECT: `PatchBox::contains` compares raw metres and never wraps x, although the
-    // world is a ring (cubarium-voxel: "x along the strip (wraps)") and the snapshot
-    // carries width and voxel_m. A selection spanning the seam, written as a contiguous
-    // box past the far end, sees only the near side.
+    // A selection spanning the ring seam, written as a contiguous box past the far
+    // end, must see both sides using the snapshot's width and voxel_m.
     let mut b = book();
     let mut snap = at(0.0, vec![]);
     let ring = f64::from(snap.summary.width) * snap.summary.voxel_m;
@@ -386,13 +385,9 @@ fn a_box_across_the_ring_seam_sees_both_sides() {
 }
 
 #[test]
-#[ignore = "DEFECT NOTICES-GAP: one skipped sim minute wipes the whole ring and its absence state"]
 fn a_skipped_minute_keeps_the_ring_and_the_absence_still_fires() {
-    // DEFECT: `Watch::offer` clears rows, sightings and low stocks whenever a sample lands
-    // more than one bucket after the last (watch.rs:216-223). A stalled or fast-forwarded
-    // publication cadence (no publication inside some sim minute) therefore restarts the
-    // three-hour history: here publications come every two sim minutes during the absence
-    // and the notice never fires, and the ring holds one row.
+    // Publications every two sim minutes during the absence retain the three-hour
+    // history and its absence state, without filling in the missing samples.
     let mut b = book();
     let args = patch_args(0.0, 1.0, "east grove");
     b.patch(&args, &at(0.0, vec![])).unwrap();

@@ -1033,8 +1033,9 @@ impl Session {
     /// `guide` (the field guide's per-species facts from the running world's config,
     /// [`crate::guide`]), `patch` (`{box: {min: [x,y,z], max: [x,y,z]}, label?: string}`,
     /// metres). Querying a patch watches it until eviction or world replacement. Its
-    /// stocks use organic material units; `other_eaters_seen` counts samples with each
-    /// lineage present over the comparison hour, not unique animals or proven meals.
+    /// stocks use organic material units; `other_eaters_seen` lists every eater lineage
+    /// seen in the box, including the asked lineage, counting samples with each present
+    /// over the comparison hour, not unique animals or proven meals.
     /// `change_1h` is null until a comparison row exists.
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {

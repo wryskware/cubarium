@@ -76,6 +76,10 @@ impl WatchConfig {
     }
 }
 
+/// Metre bounds, lower inclusive and upper exclusive. Only x wraps around the ring.
+/// Write a seam-crossing box with x extending past `width * voxel_m`, for example
+/// `[ring - 0.5, ring + 0.5)`, or with normalised `max.x < min.x`.
+/// An x span of at least one ring covers all x; y and z always require min < max.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchBox {
@@ -84,16 +88,26 @@ pub struct PatchBox {
 }
 impl PatchBox {
     pub fn validate(&self) -> Result<(), String> {
-        if (0..3).all(|i| {
-            self.min[i].is_finite() && self.max[i].is_finite() && self.min[i] < self.max[i]
-        }) {
+        if (0..3).all(|i| self.min[i].is_finite() && self.max[i].is_finite())
+            && self.min[0] != self.max[0]
+            && (1..3).all(|i| self.min[i] < self.max[i])
+        {
             Ok(())
         } else {
-            Err("box wants finite min < max on each axis, in metres".into())
+            Err("box wants finite, distinct x bounds and min < max on y and z, in metres".into())
         }
     }
-    fn contains(&self, p: [f64; 3]) -> bool {
-        (0..3).all(|i| p[i] >= self.min[i] && p[i] < self.max[i])
+    fn contains(&self, p: [f64; 3], ring: f64) -> bool {
+        let x = p[0].rem_euclid(ring);
+        let min = self.min[0].rem_euclid(ring);
+        let max = self.max[0].rem_euclid(ring);
+        let in_x = (self.max[0] - self.min[0]).abs() >= ring
+            || if min < max {
+                x >= min && x < max
+            } else {
+                x >= min || x < max
+            };
+        in_x && (1..3).all(|i| p[i] >= self.min[i] && p[i] < self.max[i])
     }
 }
 
@@ -170,17 +184,18 @@ pub struct WatchRow {
 }
 impl WatchRow {
     fn sample(s: &Snapshot, plants: &[PlantSite], bounds: PatchBox) -> Self {
+        let ring = f64::from(s.summary.width) * s.summary.voxel_m;
         let mut row = Self {
             sim_s: s.clock.sim_elapsed_s,
             ..Self::default()
         };
         for a in &s.animals {
-            if bounds.contains([a.row.x_m, a.row.y_m, a.row.z_m]) {
+            if bounds.contains([a.row.x_m, a.row.y_m, a.row.z_m], ring) {
                 *row.sightings.entry(a.row.label.clone()).or_default() += 1;
             }
         }
         for p in plants {
-            if bounds.contains(p.at) {
+            if bounds.contains(p.at, ring) {
                 for (pool, amount) in ["organic", "wood", "foliage", "fruit", "nectar"]
                     .into_iter()
                     .zip(p.pools)
@@ -214,10 +229,8 @@ struct Watch {
 impl Watch {
     fn offer(&mut self, row: WatchRow, c: &WatchConfig) -> Vec<String> {
         if let Some(last) = self.rows.back() {
-            if row.sim_s < last.sim_s
-                || (row.sim_s / c.sample_period_s).floor()
-                    > (last.sim_s / c.sample_period_s).floor() + 1.0
-            {
+            // Short gaps retain observations and latches without synthesising rows.
+            if row.sim_s < last.sim_s || row.sim_s - last.sim_s >= c.retention_s {
                 self.rows.clear();
                 self.sightings.clear();
                 self.low.clear();
@@ -240,11 +253,24 @@ impl Watch {
         let row = self.rows.back().expect("a row was pushed");
         let oldest = self.rows.front().expect("a row was pushed").sim_s;
         let hours = (((now - oldest) / c.comparison_s).floor() as usize).min(c.habitual_hours);
+        // Only completed hours containing samples enter either the habitual numerator
+        // or denominator (and the minimum-hours requirement). An unsampled hour is
+        // neither seen nor absent evidence. Absence below likewise requires at least
+        // one observed sample in each comparison-length interval of the absence window.
+        let sampled_hours: Vec<_> = (0..hours)
+            .filter(|h| {
+                let end = now - *h as f64 * c.comparison_s;
+                let start = end - c.comparison_s;
+                self.rows.iter().any(|r| r.sim_s >= start && r.sim_s < end)
+            })
+            .collect();
         for (species, count) in &row.sightings {
             if *count == 0 {
                 continue;
             }
-            let present_hours = (0..hours)
+            let present_hours = sampled_hours
+                .iter()
+                .copied()
                 .filter(|h| {
                     let end = now - *h as f64 * c.comparison_s;
                     let start = end - c.comparison_s;
@@ -257,13 +283,23 @@ impl Watch {
                 .count();
             let seen = self.sightings.entry(species.clone()).or_default();
             seen.last_s = now;
-            seen.habitual = hours >= c.habitual_min_hours
-                && present_hours as f64 / hours as f64 > c.habitual_fraction;
+            seen.habitual = sampled_hours.len() >= c.habitual_min_hours
+                && present_hours as f64 / sampled_hours.len() as f64 > c.habitual_fraction;
             seen.notified = false;
         }
         let mut notices = Vec::new();
         for (species, seen) in &mut self.sightings {
-            if seen.habitual && !seen.notified && now - seen.last_s >= c.absent_s {
+            if seen.habitual
+                && !seen.notified
+                && now - seen.last_s >= c.absent_s
+                && (0..(c.absent_s / c.comparison_s).ceil() as usize).all(|h| {
+                    let end = now - h as f64 * c.comparison_s;
+                    let start = (end - c.comparison_s).max(now - c.absent_s);
+                    // (start, end] excludes the last sighting at the absence boundary
+                    // and includes the current observation, without filling gaps.
+                    self.rows.iter().any(|r| r.sim_s > start && r.sim_s <= end)
+                })
+            {
                 notices.push(format!(
                     "No {species} at {} for {:.0} minutes.",
                     self.label,
@@ -533,7 +569,9 @@ mod tests {
         for t in 0..=4 {
             w.offer(row(t, true, 1.0), &c);
         }
-        assert!(w.offer(row(20, false, 1.0), &c).is_empty());
+        assert!(w.offer(row(6, false, 1.0), &c).is_empty());
+        assert_eq!(w.rows.len(), 6, "short gaps keep only the observed samples");
+        assert!(w.offer(row(18, false, 1.0), &c).is_empty());
         assert_eq!(w.rows.len(), 1);
     }
     #[test]
@@ -553,6 +591,51 @@ mod tests {
         }
         assert_eq!(usual.offer(row(20, false, 1.0), &c).len(), 1);
         assert!(rare.offer(row(20, false, 1.0), &c).is_empty());
+    }
+    #[test]
+    fn unsampled_hours_are_neither_habitual_nor_absence_evidence() {
+        let mut c = config();
+        c.habitual_hours = 3;
+        c.habitual_min_hours = 2;
+        let mut w = watch();
+        w.offer(row(0, true, 1.0), &c);
+        w.offer(row(8, true, 1.0), &c);
+        assert!(
+            !w.sightings["Loftstrider"].habitual,
+            "only one sampled hour"
+        );
+        w.offer(row(12, true, 1.0), &c);
+        assert!(
+            w.sightings["Loftstrider"].habitual,
+            "seen in both sampled hours"
+        );
+        assert!(
+            w.offer(row(20, false, 1.0), &c).is_empty(),
+            "an hour was unsampled"
+        );
+        assert_eq!(w.offer(row(24, false, 1.0), &c).len(), 1);
+    }
+    #[test]
+    fn short_gaps_keep_stock_latches_and_require_an_observed_comparison() {
+        let c = config();
+        let mut w = watch();
+        for t in 0..=4 {
+            w.offer(row(t, false, 12.0), &c);
+        }
+        assert_eq!(w.offer(row(5, false, 1.0), &c).len(), 1);
+        assert!(
+            w.offer(row(7, false, 1.0), &c).is_empty(),
+            "low latch survives the gap"
+        );
+        assert!(
+            w.offer(row(10, false, 0.1), &c).is_empty(),
+            "no sample at comparison time"
+        );
+        assert!(w.report(&c)["change_1h"].is_null());
+        assert!(
+            w.offer(row(11, false, 0.1), &c).is_empty(),
+            "missing comparison kept the latch"
+        );
     }
     #[test]
     fn stock_threshold_latches_clears_and_recurs() {
@@ -626,7 +709,34 @@ mod tests {
             max: [0.0; 3],
         };
         assert!(invalid.validate().is_err());
-        assert!(watch().bounds.contains([0.0; 3]));
-        assert!(!watch().bounds.contains([1.0; 3]));
+        assert!(watch().bounds.contains([0.0; 3], 8.0));
+        assert!(!watch().bounds.contains([1.0; 3], 8.0));
+    }
+    #[test]
+    fn seam_bounds_wrap_only_x_and_keep_half_open_edges() {
+        for (min, max) in [(7.5, 8.5), (7.5, 0.5), (-0.5, 0.5)] {
+            let bounds = PatchBox {
+                min: [min, 0.0, 0.0],
+                max: [max, 1.0, 1.0],
+            };
+            assert!(bounds.validate().is_ok());
+            for x in [7.5, 0.0, 0.25, 8.25] {
+                assert!(bounds.contains([x, 0.5, 0.5], 8.0));
+            }
+            for p in [
+                [0.5, 0.5, 0.5],
+                [7.0, 0.5, 0.5],
+                [0.0, 1.0, 0.5],
+                [0.0, 0.5, 1.0],
+            ] {
+                assert!(!bounds.contains(p, 8.0));
+            }
+        }
+        let whole_ring = PatchBox {
+            min: [1.0, 0.0, 0.0],
+            max: [9.0, 1.0, 1.0],
+        };
+        assert!(whole_ring.contains([1.0, 0.5, 0.5], 8.0));
+        assert!(whole_ring.contains([0.0, 0.5, 0.5], 8.0));
     }
 }
