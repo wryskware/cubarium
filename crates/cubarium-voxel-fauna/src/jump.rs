@@ -185,6 +185,8 @@ pub(crate) fn reflex(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, f
 pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     let a = *fauna.me;
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.config.founder(founder);
     let rule = phys.drop;
     let v = view.config.voxel_m;
@@ -401,6 +403,8 @@ pub(crate) const WADE_TIME_MARGIN_S: f64 = 10.0;
 pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Option<Actions> {
     let a = *fauna.me;
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.config.founder(founder);
     let grounded = a.mobility.mode == crate::MobilityMode::Ground
         && a.mobility.climb.is_none()

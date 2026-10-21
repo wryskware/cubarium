@@ -1101,6 +1101,8 @@ pub(crate) fn respond_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &Voxe
 pub(crate) fn walk_clear(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, (dx, dz): (f64, f64)) -> bool {
     let fauna = &fauna.see();
     let Some(f) = a.founder else { return false };
+    let open = crate::passage_view(view, f.passes_doors());
+    let view = &open;
     let phys = fauna.config.founder(f);
     let b = phys.body_at(a.body);
     crate::body::motor_walk(view, (a.pose.x, a.pose.z), (a.pose.x + dx, a.pose.z + dz), a.site.y,
