@@ -54,17 +54,19 @@ fn flat_world(width: u32) -> World {
     world
 }
 
-/// Knobs every test names: one item of fruit is 1e-3 organic units and one of wood 1.0 (the
-/// fixtures' amounts in round item counts), a load of `carry` items, a tenth of a second per
-/// item of work.
-fn knobs(carry: f64) -> SettlementConfig {
+/// Knobs every test names: a load of `load` organic units (FOOD-STAPLE: the fixtures' amounts
+/// are round in organic units of 1e-3 for fruit and 1.0 for wood; [`colony_sim`] turns `load`
+/// into the share of the first body it is, `gather.carry_body_fraction`), a tenth of a second of
+/// work per 1e-3 of fruit and per 1.0 of wood, and no trip margin (every take worth the walk:
+/// these tests are not about the gate).
+fn knobs(load: f64) -> SettlementConfig {
     let mut k = SettlementConfig::default();
     k.units.fruit = 1e-3;
     k.units.wood = 1.0;
-    k.gather.carry_items = carry;
-    k.gather.min_items = 0.25;
-    k.gather.fruit_work_s = 0.1;
-    k.gather.wood_work_s = 0.1;
+    k.gather.carry_body_fraction = load;
+    k.trip_margin = 0.0;
+    k.gather.fruit_s_per_org = 100.0;
+    k.gather.wood_s_per_org = 0.1;
     k.sleep.go_below = 0.0;
     k
 }
@@ -101,6 +103,12 @@ fn colony_sim(world: World, flora: Flora, at: &[(i64, u32, bool)], config: Fauna
     sim.set_mode(ScheduleMode::Static);
     for &id in &ids {
         sim.make_colonist(id).unwrap();
+    }
+    // `knobs`' load, organic units, as the first body's share.
+    if let Some(&first) = ids.first() {
+        let body = sim.fauna().view().animal(first).unwrap().body;
+        let g = &mut sim.fauna_mut().config_mut().settlement.gather;
+        g.carry_body_fraction /= body;
     }
     for (&id, &(.., full)) in ids.iter().zip(at) {
         if full {
@@ -248,7 +256,7 @@ fn vine_block(beads: f64, bx: u32, z: u32) -> (World, Flora, Site, Face) {
 fn vine_beads_on_a_designated_faces_go_whole_to_the_stores_fruit_lot() {
     let beads = 3e-3;
     let (world, flora, site, face) = vine_block(beads, 12, 6);
-    let (mut sim, ids) = colony_sim(world, flora, &[(6, 6, true)], config(knobs(4.0)));
+    let (mut sim, ids) = colony_sim(world, flora, &[(6, 6, true)], config(knobs(4e-3)));
     let store = colony::place_store(sim.fauna_mut(), ground(16, 6), V, 100.0).unwrap();
     gather::designate(sim.fauna_mut(), vec![site]).unwrap();
     let mut took = false;
@@ -350,7 +358,7 @@ fn fruiting() -> (World, Flora, Site, f64) {
 /// `Between` hook in the static tick's `Settle`.
 fn stand_case(bite: Option<f64>) -> (Sim, u64, u64, Site, f64, u64) {
     let (world, flora, site, fruit) = fruiting();
-    let (mut sim, ids) = colony_sim(world, flora, &[(6, 6, true)], config(knobs(4.0)));
+    let (mut sim, ids) = colony_sim(world, flora, &[(6, 6, true)], config(knobs(4e-3)));
     let store = colony::place_store(sim.fauna_mut(), ground(14, 6), V, 100.0).unwrap();
     let d = gather::designate(sim.fauna_mut(), vec![site]).unwrap();
     sim.ecs().insert_resource(Between { site, bite, fired: None });
@@ -369,7 +377,9 @@ fn spawned_colonists_assign_gathers_and_store_fruit_and_wood() {
     assert!(flora.deposit_recycled(wood_site, Deposit {
         kind: DepositKind::DeadWood, organic: 2.0, mineral: 0.02, energy: 20.0,
     }));
-    let fauna = Fauna::new(config(knobs(4.0)));
+    let mut k = knobs(4e-3);
+    k.gather.carry_body_fraction = SettlementConfig::default().gather.carry_body_fraction;
+    let fauna = Fauna::new(config(k));
     let mut sim = Sim::new(world, flora, fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     sim.set_mode(ScheduleMode::Static);
     let ids: Vec<_> = [5, 15].into_iter().map(|x| {
@@ -464,28 +474,45 @@ fn a_stand_gone_before_the_commit_refuses_the_take_and_the_site_is_not_reissued(
 }
 
 /// **A designation over a site with nothing worth the walk is not handed out; once the site
-/// holds a load it is.** A site with dead wood below `min_items`: the idle colonist stays idle
-/// and claims nothing; dead wood laid there (a dev deposit, between ticks) makes it work.
+/// holds enough it is — and the display unit changes neither answer** (FOOD-STAPLE, budget §5).
+/// The trip margin is set so the break-even take is 0.5 organic units of dead wood for this
+/// colonist, this walk (1 m to the site, 1 m on to the store) and this work pace, by the rule
+/// `wood_yield × take = margin × (maintenance + motor) × body × (walk / cruise + work)`. A site
+/// holding 0.1 is left alone; 1.0 laid on it (1.1 in all) makes it work. The old gate's answer
+/// for 0.1 flipped with `units.wood` (a quarter item: 0.25 at 1.0, 0.0025 at 0.01); this one does
+/// not.
 #[test]
 fn a_designation_over_an_emptied_site_waits_until_the_site_holds_enough() {
-    let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, true)], config(knobs(2.0)));
-    let me = ids[0];
-    let site = Site { x: 10, y: TOP, z: 6 };
-    assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::DeadWood, organic: 0.1, mineral: 0.001, energy: 1.0 }));
-    colony::place_store(sim.fauna_mut(), ground(14, 6), V, 100.0).unwrap();
-    let d = gather::designate(sim.fauna_mut(), vec![site]).unwrap();
-    for t in 0..40 {
-        sim.step();
-        assert_eq!(job(&sim, me).kind, JobKind::Idle, "tick {t}: a tenth of an item is below min_items (a quarter)");
-        assert_eq!(holds_designation(&sim, d), None);
+    for unit in [1.0, 0.01] {
+        let mut k = knobs(2.0);
+        k.units.wood = unit;
+        let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, true)], config(k));
+        let me = ids[0];
+        let a = sim.fauna().view().animal(me).copied().unwrap();
+        let phys = *sim.fauna().config().founder(Founder::Browser);
+        let rate = (phys.core.maintenance_per_s + phys.motor_respiration_per_s) * a.body;
+        let cruise = phys.cruise_body_lengths_per_s * phys.body_at(a.body).length_m;
+        let g = sim.fauna().config().settlement.gather;
+        let (walk, even) = (2.0 * 4.0 * V, 0.5);
+        let margin = g.wood_yield * even / (rate * (walk / cruise + g.wood_s_per_org * even));
+        sim.fauna_mut().config_mut().settlement.trip_margin = margin;
+        let site = Site { x: 10, y: TOP, z: 6 };
+        assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::DeadWood, organic: 0.1, mineral: 0.001, energy: 1.0 }));
+        colony::place_store(sim.fauna_mut(), ground(14, 6), V, 100.0).unwrap();
+        let d = gather::designate(sim.fauna_mut(), vec![site]).unwrap();
+        for t in 0..40 {
+            sim.step();
+            assert_eq!(job(&sim, me).kind, JobKind::Idle, "unit {unit}, tick {t}: 0.1 of wood does not pay a 2 m walk (break-even 0.5)");
+            assert_eq!(holds_designation(&sim, d), None);
+        }
+        assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::DeadWood, organic: 1.0, mineral: 0.01, energy: 10.0 }));
+        let mut gathering = false;
+        for _ in 0..10 {
+            sim.step();
+            gathering |= job(&sim, me).kind == JobKind::Gather && holds_designation(&sim, d) == Some(me);
+        }
+        assert!(gathering, "unit {unit}: a site worth it is handed out: {:?}", job(&sim, me));
     }
-    assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::DeadWood, organic: 1.0, mineral: 0.01, energy: 10.0 }));
-    let mut gathering = false;
-    for _ in 0..10 {
-        sim.step();
-        gathering |= job(&sim, me).kind == JobKind::Gather && holds_designation(&sim, d) == Some(me);
-    }
-    assert!(gathering, "a site worth it is handed out: {:?}", job(&sim, me));
 }
 
 // ------------------------------------------------------------------ 4. eating from a store
@@ -493,7 +520,7 @@ fn a_designation_over_an_emptied_site_waits_until_the_site_holds_enough() {
 /// A colonist at a store at its feet holding a fruit lot ten stomachs deep, the lot hauled
 /// there by the colonist itself (a granted load), with its eating latch `hungry`.
 fn store_with_food(hungry: bool) -> (Sim, u64, u64, [f64; 3], f64) {
-    let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, !hungry)], config(knobs(4.0)));
+    let (mut sim, ids) = colony_sim(flat_world(32), Flora::new(FloraConfig::default()), &[(6, 6, !hungry)], config(knobs(4e-3)));
     let me = ids[0];
     let a = sim.fauna().view().animal(me).copied().unwrap();
     let capacity = sim.fauna().config().founder(Founder::Browser).gut.capacity(a.body);
@@ -858,8 +885,8 @@ fn idle_carriers_rank_stores_by_route_and_reserve_room_before_other_work() {
     for &id in &ids { assert_eq!(job(&sim, id).kind, JobKind::Haul); }
     assert_eq!(holds_designation(&sim, designation), None, "carried loads precede gathering");
     let s = state(&sim);
-    assert_eq!(s.reservations.inbound(direct, None), 1.0);
-    assert_eq!(s.reservations.inbound(detour, None), 1.0);
+    assert_eq!(s.reservations.inbound(direct, None, colony::stock::Measure::Organic), 1.0);
+    assert_eq!(s.reservations.inbound(detour, None, colony::stock::Measure::Organic), 1.0);
     closes(&sim, "carrier reservations");
 }
 

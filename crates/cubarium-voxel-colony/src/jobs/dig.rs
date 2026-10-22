@@ -238,12 +238,12 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
 
 /// The nearest reachable store with room, by route distance and then store id.
 pub(crate) fn store_for(f: &Frozen<'_>, body: &Animal, held: &Held, by: u64) -> Option<u64> {
-    let items = held.stock.items(&f.knobs.units);
+    let (items, m) = (held.stock.qty(), held.stock.measure());
     let founder = body.founder?;
     let graph = &f.routes.epoch(founder)?.graph;
     let field = graph.distances(crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX);
     f.state.stores.0.iter()
-        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), &f.knobs.units) + 1e-12 >= items)
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .filter_map(|s| {
             let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
             let site = crate::route::approach(graph, &goal, f.ring_m)?;

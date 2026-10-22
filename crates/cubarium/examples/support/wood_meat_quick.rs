@@ -1,7 +1,7 @@
 //! **J-WOOD-MEAT's quick** (`design/colony-p1-plan-2026-10-21.md` §3 wave 2): `voxel_census …
 //! colonists=SPEC.toml colony_quick=wood_meat` on the wide world. At the colonists' placement
 //! minute (COLONIST-BODY's spawn, `support/colonists.rs`), with them standing:
-//! - a **store** (dev-placed, [`STORE_ITEMS`] item units, room for a grazer's meat) at the first
+//! - a **store** (dev-placed, [`STORE_ITEMS`] organic units, room for a grazer's meat) at the first
 //!   colonist;
 //! - a **hunt designation** on the grown frondgrazer nearest the first colonist
 //!   (`jobs::hunt::designate`); at the kill the hunt hands on to a butcher designation;
@@ -22,8 +22,8 @@ use cubarium_voxel_sim::Sim;
 use cubarium_voxel_sim::colony;
 use cubarium_voxel_sim::staged::Residuals;
 
-/// The quick's store capacity, item units (a grown grazer's carrion is several hundred meat
-/// units; the dev store's default would fill at the first cut).
+/// The quick's store capacity, organic units (FOOD-STAPLE; a grown grazer's carrion is several hundred meat
+/// units).
 const STORE_ITEMS: f64 = 2000.0;
 /// How far from the first colonist the fell's stand is looked for, metres.
 const RADIUS_M: f64 = 12.0;

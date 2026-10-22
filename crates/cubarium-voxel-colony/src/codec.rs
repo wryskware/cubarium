@@ -213,7 +213,7 @@ impl ColonySave {
             if self.buildings.get(s.building).is_none_or(|b| b.store != Some(s.id)) {
                 return Err(format!("store {} is in building {}, which does not name it", s.id, s.building));
             }
-            if !qty_ok(s.capacity) || !place_ok(&s.at) {
+            if !qty_ok(s.capacity) || !qty_ok(s.capacity_cells) || !qty_ok(s.capacity_m3) || !place_ok(&s.at) {
                 return Err(format!("store {} holds {} at {:?}", s.id, s.capacity, s.at));
             }
             if s.lots.windows(2).any(|w| w[0].stock.key() >= w[1].stock.key()) {

@@ -7,29 +7,38 @@
 //!   underside ([`cubarium_voxel_flora::Flora::take_fruit_patch`]), fruit to a gut;
 //! - **dead wood** off the site's ground ([`cubarium_voxel_flora::Flora::take_dead_wood`]), wood.
 //!
-//! A source is worth the walk while it holds `fauna.settlement.gather.min_items` item units; a
-//! gatherer carries one kind, so with fruit in its hands only fruit counts, with wood only wood.
-//! The assignment pass hands out only a designation with a source worth it ([`open`]).
+//! **Worth the walk** (FOOD-STAPLE; `crate::trip`): a designation is worth it for a colonist
+//! while the trip pays in its own physiology — `yield × take ≥ trip_margin × (maintenance +
+//! motor) × body × (walk / cruise + work)` — `take` summed over the designation's sites holding
+//! the food, nearest first from the colonist, until one load (`gather.carry_body_fraction` of its
+//! body, less what it holds); `walk` from the colonist to the farthest of those sites and on to
+//! its nearest store (to where it stands, with none), less the walk to the store it owes anyway
+//! with a load in hand; `work` that take at `fruit_s_per_org` or `wood_s_per_org`. A gatherer
+//! carries one kind, so with fruit in its hands only fruit counts, with wood only wood; empty, it
+//! tries fruit, then wood. No display unit enters (`fauna.settlement.units` only rounds the UI's
+//! counts). The assignment pass hands out only a designation worth it ([`open`]).
 //!
 //! The machine:
-//! 1. **`Travel`** to the nearest designated site worth it (horizontal, wrapped; ties by site).
-//! 2. **`Work`** there: `fruit_work_s` or `wood_work_s` seconds per item it will take — the
-//!    least of its hands' room (`carry_items`) and what the source holds — then a
-//!    **`Request::Take`** with the stand id ([`VINE`] and [`DEAD_WOOD`] name the other two
-//!    sources), and **`Await`**. At Commit (after wildlife ate, §2.3.4) the take re-checks the
-//!    colonist's reach and the stand on the site, takes at most its hands' room, by site and
-//!    pro rata, books only what the plants handed over (the plants' `colony_*_out`, the colony's
-//!    `from_flora`) and puts it in its hands. A partial or empty take is a receipt like any other.
+//! 1. **`Travel`** to the nearest designated site holding the trip's food (horizontal, wrapped;
+//!    ties by site).
+//! 2. **`Work`** there: `fruit_s_per_org` or `wood_s_per_org` seconds per organic unit it will
+//!    take off the site's first source holding it — the least of its hands' room and what the
+//!    source holds — then a **`Request::Take`** with the stand id ([`VINE`] and [`DEAD_WOOD`]
+//!    name the other two sources), and **`Await`**. At Commit (after wildlife ate, §2.3.4) the
+//!    take re-checks the colonist's reach and the stand on the site, takes at most its hands'
+//!    room, by site and pro rata, books only what the plants handed over (the plants'
+//!    `colony_*_out`, the colony's `from_flora`) and puts it in its hands. A partial or empty
+//!    take is a receipt like any other.
 //! 3. Hands full, or nothing left worth it: **`Deliver`** to the nearest store with room for the
 //!    load (a `StoreIn`); none: it sets the load down where it stands (a loose item, which the
 //!    haul job takes on when a store has room) and says `NoStoreRoom`.
-//! 4. After a delivery it goes on while the designation holds a source worth it — unless its
+//! 4. After a delivery it goes on while the designation is worth it — unless its
 //!    body wants food or its hour to sleep has come (then it is done, and the need pass sees to
 //!    it).
 //!
 //! Asleep, it holds nothing. Fleeing, it keeps its load and its phase (`crate::jobs`).
 
-use cubarium_voxel_fauna::{Actions, Animal, ItemUnits, SettlementConfig, State, TICK_HZ};
+use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, State, TICK_HZ};
 use cubarium_voxel_flora::{Face, FaceDir, Flora, Site, SpurPhase};
 
 use crate::assign::Target;
@@ -98,38 +107,88 @@ fn vine_faces(s: Site) -> [Face; 5] {
     [f(FaceDir::SIDES[0]), f(FaceDir::SIDES[1]), f(FaceDir::SIDES[2]), f(FaceDir::SIDES[3]), f(FaceDir::Down)]
 }
 
-/// Item units of `food` in `organic` units.
-fn items_of(food: BioFood, organic: f64, units: &ItemUnits) -> f64 {
-    let u = food.item().unit(units);
-    if u > 0.0 { organic / u } else { 0.0 }
+/// **What site `s` holds of `food`**, organic units, and its first source holding any (module
+/// note's order: stand fruit, then vine beads; dead wood).
+fn holds(flora: &Flora, s: Site, food: BioFood) -> (f64, Option<Source>) {
+    let view = flora.view();
+    match food {
+        BioFood::Fruit => {
+            let stand = view.stand_at(s).filter(|st| st.fruit > 0.0);
+            let beads: f64 = vine_faces(s).iter().map(|&f| flora.spur_stock(f, SpurPhase::Fruit)).sum();
+            let first = match stand {
+                Some(st) => Some(Source::Stand(st.id)),
+                None => (beads > 0.0).then_some(Source::Vine),
+            };
+            (stand.map_or(0.0, |st| st.fruit) + beads.max(0.0), first)
+        }
+        BioFood::Wood => {
+            let wood = view.ground_at(s).map_or(0.0, |g| g.dead_wood);
+            (wood.max(0.0), (wood > 0.0).then_some(Source::DeadWood))
+        }
+        BioFood::Meat => (0.0, None),
+    }
 }
 
-/// **The best source on site `s`** for hands holding `hands` (`None`: empty), with its item
-/// units: the first of stand fruit, vine beads, dead wood (module note) holding at least
-/// `min_items`.
-fn best(flora: &Flora, units: &ItemUnits, min_items: f64, s: Site, hands: Option<BioFood>) -> Option<(Source, f64)> {
-    let view = flora.view();
-    let fits = |food: BioFood| hands.is_none_or(|h| h == food);
-    let worth = |food: BioFood, organic: f64| {
-        let items = items_of(food, organic, units);
-        (organic > 0.0 && items + EPS >= min_items).then_some(items)
-    };
-    if fits(BioFood::Fruit) {
-        if let Some(stand) = view.stand_at(s)
-            && let Some(items) = worth(BioFood::Fruit, stand.fruit)
-        {
-            return Some((Source::Stand(stand.id), items));
-        }
-        let beads: f64 = vine_faces(s).iter().map(|&f| flora.spur_stock(f, SpurPhase::Fruit)).sum();
-        if let Some(items) = worth(BioFood::Fruit, beads) {
-            return Some((Source::Vine, items));
-        }
+/// **The trip a designation of `sites` offers** a colonist at `at` with body `body`, holding
+/// `held` organic units of `hands` (module note): the food it would gather and its sites holding
+/// it, nearest first (horizontal, wrapped; ties by site), while the trip pays. `None` when no
+/// food pays.
+fn trip(f: &Frozen<'_>, sites: &[Site], at: [f64; 3], body: &Animal, held: f64, hands: Option<BioFood>) -> Option<(BioFood, Vec<Site>)> {
+    let k = f.knobs;
+    let founder = body.founder?;
+    let carrier = crate::trip::Carrier::of(f.config, k, founder, body.body);
+    let room = (k.gather.carry_body_fraction * body.body - held).max(0.0);
+    if !(room > EPS) {
+        return None;
     }
-    if fits(BioFood::Wood)
-        && let Some(g) = view.ground_at(s)
-        && let Some(items) = worth(BioFood::Wood, g.dead_wood)
-    {
-        return Some((Source::DeadWood, items));
+    let dist = |a: [f64; 3], b: [f64; 3]| {
+        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.ring_m);
+        dx.hypot(dz)
+    };
+    let home = f
+        .state
+        .stores
+        .0
+        .iter()
+        .map(|s| (dist(at, s.at), s.id, s.at))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map_or(at, |(_, _, p)| p);
+    let owed = if held > 0.0 { dist(at, home) } else { 0.0 };
+    let foods: &[BioFood] = match hands {
+        Some(BioFood::Fruit) => &[BioFood::Fruit],
+        Some(BioFood::Wood) => &[BioFood::Wood],
+        Some(BioFood::Meat) => &[],
+        None => &[BioFood::Fruit, BioFood::Wood],
+    };
+    for &food in foods {
+        let mut near: Vec<(f64, Site, f64)> = sites
+            .iter()
+            .filter_map(|&s| {
+                let (q, _) = holds(f.flora, s, food);
+                (q > 0.0).then(|| (dist(at, site_goal(f, s).at), s, q))
+            })
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let (mut take, mut far) = (0.0, near[0].1);
+        for &(_, s, q) in &near {
+            if take + EPS >= room {
+                break;
+            }
+            take += q.min(room - take);
+            far = s;
+        }
+        let far_at = site_goal(f, far).at;
+        let walk = (dist(at, far_at) + dist(far_at, home) - owed).max(0.0);
+        let per = match food {
+            BioFood::Wood => k.gather.wood_s_per_org,
+            _ => k.gather.fruit_s_per_org,
+        };
+        if carrier.pays(food, take, walk, per.max(0.0) * take, k.trip_margin) {
+            return Some((food, near.into_iter().map(|(_, s, _)| s).collect()));
+        }
     }
     None
 }
@@ -144,10 +203,14 @@ fn hands(me: &Seat) -> Result<Option<BioFood>, ()> {
     }
 }
 
-/// The item units its hands still take (`carry_items` less its load).
-fn room(me: &Seat, knobs: &SettlementConfig) -> f64 {
-    let held = me.carry.load.as_ref().map_or(0.0, |h| h.stock.items(&knobs.units));
-    (knobs.gather.carry_items - held).max(0.0)
+/// What its hands hold, organic units.
+fn held(me: &Seat) -> f64 {
+    me.carry.load.as_ref().map_or(0.0, |h| h.stock.qty())
+}
+
+/// The organic units its hands still take: `carry_body_fraction` of its body less its load.
+fn room(me: &Seat, body: &Animal, knobs: &SettlementConfig) -> f64 {
+    (knobs.gather.carry_body_fraction * body.body - held(me)).max(0.0)
 }
 
 /// A designated site's goal: its top face (the assignment pass's for a gather designation).
@@ -157,13 +220,13 @@ fn site_goal(f: &Ctx<'_>, s: Site) -> Goal {
 }
 
 /// **Whether a designation of `kind` has work for `seat`** (the assignment pass's filter): any
-/// designation but a gather; a gather while one of its sites holds a source worth it for the
-/// seat's hands.
-pub(crate) fn open(f: &Ctx<'_>, kind: &DesignationKind, seat: &Seat) -> bool {
+/// designation but a gather; a gather while its trip pays for the seat (module note).
+pub(crate) fn open(f: &Ctx<'_>, state: &crate::ColonyState, routes: &crate::route::RouteCache, kind: &DesignationKind, seat: &Seat) -> bool {
     let DesignationKind::Gather { sites } = kind else { return true };
     let Ok(h) = hands(seat) else { return false };
-    let k = f.knobs;
-    room(seat, k) > EPS && sites.iter().any(|&s| best(f.flora, &k.units, k.gather.min_items, s, h).is_some())
+    let frozen = Frozen { cx: f, state, routes };
+    let b = &seat.body;
+    trip(&frozen, sites, [b.pose.x, b.pose.y_m, b.pose.z], b, held(seat), h).is_some()
 }
 
 /// The designation's sites, while it is a gather.
@@ -174,42 +237,30 @@ fn sites<'a>(f: &'a Frozen<'_>, me: &Seat) -> Option<&'a [Site]> {
     }
 }
 
-/// **The nearest designated site worth it** for its hands (horizontal, wrapped; ties by site).
-fn pick(f: &Frozen<'_>, me: &Seat, h: Option<BioFood>) -> Option<Site> {
-    let k = f.knobs;
-    let p = me.body.pose;
-    sites(f, me)?
-        .iter()
-        .filter(|&&s| best(f.flora, &k.units, k.gather.min_items, s, h).is_some())
-        .map(|&s| {
-            let g = site_goal(f, s);
-            let (dx, dz) = crate::route::wrapped(p.x, p.z, g.at[0], g.at[2], f.ring_m);
-            (dx.hypot(dz), s)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(_, s)| s)
-}
-
-/// Its target site, when it is still worth it; else the next pick.
-fn target(f: &Frozen<'_>, me: &Seat, h: Option<BioFood>) -> Option<Site> {
-    let k = f.knobs;
+/// **Its target site and the trip's food**: its target, while it still holds the food of a trip
+/// that pays; else the nearest site of that trip (module note).
+fn target(f: &Frozen<'_>, me: &Seat, body: &Animal, h: Option<BioFood>) -> Option<(Site, BioFood)> {
+    let p = body.pose;
+    let (food, near) = trip(f, sites(f, me)?, [p.x, p.y_m, p.z], body, held(me), h)?;
     if let Some(Target::Site([x, y, z])) = me.job.target {
         let s = Site { x, y, z };
-        if best(f.flora, &k.units, k.gather.min_items, s, h).is_some() {
-            return Some(s);
+        if near.contains(&s) {
+            return Some((s, food));
         }
     }
-    pick(f, me, h)
+    near.first().map(|&s| (s, food))
 }
 
-/// The nearest store with room for `items` (horizontal, wrapped; ties by id).
-fn store_for(f: &Frozen<'_>, me: &Seat, items: f64) -> Option<u64> {
+/// The nearest store with room for its load (its own unit, FOOD-STAPLE; horizontal, wrapped;
+/// ties by id).
+fn store_for(f: &Frozen<'_>, me: &Seat, load: &Stock) -> Option<u64> {
     let p = me.body.pose;
+    let (items, m) = (load.qty(), load.measure());
     f.state
         .stores
         .0
         .iter()
-        .filter(|s| crate::assign::store_room(f.state, s.id, Some(me.id), &f.knobs.units) + EPS >= items)
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(me.id), m) + EPS >= items)
         .map(|s| {
             let (dx, dz) = crate::route::wrapped(p.x, p.z, s.at[0], s.at[2], f.ring_m);
             (dx.hypot(dz), s.id)
@@ -226,7 +277,7 @@ fn needs_break(f: &Frozen<'_>, body: &Animal) -> bool {
 /// Where it travels this tick: its site (`Travel`) or its store (`Deliver`).
 pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
     match me.job.phase {
-        Phase::Travel => target(f, me, hands(me).ok()?).map(|s| site_goal(f, s)),
+        Phase::Travel => target(f, me, &me.body, hands(me).ok()?).map(|(s, _)| site_goal(f, s)),
         Phase::Deliver => crate::jobs::haul::dest_goal(f, me.job.dest?),
         _ => None,
     }
@@ -279,11 +330,11 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 finish(f, me, out);
                 return;
             };
-            if !designated || room(me, k) <= EPS {
+            if !designated || room(me, body, k) <= EPS {
                 finish(f, me, out);
                 return;
             }
-            let Some(site) = target(f, me, h) else {
+            let Some((site, food)) = target(f, me, body, h) else {
                 finish(f, me, out);
                 return;
             };
@@ -301,15 +352,20 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         next = next.at(Phase::Work, f.tick);
                         next.progress = 0.0;
                     }
-                    let Some((source, items)) = best(f.flora, &k.units, k.gather.min_items, site, h) else {
+                    let (_, Some(source)) = holds(f.flora, site, food) else {
                         out.push(Out::Job(next));
                         return;
                     };
-                    let per = match source.food() {
-                        BioFood::Wood => k.gather.wood_work_s,
-                        _ => k.gather.fruit_work_s,
+                    let there = match source {
+                        Source::Stand(_) => f.flora.view().stand_at(site).map_or(0.0, |st| st.fruit),
+                        Source::Vine => vine_faces(site).iter().map(|&x| f.flora.spur_stock(x, SpurPhase::Fruit)).sum(),
+                        Source::DeadWood => f.flora.view().ground_at(site).map_or(0.0, |g| g.dead_wood),
                     };
-                    let need_s = per.max(0.0) * items.min(room(me, k));
+                    let per = match food {
+                        BioFood::Wood => k.gather.wood_s_per_org,
+                        _ => k.gather.fruit_s_per_org,
+                    };
+                    let need_s = per.max(0.0) * there.max(0.0).min(room(me, body, k));
                     next.progress += 1.0 / f64::from(TICK_HZ);
                     if next.progress + EPS >= need_s {
                         next = next.at(Phase::Await, f.tick);
@@ -352,10 +408,9 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 }
                 return;
             };
-            let items = load.stock.items(&k.units);
             let store = match job.dest {
                 Some(Dest::Store(s)) if f.state.stores.get(s).is_some() => Some(s),
-                _ => store_for(f, me, items),
+                _ => store_for(f, me, &load.stock),
             };
             let Some(store) = store else {
                 out.push(Out::Hold(Actions::REST));
@@ -415,7 +470,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 (AWAIT_TAKE, _) => {
                     // Taken (all, part or none): on while its hands have room and a source is
                     // worth it, else to the store.
-                    let full = room(me, k) <= EPS;
+                    let full = room(me, body, k) <= EPS;
                     if !full && more {
                         let mut next = job.at(Phase::Travel, f.tick);
                         next.progress = 0.0;
@@ -476,9 +531,10 @@ pub(crate) fn commit_take(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Some(h) if h.stock.key() == crate::stock::LotKey::Bio(food) => h.stock.qty(),
         Some(_) => return Outcome::Rejected(Reject::NoRoom),
     };
-    let unit = food.item().unit(&knobs.units);
-    let want = knobs.gather.carry_items * unit - carried;
-    if !(want > EPS * unit.max(1.0)) {
+    // FOOD-STAPLE: its hands take a share of its body, organic units.
+    let Some(body) = cx.bodies.body_organic(by) else { return Outcome::Rejected(Reject::ClaimantGone) };
+    let want = knobs.gather.carry_body_fraction * body - carried;
+    if !(want > EPS) {
         return Outcome::Rejected(Reject::NoRoom);
     }
     let taken = match source {

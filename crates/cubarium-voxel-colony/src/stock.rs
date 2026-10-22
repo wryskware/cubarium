@@ -96,6 +96,18 @@ pub enum LotKey {
     Water,
 }
 
+/// **What a store's room is counted in** for a stock (FOOD-STAPLE): its own unit
+/// ([`Stock::qty`]): organic units (bio, meals), cells (stone, spoil) or m³ (water). A store
+/// has a capacity in each ([`crate::buildings::Store`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    #[default]
+    Organic,
+    Cells,
+    M3,
+}
+
 /// An item: the UI's name for a stock's kind (roadmap §5 P1: fruit, wood, stone, meat, a meal;
 /// water as a volume), plus spoil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -114,7 +126,8 @@ pub enum Item {
 impl Item {
     pub const ALL: [Item; 7] = [Item::Fruit, Item::Wood, Item::Stone, Item::Meat, Item::Meal, Item::Spoil, Item::Water];
 
-    /// How much stock one of this item is (the display knob, [`ItemUnits`]).
+    /// How much stock one of this item is (the display knob, [`ItemUnits`]): the UI's counts
+    /// only (FOOD-STAPLE).
     pub fn unit(self, units: &ItemUnits) -> f64 {
         match self {
             Item::Fruit => units.fruit,
@@ -234,7 +247,16 @@ impl Stock {
         }
     }
 
-    /// Its quantity in item units ([`Item::unit`]).
+    /// What a store's room counts it in ([`Measure`]; [`Stock::qty`] is in it).
+    pub fn measure(&self) -> Measure {
+        match self {
+            Stock::Bio { .. } | Stock::Meal { .. } => Measure::Organic,
+            Stock::Cells { .. } => Measure::Cells,
+            Stock::Water { .. } => Measure::M3,
+        }
+    }
+
+    /// Its quantity in item units ([`Item::unit`]): the UI's count only.
     pub fn items(&self, units: &ItemUnits) -> f64 {
         let u = self.item().unit(units);
         if u > 0.0 { self.qty() / u } else { 0.0 }

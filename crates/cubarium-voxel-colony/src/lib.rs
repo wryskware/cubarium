@@ -48,6 +48,7 @@ pub mod ops;
 pub mod query;
 pub mod route;
 pub mod stock;
+pub(crate) mod trip;
 
 use std::sync::Arc;
 
@@ -496,7 +497,8 @@ fn grant(ledger: &mut ColonyLedger, stock: &Stock, taken: cubarium_voxel_flora::
 
 /// **Dev op: place a building** of `kind` with origin `origin` (a cell) and these cells (its
 /// blueprint; none: complete at once), for the placeholder colony; a store building gets a store
-/// of `capacity` item units at the origin. Its id. Between ticks only.
+/// of `capacity` organic units at the origin (FOOD-STAPLE; its cells and m³ capacities are
+/// `fauna.settlement.store_cells` and `store_m3`). Its id. Between ticks only.
 pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells: Vec<SiteCell>, capacity: f64) -> Result<u64, String> {
     let geometry = geometry(fauna)?;
     let origin = geometry.cell(origin)?;
@@ -507,6 +509,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
             Ok(c)
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let knobs = fauna.config().settlement;
     let mut state = state_mut(fauna)?;
     let id = state.ids.take();
     let mut cells = cells;
@@ -519,14 +522,14 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
     if kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
-        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, lots: Vec::new() });
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
     state.buildings.0.push(b);
     Ok(id)
 }
 
-/// **Dev op: a store** at `at` (metres; its origin cell from `voxel_m`) of `capacity` item units
-/// (a complete store building with no cells). Its store id. Between ticks only.
+/// **Dev op: a store** at `at` (metres; its origin cell from `voxel_m`) of `capacity` organic
+/// units (a complete store building with no cells; cells and m³ as [`place_building`]). Its store id. Between ticks only.
 pub fn place_store(fauna: &mut Fauna, at: [f64; 3], voxel_m: f64, capacity: f64) -> Result<u64, String> {
     if !at.iter().all(|c| c.is_finite()) || !(capacity >= 0.0) {
         return Err(format!("a store of {capacity} at {at:?}"));

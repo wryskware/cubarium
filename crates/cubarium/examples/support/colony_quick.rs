@@ -1,7 +1,7 @@
 //! **Colony P1 CONTRACT's quick** (`design/colony-p1-plan-2026-10-21.md` §3.1, checks):
 //! `voxel_census … colonists=SPEC.toml colony_quick=1` on the wide world. At the colonists'
 //! placement minute (COLONIST-BODY's spawn, `support/colonists.rs`), with the colonists standing:
-//! - a **store** (dev-placed, `store_items` item units) at the first colonist;
+//! - a **store** (dev-placed, `store_organic` organic units) at the first colonist;
 //! - **granted loose items** round each colonist (fruit, wood, a few cells of rock), booked
 //!   `granted_in`: the assignment pass hands them out as hauls to the store;
 //! - **generic cell ops** (`request_cell`, no job): a line of top-face digs across more edit
@@ -76,7 +76,7 @@ impl Quick {
         let c = sim.world().config().clone();
         let v = c.voxel_m;
         let w = i64::from(c.width);
-        let store_items = sim.fauna().config().settlement.store_items;
+        let store_items = sim.fauna().config().settlement.store_organic;
         let at = [first.pose.x, first.pose.y_m, first.pose.z];
         self.store = Some(colony::place_store(sim.fauna_mut(), at, v, store_items).expect("the quick's store"));
         let bio = |food, organic| colony::Stock::bio(food, cubarium_voxel_flora::Taken { organic, mineral: 0.0, energy: 0.0 });

@@ -73,12 +73,14 @@ impl Claims {
 }
 
 /// **One colonist's reservation**: the quantity of its target it takes (its own unit) and the
-/// store room (item units) its delivery fills.
+/// store room its delivery fills (FOOD-STAPLE: in the stock's own unit, counted in `measure`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reservation {
     pub qty: f64,
     pub store: Option<u64>,
     pub room: f64,
+    #[serde(default)]
+    pub measure: crate::stock::Measure,
 }
 
 /// **The reservations**, by colonist. Saved.
@@ -86,9 +88,9 @@ pub struct Reservation {
 pub struct Reservations(pub BTreeMap<u64, Reservation>);
 
 impl Reservations {
-    /// Item units reserved inbound to store `store`, by every colonist but `but`.
-    pub fn inbound(&self, store: u64, but: Option<u64>) -> f64 {
-        self.0.iter().filter(|(c, r)| r.store == Some(store) && Some(**c) != but).map(|(_, r)| r.room).sum()
+    /// Room in `m` reserved inbound to store `store`, by every colonist but `but`.
+    pub fn inbound(&self, store: u64, but: Option<u64>, m: crate::stock::Measure) -> f64 {
+        self.0.iter().filter(|(c, r)| r.store == Some(store) && r.measure == m && Some(**c) != but).map(|(_, r)| r.room).sum()
     }
 
     pub fn release(&mut self, ids: &[u64]) {
@@ -96,11 +98,12 @@ impl Reservations {
     }
 }
 
-/// Store `store`'s free room for colonist `by`: its capacity less what it holds and what others
-/// reserved inbound.
-pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, units: &cubarium_voxel_fauna::ItemUnits) -> f64 {
+/// Store `store`'s free room in `m` for colonist `by`: its capacity in it less what it holds in
+/// it and what others reserved inbound in it (FOOD-STAPLE: each stock's own unit, never item
+/// units).
+pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, m: crate::stock::Measure) -> f64 {
     let Some(s) = state.stores.get(store) else { return 0.0 };
-    s.capacity - s.held_items(units) - state.reservations.inbound(store, by)
+    s.capacity_of(m) - s.held(m) - state.reservations.inbound(store, by, m)
 }
 
 /// A candidate's job and goal.
@@ -177,9 +180,9 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         // Hands already holding stock go home before needs or fresh work. This also
         // recovers a load whose previous job was dropped or lost its resume claim.
         if let Some(load) = &seat.carry.load {
-            let items = load.stock.items(&f.knobs.units);
+            let (items, measure) = (load.stock.qty(), load.stock.measure());
             let stores = state.stores.0.iter()
-                .filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items)
+                .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)
                 .map(|s| (s.id, s.at)).collect();
             let dest = if load.stock.item() == crate::stock::Item::Spoil {
                 let frozen = crate::boundary::Frozen { cx: f, state, routes };
@@ -201,7 +204,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                     state.claims.take(Target::Item(load.id), seat.id);
                     if let Dest::Store(store) = dest {
                         state.reservations.0.insert(seat.id, Reservation {
-                            qty: load.stock.qty(), store: Some(store), room: items,
+                            qty: load.stock.qty(), store: Some(store), room: items, measure,
                         });
                     }
                 }
@@ -305,7 +308,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             if state.claims.holder(crate::assign::Target::Item(item.stock.id)).is_some() {
                 continue;
             }
-            let items = item.stock.stock.items(&f.knobs.units);
+            let (items, measure) = (item.stock.stock.qty(), item.stock.stock.measure());
             let Some(founder) = seat.body.founder else {
                 continue;
             };
@@ -319,7 +322,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                         .map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
                 }
                 Some(source) => {
-                    let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
+                    let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
                     routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize).map(Dest::Store)
                 }
             };
@@ -334,7 +337,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 }
             };
             let reservation = match dest {
-                Dest::Store(s) => Reservation { qty: item.stock.stock.qty(), store: Some(s), room: items },
+                Dest::Store(s) => Reservation { qty: item.stock.stock.qty(), store: Some(s), room: items, measure },
                 _ => Reservation::default(),
             };
             out.push(Candidate {
@@ -361,7 +364,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             if crate::jobs::dig::backlog_full(&frozen, cells)
                 || (crate::jobs::dig::loose_cells(state, cells, f.voxel_m) > 0 && crate::jobs::dig::next_cell(&frozen, &seat.body, cells).is_none()) { continue; }
         }
-        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, &des.kind, seat) {
+        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
             continue;
         }
         // A dig is worked from its next cell's standing face in the colonist's own walking
@@ -384,11 +387,11 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
         // isn't known yet, needs such a store (one meat load) on the hunter's own component.
         let output = match des.kind {
-            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some((crate::stock::Item::Meat, f.knobs.wood_meat.meat_load)),
-            DesignationKind::Fell { .. } => Some((crate::stock::Item::Wood, f.knobs.wood_meat.wood_load)),
+            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.wood_meat.meat_load),
+            DesignationKind::Fell { .. } => Some(f.knobs.wood_meat.wood_load),
             _ => None,
         };
-        if let Some((item, load)) = output
+        if let Some(load) = output
             && let Some(founder) = seat.body.founder
             && let Some(epoch) = routes.epoch(founder)
         {
@@ -399,10 +402,10 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|s| epoch.graph.component_of(s))
             };
             if let Some(comp) = comp {
-                let unit = item.unit(&f.knobs.units);
-                let items = if unit > 0.0 { load / unit } else { 0.0 };
+                // FOOD-STAPLE: meat and wood loads are organic units, a store's organic room too.
+                let items = load;
                 let from = if matches!(des.kind, DesignationKind::Hunt { .. }) { [seat.body.pose.x, seat.body.pose.y_m, seat.body.pose.z] } else { goal.at };
-                if crate::jobs::butcher::store_on(&frozen, founder, comp, from, items, seat.id).is_none() {
+                if crate::jobs::butcher::store_on(&frozen, founder, comp, from, items, crate::stock::Measure::Organic, seat.id).is_none() {
                     no_store.push(id);
                     continue;
                 }

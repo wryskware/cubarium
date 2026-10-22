@@ -103,6 +103,15 @@ pub struct WoodMeatConfig {
     /// Cells round the prey's last-seen support face searched for its carcass after the kill
     /// (horizontally; twice this in height).
     pub carcass_search_cells: u32,
+    /// **Scavenging** (FOOD-STAPLE): a carcass pool (any death) within this many metres of a
+    /// store on its walking component gets a butcher designation without the player, while one
+    /// cut pays the trip ([`crate::SettlementConfig::trip_margin`]) and none is open there. 16:
+    /// the colonist's day sight (`SenseTable::sight_m`), what the store's people would see. 0
+    /// never.
+    pub scavenge_radius_m: f64,
+    /// Seconds between the colony's looks for carcass pools near its stores. 5: a carcass lasts
+    /// about an hour (`flora.carrion_decomposition`), and each look reads every ground site.
+    pub scavenge_period_s: f64,
     /// The colonist's strike.
     pub strike: ColonistStrike,
 }
@@ -118,6 +127,8 @@ impl Default for WoodMeatConfig {
             chase_forward: 1.0,
             hunt_give_up_s: 300.0,
             carcass_search_cells: 4,
+            scavenge_radius_m: 16.0,
+            scavenge_period_s: 5.0,
             strike: ColonistStrike::default(),
         }
     }

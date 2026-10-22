@@ -1,10 +1,13 @@
 //! **J-GATHER's quick** (`design/colony-p1-plan-2026-10-21.md` §3 wave 2): `voxel_census …
 //! colonists=SPEC.toml colony_quick=gather` on the wide world. At the colonists' placement minute
 //! (COLONIST-BODY's spawn, `support/colonists.rs`), with them standing:
-//! - a **store** (dev-placed, `store_items` item units) at the first colonist;
-//! - **gather designations** (`jobs::gather::designate`), one per site, on every site within
-//!   [`RADIUS_M`] of a colonist whose stand holds fruit or whose ground holds dead wood (at most
-//!   [`MAX_SITES`], nearest first). No grants: everything the colony holds came off the plants.
+//! - a **store** (dev-placed, `store_organic` organic units) at the first colonist;
+//! - **gather designations** (`jobs::gather::designate`) on every site within [`RADIUS_M`] of a
+//!   colonist whose stand holds fruit or whose ground holds dead wood (at most [`MAX_SITES`],
+//!   nearest first), one designation per [`TILE_M`] square of them, as a player drags an area
+//!   (FOOD-STAPLE: a trip's take sums over its designation's sites). No grants: everything the
+//!   colony holds came off the plants. The colony's own scavenging (carcass pools near the
+//!   store, `jobs::butcher`) runs as in any world.
 //!
 //! Every tick it sums the Commit's and the boundary's records; every minute it prints one
 //! `gather_quick:` line (takes, feeds, what the store holds by kind, the colony's books, the
@@ -21,8 +24,10 @@ use cubarium_voxel_sim::staged::Residuals;
 
 /// How far from a colonist a site is designated, metres.
 const RADIUS_M: f64 = 12.0;
-/// Designations made at most.
+/// Sites designated at most.
 const MAX_SITES: usize = 400;
+/// The side of the square one gather designation covers, metres.
+const TILE_M: f64 = 4.0;
 
 #[derive(Default)]
 struct Totals {
@@ -55,7 +60,7 @@ impl Quick {
         let c = sim.world().config().clone();
         let v = c.voxel_m;
         let ring = f64::from(c.width) * v;
-        let store_items = sim.fauna().config().settlement.store_items;
+        let store_items = sim.fauna().config().settlement.store_organic;
         let at = [first.pose.x, first.pose.y_m, first.pose.z];
         self.store = Some(colony::place_store(sim.fauna_mut(), at, v, store_items).expect("the quick's store"));
         // The sites worth gathering near any colonist, nearest first.
@@ -87,8 +92,13 @@ impl Quick {
             sites.iter().filter(|(_, s)| view.stand_at(*s).is_some_and(|st| st.fruit > 0.0)).count(),
             sites.iter().filter(|(_, s)| view.ground_at(*s).is_some_and(|g| g.dead_wood > 0.0)).count(),
         );
+        let mut tiles: BTreeMap<(i64, i64), Vec<cubarium_voxel_flora::Site>> = BTreeMap::new();
         for (_, s) in sites {
-            if colony::jobs::gather::designate(sim.fauna_mut(), vec![s]).is_ok() {
+            let key = (((f64::from(s.x) + 0.5) * v / TILE_M).floor() as i64, ((f64::from(s.z) + 0.5) * v / TILE_M).floor() as i64);
+            tiles.entry(key).or_default().push(s);
+        }
+        for (_, group) in tiles {
+            if colony::jobs::gather::designate(sim.fauna_mut(), group).is_ok() {
                 self.designations += 1;
             }
         }
@@ -133,7 +143,7 @@ impl Quick {
         let jobs: Vec<String> = jobs.into_iter().map(|(k, c)| format!("{k}:{c}")).collect();
         let t = &self.totals;
         format!(
-            "committed={} rejected={} assigned={} requested={} stored_fruit={:.4} stored_wood={:.4} loose={} from_flora={:.4} eaten={:.4} \
+            "committed={} rejected={} assigned={} requested={} stored_fruit={:.4} stored_wood={:.4} stored_meat={:.4} butcher_designations={} loose={} from_flora={:.4} eaten={:.4} \
              colonists={n} mean_hunger={:.3} asleep={asleep} jobs={} colony_res={:.2e} from_flora_res={:.2e} eaten_res={:.2e} cells_off={}",
             t.committed,
             t.rejected,
@@ -141,6 +151,8 @@ impl Quick {
             t.requested,
             lot(colony::BioFood::Fruit),
             lot(colony::BioFood::Wood),
+            lot(colony::BioFood::Meat),
+            state.designations.list.iter().filter(|d| matches!(d.kind, colony::DesignationKind::Butcher { .. })).count(),
             state.items.0.len(),
             books.from_flora.organic,
             books.eaten_out.organic,
@@ -173,10 +185,12 @@ impl Quick {
                 colony::pass(sim.fauna()), colony::route_counters(sim.fauna()));
             let flora = sim.flora().view();
             let knobs = sim.fauna().config().settlement;
-            eprintln!("gather_quick: source stocks stand_fruit_max={} dead_wood_max={} minimum_fruit={} minimum_wood={}",
+            eprintln!("gather_quick: source stocks stand_fruit_max={} dead_wood_max={} carrion_max={} carrion_sum={} trip_margin={} carry_body_fraction={}",
                 flora.stands.iter().map(|s| s.fruit).fold(0.0, f64::max),
                 flora.ground.iter().map(|g| g.dead_wood).fold(0.0, f64::max),
-                knobs.gather.min_items * knobs.units.fruit, knobs.gather.min_items * knobs.units.wood);
+                flora.ground.iter().map(|g| g.carrion).fold(0.0, f64::max),
+                flora.ground.iter().map(|g| g.carrion).sum::<f64>(),
+                knobs.trip_margin, knobs.gather.carry_body_fraction);
             let cache = sim.fauna().ecs().resource::<colony::RouteCache>();
             for (id, _) in colony::colonists(sim.fauna()) {
                 let Some((_, job, _, needs)) = colony::colonist(sim.fauna(), id) else { continue };

@@ -654,15 +654,15 @@ fn split_and_merge_conserve_every_component_over_random_sequences() {
 }
 
 /// **A store never passes its capacity with inbound room reserved** (§2.2.3, §2.3.2): a store
-/// with room for one and a half items, two loose items of one item each, two idle colonists.
+/// with room for one and a half loads (organic units, FOOD-STAPLE), two loose loads of 2.0 each, two idle colonists.
 /// The assignment pass hands one haul out (its room reserved) and not the second; over the whole
 /// run, held + reserved never passes the capacity and the second item is never stored.
 #[test]
 fn reserved_inbound_room_keeps_a_store_within_its_capacity() {
     let (mut sim, ids) = colony_sim(32, &[(6, 6), (6, 8)], SettlementConfig::default(), ScheduleMode::Static);
-    let units = sim.fauna().config().settlement.units;
+    let m = colony::stock::Measure::Organic;
     let one = bio(BioFood::Wood, 2.0, 0.0, 0.0);
-    let item = one.items(&units);
+    let item = one.qty();
     let capacity = 1.5 * item;
     let store = colony::place_store(sim.fauna_mut(), ground(14, 7), VOXEL_M, capacity).unwrap();
     colony::place_item(sim.fauna_mut(), one.clone(), ground(8, 6)).unwrap();
@@ -673,12 +673,12 @@ fn reserved_inbound_room_keeps_a_store_within_its_capacity() {
     for t in 0..400 {
         let s = state(&sim);
         let st = s.stores.get(store).unwrap();
-        let committed = st.held_items(&units) + s.reservations.inbound(store, None);
+        let committed = st.held(m) + s.reservations.inbound(store, None, m);
         assert!(committed <= capacity + 1e-9, "tick {t}: held + reserved {committed} > capacity {capacity}");
         sim.step();
     }
     let st = state(&sim).stores.get(store).cloned().unwrap();
-    assert!(close(st.held_items(&units), item), "exactly the first item was stored ({} items)", st.held_items(&units));
+    assert!(close(st.held(m), item), "exactly the first item was stored ({} organic units)", st.held(m));
 }
 
 // ------------------------------------------------------------------ 5. reload

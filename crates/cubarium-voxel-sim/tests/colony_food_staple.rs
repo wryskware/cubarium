@@ -1,0 +1,180 @@
+//! FOOD-STAPLE (the implementer's focused checks; an independent test pass follows): meat is the
+//! colony's staple.
+//! - **Scavenging**: a carcass pool near a store gets a butcher designation without the player,
+//!   and its meat reaches the store; one beyond `scavenge_radius_m` gets none.
+//! - **Eating stored meat**: a hungry colonist eats a meat lot from the store into its gut's
+//!   carrion pool.
+//! - **The food order**: of a fruit lot and a meat lot it eats the one its gut gains most from
+//!   per organic unit (set explicitly here), ties in key order (fruit first).
+//!
+//! Tiny flat dry worlds, the day clock off, real colonists (`Sim::spawn_colonist`).
+
+use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
+use cubarium_voxel_colony::{self as colony, place_store, state, BioFood, DesignationKind, Dest, Job, JobKind, LotKey, Phase, Status, Stock};
+use cubarium_voxel_fauna::{BodySpec, Fauna, FaunaConfig, Food, Founder, Placed};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
+use cubarium_voxel_sim::edit::At;
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+const SUPPORT_Y: u32 = 2;
+const V: f64 = 0.25;
+const W: u32 = 64;
+const D: u32 = 12;
+
+fn flat_world() -> World {
+    let mut world = World::empty(VoxelConfig {
+        width: W,
+        height: 12,
+        depth: D,
+        voxel_m: V,
+        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        ..VoxelConfig::default()
+    });
+    for z in 0..D {
+        for x in 0..W {
+            for y in 1..=SUPPORT_Y {
+                world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Soil });
+            }
+        }
+    }
+    world
+}
+
+fn sim_with(config: FaunaConfig) -> Sim {
+    let mut flora = FloraConfig::default();
+    flora.carrion_decomposition = 0.0;
+    Sim::new(flat_world(), Flora::new(flora), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None)
+}
+
+fn ground(x: u32, z: u32) -> [f64; 3] {
+    [(f64::from(x) + 0.5) * V, f64::from(SUPPORT_Y + 1) * V, (f64::from(z) + 0.5) * V]
+}
+
+/// A grown frondgrazer killed at column `(x, 6)`: its carcass's site.
+fn carcass(sim: &mut Sim, x: u32) -> Site {
+    let id = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
+        Ok(Placed::Body { id, .. }) => id,
+        other => panic!("a grazer: {other:?}"),
+    };
+    let site = sim.fauna().view().animals.iter().find(|a| a.id == id).unwrap().site;
+    sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, id, 1.0, Founder::Colonist));
+    assert!(pool(sim, site) > 0.0, "fixture: the carcass pools carrion");
+    site
+}
+
+fn pool(sim: &Sim, site: Site) -> f64 {
+    sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion)
+}
+
+fn lot(sim: &Sim, store: u64, food: BioFood) -> f64 {
+    state(sim.fauna()).stores.get(store).and_then(|s| s.lot(LotKey::Bio(food))).map_or(0.0, |h| h.stock.qty())
+}
+
+fn butchers_at(sim: &Sim, site: Site) -> Vec<Status> {
+    state(sim.fauna()).designations.list.iter().filter(|d| d.kind == DesignationKind::Butcher { site }).map(|d| d.status).collect()
+}
+
+/// **A carcass pool near a store is butchered without the player; one beyond the radius is
+/// not.** The store at x 6, a grazer killed 1 m east of it (x 10) and one 4 m east (x 22), the
+/// radius 2 m. No designation is made by hand. The near pool gets one butcher designation (never
+/// two at once), meat reaches the store, and the far pool gets none and keeps its carrion.
+#[test]
+fn a_carcass_near_a_store_is_butchered_without_the_player() {
+    let mut config = FaunaConfig::default();
+    config.settlement.wood_meat.scavenge_radius_m = 2.0;
+    config.settlement.wood_meat.butcher_s = 1.0;
+    let mut sim = sim_with(config);
+    let near = carcass(&mut sim, 10);
+    let far = carcass(&mut sim, 22);
+    let far0 = pool(&sim, far);
+    let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 8 }, 0.0).expect("a colonist");
+    let store = place_store(sim.fauna_mut(), ground(6, 6), V, 1e6).expect("a store");
+    let mut stored_at = None;
+    for t in 0..2400 {
+        sim.step();
+        let live = butchers_at(&sim, near).into_iter().filter(|s| *s != Status::Done).count();
+        assert!(live <= 1, "tick {t}: at most one butcher designation open at the near pool ({live})");
+        assert!(butchers_at(&sim, far).is_empty(), "tick {t}: no designation beyond the radius");
+        if lot(&sim, store, BioFood::Meat) > 0.0 {
+            stored_at = Some(t);
+            break;
+        }
+    }
+    assert!(!butchers_at(&sim, near).is_empty(), "the near pool got a butcher designation");
+    assert!(stored_at.is_some(), "its meat reached the store: job {:?}", colony::colonist(sim.fauna(), colonist).map(|c| c.1));
+    assert_eq!(colony::ledger(sim.fauna()).granted_in.organic, 0.0, "nothing granted");
+    assert_eq!(pool(&sim, far), far0, "the far pool is untouched");
+}
+
+/// A colonist standing at a store at its feet that holds `lots`, stored by the colonist's own
+/// hauls (granted loads), then its eating latch on.
+fn hungry_at_store(config: FaunaConfig, lots: &[(BioFood, f64)]) -> (Sim, u64, u64) {
+    let mut sim = sim_with(config);
+    let me = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
+    let a = sim.fauna().view().animal(me).copied().unwrap();
+    let store = place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], V, 1e9).expect("a store");
+    for &(food, organic) in lots {
+        let sid = colony::give_carry(sim.fauna_mut(), me, Stock::bio(food, Taken { organic, mineral: 0.01 * organic, energy: 10.0 * organic })).unwrap();
+        sim.set_colonist_job(me, Job::haul(sid, Dest::Store(store)).at(Phase::Deliver, 0)).unwrap();
+        for _ in 0..4 {
+            sim.step();
+        }
+        assert!(lot(&sim, store, food) >= organic * (1.0 - 1e-12), "fixture: the {food:?} lot is stored");
+    }
+    sim.fauna_mut().body_mut(me).eating = true;
+    (sim, me, store)
+}
+
+fn carrion_pool(sim: &Sim, id: u64) -> f64 {
+    sim.fauna().view().animal(id).unwrap().stomach.pools[Food::Carrion.index()].organic
+}
+
+/// **A hungry colonist eats stored meat**: with only a meat lot in the store, it takes an eat job
+/// and the meat goes into its gut's carrion pool; the lot shrinks by what the colony booked eaten.
+#[test]
+fn a_hungry_colonist_eats_meat_from_the_store() {
+    let (mut sim, me, store) = hungry_at_store(FaunaConfig::default(), &[(BioFood::Meat, 50.0)]);
+    let before = carrion_pool(&sim, me);
+    let mut ate = false;
+    for _ in 0..40 {
+        sim.step();
+        ate |= colony::colonist(sim.fauna(), me).is_some_and(|c| c.1.kind == JobKind::Eat);
+        if colony::ledger(sim.fauna()).eaten_out.organic > 0.0 {
+            break;
+        }
+    }
+    let eaten = colony::ledger(sim.fauna()).eaten_out.organic;
+    assert!(ate && eaten > 0.0, "it ate from the store (eat job {ate}, eaten {eaten})");
+    assert!(carrion_pool(&sim, me) > before, "into its carrion pool");
+    assert!((lot(&sim, store, BioFood::Meat) - (50.0 - eaten)).abs() <= 1e-9, "the lot lost what was eaten");
+}
+
+/// What its first feed from a store of fruit and meat takes: the lots' losses.
+fn first_feed(config: FaunaConfig) -> (f64, f64) {
+    let (mut sim, _, store) = hungry_at_store(config, &[(BioFood::Fruit, 50.0), (BioFood::Meat, 50.0)]);
+    for _ in 0..40 {
+        sim.step();
+        if colony::ledger(sim.fauna()).eaten_out.organic > 0.0 {
+            break;
+        }
+    }
+    (50.0 - lot(&sim, store, BioFood::Fruit), 50.0 - lot(&sim, store, BioFood::Meat))
+}
+
+/// **The food order**: of fruit and meat it eats first the one its gut gains more from per
+/// organic unit; on a tie, fruit (key order).
+#[test]
+fn it_eats_first_the_food_its_gut_gains_most_from() {
+    let mut meaty = FaunaConfig::default();
+    let y = &mut meaty.founders[Founder::Colonist.index()].yield_by_food;
+    y[Food::Fruit.index()] = 0.3;
+    y[Food::Carrion.index()] = 0.6;
+    let (fruit, meat) = first_feed(meaty);
+    assert!(meat > 0.0 && fruit == 0.0, "meat yields more: meat first (fruit {fruit}, meat {meat})");
+    let mut tie = FaunaConfig::default();
+    let y = &mut tie.founders[Founder::Colonist.index()].yield_by_food;
+    y[Food::Fruit.index()] = 0.6;
+    y[Food::Carrion.index()] = 0.6;
+    let (fruit, meat) = first_feed(tie);
+    assert!(fruit > 0.0 && meat == 0.0, "a tie: fruit first (fruit {fruit}, meat {meat})");
+}

@@ -198,7 +198,8 @@ impl ColonyParam<'_, '_> {
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
         let work = !self.state.items.0.is_empty()
             || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open)
-            || jobs::eat::needs_work(&self.state);
+            || jobs::eat::needs_work(&self.state)
+            || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick);
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -214,7 +215,10 @@ impl ColonyParam<'_, '_> {
             cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
         };
         let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, ring_m, horizon };
-        // 3. The assignment pass.
+        // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
+        // designations), then the assignment pass.
+        let people = seats.iter().find_map(|s| s.body.founder);
+        crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
         pass.assigned = assigned.jobs;
         // 4. Goals prepared, then the plans.

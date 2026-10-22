@@ -15,13 +15,14 @@
 //! 1. **`SeekingFood`**: travel to the store along the route, holding the body's actions with
 //!    `feed` at 0, so it never also bites wild food (one budget). The latch off, or the store
 //!    empty of food, ends the job.
-//! 2. Within reach it asks for a **`Feed`** of the store's first lot a gut takes (key order) and
-//!    turns to **`Await`**. The Commit feeds at most the stomach's room
+//! 2. Within reach it asks for a **`Feed`** of the store's lot its gut gains most from per
+//!    organic unit ([`edible_for`]: its lineage's `yield_by_food`, a meal's lots weighted by their
+//!    organic matter; ties in key order, fruit before meat) and turns to **`Await`**. The Commit feeds at most the stomach's room
 //!    (`fauna::step::swallow_bounded`), and the rest stays stored.
 //! 3. **`Await`** the receipt (read once). Committed with the latch still on and food left: one
 //!    more `Feed` (at most [`MAX_FEEDS`] a visit). Else done.
 
-use cubarium_voxel_fauna::{Actions, Animal, Founder, RouteGraph, SettlementConfig, TICK_HZ};
+use cubarium_voxel_fauna::{Actions, Animal, FaunaConfig, Founder, RouteGraph, SettlementConfig, TICK_HZ};
 use rustc_hash::FxHashMap;
 
 use crate::boundary::{Ctx, Frozen, Out, Seat};
@@ -66,6 +67,36 @@ fn edible_stock(s: &Stock) -> bool {
 /// The store's first lot (key order) a gut takes.
 pub fn edible(store: &Store) -> Option<LotKey> {
     store.lots.iter().find(|h| edible_stock(&h.stock)).map(|h| h.stock.key())
+}
+
+/// What body `a`'s gut gains per organic unit of `s`: its lineage's yield of the food, a meal's
+/// lots weighted by their organic matter (FOOD-STAPLE).
+fn gain(s: &Stock, a: &Animal, config: &FaunaConfig) -> f64 {
+    let Some(f) = a.founder else { return 0.0 };
+    let y = &config.founder(f).yield_by_food;
+    let of = |food: crate::stock::BioFood| food.gut().map_or(0.0, |g| y[g.index()]);
+    match s {
+        Stock::Bio { food, .. } => of(*food),
+        Stock::Meal { parts, .. } => {
+            let total: f64 = parts.iter().filter(|l| l.food.gut().is_some()).map(|l| l.amount.organic.max(0.0)).sum();
+            if total > 0.0 { parts.iter().map(|l| of(l.food) * l.amount.organic.max(0.0)).sum::<f64>() / total } else { 0.0 }
+        }
+        _ => 0.0,
+    }
+}
+
+/// **The store's lot body `a` eats** (FOOD-STAPLE): of the lots a gut takes, the one its gut
+/// gains most from per organic unit ([`gain`]); ties in key order (fruit, meat, meals). The
+/// colonist's gut takes fruit and meat at one yield, so today that is fruit while there is any.
+pub fn edible_for(store: &Store, a: &Animal, config: &FaunaConfig) -> Option<LotKey> {
+    let mut best: Option<(f64, LotKey)> = None;
+    for h in store.lots.iter().filter(|h| edible_stock(&h.stock)) {
+        let g = gain(&h.stock, a, config);
+        if best.is_none_or(|(b, _)| g > b) {
+            best = Some((g, h.stock.key()));
+        }
+    }
+    best.map(|(_, k)| k)
 }
 
 /// Whether an idle colonist may have a need the colony answers: a store holds food, or a
@@ -143,7 +174,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 out.push(Out::Done);
                 return;
             };
-            let Some(key) = edible(store).filter(|_| hungry(body)) else {
+            let Some(key) = edible_for(store, body, f.config).filter(|_| hungry(body)) else {
                 out.push(Out::Done);
                 return;
             };
@@ -178,7 +209,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 Some(r) => {
                     out.push(Out::Consume(op));
                     let again = match (r.outcome, store) {
-                        (Outcome::Committed(_), Some(s)) if hungry(body) && job.count < MAX_FEEDS => edible(s).map(|k| (s.id, k)),
+                        (Outcome::Committed(_), Some(s)) if hungry(body) && job.count < MAX_FEEDS => edible_for(s, body, f.config).map(|k| (s.id, k)),
                         _ => None,
                     };
                     match again {

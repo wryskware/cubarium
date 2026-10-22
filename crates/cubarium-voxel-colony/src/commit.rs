@@ -48,6 +48,11 @@ pub trait CommitBodies {
     fn at(&self, id: u64) -> Option<[f64; 3]>;
     /// Feed body `id` from colony stock (zero outside the lane).
     fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken;
+    /// Body `id`'s body, organic units (FOOD-STAPLE: a gatherer's load is a share of it); `None`
+    /// outside the lane, which is where every take commits.
+    fn body_organic(&self, _id: u64) -> Option<f64> {
+        None
+    }
     /// Whether a body's disc and height are in cell `c` (the flush's occupancy check; never
     /// inside the lane, which carries no terrain op).
     fn occupied(&self, _c: Cell, _v: f64, _ring_m: f64, _to: Material) -> bool {
@@ -62,6 +67,10 @@ impl CommitBodies for ColonyLane<'_, '_> {
 
     fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken {
         ColonyLane::feed(self, id, food, amount)
+    }
+
+    fn body_organic(&self, id: u64) -> Option<f64> {
+        self.body(id).map(|a| a.body)
     }
 }
 
@@ -323,9 +332,8 @@ fn store_in(cx: &mut CommitCx<'_>, op: &mut Op, store: u64) -> Outcome {
         return Outcome::Rejected(Reject::OutOfReach);
     }
     let Some(held) = op.stock.as_ref() else { return Outcome::Rejected(Reject::WrongStock) };
-    let units = cx.knobs().units;
-    let items = held.stock.items(&units);
-    let room = crate::assign::store_room(cx.state, store, op.colonist, &units);
+    let items = held.stock.qty();
+    let room = crate::assign::store_room(cx.state, store, op.colonist, held.stock.measure());
     if items > room + 1e-9 {
         return Outcome::Rejected(Reject::NoRoom);
     }

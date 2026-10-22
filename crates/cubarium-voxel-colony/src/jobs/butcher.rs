@@ -19,6 +19,13 @@
 //! The job ends after each load; the designation, open again, is taken by whoever is nearest
 //! (often the same colonist) until the pool is spent, when the Commit marks it done.
 //!
+//! **Scavenging** (FOOD-STAPLE, [`scavenge`]): meat is the colony's staple, so a carcass pool
+//! — any death's, not only a colonist's kill — near a store gets a butcher designation without
+//! the player. The colony sees it: a pool within `wood_meat.scavenge_radius_m` of a store on the
+//! pool's walking component (what the store's people would see), when one cut of it pays the
+//! trip from that store and back (`crate::trip`, the grown colonist's body) and no butcher
+//! designation is open or claimed there. The pack still eats first, in the act.
+//!
 //! **The hunt's hand-off** goes through the same op (`jobs::hunt`): a `Butcher` op from a
 //! colonist that holds a claimed hunt designation cuts nothing; it closes the hunt and opens a
 //! butcher designation on the carcass's site (when its pool holds carrion and none is open
@@ -33,7 +40,7 @@ use crate::designate::{Designation, DesignationKind, Status};
 use crate::jobs::{Dest, Phase};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, GoalKey, Travel};
-use crate::stock::{BioFood, Held, LotKey, Stock};
+use crate::stock::{BioFood, Held, LotKey, Measure, Stock};
 use crate::ColonyState;
 
 /// Whether this job plans and commits.
@@ -73,15 +80,14 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
     }
 }
 
-/// The nearest store (horizontal, wrapped; ties by id) with room for `items` item units for
-/// colonist `by`, from `at`.
-pub(crate) fn store_with_room(f: &Frozen<'_>, at: [f64; 3], items: f64, by: u64) -> Option<u64> {
-    let units = &f.knobs.units;
+/// The nearest store (horizontal, wrapped; ties by id) with room for `items` of measure `m`
+/// (FOOD-STAPLE: the stock's own unit) for colonist `by`, from `at`.
+pub(crate) fn store_with_room(f: &Frozen<'_>, at: [f64; 3], items: f64, m: Measure, by: u64) -> Option<u64> {
     f.state
         .stores
         .0
         .iter()
-        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), units) + 1e-12 >= items)
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .map(|s| {
             let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
             (dx.hypot(dz), s.id)
@@ -91,17 +97,16 @@ pub(crate) fn store_with_room(f: &Frozen<'_>, at: [f64; 3], items: f64, by: u64)
 }
 
 /// **COLONY-REACH-GATES: the nearest store reachable on walking component `comp`** of lineage
-/// `founder`'s epoch graph (horizontal, wrapped, from `at`; ties by id) with room for `items`
-/// item units for colonist `by`: a store whose approach face ([`crate::route::approach`]) is a
+/// `founder`'s epoch graph (horizontal, wrapped, from `at`; ties by id) with room for `items` of
+/// measure `m` for colonist `by`: a store whose approach face ([`crate::route::approach`]) is a
 /// node of that component. `None` with no epoch, or none such.
-pub(crate) fn store_on(f: &Frozen<'_>, founder: Founder, comp: ComponentId, at: [f64; 3], items: f64, by: u64) -> Option<u64> {
+pub(crate) fn store_on(f: &Frozen<'_>, founder: Founder, comp: ComponentId, at: [f64; 3], items: f64, m: Measure, by: u64) -> Option<u64> {
     let epoch = f.routes.epoch(founder)?;
-    let units = &f.knobs.units;
     f.state
         .stores
         .0
         .iter()
-        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), units) + 1e-12 >= items)
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .filter(|s| {
             let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
             crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|site| epoch.graph.component_of(site)) == Some(comp)
@@ -131,11 +136,11 @@ pub(crate) fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Ou
         out.push(Out::Done);
         return;
     };
-    let items = held.stock.items(&f.knobs.units);
+    let (items, m) = (held.stock.qty(), held.stock.measure());
     let at = [body.pose.x, body.pose.y_m, body.pose.z];
     let store = match component_of_body(f, body) {
-        Some((founder, comp)) => store_on(f, founder, comp, at, items, me.id),
-        None => store_with_room(f, at, items, me.id),
+        Some((founder, comp)) => store_on(f, founder, comp, at, items, m, me.id),
+        None => store_with_room(f, at, items, m, me.id),
     };
     match store {
         Some(store) => {
@@ -372,6 +377,89 @@ pub(crate) fn push(state: &mut ColonyState, kind: DesignationKind, tick: u64) ->
         reasons: [0; crate::Blocked::ALL.len()],
     });
     id
+}
+
+/// Whether the scavenge pass looks this tick: a radius, a store, and its period's tick.
+pub(crate) fn scavenge_due(knobs: &SettlementConfig, state: &ColonyState, tick: u64) -> bool {
+    let wm = &knobs.wood_meat;
+    let period = SettlementConfig::ticks(wm.scavenge_period_s, TICK_HZ).max(1);
+    wm.scavenge_radius_m > 0.0 && !state.stores.0.is_empty() && tick % period == 0
+}
+
+/// **The scavenge pass** (module note; serial, before the assignment pass, on its period): open
+/// butcher designations on spent pools are closed (`TargetGone`: the pool decayed or was eaten),
+/// then each carcass pool near a store on its ground with no butcher designation open or
+/// claimed, whose one cut pays (`min(pool, meat_load)` for the walk there and back from its
+/// nearest such store and `butcher_s` of work), gets one. Reads the plants as the boundary finds
+/// them (wildlife has not eaten this tick yet; the cut at Commit takes what is left).
+///
+/// `founder` is the colony's people's lineage (the colonists', the boundary's first seat's): its
+/// walking graph says which ground a store stands on, its grown body judges the cut.
+pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, routes: &crate::route::RouteCache, founder: Option<Founder>) -> u32 {
+    if !scavenge_due(f.knobs, state, f.tick) {
+        return 0;
+    }
+    let Some(founder) = founder else { return 0 };
+    let Some(epoch) = routes.epoch(founder) else { return 0 };
+    let graph = &epoch.graph;
+    let view = f.flora.view();
+    let pool = |site: Site| view.ground_at(site).map_or(0.0, |g| g.carrion);
+    for d in state.designations.list.iter_mut() {
+        if let DesignationKind::Butcher { site } = d.kind
+            && d.status == Status::Open
+            && pool(site) <= SPENT
+        {
+            d.target_gone();
+        }
+    }
+    let wm = f.knobs.wood_meat;
+    let reach = f.knobs.reach_m;
+    let dist = |a: [f64; 3], b: [f64; 3]| {
+        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.ring_m);
+        dx.hypot(dz)
+    };
+    let stores: Vec<([f64; 3], ComponentId)> = state
+        .stores
+        .0
+        .iter()
+        .filter_map(|s| {
+            let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: reach };
+            Some((s.at, graph.component_of(crate::route::approach(graph, &goal, f.ring_m)?)?))
+        })
+        .collect();
+    if stores.is_empty() {
+        return 0;
+    }
+    let busy: Vec<Site> = state
+        .designations
+        .list
+        .iter()
+        .filter(|d| d.status != Status::Done)
+        .filter_map(|d| match d.kind {
+            DesignationKind::Butcher { site } => Some(site),
+            _ => None,
+        })
+        .collect();
+    let carrier = crate::trip::Carrier::adult(f.config, f.knobs, founder);
+    let mut new: Vec<Site> = Vec::new();
+    for g in view.ground.iter().filter(|g| g.carrion > SPENT) {
+        let at = site_at(g.site, f.voxel_m);
+        if !stores.iter().any(|(p, _)| dist(*p, at) <= wm.scavenge_radius_m) || busy.contains(&g.site) {
+            continue;
+        }
+        let goal = Goal { key: GoalKey::Site(g.site), at, reach_m: reach };
+        let Some(comp) = crate::route::approach(graph, &goal, f.ring_m).and_then(|s| graph.component_of(s)) else { continue };
+        let Some(d) = stores.iter().filter(|(_, c)| *c == comp).map(|(p, _)| dist(*p, at)).filter(|d| *d <= wm.scavenge_radius_m).min_by(f64::total_cmp) else {
+            continue;
+        };
+        if carrier.pays(BioFood::Meat, g.carrion.min(wm.meat_load), 2.0 * d, wm.butcher_s, f.knobs.trip_margin) {
+            new.push(g.site);
+        }
+    }
+    for &site in &new {
+        push(state, DesignationKind::Butcher { site }, f.tick);
+    }
+    new.len() as u32
 }
 
 /// **Dev op: designate the carrion pool on `site` for butchering** (tests, the quick; the

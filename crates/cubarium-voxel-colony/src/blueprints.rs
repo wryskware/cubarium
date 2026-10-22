@@ -10,7 +10,7 @@
 //!   interim stone). Cells already solid where the template falls (a slope, a bank) are left
 //!   out: the ground is that part of the wall.
 //! - **The store** and **the workbench**: a footprint and, for the store, a capacity
-//!   (`store_items`). They build no cell (their look is MARKS' interim box), so a placed one is
+//!   (`store_organic`, `store_cells`, `store_m3`). They build no cell (their look is MARKS' interim box), so a placed one is
 //!   complete at once and a store takes lots from then on.
 //!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
@@ -131,7 +131,7 @@ pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &Voxel
 pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
     crate::install(fauna).map_err(|e| format!("{e:#}"))?;
     let crews = fauna.config().settlement.dig.crews.max(1);
-    let capacity = fauna.config().settlement.store_items;
+    let knobs = fauna.config().settlement;
     let tick = fauna.tick();
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     if bp.cells.windows(2).any(|w| w[0].cell == w[1].cell) {
@@ -143,7 +143,7 @@ pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
     if bp.kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
-        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity, lots: Vec::new() });
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity: knobs.store_organic, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
     state.buildings.0.push(b);
     if !complete {

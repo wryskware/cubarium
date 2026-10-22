@@ -10,6 +10,12 @@
 //! Every value here is an **interim engineering default** (the plan's §8 questions are Wrysk's):
 //! the flush caps aim at the roadmap's ≤ ~100 ms edit hitch at most once a second (§2.1.4), the
 //! display units are a readable size for the UI, nothing more.
+//!
+//! **FOOD-STAPLE (2026-10-22): nothing the sim decides reads the display units.** A load is a
+//! share of the carrier's body, work is paced per organic unit, a store's capacity is in each
+//! stock's own unit (organic units, cells, m³), and a trip is worth the walk by its net return in
+//! the colonist's own physiology ([`SettlementConfig::trip_margin`];
+//! `design/7_Research/colonist-food-2026-10-21/budget.md` §5).
 
 use serde::{Deserialize, Serialize};
 
@@ -47,11 +53,23 @@ pub struct SettlementConfig {
     pub reach_m: f64,
     /// Route steps ahead a travelling colonist steers at (`RouteGraph::pursue`).
     pub pursue_steps: u32,
-    /// A dev-placed store's capacity, item units ([`SettlementConfig::units`]).
-    pub store_items: f64,
+    /// A store's capacity for organic stock (fruit, wood, meat, meals), organic units.
+    /// FOOD-STAPLE: 500, about one grown frondgrazer's carcass (~450) or five hours of six
+    /// colonists' raw food (~16 an hour each, the budget's §2).
+    pub store_organic: f64,
+    /// A store's capacity for stone and spoil, cells (today's 40 items of 8 cells: unchanged).
+    pub store_cells: f64,
+    /// A store's capacity for water, m³ (today's 40 items of 0.01 m³: unchanged).
+    pub store_m3: f64,
+    /// **The trip's margin** (FOOD-STAPLE, budget §5): a trip for food or wood is worth the walk
+    /// while `yield × take ≥ trip_margin × (maintenance + motor) × body × (walk / cruise + work)`,
+    /// in the colonist's own physiology. Dimensionless. 2: the trip pays its own upkeep and as
+    /// much again, for the hours the colonist does not work (it sleeps half the day; budget §2's
+    /// planning mean is half its walking cost).
+    pub trip_margin: f64,
     /// **Display units**: how much stock one item is, per item kind, in the stock's own unit
     /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
-    /// The UI shows item units; the sim never does arithmetic in them except store capacity.
+    /// Only the UI's counts read them (FOOD-STAPLE): no load, work time, capacity or gate does.
     pub units: ItemUnits,
     /// J-GATHER: the gather job's numbers ([`GatherKnobs`]).
     pub gather: GatherKnobs,
@@ -104,7 +122,10 @@ impl Default for SettlementConfig {
             yield_hold_s: 60.0,
             reach_m: 0.5,
             pursue_steps: 8,
-            store_items: 40.0,
+            store_organic: 500.0,
+            store_cells: 320.0,
+            store_m3: 0.4,
+            trip_margin: 2.0,
             units: ItemUnits::default(),
             gather: GatherKnobs::default(),
             sleep: SleepKnobs::default(),
@@ -127,24 +148,29 @@ impl SettlementConfig {
 }
 
 /// **The gather job's numbers** (J-GATHER, colony P1 §3 wave 2: fruit from designated stands and
-/// vine faces, and dead wood). Interim engineering values, untuned: a picker's pace of a fruit
-/// portion in ten seconds and a log of dead wood in twenty, a load of four items.
+/// vine faces, and dead wood). FOOD-STAPLE: every one physiological, none in display units.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GatherKnobs {
-    /// Work seconds per fruit item ([`ItemUnits::fruit`]) picked, off a stand or a vine face.
-    pub fruit_work_s: f64,
-    /// Work seconds per wood item ([`ItemUnits::wood`]) of dead wood gathered off the ground.
-    pub wood_work_s: f64,
-    /// Item units a gatherer carries before it takes its load to a store.
-    pub carry_items: f64,
-    /// A designated face is worth the walk only while it holds at least this many item units.
-    pub min_items: f64,
+    /// Work seconds per organic unit of fruit picked, off a stand or a vine face. 20: the old
+    /// pace (10 s a 0.5-unit portion), so a picker is no faster or slower than before.
+    pub fruit_s_per_org: f64,
+    /// Work seconds per organic unit of dead wood gathered off the ground. 10: the old pace
+    /// (20 s a 2-unit log).
+    pub wood_s_per_org: f64,
+    /// A gatherer's load, organic units, as a share of its own body's organic units. 0.2: a
+    /// person carries about a fifth of their mass all day (a 13 kg colonist's 2.6 kg; 58.5 of
+    /// its 292.5).
+    pub carry_body_fraction: f64,
+    /// What a unit of dead wood is worth on the trip's scale, per organic unit, where food counts
+    /// at its eater's yield (`yield_by_food`). 1: its whole organic matter (no gut takes a share;
+    /// the colony burns or builds with all of it).
+    pub wood_yield: f64,
 }
 
 impl Default for GatherKnobs {
     fn default() -> GatherKnobs {
-        GatherKnobs { fruit_work_s: 10.0, wood_work_s: 20.0, carry_items: 4.0, min_items: 0.25 }
+        GatherKnobs { fruit_s_per_org: 20.0, wood_s_per_org: 10.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
     }
 }
 

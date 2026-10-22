@@ -9,7 +9,7 @@
 //!
 //! What a cell costs in stock is the blueprint's (J-DIG-BUILD's templates, `blueprints.rs`):
 //! a wall cell's stock is a knob Wrysk's §8 Q3 sets. Stores hold lots by [`LotKey`], with a
-//! capacity in item units and room reserved for inbound hauls. Their looks are interim.
+//! capacity in each stock's own unit (FOOD-STAPLE) and room reserved for inbound hauls. Their looks are interim.
 
 use bevy_ecs::prelude::Resource;
 use cubarium_voxel::Material;
@@ -119,7 +119,8 @@ impl Buildings {
     }
 }
 
-/// **A store**: lots by key, a capacity in item units, room reserved for inbound hauls.
+/// **A store**: lots by key, a capacity in each stock's own unit (FOOD-STAPLE: organic units,
+/// cells, m³; [`crate::stock::Measure`]), room reserved for inbound hauls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Store {
     pub id: u64,
@@ -128,8 +129,12 @@ pub struct Store {
     pub building: u64,
     /// Where it is taken from and put into, metres (its building's origin).
     pub at: [f64; 3],
-    /// Its capacity, item units.
+    /// Its capacity for organic stock (bio, meals), organic units.
     pub capacity: f64,
+    /// Its capacity for stone and spoil, cells.
+    pub capacity_cells: f64,
+    /// Its capacity for water, m³.
+    pub capacity_m3: f64,
     /// Its lots, one per key, in key order.
     pub lots: Vec<Held>,
 }
@@ -140,9 +145,23 @@ impl Store {
         self.lots.binary_search_by_key(&key, |h| h.stock.key()).ok().map(|k| &self.lots[k])
     }
 
-    /// Item units held ([`crate::stock::Stock::items`]).
+    /// Item units held ([`crate::stock::Stock::items`]): the UI's count only.
     pub fn held_items(&self, units: &cubarium_voxel_fauna::ItemUnits) -> f64 {
         self.lots.iter().map(|h| h.stock.items(units)).sum()
+    }
+
+    /// Its capacity in `m`.
+    pub fn capacity_of(&self, m: crate::stock::Measure) -> f64 {
+        match m {
+            crate::stock::Measure::Organic => self.capacity,
+            crate::stock::Measure::Cells => self.capacity_cells,
+            crate::stock::Measure::M3 => self.capacity_m3,
+        }
+    }
+
+    /// What it holds in `m` ([`crate::stock::Stock::qty`] of its lots counted in it).
+    pub fn held(&self, m: crate::stock::Measure) -> f64 {
+        self.lots.iter().filter(|h| h.stock.measure() == m).map(|h| h.stock.qty()).sum()
     }
 }
 

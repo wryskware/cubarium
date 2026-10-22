@@ -69,6 +69,8 @@ fn config() -> FaunaConfig {
     s.dig.crews = 1;
     s.dig.wall = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
     s.dig.door = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
+    // FOOD-STAPLE: no scavenging; the carrion on a dug face is a dig fixture, not food.
+    s.wood_meat.scavenge_radius_m = 0.0;
     c
 }
 

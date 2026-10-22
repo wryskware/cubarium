@@ -37,7 +37,7 @@ fn flat_world(w: u32, d: u32) -> World {
 #[test]
 fn a_gatherer_takes_dead_wood_to_the_store_and_the_books_close() {
     let mut config = FaunaConfig::default();
-    config.settlement.gather.wood_work_s = 0.2;
+    config.settlement.gather.wood_s_per_org = 0.2;
     let mut sim = Sim::new(flat_world(32, 12), Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     let log = Site { x: 10, y: SUPPORT_Y, z: 6 };
     let wood = 3.0;
