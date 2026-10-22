@@ -62,6 +62,7 @@ pub mod project;
 pub mod rig;
 pub mod save;
 pub mod sleep;
+pub mod sparse;
 pub mod stand;
 pub mod textures;
 pub mod tufts;

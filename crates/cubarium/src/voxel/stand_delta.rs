@@ -363,9 +363,9 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
-            s.grid[i as usize] = Part::None;
+            s.grid.set(i as usize, Part::None);
             if !s.owner.is_empty() {
-                s.owner[i as usize] = 0;
+                s.owner.set(i as usize, 0);
             }
         }
         inc.dirty.extend(s.stamped.drain(..));
@@ -824,9 +824,9 @@ fn resolve(s: &mut Stands) {
         }
         let i = cell as usize;
         let (part, owner) = best.map_or((Part::None, 0), |(_, p, o)| (p, o));
-        s.grid[i] = part;
+        s.grid.set(i, part);
         if !s.owner.is_empty() {
-            s.owner[i] = owner;
+            s.owner.set(i, owner);
         }
         match (part != Part::None, inc.stamp_pos.get(&cell).copied()) {
             (true, None) => {
