@@ -1969,6 +1969,49 @@ pub fn apply_upload(
     }
 }
 
+/// UPLOAD-RING-2: a frame that carried `displaced` (its bytes in `from`, as its pack wrote
+/// them) was dropped while a newer pack waits (`waiting`, its bytes in `voxels`): the
+/// waiting pack takes the dropped frame's bricks it does not carry itself, so the next frame
+/// leaves nothing of the dropped one missing.
+///
+/// The dropped frame's copy of a brick the waiting pack lacks is the newest: the waiting pack
+/// carries every brick owed when it was packed, and every brick changed since the dropped
+/// frame took its pack was owed again ([`BrickOwed::taken`], marks only come with a pack). A
+/// brick both carry goes up from the waiting pack's newer copy. A dropped whole volume makes
+/// the waiting pack whole: `from` (taken) with the waiting bricks over it.
+pub fn carry_displaced(
+    from: &mut Vec<VoxelTexel>,
+    displaced: &Carried,
+    voxels: &mut Vec<VoxelTexel>,
+    waiting: &mut Carried,
+    width: u32,
+    height: u32,
+    depth: u32,
+) {
+    if waiting.full {
+        return;
+    }
+    if displaced.full {
+        let n = width as usize * height as usize * depth as usize;
+        let mut whole = std::mem::take(from);
+        debug_assert!(whole.len() >= n, "a dropped whole frame's store holds the volume");
+        whole.truncate(n);
+        apply_upload(voxels, waiting, width, height, depth, &mut whole);
+        *voxels = whole;
+        waiting.full = true;
+        waiting.bricks.clear();
+        return;
+    }
+    let mut have = waiting.bricks.clone();
+    have.sort_unstable();
+    for (k, &b) in displaced.bricks.iter().enumerate() {
+        if have.binary_search(&b).is_err() {
+            voxels.extend_from_slice(&from[k * BRICK_TEXELS..(k + 1) * BRICK_TEXELS]);
+            waiting.bricks.push(b);
+        }
+    }
+}
+
 /// Size a staging buffer's `voxels` for a whole volume of `n` texels and say so in `carried`,
 /// for a pack that writes every texel itself (texture order, [`VoxelStaging::index`]).
 pub fn whole_volume<'v>(voxels: &'v mut Vec<VoxelTexel>, n: usize, carried: &mut Carried) -> &'v mut [VoxelTexel] {
@@ -2084,14 +2127,24 @@ impl StagingRing {
 
     /// The newest recorded frame will never be submitted — a fresher one displaced it.
     /// Its buffer is free again and the upload it carried is owed again: it goes up as
-    /// the waiting pack, unless a newer pack already waits. That one stays, and the
-    /// displaced frame's bricks, given back to [`BrickOwed`], go up with the pack after.
+    /// the waiting pack, unless a newer pack already waits. That one stays and takes the
+    /// displaced frame's bricks into its own upload ([`carry_displaced`], the caller's part).
     pub fn discard(&mut self) -> Option<Recorded> {
         let frame = self.recorded.pop_back()?;
         if frame.staging.is_some() && self.packed.is_none() {
             self.packed = frame.staging;
         }
         Some(frame)
+    }
+
+    /// The buffer of the pack waiting for a frame, if one waits.
+    pub fn waiting(&self) -> Option<usize> {
+        self.packed
+    }
+
+    /// Whether a recorded frame that has not retired uploads buffer `i`.
+    pub fn read_by_frame(&self, i: usize) -> bool {
+        self.recorded.iter().any(|f| f.staging == Some(i))
     }
 
     /// How many frames are recorded and not yet retired.
@@ -2758,6 +2811,57 @@ pub(crate) mod tests {
                     "A's brick 1 is still owed; 2 and 3 went up with B"
                 );
             }
+        }
+    }
+
+    /// UPLOAD-RING-2: a frame dropped behind a newer pack. The waiting pack's upload, applied
+    /// to the image the dropped frame never reached, gives the newest master: the dropped
+    /// frame's bricks the newer pack lacks come along, a brick both carry is the newer one's,
+    /// and a dropped whole volume makes the upload whole.
+    #[test]
+    fn a_waiting_pack_takes_a_dropped_frames_bricks() {
+        let (w, h, d) = (20, 12, 10); // partial far bricks in every axis
+        let n = (w * h * d) as usize;
+        let texel = |s: u8, i: usize| VoxelTexel([s, i as u8, (i >> 8) as u8, 1]);
+        for first_full in [false, true] {
+            let old: Vec<VoxelTexel> = (0..n).map(|i| texel(0, i)).collect();
+            let mut owed = BrickOwed::new(w, h, d);
+            if !first_full {
+                let mut c = Carried::default();
+                write_upload(&old, w, h, d, &owed, &mut Vec::new(), &mut c);
+                owed.taken(&c);
+            }
+            let (bw, bh, _) = brick_dims(w, h, d);
+            let mut master = old.clone();
+            let change = |master: &mut Vec<VoxelTexel>, owed: &mut BrickOwed, b: u32, s: u8| {
+                for (i, t) in master.iter_mut().enumerate() {
+                    let (x, y, z) = (i as u32 % w, i as u32 / w % h, i as u32 / (w * h));
+                    if brick_of(w, h, x, y, z) == b {
+                        *t = texel(s, i);
+                    }
+                }
+                owed.mark(b);
+            };
+            // Pack A (bricks 0, 3 and the far corner), recorded; then pack B (3 again and 5).
+            let far = bw * bh * 2 - 1;
+            for b in [0, 3, far] {
+                change(&mut master, &mut owed, b, 1);
+            }
+            let (mut a_vox, mut a) = (Vec::new(), Carried::default());
+            write_upload(&master, w, h, d, &owed, &mut a_vox, &mut a);
+            assert_eq!(a.full, first_full);
+            owed.taken(&a);
+            for b in [3, 5] {
+                change(&mut master, &mut owed, b, 2);
+            }
+            let (mut b_vox, mut b) = (Vec::new(), Carried::default());
+            write_upload(&master, w, h, d, &owed, &mut b_vox, &mut b);
+            assert!(!b.full);
+            carry_displaced(&mut a_vox, &a, &mut b_vox, &mut b, w, h, d);
+            assert_eq!(b.full, first_full, "a dropped whole volume makes the waiting upload whole");
+            let mut image = old.clone();
+            apply_upload(&b_vox, &b, w, h, d, &mut image);
+            assert!(image == master, "first_full {first_full}: the next frame leaves the newest master");
         }
     }
 

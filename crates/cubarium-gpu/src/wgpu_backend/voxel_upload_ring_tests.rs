@@ -117,12 +117,17 @@ fn the_voxel_image_holds_the_newest_pack_through_spills_overwrites_discards_and_
             return;
         }
     };
-    // 192 x 64 x 224: its whole volume (11 MiB of copy rows) and roof are more than a slot.
-    let p = params(192, 64, 224);
+    // 192 x 64 x 448: its whole volume (21 MiB of copy rows) is more than a slot (about
+    // 14 MiB here, most of it the fixed figure and plant geometry room).
+    let p = params(192, 64, 448);
     let mut r = VoxelRenderer::new(&gpu, p, &VoxelTextures::empty(p.s, p.rise)).expect("a renderer");
     let mut target = Headless::new(&gpu, &r).expect("a headless target");
     let whole_bytes = upload::texture_bytes(extent((p.width, p.height, p.depth)), 4);
-    assert!(whole_bytes > r.upload_slot_bytes(), "the test world must outgrow a slot");
+    assert!(
+        whole_bytes > r.upload_slot_bytes(),
+        "the test world must outgrow a slot ({whole_bytes} bytes, a slot {})",
+        r.upload_slot_bytes()
+    );
     let n = p.voxel_count();
     let bricks = brick_dims(p.width, p.height, p.depth);
     let last = bricks.0 * bricks.1 * bricks.2 - 1;

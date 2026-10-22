@@ -42,8 +42,13 @@ struct Plane {
 /// and sky planes are whole: they are the slow planes' copy ([`SlowPlanes`], keyed as one
 /// buffer), written only where their keys move, and what a displaced frame's planes go up
 /// from again.
+///
+/// `held` (UPLOAD-RING-2) is the pack a recorded, unretired frame carries once a newer pack
+/// took `voxels` (swapped, not copied): if that frame is dropped, its bricks join the waiting
+/// pack ([`carry_displaced`]); once it retires its bytes go.
 struct Staging {
     voxels: Vec<VoxelTexel>,
+    held: Vec<VoxelTexel>,
     roof: Vec<u8>,
     styles: Vec<VoxelStyle>,
     glyphs: Vec<u8>,
@@ -91,6 +96,10 @@ pub struct VoxelRenderer {
     staging: Staging,
     /// The ring buffer whose pack left a whole volume in `staging.voxels`, while it does.
     staging_whole: Option<usize>,
+    /// UPLOAD-RING-2: the ring buffer whose pack `staging.voxels` holds, and the one whose
+    /// pack `staging.held` holds while a recorded frame still carries it.
+    store_of: Option<usize>,
+    held_of: Option<usize>,
     ring: StagingRing,
     slow: SlowPlanes,
     owed: BrickOwed,
@@ -456,6 +465,10 @@ impl VoxelRenderer {
                 self.staging.voxels = Vec::new();
                 self.staging_whole = None;
             }
+            // Nothing can drop this frame any more: the pack it carried need not be held.
+            if frame.staging.is_some() && frame.staging == self.held_of {
+                self.release_held();
+            }
             self.uploads.retire();
             self.figures.retired(frame.slot);
             if self.plant_recorded[frame.slot] {
@@ -506,8 +519,24 @@ impl VoxelRenderer {
             self.dirty = true;
             // Its slow planes never reached the images either, nor its bricks.
             self.slow.forget_images();
-            self.owed
-                .returned(&self.carried[frame.staging.expect("checked above")]);
+            let i = frame.staging.expect("checked above");
+            self.owed.returned(&self.carried[i]);
+            // A newer pack waits (the dropped frame's pack is held, not in the store): the
+            // next frame carries the dropped frame's bricks too, from the pack that wrote them.
+            if self.held_of == Some(i) {
+                if let Some(j) = self.ring.waiting() {
+                    let p = self.params;
+                    let (held, carried) = (&mut self.staging.held, &mut self.carried);
+                    let displaced = carried[i].clone();
+                    carry_displaced(held, &displaced, &mut self.staging.voxels, &mut carried[j], p.width, p.height, p.depth);
+                    if self.carried[j].full {
+                        self.staging_whole = Some(j);
+                    }
+                    let (copy, boxes) = self.slow.would_upload_regions(STORE);
+                    self.last_upload = image_upload_bytes(&p, &self.carried[j], copy, &boxes);
+                }
+                self.release_held();
+            }
             // Its upload never ran, so the raster is not what that frame would have made
             // it: the next frame must draw the world again.
             self.raster_current = false;
@@ -960,6 +989,7 @@ impl VoxelRenderer {
         })?;
         let staging = Staging {
             voxels: Vec::new(),
+            held: Vec::new(),
             roof: vec![0; p.voxel_count()],
             styles: vec![VoxelStyle::default(); MAX_STYLES],
             glyphs: vec![0; p.glyph_bytes()],
@@ -1026,6 +1056,8 @@ impl VoxelRenderer {
             present_frames: Default::default(),
             staging,
             staging_whole: None,
+            store_of: None,
+            held_of: None,
             ring: StagingRing::new(STAGING_RING),
             // One store holds the slow planes for both buffers ([`Staging`]).
             slow: SlowPlanes::new(1),
@@ -1240,6 +1272,17 @@ impl VoxelRenderer {
         let Some(into) = self.ring.for_pack() else {
             return false;
         };
+        // UPLOAD-RING-2: the store holds a pack a recorded frame carries, and that frame may
+        // still be dropped: hold its bytes (a swap, no copy) until it retires.
+        if let Some(j) = self.store_of
+            && j != into
+            && self.ring.read_by_frame(j)
+        {
+            debug_assert!(self.held_of.is_none(), "one held pack: both buffers are never read and packed at once");
+            std::mem::swap(&mut self.staging.voxels, &mut self.staging.held);
+            self.held_of = Some(j);
+        }
+        self.store_of = Some(into);
         let (write, regions) = self.slow.pack_regions(STORE, keys);
         let b = &mut self.staging;
         self.pose_tables[into] = PoseTable::EMPTY;
@@ -1275,6 +1318,10 @@ impl VoxelRenderer {
                 v.shrink_to(2 * v.len().max(STAGING_KEEP));
             }
         }
+        if self.carried[into].full {
+            // A whole newer pack leaves a dropped frame nothing to add.
+            self.release_held();
+        }
         self.last_upload = image_upload_bytes(&self.params, &self.carried[into], copy, &boxes);
         self.ring.packed(into);
         self.dirty = true;
@@ -1282,6 +1329,18 @@ impl VoxelRenderer {
         self.raster_current = false;
         self.version += 1;
         true
+    }
+}
+impl VoxelRenderer {
+    /// UPLOAD-RING-2: the held pack's bytes go; a brick store's room stays for the next swap,
+    /// a whole volume's goes back.
+    fn release_held(&mut self) {
+        self.held_of = None;
+        let h = &mut self.staging.held;
+        h.clear();
+        if h.capacity() > 2 * STAGING_KEEP {
+            *h = Vec::new();
+        }
     }
 }
 /// The [`SlowPlanes`] buffer the one staging store is ([`Staging`]).
@@ -1853,6 +1912,7 @@ impl VoxelRenderer {
         self.weather_pipeline = None;
         self.staging = Staging {
             voxels: Vec::new(),
+            held: Vec::new(),
             roof: Vec::new(),
             styles: Vec::new(),
             glyphs: Vec::new(),
@@ -1861,6 +1921,8 @@ impl VoxelRenderer {
             glow: Vec::new(),
         };
         self.staging_whole = None;
+        self.store_of = None;
+        self.held_of = None;
     }
 }
 fn colour(view: &wgpu::TextureView, clear: bool) -> Option<wgpu::RenderPassColorAttachment<'_>> {
@@ -2055,6 +2117,7 @@ impl Staging {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
         crate::memory::vec(visit, &format!("{path}.voxels"), &self.voxels);
+        crate::memory::vec(visit, &format!("{path}.held"), &self.held);
         crate::memory::vec(visit, &format!("{path}.roof"), &self.roof);
         crate::memory::vec(visit, &format!("{path}.styles"), &self.styles);
         crate::memory::vec(visit, &format!("{path}.glyphs"), &self.glyphs);
