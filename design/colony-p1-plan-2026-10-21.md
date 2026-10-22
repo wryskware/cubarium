@@ -43,6 +43,20 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   words: "do option 1 for now, and farming will be a thing later, yeah". Evidence:
   `design/7_Research/colonist-food-2026-10-21/budget.md` (fruit feeds 0.6 colonist on the wide world; uneaten carrion
   16–30). The gather gate becomes unit-free whatever the food (budget §5).
+- **Wall materials, Q3 (2026-10-22).** All three are valid; the player chooses, each with its own advantages and costs.
+  His words: "i think all options are valid building materials. choosing what to build out of has different
+  advantages and costs. stone is the most durable but takes much longer. wood is maybe the most comfortable, but also
+  costs a lot of the world's ecology (a naive player might fell too many trees and then things go bad). neon door is
+  fine i guess." Stone: most durable, slowest to build. Wood: most comfortable, costs the grove. Packed earth from the
+  dig's spoil: the cheap and quick one, least durable (my reading, not his words, veto-able). Door: the neon panel.
+  The sheet's three wall looks stay interim until the art pass.
+- **Colonists arrive on a live world (2026-10-22, direction, not canon).** "i dont think colonists can come in on a
+  fresh world with only founders. that doesnt quite fit them discovering a live world." His shape: terrarium mode grows
+  a world; "once a world is advanced enough, you get the option to summon colonists"; also starter worlds, your own
+  worlds, and "at any point you could take a saved checkpoint and start colony mode on it". The player is the
+  colonists' AI, "there already kindof observing". The open problem he named: making simulation-accurate worlds
+  without simming a fresh one for 24 h. Relayed to cubarium-50. Consequence here: colony quicks and tests found
+  colonies on a matured checkpoint, not a just-founded world.
 - **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
   three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
   builds tonight. This plan treats them as three map types, one per world (each asteroid is its own
