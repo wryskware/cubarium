@@ -183,9 +183,11 @@ func _begin(job: String) -> void:
 	_animals_seen = {}
 
 
+## A pick joins the stroke: an animal by its id (its body's cell is the animal, not ground, so
+## it is left out of `at`, as ORDERS-BRUSH's click fixture has it); anything else by its cell.
 func _add(pick: Dictionary) -> void:
 	var cell = pick.get("cell")
-	if cell != null:
+	if cell != null and int(pick.get("animal", -1)) < 0:
 		var c := _cell(cell)
 		if not _seen.has(c):
 			_seen[c] = true

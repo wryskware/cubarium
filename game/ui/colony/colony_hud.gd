@@ -30,6 +30,7 @@ const REFRESH_S := 0.5
 const TICK_HZ := 20.0
 const LOG_MAX := 40
 const LOG_ROWS := 7
+const LOG_WIDTH := 660
 const HINT_S := 2.5
 ## A colonist's mark sits this far (px) above its body's screen point.
 const COLONIST_MARK_LIFT := 26.0
@@ -63,6 +64,7 @@ var _status_wall := 0.0
 var _right_at := Vector2.ZERO
 var _right_moved := false
 var _hint_left := 0.0
+var _log_scroll_frames := 0
 
 var overlay: Control
 var marks: Control
@@ -279,6 +281,9 @@ func _process(delta: float) -> void:
 	_place_marks()
 	_update_hover()
 	_place_card()
+	if _log_scroll_frames > 0:
+		_log_scroll_frames -= 1
+		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
 	if _hint_left > 0.0:
 		_hint_left -= delta
 		hint_box.visible = _hint_left > 0.0
@@ -421,9 +426,10 @@ func _build() -> void:
 	log_box.anchor_right = 1.0
 	log_box.anchor_top = 1.0
 	log_box.anchor_bottom = 1.0
-	log_box.offset_left = -700
+	log_box.offset_left = -40 - LOG_WIDTH
 	log_box.offset_right = -40
 	log_box.offset_bottom = -40
+	log_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	log_box.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	add_child(log_box)
 	var log_list := VBoxContainer.new()
@@ -440,7 +446,7 @@ func _build() -> void:
 	log_scroll.add_child(log_rows)
 
 	# The order card.
-	card = Kit.box(&"InnerBox", Vector4i(16, 12, 16, 14))
+	card = Kit.box(&"NoticeBox", Vector4i(16, 12, 16, 14))
 	card.name = "OrderCard"
 	card.visible = false
 	add_child(card)
@@ -747,7 +753,9 @@ func _update_hover() -> void:
 	tip_label.text = Words.line(e)
 	tip.reset_size()
 	var l: Label = _glyphs[best]
-	tip.position = _clamp_box(l.position + Vector2(l.size.x + 12, -8), tip.get_combined_minimum_size())
+	# Above the mark; the card (if any) opens below it.
+	var tip_size := tip.get_combined_minimum_size()
+	tip.position = _clamp_box(l.position + Vector2(0, -tip_size.y - 10), tip_size)
 	tip.visible = true
 
 
@@ -767,7 +775,7 @@ func _place_card() -> void:
 		card_id = id
 		_fill_card(d)
 		var l: Label = _glyphs.get("d%d" % id)
-		var at := (l.position + Vector2(l.size.x + 12, 30)) if l != null else pointer
+		var at := (l.position + Vector2(0, l.size.y + 12)) if l != null else pointer
 		card.reset_size()
 		card.position = _clamp_box(at, card.get_combined_minimum_size())
 	card.visible = true
@@ -792,6 +800,9 @@ func _add_entry(e: Dictionary) -> void:
 	row.focus_mode = Control.FOCUS_NONE
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.set_meta("entry", e)
+	var text := Kit.button_text(row)
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.custom_minimum_size = Vector2(LOG_WIDTH - 60, 0)
 	row.pressed.connect(_on_log_row.bind(e))
 	log_rows.add_child(row)
 	while entries.size() > LOG_MAX:
@@ -799,12 +810,8 @@ func _add_entry(e: Dictionary) -> void:
 		var first := log_rows.get_child(0)
 		log_rows.remove_child(first)
 		first.queue_free()
-	_scroll_log_down.call_deferred()
-
-
-func _scroll_log_down() -> void:
-	if is_instance_valid(log_scroll):
-		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
+	# Newest at the bottom: scroll there once the new rows are laid out.
+	_log_scroll_frames = 3
 
 
 ## A log line clicked: a colonist's line follows the colonist; any other moves the camera to

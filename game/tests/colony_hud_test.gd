@@ -3,15 +3,14 @@ extends SceneTree
 ## fixtures, with a fake picker and a fake session (no renderer, no world), headless:
 ##   scripts/hidden.sh godot --headless --path game --script res://tests/colony_hud_test.gd
 ##
-## Fixtures: ORDERS-BRUSH's generated ones in tests/colony_fixtures/ once its checkpoint has
-## landed there (edit_paint.json present), else the hand-made copies built from the frozen
-## interface in tests/colony_fixtures_pending/. The run prints which.
+## Fixtures: ORDERS-BRUSH's, generated from the Rust types (checkpoint 1, 65458331), in
+## tests/colony_fixtures/.
 
 const Brush := preload("res://ui/colony/colony_brush.gd")
 const Log := preload("res://ui/colony/colony_log.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const HudScene := preload("res://ui/colony/colony_hud.tscn")
-const DIRS := ["res://tests/colony_fixtures/", "res://tests/colony_fixtures_pending/"]
+const DIRS := ["res://tests/colony_fixtures/"]
 ## Keys a paint payload may carry or leave out (`priority` is optional, `instant` dev-only).
 const OPTIONAL := ["priority", "instant"]
 
@@ -135,10 +134,12 @@ func test_hunt_click() -> void:
 	var b := make_brush(p, s)
 	b.radius = int(op["radius"])
 	var animal := int(op["animals"][0])
-	p.now = pick(op["at"][0], animal)
+	# The click lands on the animal's body: a stamped cell, with its id.
+	var body := [64, 9, 1]
+	p.now = pick(body, animal)
 	check(b.press(Vector2(300, 300)) == Brush.State.PAINTING, "hunt click: one job paints at once")
 	var asked: Array = s.queries[0]
-	check(asked[0] == "jobs_at" and int(asked[1]["animal"]) == animal and asked[1]["cell"] == normal(op["at"][0]),
+	check(asked[0] == "jobs_at" and int(asked[1]["animal"]) == animal and asked[1]["cell"] == body,
 		"hunt click: jobs_at asked about the pick (%s)" % str(asked))
 	var sent := b.release(Vector2(301, 300))
 	check_payload(sent, want, "hunt click")
