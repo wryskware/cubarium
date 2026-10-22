@@ -4,13 +4,15 @@
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
 //!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
-//!   [settle_s=20] [minutes=60] [colonists=6] [reps=3] [out=DIR]
+//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [out=DIR]
 //! ```
 //!
 //! The world is founded as a study founds it (`found`) and run as the display runs it
 //! (`Sim::ambient`, live water, overlap on).
 //!
-//! - `mode=quick`: at sim minute 2, a **bank**: a shelter's footprint (the shipped
+//! - `mode=quick`: at sim minute `arrive_min` (default 180, COLONY-QUICKS: colonists arrive on
+//!   a grown world, never a just-founded one; by minute ~150–190 on the wide world, seed 1–2,
+//!   vine fruit has reached its plateau and the first grown carcasses have made carrion), a **bank**: a shelter's footprint (the shipped
 //!   `fauna.settlement.dig.shelter`) where the ground rises above the doorstep's floor, its
 //!   inside and doorway designated to dig (three designations), a dump patch nearby (room for all its soil), a store in
 //!   front, `colonists` colonists (`Sim::spawn_colonist`) round it. When the digs are done the
@@ -92,7 +94,7 @@ fn main() -> Result<(), String> {
         sim.fauna().view().animals.len()
     ));
     let r = match get("mode=").unwrap_or("quick") {
-        "quick" => quick(&mut sim, &mut out, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
+        "quick" => quick(&mut sim, &mut out, num("arrive_min=", 180.0)? as u64, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
         "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
         m => Err(format!("no mode {m}")),
     };
@@ -231,10 +233,15 @@ struct Flushes {
     max_ms: f64,
 }
 
-fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(), String> {
+fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists: u32) -> Result<(), String> {
     let per_min = 60 * u64::from(TICK_HZ);
-    while sim.world().tick() < 2 * per_min {
+    // The terrarium grows the world first (one line an hour, so a long grow shows progress).
+    while sim.world().tick() < arrive_min * per_min {
         sim.step();
+        let t = sim.world().tick();
+        if t.is_multiple_of(60 * per_min) {
+            out.line(&format!("colony_dig_build: growing: minute {} of {arrive_min}; {} animals", t / per_min, sim.fauna().view().animals.len()));
+        }
     }
     let walk = Walk::of(sim);
     let bank = find_bank(sim, 400, &walk).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
@@ -283,7 +290,7 @@ fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(
         }
     }
     out.line(&format!(
-        "colony_dig_build: start minute 2: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
+        "colony_dig_build: start minute {arrive_min}: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
         bank.x0,
         bank.z0,
         bank.floor,
@@ -295,7 +302,7 @@ fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(
     let mut building: Option<u64> = None;
     let mut fl = Flushes::default();
     let mut verdict_dig_done = None;
-    let end = (2 + minutes) * per_min;
+    let end = (arrive_min + minutes) * per_min;
     while sim.world().tick() < end {
         let t = Instant::now();
         sim.step();
