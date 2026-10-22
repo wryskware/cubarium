@@ -53,7 +53,7 @@ fn split(fauna: &Fauna) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
     let core = fauna.save_core_only();
     let full = fauna.save();
     assert!(full.starts_with(&core), "fixture: a save is the core's envelope, then the trailer");
-    let trailer: Vec<(String, Vec<u8>)> = postcard::from_bytes(&full[core.len()..]).expect("fixture: the trailer reads");
+    let trailer = cubarium_voxel_fauna::read_trailer(&full[core.len()..]).expect("fixture: the trailer reads");
     (core, trailer)
 }
 
@@ -61,7 +61,7 @@ fn split(fauna: &Fauna) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
 fn file(core: &[u8], exts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let exts: Vec<(String, Vec<u8>)> = exts.iter().map(|(n, b)| (n.to_string(), b.clone())).collect();
     let mut out = core.to_vec();
-    out.extend(postcard::to_stdvec(&exts).unwrap());
+    out.extend(cubarium_voxel_fauna::trailer(&exts));
     out
 }
 

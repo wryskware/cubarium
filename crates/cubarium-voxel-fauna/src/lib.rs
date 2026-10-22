@@ -4896,7 +4896,7 @@ impl Fauna {
         snapshot::decode(bytes)
     }
 
-    /// Save as postcard bytes behind this layer's own schema tag ([`FaunaCore::save`]), with
+    /// Save as a named envelope under this layer's own schema ([`FaunaCore::save`]), with
     /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
     /// extensions hold nothing saves exactly the core's bytes.
     pub fn save(&self) -> Vec<u8> {
@@ -8264,7 +8264,7 @@ impl Fauna {
         self.lane(|cx| cx.introduce_body(world, site, species, founder, body, reserve, heading_rad))
     }
 
-    /// The core's envelope alone, as postcard bytes behind this layer's own schema tag
+    /// The core's envelope alone, a named envelope under this layer's own schema
     /// ([`snapshot::encode_core_only`]): **not a save** of a layer whose extensions hold state
     /// (ASTRA-FIX-1 R1: named apart from [`Fauna::save`], which a save calls, so a `&Fauna`
     /// cannot reach it through `Deref`). A different tag is refused by [`Fauna::load`]; there
