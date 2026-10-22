@@ -46,6 +46,11 @@ extends Control
 ## screen's edge pan, Q/E turn, left drag pans with the ground under the cursor, Home
 ## frames it from today's view again. A click picks what the core's surface output names
 ## under the cursor: `animal_clicked(id)`, and `cell_clicked(cell)` for the voxel.
+##
+## **A tool** (ORDERS-UI-SHELL): `tool` (the colony HUD, ui/colony/colony_hud.gd) sees pointer
+## events and keys first, through `tool_input(event) -> bool` and `tool_key(event) -> bool`;
+## what it uses the view leaves alone (an armed brush takes the left button; Shift + wheel
+## sizes it). For it: `free_pick()`, `world_screen(voxels)`, `set_focus(voxels)`, `free_focus()`.
 
 signal animal_hovered(id: int)
 signal animal_clicked(id: int)
@@ -155,6 +160,8 @@ var config_path := ""
 
 var session = null
 var renderer = null
+## The colony HUD while colony mode is on (see the header), else null.
+var tool = null
 ## The free camera is asked for (it draws once the renderer's free frames arrive), and the
 ## latest frame shown is one of its frames.
 var free_camera := false
@@ -605,6 +612,11 @@ func _gui_input(event: InputEvent) -> void:
 		_dragging = false
 		_orbiting = false
 		return
+	if event is InputEventMouseMotion:
+		_mouse = event.position
+	if tool != null and tool.tool_input(event):
+		accept_event()
+		return
 	if free_camera and renderer != null:
 		_free_gui_input(event)
 		return
@@ -795,6 +807,9 @@ func _input_allowed() -> bool:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (_input_allowed() and event is InputEventKey and event.pressed and not event.echo):
 		return
+	if tool != null and tool.tool_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.physical_keycode == KEY_HOME:
 		reset_framing()
 		get_viewport().set_input_as_handled()
@@ -846,6 +861,39 @@ func animal_screen(id: int) -> Vector2:
 		return Vector2(-1, -1) if q.x < 0.0 or raster_size.x <= 0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
 	var at: Vector2 = renderer.animal_at(id)
 	return Vector2(-1, -1) if at.x < 0.0 else raster_to_screen(at)
+
+
+## The free camera's newest pick under the cursor (`WorldRenderer.free_pick`); {} when the
+## free camera is off or has not picked yet.
+func free_pick() -> Dictionary:
+	if renderer == null or not free_camera:
+		return {}
+	return renderer.free_pick()
+
+
+## Where voxel point `p` is on screen in the free camera's newest frame, or (-1, -1) when it is
+## behind the camera, not known, or the renderer has no `free_world_screen` (ORDERS-BRUSH).
+func world_screen(p: Vector3) -> Vector2:
+	if renderer == null or not frame_free or raster_size.x <= 0 or not renderer.has_method("free_world_screen"):
+		return Vector2(-1, -1)
+	var q: Vector2 = renderer.free_world_screen(p)
+	return Vector2(-1, -1) if q.x < 0.0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
+
+
+## Move the free camera's focus to voxel point `p`, keeping yaw, pitch and zoom.
+func set_focus(p: Vector3) -> void:
+	if renderer == null or not free_camera or not renderer.has_method("free_set_focus"):
+		return
+	stop_follow()
+	renderer.free_set_focus(p)
+
+
+## The free camera's focus (voxels), or null while it is off.
+func free_focus() -> Variant:
+	if renderer == null or not free_camera:
+		return null
+	var c: Dictionary = renderer.free_camera()
+	return c.get("focus")
 
 
 func _hover(p: Vector2) -> void:
