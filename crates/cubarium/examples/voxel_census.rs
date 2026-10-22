@@ -1868,9 +1868,9 @@ impl SaveAt {
             std::fs::write(d.join(name), bytes)
                 .unwrap_or_else(|e| panic!("writing {}: {e}", d.join(name).display()))
         };
-        put("world.bin", world.save());
-        put("flora.bin", cubarium_voxel_flora::snapshot::encode(flora));
-        put("fauna.bin", fauna.save());
+        put("world.bin", cubarium_voxel::savefile::compress(&world.save()));
+        put("flora.bin", cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)));
+        put("fauna.bin", cubarium_voxel::savefile::compress(&fauna.save()));
         put("minute", minute.to_string().into_bytes());
         eprintln!(
             "saved {} at minute {minute}: stands {} animals {}",

@@ -342,6 +342,8 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     use cubarium_voxel::statecodec::{Head, head};
+    let decoded = cubarium_voxel::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
     let mut fauna = match head(bytes) {
         Some(Head::Named(SCHEMA)) => {
             let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {

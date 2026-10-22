@@ -144,9 +144,9 @@ fn main() {
 fn save(dir: &Path, sim: &Sim, minute: u64) {
     std::fs::create_dir_all(dir).unwrap();
     let (world, flora, fauna) = sim.layers();
-    std::fs::write(dir.join("world.bin"), world.save()).unwrap();
-    std::fs::write(dir.join("flora.bin"), cubarium_voxel_flora::snapshot::encode(flora)).unwrap();
-    std::fs::write(dir.join("fauna.bin"), fauna.save()).unwrap();
+    std::fs::write(dir.join("world.bin"), cubarium_voxel::savefile::compress(&world.save())).unwrap();
+    std::fs::write(dir.join("flora.bin"), cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora))).unwrap();
+    std::fs::write(dir.join("fauna.bin"), cubarium_voxel::savefile::compress(&fauna.save())).unwrap();
     std::fs::write(dir.join("minute"), minute.to_string()).unwrap();
     eprintln!("saved {} at minute {minute}", dir.display());
 }
@@ -1833,9 +1833,9 @@ mod tests {
         cubarium_voxel_sim::habitat::seed(&mut world, &mut flora, &mut fauna);
         let dir = std::env::temp_dir().join(format!("succession-study-load-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("world.bin"), world.save()).unwrap();
-        std::fs::write(dir.join("flora.bin"), cubarium_voxel_flora::snapshot::encode(&flora)).unwrap();
-        std::fs::write(dir.join("fauna.bin"), fauna.save()).unwrap();
+        std::fs::write(dir.join("world.bin"), cubarium_voxel::savefile::compress(&world.save())).unwrap();
+        std::fs::write(dir.join("flora.bin"), cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(&flora))).unwrap();
+        std::fs::write(dir.join("fauna.bin"), cubarium_voxel::savefile::compress(&fauna.save())).unwrap();
         std::fs::write(dir.join("minute"), "0").unwrap();
         let (_, _, mut loaded, _) = load_raw(&dir);
         std::fs::remove_dir_all(&dir).ok();

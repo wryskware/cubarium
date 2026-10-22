@@ -57,6 +57,7 @@ bevy_tasks = { version = "0.19", default-features = false, features = ["multi_th
 # The animal layer's per-thread gathers (`bevy_utils::Parallel`, ECS-S1b).
 bevy_utils = { version = "0.19", default-features = false, features = ["parallel"] }
 anyhow = "1"
+zstd = { version = "0.13", default-features = false }
 # FxHash on the sim path (cone-speed item 5): deterministic, unseeded, fast for the
 # integer and small-tuple keys the simulation uses.
 rustc-hash = "2"

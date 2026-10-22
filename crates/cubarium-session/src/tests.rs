@@ -1026,6 +1026,45 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
     }
 }
 
+#[test]
+fn disk_saves_accept_raw_layers_and_classify_compressed_headers() {
+    use cubarium_voxel::{Config, World, savefile};
+    use cubarium_voxel_fauna::Fauna;
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+    let dir = Scratch::new("compression");
+    let world = World::empty(Config { width: 8, height: 8, depth: 4, ..Config::default() });
+    let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+    let fauna = Fauna::new(Default::default());
+    store::save_whole(&dir.0, &world, &flora, &fauna).unwrap();
+    let (fl, fa) = store::layer_files(&dir.0, world.tick());
+    let files = [dir.0.join(format!("world-{}.voxel", world.tick())), fl, fa];
+    let raw = [world.save(), cubarium_voxel_flora::snapshot::encode(&flora), fauna.save()];
+    for (path, bytes) in files.iter().zip(&raw) {
+        let disk = std::fs::read(path).unwrap();
+        assert_eq!(disk, savefile::compress(bytes));
+    }
+    assert_eq!(store::load_save(&dir.0).unwrap().world.save(), raw[0]);
+    // Files from earlier today remain valid, including a mixture of raw and zstd layers.
+    for (path, bytes) in files.iter().zip(&raw) {
+        std::fs::write(path, bytes).unwrap();
+        assert_eq!(store::load_save(&dir.0).unwrap().world.save(), raw[0]);
+    }
+    std::fs::remove_file(dir.0.join(store::META_FILE)).unwrap();
+    for (i, layer, schema) in [
+        (1, "flora", cubarium_voxel_flora::snapshot::SCHEMA),
+        (2, "fauna", cubarium_voxel_fauna::SCHEMA),
+    ] {
+        let wrong = cubarium_voxel::statecodec::encode(&std::collections::BTreeMap::from([("schema", schema + 1)]));
+        std::fs::write(&files[i], savefile::compress(&wrong)).unwrap();
+        assert!(matches!(store::load_save(&dir.0), Err(store::LoadError::OtherVersion { layer: got, .. }) if got == layer));
+        let mut damaged = savefile::compress(&raw[i]);
+        damaged.pop();
+        std::fs::write(&files[i], damaged).unwrap();
+        assert!(matches!(store::load_save(&dir.0), Err(store::LoadError::Damaged(_))));
+        std::fs::write(&files[i], &raw[i]).unwrap();
+    }
+}
+
 fn colony_fixture(name: &str) -> Value {
     let path = manifest_dir()
         .join("../../game/tests/colony_fixtures")

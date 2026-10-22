@@ -142,6 +142,8 @@ pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
 
 fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
     use cubarium_voxel::statecodec::{Head, head};
+    let decoded = cubarium_voxel::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
     let mut flora = match head(bytes) {
         Some(Head::Named(SCHEMA)) => {
             let env: EnvelopeIn = cubarium_voxel::statecodec::decode(bytes).with_context(|| {
