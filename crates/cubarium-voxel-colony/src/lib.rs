@@ -95,11 +95,11 @@ pub const SAVE_NAME: &str = "colony";
 /// cannot read: a field retyped). Before 0.1 a bump without a converter says "no conversion" in
 /// its commit; from 0.1 a converter is required.
 ///
-/// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
-/// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
 /// WALL-MATERIALS (on 7): a building cell's wear and worn-in-place mark (`SiteCell::wear`,
 /// `SiteCell::worn`) are `#[serde(default)]` fields, and the wall cells' three materials are
 /// variants by name (`StoneWall` reads the old `Wall`): not a bump.
+/// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
+/// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -672,11 +672,7 @@ pub fn offer(fauna: &mut Fauna, kind: DesignationKind, dots: Option<u8>, instant
     let priority = knobs.dots(dots.unwrap_or(knobs.normal));
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     let id = state.ids.take();
-    let mut designation = Designation::new(id, kind, tick, priority, delivery);
-    if !instant {
-        designation.delivery_from = designate::drone_origin(&state);
-    }
-    state.designations.push(designation);
+    state.designations.push(Designation::new(id, kind, tick, priority, delivery));
     Ok(id)
 }
 

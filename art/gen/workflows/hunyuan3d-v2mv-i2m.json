@@ -1,0 +1,189 @@
+{
+ "1": {
+  "class_type": "ImageOnlyCheckpointLoader",
+  "inputs": {
+   "ckpt_name": "hunyuan3d-dit-v2-mv_fp16.safetensors"
+  }
+ },
+ "3": {
+  "class_type": "ModelSamplingAuraFlow",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "shift": 1.0
+  }
+ },
+ "4": {
+  "class_type": "EmptyLatentHunyuan3Dv2",
+  "inputs": {
+   "resolution": 3072,
+   "batch_size": 1
+  }
+ },
+ "7": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "3",
+    0
+   ],
+   "seed": 1,
+   "steps": 20,
+   "cfg": 7.5,
+   "sampler_name": "euler",
+   "scheduler": "normal",
+   "positive": [
+    "6",
+    0
+   ],
+   "negative": [
+    "6",
+    1
+   ],
+   "latent_image": [
+    "4",
+    0
+   ],
+   "denoise": 1.0
+  }
+ },
+ "8": {
+  "class_type": "VAEDecodeHunyuan3D",
+  "inputs": {
+   "samples": [
+    "7",
+    0
+   ],
+   "vae": [
+    "1",
+    2
+   ],
+   "num_chunks": 8000,
+   "octree_resolution": 256
+  }
+ },
+ "9": {
+  "class_type": "VoxelToMesh",
+  "inputs": {
+   "voxel": [
+    "8",
+    0
+   ],
+   "algorithm": "surface net",
+   "threshold": 0.6
+  }
+ },
+ "10": {
+  "class_type": "SaveGLB",
+  "inputs": {
+   "mesh": [
+    "9",
+    0
+   ],
+   "filename_prefix": "mesh/cubarium-img2mesh/mesh"
+  }
+ },
+ "6": {
+  "class_type": "Hunyuan3Dv2ConditioningMultiView",
+  "inputs": {
+   "front": [
+    "30",
+    0
+   ],
+   "left": [
+    "31",
+    0
+   ],
+   "back": [
+    "32",
+    0
+   ],
+   "right": [
+    "33",
+    0
+   ]
+  }
+ },
+ "20": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "front.png"
+  }
+ },
+ "30": {
+  "class_type": "CLIPVisionEncode",
+  "inputs": {
+   "clip_vision": [
+    "1",
+    1
+   ],
+   "image": [
+    "20",
+    0
+   ],
+   "crop": "none"
+  }
+ },
+ "21": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "left.png"
+  }
+ },
+ "31": {
+  "class_type": "CLIPVisionEncode",
+  "inputs": {
+   "clip_vision": [
+    "1",
+    1
+   ],
+   "image": [
+    "21",
+    0
+   ],
+   "crop": "none"
+  }
+ },
+ "22": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "back.png"
+  }
+ },
+ "32": {
+  "class_type": "CLIPVisionEncode",
+  "inputs": {
+   "clip_vision": [
+    "1",
+    1
+   ],
+   "image": [
+    "22",
+    0
+   ],
+   "crop": "none"
+  }
+ },
+ "23": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "right.png"
+  }
+ },
+ "33": {
+  "class_type": "CLIPVisionEncode",
+  "inputs": {
+   "clip_vision": [
+    "1",
+    1
+   ],
+   "image": [
+    "23",
+    0
+   ],
+   "crop": "none"
+  }
+ }
+}
