@@ -16,8 +16,8 @@
 //! member lists — copies the free water whole.
 //!
 //! **Terrain** travels by the change record (TERRAIN-EDITS, [`crate::edit_log`]): a lend after
-//! a dig copies only the edited cells' materials and solid bits into the read copy (and brings
-//! its sky memo along by the same cone the live world's took), and the edited cells join the
+//! a dig copies only the edited cells' materials and solid bits into the read copy (and shares
+//! the live world's sky memo, already brought along by its cone), and the edited cells join the
 //! restore's rows, so the partial restore stays valid across the edit. A record that cannot
 //! say what changed copies the terrain whole, as before.
 
@@ -87,7 +87,6 @@ impl World {
                 self.solid.set(&live.config, i, e.now);
                 lend.edited.push(e.cell);
             }
-            self.sky_memo.follow(&live.config, self.terrain_version, live.terrain_version, &edits);
             local = true;
         }
         let terrain = moved && !local;
@@ -102,6 +101,7 @@ impl World {
         self.outlet_open = live.outlet_open;
         self.tick = live.tick;
         self.terrain_version = live.terrain_version;
+        self.sky_memo.share_from(&live.sky_memo);
         self.ledger.clone_from(&live.ledger);
         self.outlet_cell = live.outlet_cell;
         self.spring_cell = live.spring_cell;

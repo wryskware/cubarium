@@ -129,7 +129,7 @@ fn the_sky_memo_after_orders_reads_as_a_fresh_world() {
         if got.changed == 0 {
             continue;
         }
-        local += usize::from(w.sky_memo.version.load(std::sync::atomic::Ordering::Relaxed) == w.terrain_version);
+        local += usize::from(w.sky_memo.data.version.load(std::sync::atomic::Ordering::Relaxed) == w.terrain_version);
         let memo = fill_memo(&w);
         let fresh = World::load(&w.save()).expect("round trip");
         let truth = fill_memo(&fresh);
@@ -173,4 +173,70 @@ fn void_runs_patched_after_orders_equal_a_whole_build() {
         assert_eq!(a.sky_floor, b.sky_floor, "order {k}: sky floors");
     }
     assert!(patched >= 8, "fixture: most orders patched locally ({patched})");
+}
+
+#[test]
+fn shared_sky_survives_digs_fills_lends_restores_and_saves() {
+    use std::sync::Arc;
+    use crate::memory::{HeapBytes, Report};
+    let mut live = hills();
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    let copy_id = copy.sky_memo.id();
+    let mut snapshot = fill_memo(&live);
+    copy.take_readable_from(&mut live, &mut lend);
+    assert!(Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+    assert_eq!(copy.sky_memo.id(), copy_id);
+    live.restore_water_from(&copy, &mut lend, 1);
+    let mut report = Report::default();
+    live.sky_memo.heap_bytes(&mut report, "live");
+    let one = report.total();
+    println!("SKY_BYTES before={} after={one}", live.config.cells() * 16);
+    copy.sky_memo.heap_bytes(&mut report, "copy");
+    assert_eq!(report.total(), one, "shared allocation counted once");
+    assert_eq!(report.rows["live.slots"].allocated, live.config.cells() * 8);
+    for order in orders(&live.config).into_iter().take(6) {
+        // The old read copy remains valid even while live invalidates its own memo.
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| fill_memo(&copy));
+            live.apply_batch(&order);
+            assert_eq!(reader.join().unwrap(), snapshot);
+        });
+        assert!(!Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+        assert_eq!(fill_memo(&copy), snapshot);
+        let saved = live.save();
+        let fresh = World::load(&saved).expect("round trip");
+        assert_eq!(live, fresh);
+        let truth = fill_memo(&fresh);
+        snapshot = fill_memo(&live);
+        assert_eq!(snapshot, truth, "shared cache agrees with cold direct rays");
+        copy.take_readable_from(&mut live, &mut lend);
+        assert!(Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+        assert_eq!(fill_memo(&copy), snapshot);
+        live.restore_water_from(&copy, &mut lend, 1);
+        assert_eq!(fill_memo(&live), snapshot);
+        live.tick += 1;
+    }
+}
+
+#[test]
+fn shared_sky_lazy_reset_does_not_mix_versions_during_detach() {
+    let mut live = hills();
+    let _ = fill_memo(&live);
+    // A broad cone leaves the warm slots at the previous version until a reader
+    // clears them. Lend that lazy memo, then edit while the old reader fills it.
+    let roof: Vec<_> = (0..live.config.width).map(|x| ce(i64::from(x), 8, 10, Material::Rock)).collect();
+    live.apply_batch(&roof);
+    assert_ne!(live.sky_memo.data.version.load(std::sync::atomic::Ordering::Relaxed), live.terrain_version);
+    let truth = fill_memo(&World::load(&live.save()).unwrap());
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    copy.take_readable_from(&mut live, &mut lend);
+    live.restore_water_from(&copy, &mut lend, 1);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| fill_memo(&copy));
+        live.apply_batch(&[ce(52, 8, 10, Material::Air)]);
+        assert_eq!(reader.join().unwrap(), truth);
+    });
+    assert_eq!(fill_memo(&live), fill_memo(&World::load(&live.save()).unwrap()));
 }
