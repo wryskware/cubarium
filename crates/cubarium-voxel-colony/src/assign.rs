@@ -20,7 +20,7 @@ use cubarium_voxel_fauna::Founder;
 use serde::{Deserialize, Serialize};
 
 use crate::ColonyState;
-use crate::boundary::{Ctx, Seat};
+use crate::boundary::{Ctx, Frozen, Seat};
 use crate::designate::{Blocked, DesignationKind, Status};
 use crate::jobs::{Dest, Job, JobKind, Phase};
 use crate::route::{Goal, GoalKey, RouteCache};
@@ -452,42 +452,10 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             let Some(goal) = designation_goal(f, state, &des.kind) else { continue };
             goal
         };
-        // COLONY-REACH-GATES: a butcher or fell job is taken only when a store with room for one
-        // load of its output lies on the job site's walking component (the site's approach face's);
-        // otherwise the cuts would be set down loose and the job taken again. A site with no
-        // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
-        // isn't known yet, needs such a store (one meat load) on the hunter's own component.
-        // FOOD-STAPLE-2: a meat load is the colonist's carried load (`carry_load`, a share of its
-        // body); FOOD-STAPLE-3: so is a wood haul's (lots from the stump, at least one `wood_load`).
-        let output = match des.kind {
-            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.carry_load(seat.body.body)),
-            // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
-            // whole lot), never more than the stand's wood.
-            DesignationKind::Fell { site, .. } => {
-                let wood = f.flora.view().stand_at(site).map_or(f64::INFINITY, |s| s.wood);
-                Some(f.knobs.carry_load(seat.body.body).max(f.knobs.wood_meat.wood_load).min(wood))
-            }
-            _ => None,
-        };
-        if let Some(load) = output
-            && let Some(founder) = seat.body.founder
-            && let Some(epoch) = routes.epoch(founder)
-        {
-            let frozen = crate::boundary::Frozen { cx: f, state, routes };
-            let comp = if matches!(des.kind, DesignationKind::Hunt { .. }) {
-                crate::jobs::butcher::component_of_body(&frozen, &seat.body).map(|(_, c)| c)
-            } else {
-                crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|s| epoch.graph.component_of(s))
-            };
-            if let Some(comp) = comp {
-                // FOOD-STAPLE: meat and wood loads are organic units, a store's organic room too.
-                let items = load;
-                let from = if matches!(des.kind, DesignationKind::Hunt { .. }) { [seat.body.pose.x, seat.body.pose.y_m, seat.body.pose.z] } else { goal.at };
-                if crate::jobs::butcher::store_on(&frozen, founder, comp, from, items, crate::stock::Measure::Organic, seat.id).is_none() {
-                    no_store.push(id);
-                    continue;
-                }
-            }
+        let frozen = Frozen { cx: f, state, routes };
+        if !output_open(&frozen, &des.kind, seat, &goal) {
+            no_store.push(id);
+            continue;
         }
         out.push(Candidate {
             id,
@@ -509,6 +477,78 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     }
     let _ = Founder::Colonist;
     out
+}
+
+/// The existing output/store gate, shared by assignment and the fell brush filter.
+/// A missing route epoch or approach remains the assignment reach test's responsibility.
+pub(crate) fn output_open(
+    f: &Frozen<'_>,
+    kind: &DesignationKind,
+    seat: &Seat,
+    goal: &Goal,
+) -> bool {
+    // COLONY-REACH-GATES: a butcher or fell job is taken only when a store with room for one
+    // load of its output lies on the job site's walking component (the site's approach face's);
+    // otherwise the cuts would be set down loose and the job taken again. A site with no
+    // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
+    // isn't known yet, needs such a store (one meat load) on the hunter's own component.
+    // FOOD-STAPLE-2: a meat load is the colonist's carried load (`carry_load`, a share of its
+    // body); FOOD-STAPLE-3: so is a wood haul's (lots from the stump, at least one `wood_load`).
+    let output = match *kind {
+        DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => {
+            Some(f.knobs.carry_load(seat.body.body))
+        }
+        // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
+        // whole lot), never more than the stand's wood.
+        DesignationKind::Fell { site, .. } => {
+            let wood = f
+                .flora
+                .view()
+                .stand_at(site)
+                .map_or(f64::INFINITY, |s| s.wood);
+            Some(
+                f.knobs
+                    .carry_load(seat.body.body)
+                    .max(f.knobs.wood_meat.wood_load)
+                    .min(wood),
+            )
+        }
+        _ => None,
+    };
+    if let Some(load) = output
+        && let Some(founder) = seat.body.founder
+        && let Some(epoch) = f.routes.epoch(founder)
+    {
+        let comp = if matches!(kind, DesignationKind::Hunt { .. }) {
+            crate::jobs::butcher::component_of_body(f, &seat.body).map(|(_, c)| c)
+        } else {
+            crate::route::approach(&epoch.graph, goal, f.ring_m)
+                .and_then(|s| epoch.graph.component_of(s))
+        };
+        if let Some(comp) = comp {
+            // FOOD-STAPLE: meat and wood loads are organic units, a store's organic room too.
+            let items = load;
+            let from = if matches!(kind, DesignationKind::Hunt { .. }) {
+                [seat.body.pose.x, seat.body.pose.y_m, seat.body.pose.z]
+            } else {
+                goal.at
+            };
+            if crate::jobs::butcher::store_on(
+                f,
+                founder,
+                comp,
+                from,
+                items,
+                crate::stock::Measure::Organic,
+                seat.id,
+            )
+            .is_none()
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The job kind that works a designation of `kind`.

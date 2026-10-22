@@ -215,8 +215,14 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 /// **Dev op: designate animal `animal` for hunting** (tests, the quick; the session's
 /// designations are SESSION-COLONY's): its id. Between ticks only.
 pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, animal: u64) -> Result<u64, String> {
-    if fauna.view().animals.binary_search_by_key(&animal, |a| a.id).is_err() {
+    if target(fauna, animal).is_none() {
         return Err(format!("no animal {animal}"));
     }
     crate::offer(fauna, DesignationKind::Hunt { animal }, None, true)
+}
+
+/// The job's live-target check, also used by the brush and its target query.
+pub fn target(fauna: &cubarium_voxel_fauna::Fauna, animal: u64) -> Option<&Animal> {
+    let animals = fauna.view().animals;
+    animals.binary_search_by_key(&animal, |a| a.id).ok().map(|i| &animals[i])
 }

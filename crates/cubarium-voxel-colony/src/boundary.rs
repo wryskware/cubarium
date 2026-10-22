@@ -231,6 +231,95 @@ impl Frozen<'_> {
 }
 
 impl ColonyParam<'_, '_> {
+    /// A paused brush read through the same output gate as assignment. Fresh local epochs
+    /// avoid depending on the previous boundary, including before the first tick and after
+    /// an edit to the terrain. The colony state and bodies stay frozen throughout the read.
+    pub(crate) fn fell_available(
+        &self,
+        fauna: &mut FaunaParam,
+        world: &World,
+        flora: &Flora,
+        stands: &[(u64, cubarium_voxel_flora::Site)],
+    ) -> Vec<u64> {
+        let config = *fauna.core().config();
+        let raw: Vec<_> = self
+            .colonists
+            .iter()
+            .map(|(e, id, job, carry, _)| (id.0, e, *job, carry.clone()))
+            .collect();
+        let seats: Vec<Seat> = {
+            let view = fauna.ext_view();
+            raw.into_iter()
+                .filter_map(|(id, entity, job, carry)| {
+                    let body = *view.body(id)?;
+                    Some(Seat {
+                        id,
+                        entity,
+                        job,
+                        carry,
+                        body,
+                        fleeing: view.fleeing(id),
+                    })
+                })
+                .collect()
+        };
+        if seats.is_empty() {
+            return Vec::new();
+        }
+        let mut lineages: Vec<_> = seats.iter().filter_map(|s| s.body.founder).collect();
+        lineages.sort_unstable_by_key(|f| f.index());
+        lineages.dedup();
+        let mut routes = RouteCache::default();
+        for founder in lineages {
+            let r = fauna.ext_routes(world, founder);
+            routes.set_epoch(RouteEpoch {
+                founder,
+                key: r.key,
+                graph: r.graph,
+            });
+        }
+        let wc = world.config();
+        let voxel_m = wc.voxel_m;
+        let ring_m = f64::from(wc.width) * voxel_m;
+        let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
+            cubarium_voxel_fauna::Horizon::NOON
+        } else {
+            cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
+        };
+        let cx = Ctx {
+            view: fauna.ext_view(),
+            world: world.view(),
+            flora,
+            config: &config,
+            knobs: &config.settlement,
+            tick: world.tick(),
+            voxel_m,
+            ring_m,
+            horizon,
+        };
+        let frozen = Frozen {
+            cx: &cx,
+            state: &self.state,
+            routes: &routes,
+        };
+        stands
+            .iter()
+            .filter(|(stand, site)| flora.view().stand_at(*site).is_some_and(|s| s.id == *stand))
+            .filter(|(stand, site)| {
+                let kind = crate::DesignationKind::Fell {
+                    stand: *stand,
+                    site: *site,
+                };
+                crate::assign::designation_goal(&cx, &self.state, &kind).is_some_and(|goal| {
+                    seats
+                        .iter()
+                        .any(|seat| crate::assign::output_open(&frozen, &kind, seat, &goal))
+                })
+            })
+            .map(|(stand, _)| *stand)
+            .collect()
+    }
+
     /// **The colony boundary** (module note). With no colonist it touches nothing of the animal
     /// layer; with no output it opens no lane. `world` is the world the animals read this tick,
     /// `flora` the plants as the boundary finds them.

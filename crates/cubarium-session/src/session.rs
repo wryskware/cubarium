@@ -215,6 +215,7 @@ enum ToSim {
     /// as an `edit` notice when there is none.
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
+    JobsAt([i64; 3], Option<u64>, Sender<Result<Value, String>>),
 }
 
 enum ToReader {
@@ -1060,6 +1061,19 @@ impl Session {
                     .recv_timeout(Duration::from_secs(5))
                     .map_err(|_| "the colony query did not finish in time".to_string())?;
             }
+            "jobs_at" => {
+                let cell = serde_json::from_value::<[i64; 3]>(args.get("cell").cloned().ok_or("`jobs_at` wants {cell: [x,y,z], animal: id or -1}")?)
+                    .map_err(|e| format!("invalid jobs_at cell: {e}"))?;
+                let animal = match args.get("animal") {
+                    None => None,
+                    Some(v) if v.as_i64() == Some(-1) => None,
+                    Some(v) => Some(v.as_u64().ok_or("jobs_at animal must be an id or -1")?),
+                };
+                let (tx, rx) = mpsc::channel();
+                self.send(ToSim::JobsAt(cell, animal, tx));
+                return rx.recv_timeout(Duration::from_secs(5))
+                    .map_err(|_| "the jobs_at query did not finish in time".to_string())?;
+            }
             "patch" => {
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
                 let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
@@ -1125,7 +1139,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist"
+                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at"
                 ));
             }
         })
@@ -1559,6 +1573,11 @@ impl Loop {
                     .and_then(|r| colony_query(&r.sim, id));
                 let _ = reply.send(out);
             }
+            ToSim::JobsAt(cell, animal, reply) => {
+                let out = self.run.as_mut().ok_or_else(|| "no world is running".to_string())
+                    .map(|r| to(&colony_jobs_at(&mut r.sim, cell, animal)));
+                let _ = reply.send(out);
+            }
             ToSim::Line(line) if line.trim_start().starts_with("edit ") => {
                 let text = line.trim_start()["edit ".len()..].trim();
                 match serde_json::from_str::<Value>(text) {
@@ -1852,13 +1871,13 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 
 // Colony commands are planned and validated before the first write. They run only at the
 // session command point; job/world writes remain the colony Commit phase's responsibility.
-fn colony_reply(result: Result<(Option<u64>, u32), String>) -> Value {
+fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
     to(&match result {
-        Ok((id, count)) => EditReply {
+        Ok((id, count, ids)) => EditReply {
             ok: true,
             id,
             count,
-            ids: id.into_iter().collect(),
+            ids,
             error: None,
         },
         Err(error) => EditReply {
@@ -1913,9 +1932,248 @@ fn colony_cells(
     Ok(cells)
 }
 
-fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), String> {
-    use colony::query::DesignateKind;
+/// Store resolved orders exactly as a box designation does, returning all new ids.
+fn colony_orders(
+    sim: &mut Sim,
+    orders: Vec<colony::DesignationKind>,
+    priority: Option<u8>,
+    instant: bool,
+) -> Result<(Option<u64>, u32, Vec<u64>), String> {
     use colony::{ColonyState, Designation, DesignationKind as K};
+    if orders.is_empty() {
+        return Err("no targets in the selection".into());
+    }
+    let count = orders
+        .iter()
+        .map(|o| match o {
+            K::Dig { cells } | K::Dump { cells } => cells.len() as u32,
+            K::Gather { sites } => sites.len() as u32,
+            _ => 1,
+        })
+        .sum();
+    let tick = sim.world().tick();
+    let knobs = sim.fauna().config().settlement.orders;
+    let dots = knobs.dots(priority.unwrap_or(knobs.normal));
+    let c = sim.world().config();
+    let (voxel_m, ring_m) = (c.voxel_m, f64::from(c.width) * c.voxel_m);
+    let poses: Vec<_> = sim
+        .fauna()
+        .view()
+        .animals
+        .iter()
+        .map(|a| (a.id, [a.pose.x, a.pose.y_m, a.pose.z]))
+        .collect();
+    let mut state = sim.ecs().resource_mut::<ColonyState>();
+    let mut ids = Vec::with_capacity(orders.len());
+    for kind in orders {
+        let id = state.ids.take();
+        ids.push(id);
+        let mut d = Designation::new(id, kind, tick, dots, colony::Delivery::Instant);
+        if !instant {
+            let place = d.place(
+                voxel_m,
+                |a| {
+                    poses
+                        .binary_search_by_key(&a, |p| p.0)
+                        .ok()
+                        .map(|k| poses[k].1)
+                },
+                |b| state.buildings.get(b).map(|b| b.origin),
+            );
+            d.delivery_from = colony::designate::drone_origin(&state);
+            d.delivery = colony::designate::drone(&state, place, &knobs, tick, ring_m);
+        }
+        state.designations.push(d);
+    }
+    Ok((ids.first().copied(), count, ids))
+}
+
+/// Validate the whole stroke before resolving anything; union discs on the horizontal ring.
+fn colony_brush_columns(
+    world: &World,
+    at: &[[i64; 3]],
+    radius: f64,
+) -> Result<Vec<(u32, u32)>, String> {
+    let c = world.config();
+    if !radius.is_finite() || radius < 0.0 {
+        return Err("paint radius must be finite and nonnegative".into());
+    }
+    for p in at {
+        if p[0] < 0
+            || p[0] >= i64::from(c.width)
+            || p[1] < 0
+            || p[1] >= i64::from(c.height)
+            || p[2] < 0
+            || p[2] >= i64::from(c.depth)
+        {
+            return Err("paint cell is outside the world".into());
+        }
+    }
+    let mut columns = std::collections::BTreeSet::new();
+    // Clip the integer search extent to the world before converting even a huge radius.
+    let rx = radius.ceil().min(f64::from(c.width / 2)) as i64;
+    let rz = radius.ceil().min(f64::from(c.depth)) as i64;
+    let samples: std::collections::BTreeSet<_> = at.iter().map(|p| (p[0], p[2])).collect();
+    for (sx, sz) in samples {
+        for z in (sz - rz).max(0)..=(sz + rz).min(i64::from(c.depth) - 1) {
+            for dx in -rx..=rx {
+                if (dx as f64).hypot((z - sz) as f64) <= radius {
+                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z as u32));
+                }
+            }
+        }
+    }
+    Ok(columns.into_iter().collect())
+}
+
+fn colony_hunt_target(fauna: &Fauna, id: u64) -> Option<&cubarium_voxel_fauna::Animal> {
+    colony::jobs::hunt::target(fauna, id).filter(|a| a.founder != Some(Founder::Colonist))
+}
+
+fn colony_paint(
+    sim: &mut Sim,
+    kind: colony::query::BrushKind,
+    at: &[[i64; 3]],
+    radius: f64,
+    animals: &[u64],
+) -> Result<Vec<colony::DesignationKind>, String> {
+    use colony::DesignationKind as K;
+    use colony::query::BrushKind;
+    if at.is_empty() && animals.is_empty() {
+        return Err("paint needs picked cells or animals".into());
+    }
+    let columns = colony_brush_columns(sim.world(), at, radius)?;
+    let mut sites: Vec<_> = columns
+        .iter()
+        .filter_map(|&(x, z)| {
+            sim.world()
+                .view()
+                .surface_y(i64::from(x), z)
+                .map(|y| cubarium_voxel_flora::Site { x, y, z })
+        })
+        .collect();
+    sites.sort_unstable();
+    let mut orders = Vec::new();
+    match kind {
+        BrushKind::Fell => {
+            let mut stands: Vec<_> = sim
+                .flora()
+                .view()
+                .stands
+                .iter()
+                .filter(|s| sites.binary_search(&s.site).is_ok())
+                .map(|s| (s.id, s.site))
+                .collect();
+            stands.sort_unstable_by_key(|s| s.0);
+            let allowed = sim.with_layers_mut(|world, flora, fauna| {
+                colony::jobs::fell::available(world, flora, fauna, &stands)
+            });
+            orders.extend(
+                stands
+                    .into_iter()
+                    .filter(|s| allowed.contains(&s.0))
+                    .map(|(stand, site)| K::Fell { stand, site }),
+            );
+        }
+        BrushKind::Gather => {
+            let sites: Vec<_> = sites
+                .into_iter()
+                .filter(|&s| colony::jobs::gather::available(sim.flora(), s))
+                .collect();
+            if !sites.is_empty() {
+                orders.push(K::Gather { sites });
+            }
+        }
+        BrushKind::Hunt => {
+            let mut ids: std::collections::BTreeSet<_> = sim
+                .fauna()
+                .view()
+                .animals
+                .iter()
+                .filter(|a| columns.binary_search(&(a.site.x, a.site.z)).is_ok())
+                .map(|a| a.id)
+                .collect();
+            ids.extend(animals.iter().copied());
+            orders.extend(
+                ids.into_iter()
+                    .filter(|&id| colony_hunt_target(sim.fauna(), id).is_some())
+                    .map(|animal| K::Hunt { animal }),
+            );
+        }
+    }
+    if orders.is_empty() {
+        return Err("no targets in the selection".into());
+    }
+    Ok(orders)
+}
+
+fn colony_jobs_at(
+    sim: &mut Sim,
+    cell: [i64; 3],
+    animal: Option<u64>,
+) -> colony::query::JobsAtReply {
+    use colony::query::{BrushKind as J, BrushTarget as T, JobsAtReply};
+    let mut reply = JobsAtReply {
+        jobs: Vec::new(),
+        target: T::None,
+        species: None,
+    };
+    if let Some(id) = animal {
+        if let Some(a) = colony::jobs::hunt::target(sim.fauna(), id) {
+            reply.target = T::Animal;
+            reply.species = a.founder.map(|f| f.name().into());
+            if colony_hunt_target(sim.fauna(), id).is_some() {
+                reply.jobs.push(J::Hunt);
+            }
+        }
+        return reply;
+    }
+    if colony_brush_columns(sim.world(), &[cell], 0.0).is_err() {
+        return reply;
+    }
+    let [x, y, z] = cell.map(|v| v as u32);
+    let site = cubarium_voxel_flora::Site { x, y, z };
+    if let Some(st) = sim.flora().view().stand_at(site) {
+        let stand = (st.id, st.site);
+        reply.target = T::Stand;
+        reply.species = Some(st.species.name().into());
+        if !sim
+            .with_layers_mut(|world, flora, fauna| {
+                colony::jobs::fell::available(world, flora, fauna, &[stand])
+            })
+            .is_empty()
+        {
+            reply.jobs.push(J::Fell);
+        }
+        if colony::jobs::gather::available(sim.flora(), site) {
+            reply.jobs.push(J::Gather);
+        }
+    } else if sim
+        .flora()
+        .view()
+        .cover
+        .iter()
+        .any(|f| f.face.x == x && f.face.y == y && f.face.z == z)
+    {
+        reply.target = T::Vine;
+        reply.species = Some(crate::guide::LATTICEVINE.into());
+        if colony::jobs::gather::available(sim.flora(), site) {
+            reply.jobs.push(J::Gather);
+        }
+    } else if sim
+        .world()
+        .view()
+        .material_at(i64::from(x), y, z)
+        .is_solid()
+    {
+        reply.target = T::Ground;
+    }
+    reply
+}
+
+fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec<u64>), String> {
+    use colony::query::DesignateKind;
+    use colony::{ColonyState, DesignationKind as K};
     let result = match edit {
         ColonyEdit::Designate {
             kind,
@@ -1972,58 +2230,16 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
             if orders.is_empty() {
                 return Err("no targets in the selection".into());
             }
-            let count = orders
-                .iter()
-                .map(|o| match o {
-                    K::Dig { cells } | K::Dump { cells } => cells.len() as u32,
-                    K::Gather { sites } => sites.len() as u32,
-                    _ => 1,
-                })
-                .sum();
-            let tick = sim.world().tick();
-            // ORDERS-SIM-A: every order is an offer with its dots, laid by a drone from the
-            // colony's first store (open on arrival) unless the dev flag `instant` is set.
-            let knobs = sim.fauna().config().settlement.orders;
-            let dots = knobs.dots(priority.unwrap_or(knobs.normal));
-            let (voxel_m, ring_m) = {
-                let c = sim.world().config();
-                (c.voxel_m, f64::from(c.width) * c.voxel_m)
-            };
-            let poses: Vec<(u64, [f64; 3])> = sim
-                .fauna()
-                .view()
-                .animals
-                .iter()
-                .map(|a| (a.id, [a.pose.x, a.pose.y_m, a.pose.z]))
-                .collect();
-            let mut state = sim.ecs().resource_mut::<ColonyState>();
-            let mut first = None;
-            for kind in orders {
-                let id = state.ids.take();
-                first.get_or_insert(id);
-                let mut d = Designation::new(id, kind, tick, dots, colony::Delivery::Instant);
-                if !instant {
-                    let place = d.place(
-                        voxel_m,
-                        |a| {
-                            poses
-                                .binary_search_by_key(&a, |p| p.0)
-                                .ok()
-                                .map(|k| poses[k].1)
-                        },
-                        |b| state.buildings.get(b).map(|b| b.origin),
-                    );
-                    d.delivery = colony::designate::drone(&state, place, &knobs, tick, ring_m);
-                }
-                state.designations.push(d);
-            }
-            Ok((first, count))
+            colony_orders(sim, orders, priority, instant)
         }
-        ColonyEdit::Paint { .. } => Err("paint resolution pending".into()),
-        ColonyEdit::Cancel { id } => colony_cancel(sim, id),
+        ColonyEdit::Paint { kind, at, radius, animals, priority, instant } => {
+            let orders = colony_paint(sim, kind, &at, radius, &animals)?;
+            colony_orders(sim, orders, priority, instant)
+        }
+        ColonyEdit::Cancel { id } => colony_cancel(sim, id).map(|(id, count)| (id, count, Vec::new())),
         ColonyEdit::Priority { id, dots } => {
             colony::set_priority(sim.fauna_mut(), id, dots)?;
-            Ok((Some(id), 1))
+            Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Spawn { at, n } => {
             let c = sim.world().config();
@@ -2060,7 +2276,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
                     Err(_) => break,
                 }
             }
-            Ok((first, count))
+            Ok((first, count, Vec::new()))
         }
         ColonyEdit::Blueprint { kind: _, at, face, wall: _ } => {
             colony_face(face)?;
@@ -2265,7 +2481,11 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
             };
             DesignationRow {
                 id: d.id,
-                at: None,
+                at: d.place(
+                    sim.world().config().voxel_m,
+                    |id| fauna.view().animals.iter().find(|a| a.id == id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]),
+                    |id| state.buildings.get(id).map(|b| b.origin),
+                ),
                 kind: d.kind.name().into(),
                 status: status.into(),
                 by,

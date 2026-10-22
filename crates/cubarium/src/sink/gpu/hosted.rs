@@ -1964,6 +1964,39 @@ impl Hosted {
         Some((s[0], s[1]))
     }
 
+    /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point
+    /// uses the nearest lap of the ring; `None` before a frame or behind the camera.
+    pub fn free_world_screen(&self, p: [f32; 3]) -> Option<(f32, f32)> {
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let w = self.shared.pick.lock().ok()?.as_ref()?.width.max(1) as f32;
+        let dx = p[0] - cam.focus[0];
+        let p = [cam.focus[0] + dx - w * (dx / w).round(), p[1], p[2]];
+        let view = cam.view(size);
+        let depth: f32 = (0..3).map(|i| (p[i] - view.rays.origin[i]) * view.forward[i]).sum();
+        if depth <= 0.0 {
+            return None;
+        }
+        let s = view.project(p, size)?;
+        Some((s[0], s[1]))
+    }
+
+    /// Move the asked focus to `p` (voxels), keeping yaw, pitch and zoom. Stops following.
+    pub fn free_set_focus(&self, p: [f32; 3]) {
+        if !p.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(width) = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.width)) else { return };
+        self.with_free(|fs| {
+            fs.follow = None;
+            if let Some(r) = fs.rig.as_mut() {
+                r.look_at(p, width);
+            }
+        });
+    }
+
     /// Draw animal `id` highlighted, or none.
     pub fn set_highlight(&self, id: Option<u64>) {
         if let Ok(mut c) = self.shared.controls.lock() {

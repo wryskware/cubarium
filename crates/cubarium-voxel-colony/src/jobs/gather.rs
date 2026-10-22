@@ -129,6 +129,12 @@ fn holds(flora: &Flora, s: Site, food: BioFood) -> (f64, Option<Source>) {
     }
 }
 
+/// Whether this site currently holds any of the sources the gather job can take.
+/// The brush uses the job's own source accounting, before a colonist weighs the trip.
+pub fn available(flora: &Flora, site: Site) -> bool {
+    holds(flora, site, BioFood::Fruit).0 > 0.0 || holds(flora, site, BioFood::Wood).0 > 0.0
+}
+
 /// **The trip a designation of `sites` offers** a colonist at `at` with body `body`, holding
 /// `held` organic units of `hands` (module note): the food it would gather and its sites holding
 /// it, nearest first (horizontal, wrapped; ties by site), while the trip pays. `None` when no

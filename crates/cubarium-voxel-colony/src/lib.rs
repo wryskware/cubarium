@@ -672,7 +672,11 @@ pub fn offer(fauna: &mut Fauna, kind: DesignationKind, dots: Option<u8>, instant
     let priority = knobs.dots(dots.unwrap_or(knobs.normal));
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     let id = state.ids.take();
-    state.designations.push(Designation::new(id, kind, tick, priority, delivery));
+    let mut designation = Designation::new(id, kind, tick, priority, delivery);
+    if !instant {
+        designation.delivery_from = designate::drone_origin(&state);
+    }
+    state.designations.push(designation);
     Ok(id)
 }
 

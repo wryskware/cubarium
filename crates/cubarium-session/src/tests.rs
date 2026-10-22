@@ -1075,6 +1075,10 @@ fn colony_fixture(name: &str) -> Value {
 /// A hand-built, paused world. Fixture coordinates are translated onto this small plain;
 /// their original wrapped intervals are separately checked against drags.json below.
 fn colony_session() -> Session {
+    colony_session_with(|_, _, _| {})
+}
+
+fn colony_session_with(setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna)) -> Session {
     use cubarium_voxel::{Config, Material, World};
     let mut world = World::empty(Config {
         width: 32,
@@ -1102,6 +1106,10 @@ fn colony_session() -> Session {
             cubarium_voxel_flora::PlantStage::Mature,
         )
         .unwrap();
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(Default::default());
+    cubarium_voxel_sim::colony::install(&mut fauna).unwrap();
+    fauna.ecs_mut().insert_resource(cubarium_voxel_sim::colony::Geometry::new(world.config()));
+    setup(&mut world, &mut flora, &mut fauna);
     let session = Session::new(SessionOptions {
         feed: false,
         exec: SimParams {
@@ -1113,7 +1121,7 @@ fn colony_session() -> Session {
     session.install(crate::Prepared {
         world,
         flora,
-        fauna: cubarium_voxel_fauna::Fauna::new(Default::default()),
+        fauna,
         label: "colony API fixture".into(),
         exec: SimParams {
             threads: 1,
@@ -1299,4 +1307,269 @@ fn colony_malformed_payloads_are_refused_without_applying_anything() {
     session.close();
     assert!(session.query("colony", &Value::Null).is_err());
     assert!(!colony_edit(&session, valid).ok);
+}
+
+fn brush_site(x: u32, z: u32) -> cubarium_voxel_flora::Site {
+    cubarium_voxel_flora::Site { x, y: 1, z }
+}
+
+fn brush_wood(flora: &mut cubarium_voxel_flora::Flora, x: u32, z: u32) {
+    assert!(flora.deposit_recycled(
+        brush_site(x, z),
+        cubarium_voxel_flora::Deposit {
+            kind: cubarium_voxel_flora::DepositKind::DeadWood,
+            organic: 1.0,
+            mineral: 0.01,
+            energy: 1.0,
+        }
+    ));
+}
+
+fn brush_body(
+    world: &cubarium_voxel::World,
+    flora: &cubarium_voxel_flora::Flora,
+    fauna: &mut cubarium_voxel_fauna::Fauna,
+    founder: cubarium_voxel_fauna::Founder,
+    x: u32,
+) -> u64 {
+    let cubarium_voxel_fauna::Placed::Body { id, .. } = fauna
+        .place_body(
+            world,
+            flora,
+            founder,
+            cubarium_voxel_fauna::Spot::Face(brush_site(x, 6)),
+            Default::default(),
+        )
+        .unwrap()
+    else {
+        panic!("body")
+    };
+    id
+}
+
+fn brush_colony(
+    world: &cubarium_voxel::World,
+    flora: &cubarium_voxel_flora::Flora,
+    fauna: &mut cubarium_voxel_fauna::Fauna,
+) {
+    let id = brush_body(
+        world,
+        flora,
+        fauna,
+        cubarium_voxel_fauna::Founder::Colonist,
+        8,
+    );
+    cubarium_voxel_sim::colony::make_colonist(fauna, id).unwrap();
+    cubarium_voxel_sim::colony::place_store(
+        fauna,
+        [1.625, 0.5, 1.625],
+        world.config().voxel_m,
+        100.0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn paint_radius_wraps_the_seam_and_deduplicates_samples_and_sites() {
+    let session = colony_session_with(|_, flora, _| {
+        for x in [31, 0, 1, 2] {
+            brush_wood(flora, x, 4);
+        }
+    });
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint", "kind":"gather", "at":[[0,12,4],[0,12,4]], "radius":1.0, "animals":[], "instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 3);
+    assert_eq!(reply.ids, vec![reply.id.unwrap()]);
+    let row = &session.query("colony", &Value::Null).unwrap()["designations"][0];
+    assert_eq!(row["cells"], 3);
+    assert_eq!(row["at"], json!([0.125, 0.375, 1.125]));
+}
+
+#[test]
+fn paint_fell_reuses_the_jobs_reachable_store_gate_and_returns_all_ids() {
+    use cubarium_voxel_flora::{PlantStage, Species};
+    let session = colony_session_with(|world, flora, fauna| {
+        for x in [5, 18] {
+            flora
+                .place_plant(
+                    world,
+                    Species::Vaulttree,
+                    brush_site(x, 4),
+                    PlantStage::Mature,
+                )
+                .unwrap();
+        }
+        for x in [12, 24] {
+            for z in 0..12 {
+                for y in 2..16 {
+                    world.apply(cubarium_voxel::Command::SetMaterial {
+                        x,
+                        y,
+                        z,
+                        material: cubarium_voxel::Material::Rock,
+                    });
+                }
+            }
+        }
+        brush_colony(world, flora, fauna);
+    });
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[18,1,4],"animal":-1}))
+            .unwrap()["jobs"],
+        json!([])
+    );
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"fell","at":[[4,1,4],[5,1,4],[18,1,4],[4,1,4]],"radius":0.0,"animals":[]}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 2);
+    assert_eq!(reply.ids.len(), 2);
+    assert_eq!(reply.id, reply.ids.first().copied());
+    let colony = session.query("colony", &Value::Null).unwrap();
+    for (row, id) in colony["designations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(reply.ids)
+    {
+        assert_eq!(row["id"], id);
+        assert!(row["at"][0].as_f64().unwrap() < 3.0);
+        let drone = &row["not_delivered"];
+        assert_eq!(drone["from"], json!([1.625, 0.5, 1.625]));
+        assert!(drone["launched_tick"].is_u64());
+    }
+    assert!(colony["orders"]["levels"].is_u64());
+    assert!(colony["orders"]["normal"].is_u64());
+}
+
+#[test]
+fn paint_gather_skips_sites_with_nothing_to_take() {
+    let session = colony_session_with(|_, flora, _| brush_wood(flora, 5, 4));
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[4,1,4],[5,1,4],[6,1,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    assert_eq!(
+        session.query("colony", &Value::Null).unwrap()["designations"][0]["at"],
+        json!([1.375, 0.375, 1.125])
+    );
+}
+
+#[test]
+fn paint_hunt_click_uses_the_sampled_animal_id() {
+    let mut animal = 0;
+    let mut colonist = 0;
+    let session = colony_session_with(|world, flora, fauna| {
+        animal = brush_body(
+            world,
+            flora,
+            fauna,
+            cubarium_voxel_fauna::Founder::Browser,
+            18,
+        );
+        colonist = brush_body(
+            world,
+            flora,
+            fauna,
+            cubarium_voxel_fauna::Founder::Colonist,
+            8,
+        );
+    });
+    let picked = session
+        .query("jobs_at", &json!({"cell":[-1,-1,-1],"animal":animal}))
+        .unwrap();
+    assert_eq!(picked["jobs"], json!(["hunt"]));
+    assert_eq!(picked["target"], "animal");
+    assert_eq!(picked, colony_fixture("reply_jobs_at_animal.json"));
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[8,1,6],"animal":colonist}))
+            .unwrap()["jobs"],
+        json!([])
+    );
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"hunt","at":[],"radius":0.0,"animals":[animal,animal,colonist,u64::MAX],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let row = &colony["designations"][0];
+    assert_eq!(row["kind"], "hunt");
+    assert_eq!(row["at"][0], 18.5 * 0.25);
+}
+
+#[test]
+fn paint_empty_targets_and_invalid_strokes_apply_nothing() {
+    let session = colony_session();
+    let before = session.query("colony", &Value::Null).unwrap();
+    for body in [
+        json!({"op":"paint","kind":"gather","at":[],"radius":0.0,"animals":[]}),
+        json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+        json!({"op":"paint","kind":"fell","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+        json!({"op":"paint","kind":"hunt","at":[[4,1,4],[32,1,4]],"radius":1.0,"animals":[]}),
+        json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":-1.0,"animals":[]}),
+        json!({"op":"paint","kind":"dig","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+    ] {
+        let reply = colony_edit(&session, json!({"colony":body}));
+        assert!(!reply.ok, "{reply:?}");
+        assert_eq!((reply.id, reply.count, reply.ids), (None, 0, vec![]));
+        assert_eq!(session.query("colony", &Value::Null).unwrap(), before);
+    }
+}
+
+#[test]
+fn jobs_at_fruiting_tree_offers_fell_then_gather_and_ground_offers_none() {
+    use cubarium_voxel_flora::{Flora, FloraConfig, PlantStage, Species};
+    let session = colony_session_with(|world, flora, fauna| {
+        let mut cfg = FloraConfig::default();
+        cfg.vaulttree.flower_s = 0.0;
+        cfg.vaulttree.fruit_rest_s = 0.0;
+        cfg.vaulttree.fruit_drop_s = 1000.0;
+        cfg.vaulttree.fruit_per_s = 1.0;
+        cfg.vaulttree.fruit_cap = 0.01;
+        cfg.vaulttree.pollination_floor = 1.0;
+        *flora = Flora::new(cfg);
+        flora
+            .place_plant(
+                world,
+                Species::Vaulttree,
+                brush_site(4, 4),
+                PlantStage::Mature,
+            )
+            .unwrap();
+        flora.stagger_founder_crops(world);
+        assert!(flora.view().stand_at(brush_site(4, 4)).unwrap().fruit > 0.0);
+        brush_colony(world, flora, fauna);
+    });
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[4,1,4],"animal":-1}))
+            .unwrap(),
+        colony_fixture("reply_jobs_at_tree.json")
+    );
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[6,1,4],"animal":-1}))
+            .unwrap(),
+        colony_fixture("reply_jobs_at_ground.json")
+    );
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[6,12,4],"animal":-1}))
+            .unwrap()["target"],
+        "none"
+    );
+    assert!(
+        session
+            .query("jobs_at", &json!({"cell":[1,2],"animal":-1}))
+            .is_err()
+    );
 }
