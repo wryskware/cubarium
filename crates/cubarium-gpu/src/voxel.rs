@@ -1622,8 +1622,10 @@ pub struct VoxelStaging<'a> {
     /// plants are models: the pack writes the whole list every time.
     pub plants: Option<&'a mut crate::plants::PlantList>,
     /// The voxels this buffer carries up ([`VoxelStaging::carried`]): the whole volume in
-    /// texture order, or the owed bricks one after another ([`write_upload`]).
-    pub voxels: &'a mut [VoxelTexel],
+    /// texture order, or the owed bricks one after another ([`write_upload`]). Its length is
+    /// what it carries (UPLOAD-RING: the store holds no more than one frame's upload); a pack
+    /// that writes texels itself sizes it first ([`whole_volume`]).
+    pub voxels: &'a mut Vec<VoxelTexel>,
     pub roof: &'a mut [u8],
     pub styles: &'a mut [VoxelStyle],
     /// `s × (s + rise)` face texels per glyph: front rows followed by cap rows.
@@ -1891,22 +1893,23 @@ mod upload_stats_tests {
 
 /// Write what `owed` says the images lack from `master` (texture order) into a staging
 /// buffer's `voxels`, and say what it carries in `carried`. The whole volume when it is
-/// owed, when the owed bricks are over a quarter of them, or when they do not fit.
+/// owed, or when the owed bricks are over a quarter of them. `voxels` ends as long as what
+/// it carries: the volume, or one [`BRICK_TEXELS`] slot per owed brick.
 pub fn write_upload(
     master: &[VoxelTexel],
     width: u32,
     height: u32,
     depth: u32,
     owed: &BrickOwed,
-    voxels: &mut [VoxelTexel],
+    voxels: &mut Vec<VoxelTexel>,
     carried: &mut Carried,
 ) {
-    let n = master.len();
     let whole = owed.full()
         || owed.list().len() * 4 > owed.bricks()
-        || owed.list().len() * BRICK_TEXELS > voxels.len();
+        || owed.list().len() * BRICK_TEXELS > master.len();
+    voxels.clear();
     if whole {
-        voxels[..n].copy_from_slice(master);
+        voxels.extend_from_slice(master);
         carried.full = true;
         carried.bricks.clear();
         return;
@@ -1914,6 +1917,7 @@ pub fn write_upload(
     carried.full = false;
     carried.bricks.clear();
     carried.bricks.extend_from_slice(owed.list());
+    voxels.resize(owed.list().len() * BRICK_TEXELS, VoxelTexel::default());
     let (bw, bh, _) = brick_dims(width, height, depth);
     let (w, h) = (width as usize, height as usize);
     for (k, &b) in owed.list().iter().enumerate() {
@@ -1965,8 +1969,19 @@ pub fn apply_upload(
     }
 }
 
+/// Size a staging buffer's `voxels` for a whole volume of `n` texels and say so in `carried`,
+/// for a pack that writes every texel itself (texture order, [`VoxelStaging::index`]).
+pub fn whole_volume<'v>(voxels: &'v mut Vec<VoxelTexel>, n: usize, carried: &mut Carried) -> &'v mut [VoxelTexel] {
+    voxels.clear();
+    voxels.resize(n, VoxelTexel::default());
+    carried.full = true;
+    carried.bricks.clear();
+    voxels
+}
+
 impl VoxelStaging<'_> {
-    /// The index of `(x, y, z)` in [`VoxelStaging::voxels`] and [`VoxelStaging::roof`].
+    /// The index of `(x, y, z)` in a whole volume's [`VoxelStaging::voxels`] and in
+    /// [`VoxelStaging::roof`].
     #[inline]
     pub fn index(width: u32, height: u32, x: u32, y: u32, z: u32) -> usize {
         (z as usize * height as usize + y as usize) * width as usize + x as usize

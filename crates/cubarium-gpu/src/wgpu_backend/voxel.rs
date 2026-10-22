@@ -29,6 +29,19 @@ struct Plane {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
+/// **The staging store** (UPLOAD-RING): what the next frame uploads, written by a pack and
+/// copied into the frame's mapped ring slot when the frame is recorded. One store serves both
+/// ring buffers ([`StagingRing`]): a frame is only ever recorded from the newest pack (a pack
+/// waiting goes into the waiting buffer, and a displaced frame is recorded again only when no
+/// pack came after it), and the GPU never reads the store, so no frame needs an older pack's
+/// bytes. What stays per buffer is small: what it carries ([`Carried`]), its pose and curve
+/// tables, its plant list.
+///
+/// `voxels` holds what the pack carries up — the owed bricks, or the whole volume on a full
+/// upload — and gives a whole volume's room back once nothing can record it again. The roof
+/// and sky planes are whole: they are the slow planes' copy ([`SlowPlanes`], keyed as one
+/// buffer), written only where their keys move, and what a displaced frame's planes go up
+/// from again.
 struct Staging {
     voxels: Vec<VoxelTexel>,
     roof: Vec<u8>,
@@ -75,7 +88,9 @@ pub struct VoxelRenderer {
     linear: wgpu::Sampler,
     present: HashMap<wgpu::TextureFormat, PresentPass>,
     present_frames: std::collections::VecDeque<Option<wgpu::TextureFormat>>,
-    staging: Vec<Staging>,
+    staging: Staging,
+    /// The ring buffer whose pack left a whole volume in `staging.voxels`, while it does.
+    staging_whole: Option<usize>,
     ring: StagingRing,
     slow: SlowPlanes,
     owed: BrickOwed,
@@ -432,6 +447,15 @@ impl VoxelRenderer {
         self.timing.retire();
         self.present_frames.pop_front();
         if let Some(frame) = self.ring.retire() {
+            // A whole volume nothing can record again (its frame ran, and no pack is
+            // waiting to be recorded from the store) gives its room back.
+            if frame.staging.is_some()
+                && frame.staging == self.staging_whole
+                && !self.ring.for_pack_waiting()
+            {
+                self.staging.voxels = Vec::new();
+                self.staging_whole = None;
+            }
             self.uploads.retire();
             self.figures.retired(frame.slot);
             if self.plant_recorded[frame.slot] {
@@ -934,17 +958,15 @@ impl VoxelRenderer {
             };
             Ok((walk, sky, weather))
         })?;
-        let staging = (0..STAGING_RING)
-            .map(|_| Staging {
-                voxels: vec![VoxelTexel::default(); p.voxel_count()],
-                roof: vec![0; p.voxel_count()],
-                styles: vec![VoxelStyle::default(); MAX_STYLES],
-                glyphs: vec![0; p.glyph_bytes()],
-                sky: vec![0; p.sky_bytes()],
-                canopy: vec![0; p.canopy_bytes()],
-                glow: vec![0; p.glow_bytes()],
-            })
-            .collect();
+        let staging = Staging {
+            voxels: Vec::new(),
+            roof: vec![0; p.voxel_count()],
+            styles: vec![VoxelStyle::default(); MAX_STYLES],
+            glyphs: vec![0; p.glyph_bytes()],
+            sky: vec![0; p.sky_bytes()],
+            canopy: vec![0; p.canopy_bytes()],
+            glow: vec![0; p.glow_bytes()],
+        };
         let uniform_stride =
             (std::mem::size_of::<VoxelUniforms>() as u64).div_ceil(u64::from(
                 gpu.device.limits().min_uniform_buffer_offset_alignment,
@@ -965,26 +987,7 @@ impl VoxelRenderer {
                 )
             })
             .collect();
-        let (bw, bh, bd) = brick_dims(p.width, p.height, p.depth);
-        let brick_capacity = u64::from(bw * bh * bd).div_ceil(4) * u64::from(BRICK * BRICK * 256);
-        let full_capacity = upload::texture_bytes(extent(volume), 4);
-        let upload_capacity = full_capacity.max(brick_capacity)
-            + world
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !matches!(i, 0 | 4 | 5))
-                .map(|(_, t)| {
-                    upload::texture_bytes(
-                        t.texture.size(),
-                        t.texture.format().block_copy_size(None).unwrap(),
-                    )
-                })
-                .sum::<u64>()
-            + upload::texture_bytes(extent(volume), 2)
-            + super::geometry::upload_capacity()
-            + (EMIT_TABLE * 16) as u64
-            + uniform_stride
-            + 4096;
+        let upload_capacity = ring_slot_bytes(&p, &world, uniform_stride);
         let uploads = UploadRing::new(gpu, upload_capacity, STAGING_RING);
         let mut renderer = Self {
             device_id: gpu.id(),
@@ -1022,8 +1025,10 @@ impl VoxelRenderer {
             present: HashMap::new(),
             present_frames: Default::default(),
             staging,
+            staging_whole: None,
             ring: StagingRing::new(STAGING_RING),
-            slow: SlowPlanes::new(STAGING_RING),
+            // One store holds the slow planes for both buffers ([`Staging`]).
+            slow: SlowPlanes::new(1),
             owed: BrickOwed::new(p.width, p.height, p.depth),
             carried: vec![Carried::default(); STAGING_RING],
             last_upload: 0,
@@ -1214,6 +1219,14 @@ impl VoxelRenderer {
     pub fn upload_segments(&self) -> usize {
         self.uploads.segments()
     }
+    /// UPLOAD-RING: one ring slot's mapped bytes.
+    pub fn upload_slot_bytes(&self) -> u64 {
+        self.uploads.slot_bytes()
+    }
+    /// UPLOAD-RING: the one-shot buffers frames have taken past their ring slots.
+    pub fn upload_spills(&self) -> super::upload::Spilled {
+        self.uploads.spilled()
+    }
     pub fn params(&self) -> VoxelParams {
         self.params
     }
@@ -1227,8 +1240,8 @@ impl VoxelRenderer {
         let Some(into) = self.ring.for_pack() else {
             return false;
         };
-        let (write, regions) = self.slow.pack_regions(into, keys);
-        let b = &mut self.staging[into];
+        let (write, regions) = self.slow.pack_regions(STORE, keys);
+        let b = &mut self.staging;
         self.pose_tables[into] = PoseTable::EMPTY;
         self.emit_curve_tables[into].fill(0);
         self.carried[into] = Carried::default();
@@ -1250,8 +1263,18 @@ impl VoxelRenderer {
             carried: &mut self.carried[into],
             styles_key: &mut styles_key,
         });
-        self.slow.restamp(into, PLANE_STYLES, styles_key);
-        let (copy, boxes) = self.slow.would_upload_regions(into);
+        self.slow.restamp(STORE, PLANE_STYLES, styles_key);
+        let (copy, boxes) = self.slow.would_upload_regions(STORE);
+        let v = &mut self.staging.voxels;
+        if self.carried[into].full {
+            self.staging_whole = Some(into);
+        } else {
+            self.staging_whole = None;
+            // A whole volume's room, once a pack carries bricks again.
+            if v.capacity() > 4 * v.len().max(STAGING_KEEP) {
+                v.shrink_to(2 * v.len().max(STAGING_KEEP));
+            }
+        }
         self.last_upload = image_upload_bytes(&self.params, &self.carried[into], copy, &boxes);
         self.ring.packed(into);
         self.dirty = true;
@@ -1260,6 +1283,39 @@ impl VoxelRenderer {
         self.version += 1;
         true
     }
+}
+/// The [`SlowPlanes`] buffer the one staging store is ([`Staging`]).
+const STORE: usize = 0;
+/// Texels of brick room the staging store keeps however few bricks a pack carries: 4 MiB.
+const STAGING_KEEP: usize = 1 << 20;
+/// UPLOAD-RING: a ring slot holds this share of the volume's bricks (packed tight,
+/// [`super::upload::Upload::bricks`]) and of each one-byte volume plane's texels (the roof's
+/// and the sky's changed boxes). More than that in one frame — past a quarter of the bricks a
+/// pack carries the whole volume anyway — goes through one-shot buffers.
+const RING_SHARE: u64 = 16;
+
+/// One ring slot's bytes (UPLOAD-RING): what a frame usually uploads.
+/// - a sixteenth of the volume's bricks, and of the roof's and the sky's texels;
+/// - the small planes whole: styles, glyphs, canopy and glow;
+/// - the figures' and plants' geometry, the emitter table and the uniform block.
+///
+/// Not the whole volume, the whole roof or sky, nor the sun visibility volume: a frame that
+/// carries one of those (the first frame, a load, a resize, a terrain change the notes cannot
+/// box, a sun bake) takes one-shot buffers past its slot ([`super::upload::UploadRing`]).
+fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64) -> u64 {
+    let (bw, bh, bd) = brick_dims(p.width, p.height, p.depth);
+    let bricks = u64::from(bw * bh * bd).div_ceil(RING_SHARE);
+    let plane = |i: usize| {
+        let t = &world[i].texture;
+        upload::texture_bytes(t.size(), t.format().block_copy_size(None).unwrap())
+    };
+    upload::bricks_bytes(bricks, BRICK, 4)
+        + (plane(1) + if p.lit { plane(6) } else { 0 }).div_ceil(RING_SHARE)
+        + [2, 3, 7, 8].into_iter().map(plane).sum::<u64>()
+        + super::geometry::upload_capacity()
+        + (EMIT_TABLE * 16) as u64
+        + uniform_stride
+        + 4096
 }
 fn extent(size: (u32, u32, u32)) -> wgpu::Extent3d {
     wgpu::Extent3d {
@@ -1397,7 +1453,7 @@ impl VoxelRenderer {
         // Which of the roof and the atlas this upload carries: only the ones the images
         // do not already hold.
         let (slow, boxes) = match frame.staging {
-            Some(i) if upload => self.slow.upload_regions(i),
+            Some(_) if upload => self.slow.upload_regions(STORE),
             _ => ([false; SLOW_PLANES], Default::default()),
         };
         if upload && let Some(i) = frame.staging {
@@ -1505,8 +1561,12 @@ impl VoxelRenderer {
         }
         if upload && redraw {
             let i = frame.staging.unwrap();
-            let b = &self.staging[i];
+            let b = &self.staging;
             let carried = &self.carried[i];
+            ensure!(
+                b.voxels.len() >= if carried.full { self.params.voxel_count() } else { carried.bricks.len() * BRICK_TEXELS },
+                "the staging store does not hold what its frame carries"
+            );
             if carried.full {
                 writer.texture(
                     encoder,
@@ -1518,25 +1578,27 @@ impl VoxelRenderer {
                 )?;
             } else {
                 let (bw, bh, _) = brick_dims(w, h, dd);
-                for (k, &brick) in carried.bricks.iter().enumerate() {
-                    let (x, y, z) = (
-                        (brick % bw) * BRICK,
-                        ((brick / bw) % bh) * BRICK,
-                        (brick / (bw * bh)) * BRICK,
-                    );
-                    let size = ((w - x).min(BRICK), (h - y).min(BRICK), (dd - z).min(BRICK));
-                    let slot = &b.voxels[k * BRICK_TEXELS..(k + 1) * BRICK_TEXELS];
-                    writer.texture_rows(
-                        encoder,
-                        &self.world[0].texture,
-                        wgpu::Origin3d { x, y, z },
-                        extent(size),
-                        4,
-                        bytemuck::cast_slice(slot),
-                        BRICK * 4,
-                        BRICK,
-                    )?;
-                }
+                let boxes: Vec<_> = carried
+                    .bricks
+                    .iter()
+                    .map(|&brick| {
+                        let (x, y, z) = (
+                            (brick % bw) * BRICK,
+                            ((brick / bw) % bh) * BRICK,
+                            (brick / (bw * bh)) * BRICK,
+                        );
+                        let size = ((w - x).min(BRICK), (h - y).min(BRICK), (dd - z).min(BRICK));
+                        (wgpu::Origin3d { x, y, z }, extent(size))
+                    })
+                    .collect();
+                writer.bricks(
+                    encoder,
+                    &self.world[0].texture,
+                    4,
+                    BRICK,
+                    &boxes,
+                    bytemuck::cast_slice(&b.voxels[..carried.bricks.len() * BRICK_TEXELS]),
+                )?;
             }
             let (cw, ch) = self.params.canopy_extent();
             let planes: [(bool, usize, (u32, u32, u32), u32, &[u8]); 6] = [
@@ -1789,7 +1851,16 @@ impl VoxelRenderer {
         self.walk.clear();
         self.sky_pipeline = None;
         self.weather_pipeline = None;
-        self.staging.clear();
+        self.staging = Staging {
+            voxels: Vec::new(),
+            roof: Vec::new(),
+            styles: Vec::new(),
+            glyphs: Vec::new(),
+            sky: Vec::new(),
+            canopy: Vec::new(),
+            glow: Vec::new(),
+        };
+        self.staging_whole = None;
     }
 }
 fn colour(view: &wgpu::TextureView, clear: bool) -> Option<wgpu::RenderPassColorAttachment<'_>> {
@@ -1903,6 +1974,11 @@ impl VoxelRenderer {
 #[path = "voxel_sky_planes_upload_tests.rs"]
 mod sky_planes_upload_tests;
 
+/// UPLOAD-RING: the one staging store and the frame-sized ring on a device.
+#[cfg(test)]
+#[path = "voxel_upload_ring_tests.rs"]
+mod upload_ring_tests;
+
 impl VoxelRenderer {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
@@ -1913,7 +1989,6 @@ impl VoxelRenderer {
             &self.plant_recorded,
         );
         crate::memory::vec(visit, &format!("{path}.walk"), &self.walk);
-        crate::memory::vec(visit, &format!("{path}.staging"), &self.staging);
         crate::memory::vec(visit, &format!("{path}.carried"), &self.carried);
         crate::memory::vec(visit, &format!("{path}.frame_uploads"), &self.frame_uploads);
         crate::memory::vec(visit, &format!("{path}.pose_tables"), &self.pose_tables);
@@ -1945,9 +2020,8 @@ impl VoxelRenderer {
             .cpu_heap_bytes(&format!("{path}.uploads"), visit);
         self.figures
             .cpu_heap_bytes(&format!("{path}.figures"), visit);
-        for stage in &self.staging {
-            stage.cpu_heap_bytes(&format!("{path}.staging.items"), visit);
-        }
+        self.staging
+            .cpu_heap_bytes(&format!("{path}.staging"), visit);
         for c in &self.carried {
             c.cpu_heap_bytes(&format!("{path}.carried.items"), visit);
         }
