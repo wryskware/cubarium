@@ -137,6 +137,12 @@ fn blocking(f: &Frozen<'_>, body: &Animal, b: &Building) -> bool {
     dims(f, body).is_some_and(|(r, h)| in_the_way(f, b, (body.pose.x, body.pose.y_m, body.pose.z), r, h))
 }
 
+/// Whether `body`, as it stands, is in the way of any unfinished building (a body in one
+/// building's wall line holds that building's flush, whoever's crew it is).
+pub(crate) fn blocking_any(f: &Frozen<'_>, body: &Animal) -> bool {
+    f.state.buildings.0.iter().filter(|b| !b.complete).any(|b| blocking(f, body, b))
+}
+
 /// A body standing on face `s`: its top centre, metres.
 fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
     ((f64::from(s.x) + 0.5) * v, (f64::from(s.y) + 1.0) * v, (f64::from(s.z) + 0.5) * v)
@@ -144,7 +150,7 @@ fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
 
 /// A blueprint cell's standing face: a fill's (clear of it), never on one of the building's own
 /// cells (a wall's top is no place to build from), a door's outside the footprint, and clear of
-/// every unbuilt wall and roof cell by an arrival's slack (DIG-SHELTER: a builder standing in
+/// every unfinished building's unbuilt wall and roof cells by an arrival's slack (DIG-SHELTER: a builder standing in
 /// the next cell of the course deferred that cell's op, two crews each in the other's cell
 /// were refused until both let go, and the one left idle there blocked the course).
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
@@ -153,7 +159,9 @@ fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Si
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
     stand_for(f, body, c.cell, Stand::Fill, &|s| {
-        b.cell([s.x, s.y, s.z]).is_some() || (door && inside(b, width, s)) || in_the_way(f, b, on_face(s, f.voxel_m), r + slack, h)
+        b.cell([s.x, s.y, s.z]).is_some()
+            || (door && inside(b, width, s))
+            || f.state.buildings.0.iter().filter(|o| !o.complete).any(|o| in_the_way(f, o, on_face(s, f.voxel_m), r + slack, h))
     })
 }
 
@@ -374,7 +382,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
     // Arrived on the way, too: within reach of the cell, clear of it and out of the way of the
     // building's other unbuilt cells (what `work` asks); else on to the standing face.
-    let arrived = if blocking(f, body, b) { f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) } else { arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Fill(cell)) };
+    let arrived = if blocking_any(f, body) { f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) } else { arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Fill(cell)) };
     match arrived {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
@@ -399,7 +407,7 @@ fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
         return decide(f, me, body, job, out);
     }
-    if !reaches(f, body, cell) || body_in(f, body, cell) || blocking(f, body, b) {
+    if !reaches(f, body, cell) || body_in(f, body, cell) || blocking_any(f, body) {
         let next = with_mode(job.at(Phase::Travel, f.tick), BUILDING);
         out.push(Out::Job(next));
         return travel(f, &Seat { job: next, ..me.clone() }, body, out);
