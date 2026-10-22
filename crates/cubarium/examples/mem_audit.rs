@@ -573,7 +573,7 @@ fn main() -> Result<()> {
         std::mem::size_of::<cubarium::voxel::animal::AnimalPart>()
     );
     println!(
-        "DENSE fauna: OpenAir.comp=4/voxel when populated; LiveGrid.cells=1/voxel mask=1/column; scent value+emit+next=56/node; detritus each value+emit+prime+seen=28/face, 3 fields sharing connectivity. All other soil/route/flora vectors are sparse/per-face/per-column, with measured capacities in ROWs."
+        "DENSE fauna: OpenAir.open=1 bit/voxel when populated; LiveGrid.cells=1/voxel mask=1/column; scent value+emit+next=56/node; detritus each value+emit+prime+seen=28/face, 3 fields sharing connectivity. All other soil/route/flora vectors are sparse/per-face/per-column, with measured capacities in ROWs."
     );
     println!(
         "DENSE per voxel per world: material={} free=f64:8 wet.slot=u32:4 lazy_sky=atomic_u64:8; flora.drink.cell=[f64;2]:16 touched=bit:0.125. Inspect both live and lagged world rows for duplication.",
