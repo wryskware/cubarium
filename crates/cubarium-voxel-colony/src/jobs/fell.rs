@@ -169,7 +169,5 @@ pub(crate) fn commit_fell(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
 /// **Dev op: designate stand `stand`, rooted on `site`, for felling** (tests, the quick; the
 /// session's designations are SESSION-COLONY's): its id. Between ticks only.
 pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, stand: u64, site: Site) -> Result<u64, String> {
-    let tick = fauna.tick();
-    let mut state = crate::state_mut(fauna)?;
-    Ok(crate::jobs::butcher::push(&mut state, DesignationKind::Fell { stand, site }, tick))
+    crate::offer(fauna, DesignationKind::Fell { stand, site }, None, true)
 }

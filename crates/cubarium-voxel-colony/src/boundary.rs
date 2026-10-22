@@ -25,7 +25,7 @@ use cubarium_voxel_fauna::{Actions, Animal, FaunaConfig, FaunaParam, Founder, Se
 use cubarium_voxel_flora::Flora;
 
 use crate::assign::Target;
-use crate::designate::Blocked;
+use crate::designate::{Blocked, Interrupt, Interruption};
 use crate::jobs::{self, Job, Yield};
 use crate::needs;
 use crate::ops::{ColonyRequests, OpId, Request};
@@ -72,6 +72,9 @@ pub(crate) enum Out {
     Drop(Blocked),
     /// Its body flees: the job yields (§2.5.2).
     Yield,
+    /// ORDERS-SIM-A: its job lets its order go for the body's needs (ate, slept): the order is
+    /// interrupted. Before the `Done` that ends the job.
+    Interrupted(Interrupt),
     /// The flight is over: the job resumes.
     Resume,
     /// Ask the act to strike this animal (J-WOOD-MEAT).
@@ -265,7 +268,7 @@ impl ColonyParam<'_, '_> {
         }
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
         let work = !self.state.items.0.is_empty()
-            || self.state.designations.list.iter().any(|d| d.status == crate::designate::Status::Open)
+            || self.state.designations.list.iter().any(|d| d.offered(tick))
             || jobs::eat::needs_work(&self.state)
             || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick);
         let mut lineages: Vec<Founder> =
@@ -321,7 +324,7 @@ impl ColonyParam<'_, '_> {
         };
         drop(cx);
         // Assigned jobs are written even when the plan said nothing.
-        let any = plans.iter().any(|(seat, out, watch)| !out.is_empty() || *watch != seat.job.watch) || assigned.jobs > 0;
+        let any = plans.iter().any(|(seat, out, watch)| !out.is_empty() || *watch != seat.job.watch || (seat.job.designation.is_some() && (seat.body.state == cubarium_voxel_fauna::State::Asleep) != state_asleep(&self.state, &seat))) || assigned.jobs > 0;
         if !any {
             return;
         }
@@ -334,6 +337,8 @@ impl ColonyParam<'_, '_> {
                     continue;
                 }
                 let Ok((_, _, mut job, mut carry, _)) = colonists.get_mut(seat.entity) else { continue };
+                // ORDERS-SIM-A: the order this colonist works as the boundary found it.
+                let order = seat.job.designation;
                 // The assignment's job (the seat's, if it changed).
                 if *job != seat.job {
                     *job = seat.job;
@@ -446,7 +451,13 @@ impl ColonyParam<'_, '_> {
                             *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
                         }
                         Out::Yield => match job.yielded {
-                            None => job.yielded = Some(Yield { since: tick, released: false }),
+                            None => {
+                                job.yielded = Some(Yield { since: tick, released: false });
+                                // ORDERS-SIM-A: its body fled: the order is interrupted.
+                                if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d)) {
+                                    d.interrupted = Some(Interruption { by: seat.id, cause: Interrupt::Fled, since: tick });
+                                }
+                            }
                             Some(y) if !y.released && tick.saturating_sub(y.since) >= SettlementConfig::ticks(knobs.yield_hold_s, cubarium_voxel_fauna::TICK_HZ) => {
                                 crate::release(state, seat.id);
                                 job.yielded = Some(Yield { released: true, ..y });
@@ -463,6 +474,17 @@ impl ColonyParam<'_, '_> {
                                 *job = Job::idle().with_generation(job.generation.wrapping_add(1));
                                 break;
                             }
+                            // ORDERS-SIM-A: resumed: the flight's interruption is over.
+                            if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
+                                && d.interrupted.is_some_and(|i| i.by == seat.id && i.cause == Interrupt::Fled)
+                            {
+                                d.interrupted = None;
+                            }
+                        }
+                        Out::Interrupted(cause) => {
+                            if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d)) {
+                                d.interrupted = Some(Interruption { by: seat.id, cause, since: tick });
+                            }
                         }
                         Out::Strike(prey) => {
                             lane.strike_intent(seat.id, prey);
@@ -475,9 +497,27 @@ impl ColonyParam<'_, '_> {
                         }
                     }
                 }
+                // ORDERS-SIM-A: asleep on an order's job (it keeps the job), the order is
+                // interrupted; awake on it again, resumed.
+                if let Some(id) = order.filter(|&d| job.designation == Some(d))
+                    && let Some(d) = state.designations.get_mut(id)
+                {
+                    let asleep = seat.body.state == cubarium_voxel_fauna::State::Asleep;
+                    if asleep && d.interrupted.is_none_or(|i| i.by != seat.id || i.cause != Interrupt::Slept) {
+                        d.interrupted = Some(Interruption { by: seat.id, cause: Interrupt::Slept, since: tick });
+                    } else if !asleep && job.yielded.is_none() && d.interrupted.is_some_and(|i| i.by == seat.id && i.cause != Interrupt::Fled) {
+                        d.interrupted = None;
+                    }
+                }
                 // Phase changes keep the record; a different job or target starts afresh.
                 job.watch = watch.filter(|w| job.kind == seat.job.kind && job.generation == seat.job.generation && job.target == w.target && job.dest == w.dest);
             }
         });
     }
+}
+
+/// ORDERS-SIM-A: whether colonist `seat`'s order already reads it asleep (so a body that fell
+/// asleep or woke on an order's job still opens the apply).
+fn state_asleep(state: &ColonyState, seat: &Seat) -> bool {
+    seat.job.designation.and_then(|d| state.designations.get(d)).and_then(|d| d.interrupted).is_some_and(|i| i.by == seat.id && i.cause == Interrupt::Slept)
 }

@@ -239,6 +239,13 @@ impl ColonySave {
             {
                 return Err(format!("designation {} is claimed by {by}, which is not a colonist", d.id));
             }
+            // ORDERS-SIM-A: dots at least one; refusals each once, in colonist order.
+            if d.priority == 0 {
+                return Err(format!("designation {} has no priority dots", d.id));
+            }
+            if !rising(d.refusals.iter().map(|r| r.by)) || d.refusals.iter().any(|r| r.since > r.last) {
+                return Err(format!("designation {}'s refusals are not each once in colonist order", d.id));
+            }
         }
         // Ops and the queue.
         if !rising(self.ops.iter().map(|o| o.id)) {
@@ -380,6 +387,11 @@ pub(crate) fn forget(state: &mut ColonyState, ids: &[u64], tick: u64) -> u32 {
             && ids.binary_search(&by).is_ok()
         {
             d.status = Status::Open;
+        }
+        // ORDERS-SIM-A: a gone colonist's refusals and interruptions go with it.
+        d.refusals.retain(|r| ids.binary_search(&r.by).is_err());
+        if d.interrupted.is_some_and(|i| ids.binary_search(&i.by).is_ok()) {
+            d.interrupted = None;
         }
     }
     let theirs: Vec<OpId> = state.ops.0.values().filter(|o| o.colonist.is_some_and(|c| ids.binary_search(&c).is_ok())).map(|o| o.id).collect();

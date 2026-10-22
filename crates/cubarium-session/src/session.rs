@@ -1920,6 +1920,8 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
             bounds,
             layer,
             face,
+            priority,
+            instant,
         } => {
             colony_face(face)?;
             let cells = colony_cells(sim.world(), bounds, layer)?;
@@ -1977,24 +1979,49 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
                 })
                 .sum();
             let tick = sim.world().tick();
+            // ORDERS-SIM-A: every order is an offer with its dots, laid by a drone from the
+            // colony's first store (open on arrival) unless the dev flag `instant` is set.
+            let knobs = sim.fauna().config().settlement.orders;
+            let dots = knobs.dots(priority.unwrap_or(knobs.normal));
+            let (voxel_m, ring_m) = {
+                let c = sim.world().config();
+                (c.voxel_m, f64::from(c.width) * c.voxel_m)
+            };
+            let poses: Vec<(u64, [f64; 3])> = sim
+                .fauna()
+                .view()
+                .animals
+                .iter()
+                .map(|a| (a.id, [a.pose.x, a.pose.y_m, a.pose.z]))
+                .collect();
             let mut state = sim.ecs().resource_mut::<ColonyState>();
             let mut first = None;
             for kind in orders {
                 let id = state.ids.take();
                 first.get_or_insert(id);
-                state.designations.push(Designation {
-                    id,
-                    colony: colony::PLACEHOLDER_COLONY,
-                    kind,
-                    status: colony::Status::Open,
-                    since: tick,
-                    blocked: None,
-                    reasons: [0; colony::Blocked::ALL.len()],
-                });
+                let mut d = Designation::new(id, kind, tick, dots, colony::Delivery::Instant);
+                if !instant {
+                    let place = d.place(
+                        voxel_m,
+                        |a| {
+                            poses
+                                .binary_search_by_key(&a, |p| p.0)
+                                .ok()
+                                .map(|k| poses[k].1)
+                        },
+                        |b| state.buildings.get(b).map(|b| b.origin),
+                    );
+                    d.delivery = colony::designate::drone(&state, place, &knobs, tick, ring_m);
+                }
+                state.designations.push(d);
             }
             Ok((first, count))
         }
         ColonyEdit::Cancel { id } => colony_cancel(sim, id),
+        ColonyEdit::Priority { id, dots } => {
+            colony::set_priority(sim.fauna_mut(), id, dots)?;
+            Ok((Some(id), 1))
+        }
         ColonyEdit::Spawn { at, n } => {
             let c = sim.world().config();
             if !at.iter().all(|v| v.is_finite())
@@ -2138,8 +2165,13 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     })
 }
 
-fn colony_worker(fauna: &Fauna, id: u64) -> Result<colony::query::ColonistReply, String> {
+fn colony_worker(
+    fauna: &Fauna,
+    state: &colony::ColonyState,
+    id: u64,
+) -> Result<colony::query::ColonistReply, String> {
     use colony::{Dest, Target};
+    let (interrupted, refused) = colony::query::colonist_offers(state, id);
     let (_, job, carry, needs) =
         colony::colonist(fauna, id).ok_or_else(|| format!("no colonist {id}"))?;
     let view = fauna.view();
@@ -2160,6 +2192,8 @@ fn colony_worker(fauna: &Fauna, id: u64) -> Result<colony::query::ColonistReply,
             rest: needs.rest,
             fear: needs.fear,
             at: [body.pose.x, body.pose.y_m, body.pose.z],
+            interrupted,
+            refused,
         },
         designation: job.designation,
         target: job.target.map(|t| match t {
@@ -2198,14 +2232,15 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     use colony::DesignationKind as K;
     use colony::query::{Backlog, ColonyReply, DesignationRow, StoreRow};
     let fauna = sim.fauna();
-    if let Some(id) = id {
-        return colony_worker(fauna, id).map(|r| to(&r));
-    }
     let state = colony::state(fauna);
+    if let Some(id) = id {
+        return colony_worker(fauna, &state, id).map(|r| to(&r));
+    }
+    let tick = sim.world().tick();
     let units = &fauna.config().settlement.units;
     let colonists = colony::colonists(fauna)
         .into_iter()
-        .filter_map(|(id, _)| colony_worker(fauna, id).ok().map(|r| r.colonist))
+        .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
         .collect();
     let designations = state
         .designations
@@ -2232,6 +2267,10 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
                 by,
                 cells: cells as u32,
                 blocked: d.blocked.map(|b| b.name().into()),
+                priority: d.priority,
+                not_delivered: colony::query::not_delivered(d, tick),
+                interrupted: colony::query::interrupted(d),
+                refused: colony::query::refused(d),
             }
         })
         .collect();

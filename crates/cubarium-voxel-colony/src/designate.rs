@@ -145,6 +145,125 @@ impl Blocked {
     }
 }
 
+// ------------------------------------------------------------------ ORDERS-SIM-A: offers
+
+/// A designation saved before ORDERS-SIM-A: the default normal dots.
+fn normal_dots() -> u8 {
+    cubarium_voxel_fauna::settlement::OrderKnobs::default().normal
+}
+
+/// A designation saved before ORDERS-SIM-A: delivered.
+fn delivered() -> Delivery {
+    Delivery::Instant
+}
+
+/// **How an order reached the colony** (ORDERS-SIM-A): a drone lays each new order, which opens
+/// when it arrives. Until then it is **not delivered**, one of the four "why not" cases (with
+/// impossible — [`Blocked`] —, interrupted and refused).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    /// Open at once: a dev or test placement (an explicit flag), or one the colony made itself
+    /// (a hunt's butcher hand-off, the scavenge pass, a blueprint's crews).
+    Instant,
+    /// Its drone arrives at tick `eta`: not delivered before.
+    Drone { eta: u64 },
+    /// Its drone could not fly: never delivered.
+    Failed(Undelivered),
+}
+
+impl Delivery {
+    /// Whether it is delivered at `tick`.
+    pub fn delivered(self, tick: u64) -> bool {
+        match self {
+            Delivery::Instant => true,
+            Delivery::Drone { eta } => tick >= eta,
+            Delivery::Failed(_) => false,
+        }
+    }
+}
+
+/// Why a drone could not deliver an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Undelivered {
+    /// The colony has no drone origin (no store yet).
+    NoDroneOrigin,
+    /// The order names no place a drone can fly to (its animal or blueprint gone).
+    NoPlace,
+}
+
+impl Undelivered {
+    pub fn name(self) -> &'static str {
+        match self {
+            Undelivered::NoDroneOrigin => "no_drone_origin",
+            Undelivered::NoPlace => "no_place",
+        }
+    }
+}
+
+/// **What took a colonist off an order's job** (ORDERS-SIM-A: interrupted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interrupt {
+    /// Its body fled (the job yielded).
+    Fled,
+    /// Its body wanted food (its eating latch) and the job let it go.
+    Ate,
+    /// Its body slept, or its hour to rest with a shelter to go to let the job go.
+    Slept,
+}
+
+impl Interrupt {
+    pub fn name(self) -> &'static str {
+        match self {
+            Interrupt::Fled => "fled",
+            Interrupt::Ate => "ate",
+            Interrupt::Slept => "slept",
+        }
+    }
+}
+
+/// An order's interruption: who, why, since when. Cleared when that colonist resumes the job,
+/// or anyone takes the order again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interruption {
+    pub by: u64,
+    pub cause: Interrupt,
+    pub since: u64,
+}
+
+/// **Why a colonist declined an offer** (ORDERS-SIM-A: refused): the burden furthest over what
+/// the offer's dots buy (`crate::offer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refuse {
+    Danger,
+    Hunger,
+    Tired,
+}
+
+impl Refuse {
+    pub fn name(self) -> &'static str {
+        match self {
+            Refuse::Danger => "danger",
+            Refuse::Hunger => "hunger",
+            Refuse::Tired => "tired",
+        }
+    }
+}
+
+/// One colonist's refusal of an order: who, why, the tick it first refused for this reason and
+/// the last tick it weighed the offer and refused it. Kept until that colonist takes the order,
+/// the order closes, or the colonist leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub by: u64,
+    pub why: Refuse,
+    pub since: u64,
+    pub last: u64,
+}
+
 impl cubarium_voxel::statecodec::Key for Blocked {
     const COUNT: usize = Blocked::ALL.len();
     fn key(i: usize) -> &'static str {
@@ -171,6 +290,106 @@ pub struct Designation {
     /// saved as a map by reason name, so a reason added is not a new layout.
     #[serde(with = "by_blocked")]
     pub reasons: [u32; Blocked::ALL.len()],
+    /// ORDERS-SIM-A: its priority dots, 1..=`fauna.settlement.orders.levels` (a save without it
+    /// loads at the default normal dots).
+    #[serde(default = "normal_dots")]
+    pub priority: u8,
+    /// ORDERS-SIM-A: how it reached the colony (its drone; a save without it: delivered).
+    #[serde(default = "delivered")]
+    pub delivery: Delivery,
+    /// ORDERS-SIM-A: what last took a colonist off its job, until resumed or retaken.
+    #[serde(default)]
+    pub interrupted: Option<Interruption>,
+    /// ORDERS-SIM-A: the colonists that weighed it and declined, by colonist id.
+    #[serde(default)]
+    pub refusals: Vec<Refusal>,
+}
+
+impl Designation {
+    /// **A new order** of the placeholder colony, open, made at `since`, with `priority` dots
+    /// and its `delivery`.
+    pub fn new(id: u64, kind: DesignationKind, since: u64, priority: u8, delivery: Delivery) -> Designation {
+        Designation {
+            id,
+            colony: crate::PLACEHOLDER_COLONY,
+            kind,
+            status: Status::Open,
+            since,
+            blocked: None,
+            reasons: [0; Blocked::ALL.len()],
+            priority,
+            delivery,
+            interrupted: None,
+            refusals: Vec::new(),
+        }
+    }
+
+    /// Whether it is open and delivered at `tick`: what a colonist can be offered.
+    pub fn offered(&self, tick: u64) -> bool {
+        self.status == Status::Open && self.delivery.delivered(tick)
+    }
+
+    /// Colonist `by` refused it for `why` at `tick` (the first tick kept while the reason holds).
+    pub(crate) fn refuse(&mut self, by: u64, why: Refuse, tick: u64) {
+        match self.refusals.binary_search_by_key(&by, |r| r.by) {
+            Ok(k) => {
+                let r = &mut self.refusals[k];
+                if r.why != why {
+                    r.why = why;
+                    r.since = tick;
+                }
+                r.last = tick;
+            }
+            Err(k) => self.refusals.insert(k, Refusal { by, why, since: tick, last: tick }),
+        }
+    }
+
+    /// Colonist `by` took it: its refusal and any interruption are over.
+    pub(crate) fn taken(&mut self, by: u64) {
+        self.refusals.retain(|r| r.by != by);
+        self.interrupted = None;
+    }
+
+    /// Where a drone flies to deliver it, metres: its first cell's or site's centre, its
+    /// animal's place (`animal_at`), its blueprint's origin (`origin_of`). `None` with none.
+    pub fn place(&self, voxel_m: f64, animal_at: impl Fn(u64) -> Option<[f64; 3]>, origin_of: impl Fn(u64) -> Option<Cell>) -> Option<[f64; 3]> {
+        let centre = |c: Cell| [(f64::from(c[0]) + 0.5) * voxel_m, (f64::from(c[1]) + 0.5) * voxel_m, (f64::from(c[2]) + 0.5) * voxel_m];
+        match &self.kind {
+            DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site } => Some(centre([site.x, site.y, site.z])),
+            DesignationKind::Gather { sites } => sites.first().map(|s| centre([s.x, s.y, s.z])),
+            DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => cells.first().map(|&c| centre(c)),
+            DesignationKind::Hunt { animal } => animal_at(*animal),
+            DesignationKind::Build { blueprint } => origin_of(*blueprint).map(centre),
+            DesignationKind::Haul { .. } => None,
+        }
+    }
+}
+
+/// **The drone origin** (ORDERS-SIM-A): the colony's first store (lowest id), metres — the one
+/// anchor every colony has once it is founded. `None` with no store.
+pub fn drone_origin(state: &crate::ColonyState) -> Option<[f64; 3]> {
+    state.stores.0.iter().min_by_key(|s| s.id).map(|s| s.at)
+}
+
+/// **A drone's delivery** of an order at `place` made at `tick`: from the [`drone_origin`] in a
+/// straight line (x wrapped round a ring `ring_m` round) at `drone_speed_mps`, arriving at the
+/// tick it covers the distance (at once with a speed of 0 or below). Failed with no origin or
+/// no place.
+pub fn drone(state: &crate::ColonyState, place: Option<[f64; 3]>, knobs: &cubarium_voxel_fauna::OrderKnobs, tick: u64, ring_m: f64) -> Delivery {
+    let Some(origin) = drone_origin(state) else { return Delivery::Failed(Undelivered::NoDroneOrigin) };
+    let Some(to) = place else { return Delivery::Failed(Undelivered::NoPlace) };
+    let speed = knobs.drone_speed_mps;
+    if !(speed > 0.0) || !speed.is_finite() {
+        return Delivery::Drone { eta: tick };
+    }
+    let mut dx = (to[0] - origin[0]).abs();
+    if ring_m > 0.0 {
+        dx = dx.rem_euclid(ring_m);
+        dx = dx.min(ring_m - dx);
+    }
+    let d = (dx * dx + (to[1] - origin[1]).powi(2) + (to[2] - origin[2]).powi(2)).sqrt();
+    let ticks = (d / speed * f64::from(cubarium_voxel_fauna::TICK_HZ)).ceil();
+    Delivery::Drone { eta: tick.saturating_add(if ticks.is_finite() { ticks.max(0.0) as u64 } else { u64::MAX / 2 }) }
 }
 
 impl Designation {

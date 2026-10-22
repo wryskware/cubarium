@@ -35,7 +35,6 @@ use crate::buildings::{Building, BuildingKind};
 use crate::commit::CommitCx;
 use crate::designate::{Designation, DesignationKind, Status};
 use crate::stock::{Cell, Held, Stock};
-use crate::PLACEHOLDER_COLONY;
 
 /// The wear pass's period in ticks (at least one).
 pub fn period_ticks(knobs: &SettlementConfig) -> u64 {
@@ -216,15 +215,8 @@ fn reopen(cx: &mut CommitCx<'_>, bi: usize) {
     if !any {
         for _ in 0..cx.knobs().dig.crews.max(1) {
             let d = cx.state.ids.take();
-            cx.state.designations.push(Designation {
-                id: d,
-                colony: PLACEHOLDER_COLONY,
-                kind: DesignationKind::Build { blueprint: id },
-                status: Status::Open,
-                since: tick,
-                blocked: None,
-                reasons: [0; crate::Blocked::ALL.len()],
-            });
+            let normal = cx.knobs().orders.normal_dots();
+            cx.state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, normal, crate::designate::Delivery::Instant));
         }
     }
 }
