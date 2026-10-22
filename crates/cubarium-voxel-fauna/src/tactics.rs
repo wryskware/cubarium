@@ -35,7 +35,9 @@
 //!   held;
 //! - **give_up**: the value fell under `give_up_value`, or its wound, stamina or time without
 //!   progress passed a knob: break off, shun it, howl, go home or walk off and rest;
-//! - **feed**, **rest**, **den**: a carcass it knows, the rhythm, the den walk.
+//! - **feed**, **rest**, **den**: a carcass it knows, the rhythm, the den walk. SCENT-CARRION:
+//!   off a hunt with no carcass in its scan, the carrion it smells is walked up as a carcass
+//!   it knows is walked to — before a new hunt ([`carrion_trail`]).
 //!
 //! # Target value (§4.3)
 //!
@@ -482,6 +484,11 @@ pub struct Hound {
     pub held: u8,
     pub held_since: u64,
     pub held_on: Option<u64>,
+    /// **The carrion trail** (SCENT-CARRION, [`carrion_trail`]): the tick its current trail
+    /// began and the tick of its last sample on it (`[0, 0]`: none). Not saved (no layout
+    /// change): a load starts any trail afresh.
+    #[serde(skip)]
+    pub trail: [u64; 2],
 }
 
 impl Hound {
@@ -1415,6 +1422,54 @@ fn give_up_carcass(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
     rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
+/// **The carrion trail** (SCENT-CARRION, [`crate::HuntConfig::carrion_scent`]) of hound `i`,
+/// off a hunt with no usable carcass in its scan: a point a metre up the carrion gradient it
+/// smells where it stands (its percept's carrion reading, at its lineage's `smell_min` or
+/// above), which it walks to as it walks to a carcass it knows. `None` when its lineage does
+/// not follow carrion ([`crate::perception::follows_carrion`]), when it smells none, when it or
+/// that point is within `carrion_trail_shun_m` of a place a trail was given up (its hunt
+/// memory's fruitless places, [`crate::hunt::HuntMemory::near_fruitless`]), or when this trail
+/// has run `carrion_trail_give_up_s` without its scan finding a carcass: then the place is
+/// remembered fruitless for `fruitless_memory_s`. A trail is one run of samples with no gap
+/// over two controller periods.
+fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: f64) -> Option<(f64, f64)> {
+    let a = fauna.animals[i];
+    let founder = a.founder?;
+    if !crate::perception::follows_carrion(&fauna.config, founder) {
+        return None;
+    }
+    let cfg = fauna.config.hunt;
+    let floor = fauna.config.founder(founder).senses.smell_min;
+    let r = fauna.percept(a.id)?.scent[crate::ScentChannel::Carrion.index()];
+    let g = (r.gx * r.gx + r.gz * r.gz).sqrt();
+    if !(r.level >= floor && g > 0.0 && g.is_finite()) {
+        return None;
+    }
+    let to = (a.pose.x + r.gx / g, a.pose.z + r.gz / g);
+    let now = fauna.tick;
+    let shunned = |x: f64, z: f64| a.hunt.near_fruitless(cfg.carrion_trail_shun_m, x, z, now, ring);
+    if shunned(a.pose.x, a.pose.z) || shunned(to.0, to.1) {
+        return None;
+    }
+    let mut mem = memory(fauna, a.id);
+    let gap_ticks = 2 * founder.manifest().cadence_ticks().max(1);
+    if mem.trail[0] == 0 || now.saturating_sub(mem.trail[1]) > gap_ticks {
+        mem.trail[0] = now.max(1);
+    }
+    if now.saturating_sub(mem.trail[0]) as f64 * DT >= cfg.carrion_trail_give_up_s {
+        mem.trail = [0, 0];
+        fauna.side.hounds.insert(a.id, mem);
+        let until = now + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s);
+        fauna.animals[i].hunt.remember_fruitless(a.pose.x, a.pose.z, until);
+        fauna.ledger_mut().carrion_trail_give_ups += 1;
+        return None;
+    }
+    mem.trail[1] = now;
+    fauna.side.hounds.insert(a.id, mem);
+    fauna.ledger_mut().carrion_trail_samples += 1;
+    Some(to)
+}
+
 /// **A hunt cue heard** (§11.2): the freshest one's point, if any.
 fn cue_heard(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, keep_s: f64) -> Option<crate::calls::CallRecord> {
     let fauna = &fauna.see();
@@ -1981,6 +2036,21 @@ pub(crate) fn tactic(
                 return Some(clamp(fauna, wait_off(&a, s, v, ring)));
             } else {
                 None
+            };
+            // SCENT-CARRION: a trail that brought a carcass into its scan has found it.
+            let on_trail = memory(fauna, id).trail;
+            if on_trail[0] > 0 && !sensed.is_empty() {
+                fauna.side.hounds.entry(id).or_default().trail = [0, 0];
+                if now.saturating_sub(on_trail[1]) <= 2 * founder.manifest().cadence_ticks().max(1) {
+                    fauna.ledger_mut().carrion_trail_finds += 1;
+                }
+            }
+            // SCENT-CARRION: none in its scan, none it shuns there: the carrion it smells,
+            // which it walks up as to a carcass it knows (a carcass before a new hunt).
+            let step = if step.is_none() && sensed.is_empty() && !shunned {
+                carrion_trail(fauna, i, ring).map(|(x, z)| go_to(&a, x, z, ring, 0.0, 0.0))
+            } else {
+                step
             };
             if let Some(go) = step {
                 // The carcass it fed at becomes one it knows.

@@ -2247,6 +2247,9 @@ fn print_header() {
     // LS-CALM (2026-10-16), cumulative since the load: of the loftstriders' kicks landed, those
     // on a body hunting by its own bookkeeping (`FaunaLedger::kicks_at_hunters_by_founder`).
     header.push_str(",kicks_at_hunters_loftstrider");
+    // SCENT-CARRION (2026-10-22), cumulative since the load: hunters' samples on a carrion
+    // trail, trails that found a carcass, trails given up.
+    header.push_str(",carrion_trail_samples,carrion_trail_finds,carrion_trail_give_ups");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -2726,6 +2729,9 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(l.pack_hunts_by_prey[Founder::Loftstrider.index()].to_string());
         row.push(l.pack_standoffs_by_prey[Founder::Loftstrider.index()].to_string());
         row.push(l.kicks_at_hunters_by_founder[Founder::Loftstrider.index()].to_string());
+        row.push(l.carrion_trail_samples.to_string());
+        row.push(l.carrion_trail_finds.to_string());
+        row.push(l.carrion_trail_give_ups.to_string());
     }
     {
         let av = sim.fauna().view();

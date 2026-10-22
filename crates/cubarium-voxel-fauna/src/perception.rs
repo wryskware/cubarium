@@ -1113,6 +1113,31 @@ pub fn in_reach(config: &FaunaConfig, h: &Animal, t: &Track) -> bool {
     t.y_m < h.pose.y_m + table.strike_height_m(&geometry)
 }
 
+/// **SCENT-CARRION**: whether lineage `f` follows the carrion channel to a meal — its
+/// carrion scent switch on ([`crate::HuntConfig::carrion_scent`]) with the meal rule
+/// ([`crate::HuntConfig::meal_first`]), and it is an active hunter that eats carrion and
+/// smells ([`crate::SenseTable::smell_min`] above 0). On the shipped tables it holds for the
+/// Veilhound, the lanternjaw and the seedporter. Its readers: the Veilhound tactic's carrion
+/// trail, and the patrol's patch cue ([`patch_channels`]: the lanternjaw's, and a searching
+/// Veilhound's). The seedporter's catch reads no scent, so nothing changes for it.
+pub fn follows_carrion(config: &FaunaConfig, f: Founder) -> bool {
+    let p = config.founder(f);
+    config.hunt.carrion_scent
+        && config.hunt.meal_first
+        && p.active_hunter().is_some()
+        && p.diet.eats(crate::Food::Carrion)
+        && p.senses.smell_min > 0.0
+}
+
+/// The channels a patrolling hunter of lineage `f` reads in its patch choice
+/// ([`crate::HuntConfig::patch_scent_weight`]): its prey's ([`prey_channels`]) and, when it
+/// follows carrion ([`follows_carrion`]), the carrion channel.
+pub fn patch_channels(config: &FaunaConfig, f: Founder) -> [bool; ScentChannel::COUNT] {
+    let mut out = prey_channels(config, f);
+    out[ScentChannel::Carrion.index()] = follows_carrion(config, f);
+    out
+}
+
 /// The levels and gradients of the channels hunter lineage `f` follows for its prey: every
 /// channel whose layers are all on its list, and which its own lineage does not lay.
 pub fn prey_channels(config: &FaunaConfig, f: Founder) -> [bool; ScentChannel::COUNT] {

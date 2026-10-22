@@ -173,6 +173,12 @@ impl HuntMemory {
         }
     }
 
+    /// Whether `(x, z)` is within `radius` of a fruitless place still remembered at `tick`
+    /// (SCENT-CARRION: a carrion trail given up, [`HuntConfig::carrion_trail_shun_m`]).
+    pub fn near_fruitless(&self, radius: f64, x: f64, z: f64, tick: u64, ring: f64) -> bool {
+        near_any(&self.fruitless, radius, x, z, tick, ring)
+    }
+
     /// Whether `(x, z)` is within [`HuntConfig::fruitless_radius_m`] of a productive place
     /// still remembered at `tick`.
     pub fn is_productive(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: f64) -> bool {
@@ -385,7 +391,8 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f) && held(f)).collect();
     let mut weight: Vec<f64> = lineages.iter().map(|&f| attack_preference(&cfg, h, &a.hunt.image, f)).collect();
     // S2: one more cue, the scent its prey lay (its record's channels, review §4 item 3).
-    let followed = a.founder.map(|f| crate::perception::prey_channels(&fauna.config, f)).unwrap_or_default();
+    // SCENT-CARRION: and the carrion it would eat ([`crate::perception::patch_channels`]).
+    let followed = a.founder.map(|f| crate::perception::patch_channels(&fauna.config, f)).unwrap_or_default();
     let smells = cfg.patch_scent_weight > 0.0 && followed.iter().any(|&c| c);
     weight.push(if smells { cfg.patch_scent_weight } else { 0.0 });
     let n = weight.len();
