@@ -1201,6 +1201,7 @@ class Daemon:
         reservations = {}
         now = self.clock()
         held = self.gpu.holds()   # hosts whose GPU lane a GPU fault closed (until `lab gpu resume`)
+        slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
@@ -1228,6 +1229,16 @@ class Daemon:
                 candidates = [h for h in candidates if h.name not in held]
             else:
                 closed = []
+            # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
+            # a slot). With every slot taken by other commits it waits here, holding no reservation,
+            # rather than waiting inside snaprun on threads it was charged for.
+            slot = task.meta.get("slot")
+            if slot and slot_cap and slot not in slot_commits and len(slot_commits) >= slot_cap:
+                candidates = [h for h in candidates if h.kind != "local"]
+                if not candidates:
+                    self.store.update("tasks", key, reason=f"waiting for a build slot ({len(slot_commits)}/{slot_cap} "
+                                      "in use by other commits)")
+                    continue
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
@@ -1252,6 +1263,8 @@ class Daemon:
                         continue
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
+                    if slot and host.kind == "local":
+                        slot_commits.add(slot)
                     if host.kind == "local":
                         live_mem -= task.mem_gb
                     if view is not usage[host.name]:
@@ -1304,6 +1317,19 @@ class Daemon:
                                       reason=f"waiting for {task.threads} threads on {host.name} (reserved)"
                                       + (f"; {note}" if note else ""))
         self.preempt.thaw_pass(self.usage)
+
+    def slot_use(self):
+        """([build] slots, the commits of running local tasks that hold a build slot)."""
+        from .kinds.build import DEFAULT_SLOTS
+        cap = max(0, int(self.inv.build.get("slots", DEFAULT_SLOTS)))
+        local = {h.name for h in self.hosts() if h.kind == "local"}
+        commits = set()
+        for row in self.store.q("SELECT spec, host FROM tasks WHERE state='running'"):
+            if row["host"] in local:
+                slot = json.loads(row["spec"]).get("meta", {}).get("slot")
+                if slot:
+                    commits.add(slot)
+        return cap, commits
 
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; unestimated/overdue tasks and external load stay charged."""
@@ -1764,11 +1790,12 @@ class Daemon:
                     except Exception as error:  # noqa: BLE001
                         self.log(f"remote job cleanup {job.id}: {error}")
             self.events.emit(final, job=job.id, kind=job.kind, reason=reason, out=str(job.out))
-            try:
-                # The job's trees are free now: prune one at once rather than at the next janitor tick.
-                self.prune_trees(paced=False)
-            except Exception as error:  # noqa: BLE001
-                self.log(f"tree prune after {job.id}: {error}")
+            if not self.slots_on():
+                try:
+                    # The job's trees are free now: prune one at once rather than at the next janitor tick.
+                    self.prune_trees(paced=False)
+                except Exception as error:  # noqa: BLE001
+                    self.log(f"tree prune after {job.id}: {error}")
 
     # ------------------------------------------------------------------ janitor
     # Snapshot trees live under <cache>/trees/<commit16>; each tree's target/ is a btrfs subvolume (a snapshot of
@@ -1778,7 +1805,12 @@ class Daemon:
     # its git entry when the next tree is made. Without user_subvol_rm_allowed the whole tree goes by that rm
     # (logged). Deleting a ~12 GB tree by rm took minutes under write load and stalled every job (2026-10-21).
     #
-    # When a job finishes, one tree is pruned at once (prune_trees(paced=False)). The janitor (every 600 s) is
+    # Build slots (`[build] slots`, default 4; kinds/build.py) replace per-commit trees: new jobs never make
+    # one, so with slots on every tree left under trees/ is excess (keep_trees counts only with slots = 0)
+    # and drains through the paced janitor alone, one delete per tick, never in a burst at job end. Slots
+    # themselves are never deleted here; the nightly sweep prunes stale units inside their targets.
+    #
+    # With slots = 0, when a job finishes, one tree is pruned at once (prune_trees(paced=False)). The janitor (every 600 s) is
     # the backstop for anything older and leftover .trash-* folders (a labd restart killed their rm), paced like
     # scripts/host/sweep-build-cache.sh because the cleaner does about an rm's disk work: one delete per tick,
     # none while the previous rm runs or within [build] janitor_gap_s (default 180) of the last delete, none
@@ -1813,10 +1845,15 @@ class Daemon:
                     return "a cargo/rustc process is running"
         return None
 
+    def slots_on(self):
+        from .kinds.build import DEFAULT_SLOTS
+        return int(self.inv.build.get("slots", DEFAULT_SLOTS)) > 0
+
     def prune_trees(self, paced):
-        """Delete at most one tree: leftover trash first, then the oldest tree beyond keep_trees."""
+        """Delete at most one tree: leftover trash first, then the oldest tree beyond keep_trees (every
+        tree, with build slots on)."""
         trees = self.paths.cache / "trees"
-        keep = int(self.inv.build.get("keep_trees", 3))
+        keep = 0 if self.slots_on() else int(self.inv.build.get("keep_trees", 3))
         if not trees.is_dir():
             return
         self._tree_removers = removers = getattr(self, "_tree_removers", {})

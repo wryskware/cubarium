@@ -14,6 +14,10 @@
 #     long ago and still in use goes too, and rebuilds once;
 #   - a cargo/rustc process in the tree or a binary running out of the target: skip it;
 #   - no marker, or the tree's target points elsewhere: leave it and say so.
+# labd's build slots (<root>/labd/slots/<k>/target; LABD_SLOTS names another slots dir) are live
+# targets too and get the same 7/14-day rules, under the slot's lease: the sweep takes
+# <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
+# never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
 #
 # Pacing: a subvolume delete returns at once, but the btrfs cleaner then does about as much
 # disk work as an rm -rf, so deletes go one at a time with the cleaner given time between them,
@@ -38,7 +42,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=build-lib.sh
 source "$here/build-lib.sh"
 
-usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 dry=0
 install=0
@@ -174,8 +178,12 @@ orphans_done=0
 deferred=()
 stopped=
 shopt -s nullglob
-for dir in "$root"/targets/*/*/; do
+slots=${LABD_SLOTS:-$root/labd/slots}
+slots=${slots%/}
+for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
     dir=${dir%/}
+    slot=
+    [[ $dir == "$slots"/*/target ]] && slot=${dir%/target}
     marker=$dir/$BUILD_MARKER
     if [[ ! -f $marker ]]; then
         say "left alone (no $BUILD_MARKER marker): $dir"
@@ -184,6 +192,10 @@ for dir in "$root"/targets/*/*/; do
     owner=$(<"$marker")
     if [[ -n $stopped ]]; then
         deferred+=("$dir")
+        continue
+    fi
+    if [[ -n $slot && ( $owner != "$slot" || ! -e $slot/.git ) ]]; then
+        say "left alone (build slot whose checkout is missing or marker names $owner): $dir"
         continue
     fi
     if [[ ! -e $owner/.git ]]; then
@@ -234,6 +246,17 @@ for dir in "$root"/targets/*/*/; do
         deferred+=("$dir")
         continue
     fi
+    lease=
+    if [[ -n $slot ]]; then
+        # The slot's lease, exclusively and without waiting: a job holding it is building or testing
+        # there, and no job can reset the slot under the sweep while it is held.
+        exec {lease}>>"$slots/$(basename -- "$slot").lock"
+        if ! flock -n -x "$lease"; then
+            exec {lease}>&-
+            say "skipped busy slot (leased by a job): $dir"
+            continue
+        fi
+    fi
     freed=0
     while IFS= read -r -d '' fingerprint; do
         profile=$(dirname "$fingerprint")
@@ -250,6 +273,9 @@ for dir in "$root"/targets/*/*/; do
     done < <(find "$dir" -mindepth 2 -maxdepth 3 -type d -name .fingerprint -print0)
     # Emptied incremental crate directories.
     ((dry)) || find "$dir" -mindepth 3 -maxdepth 4 -path '*/incremental/*' -type d -empty -delete 2>/dev/null || true
+    if [[ -n $lease ]]; then
+        exec {lease}>&-
+    fi
     total=$((total + freed))
     say "live: $deleted $(human "$freed") in $dir"
 done

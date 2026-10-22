@@ -111,11 +111,12 @@ class Stub:
     prune_trees = Daemon.prune_trees
     _remove_tree = Daemon._remove_tree
     _janitor_busy = Daemon._janitor_busy
+    slots_on = Daemon.slots_on
 
-    def __init__(self, cache, keep):
+    def __init__(self, cache, keep, slots=0):
         self.paths = types.SimpleNamespace(cache=cache)
         self.inv = types.SimpleNamespace(build=dict(keep_trees=keep, janitor_gap_s=100, janitor_io_full_max=50,
-                                                    janitor_defer_on_builds=False))
+                                                    janitor_defer_on_builds=False, slots=slots))
         self.store = types.SimpleNamespace(q=lambda *a: [])
         self.events = types.SimpleNamespace(emit=lambda *a, **k: self.emitted.append(k))
         self.logs, self.emitted, self.now = [], [], 1000.0
