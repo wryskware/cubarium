@@ -26,13 +26,26 @@ var session
 var view
 
 
+## Replies land on the first take (the session's send-now, take-later calls).
 class FakeSession:
 	extends RefCounted
 	var replies := {}
+	var _next := 0
+	var _answers := {}
 	func query(name: String, _args) -> Variant:
 		return replies.get(name, {"error": "unknown"})
-	func edit(_p: Dictionary) -> Variant:
-		return {"ok": true, "id": 99, "count": 1, "error": null, "ids": [99]}
+	func query_send(name: String, args) -> int:
+		return _ticket(query(name, args))
+	func edit_send(_p: Dictionary) -> int:
+		return _ticket({"ok": true, "id": 99, "count": 1, "error": null, "ids": [99]})
+	func take_reply(ticket: int) -> Dictionary:
+		var a: Dictionary = _answers.get(ticket, {"state": "lost", "why": "unknown"})
+		_answers.erase(ticket)
+		return a
+	func _ticket(r) -> int:
+		_next += 1
+		_answers[_next] = {"state": "ready", "reply": r}
+		return _next
 	func status() -> Dictionary:
 		return {"tick": 72020, "paused": true, "speed": 1.0}
 

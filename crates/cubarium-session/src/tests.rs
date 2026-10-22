@@ -1573,3 +1573,114 @@ fn jobs_at_fruiting_tree_offers_fell_then_gather_and_ground_offers_none() {
             .is_err()
     );
 }
+
+// --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------
+
+/// A hook that holds the loop at its install until the test lets it go (bounded): a busy loop
+/// without timing anything.
+struct Gate(std::sync::mpsc::Receiver<()>);
+
+impl crate::LoopHook for Gate {
+    fn installed(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: crate::HookClock) {
+        let _ = self.0.recv_timeout(Duration::from_secs(20));
+    }
+    fn period(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: bool, _: crate::HookClock) {}
+}
+
+/// Hold the session's loop; dropping the returned sender (or sending on it) lets it go.
+fn hold_loop(session: &Session) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.set_hook(Some(Box::new(Gate(rx))));
+    tx
+}
+
+fn dig_edit() -> Value {
+    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}})
+}
+
+#[test]
+fn a_sent_edit_is_pending_until_the_loop_answers_then_given_once() {
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let gate = hold_loop(&session);
+    let ticket = session.edit_send(&dig_edit());
+    let read = session.query_send("colony", &Value::Null);
+    assert_eq!(session.take_reply(ticket), Reply::Pending);
+    assert_eq!(session.take_reply(read), Reply::Pending);
+    // The blocking path is as it was: it gives up and says so.
+    assert_eq!(session.edit(&json!({"colony": {"op": "cancel", "id": 999_999}}), Duration::from_millis(20)), Err("the edit did not finish in time".to_string()));
+    drop(gate);
+    // A blocking read is a FIFO barrier: everything sent before it has been answered.
+    let after = session.query("colony", &Value::Null).unwrap();
+    let Reply::Ready(Ok(reply)) = session.take_reply(ticket) else { panic!("the edit's reply is ready") };
+    let reply: cubarium_voxel_sim::colony::query::EditReply = serde_json::from_value(reply).unwrap();
+    assert!(reply.ok && !reply.ids.is_empty(), "{reply:?}");
+    let rows = after["designations"].as_array().unwrap();
+    for id in &reply.ids {
+        assert!(rows.iter().any(|d| d["id"] == json!(id)), "order {id} is in the colony after the late reply");
+    }
+    assert!(matches!(session.take_reply(read), Reply::Ready(Ok(Value::Object(_)))));
+    assert_eq!(session.take_reply(ticket), Reply::Lost(Lost::Unknown), "a reply is given once");
+    assert_eq!(session.take_reply(read), Reply::Lost(Lost::Unknown));
+    assert_eq!(session.ticket_count(), 0);
+}
+
+#[test]
+fn waiting_tickets_are_lost_on_close_and_load_but_answered_ones_are_kept() {
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let answered = session.edit_send(&dig_edit());
+    session.query("colony", &Value::Null).unwrap();
+    // A load drops what waits (this one fails to load, and the world runs on; the ticket is
+    // lost all the same).
+    let gate = hold_loop(&session);
+    let late = session.edit_send(&dig_edit());
+    session.load(Path::new("/nonexistent/cubarium-save"));
+    assert_eq!(session.take_reply(late), Reply::Lost(Lost::Replaced));
+    drop(gate);
+    session.query("colony", &Value::Null).unwrap();
+    // So does a close.
+    let gate = hold_loop(&session);
+    let edit = session.edit_send(&dig_edit());
+    let read = session.query_send("jobs_at", &json!({"cell": [4, 1, 4], "animal": -1}));
+    session.close();
+    assert_eq!(session.take_reply(edit), Reply::Lost(Lost::Closed));
+    assert_eq!(session.take_reply(read), Reply::Lost(Lost::Closed));
+    assert!(matches!(session.take_reply(answered), Reply::Ready(Ok(_))), "an answer already in hand survives the load and the close");
+    assert_eq!(session.take_reply(edit), Reply::Lost(Lost::Unknown), "a loss is told once");
+    drop(gate);
+    assert_eq!(session.ticket_count(), 0);
+}
+
+#[test]
+fn tickets_never_outlive_their_bound_and_a_stopped_loop_loses_them() {
+    use crate::replies::KEEP;
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let gate = hold_loop(&session);
+    let stuck = session.edit_send(&dig_edit());
+    session.age_tickets(KEEP);
+    assert_eq!(session.take_reply(stuck), Reply::Lost(Lost::NoReply));
+    drop(gate);
+    // An answer nobody takes is forgotten KEEP after it came.
+    let untaken = session.edit_send(&dig_edit());
+    session.query("colony", &Value::Null).unwrap();
+    assert_eq!(session.take_reply(0), Reply::Lost(Lost::Unknown)); // any take settles what has come
+    session.age_tickets(KEEP);
+    assert_eq!(session.take_reply(untaken), Reply::Lost(Lost::Unknown));
+    assert_eq!(session.ticket_count(), 0);
+    // Reads answered off the loop, and refusals, are ready on the first take.
+    let species = session.query_send("species", &Value::Null);
+    assert!(matches!(session.take_reply(species), Reply::Ready(Ok(_))));
+    let bad = session.query_send("jobs_at", &json!({"cell": [1, 2]}));
+    assert!(matches!(session.take_reply(bad), Reply::Ready(Err(_))));
+    let pick = session.query_send("pick", &json!({"x_m": 1.0, "y_m": 1.0, "z_m": 1.0}));
+    assert!(matches!(session.take_reply(pick), Reply::Ready(Err(_))));
+    // The loop gone: what is sent after has no one to answer it.
+    assert!(session.stopper().shutdown());
+    let orphan = session.edit_send(&dig_edit());
+    assert_eq!(session.take_reply(orphan), Reply::Lost(Lost::LoopGone));
+}
+
+// Independent tests of the send-now replies (HUD-NONBLOCK-TESTS).
+mod replies_indep;

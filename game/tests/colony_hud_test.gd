@@ -26,18 +26,32 @@ class FakePicker:
 		return now
 
 
+## The session's send-now, take-later calls; replies land on the first take
+## (colony_hud_nonblock_test.gd holds them back).
 class FakeSession:
 	extends RefCounted
 	var replies := {}
 	var queries: Array = []
 	var edits: Array = []
 	var edit_reply := {"ok": true, "id": 61, "count": 1, "error": null, "ids": [61]}
+	var _next := 0
+	var _answers := {}
 	func query(name: String, args) -> Variant:
-		queries.append([name, args])
 		return replies.get(name, {"error": "unknown query %s" % name})
-	func edit(payload: Dictionary) -> Variant:
+	func query_send(name: String, args) -> int:
+		queries.append([name, args])
+		return _ticket(query(name, args))
+	func edit_send(payload: Dictionary) -> int:
 		edits.append(payload.duplicate(true))
-		return edit_reply
+		return _ticket(edit_reply)
+	func take_reply(ticket: int) -> Dictionary:
+		var a: Dictionary = _answers.get(ticket, {"state": "lost", "why": "unknown"})
+		_answers.erase(ticket)
+		return a
+	func _ticket(r) -> int:
+		_next += 1
+		_answers[_next] = {"state": "ready", "reply": r}
+		return _next
 	func status() -> Dictionary:
 		return {"tick": 72020, "paused": true, "speed": 1.0}
 

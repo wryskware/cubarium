@@ -31,6 +31,11 @@ const LINES := {
 	"claimed": "{who} is on the {kind} order.",
 	# A colonist's own mark, when its job (not an order) is stuck.
 	"colonist_impossible": "{who} is stuck: {why}.",
+	# A reply from the sim that will never come (not a refusal: the edit may have applied, and
+	# its orders show up if it did).
+	"lost_stroke": "I never heard back about that {kind} stroke: {why}. If it took, its marks will show.",
+	"lost_ask": "I never heard what can be done there: {why}. Try again.",
+	"lost_edit": "I never heard back about that change: {why}. If it took, it will show.",
 }
 
 ## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).
@@ -60,6 +65,13 @@ const REASONS := {
 		"danger": "it's too dangerous for them",
 		"hunger": "they're too hungry",
 		"tired": "they're too tired",
+	},
+	"lost": {
+		"closed": "the world closed first",
+		"replaced": "another world was loaded first",
+		"loop_gone": "the sim stopped",
+		"no_reply": "no answer came within a minute",
+		"unknown": "the answer went missing",
 	},
 	"not_delivered": {
 		"en_route": "the drone is still flying",
@@ -174,4 +186,6 @@ static func hint(key: String, fields := {}) -> String:
 
 
 static func _reason_table(key: String) -> String:
+	if key.begins_with("lost_"):
+		return "lost"
 	return "impossible" if key == "colonist_impossible" else key

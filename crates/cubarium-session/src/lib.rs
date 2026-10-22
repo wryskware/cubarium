@@ -23,6 +23,7 @@ pub mod founding;
 pub mod guide;
 pub mod hook;
 pub mod params;
+pub mod replies;
 mod session;
 pub mod store;
 pub mod view_state;
@@ -46,6 +47,7 @@ pub use founding::FoundingInfo;
 pub use session::{
     CandidateInfo, CandidateSource, Notice, Prepared, Session, SessionOptions, SessionStop, Status, prepare_loaded, prepare_new,
 };
+pub use replies::{Lost, Reply};
 pub use store::{LoadError, SaveMeta, SlotInfo};
 
 use cubarium_voxel_fauna::{Founder, MobilityMode, State};
