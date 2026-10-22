@@ -601,3 +601,7 @@ impl UploadRing {
 #[cfg(test)]
 #[path = "upload_ring_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "upload_ring_indep_tests.rs"]
+mod indep_tests;

@@ -1979,6 +1979,11 @@ mod sky_planes_upload_tests;
 #[path = "voxel_upload_ring_tests.rs"]
 mod upload_ring_tests;
 
+/// UPLOAD-RING-TESTS: independent tests of the ring and the one store on a device.
+#[cfg(test)]
+#[path = "voxel_upload_ring_indep_tests.rs"]
+mod upload_ring_indep_tests;
+
 impl VoxelRenderer {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
