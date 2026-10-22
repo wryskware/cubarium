@@ -160,6 +160,23 @@ impl Quick {
         }
         if self.started {
             eprintln!("gather_quick: minute={minute} {}", self.line(sim));
+            let state = colony::state(sim.fauna());
+            let mut blocked = BTreeMap::<String, usize>::new();
+            for d in state.designations.list.iter().filter(|d| d.status == colony::Status::Open) {
+                *blocked.entry(format!("{:?}", d.blocked)).or_default() += 1;
+            }
+            eprintln!("gather_quick: assignment pass={:?} routes={:?} open_blocked={blocked:?}",
+                colony::pass(sim.fauna()), colony::route_counters(sim.fauna()));
+            let cache = sim.fauna().ecs().resource::<colony::RouteCache>();
+            for (id, _) in colony::colonists(sim.fauna()) {
+                let Some((_, job, _, needs)) = colony::colonist(sim.fauna(), id) else { continue };
+                if job.kind != colony::JobKind::Idle { continue; }
+                let Some(a) = sim.fauna().view().animal(id).copied() else { continue };
+                let epoch = a.founder.and_then(|f| cache.epoch(f));
+                let node = epoch.and_then(|e| colony::route::node_of(&e.graph, &sim.world().view(), sim.fauna().config(), &a));
+                eprintln!("gather_quick: idle={id} state={:?} eating={} fear={} route_ready={} node={node:?}",
+                    a.state, a.eating, needs.fear, epoch.is_some());
+            }
         }
     }
 
