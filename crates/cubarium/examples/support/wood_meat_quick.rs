@@ -131,9 +131,13 @@ impl Quick {
         }
         let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
         let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        let mut haul_blocked = BTreeMap::<&str, usize>::new();
+        for why in state.haul_blocked.values() {
+            *haul_blocked.entry(why.name()).or_default() += 1;
+        }
         format!(
             "hunt={} prey_alive={} prey_wound={:.3} prey_gap_m={} strikes={} hits={} dodges={} killed_by_colonist={} butcher_designations={} butcher_done={} carcass_pool={pool:.3} \
-             fell={} store_meat={:.3} store_wood={:.3} loose={} loose_qty={:.3} from_flora={:.3} jobs={jobs:?} colony_res={:.2e} from_flora_res={:.2e} to_flora_res={:.2e} eaten_res={:.2e} cells_off={}",
+             fell={} store_meat={:.3} store_wood={:.3} loose={} loose_qty={:.3} from_flora={:.3} jobs={jobs:?} haul_blocked={haul_blocked:?} colony_res={:.2e} from_flora_res={:.2e} to_flora_res={:.2e} eaten_res={:.2e} cells_off={}",
             status(self.hunt),
             prey.is_some(),
             prey.map_or(0.0, |p| p.wound),

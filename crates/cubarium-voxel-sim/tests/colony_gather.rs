@@ -360,6 +360,47 @@ fn stand_case(bite: Option<f64>) -> (Sim, u64, u64, Site, f64, u64) {
     (sim, ids[0], store, site, fruit, d)
 }
 
+/// Real spawned colonists, with controllers: reachable sources above the configured
+/// minimum are assigned and stored on a small world without grants or forced jobs.
+#[test]
+fn spawned_colonists_assign_gathers_and_store_fruit_and_wood() {
+    let (world, mut flora, fruit_site, _) = fruiting();
+    let wood_site = Site { x: 12, y: TOP, z: 6 };
+    assert!(flora.deposit_recycled(wood_site, Deposit {
+        kind: DepositKind::DeadWood, organic: 2.0, mineral: 0.02, energy: 20.0,
+    }));
+    let fauna = Fauna::new(config(knobs(4.0)));
+    let mut sim = Sim::new(world, flora, fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+    sim.set_mode(ScheduleMode::Static);
+    let ids: Vec<_> = [5, 15].into_iter().map(|x| {
+        sim.spawn_colonist(cubarium_voxel_sim::edit::At::Face { x, y: TOP, z: 6 }, 0.0).unwrap()
+    }).collect();
+    let store = colony::place_store(sim.fauna_mut(), ground(10, 6), V, 100.0).unwrap();
+    for site in [fruit_site, wood_site] {
+        gather::designate(sim.fauna_mut(), vec![site]).unwrap();
+    }
+    let mut assigned = 0;
+    for t in 0..240 {
+        sim.step();
+        assigned += colony::pass(sim.fauna()).assigned;
+        if t == 0 || t == 239 {
+            eprintln!("tick {t}: pass={:?} designations={:?}", colony::pass(sim.fauna()), state(&sim).designations.list);
+            for &id in &ids {
+                let a = sim.fauna().view().animal(id).copied().unwrap();
+                eprintln!("seat {id}: job={:?} state={:?} eating={} needs={:?}",
+                    job(&sim, id), a.state, a.eating, colony::colonist(sim.fauna(), id).unwrap().3);
+            }
+        }
+        closes(&sim, &format!("tick {t}"));
+        if lot(&sim, store, BioFood::Fruit)[0] > 0.0 && lot(&sim, store, BioFood::Wood)[0] > 0.0 {
+            break;
+        }
+    }
+    assert!(assigned > 0, "idle colonists must accept reachable gathers");
+    assert!(lot(&sim, store, BioFood::Fruit)[0] > 0.0, "fruit reached the store");
+    assert!(lot(&sim, store, BioFood::Wood)[0] > 0.0, "wood reached the store");
+}
+
 /// **A bite and a take on one stand in one tick: the bite first, the take books only what is
 /// left** (§2.3.4, the row's second test). The colonist plans a take of the whole crop (F, two
 /// items; its hands hold four); a consumer eats 1.5e-3 of it before the Commit. The take's

@@ -314,11 +314,23 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
     let mut jobs = std::collections::BTreeMap::<&str, u32>::new();
     let mut blocked = std::collections::BTreeMap::<&str, u32>::new();
+    let mut open_reasons = std::collections::BTreeMap::<&str, u64>::new();
+    for d in st.designations.list.iter().filter(|d| d.status == cubarium_voxel_colony::Status::Open) {
+        for (why, count) in cubarium_voxel_colony::Blocked::ALL.iter().zip(d.reasons) {
+            if count > 0 { *open_reasons.entry(why.name()).or_default() += u64::from(count); }
+        }
+    }
+    let mut idle_gates = Vec::new();
     for id in ids {
-        if let Some((_, j, _, _)) = cubarium_voxel_colony::colonist(sim.fauna(), *id) {
+        if let Some((_, j, _, needs)) = cubarium_voxel_colony::colonist(sim.fauna(), *id) {
             *jobs.entry(j.kind.name()).or_default() += 1;
             if let Some(b) = j.blocked {
                 *blocked.entry(b.name()).or_default() += 1;
+            }
+            if j.kind == cubarium_voxel_colony::JobKind::Idle
+                && let Some(a) = sim.fauna().view().animal(*id)
+            {
+                idle_gates.push((*id, a.state, a.eating, needs.fear));
             }
         }
     }
@@ -326,7 +338,7 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     format!(
         "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} store_stone={stone} loose_items={} loose_spoil={loose_spoil} backlog={} \
          flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
-         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?}",
+         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
         ids.len(),
         l.cells_from_world[Material::Rock as usize],
         l.cells_from_world[Material::Soil as usize],
@@ -344,6 +356,8 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
         r.colony_cells,
         deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed),
         deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Fell),
+        cubarium_voxel_colony::pass(sim.fauna()),
+        cubarium_voxel_colony::route_counters(sim.fauna()),
     )
 }
 

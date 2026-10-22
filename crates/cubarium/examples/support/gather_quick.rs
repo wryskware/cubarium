@@ -162,11 +162,21 @@ impl Quick {
             eprintln!("gather_quick: minute={minute} {}", self.line(sim));
             let state = colony::state(sim.fauna());
             let mut blocked = BTreeMap::<String, usize>::new();
+            let mut reasons = BTreeMap::<String, u64>::new();
             for d in state.designations.list.iter().filter(|d| d.status == colony::Status::Open) {
                 *blocked.entry(format!("{:?}", d.blocked)).or_default() += 1;
+                for (why, count) in colony::Blocked::ALL.iter().zip(d.reasons) {
+                    if count > 0 { *reasons.entry(why.name().to_string()).or_default() += u64::from(count); }
+                }
             }
-            eprintln!("gather_quick: assignment pass={:?} routes={:?} open_blocked={blocked:?}",
+            eprintln!("gather_quick: assignment pass={:?} routes={:?} open_blocked={blocked:?} reasons={reasons:?}",
                 colony::pass(sim.fauna()), colony::route_counters(sim.fauna()));
+            let flora = sim.flora().view();
+            let knobs = sim.fauna().config().settlement;
+            eprintln!("gather_quick: source stocks stand_fruit_max={} dead_wood_max={} minimum_fruit={} minimum_wood={}",
+                flora.stands.iter().map(|s| s.fruit).fold(0.0, f64::max),
+                flora.ground.iter().map(|g| g.dead_wood).fold(0.0, f64::max),
+                knobs.gather.min_items * knobs.units.fruit, knobs.gather.min_items * knobs.units.wood);
             let cache = sim.fauna().ecs().resource::<colony::RouteCache>();
             for (id, _) in colony::colonists(sim.fauna()) {
                 let Some((_, job, _, needs)) = colony::colonist(sim.fauna(), id) else { continue };
