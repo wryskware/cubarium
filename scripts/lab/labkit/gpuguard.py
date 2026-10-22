@@ -1,0 +1,749 @@
+"""GPU guard: labd knows every GPU job, and stops GPU work at the first GPU fault.
+
+Why (2026-10-21): a GPU submission on the RTX 5080 could not be preempted ("device lost"), the kernel
+then logged NVRM Xid 109 every few seconds for 30 minutes while labd kept starting GPU work, and the
+desktop froze. None of those jobs said `gpu = true`, so the one-GPU-task-per-slot rule never applied.
+
+Inference (`apply_spec` at submit and at ingest, `task_signals` on every planned task): a spec or task
+whose argv, command, env, cached binary or a shell script it runs touches the GPU gets `gpu = true`.
+Signals:
+  - a cargo test run (`cargo test`, `cargo nextest run`, `cargo bench`) selecting a GPU package
+    (`-p cubarium-gpu`; `[lab] gpu_packages`), the whole workspace (`--workspace`/`--all` without
+    `--exclude cubarium-gpu`), nothing in a virtual workspace root that has a GPU member, or with
+    `--features rtx`;
+    `cargo run -p cubarium-gpu`; `cargo run --example E` whose source uses the GPU. Checks, builds and
+    clippy compile only: never a signal;
+  - the flags `--gpu`, `gpu=on` (true/1/yes), `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`,
+    `CUBARIUM_GPU=` and `CUBARIUM_GODOT_GPU=`;
+  - `godot` (any `godot`, `godot4`, `godot.sh`, `Godot_v*` command) unless every godot command in that
+    text opts out (`--import`, `--no-gpu`, `--rendering-driver dummy`, `--version`, `--help`,
+    `--doctool`, `--export-*`). `--headless` alone is no opt-out: the Rust renderer still draws;
+  - `nvidia-smi`; `blender` rendering (`-f`, `-a`, `--render-*`, or `bpy.ops.render.render`);
+  - a binary (the command kind's `binary`, `target/*/examples/NAME`) whose example or src/bin source
+    names `cubarium_gpu`, `sink::gpu` or `wgpu`, unless the argv says `gpu=off`.
+  A `bash`/`sh` script argv (or a `.sh` command) has its text scanned (comments dropped, nested
+  scripts too, three levels at most); `-c` code is scanned as text. Python scripts are not scanned
+  (`scripts/run-study.py` is a wrapper whose text names everything). `gpu = false` on a spec opts out
+  and is recorded with the signals it overrode.
+
+Watchdog (`GpuGuard.tick`, every daemon step): the local kernel log (`journalctl -k -f -n 0`, else
+`/dev/kmsg`; `[lab] gpu_watch` = auto | journal | kmsg | off, env LABD_GPU_WATCH overrides) for
+`NVRM: Xid`, and every running local GPU task's stdout, stderr and top-level `{out}/*.log` for
+device-loss lines. The first one stops every GPU task on that host (SIGTERM, SIGKILL after
+`[lab] gpu_stop_grace_s`) and holds the host's GPU lane closed until `lab gpu resume`. CPU tasks keep
+running. The hold lives in the store (kv `gpu-hold`), so it survives a labd restart.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
+XID = re.compile(r"NVRM: Xid")
+DEVICE_LOST = re.compile(r"(?i:device\s+(?:is\s+)?lost)|VK_ERROR_DEVICE_LOST|DeviceLost")
+SOURCE_GPU = re.compile(r"\bcubarium_gpu\b|\bsink::gpu\b|\bwgpu\b")
+
+SEPARATORS = re.compile(r"\n|;|&&|\|\||\||&|\]\s*,\s*\[|\)\s*,\s*\(")
+PUNCT = re.compile(r"[\"'`,\[\](){}$<>\\]")
+GODOT = re.compile(r"godot(?:\d+(?:\.\d+)*)?(?:\.sh|\.x86_64)?|Godot_v[\w.-]+")
+GODOT_OPT_OUT = ("--import", "--no-gpu", "--version", "--help", "--doctool", "--export-release",
+                 "--export-debug", "--export-pack")
+SHELLS = ("bash", "sh", "dash", "zsh")
+GPU_FLAGS = ("--gpu-target", "--gpu-capture", "--gpu-index")
+GPU_ON = re.compile(r"(?i)gpu=(?:on|true|1|yes)")
+BLENDER_RENDER = ("-f", "-a", "--render-frame", "--render-anim", "--render-output")
+EXAMPLE_PATH = re.compile(r"(?:^|/)target/(?:[^/\s]+/)+examples/([A-Za-z0-9_]+)$")
+MAX_SCRIPT_BYTES = 1 << 20
+MAX_DEPTH = 3
+
+
+# ----------------------------------------------------------------------------- inference
+
+def strip_comments(text):
+    """Shell comments: a `#` at the start of a word, to the end of its line."""
+    return "\n".join(re.sub(r"(^|\s)#.*$", r"\1", line) for line in text.splitlines())
+
+
+def tokens(text):
+    return PUNCT.sub(" ", text).split()
+
+
+def segments(text):
+    """Command-ish pieces of a text: split at shell separators and list boundaries, then again before
+    every `cargo` word (a Python list of commands on one line)."""
+    for piece in SEPARATORS.split(text):
+        current = []
+        for token in tokens(piece):
+            if Path(token).name == "cargo" and current:
+                yield current
+                current = []
+            current.append(token)
+        if current:
+            yield current
+
+
+class Scan:
+    """One inference pass: the signals found, with script reads bounded and cached."""
+
+    def __init__(self, cwd=None, packages=DEFAULT_GPU_PACKAGES, repo=None):
+        self.cwd = Path(cwd) if cwd else None
+        self.repo = Path(repo) if repo else None
+        self.packages = tuple(packages)
+        self.signals = []
+        self.source_signals = []
+        self.gpu_off = False
+        self.seen = set()
+
+    def add(self, signal, source=False):
+        target = self.source_signals if source else self.signals
+        if signal not in target:
+            target.append(signal)
+
+    def path(self, token):
+        path = Path(token).expanduser()
+        if not path.is_absolute():
+            if self.cwd is None:
+                return None
+            path = self.cwd / path
+        return path
+
+    # ---- argv lists (exact tokens; `-c` code and scripts as text)
+    def argv(self, argv, depth=0):
+        argv = [str(a) for a in argv]
+        godot, opted = self.words(argv, depth)
+        if godot and not opted:
+            self.add("godot")
+        for index, arg in enumerate(argv):
+            if arg == "-c" and index + 1 < len(argv) and index > 0:
+                self.text(argv[index + 1], depth + 1)
+        self.scripts(argv, depth)
+
+    def env(self, env):
+        self.words([f"{k}={v}" for k, v in (env or {}).items()], 0)
+
+    def text(self, text, depth=0):
+        if depth > MAX_DEPTH:
+            return
+        text = strip_comments(text)
+        godot_cmds, godot_out = 0, 0
+        for words in segments(text):
+            godot, opted = self.words(words, depth)
+            godot_cmds += godot
+            godot_out += godot and opted
+            self.scripts(words, depth)
+        if godot_cmds and godot_out < godot_cmds:
+            self.add("godot")
+        if "bpy.ops.render.render" in text:
+            self.add("blender render")
+
+    def words(self, words, depth):
+        """Signals in one command's words. Returns (names godot, godot opted out) for the caller."""
+        names_godot = False
+        opted = any(w in GODOT_OPT_OUT or w.startswith("--export-") for w in words) or any(
+            w == "--rendering-driver" and n == "dummy" for w, n in zip(words, words[1:])) or \
+            "--rendering-driver=dummy" in words
+        for index, word in enumerate(words):
+            base = Path(word).name
+            nxt = words[index + 1] if index + 1 < len(words) else ""
+            if word == "--gpu" or word.startswith("--gpu="):
+                self.add("--gpu")
+            elif word in GPU_FLAGS or word.split("=", 1)[0] in GPU_FLAGS:
+                self.add(word.split("=", 1)[0])
+            elif GPU_ON.fullmatch(word):
+                self.add("gpu=on")
+            elif word.lower() == "gpu=off":
+                self.gpu_off = True
+            elif (word == "--sink" and nxt == "gpu") or word == "--sink=gpu":
+                self.add("--sink gpu")
+            elif word.startswith(("CUBARIUM_GODOT_GPU=", "CUBARIUM_GPU=")):
+                self.add(word.split("=", 1)[0])
+            elif base == "nvidia-smi":
+                self.add("nvidia-smi")
+            elif GODOT.fullmatch(base):
+                names_godot = True
+            elif base == "blender" and any(w in BLENDER_RENDER or w.startswith("--render-") for w in words[index:]):
+                self.add("blender render")
+            elif base == "cargo":
+                self.cargo(words[index:])
+            match = EXAMPLE_PATH.search(word)
+            if match:
+                self.example(match[1], None)
+        return names_godot, opted
+
+    def scripts(self, words, depth):
+        """A shell script the words run: `bash [-flags] FILE` or a `.sh` command."""
+        if depth >= MAX_DEPTH or not words:
+            return
+        candidates = []
+        if Path(words[0]).name in SHELLS:
+            rest = words[1:]
+            while rest and rest[0].startswith("-"):
+                if rest[0] == "-c":
+                    rest = []
+                    break
+                rest = rest[1:]
+            if rest:
+                candidates.append(rest[0])
+        for word in words:
+            if word.endswith(".sh"):
+                candidates.append(word)
+        for candidate in candidates:
+            path = self.path(candidate)
+            if path is None or "{" in candidate:
+                continue
+            try:
+                key = path.resolve()
+                if key in self.seen or not path.is_file() or path.stat().st_size > MAX_SCRIPT_BYTES:
+                    continue
+                self.seen.add(key)
+                text = path.read_text(errors="replace")
+            except OSError:
+                continue
+            self.text(text, depth + 1)
+
+    # ---- cargo
+    def cargo(self, words):
+        rest = [w for w in words[1:]]
+        index = 0
+        while index < len(rest) and (rest[index].startswith("-") or rest[index].startswith("+")):
+            index += 1
+        if index >= len(rest):
+            return
+        sub = rest[index]
+        args = rest[index + 1:]
+        if sub == "nextest":
+            plain = [a for a in args if not a.startswith("-")]
+            if not plain or plain[0] not in ("run", "r"):
+                return
+            mode = "test"
+        elif sub in ("test", "t", "bench"):
+            mode = "test"
+        elif sub in ("run", "r"):
+            mode = "run"
+        else:
+            return   # check, build, clippy, doc, fmt...: compiles only
+        if "--" in args:
+            args = args[:args.index("--")]
+        packages, excludes, workspace, manifest, example, features = [], [], False, None, None, []
+        for i, arg in enumerate(args):
+            value = args[i + 1] if i + 1 < len(args) else None
+            if arg in ("-p", "--package") and value:
+                packages.append(value)
+            elif arg.startswith("--package="):
+                packages.append(arg.split("=", 1)[1])
+            elif arg.startswith("-p") and len(arg) > 2 and not arg.startswith("--"):
+                packages.append(arg[2:])
+            elif arg in ("--workspace", "--all"):
+                workspace = True
+            elif arg == "--exclude" and value:
+                excludes.append(value)
+            elif arg.startswith("--exclude="):
+                excludes.append(arg.split("=", 1)[1])
+            elif arg == "--manifest-path" and value:
+                manifest = value
+            elif arg == "--example" and value:
+                example = value
+            elif arg in ("--features", "-F") and value:
+                features += re.split(r"[ ,]+", value)
+            elif arg.startswith("--features="):
+                features += re.split(r"[ ,]+", arg.split("=", 1)[1])
+        gpu = [p for p in packages if p in self.packages]
+        if mode == "run":
+            if gpu:
+                self.add(f"cargo run -p {gpu[0]}")
+            if example:
+                self.example(example, packages[0] if packages else None)
+            return
+        if any(f.split("/")[-1] == "rtx" for f in features):
+            self.add("cargo test --features rtx")
+        if gpu:
+            self.add(f"cargo test -p {gpu[0]}")
+        elif workspace and not any(p in excludes for p in self.packages):
+            self.add("cargo test --workspace (includes " + ", ".join(self.packages) + ")")
+        elif not packages and not workspace and self.default_is_gpu(manifest):
+            self.add("cargo test of the workspace root (includes " + ", ".join(self.packages) + ")")
+
+    def default_is_gpu(self, manifest):
+        """A bare `cargo test` in a virtual workspace root tests every member."""
+        path = self.path(manifest) if manifest else (self.cwd / "Cargo.toml" if self.cwd else None)
+        try:
+            text = path.read_text() if path else ""
+        except OSError:
+            return False
+        name = re.search(r'(?m)^\[package\][^\[]*?^name\s*=\s*"([^"]+)"', text)
+        if name:
+            return name[1] in self.packages
+        if "[workspace]" not in text or "default-members" in text:
+            return False
+        members = re.search(r"(?s)members\s*=\s*\[(.*?)\]", text)
+        return bool(members) and any(re.search(rf'["/]{re.escape(p)}"', members[1]) for p in self.packages)
+
+    # ---- binaries
+    def example(self, name, package, tree=None, commit=None):
+        """An example (or src/bin) source that uses the GPU. From the working tree (cwd, else the repo),
+        or from a pinned commit with git."""
+        text = None
+        for root in dict.fromkeys(t for t in (tree, self.cwd, self.repo) if t):
+            # A pinned commit is readable from any worktree of the repo (shared objects), even a
+            # removed one's: try the binary's tree, then the job's cwd, then labd's checkout.
+            text = example_source(name, package, root, commit) if Path(root).is_dir() else None
+            if text is not None or not commit:
+                break
+        if text and SOURCE_GPU.search(text):
+            self.add(f"binary {name} uses the GPU (source names cubarium_gpu / sink::gpu / wgpu)", source=True)
+
+    def result(self):
+        return self.signals + ([] if self.gpu_off else self.source_signals)
+
+
+def example_source(name, package, tree, commit=None):
+    if not tree or not re.fullmatch(r"[A-Za-z0-9_-]+", name or ""):
+        return None
+    tree = Path(tree)
+    dirs = [f"crates/{package}"] if package else []
+    relative = [f"{d}/{kind}/{name}{suffix}" for d in dirs or ["crates/*"]
+                for kind in ("examples", "src/bin") for suffix in (".rs", "/main.rs")]
+    if commit:
+        for path in relative:
+            if "*" in path:
+                continue
+            try:
+                done = subprocess.run(["git", "-C", str(tree), "show", f"{commit}:{path}"], capture_output=True,
+                                      text=True, timeout=10, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if done.returncode == 0:
+                return done.stdout
+        if dirs:
+            return None
+        try:
+            listed = subprocess.run(["git", "-C", str(tree), "ls-tree", "-r", "--name-only", commit, "--", "crates"],
+                                    capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        for path in listed.splitlines():
+            if re.search(rf"/(examples|src/bin)/{re.escape(name)}(\.rs|/main\.rs)$", path):
+                return example_source(name, path.split("/")[1], tree, commit)
+        return None
+    for pattern in relative:
+        for path in sorted(tree.glob(pattern)):
+            try:
+                return path.read_text(errors="replace")
+            except OSError:
+                continue
+    return None
+
+
+def gpu_packages(ctx):
+    inventory = getattr(ctx, "inventory", None)
+    return tuple(inventory.get("gpu_packages", DEFAULT_GPU_PACKAGES)) if inventory else DEFAULT_GPU_PACKAGES
+
+
+def spec_signals(spec, ctx):
+    """GPU signals of a validated spec: argv / command / remote_argv / env, scripts they run, and the
+    command kind's pinned binary."""
+    cwd = spec.get("repo") if spec.get("kind") == "cargo-test" else spec.get("cwd")
+    if cwd and "{" not in str(cwd):
+        cwd = ctx.path(spec, cwd)
+    else:
+        cwd = spec.get("_cwd") or getattr(ctx, "repo", None)
+    scan = Scan(cwd, gpu_packages(ctx), getattr(ctx, "repo", None))
+    for key in ("argv", "command", "remote_argv", "resume_argv"):
+        value = spec.get(key)
+        if isinstance(value, list) and all(isinstance(a, str) for a in value):
+            scan.argv(value)
+    if isinstance(spec.get("env"), dict):
+        scan.env(spec["env"])
+    binary = spec.get("binary")
+    if isinstance(binary, dict) and binary.get("commit"):
+        name = binary.get("example") or binary.get("bin") or binary.get("name")
+        scan.example(name, binary.get("package"), binary.get("tree"), binary.get("commit"))
+    return scan.result()
+
+
+def task_signals(task, ctx):
+    """The same inference on one planned task (a safety net for kinds and spawned tasks). Only the task's
+    own cwd: a task without one (cargo-test's snaprun runs in a snapshot of another tree) has no known
+    workspace root, so a bare `cargo test` there is judged at the spec (apply_spec), not here."""
+    scan = Scan(task.cwd, gpu_packages(ctx), getattr(ctx, "repo", None))
+    scan.argv(task.argv)
+    scan.env(task.env)
+    return scan.result()
+
+
+def apply_spec(spec, ctx):
+    """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
+    Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
+    if "_gpu" in spec:
+        return None
+    declared = spec.get("gpu")
+    signals = spec_signals(spec, ctx)
+    if declared is False:
+        spec["_gpu"] = dict(source="opt-out", signals=signals)
+        return f"gpu = false (declared): labd will not flag it; GPU signals overridden: {', '.join(signals)}" \
+            if signals else None
+    if declared:
+        spec["_gpu"] = dict(source="declared", signals=signals)
+        return None
+    if not signals:
+        return None
+    hosts = spec.get("hosts")
+    inventory = getattr(ctx, "inventory", None)
+    if inventory and isinstance(hosts, list) and hosts:
+        named = [h for h in inventory.hosts.values() if h.name in hosts or h.kind in hosts]
+        if all(h.gpu_slots < 1 for h in named) and ("ec2" in hosts or named):
+            raise ValueError(f"this job touches the GPU ({', '.join(signals)}) but its hosts {hosts} have no GPU "
+                             "slot; run it on a GPU host, or set gpu = false if it really never uses the GPU")
+    spec["gpu"] = True
+    spec["_gpu"] = dict(source="inferred", signals=signals)
+    return f"gpu = true set by labd (one GPU task at a time; set gpu = false to opt out): {', '.join(signals)}"
+
+
+# ----------------------------------------------------------------------------- kernel log
+
+class JournalSource:
+    """`journalctl -k -f -n 0`: new kernel lines only, read without blocking."""
+    name = "journalctl -k"
+
+    def __init__(self, argv=None):
+        self.argv = argv or ["journalctl", "-k", "-f", "-n", "0", "-o", "short-iso", "--no-pager", "-q"]
+        self.proc = None
+        self.buf = b""
+
+    def open(self):
+        if not shutil.which(self.argv[0]):
+            raise OSError(f"{self.argv[0]} not found")
+        probe = subprocess.run([self.argv[0], "-k", "-n", "1", "-q", "--no-pager"], capture_output=True,
+                               timeout=15, stdin=subprocess.DEVNULL)
+        if probe.returncode or not probe.stdout.strip():
+            raise OSError("journalctl shows no kernel messages to this user (needs the systemd-journal, "
+                          "adm or wheel group)")
+        self.proc = subprocess.Popen(self.argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     stdin=subprocess.DEVNULL)
+        os.set_blocking(self.proc.stdout.fileno(), False)
+
+    def read(self):
+        """New complete lines; raises EOFError once the follower has ended."""
+        chunks = []
+        while True:
+            try:
+                data = os.read(self.proc.stdout.fileno(), 65536)
+            except BlockingIOError:
+                break
+            if not data:
+                self.buf += b"".join(chunks)
+                raise EOFError("journalctl exited")
+            chunks.append(data)
+        self.buf += b"".join(chunks)
+        *lines, self.buf = self.buf.split(b"\n")
+        return [line.decode(errors="replace") for line in lines]
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+
+class KmsgSource:
+    """/dev/kmsg from its end (kernel.dmesg_restrict may refuse it)."""
+    name = "/dev/kmsg"
+
+    def __init__(self, path="/dev/kmsg"):
+        self.path = path
+        self.fd = None
+
+    def open(self):
+        self.fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        os.lseek(self.fd, 0, os.SEEK_END)
+
+    def read(self):
+        lines = []
+        while True:
+            try:
+                record = os.read(self.fd, 8192)
+            except BlockingIOError:
+                break
+            except BrokenPipeError:   # records overwritten before we read them: carry on
+                continue
+            if not record:
+                break
+            text = record.decode(errors="replace")
+            lines.append(text.split(";", 1)[-1].splitlines()[0] if text else "")
+        return lines
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+        self.fd = None
+
+
+class KernelWatch:
+    """The first source that opens, reopened `retry_s` after it fails or ends. `state()` says which."""
+
+    def __init__(self, mode="auto", retry_s=60, sources=None):
+        self.mode = mode
+        self.retry_s = retry_s
+        if sources is not None:
+            self.factories = sources
+        else:
+            self.factories = {"auto": [JournalSource, KmsgSource], "journal": [JournalSource],
+                              "kmsg": [KmsgSource]}.get(mode, [])
+        self.source = None
+        self.next_try = 0
+        self.status = dict(state="off" if not self.factories else "starting", source=None, error=None)
+
+    def poll(self, now):
+        if not self.factories:
+            return []
+        if self.source is None:
+            if now < self.next_try:
+                return []
+            errors = []
+            for factory in self.factories:
+                source = factory()
+                try:
+                    source.open()
+                except Exception as error:  # noqa: BLE001
+                    errors.append(f"{source.name}: {error}")
+                    continue
+                self.source = source
+                self.status = dict(state="watching", source=source.name, error="; ".join(errors) or None)
+                break
+            else:
+                self.next_try = now + self.retry_s
+                self.status = dict(state="unavailable", source=None, error="; ".join(errors))
+                return []
+        try:
+            return self.source.read()
+        except Exception as error:  # noqa: BLE001 - the follower ended: reopen later
+            self.close()
+            self.next_try = now + self.retry_s
+            self.status = dict(state="unavailable", source=None, error=f"kernel log ended: {error}")
+            return []
+
+    def state(self):
+        return dict(self.status)
+
+    def close(self):
+        if self.source is not None:
+            try:
+                self.source.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.source = None
+
+
+# ----------------------------------------------------------------------------- the guard
+
+HOLD_KEY = "gpu-hold"
+WATCH_KEY = "gpu-watch"
+SCAN_KEY = "gpu-logscan"
+SCAN_CHUNK = 4 << 20
+
+
+class GpuGuard:
+    """Watches for GPU faults and holds a faulted host's GPU lane (labkit/daemon.py calls it)."""
+
+    def __init__(self, daemon, kernel=None):
+        self.d = daemon
+        mode = os.environ.get("LABD_GPU_WATCH") or str(daemon.inv.get("gpu_watch", "auto"))
+        self.kernel = kernel if kernel is not None else KernelWatch(mode, float(daemon.inv.get("gpu_watch_retry_s", 60)))
+        self.offsets = daemon.store.kv_get(SCAN_KEY, {})
+        self.reported = None
+
+    # ---- state
+    def holds(self):
+        return self.d.store.kv_get(HOLD_KEY, {})
+
+    def held(self, host_name):
+        return self.holds().get(host_name)
+
+    def reason(self, host_name):
+        hold = self.held(host_name)
+        if not hold:
+            return None
+        return f"GPU lane held on {host_name} since a GPU fault ({hold['source']}: {hold['line'][:120]}); lab gpu resume"
+
+    # ---- loop
+    def tick(self):
+        local = [h for h in self.d.hosts() if h.kind == "local" and h.gpu_slots > 0]
+        if local:
+            for line in self.kernel.poll(self.d.clock()):
+                if XID.search(line):
+                    for host in local:
+                        self.trip(host.name, "kernel", line)
+        state = self.kernel.state() if local else dict(state="off", source=None, error="no local GPU host")
+        if state != self.reported:
+            self.reported = state
+            self.d.store.kv_set(WATCH_KEY, dict(state, at=self.d.clock()))
+            if state["state"] == "unavailable":
+                self.d.events.emit("gpu-watch-unavailable", reason=state["error"])
+                self.d.log(f"gpu watch: kernel log unavailable: {state['error']}")
+            elif state["state"] == "watching":
+                self.d.events.emit("gpu-watch", source=state["source"])
+        self.scan_logs()
+
+    def launched(self, job_id, name, spec, out):
+        """A local GPU task just started: scan its logs from here (taskwrap appends across attempts)."""
+        offsets = {}
+        for path in self.log_paths(spec, out):
+            try:
+                offsets[str(path)] = path.stat().st_size
+            except OSError:
+                offsets[str(path)] = 0
+        self.offsets[f"{job_id}/{name}"] = offsets
+        self.d.store.kv_set(SCAN_KEY, self.offsets)
+
+    @staticmethod
+    def log_paths(spec, out):
+        """The task's stdout and stderr (launch.json) and the *.log files at the top of its outputs."""
+        paths = [Path(spec[k]) for k in ("stdout", "stderr") if spec.get(k)]
+        out = Path(out)
+        if out.is_dir():
+            paths += sorted(p for p in out.glob("*.log") if p not in paths)
+        return paths
+
+    def scan_logs(self):
+        rows = [r for r in self.d.store.q("SELECT t.*, j.out AS job_out FROM tasks t JOIN jobs j ON t.job=j.id "
+                                          "WHERE t.state='running'")
+                if self.is_gpu(r) and getattr(self.d.host(r["host"]), "kind", None) == "local"]
+        live = {f"{r['job']}/{r['name']}" for r in rows}
+        changed = False
+        for key in [k for k in self.offsets if k not in live]:
+            del self.offsets[key]
+            changed = True
+        tripped = set()
+        for row in rows:
+            if row["host"] in tripped:
+                continue   # its GPU tasks were just stopped
+            key = f"{row['job']}/{row['name']}"
+            try:
+                spec = json.loads(Path(self.d.lab_dir(row), "launch.json").read_text())
+                outputs = json.loads(row["spec"]).get("outputs")
+            except (OSError, ValueError):
+                continue
+            out = Path(outputs) if outputs else Path(row["job_out"]) / row["name"]
+            fresh = key not in self.offsets   # no launch record: started before this labd knew it
+            known = self.offsets.setdefault(key, {})
+            changed |= fresh
+            for path in self.log_paths(spec, out):
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    continue
+                if str(path) not in known:
+                    known[str(path)] = size if fresh else 0   # a log that appeared since launch: all of it
+                    changed = True
+                offset = known[str(path)]
+                if size < offset:
+                    offset = 0       # truncated or replaced
+                if size == offset:
+                    continue
+                if size - offset > 4 * SCAN_CHUNK:
+                    offset = size - SCAN_CHUNK   # far behind a flood of output: its newest part
+                with path.open("rb") as stream:
+                    stream.seek(offset)
+                    data = stream.read(SCAN_CHUNK)
+                end = data.rfind(b"\n") + 1
+                if not end:
+                    continue
+                known[str(path)] = offset + end
+                changed = True
+                hit = next((line for line in data[:end].decode(errors="replace").splitlines()
+                            if DEVICE_LOST.search(line)), None)
+                if hit is not None:
+                    self.trip(row["host"], f"{key} {path.name}", hit, job=row["job"], task=row["name"])
+                    tripped.add(row["host"])
+                    break
+        if changed:
+            self.d.store.kv_set(SCAN_KEY, self.offsets)
+
+    @staticmethod
+    def is_gpu(row):
+        try:
+            return bool(json.loads(row["spec"]).get("gpu"))
+        except (TypeError, ValueError):
+            return False
+
+    # ---- the fault
+    def trip(self, host_name, source, line, job=None, task=None):
+        now = self.d.clock()
+        holds = self.holds()
+        line = line.strip()[:500]
+        if host_name in holds:
+            hold = holds[host_name]
+            hold.update(repeats=hold.get("repeats", 0) + 1, last_line=line, last_at=now)
+            self.d.store.kv_set(HOLD_KEY, holds)
+            stopped = self.stop_gpu_tasks(host_name, hold)   # nothing should be running; make sure
+            if stopped:
+                self.d.events.emit("gpu-fault-stopped", host=host_name, tasks=stopped)
+            return
+        hold = dict(at=now, source=source, line=line, job=job, task=task, repeats=0)
+        holds[host_name] = hold
+        self.d.store.kv_set(HOLD_KEY, holds)
+        stopped = self.stop_gpu_tasks(host_name, hold)
+        hold["stopped"] = stopped
+        self.d.store.kv_set(HOLD_KEY, holds)
+        self.d.events.emit("gpu-fault", host=host_name, source=source, line=line, job=job, task=task,
+                           stopped=stopped)
+        self.d.log(f"GPU fault on {host_name} ({source}): {line}; stopped {stopped}; GPU lane held "
+                   "until `lab gpu resume`")
+
+    def stop_gpu_tasks(self, host_name, hold):
+        from .preempt import frozen_info
+        rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running' AND host=?", host_name)
+                if self.is_gpu(r)]
+        if not rows:
+            return []
+        launcher = self.d.launchers.get(host_name)
+        grace = float(self.d.inv.get("gpu_stop_grace_s", 10))
+        entries = [(r["unit"], self.d.lab_dir(r)) for r in rows]
+        failure = None
+        try:
+            if hasattr(launcher, "kill"):
+                launcher.kill(entries, grace)
+            elif launcher is not None:
+                for unit, lab_dir in entries:
+                    launcher.stop(unit, lab_dir)
+        except Exception as error:  # noqa: BLE001
+            failure = str(error)
+        reason = f"stopped: GPU fault on {host_name} ({hold['source']}: {hold['line'][:160]})"
+        if failure:
+            reason += f"; stop failed: {failure}"
+        stopped = []
+        for row in rows:
+            self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), state="failed",
+                                reason=reason, finished=self.d.clock())
+            if frozen_info(row):
+                self.d.events.emit("task-thawed", job=row["job"], task=row["name"], host=host_name,
+                                   reason=f"stopped while frozen: {reason}")
+            self.d.events.emit("gpu-task-stopped", job=row["job"], task=row["name"], host=host_name, reason=reason)
+            stopped.append(f"{row['job']}/{row['name']}")
+        for row in rows:
+            try:
+                self.d.after_task(row["job"], row["name"])
+            except Exception as error:  # noqa: BLE001
+                self.d.log(f"after GPU stop {row['job']}/{row['name']}: {error}")
+        return stopped
+
+    def resume(self, host_name=None):
+        """`lab gpu resume [HOST]`: reopen the GPU lane (every held host when none is named)."""
+        holds = self.holds()
+        names = [host_name] if host_name else list(holds)
+        if host_name and host_name not in holds:
+            raise ValueError(f"the GPU lane on {host_name} is not held")
+        for name in names:
+            hold = holds.pop(name)
+            self.d.events.emit("gpu-resumed", host=name, held_s=round(self.d.clock() - hold["at"], 1),
+                               reason=hold.get("line"))
+        self.d.store.kv_set(HOLD_KEY, holds)
+
+    def close(self):
+        self.kernel.close()
