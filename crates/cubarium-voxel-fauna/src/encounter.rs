@@ -2999,12 +2999,49 @@ pub struct RouteMap {
     /// The walkable component of each face, in the order of `faces`.
     pub components: Vec<usize>,
     index: FxHashMap<Site, usize>,
-    /// The union of mouth columns over every heading, per face.
-    columns: Vec<Vec<(i64, u32)>>,
-    /// From an `(x, z)` column back to every face whose mouth can cover it.
-    by_column: FxHashMap<(u32, u32), Vec<usize>>,
+    /// The union of mouth columns over every heading, per face: FOUND-PEAK, as one of a few
+    /// shared [`MouthPatterns`] (offsets from the face's own column, in first-seen order),
+    /// so a big body's hundreds of columns per face are not held once per face.
+    pattern_of: Vec<u32>,
+    patterns: MouthPatterns,
+    /// From an `(x, z)` column back to every face whose mouth can cover it, ascending:
+    /// `covering[starts[z·width + x]..starts[z·width + x + 1]]` (FOUND-PEAK: one flat
+    /// index, not a vector per column).
+    starts: Vec<u32>,
+    covering: Vec<u32>,
+    width: u32,
+    depth: u32,
     body: Body,
     voxel_m: f64,
+}
+
+/// FOUND-PEAK: a route map's distinct mouth-column patterns. A pattern is a face's
+/// [`mouth_columns_from_face`] as `(x − face.x, z − face.z)` offsets, kept in its order; a
+/// face's columns are its face plus its pattern's offsets, exactly the columns it found.
+/// Faces away from the world's edges share a handful of patterns.
+#[derive(Default)]
+struct MouthPatterns {
+    starts: Vec<u32>,
+    offsets: Vec<(i32, i32)>,
+}
+
+impl MouthPatterns {
+    fn get(&self, k: u32) -> &[(i32, i32)] {
+        let k = k as usize;
+        &self.offsets[self.starts[k] as usize..self.starts[k + 1] as usize]
+    }
+}
+
+/// A face's mouth columns as offsets from its own column. Every column is in `[0, width)`
+/// and `[0, depth)` (`body::mouth_columns_each` wraps and clips), so the offsets are exact.
+fn mouth_offsets(face: Site, cols: &[(i64, u32)]) -> Box<[(i32, i32)]> {
+    cols.iter()
+        .map(|&(x, z)| {
+            let dx = i32::try_from(x - i64::from(face.x)).expect("a mouth column offset fits i32");
+            let dz = i32::try_from(i64::from(z) - i64::from(face.z)).expect("a mouth column offset fits i32");
+            (dx, dz)
+        })
+        .collect()
 }
 
 impl RouteMap {
@@ -3057,33 +3094,131 @@ impl RouteMap {
         // headings per face), so they are found in face ranges side by side on the compute
         // pool and come back in face order; the column index is then built serially in
         // that order, exactly as one pass would.
+        //
+        // FOUND-PEAK: each job keeps only its distinct patterns (a face's columns as offsets
+        // from its own column) and each face's pattern number, so no per-face column list is
+        // ever held; the patterns are then merged in job order.
+        type Part = (Vec<Box<[(i32, i32)]>>, Vec<u32>);
         let threads = cubarium_voxel::default_threads();
-        let jobs: Vec<crate::par::Job<'_, Vec<Vec<(i64, u32)>>>> = crate::par::ranges(faces.len(), threads, 512)
+        let jobs: Vec<crate::par::Job<'_, Part>> = crate::par::ranges(faces.len(), threads, 512)
             .into_iter()
-            .map(|r| -> crate::par::Job<'_, Vec<Vec<(i64, u32)>>> {
+            .map(|r| -> crate::par::Job<'_, Part> {
                 let (faces, body) = (&faces, &body);
-                Box::new(move || faces[r].iter().map(|f| mouth_columns_from_face(view, *f, body)).collect())
+                Box::new(move || {
+                    let mut seen: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
+                    let mut distinct: Vec<Box<[(i32, i32)]>> = Vec::new();
+                    let ids = faces[r]
+                        .iter()
+                        .map(|f| {
+                            let pattern = mouth_offsets(*f, &mouth_columns_from_face(view, *f, body));
+                            *seen.entry(pattern).or_insert_with_key(|p| {
+                                distinct.push(p.clone());
+                                (distinct.len() - 1) as u32
+                            })
+                        })
+                        .collect();
+                    (distinct, ids)
+                })
             })
             .collect();
-        let columns: Vec<Vec<(i64, u32)>> = crate::par::run(threads, jobs).into_iter().flatten().collect();
-        let mut by_column: FxHashMap<(u32, u32), Vec<usize>> = FxHashMap::default();
-        for (i, cols) in columns.iter().enumerate() {
-            for &(cx, cz) in cols {
-                by_column
-                    .entry((cx.rem_euclid(i64::from(c.width)) as u32, cz))
-                    .or_default()
-                    .push(i);
+        let mut patterns = MouthPatterns { starts: vec![0], offsets: Vec::new() };
+        let mut global: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
+        let mut pattern_of: Vec<u32> = Vec::with_capacity(faces.len());
+        for (distinct, ids) in crate::par::run(threads, jobs) {
+            let to_global: Vec<u32> = distinct
+                .into_iter()
+                .map(|p| {
+                    *global.entry(p).or_insert_with_key(|p| {
+                        patterns.offsets.extend_from_slice(p);
+                        patterns.starts.push(u32::try_from(patterns.offsets.len()).expect("mouth patterns fit u32"));
+                        (patterns.starts.len() - 2) as u32
+                    })
+                })
+                .collect();
+            pattern_of.extend(ids.into_iter().map(|k| to_global[k as usize]));
+        }
+        drop(global);
+        // The column index: counted, then filled in face order, so every column's faces
+        // come out ascending, as the per-column lists were pushed.
+        let (width, depth) = (c.width, c.depth);
+        let column = |f: Site, (dx, dz): (i32, i32)| -> usize {
+            let (x, z) = (i64::from(f.x) + i64::from(dx), i64::from(f.z) + i64::from(dz));
+            z as usize * width as usize + x as usize
+        };
+        let mut starts = vec![0u32; width as usize * depth as usize + 1];
+        for (f, &k) in faces.iter().zip(&pattern_of) {
+            for &o in patterns.get(k) {
+                starts[column(*f, o) + 1] += 1;
             }
         }
+        let mut total = 0u32;
+        for s in starts.iter_mut() {
+            total = total.checked_add(*s).expect("route map column index fits u32");
+            *s = total;
+        }
+        // `starts[c + 1]` now ends column `c`; fill each column from its end down, faces in
+        // descending order, so each column's slice ends ascending and `starts[c]` is its start.
+        let mut covering = vec![0u32; total as usize];
+        for (i, (f, &k)) in faces.iter().zip(&pattern_of).enumerate().rev() {
+            for &o in patterns.get(k) {
+                let c = column(*f, o);
+                starts[c + 1] -= 1;
+                covering[starts[c + 1] as usize] = i as u32;
+            }
+        }
+        // Shift: column `c`'s start is now at `starts[c + 1]`.
+        starts.remove(0);
+        starts.push(total);
         RouteMap {
             faces,
             components,
             index,
-            columns,
-            by_column,
+            pattern_of,
+            patterns,
+            starts,
+            covering,
+            width,
+            depth,
             body,
             voxel_m: c.voxel_m,
         }
+    }
+
+    /// Every face whose mouth can cover column `(x, z)`, ascending; none off the world.
+    fn covering(&self, x: u32, z: u32) -> &[u32] {
+        if x >= self.width || z >= self.depth {
+            return &[];
+        }
+        let c = z as usize * self.width as usize + x as usize;
+        &self.covering[self.starts[c] as usize..self.starts[c + 1] as usize]
+    }
+
+    /// Face `i`'s mouth columns into `out` (cleared first).
+    fn columns_into(&self, i: usize, out: &mut Vec<(i64, u32)>) {
+        out.clear();
+        let f = self.faces[i];
+        out.extend(
+            self.patterns
+                .get(self.pattern_of[i])
+                .iter()
+                .map(|&(dx, dz)| (i64::from(f.x) + i64::from(dx), (i64::from(f.z) + i64::from(dz)) as u32)),
+        );
+    }
+
+    /// FOUND-PEAK: the heap this map holds, every container's capacity in bytes (a hash
+    /// table's payload as its lower bound).
+    pub fn heap_bytes(&self) -> usize {
+        use cubarium_voxel::memory::HeapBytes;
+        let mut r = cubarium_voxel::memory::Report::default();
+        self.faces.heap_bytes(&mut r, "faces");
+        self.components.heap_bytes(&mut r, "components");
+        self.index.heap_bytes(&mut r, "index");
+        self.pattern_of.heap_bytes(&mut r, "pattern_of");
+        self.patterns.starts.heap_bytes(&mut r, "patterns.starts");
+        self.patterns.offsets.heap_bytes(&mut r, "patterns.offsets");
+        self.starts.heap_bytes(&mut r, "starts");
+        self.covering.heap_bytes(&mut r, "covering");
+        r.total()
     }
 
     /// The index of `site` among [`RouteMap::faces`], if a body can stand there.
@@ -3097,8 +3232,10 @@ impl RouteMap {
     }
 
     /// The mouth columns of face `i`, over every heading.
-    pub fn mouth_columns(&self, i: usize) -> &[(i64, u32)] {
-        &self.columns[i]
+    pub fn mouth_columns(&self, i: usize) -> Vec<(i64, u32)> {
+        let mut out = Vec::new();
+        self.columns_into(i, &mut out);
+        out
     }
 
     /// Every face whose mouth takes from this foliage layer of `stand`: the diet
@@ -3121,13 +3258,10 @@ impl RouteMap {
         // Faces already judged for this layer (taken or not): each is judged once, in
         // first-seen order, as the scan of the list so far did.
         let mut judged: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+        let mut cols = Vec::new();
         for column in layer_columns(view, stand, layer) {
-            for &i in self
-                .by_column
-                .get(&column)
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-            {
+            for &i in self.covering(column.0, column.1) {
+                let i = i as usize;
                 if !judged.insert(i) {
                     continue;
                 }
@@ -3135,7 +3269,8 @@ impl RouteMap {
                 if !band.contains(&layer.cell) {
                     continue;
                 }
-                if reachable_layers_of(fv, view, stand, &self.columns[i], &band)
+                self.columns_into(i, &mut cols);
+                if reachable_layers_of(fv, view, stand, &cols, &band)
                     .iter()
                     .any(|(index, _)| *index == li)
                 {
@@ -3168,15 +3303,18 @@ impl RouteMap {
         let xs = (2 * span + 1).min(width);
         let mut judged: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
         let mut out = Vec::new();
+        let mut cols = Vec::new();
         for z in (sz - span).max(0)..=(sz + span).min(depth - 1) {
             for k in 0..xs {
                 let x = (sx - span.min((width - 1) / 2) + k).rem_euclid(width);
-                for &i in self.by_column.get(&(x as u32, z as u32)).map(Vec::as_slice).unwrap_or(&[]) {
+                for &i in self.covering(x as u32, z as u32) {
+                    let i = i as usize;
                     if !judged.insert(i) {
                         continue;
                     }
                     let band = mouth_crown_layers_at(self.faces[i].y, &self.body, self.voxel_m);
-                    let covers = |r: f64| crate::body::field_disc_covers(view, cell.site, r, &self.columns[i]);
+                    self.columns_into(i, &mut cols);
+                    let covers = |r: f64| crate::body::field_disc_covers(view, cell.site, r, &cols);
                     if cubarium_voxel_flora::GroundCover::offer_in_where(fv.config, cell, &band, accept, covers).is_some() {
                         out.push(i);
                     }
@@ -3191,12 +3329,9 @@ impl RouteMap {
     /// live mouth reads a pool at the standing face's own height under one of its
     /// columns (`body::mouth_pool_site`).
     pub fn faces_reaching_pool(&self, site: Site) -> Vec<usize> {
-        self.by_column
-            .get(&(site.x, site.z))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.covering(site.x, site.z)
             .iter()
-            .copied()
+            .map(|&i| i as usize)
             .filter(|&i| self.faces[i].y == site.y)
             .collect()
     }
@@ -3205,6 +3340,10 @@ impl RouteMap {
 #[cfg(test)]
 #[path = "ls_slow_tests.rs"]
 mod ls_slow_tests;
+
+#[cfg(test)]
+#[path = "route_map_compact_tests.rs"]
+mod route_map_compact_tests;
 
 #[cfg(test)]
 #[path = "route_graph_tests.rs"]

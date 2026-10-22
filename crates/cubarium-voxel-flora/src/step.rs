@@ -1494,9 +1494,7 @@ impl std::fmt::Debug for DrinkSlot {
 pub(crate) struct DrinkScratch {
     /// `[total asked, accepted]` per cell, side by side so one read fetches both. Under a
     /// plan, "accepted" is what the read copy could give: the plan.
-    cell: Vec<[f64; 2]>,
-    /// One bit per cell: set when a demand first lands on it.
-    touched: Vec<u64>,
+    cell: DrinkCells,
     /// One per chunk of stands, reused tick to tick.
     chunks: Vec<DrinkChunk>,
     /// How many of `chunks` the last drink used.
@@ -1531,7 +1529,7 @@ pub(crate) struct DrinkScratch {
 /// Cells per **band** of the drink's per-cell scratch: the wants are filed by band as they
 /// are read, so the per-voxel totals and the plan split over bands, and a stand's shares
 /// are credited band by band. A fixed partition, the same at every thread count; a
-/// multiple of 64, so a band owns whole words of the touched bits.
+/// multiple of 64, so key preparation uses whole words of a bounded stack bitset.
 const DRINK_BAND: usize = 1 << 14;
 
 /// What one chunk of stands read out of its root boxes.
@@ -1690,50 +1688,42 @@ impl DrinkChunk {
     }
 }
 
-/// `f(band, its cells, its touched words)` for every [`DRINK_BAND`] of the scratch, split
-/// over up to `threads` workers of the compute pool (the `parallel` feature). The bands are
-/// disjoint, so the split is free.
-fn for_bands<F>(cell: &mut [[f64; 2]], touched: &mut [u64], threads: usize, f: F)
-where
-    F: Fn(usize, &mut [[f64; 2]], &mut [u64]) + Sync,
-{
-    if threads <= 1 {
-        for (b, (c, t)) in cell
-            .chunks_mut(DRINK_BAND)
-            .zip(touched.chunks_mut(DRINK_BAND / 64))
-            .enumerate()
-        {
-            f(b, c, t);
-        }
-        return;
+/// Sorted sparse totals per band. Keys are prepared before summation; lookup never
+/// changes the order in which demands or receipts are added.
+#[derive(Default)]
+struct DrinkCells(Vec<Vec<(usize, [f64; 2])>>);
+
+impl std::ops::Index<usize> for DrinkCells {
+    type Output = [f64; 2];
+    fn index(&self, v: usize) -> &Self::Output {
+        let band = &self.0[v / DRINK_BAND];
+        &band[band.binary_search_by_key(&v, |p| p.0).expect("prepared drink cell")].1
     }
-    let bands: Vec<(usize, &mut [[f64; 2]], &mut [u64])> = cell
-        .chunks_mut(DRINK_BAND)
-        .zip(touched.chunks_mut(DRINK_BAND / 64))
-        .enumerate()
-        .map(|(b, (c, t))| (b, c, t))
-        .collect();
+}
+impl std::ops::IndexMut<usize> for DrinkCells {
+    fn index_mut(&mut self, v: usize) -> &mut Self::Output {
+        let band = &mut self.0[v / DRINK_BAND];
+        let k = band.binary_search_by_key(&v, |p| p.0).expect("prepared drink cell");
+        &mut band[k].1
+    }
+}
+
+fn for_bands<F>(cell: &mut DrinkCells, threads: usize, f: F)
+where
+    F: Fn(usize, &mut Vec<(usize, [f64; 2])>) + Sync,
+{
     #[cfg(feature = "parallel")]
-    if threads > 1 && bands.len() > 1 {
+    if threads > 1 && cell.0.len() > 1 {
         let pool = bevy_tasks::ComputeTaskPool::get_or_init(|| {
-            bevy_tasks::TaskPoolBuilder::new()
-                .num_threads(threads)
-                .build()
+            bevy_tasks::TaskPoolBuilder::new().num_threads(threads).build()
         });
-        // More groups than workers, so one dense band does not hold the rest up.
-        let groups = (4 * threads).min(bands.len());
-        let per = bands.len().div_ceil(groups);
+        let per = cell.0.len().div_ceil(4 * threads);
         let f = &f;
-        let mut bands = bands.into_iter();
         pool.scope(|scope| {
-            loop {
-                let group: Vec<_> = bands.by_ref().take(per).collect();
-                if group.is_empty() {
-                    break;
-                }
+            for (group, bands) in cell.0.chunks_mut(per).enumerate() {
                 scope.spawn(async move {
-                    for (b, c, t) in group {
-                        f(b, c, t);
+                    for (b, band) in bands.iter_mut().enumerate() {
+                        f(group * per + b, band);
                     }
                 });
             }
@@ -1741,17 +1731,14 @@ where
         return;
     }
     let _ = threads;
-    for (b, c, t) in bands {
-        f(b, c, t);
+    for (b, band) in cell.0.iter_mut().enumerate() {
+        f(b, band);
     }
 }
 
 impl DrinkScratch {
     fn fit(&mut self, cells: usize) {
-        if self.cell.len() != cells {
-            self.cell = vec![[0.0; 2]; cells];
-            self.touched = vec![0; cells.div_ceil(64)];
-        }
+        self.cell.0.resize_with(cells.div_ceil(DRINK_BAND), Vec::new);
     }
 }
 
@@ -1926,7 +1913,7 @@ pub(crate) fn share_over_box(
 /// prep), and each voxel's bound. [`drink_settle`] then withdraws once per voxel (or holds
 /// the plan) and splits what the core accepted proportional to demand.
 ///
-/// The demands are summed per voxel into a dense per-cell scratch rather than sorted by
+/// The demands are summed per voxel into sparse per-band totals, keyed by
 /// voxel: generated stand by stand, each voxel's total adds its demands in ascending stand
 /// order — the order the sort handed them over in — and the withdrawals walk the touched
 /// voxels in ascending index order, as before, so every total, every withdrawal and every
@@ -1944,7 +1931,6 @@ fn drink_reads(
     scratch.fit(world.config().cells());
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -1957,43 +1943,43 @@ fn drink_reads(
         drink_read(flora, sky, &view, range, chunk, dt)
     });
     *used = chunk_count(n, threads);
-    // Each voxel's total, summed in ascending stand order: the chunks are in stand order,
-    // and every want on a voxel is in that voxel's band. Band by band, over threads.
-    {
-        let chunks = &chunks[..*used];
-        for_bands(cell, touched, threads, |b, cell, touched| {
-            let base = b * DRINK_BAND;
-            for chunk in chunks {
-                for &(v, _, share) in &chunk.bands[b] {
-                    let v = v as usize - base;
-                    touched[v / 64] |= 1 << (v % 64);
-                    cell[v][0] += share;
-                }
-            }
-        });
+    // Seed vine/field keys, then prepare each band's unique keys with a bounded
+    // stack bitset, discarded after preparing the unique keys.
+    for &(v, _, _) in vine_wants.iter().chain(field_wants.iter()) {
+        cell.0[v as usize / DRINK_BAND].push((v as usize, [0.0; 2]));
     }
-    // The vines' and the field's wants, read in the step's prep.
-    for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
-        let v = v as usize;
-        touched[v / 64] |= 1 << (v % 64);
-        cell[v][0] += share;
-    }
-
-    // Each voxel's bound, band by band over threads, off the pre-withdrawal read: never
-    // below the wilting point, however many stands asked. Against a read copy that bound
-    // is the plan; against the live world it is then withdrawn in one batch
-    // ([`drink_settle`]), the voxel's first and only withdrawal this step, in ascending
-    // voxel order.
-    for_bands(cell, touched, threads, |b, cell, touched| {
+    let chunks = &chunks[..*used];
+    for_bands(cell, threads, |b, band| {
         let base = b * DRINK_BAND;
-        for (word_at, word) in touched.iter().enumerate() {
-            let mut bits = *word;
+        let mut keys = [0u64; DRINK_BAND / 64];
+        for v in band.iter().map(|p| p.0).chain(
+            chunks.iter().flat_map(|c| c.bands[b].iter().map(|p| p.0 as usize))
+        ) {
+            let local = v - base;
+            keys[local / 64] |= 1 << (local % 64);
+        }
+        band.clear();
+        for (word, mut bits) in keys.into_iter().enumerate() {
             while bits != 0 {
-                let local = word_at * 64 + bits.trailing_zeros() as usize;
+                let v = base + word * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                let volume = cell[local][0].min(drinkable_m3(&view, base + local));
-                cell[local][1] = volume.max(0.0);
+                band.push((v, [0.0; 2]));
             }
+        }
+        // Exactly the dense path's chunk, stand, root-cell addition order.
+        for chunk in chunks {
+            for &(v, _, share) in &chunk.bands[b] {
+                let k = band.binary_search_by_key(&(v as usize), |p| p.0).unwrap();
+                band[k].1[0] += share;
+            }
+        }
+    });
+    for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
+        cell[v as usize][0] += share;
+    }
+    for_bands(cell, threads, |_, band| {
+        for (v, totals) in band {
+            totals[1] = totals[0].min(drinkable_m3(&view, *v)).max(0.0);
         }
     });
 }
@@ -2009,7 +1995,6 @@ fn drink_settle(
 ) -> Vec<Drink> {
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -2027,14 +2012,9 @@ fn drink_settle(
     let n = flora.stands.len();
     if let Target::Now(world) = target {
         batch.clear();
-        for (word_at, word) in touched.iter().enumerate() {
-            let mut bits = *word;
-            while bits != 0 {
-                let voxel = word_at * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if cell[voxel][1] > 0.0 {
-                    batch.push((voxel, cell[voxel][1]));
-                }
+        for &(voxel, totals) in cell.0.iter().flatten() {
+            if totals[1] > 0.0 {
+                batch.push((voxel, totals[1]));
             }
         }
         world.withdraw_pores(batch, gave);
@@ -2049,7 +2029,7 @@ fn drink_settle(
     }
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
-        let cell = &cell[..];
+        let cell = &*cell;
         for_chunks(n, threads, chunks, DrinkChunk::default, |range, chunk| {
             let first = range.start;
             let DrinkChunk { out, bands, .. } = chunk;
@@ -2078,7 +2058,7 @@ fn drink_settle(
     }
     match target {
         // Leave the scratch all zero for the next call.
-        Target::Now(_) => clear_cells(cell, touched),
+        Target::Now(_) => clear_cells(cell),
         // Hold the plan, and who it was made for, until the settle.
         Target::Planned(_) => {
             *pending = true;
@@ -2121,15 +2101,10 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
     out
 }
 
-/// Zero every touched cell and the touched bits.
-fn clear_cells(cell: &mut [[f64; 2]], touched: &mut [u64]) {
-    for (word_at, word) in touched.iter_mut().enumerate() {
-        let mut bits = *word;
-        while bits != 0 {
-            cell[word_at * 64 + bits.trailing_zeros() as usize] = [0.0; 2];
-            bits &= bits - 1;
-        }
-        *word = 0;
+/// Release the keys while retaining sparse capacity for the next tick.
+fn clear_cells(cell: &mut DrinkCells) {
+    for band in &mut cell.0 {
+        band.clear();
     }
 }
 
@@ -2172,7 +2147,6 @@ impl DrinkPlan {
     pub fn withdraw(&mut self, world: &mut World) {
         let DrinkScratch {
             cell,
-            touched,
             receipts,
             short,
             batch,
@@ -2186,15 +2160,9 @@ impl DrinkPlan {
         batch.clear();
         {
             let view = world.view();
-            for (word_at, word) in touched.iter().enumerate() {
-                let mut bits = *word;
-                while bits != 0 {
-                    let voxel = word_at * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let planned = cell[voxel][1];
-                    if !(planned > 0.0) {
-                        continue;
-                    }
+            for &(voxel, totals) in cell.0.iter().flatten() {
+                let planned = totals[1];
+                if planned > 0.0 {
                     batch.push((voxel, planned.min(drinkable_m3(&view, voxel)).max(0.0)));
                 }
             }
@@ -2216,7 +2184,6 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
     let mut scratch = plan.0;
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -2270,7 +2237,7 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         }
         short.clear();
     }
-    clear_cells(cell, touched);
+    clear_cells(cell);
     flora.drink.0 = scratch;
 }
 
@@ -5743,6 +5710,72 @@ mod tests {
     }
 
     #[test]
+    fn sparse_drink_matches_dense_totals_and_stand_takes() {
+        for (width, depth, fill, base) in [(6, 5, 1.0, 4), (64, 24, 0.8, 30), (6, 5, 0.0, 4)] {
+            let (mut flora, mut world) = crowded_on(width, depth, fill, 7, base);
+            let mut reference = world.clone();
+            let mut scratch = DrinkScratch::default();
+            drink_reads(&flora, &[], &world, 4, &mut scratch, DT);
+            let mut memory = cubarium_voxel::memory::Report::default();
+            cubarium_voxel::memory::HeapBytes::heap_bytes(&scratch, &mut memory, "drink");
+            let bytes: usize = memory.rows.iter().filter(|(p, _)| p.starts_with("drink.cell"))
+                .map(|(_, usage)| usage.allocated).sum();
+            let cells = world.config().cells();
+            println!("DRINK_BYTES cells={cells} fill={fill} before={} after={bytes}", cells * 16 + cells.div_ceil(64) * 8);
+            if fill == 0.0 {
+                assert_eq!(bytes, scratch.cell.0.capacity() * std::mem::size_of::<Vec<(usize, [f64; 2])>>());
+            }
+            // Old dense accumulation, independently indexed by world cell.
+            let mut dense = vec![[0.0f64; 2]; world.config().cells()];
+            let mut counts = vec![0usize; dense.len()];
+            for chunk in scratch.chunks.iter().take(scratch.used) {
+                for &(v, _, share) in chunk.bands.iter().flatten() {
+                    dense[v as usize][0] += share;
+                    counts[v as usize] += 1;
+                }
+            }
+            let view = reference.view();
+            let mut batch = Vec::new();
+            for (v, total) in dense.iter_mut().enumerate() {
+                if counts[v] != 0 {
+                    total[1] = total[0].min(drinkable_m3(&view, v)).max(0.0);
+                    assert_eq!(scratch.cell[v].map(f64::to_bits), total.map(f64::to_bits));
+                    if total[1] > 0.0 { batch.push((v, total[1])); }
+                }
+            }
+            if fill > 0.0 {
+                assert!(counts.iter().any(|&n| n > 2), "many roots share a cell");
+            }
+            if base == 30 {
+                assert!(scratch.cell.0.iter().filter(|b| !b.is_empty()).count() > 1);
+            }
+            let mut gave = Vec::new();
+            reference.withdraw_pores(&batch, &mut gave);
+            let mut booked = 0.0;
+            for (&(v, _), &got) in batch.iter().zip(&gave) {
+                dense[v][1] = got;
+                booked += got;
+            }
+            let mut taken = vec![0.0f64; flora.stands.len()];
+            for chunk in scratch.chunks.iter().take(scratch.used) {
+                for &(v, stand, want) in chunk.bands.iter().flatten() {
+                    let [total, got] = dense[v as usize];
+                    taken[stand as usize] += split_proportional(got, want, total);
+                }
+            }
+            let before = flora.ledger.transpired_m3;
+            let got = drink_settle(&mut flora, &mut Target::Now(&mut world), 4, &mut scratch);
+            for (g, want) in got.iter().zip(taken) {
+                assert_eq!(g.taken_m3.to_bits(), want.to_bits());
+            }
+            assert_eq!(flora.ledger.transpired_m3, before + booked);
+            assert_eq!(world.view().ledger.transpiration_out, reference.view().ledger.transpiration_out);
+            assert_eq!(world.view().soil(), reference.view().soil());
+            assert!(scratch.cell.0.iter().all(Vec::is_empty));
+        }
+    }
+
+    #[test]
     fn the_scratch_drink_is_the_sorted_sweep() {
         // The first plain holds over a thousand stands, so four threads split it.
         for (width, depth, fill, seed, threads) in [
@@ -6226,8 +6259,7 @@ cubarium_voxel::heap_struct!(DrinkPlan {0});
 impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(p, "cell"), &self.cell);
-        r.vec(&child(p, "touched"), &self.touched);
+        self.cell.0.heap_bytes(r, &child(p, "cell"));
         r.vec(&child(p, "vine_wants"), &self.vine_wants);
         r.vec(&child(p, "vine_box"), &self.vine_box);
         r.vec(&child(p, "vine_drinkable"), &self.vine_drinkable);

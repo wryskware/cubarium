@@ -1,8 +1,17 @@
-//! Save/load the way [`cubarium_voxel::snapshot`] does it: the plant layer's **state** as
-//! postcard bytes behind a schema tag, its **config** beside it as a named-field document
-//! ([`cubarium_voxel::savedoc`]). A different state tag is refused as another version
-//! (`always-fresh-never-migrate` holds for the state and for meaning); a config knob added or
-//! dropped since the save is not a new version.
+//! Save/load the way [`cubarium_voxel::snapshot`] does it: the plant layer's **state** behind a
+//! schema tag, its **config** beside it as a named-field document ([`cubarium_voxel::savedoc`]).
+//!
+//! **SAVE-FORMAT (schema 46, 2026-10-22)**: the state is written by field name
+//! ([`cubarium_voxel::statecodec`]: MessagePack, structs as maps, enum variants by name, the
+//! per-species and per-cause arrays as maps by name). A field added loads older saves at its
+//! `#[serde(default)]`, a field removed is ignored, a field renamed reads through
+//! `#[serde(alias)]`, a new variant or species breaks nothing. **Bump [`SCHEMA`] only when what
+//! a saved field means changes** (or a change those rules cannot read: a field retyped, or a
+//! change to a [`cubarium_voxel::statecodec::compact`] field's element, which stays positional).
+//! Before 0.1 a bump that does not convert says so in its commit (`no conversion: flora schema
+//! N refuses N-1 saves`); from 0.1 a converter is required. Saves from before this codec
+//! (positional postcard, schemas up to 45) are refused by name, not migrated. A config knob
+//! added or dropped since the save is not a new version.
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -12,13 +21,15 @@ use cubarium_voxel::World;
 
 /// The plant layer's state format.
 ///
-/// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
-/// field of `Flora` or anything it holds, other than its config, added, removed, reordered or
-/// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
-/// removing or retuning a config knob (`FloraConfig` and everything inside it) — the document
-/// carries names, so an older save takes the new knob's default.
+/// **What needs a bump** (SAVE-FORMAT, Wrysk 2026-10-22; module note): a change to what a
+/// saved field *means*, or one the named codec cannot read (a field retyped, a field added
+/// without a default, a compact field's element changed). **What does not:** a field added with
+/// `#[serde(default)]`, removed, or renamed with `#[serde(alias)]`; a new variant or species; any
+/// config knob. Before 0.1 a bump without a converter is flagged "no conversion" in its commit;
+/// from 0.1 a converter is required.
 ///
-/// Before 39 the config sat inside the positional state and every knob was a bump:
+/// Up to 45 the state was positional postcard and every layout change was a bump. Before 39
+/// the config sat inside the positional state and every knob was a bump:
 // 13: F1 (tests-first stubs) — `Stand::nectar`, `SpeciesConfig::{nectar_per_s, nectar_cap}`.
 // 14: F1 — bloomcrown's nectar is made and taken; `SpeciesConfig::nectar_mineral_fraction`.
 // 15: F3 (tests-first stubs) — `Stand::fruit`, `SpeciesConfig::{fruit_per_s, fruit_cap,
@@ -84,29 +95,36 @@ use cubarium_voxel::World;
 //     field_seed_decayed}`: a state layout change. No new knobs.
 // 45: FLORA-TAKE — FloraLedger::colony_*_{in,out}, separate colony boundary
 //     flows (positional state layout). Felling and spoil-seed knobs are named config.
-pub const SCHEMA: u32 = 45;
+// 46: SAVE-FORMAT — the state written by field name ([`cubarium_voxel::statecodec`]); the
+//     per-cell records (`Flora::{ground, sky}`, `GroundCover::{cells, seeds}`) stay compact
+//     (positional bytes inside the named envelope: a change to their element types is a bump).
+//     The positional saves (45 and before) are refused by name: no conversion.
+pub const SCHEMA: u32 = 46;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
+    /// First, so [`cubarium_voxel::statecodec::head`] reads it without the rest.
     schema: u32,
+    #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
     flora: &'a Flora,
 }
 
 #[derive(Deserialize)]
 struct EnvelopeIn {
+    #[serde(rename = "schema")]
     _schema: u32,
+    #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
     flora: Flora,
 }
 
 pub fn encode(flora: &Flora) -> Vec<u8> {
-    postcard::to_stdvec(&EnvelopeOut {
+    cubarium_voxel::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&flora.config),
         flora,
     })
-    .expect("a Flora always serializes")
 }
 
 /// Read a plant layer back. A payload tagged with another state schema is refused with the
@@ -123,14 +141,13 @@ pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
 }
 
 fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
-    let (tag, _): (u32, &[u8]) =
-        postcard::take_from_bytes(bytes).context("reading the flora snapshot's schema tag")?;
-    let mut flora = match tag {
-        SCHEMA => {
-            let env: EnvelopeIn = postcard::from_bytes(bytes).with_context(|| {
+    use cubarium_voxel::statecodec::{Head, head};
+    let mut flora = match head(bytes) {
+        Some(Head::Named(SCHEMA)) => {
+            let env: EnvelopeIn = cubarium_voxel::statecodec::decode(bytes).with_context(|| {
                 format!(
                     "the flora state does not read as schema {SCHEMA} (a damaged file, or a build \
-                     that changed the state layout without bumping the schema)"
+                     that changed what the state holds without a default or a bump)"
                 )
             })?;
             // The saved config is the one the layer ran, at the world's cell size; a knob
@@ -145,10 +162,12 @@ fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flor
             flora.config = config;
             flora
         }
-        found => bail!(
+        Some(Head::Named(found)) => bail!(
             "this flora snapshot is schema {found} and this build reads schema {SCHEMA}: made by \
-             another version of Cubarium whose plant state has another layout; start a fresh world"
+             another version of Cubarium whose plant state means something else; start a fresh world"
         ),
+        Some(Head::Positional(tag)) => bail!("{}", cubarium_voxel::statecodec::positional_refusal("flora", tag)),
+        None => bail!("not a flora snapshot"),
     };
     flora.config().validate().map_err(|e| {
         anyhow::anyhow!("the saved flora config is not one a plant can live under: {e}")
@@ -163,7 +182,7 @@ mod tests {
     use super::*;
 
     fn with_doc(flora: &Flora, doc: Vec<u8>) -> Vec<u8> {
-        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, flora }).unwrap()
+        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, config: doc, flora })
     }
 
     fn edited_doc(config: &FloraConfig, f: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>)) -> Vec<u8> {
@@ -182,8 +201,7 @@ mod tests {
         let back = decode(&bytes).expect("its own format");
         assert_eq!(back.view().stands.len(), flora.view().stands.len());
 
-        let mut wrong = postcard::to_stdvec(&(SCHEMA + 1)).expect("a tag");
-        wrong.extend_from_slice(&bytes[wrong.len().min(bytes.len())..]);
+        let wrong = cubarium_voxel::statecodec::retag(&bytes, SCHEMA + 1).expect("a named envelope");
         let err = format!("{:#}", decode(&wrong).expect_err("a foreign schema must be refused"));
         assert!(err.contains("another version"), "{err}");
 

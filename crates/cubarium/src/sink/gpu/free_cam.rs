@@ -541,6 +541,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
+                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
                 self.core = Some((core, version));
                 flight.bricks_at = version;
             }

@@ -228,6 +228,14 @@ def resolve_commit(tree, ref=None):
     return dict(tree=str(top), commit=snapshot, dirty=True, base=head)
 
 
+def needs_pin(binary):
+    """Whether a spec's `binary` table still has to be pinned to an exact commit. A copied spec
+    can say pinned with a short sha: its build lands under the full sha and the job then waits
+    on a key nothing provides (1021-223052-mem3-wide-timing-three-9da0)."""
+    commit = str(binary.get("commit") or "")
+    return not binary.get("pinned") or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit)
+
+
 def binary_key(commit, arch, name):
     return f"binary:{commit}:{arch}:{name}"
 

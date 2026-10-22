@@ -1,5 +1,6 @@
 //! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 7, inside the animal
-//! layer's snapshot ([`SaveExt`]).
+//! layer's snapshot ([`SaveExt`]), written by field name ([`cubarium_voxel::statecodec`]; its
+//! tolerance rules there and at [`COLONY_SCHEMA`]).
 //!
 //! It holds the colonists' components (each with its body's pose at save, where an orphaned
 //! carry is set down) and the whole [`ColonyState`], every map written as its entries in key
@@ -13,8 +14,9 @@
 //! - the queue: each id a pending terrain op, once, no two on one cell, and every pending
 //!   terrain op in it; every other pending op a non-terrain one waiting for the next Commit;
 //! - a receipt's op an id below `ids.next` and not pending;
-//! - claims and reservations held by saved colonists, an item claim on a loose item, a
-//!   designation claim on a designation, a reservation's store one of the stores;
+//! - claims and reservations held by saved colonists, an item claim on a loose item or on the
+//!   load in its claimant's own hands, a designation claim on a designation, a reservation's
+//!   store one of the stores;
 //! - needs in `[0, 1]`, places and quantities finite, the ledger finite.
 //!
 //! **A colonist whose body no longer stands** (one that died while no colony codec was
@@ -51,6 +53,7 @@ pub struct BodyRecord {
 /// of order is seen and refused rather than collapsed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColonySave {
+    /// First, so [`cubarium_voxel::statecodec::head`] reads it without the rest.
     pub schema: u32,
     pub bodies: Vec<BodyRecord>,
     pub ids: ColonyIds,
@@ -307,7 +310,15 @@ impl ColonySave {
                 return Err(format!("{target:?} is claimed by {by}, which is not a colonist"));
             }
             match target {
-                Target::Item(id) if self.items.get(id).is_none() => return Err(format!("item {id} is claimed but does not lie loose")),
+                // A claim on an item is on a loose one, or on the load in its claimant's own
+                // hands (the assignment pass's resume claim: a carried load sent home keeps a
+                // claim on its own stock id, `assign.rs`).
+                Target::Item(id)
+                    if self.items.get(id).is_none()
+                        && !self.bodies.iter().any(|r| r.id == by && r.carry.load.as_ref().is_some_and(|h| h.id == id)) =>
+                {
+                    return Err(format!("item {id} is claimed but neither lies loose nor is in its claimant's hands"));
+                }
                 Target::Designation(id) if self.designations.binary_search_by_key(&id, |d| d.id).is_err() => {
                     return Err(format!("designation {id} is claimed but is not one"));
                 }
@@ -414,15 +425,19 @@ impl SaveExt for ColonyCodec {
         if bodies.is_empty() && state.is_empty() {
             return None;
         }
-        Some(postcard::to_stdvec(&ColonySave::of(&state, bodies)).expect("the colony state always serializes"))
+        Some(cubarium_voxel::statecodec::encode(&ColonySave::of(&state, bodies)))
     }
 
     fn load(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let (schema, _): (u32, &[u8]) = postcard::take_from_bytes(bytes).map_err(|e| anyhow::anyhow!("not a colony save: {e}"))?;
-        if schema != COLONY_SCHEMA {
-            anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world");
+        use cubarium_voxel::statecodec::{Head, head};
+        match head(bytes) {
+            Some(Head::Named(COLONY_SCHEMA)) => {}
+            Some(Head::Named(schema)) => anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world"),
+            Some(Head::Positional(tag)) => anyhow::bail!("{}", cubarium_voxel::statecodec::positional_refusal("colony", tag)),
+            None => anyhow::bail!("not a colony save"),
         }
-        let save: ColonySave = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
+        let save: ColonySave =
+            cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
         // Every check before the first write, so a refusal leaves the world as it was.
         save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
         let (mut state, bodies) = save.into_state();
@@ -504,12 +519,13 @@ impl SaveExt for ColonyCodec {
                 Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: e.get::<Carry>()?.clone(), needs: *e.get::<Needs>()?, at })
             })
             .collect();
-        (!records.is_empty()).then(|| postcard::to_stdvec(&records).expect("colonist records always serialize"))
+        (!records.is_empty()).then(|| cubarium_voxel::statecodec::encode(&records))
     }
 
     /// The lifted colonists' components back on their entities.
     fn reenter(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let records: Vec<BodyRecord> = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
+        let records: Vec<BodyRecord> =
+            cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
         for r in records {
             let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
             world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));

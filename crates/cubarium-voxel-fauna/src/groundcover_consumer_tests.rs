@@ -198,7 +198,7 @@ fn habitat_reach_of_a_field_cell_is_the_faces_whose_live_mouth_takes_it() {
         let mut live: Vec<usize> = Vec::new();
         for (i, face) in map.faces.iter().enumerate() {
             let cols = map.mouth_columns(i);
-            if crate::body::mouth_field_offer(&fv, &view, cols, face.y, &body, diet).is_some() {
+            if crate::body::mouth_field_offer(&fv, &view, &cols, face.y, &body, diet).is_some() {
                 live.push(i);
             } else if cols.contains(&(i64::from(x), z)) {
                 refused_by_band += 1;

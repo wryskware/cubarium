@@ -6,9 +6,10 @@
 //! `Clone`), and the owner's serde document is the core only, as documented.
 //!
 //! The malformed payloads are written through the colony save's public layout
-//! (`codec::ColonySave`, postcard); the valid one is checked to read and save back byte for
-//! byte. Colony P1 (CONTRACT) adds the owner graph's rules: one owner per stock id, a store and
-//! its building naming each other, the terrain queue, receipts and reservations.
+//! (`codec::ColonySave`, its field names written by `cubarium_voxel::statecodec`); the valid one
+//! is checked to read and save back byte for byte. Colony P1 (CONTRACT) adds the owner graph's
+//! rules: one owner per stock id, a store and its building naming each other, the terrain
+//! queue, receipts and reservations.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::codec::{BodyRecord, ColonySave};
@@ -116,14 +117,14 @@ fn valid(ids: &[u64]) -> ColonySave {
 }
 
 fn payload(s: &ColonySave) -> Vec<u8> {
-    postcard::to_stdvec(s).unwrap()
+    cubarium_voxel::statecodec::encode(s)
 }
 
 /// A fauna file: the core's envelope and an extension trailer of `exts` as given.
 fn file(core: &[u8], exts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut out = core.to_vec();
     let exts: Vec<(String, Vec<u8>)> = exts.iter().map(|(n, b)| (n.to_string(), b.clone())).collect();
-    out.extend(postcard::to_stdvec(&exts).unwrap());
+    out.extend(cubarium_voxel_fauna::trailer(&exts));
     out
 }
 
@@ -166,6 +167,20 @@ fn the_mirror_is_the_codecs_layout_and_a_valid_colony_loads_into_a_sim() {
     let mut sim = Sim::new(fx.world.clone(), Flora::new(FloraConfig::default()), fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     sim.step();
     assert_eq!(colonists(sim.fauna()).len(), 2);
+}
+
+/// The assignment pass sends a carried load home with a claim on the load's own stock id (its
+/// resume claim): a save holding such a claim, by the colonist whose hands hold that stock,
+/// loads and saves back byte for byte.
+#[test]
+fn a_claim_on_the_load_in_its_claimants_hands_loads() {
+    let fx = fixture();
+    let mut s = valid(&fx.ids);
+    // ids[1] carries stock 4.
+    s.claims = vec![(Target::Item(1), fx.ids[3]), (Target::Item(4), fx.ids[1])];
+    let bytes = file(&fx.core, &[(SAVE_NAME, payload(&s))]);
+    let fauna = saved::decode_fauna(&bytes).expect("a claim on the claimant's own load loads");
+    assert_eq!(fauna.save(), bytes, "it saves back byte for byte");
 }
 
 #[test]
@@ -247,7 +262,8 @@ fn a_colony_state_that_breaks_its_rules_is_refused_before_anything_is_installed(
             let ids = fx.ids.clone();
             Box::new(move |s| s.claims = vec![(Target::Item(1), ids[0])])
         }),
-        ("a claim on an item that is not there", "item 4", Box::new(|s| s.claims[0].0 = Target::Item(4))),
+        // Stock 5 is in another colonist's hands (the claimant, ids[1], carries stock 4).
+        ("a claim on an item that is neither loose nor in its claimant's hands", "item 5", Box::new(|s| s.claims[0].0 = Target::Item(5))),
         ("one target claimed twice", "claimed twice", Box::new(|s| {
             let again = s.claims[0];
             s.claims.push(again);

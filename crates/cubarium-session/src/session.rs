@@ -2766,8 +2766,13 @@ mod surface_union_tests {
             tx.send(ToReader::Feed { chunks: t.take_dirty(), frame: None, events: Vec::new() }).unwrap();
         }
         // Remove the first log after it was queued, before the reader takes anything.
+        // The per-cell ground is saved compact (SAVE-FORMAT): edited as its bytes.
+        use cubarium_voxel::statecodec::compact;
         let mut state = toml::Value::try_from(&f).unwrap();
-        state["ground"][0]["dead_wood"] = toml::Value::Float(0.0);
+        let bytes: Vec<u8> = state["ground"].clone().try_into().unwrap();
+        let mut ground: Vec<cubarium_voxel_flora::Ground> = compact::decode(&bytes).unwrap();
+        ground[0].dead_wood = 0.0;
+        state["ground"] = toml::Value::try_from(compact::encode(&ground)).unwrap();
         f = state.try_into().unwrap();
         t.update_surfaces(&w, &f);
         tx.send(ToReader::Feed { chunks: t.take_dirty(), frame: None, events: Vec::new() }).unwrap();

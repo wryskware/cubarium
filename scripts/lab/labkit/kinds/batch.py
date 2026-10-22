@@ -20,7 +20,7 @@ from pathlib import Path
 import shlex
 import shutil
 
-from ..core import Kind, SpecError, Task
+from ..core import Kind, SpecError, Task, needs_pin
 from .build import simulation_arch
 from .staging import file_inputs, pinned_config
 
@@ -50,7 +50,7 @@ class Batch(Kind):
             raise SpecError("parallel must be >= 1")
         if spec.get("bin"):
             spec["bin"] = str(ctx.path(spec, spec["bin"]).resolve(strict=True))
-        elif isinstance(spec.get("binary"), dict) and not spec["binary"].get("pinned"):
+        elif isinstance(spec.get("binary"), dict) and needs_pin(spec["binary"]):
             binary = spec["binary"]
             ref = binary.get("commit")
             pinned = ctx.resolve_commit(ctx.path(spec, binary.get("tree", ".")), None if ref in (None, "working") else ref)

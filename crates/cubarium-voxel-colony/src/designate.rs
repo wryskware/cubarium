@@ -147,6 +147,16 @@ impl Blocked {
 
 // ------------------------------------------------------------------ ORDERS-SIM-A: offers
 
+/// A designation saved before ORDERS-SIM-A: the default normal dots.
+fn normal_dots() -> u8 {
+    cubarium_voxel_fauna::settlement::OrderKnobs::default().normal
+}
+
+/// A designation saved before ORDERS-SIM-A: delivered.
+fn delivered() -> Delivery {
+    Delivery::Instant
+}
+
 /// **How an order reached the colony** (ORDERS-SIM-A): a drone lays each new order, which opens
 /// when it arrives. Until then it is **not delivered**, one of the four "why not" cases (with
 /// impossible — [`Blocked`] —, interrupted and refused).
@@ -254,6 +264,17 @@ pub struct Refusal {
     pub last: u64,
 }
 
+impl cubarium_voxel::statecodec::Key for Blocked {
+    const COUNT: usize = Blocked::ALL.len();
+    fn key(i: usize) -> &'static str {
+        Blocked::ALL[i].name()
+    }
+}
+
+cubarium_voxel::keyed_with! {
+    by_blocked = Keyed<crate::designate::Blocked, Plain>;
+}
+
 /// **One designation.**
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Designation {
@@ -265,15 +286,22 @@ pub struct Designation {
     pub since: u64,
     /// The most common reason nobody took it, once nobody has for `blocked_after_s`.
     pub blocked: Option<Blocked>,
-    /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order.
+    /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order;
+    /// saved as a map by reason name, so a reason added is not a new layout.
+    #[serde(with = "by_blocked")]
     pub reasons: [u32; Blocked::ALL.len()],
-    /// ORDERS-SIM-A: its priority dots, 1..=`fauna.settlement.orders.levels`.
+    /// ORDERS-SIM-A: its priority dots, 1..=`fauna.settlement.orders.levels` (a save without it
+    /// loads at the default normal dots).
+    #[serde(default = "normal_dots")]
     pub priority: u8,
-    /// ORDERS-SIM-A: how it reached the colony (its drone).
+    /// ORDERS-SIM-A: how it reached the colony (its drone; a save without it: delivered).
+    #[serde(default = "delivered")]
     pub delivery: Delivery,
     /// ORDERS-SIM-A: what last took a colonist off its job, until resumed or retaken.
+    #[serde(default)]
     pub interrupted: Option<Interruption>,
     /// ORDERS-SIM-A: the colonists that weighed it and declined, by colonist id.
+    #[serde(default)]
     pub refusals: Vec<Refusal>,
 }
 

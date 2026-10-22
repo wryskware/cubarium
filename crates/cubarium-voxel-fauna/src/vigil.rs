@@ -1101,6 +1101,8 @@ pub(crate) fn respond_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &Voxe
 pub(crate) fn walk_clear(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, (dx, dz): (f64, f64)) -> bool {
     let fauna = &fauna.see();
     let Some(f) = a.founder else { return false };
+    let open = crate::passage_view(view, f.passes_doors());
+    let view = &open;
     let phys = fauna.config.founder(f);
     let b = phys.body_at(a.body);
     crate::body::motor_walk(view, (a.pose.x, a.pose.z), (a.pose.x + dx, a.pose.z + dz), a.site.y,
@@ -1787,19 +1789,29 @@ pub(crate) fn stalk(fauna: &mut crate::live::Cx<'_>, a: &Animal, t: &Track, d: f
 pub struct VigilLedger {
     /// Scan pauses, flights begun, alarm bolts, orientations, freezes and refuge samples
     /// (an arboreal body walking to a tree in flight), by lineage.
+    #[serde(with = "crate::keys::by_founder")]
     pub scans: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub flees: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub alarm_bolts: [u64; Founder::COUNT],
     /// CALLS-REST: calls its heuristic emitted, per kind ([`crate::calls::kinds_of`] order),
     /// and herd samples spent reacting to a heeded call.
+    #[serde(with = "crate::keys::by_founder")]
     pub calls: [[u64; crate::calls::MAX_CALL_KINDS]; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub call_reactions: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub orients: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub freezes: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub refuges: [u64; Founder::COUNT],
     /// Strikes that met a prey of a live lineage that had sensed the striker, and that had
     /// not, by the prey's lineage.
+    #[serde(with = "crate::keys::by_founder")]
     pub aware_strikes: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub unaware_strikes: [u64; Founder::COUNT],
     /// Pack chase samples stalking, rushing, and frozen by a prey's scan.
     pub stalk_samples: u64,
@@ -1809,23 +1821,36 @@ pub struct VigilLedger {
     /// hunkered ticks with at least one hunter in contact and the hunters in contact summed
     /// over them, turn-overs (opens), strikes that glanced off a shield; kills (by any hunter)
     /// of juveniles (under the adult body) and of adults.
+    #[serde(with = "crate::keys::by_founder")]
     pub hunkers: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub bunches: [u64; Founder::COUNT],
     /// HERD: runs followed by a hunker, by lineage.
+    #[serde(with = "crate::keys::by_founder")]
     pub runs_to_hunker: [u64; Founder::COUNT],
     /// HERD: grazer kills by hunter; sheltered/exposed juvenile, hunkered/running/other adult.
+    #[serde(with = "crate::keys::by_founder")]
     pub grazer_kills_by_posture: [[u64; 5]; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub hunker_ticks: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub worked_ticks: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub worker_ticks: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub opens: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub glances: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub kills_juvenile: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub kills_adult: [u64; Founder::COUNT],
     /// FINDINGS-FIX readouts: hunkers ended while still turned over (`opened_until` ahead),
     /// and hunkers begun bared (an earlier turn-over's `opened_until` still ahead).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub open_exits: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub bared_entries: [u64; Founder::COUNT],
 }

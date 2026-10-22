@@ -31,6 +31,8 @@ fn site(x: u32, z: u32) -> Site {
 fn field(cells: Vec<FieldCell>) -> GroundCover {
     let mut cells = cells;
     cells.sort_by_key(|c| c.site);
+    // The field's cells are saved compact (SAVE-FORMAT): built as their bytes.
+    let cells = cubarium_voxel::statecodec::compact::encode(&cells);
     serde_json::from_value(serde_json::json!({ "cells": cells })).expect("a field")
 }
 

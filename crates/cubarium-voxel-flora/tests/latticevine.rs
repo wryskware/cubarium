@@ -1340,9 +1340,7 @@ fn t14_a_snapshot_round_trip_keeps_the_cover_and_an_old_schema_is_refused() {
         snapshot::SCHEMA
     );
     let bytes = snapshot::encode(&flora);
-    let tag_len = postcard::to_stdvec(&snapshot::SCHEMA).unwrap().len();
-    let mut old = postcard::to_stdvec(&5u32).unwrap();
-    old.extend_from_slice(&bytes[tag_len..]);
+    let old = cubarium_voxel::statecodec::retag(&bytes, 5).expect("a named envelope");
     assert!(
         snapshot::decode(&old).is_err(),
         "a schema-5 world is refused"

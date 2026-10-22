@@ -22,6 +22,8 @@ These are Wrysk's selected visual references, retained alternatives and terrain 
 | --- | --- | --- |
 | Bloomcrown | [pink crown](bloomcrown-pink-preferred.png) | Preferred of two retained alternatives: hot-pink upper vanes (more than six), pale blush-lilac pod, orange tip; original stem and basal leaf colours. |
 | Bloomcrown | [original blue crown](bloomcrown-blue-alt.png) | Retained alternative; no final choice between the two yet. |
+| Bloomcrown, fruiting | [swelling, pointed plates](bloomcrown-fruit-swelling.png) | Wrysk's pick 2026-10-22 ("sheet looks good. pointed plates."): the swelling heart, a plated fruit rising from the vane ring as the vanes fold into a collar; pointed plates (run bloomcrown-fruit-2026-10-22 #3) over round (#4). |
+| Bloomcrown, fruiting | [ripe, pointed plates](bloomcrown-fruit-ripe.png) | Same pick (#5 over #6): the plates part along glowing amber seams. Flowering and spent states not yet picked. |
 | Lanternberry | [blue foliage](lanternberry-blue.png) | Accepted; return to the original foliage colourway. |
 | Springturf | [selected concept](springturf.png) | Accepted. |
 | Stonecushion | [selected concept](stonecushion.png) | Accepted; alien mound between the flatter original and the overly succulent rosette. |

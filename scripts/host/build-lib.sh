@@ -133,3 +133,128 @@ tree_busy() {
 
 # human <bytes>
 human() { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || printf '%sB\n' "${1:-0}"; }
+
+# ---------------------------------------------------------------- btrfs subvolume targets
+# Each tree's target is its own btrfs subvolume: seed-target.sh snapshots the source tree's
+# target (a snapshot shares every block and costs a few metadata writes), and a removed tree's
+# target goes with one `btrfs subvolume delete`, which returns at once while the btrfs cleaner
+# frees the space in the background. An unprivileged delete needs the mount option
+# user_subvol_rm_allowed; without it the target is emptied with rm -rf at the lowest best-effort IO priority and
+# the empty subvolume removed with rmdir (allowed unprivileged since Linux 4.18).
+
+# BG_IONICE: the IO class for background deletes and copies: best-effort at the lowest priority.
+# Not idle (-c 3): /build's scheduler is BFQ, which can starve idle-class IO, and an idle-class
+# writer holding a btrfs transaction commit stalls every writer behind it.
+BG_IONICE=(ionice -c 2 -n 7)
+
+# build_slice_ready: true when background-build.slice (the user slice that budgets build IO on
+# the build drive: IOWeight=10, read/write caps) can take a transient scope.
+# WRYSK_BUILD_SLICE=none says no (tests).
+build_slice_ready() {
+    [[ ${WRYSK_BUILD_SLICE:-auto} != none ]] || return 1
+    command -v systemd-run > /dev/null || return 1
+    [[ $(systemctl --user show -p LoadState --value background-build.slice 2>/dev/null) == loaded ]]
+}
+
+# reexec_in_build_slice <command...>: exec the command (the calling script again) inside background-build.slice
+# (a transient scope; the environment carries over) unless it already runs there. Without the
+# slice it says so on stderr and returns, and the script runs plain.
+reexec_in_build_slice() {
+    [[ -z ${WRYSK_IN_BUILD_SLICE:-} ]] || return 0
+    export WRYSK_IN_BUILD_SLICE=1
+    if build_slice_ready; then
+        exec systemd-run --user --scope --slice=background-build.slice --quiet -- "$@"
+    fi
+    printf 'note: background-build.slice is not available; running without its IO budget: %s\n' "$*" >&2
+}
+
+# is_subvol <path>: true when <path> is the root of a btrfs subvolume (inode 256 on btrfs).
+is_subvol() {
+    [[ -d $1 && ! -L $1 ]] || return 1
+    [[ $(stat -f -c %T -- "$1" 2>/dev/null) == btrfs ]] || return 1
+    [[ $(stat -c %i -- "$1" 2>/dev/null) == 256 ]]
+}
+
+# subvol_rm_allowed <path>: true when this user may `btrfs subvolume delete` under <path>.
+# WRYSK_SUBVOL_RM=delete|rm forces the answer (tests).
+subvol_rm_allowed() {
+    case ${WRYSK_SUBVOL_RM:-auto} in
+        delete) return 0 ;;
+        rm) return 1 ;;
+    esac
+    ((EUID == 0)) && return 0
+    [[ ,$(findmnt -no OPTIONS -T "$1" 2>/dev/null), == *,user_subvol_rm_allowed,* ]]
+}
+
+# make_target_dir <dir>: a new, empty target directory: a subvolume where btrfs allows one,
+# else a plain directory.
+make_target_dir() {
+    mkdir -p -- "$(dirname -- "$1")"
+    if [[ $(stat -f -c %T -- "$(dirname -- "$1")" 2>/dev/null) == btrfs ]] \
+        && btrfs subvolume create -- "$1" > /dev/null 2>&1; then
+        return 0
+    fi
+    mkdir -p -- "$1"
+}
+
+# REMOVED_SUBVOL_ID: set by remove_target to the subvolume id it deleted (empty otherwise), so a
+# caller can wait for the cleaner (wait_for_cleaner).
+REMOVED_SUBVOL_ID=
+# remove_target <dir>: delete a target directory now. A subvolume goes by `btrfs subvolume
+# delete` when allowed; otherwise (and for a plain directory) rm -rf at idle IO priority.
+# Prints one line saying which.
+remove_target() {
+    local dir=${1%/} id
+    REMOVED_SUBVOL_ID=
+    [[ -e $dir || -L $dir ]] || return 0
+    if is_subvol "$dir"; then
+        id=$(btrfs inspect-internal rootid -- "$dir" 2>/dev/null) || id=
+        if subvol_rm_allowed "$dir"; then
+            if btrfs subvolume delete -- "$dir" > /dev/null 2>&1; then
+                REMOVED_SUBVOL_ID=$id
+                printf 'deleted subvolume %s (id %s); the btrfs cleaner frees its space in the background\n' "$dir" "${id:-?}"
+                return 0
+            fi
+            printf 'WARNING: btrfs subvolume delete %s failed; falling back to rm -rf at low IO priority\n' "$dir" >&2
+        else
+            printf 'WARNING: %s is a subvolume but %s is not mounted with user_subvol_rm_allowed;\n' "$dir" \
+                "$(findmnt -no TARGET -T "$dir" 2>/dev/null || echo 'its filesystem')" >&2
+            printf 'WARNING: falling back to rm -rf at low IO priority, then rmdir (slow, and as much IO as a full delete)\n' >&2
+        fi
+    fi
+    "${BG_IONICE[@]}" nice -n 19 rm -rf -- "$dir"
+    [[ -e $dir ]] && rmdir -- "$dir" 2>/dev/null
+    if [[ -e $dir ]]; then
+        printf 'ERROR: could not remove %s\n' "$dir" >&2
+        return 1
+    fi
+    printf 'removed %s with rm -rf\n' "$dir"
+}
+
+# wait_for_cleaner <path> <subvolume id> <gap seconds> <timeout seconds>: wait until the btrfs
+# cleaner has dropped a deleted subvolume (`btrfs subvolume sync`, which needs root), or, when
+# that is not permitted, sleep <gap> seconds instead.
+wait_for_cleaner() {
+    local path=$1 id=$2 gap=$3 limit=$4 mnt
+    [[ -n $id ]] || return 0
+    mnt=$(findmnt -no TARGET -T "$path" 2>/dev/null) || mnt=$path
+    if timeout "$limit" btrfs subvolume sync -- "$mnt" "$id" > /dev/null 2>&1; then
+        return 0
+    fi
+    # The sync's tree search needs CAP_SYS_ADMIN; it fails at once without it.
+    sleep "$gap"
+}
+
+# io_full_avg60: the "full" avg60 of /proc/pressure/io as an integer percent (WRYSK_PSI_IO
+# names a stand-in file for tests). Prints 0 when PSI is unavailable.
+io_full_avg60() {
+    local psi=${WRYSK_PSI_IO:-/proc/pressure/io} kind rest value
+    while read -r kind rest; do
+        [[ $kind == full ]] || continue
+        value=${rest#*avg60=}
+        value=${value%% *}
+        printf '%d\n' "${value%%.*}"
+        return 0
+    done < "$psi" 2>/dev/null
+    printf '0\n'
+}

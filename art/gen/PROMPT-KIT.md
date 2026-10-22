@@ -175,6 +175,14 @@ standing water). scale: crown 2–4 voxels tall. framing: sprite, states: young 
 declining. must read: a distinct crown mass on a stem, clearly a sun plant; where it touches
 the ground. may invent: what the crown is (bloom, disc, tuft), texture.
 
+**S1-F · Bloomcrown, fruiting: the swelling heart** (proposal, 2026-10-22; Wrysk picked the take and pointed plates,
+artbook `bloomcrown-fruit-*.png`). The pod at the centre of the vane ring becomes a dense, plated fruit fused from the
+flower's segments (pineapple kin, not a pineapple), rising out of the crown; the vanes fold back into a collar under it.
+When ripe the pointed plates part along glowing seams. scale: the S1 crown; the fruit 1–2 voxels across. states:
+flowering / swelling / ripe / spent. must read: one heavy heart cupped over a thinned collar; the same plant as S1;
+where it touches the ground. may invent: the plate pattern, how the seams open. avoid: an Earth pineapple or corn copy;
+round domed plates (read as pinecone or turtle shell); a bud only.
+
 **S2 · Umbrellafrond** (wetland producer; low light, deep roots, wants sustained wetness;
 taller crown). scale: 4–6 voxels tall. framing: sprite, young / mature. must read: taller
 than bloomcrown, umbrella or frond-like canopy, belongs at a water edge. avoid: earth palm.

@@ -229,7 +229,7 @@ fn habitat_reach_of_a_wide_field_cell_equals_a_stands_and_the_live_mouths() {
                     let cell = ff.field.cell_at(site).expect("the cell").clone();
                     let via_field = map.faces_reaching_field(&ff, &view, &cell, diet);
                     let live: Vec<usize> = (0..map.faces.len())
-                        .filter(|&i| crate::body::mouth_field_offer(&ff, &view, map.mouth_columns(i), map.faces[i].y, &body, diet).is_some())
+                        .filter(|&i| crate::body::mouth_field_offer(&ff, &view, &map.mouth_columns(i), map.faces[i].y, &body, diet).is_some())
                         .collect();
                     let what = format!("{sp:?} wood {frac} profile {} at {site:?}", profile.is_some());
                     assert_eq!(via_field, live, "{what}: habitat reach against the live mouth");

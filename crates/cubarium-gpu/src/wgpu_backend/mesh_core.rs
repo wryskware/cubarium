@@ -2186,7 +2186,16 @@ impl MeshCore {
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
         self.ensure_targets(gpu, size, samples);
-        let top = view.visible_top(self.world[1]) as u32;
+        // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
+        let asked = view.visible_top(self.world[1]) as u32;
+        let top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
+        let shown;
+        let view = if top == asked {
+            view
+        } else {
+            shown = CoreView { slice: super::render_core::skycut::slice_for(top, self.world[1]), ..*view };
+            &shown
+        };
 
         // The core's camera block (`rcore.wgsl`'s CoreCam), one sample a pixel.
         let r = &view.rays;
@@ -2243,7 +2252,6 @@ impl MeshCore {
             list: &t.list,
             jobs: &t.jobs,
         };
-        self.sky_cut.ensure(gpu, encoder, world, top, look.skip);
         self.encode(gpu, encoder, &prep, samples, shadows, size, world, &self.cam_group, groups, &stamp);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

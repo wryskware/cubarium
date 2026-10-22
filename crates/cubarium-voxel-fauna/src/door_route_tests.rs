@@ -312,3 +312,103 @@ fn in_the_tick_the_colonist_walks_through_a_door_and_the_hound_does_not() {
         assert_eq!(on_step, f == COL, "{f:?} stood on the doorway's floor on the way");
     }
 }
+
+/// The controller transports the planner's answer into the whole tick. It never
+/// supplies a prescribed heading or stride: every action comes from walk_target.
+struct RouteAnswer(crate::Actions);
+impl crate::controller::Controller for RouteAnswer {
+    fn drive(&mut self, _: &[f64]) -> crate::controller::Response {
+        crate::controller::Response::Bounded(self.0)
+    }
+    fn reset(&mut self) {}
+}
+
+fn route_ticks(world: &World, f: Founder, ticks: usize) -> Vec<Pose> {
+    try_route_ticks(world, f, ticks).expect("the walker is placed on its start face")
+}
+
+/// `route_ticks`, or `None` when the lineage can't be introduced on the start face (a
+/// lineage that never stands on open ground).
+fn try_route_ticks(world: &World, f: Founder, ticks: usize) -> Option<Vec<Pose>> {
+    let mut fauna = Fauna::new(config());
+    let start = Site { x: DOOR_X + 3, y: G, z: 6 };
+    if !fauna.apply(world, crate::Command::IntroduceFounderOnFace {
+        site: start, founder: f, stores: StartingStores::FULL, heading_rad: WEST_HEADING,
+    }) {
+        return None;
+    }
+    let id = fauna.animals().last().unwrap().id;
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut poses = Vec::new();
+    for _ in 0..ticks {
+        let action = fauna.lane(|cx| super::glider::walk_target(
+            cx, 0, &world.view(), &flora.view(), &[(0.0, 1, WEST_FACE)],
+            f64::from(W) * V, 0.0,
+        )).map_or(crate::Actions::REST, |(action, _)| action);
+        fauna.controllers.set(id, Box::new(RouteAnswer(action)));
+        fauna.step_with(world, &mut flora, 1);
+        poses.push(fauna.view().animal(id).expect("route walker survives").pose);
+    }
+    Some(poses)
+}
+
+#[test]
+fn route_driven_door_crossing_and_wall_controls() {
+    for material in [Material::Air, Material::Door, Material::Wall] {
+        let mut world = built(material, Material::Air);
+        // Full-height opening: no roof or step can explain a refusal.
+        for z in DOOR_Z {
+            for y in G + 1..H {
+                set(&mut world, DOOR_X, y, z, material);
+            }
+        }
+        world.step_with(1);
+        for f in [COL, VH] {
+            let poses = route_ticks(&world, f, 300);
+            let crossed = poses.iter().any(west_of_wall);
+            assert_eq!(crossed, material == Material::Air || (material == Material::Door && f == COL),
+                "route-driven crossing: material {material:?}, lineage {}, final {:?}", f.index(), poses.last());
+        }
+    }
+}
+
+#[test]
+fn introduction_accepts_the_colonist_on_the_doorway_floor() {
+    let world = world_with(Material::Door);
+    for f in [COL, VH] {
+        let mut fauna = Fauna::new(config());
+        assert_eq!(fauna.apply(&world, crate::Command::IntroduceFounderOnFace {
+            site: DOORSTEP, founder: f, stores: StartingStores::FULL, heading_rad: WEST_HEADING,
+        }), f == COL);
+    }
+}
+
+#[test]
+fn keyless_current_and_fallback_routes_use_the_requested_lineage() {
+    let world = world_with(Material::Door);
+    let full = world.view();
+    let mut view = cubarium_voxel::VoxelView::of_terrain(full.config, full.material, full.ledger);
+    view.free = full.free;
+    assert!(view.solid_cache_key().is_none());
+    let mut fauna = Fauna::new(config());
+    for f in [COL, VH] {
+        assert_eq!(joined(&fauna.routes_current(&view, f).unwrap()), f == COL);
+        assert_eq!(joined(&fauna.routes_any(&view, f)), f == COL);
+    }
+    // A different lineage's warmed graph must not become the fallback.
+    fauna.routes(&full, VH);
+    assert!(joined(&fauna.routes_any(&view, COL)));
+}
+
+/// Emit poses for the same test at the test-only baseline commit and implementation
+/// commit. The lab job compares these lines exactly; no world hashes or tuned values.
+#[test]
+fn door_free_all_lineage_pose_trace() {
+    let world = built(Material::Air, Material::Rock);
+    for f in Founder::ALL {
+        let Some(poses) = try_route_ticks(&world, f, 240) else { continue };
+        for (tick, pose) in poses.iter().enumerate() {
+            println!("DOOR_VIEW_POSE {} {tick} {pose:?}", f.index());
+        }
+    }
+}
