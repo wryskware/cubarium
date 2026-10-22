@@ -26,7 +26,8 @@ unused at cfg 1 — raise cfg only if you actually want one), size in multiples 
 BFL's FLUX 3 Image Klein (5.6B-class, FLUX Kommunity License; needs ComfyUI >= 0.41, here 0.42.1).
 Weights are the BFL "comfy" repo files, int8 ConvRot builds in `/home/wrysk/ComfyUI-Shared/models/`
 (`diffusion_models/flux3-image-klein-int8-convrot.safetensors` distilled, `.../flux3-image-klein-base-int8-convrot.safetensors` base,
-`text_encoders/qwen3vl_4b_int8_convrot.safetensors`, `vae/flux2-vae.safetensors`). Graph: UNETLoader, CLIPLoader type `flux3`,
+`text_encoders/qwen3vl_4b_int8_convrot.safetensors`, `vae/flux3-klein-vae.safetensors` = the repo's `vae/flux2-vae.safetensors`,
+renamed because the older FLUX.2 VAE of that name differs). All four match the repo's sha256 (checked 2026-10-22). Graph: UNETLoader, CLIPLoader type `flux3`,
 `ModelSamplingFlux` (shift 2.77259 = ln 16), `EmptyFlux2LatentImage`, KSampler euler/simple. No prompt upsampler (prompt goes in node 4 verbatim).
 
 | file | role | defaults |
