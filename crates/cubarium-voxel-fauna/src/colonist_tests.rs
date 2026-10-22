@@ -290,3 +290,59 @@ fn a_colonist_does_not_flee_a_hound_walking_past_or_off_but_flees_one_walking_at
     assert!(flees_walker(413, true, (dx, dz), at_it), "walking at it from the same place: fled");
     assert!(flees_walker(414, false, (dx, dz), 0.0), "read off: the hound walking past is fled");
 }
+
+// ------------------------------------------------------------------ FLEE-SITE-TESTS (independent)
+
+/// Whether a colonist at (6, 6) m facing east flees, within two seconds, a hound placed
+/// `(dx, dz)` m from it walking with heading `heading` (radians from `+z` toward `+x`): the
+/// hound's distance from it when the flight began, if it fled. The
+/// colonist's own vigilance row decides whether it reads the hunt (the switch is not set
+/// here); its cone, `hunt_facing_deg`, is set to 45° so the cases sit well clear of it. With
+/// `deaf_eyes`, its sight is off and it only hears (hearing range set to the ring's scale).
+fn colonist_flees_walking_hound(seed: u64, (dx, dz): (f64, f64), heading: f64, deaf_eyes: bool) -> Option<f64> {
+    let world = field(seed);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    c.founders[COL.index()].active = Activity::Always;
+    c.founders[VH.index()].active = Activity::Always;
+    c.founders[COL.index()].vigilance.hunt_facing_deg = 45.0;
+    if deaf_eyes {
+        let s = &mut c.founders[COL.index()].senses;
+        s.sight_m = 0.0;
+        s.sight_night_m = 0.0;
+        s.tremor_m = 0.0;
+        s.hearing_m = 10.0;
+        s.hearing_min = 0.0;
+    }
+    let start = c.founders[COL.index()].vigilance.flee_start_m;
+    assert!(dx.hypot(dz) < 0.6 * start, "fixture: the hound starts well inside the flight distance");
+    let mut fauna = Fauna::new(c);
+    fauna.set_births_enabled(false);
+    let col = introduce(&mut fauna, &world, COL, StartingStores::FULL);
+    place(&mut fauna, col, 6.0, 6.0, EAST);
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(col, crate::heuristic(COL, teachers));
+    let hound = introduce(&mut fauna, &world, VH, StartingStores::FULL);
+    place(&mut fauna, hound, 6.0 + dx, 6.0 + dz, heading);
+    drive(&mut fauna, hound, 1.0, false);
+    step_until(&mut fauna, &world, &mut flora, 2 * crate::TICK_HZ, |f| f.percept(col).is_some_and(|p| p.vigil.fleeing && p.vigil.flee_id == hound))?;
+    let (c, h) = (animal(&fauna, col).pose, animal(&fauna, hound).pose);
+    Some((c.x - h.x).hypot(c.z - h.z))
+}
+
+/// **FLEE-SITE-2 (independent): the colonist reads a hound's heading, by its own row.** A hound
+/// it sees 3.6 m ahead walking across its front (heading `+z`, 56° off the bearing to it at the
+/// start and widening) is watched, not fled; the same hound from the same place walking at it
+/// is fled while still well off (not only once it is in contact, where other rules take over).
+/// A hound it only hears walking past is still fled: body language is read by sight.
+#[test]
+fn flee_site_indep_a_colonist_watches_a_seen_passer_flees_a_seen_approach_and_a_heard_passer() {
+    let (dx, dz): (f64, f64) = (3.0, -2.0);
+    let past = 0.0;
+    let at_it = (-dx).atan2(-dz);
+    let d0 = dx.hypot(dz);
+    assert_eq!(colonist_flees_walking_hound(431, (dx, dz), past, false), None, "a seen hound walking past is watched, not fled");
+    let at = colonist_flees_walking_hound(432, (dx, dz), at_it, false);
+    assert!(at.is_some_and(|d| d > 0.5 * d0), "a seen hound walking at it is fled while still off: fled with it at {at:?} m of {d0:.2}");
+    assert!(colonist_flees_walking_hound(433, (dx, dz), past, true).is_some(), "a hound only heard walking past is fled");
+}
