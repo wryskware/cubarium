@@ -237,6 +237,18 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         };
         out.searched += 1;
         let field = epoch.graph.distances(from, f.knobs.work_search_steps);
+        // DIG-SHELTER: one standing in an unfinished building's unbuilt wall or roof cell steps
+        // off it first (its flush would wait on the body, and an idle body never moves).
+        let off = {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            crate::jobs::build::step_off(&frozen, &seat.body, &epoch.graph, &field)
+        };
+        if let Some((x, z)) = off {
+            let generation = seats[k].job.generation.wrapping_add(1);
+            seats[k].job = Job { generation, since: f.tick, ..Job::walk_to(x, z) };
+            out.jobs += 1;
+            continue;
+        }
         // J-GATHER: the body's needs first (eat from a store, sleep in a shelter, or stay idle
         // so its own rules feed or rest it).
         match crate::jobs::eat::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
