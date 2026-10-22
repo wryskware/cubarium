@@ -522,3 +522,8 @@ the dry season: "core pumps from its reservoir.. ground water always flowing int
 during maintenance or it's self repair cycle whatever. stream could maybe trickle but doesn't have to.
 will see by testing what works. gonna want to see how long it takes to transition from "wet" to "dry"
 world." Dry-season skies read clear (no overcast season); it runs warmer (the Core's cooling is off).
+
+## 25. Drifting-bladder fruit for a future species (Wrysk, 2026-10-22: "4 sounds cool but maybe save stuff like that for future species to be added later")
+From the BLOOMCROWN-FRUIT pitch (`design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, take 4). An inflated
+fruit tugs loose, drifts a few metres and sows itself where it lands. Not for the bloomcrown, which takes the
+"swelling heart" (take 1). Keep it for a new plant species.

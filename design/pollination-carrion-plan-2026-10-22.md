@@ -19,6 +19,13 @@ spare meat comes from the founding cohort ageing out together, plus a carrion sc
   - This needs a role pitch and budget first, then alien takes put to him in words. His references are pineapple and
     big corn ([[new-organisms-alien]]).
   - Art candidates follow only on his pick. The look is his.
+- **Bloomcrown fruit, decided (2026-10-22):** "yeah 1 is most like what i imagined." The take is the swelling
+  heart: the crown's pod swells into a plated fruit, the vanes fold back into a collar, and the seams part when ripe as
+  it goes dark in near-IR. One big fruit per plant (pineapple scale, ~4 org, one per 10-h year) is my reading of his
+  pick, which he hasn't vetoed. Only seedporters and colonists eat it. Visits set the crop (3 visits full, 0.2 with
+  none). A small nectar trickle between flowerings keeps the bellwings fed (my call). It builds after POLLINATION
+  merges. Image candidates go to him before any model. Take 4 (the drifting bladder) is saved for a future species
+  (backlog §25).
 - **Lifespans:** "lifespan shouldnt be identical for every individual.. there should be some natural variance."
   LIFESPAN-SPREAD carries this: a senescence-shaped draw, and founders with a steady population's ages.
 
