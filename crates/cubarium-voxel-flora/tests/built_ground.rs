@@ -25,7 +25,7 @@ fn world() -> World {
                 w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
             }
         }
-        w.apply(WorldCommand::SetMaterial { x: 2, y: 4, z, material: Material::Wall });
+        w.apply(WorldCommand::SetMaterial { x: 2, y: 4, z, material: Material::StoneWall });
         w.apply(WorldCommand::SetMaterial { x: 4, y: 4, z, material: Material::Door });
         w.apply(WorldCommand::SetMaterial { x: 6, y: 4, z, material: Material::Rock });
     }

@@ -63,6 +63,7 @@ fn config() -> FaunaConfig {
     s.dig.dig_soil_s = 0.1;
     s.dig.dump_s = 0.05;
     s.dig.build_s = 0.1;
+    s.dig.walls.stone.work_s_per_unit = 0.1;
     s.blocked_after_s = 1000.0;
     s.travel_progress_s = 1.0;
     s.travel_progress_steps = 1;
@@ -176,7 +177,7 @@ fn a_build_within_reach_is_worked_where_the_colonist_stands() {
     let bp = blueprints::Blueprint {
         kind: BuildingKind::Shelter,
         origin: [13, FLOOR, Z],
-        cells: vec![SiteCell { cell, material: Material::Wall, need: None, stock: None, built: false }],
+        cells: vec![SiteCell { cell, material: Material::StoneWall, need: None, stock: None, built: false, wear: 0.0, worn: false }],
         at: [13.5 * V, f64::from(FLOOR + 1) * V, (f64::from(Z) + 0.5) * V],
     };
     blueprints::place(sim.fauna_mut(), bp).unwrap();

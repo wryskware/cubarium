@@ -68,10 +68,10 @@ impl Plain {
             }
             for y in G + 1..self.h {
                 for &x in &self.door_xs {
-                    let m = if self.door_z.contains(&z) && y <= self.door_top { doorway } else { Material::Wall };
+                    let m = if self.door_z.contains(&z) && y <= self.door_top { doorway } else { Material::StoneWall };
                     Self::set(&mut world, x, y, z, m);
                 }
-                Self::set(&mut world, self.shut_x, y, z, Material::Wall);
+                Self::set(&mut world, self.shut_x, y, z, Material::StoneWall);
             }
         }
         world.step_with(1);
@@ -193,7 +193,7 @@ fn the_first_door_reaches_graphs_warmed_on_a_door_free_world() {
     }
     // Door, then wall, and a load with a door in it.
     let mut world2 = plain.world(Material::Air);
-    follow_edits(&c, &plain, &mut world2, &[Material::Air, Material::Door, Material::Wall]);
+    follow_edits(&c, &plain, &mut world2, &[Material::Air, Material::Door, Material::StoneWall]);
     let mut world3 = plain.world(Material::Air);
     plain.set_doorway(&mut world3, Material::Door);
     let loaded = World::load(&world3.save()).expect("loads");

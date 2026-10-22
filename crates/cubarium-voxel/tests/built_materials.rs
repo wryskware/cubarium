@@ -37,7 +37,7 @@ fn passage_classes_are_void_solid_and_door() {
         };
         assert_eq!(m.passage(), want, "{m:?}");
         assert_eq!(m.is_solid(), m != Material::Air, "{m:?}: only air is void");
-        assert_eq!(m.is_built(), matches!(m, Material::Wall | Material::Door), "{m:?}");
+        assert_eq!(m.is_built(), matches!(m, Material::StoneWall | Material::TimberWall | Material::EarthWall | Material::Door), "{m:?}");
         assert_eq!(Material::from_name(m.name()), Some(m));
     }
 }
@@ -51,14 +51,14 @@ fn a_door_built_or_taken_out_moves_the_solid_version() {
     }
     let steps = [
         (Material::Door, true),  // Air -> Door
-        (Material::Wall, true),  // Door -> Wall
+        (Material::StoneWall, true),  // Door -> Wall
         (Material::Rock, false), // Wall -> Rock
         (Material::Soil, false), // Rock -> Soil
         (Material::Door, true),  // Soil -> Door
         (Material::Rock, true),  // Door -> Rock
         (Material::Door, true),  // Rock -> Door
         (Material::Air, true),   // Door -> Air
-        (Material::Wall, true),  // Air -> Wall
+        (Material::StoneWall, true),  // Air -> Wall
         (Material::Air, true),   // Wall -> Air
     ];
     for (to, moves) in steps {
@@ -132,6 +132,6 @@ fn a_door_stops_free_water_as_a_wall_does() {
         (7..11).flat_map(|x| (1..6).map(move |y| (x, y))).map(|(x, y)| w.view().free_at(x, y, 0) * v).sum()
     };
     assert_eq!(dry_beyond(Material::Door), 0.0, "water passed a door");
-    assert_eq!(dry_beyond(Material::Wall), 0.0, "water passed a wall");
+    assert_eq!(dry_beyond(Material::StoneWall), 0.0, "water passed a wall");
     assert!(dry_beyond(Material::Air) > 0.5 * v, "the open channel never carried water: the test cannot see a leak");
 }

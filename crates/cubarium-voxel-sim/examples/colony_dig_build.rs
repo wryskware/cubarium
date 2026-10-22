@@ -4,7 +4,8 @@
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
 //!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
-//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [out=DIR]
+//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [wall=timber|stone|earth]
+//!   [out=DIR]
 //! ```
 //!
 //! The world is founded as a study founds it (`found`) and run as the display runs it
@@ -16,9 +17,13 @@
 //!   `fauna.settlement.dig.shelter`) where the ground rises above the doorstep's floor, its
 //!   inside and doorway designated to dig (three designations), a dump patch nearby (room for all its soil), a store in
 //!   front, `colonists` colonists (`Sim::spawn_colonist`) round it. When the digs are done the
-//!   shelter's blueprint is placed on the dug floor; the stone it needs beyond what the dig
-//!   brought is **granted** into the store (booked `granted_in`, cells `cells_granted_in`: the
-//!   interim wall stock is stone, Wrysk's §8 Q3). One `colony_dig_build:` line a minute (the
+//!   shelter's blueprint is placed on the dug floor, its walls of `wall` (WALL-MATERIALS; the
+//!   knob `dig.shelter_wall`, stone, by default). The dug rock or spoil it needs beyond what the
+//!   dig brought to the store is **granted** into the store (booked `granted_in`, cells
+//!   `cells_granted_in`); the wood a **timber** shelter needs is **felled**: the largest stands
+//!   on the colonists' ground, nearest the store first, are designated to fell until their wood
+//!   covers it (the haul job brings it in), and only what no stand covers is granted. One
+//!   `colony_dig_build:` line a minute (the
 //!   dig, the build, the store, the colonists, the flushes, the books); the end prints
 //!   PASS/FAIL verdicts.
 //! - `mode=cost`: **each flush at the caps** (`flush_max_cells`, `flush_max_chunks`), for four
@@ -38,7 +43,8 @@ use std::time::Instant;
 
 use cubarium_voxel::{Material, World};
 use cubarium_voxel_colony::jobs::dig;
-use cubarium_voxel_colony::{blueprints, BuildingKind, ColonyState, Held, Request, Stock};
+use cubarium_voxel_colony::{blueprints, BuildingKind, ColonyState, Held, LotKey, Request, Stock};
+use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, WallMaterial};
 use cubarium_voxel_fauna::{Founder, TICK_HZ};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::found::{found, LayerConfig, Seeds};
@@ -94,7 +100,13 @@ fn main() -> Result<(), String> {
         sim.fauna().view().animals.len()
     ));
     let r = match get("mode=").unwrap_or("quick") {
-        "quick" => quick(&mut sim, &mut out, num("arrive_min=", 180.0)? as u64, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
+        "quick" => {
+            let wall = match get("wall=") {
+                Some(w) => WallMaterial::from_name(w).ok_or(format!("no wall material {w} (timber, stone, earth)"))?,
+                None => sim.fauna().config().settlement.dig.shelter_wall,
+            };
+            quick(&mut sim, &mut out, num("arrive_min=", 180.0)? as u64, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32, wall)
+        }
         "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
         m => Err(format!("no mode {m}")),
     };
@@ -233,7 +245,7 @@ struct Flushes {
     max_ms: f64,
 }
 
-fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists: u32) -> Result<(), String> {
+fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists: u32, wall: WallMaterial) -> Result<(), String> {
     let per_min = 60 * u64::from(TICK_HZ);
     // The terrarium grows the world first (one line an hour, so a long grow shows progress).
     while sim.world().tick() < arrive_min * per_min {
@@ -244,6 +256,7 @@ fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists:
         }
     }
     let walk = Walk::of(sim);
+    grove(sim, out, "arrival");
     let bank = find_bank(sim, 400, &walk).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
     let v = sim.world().config().voxel_m;
     let knobs = sim.fauna().config().settlement;
@@ -323,27 +336,82 @@ fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists:
         if done && building.is_none() {
             verdict_dig_done = Some(sim.world().tick() / per_min);
             let origin = [wrap(sim.world(), bank.x0), bank.floor, bank.z0];
-            let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Shelter, origin, &sim.world().view());
-            let need: u32 = bp.cells.iter().filter_map(|c| c.need).map(|(_, q)| q.ceil() as u32).sum();
-            let have: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum());
-            let granted = need.saturating_sub(have);
-            if granted > 0 {
-                let mut cs = sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>();
-                let id = cs.ids.take();
-                cs.ledger.cells_granted_in[Material::Rock as usize] += u64::from(granted);
-                let s = cs.stores.get_mut(store).expect("placed");
-                let key = cubarium_voxel_colony::LotKey::Cells(Material::Rock as u8);
-                match s.lots.binary_search_by_key(&key, |h| h.stock.key()) {
-                    Ok(k) => s.lots[k].stock.merge(Stock::cells(Material::Rock, granted)).expect("one key"),
-                    Err(k) => s.lots.insert(k, Held { id, stock: Stock::cells(Material::Rock, granted) }),
+            let bp = blueprints::plan_with(sim.fauna().config(), BuildingKind::Shelter, origin, &sim.world().view(), wall);
+            // What it needs, by lot (its walls' stock, the door's), and what the store holds.
+            let mut needs: Vec<(LotKey, f64)> = Vec::new();
+            for (key, q) in bp.cells.iter().filter_map(|c| c.need) {
+                match needs.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, n)) => *n += q,
+                    None => needs.push((key, q)),
                 }
+            }
+            let mut said = Vec::new();
+            for (key, need) in needs {
+                let have = st.stores.get(store).and_then(|s| s.lot(key)).map_or(0.0, |h| h.stock.qty());
+                let mut short = (need - have).max(0.0);
+                let mut felled = 0.0;
+                if key == LotKey::Bio(cubarium_voxel_colony::BioFood::Wood) && short > 0.0 {
+                    // Timber: fell the largest stands on the colonists' ground, nearest first.
+                    let frac = sim.flora().config().fell_wood_fraction;
+                    let at = st.stores.get(store).map_or([0.0; 3], |s| s.at);
+                    let ring = f64::from(sim.world().config().width) * v;
+                    let mut stands: Vec<(f64, f64, u64, cubarium_voxel_flora::Site)> = sim
+                        .flora()
+                        .view()
+                        .stands
+                        .iter()
+                        .filter(|s| s.wood * frac >= 1.0 && walk.on(sim.world(), i64::from(s.site.x), s.site.z))
+                        .map(|s| {
+                            let dx = ((f64::from(s.site.x) + 0.5) * v - at[0]).rem_euclid(ring);
+                            let dx = dx.min(ring - dx);
+                            let dz = (f64::from(s.site.z) + 0.5) * v - at[2];
+                            (dx.hypot(dz), s.wood * frac, s.id, s.site)
+                        })
+                        .collect();
+                    stands.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+                    let mut fells = Vec::new();
+                    for (_, w, id, site) in stands {
+                        if felled >= short {
+                            break;
+                        }
+                        fells.push(cubarium_voxel_colony::jobs::fell::designate(sim.fauna_mut(), id, site)?);
+                        felled += w;
+                    }
+                    short = (short - felled).max(0.0);
+                    said.push(format!("{} fells designated ({felled:.2} org of wood)", fells.len()));
+                }
+                if short > 0.0 {
+                    let mut cs = sim.fauna_mut().ecs_mut().resource_mut::<ColonyState>();
+                    let id = cs.ids.take();
+                    let stock = match key {
+                        LotKey::Cells(m) => {
+                            let m = Material::ALL[m as usize];
+                            let n = short.ceil() as u32;
+                            cs.ledger.cells_granted_in[m as usize] += u64::from(n);
+                            Stock::cells(m, n)
+                        }
+                        LotKey::Bio(food) => {
+                            let t = cubarium_voxel_flora::Taken { organic: short, mineral: 0.0, energy: 0.0 };
+                            cs.ledger.grant(t);
+                            Stock::bio(food, t)
+                        }
+                        _ => continue,
+                    };
+                    let s = cs.stores.get_mut(store).expect("placed");
+                    match s.lots.binary_search_by_key(&key, |h| h.stock.key()) {
+                        Ok(k) => s.lots[k].stock.merge(stock).expect("one key"),
+                        Err(k) => s.lots.insert(k, Held { id, stock }),
+                    }
+                }
+                said.push(format!("{key:?}: {need:.3} needed, {have:.3} in the store, {short:.3} granted"));
             }
             let n = bp.cells.len();
             building = Some(blueprints::place(sim.fauna_mut(), bp)?);
-            out.line(&format!("colony_dig_build: minute {} digs done; shelter {building:?} placed: {n} cells, {need} stone needed, {have} dug into the store, {granted} granted", sim.world().tick() / per_min));
+            out.line(&format!("colony_dig_build: minute {} digs done; {} shelter {building:?} placed: {n} cells; {}", sim.world().tick() / per_min, wall.name(), said.join("; ")));
         }
         out.line(&format!("colony_dig_build: minute={} {}", sim.world().tick() / per_min, line(sim, store, building, &ids, &fl)));
     }
+    grove(sim, out, "the end");
     let st = state(sim);
     let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
     let removed = sim.fauna().view().ledger.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed);
@@ -365,12 +433,43 @@ fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists:
     Ok(())
 }
 
+/// **The grove** (WALL-MATERIALS' budget): the vaulttrees standing, how many grown (at least
+/// 0.8 of `wood_max`), their wood and what felling them all would bring the colony
+/// (`fell_wood_fraction` of it), and every stand's fellable wood.
+fn grove(sim: &Sim, out: &mut Out, when: &str) {
+    let fc = sim.flora().config();
+    let vt = cubarium_voxel_flora::Species::Vaulttree;
+    let wmax = fc.species(vt).wood_max;
+    let stands = &sim.flora().view().stands;
+    let trees: Vec<f64> = stands.iter().filter(|s| s.species == vt).map(|s| s.wood).collect();
+    let grown = trees.iter().filter(|w| **w >= 0.8 * wmax).count();
+    let wood: f64 = trees.iter().sum();
+    let all: f64 = stands.iter().map(|s| s.wood).sum();
+    out.line(&format!(
+        "colony_dig_build: grove at {when} (minute {}): {} vaulttrees, {grown} grown (>= 0.8 of wood_max {wmax}), {wood:.2} org of wood, {:.2} fellable; every stand's wood {all:.2} org, {:.2} fellable",
+        sim.world().tick() / (60 * u64::from(TICK_HZ)),
+        trees.len(),
+        wood * fc.fell_wood_fraction,
+        all * fc.fell_wood_fraction,
+    ));
+}
+
 fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes) -> String {
     let st = state(sim);
     let l = st.ledger;
     let alive = ids.iter().filter(|id| sim.fauna().view().animals.iter().any(|a| a.id == **id)).count();
     let stone: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum());
+    let spoil: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Soil).map(|(_, n)| n).sum());
+    let wood: f64 = st.stores.get(store).and_then(|s| s.lot(LotKey::Bio(cubarium_voxel_colony::BioFood::Wood))).map_or(0.0, |h| h.stock.qty());
     let (built, cells) = building.and_then(|b| st.buildings.get(b)).map_or((0, 0), |b| (b.cells.iter().filter(|c| c.built).count(), b.cells.len()));
+    // WALL-MATERIALS: its walls' wear (built cells), how many wore out (unbuilt, worn or air
+    // again after being built), and whether it is raining.
+    let (wear_mean, wear_max) = building.and_then(|b| st.buildings.get(b)).map_or((0.0, 0.0), |b| {
+        let w: Vec<f64> = b.cells.iter().filter(|c| c.built && c.material.is_wall()).map(|c| c.wear).collect();
+        (w.iter().sum::<f64>() / (w.len().max(1) as f64), w.iter().copied().fold(0.0, f64::max))
+    });
+    let worn_out: u64 = l.cells_unbuilt.iter().sum();
+    let raining = sim.world().view().is_raining();
     let loose_spoil: u32 = st.items.0.iter().filter_map(|i| i.stock.stock.cell_count()).filter(|(m, _)| *m == Material::Soil).map(|(_, n)| n).sum();
     let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
     let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
@@ -398,7 +497,7 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     }
     let deaths = &sim.fauna().view().ledger;
     format!(
-        "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} store_stone={stone} loose_items={} loose_spoil={loose_spoil} backlog={} \
+        "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} wear_mean={wear_mean:.5} wear_max={wear_max:.5} worn_out={worn_out} raining={raining} store_stone={stone} store_spoil={spoil} store_wood={wood:.3} loose_items={} loose_spoil={loose_spoil} backlog={} \
          flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
          colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
         ids.len(),
@@ -487,7 +586,8 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
         "build" => {
             let x0 = (next() % u64::from(c.width)) as i64;
             let z0 = 16 + (next() % u64::from(c.depth.saturating_sub(40).max(1))) as u32;
-            let wall = sim.fauna().config().settlement.dig.wall;
+            let dig = sim.fauna().config().settlement.dig;
+            let wall = BuildCost { stock: BuildStock::Stone, qty: blueprints::wall_cost(&dig, WallMaterial::Stone, c.voxel_m) };
             let mut cells = Vec::new();
             // A random local patch can be entirely underwater on the wide map.
             // Search all columns once, starting at that patch, for dry support.
@@ -500,10 +600,12 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
                     let Some(t) = top(sim.world(), x0 + dx, z) else { continue };
                     cells.push(cubarium_voxel_colony::SiteCell {
                         cell: [wrap(sim.world(), x0 + dx), t + 1, z],
-                        material: Material::Wall,
+                        material: Material::StoneWall,
                         need: (wall.qty > 0.0).then(|| (blueprints::lot_key(wall), wall.qty)),
                         stock: None,
                         built: false,
+                        wear: 0.0,
+                        worn: false,
                     });
                 }
             }
@@ -514,7 +616,7 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
             let b = blueprints::place(sim.fauna_mut(), bp)?;
             blueprints::grant_supply(sim.fauna_mut(), b)?;
             for cell in list {
-                dig::request_op(sim.fauna_mut(), Request::Build { cell, material: Material::Wall, blueprint: b }, None, [0.0; 3])?;
+                dig::request_op(sim.fauna_mut(), Request::Build { cell, material: Material::StoneWall, blueprint: b }, None, [0.0; 3])?;
                 ops += 1;
             }
         }

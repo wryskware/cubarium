@@ -18,7 +18,7 @@ use cubarium_voxel_sim::habitat;
 /// from, so a new command cannot be added to only one of the two.
 pub const COMMANDS: &str = "p [on|off] pause/resume, s [N] step, +/- speed, speed X set the speed, r [m3] rain, a M3 charge the aquifer (negative withdraws), \
                         h M3 add water to the atmosphere (closed budget only), \
-                        m X Y Z air|rock|soil|bedrock|wall|door set material, \
+                        m X Y Z air|rock|soil|bedrock|stone_wall|timber_wall|earth_wall|door set material, \
                         f X Z bloomcrown|umbrellafrond [wood] seed a stand, \
                         c X Z clear a stand, \
                         g X Z introduce a frondgrazer, \
@@ -462,7 +462,7 @@ impl Console {
                 }
             }
             "m" | "material" => {
-                let usage = "m X Y Z air|rock|soil|bedrock|wall|door";
+                let usage = "m X Y Z air|rock|soil|bedrock|stone_wall|timber_wall|earth_wall|door";
                 let Some((x, y, z)) = coords(world, usage, &rest, out) else {
                     return;
                 };

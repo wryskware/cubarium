@@ -2516,6 +2516,11 @@ pub struct FounderState {
     /// Sprinted out: no sprint until rested to the sprint's `resume_fraction`.
     #[serde(default)]
     pub winded: bool,
+    /// **Its cover's saving** (WALL-MATERIALS comfort): the share of its sleep upkeep the
+    /// shelter it lies in saves while it sleeps, set by the colony's boundary (a complete
+    /// shelter's wall material's `sleep_saving`), 0 in the open. Only a colonist's is ever set.
+    #[serde(default)]
+    pub sleep_cover: f64,
 }
 
 /// What one controller interval actually did, from the body's own ledger events and

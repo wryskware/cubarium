@@ -387,32 +387,38 @@ impl Default for PackConfig {
 /// wave_octaves = 3    # sines summed, each ~half the period and half the amplitude
 /// wave_ratios = "jittered" # "octave": exactly 1:2:4; "jittered": ~1:2.3:4.6, per strand
 /// ```
-/// `[built]`: **how built walls and doors are drawn** (colony P1, MAT-BUILT). Every
-/// candidate is **interim**: none is decided until Wrysk picks one (plan §8 Q3), and the
-/// sheet `art/gen/runs/mat-built-2026-10-22/wall-looks.png` shows them side by side.
+/// `[built]`: **how built doors are drawn** (colony P1, MAT-BUILT). Every candidate is
+/// **interim** until the art pass; the sheet `art/gen/runs/mat-built-2026-10-22/wall-looks.png`
+/// shows them side by side. WALL-MATERIALS (Wrysk's Q3, 2026-10-22: all three are building
+/// materials): each wall material wears its own sheet candidate — timber the planks, stone the
+/// dressed stone, earth the packed earth — so the walls have no knob here; the door is the neon
+/// panel ("neon door is fine i guess").
 ///
 /// ```toml
 /// [built]
-/// wall = 0   # 0 timber planks, 1 dressed stone, 2 packed earth
-/// door = 0   # 0 board door, 1 neon panel, 2 hide curtain
+/// door = 1   # 0 board door, 1 neon panel, 2 hide curtain
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BuiltConfig {
-    /// The wall's candidate (`cubarium_gpu::voxel::BuiltLook::WALL_LOOKS`).
-    pub wall: u32,
     /// The door's candidate (`cubarium_gpu::voxel::BuiltLook::DOOR_LOOKS`).
     pub door: u32,
 }
 
+impl Default for BuiltConfig {
+    fn default() -> BuiltConfig {
+        BuiltConfig { door: 1 }
+    }
+}
+
 impl BuiltConfig {
-    /// The renderer's [`cubarium_gpu::voxel::BuiltLook`]: each candidate's own base colour
-    /// ([`present::WALL_LOOK_SRGB`], [`present::DOOR_LOOK_SRGB`]) and its pattern.
+    /// The renderer's [`cubarium_gpu::voxel::BuiltLook`]: each wall material's own candidate
+    /// base colour ([`present::WALL_LOOK_SRGB`]), the door's ([`present::DOOR_LOOK_SRGB`]) and
+    /// its pattern.
     pub fn look(&self) -> cubarium_gpu::voxel::BuiltLook {
         let pick = |table: &[u32; 3], i: u32| crate::present::srgb_linear(table[(i as usize).min(table.len() - 1)]);
         cubarium_gpu::voxel::BuiltLook {
-            wall: pick(&present::WALL_LOOK_SRGB, self.wall),
-            wall_look: self.wall,
+            walls: present::WALL_LOOK_SRGB.map(crate::present::srgb_linear),
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
         }

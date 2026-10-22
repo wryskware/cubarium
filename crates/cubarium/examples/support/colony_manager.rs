@@ -330,6 +330,8 @@ impl Manager {
                     need: Some((c.key, c.qty)),
                     stock: None,
                     built: false,
+                    wear: 0.0,
+                    worn: false,
                 })
                 .collect();
             let id = colony::place_building(sim.fauna_mut(), b.kind, b.origin, cells, b.capacity_items).expect("colony manager blueprint");

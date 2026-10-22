@@ -699,7 +699,7 @@ fn a_save_mid_haul_with_a_pending_op_and_a_supplied_blueprint_continues_as_if_ne
     let b = pose(&sim, builder);
     let cell = [(b[0] / VOXEL_M).floor() as u32, TOP + 1, (b[2] / VOXEL_M).floor() as u32];
     let need = Some((LotKey::Cells(Material::Soil as u8), 1.0));
-    let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, cell, vec![SiteCell { cell, material: Material::Soil, need, stock: None, built: false }], 0.0).unwrap();
+    let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, cell, vec![SiteCell { cell, material: Material::Soil, need, stock: None, built: false, wear: 0.0, worn: false }], 0.0).unwrap();
     let sid = colony::give_carry(sim.fauna_mut(), builder, Stock::cells(Material::Soil, 1)).unwrap();
     sim.set_colonist_job(builder, Job::haul(sid, Dest::Blueprint { building, cell }).at(Phase::Deliver, 0)).unwrap();
     // Tick zero is a flush boundary; the second dig waits for the next divisible tick.
@@ -975,7 +975,7 @@ fn marks_version_moves_only_on_committed_change_and_a_flushed_cell_leaves_pendin
     let b = pose(&sim, ids[0]);
     let gcell = [(b[0] / VOXEL_M).floor() as u32, TOP + 1, (b[2] / VOXEL_M).floor() as u32];
     let need = Some((LotKey::Cells(Material::Soil as u8), 1.0));
-    let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, gcell, vec![SiteCell { cell: gcell, material: Material::Soil, need, stock: None, built: false }], 0.0).unwrap();
+    let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, gcell, vec![SiteCell { cell: gcell, material: Material::Soil, need, stock: None, built: false, wear: 0.0, worn: false }], 0.0).unwrap();
     let sid = colony::give_carry(sim.fauna_mut(), ids[0], Stock::cells(Material::Soil, 1)).unwrap();
     sim.set_colonist_job(ids[0], Job::haul(sid, Dest::Blueprint { building, cell: gcell }).at(Phase::Deliver, 0)).unwrap();
     sim.step();
@@ -1161,7 +1161,7 @@ fn building_and_job_cells_wrap_before_indexing_or_lookup() {
     let (mut sim, ids) = colony_sim(32, &[(8, 6)], knobs(10, 20), ScheduleMode::Static);
     let cell = [8, TOP + 1, 6];
     let alias = [cell[0] + 32, cell[1], cell[2]];
-    let make_cell = |cell| SiteCell { cell, material: Material::Rock, need: Some((LotKey::Cells(Material::Rock as u8), 1.0)), stock: None, built: false };
+    let make_cell = |cell| SiteCell { cell, material: Material::Rock, need: Some((LotKey::Cells(Material::Rock as u8), 1.0)), stock: None, built: false, wear: 0.0, worn: false };
     assert!(colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, alias, vec![make_cell(cell), make_cell(alias)], 0.0).is_err());
     let building = colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, alias, vec![make_cell(alias)], 0.0).unwrap();
     let b = state(&sim).buildings.get(building).unwrap().clone();

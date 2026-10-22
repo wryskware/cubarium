@@ -87,8 +87,8 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "drags.json", &drags)?;
 
     // The other edits.
-    write(&dir, "edit_blueprint.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Store, at: [140, 41, 96], face: up } })?;
-    write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0] } })?;
+    write(&dir, "edit_blueprint.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Store, at: [140, 41, 96], face: up, wall: None } })?;
+    write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0], wall: None } })?;
     write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
     write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: 6 } })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
@@ -142,7 +142,7 @@ fn main() -> anyhow::Result<()> {
     let marks = ColonyMarks {
         version: 7,
         designations: vec![DesignationMark { id: 57, kind: "dig".into(), status: "claimed".into(), cells: vec![[509, 40, 100], [510, 40, 100], [0, 40, 100]], blocked: None }],
-        ghosts: vec![GhostMark { building: 11, cell: [140, 41, 96], material: "wall".into(), supplied: false }],
+        ghosts: vec![GhostMark { building: 11, cell: [140, 41, 96], material: "stone_wall".into(), supplied: false }],
         pending: vec![PendingMark { op: 70, cell: [511, 40, 101], kind: "dig".into() }],
         items: vec![ItemMark { id: 64, item: Item::Spoil, at: [63.875, 9.0, 0.125], items: 0.375 }],
         stores: vec![BuildingMark { id: 11, kind: BuildingKind::Store, origin: [140, 41, 96], complete: true, held_items: 7.0, capacity: 40.0 }],

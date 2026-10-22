@@ -64,10 +64,11 @@ fn config() -> FaunaConfig {
     s.dig.dig_soil_s = 0.1;
     s.dig.dig_built_s = 0.1;
     s.dig.build_s = 0.1;
+    s.dig.walls.stone.work_s_per_unit = 0.1;
     s.dig.dump_s = 0.05;
     s.dig.load_cells = 8;
     s.dig.crews = 1;
-    s.dig.wall = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
+    s.dig.walls.stone.per_m3 = 1.0;
     s.dig.door = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
     // FOOD-STAPLE: no scavenging; the carrion on a dug face is a dig fixture, not food.
     s.wood_meat.scavenge_radius_m = 0.0;
@@ -146,7 +147,7 @@ fn stone(qty: f64) -> Option<(LotKey, f64)> {
 
 /// A hand-made blueprint of `cells` (each `(cell, material, stone cost)`), anchored at `origin`.
 fn blueprint(kind: BuildingKind, origin: [u32; 3], cells: &[([u32; 3], Material, f64)]) -> blueprints::Blueprint {
-    let mut cells: Vec<SiteCell> = cells.iter().map(|&(cell, material, q)| SiteCell { cell, material, need: stone(q), stock: None, built: false }).collect();
+    let mut cells: Vec<SiteCell> = cells.iter().map(|&(cell, material, q)| SiteCell { cell, material, need: stone(q), stock: None, built: false, wear: 0.0, worn: false }).collect();
     cells.sort_by_key(|c| c.cell);
     blueprints::Blueprint { kind, origin, cells, at: [(f64::from(origin[0]) + 0.5) * V, f64::from(origin[1] + 1) * V, (f64::from(origin[2]) + 0.5) * V] }
 }
@@ -206,7 +207,7 @@ fn rock_dug_equals_stone_held_plus_stone_built_by_a_world_census() {
     assert_eq!(rock0 - in_world(&sim, Material::Rock), 4);
     assert_eq!(held(&sim, Material::Rock), 4, "every dug rock cell held");
     let wall = [[20, FLOOR + 1, 14], [21, FLOOR + 1, 14], [22, FLOOR + 1, 14]];
-    let bp = blueprint(BuildingKind::Shelter, [21, FLOOR, 13], &wall.map(|c| (c, Material::Wall, 1.0)));
+    let bp = blueprint(BuildingKind::Shelter, [21, FLOOR, 13], &wall.map(|c| (c, Material::StoneWall, 1.0)));
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     for t in 0..4000 {
         sim.step();
@@ -217,7 +218,7 @@ fn rock_dug_equals_stone_held_plus_stone_built_by_a_world_census() {
     }
     let s = state(&sim);
     assert!(s.buildings.get(b).is_some_and(|b| b.complete), "fixture: the wall was built");
-    assert_eq!(in_world(&sim, Material::Wall), 3, "three wall cells in the world");
+    assert_eq!(in_world(&sim, Material::StoneWall), 3, "three wall cells in the world");
     assert_eq!(rock0 - in_world(&sim, Material::Rock), held(&sim, Material::Rock), "rock dug = stone held + built");
     let embodied: u64 = s.buildings.get(b).unwrap().cells.iter().filter_map(|c| c.stock.as_ref()).map(|h| cells_of(&h.stock, Material::Rock)).sum();
     let stored: u64 = s.stores.get(store).unwrap().lots.iter().map(|h| cells_of(&h.stock, Material::Rock)).sum();
@@ -337,22 +338,22 @@ fn wet_parcel_to_dump(late_dump: bool) {
 #[test]
 fn cancelling_a_half_supplied_blueprint_sets_down_exactly_its_unbuilt_supply() {
     let mut c = config();
-    c.settlement.dig.wall = BuildCost { stock: BuildStock::Stone, qty: 2.0 };
+    c.settlement.dig.walls.stone.per_m3 = 2.0;
     let mut sim = sim(32, 16, c);
     let row: Vec<[u32; 3]> = (0..4).map(|i| [8 + i, FLOOR + 1, 8]).collect();
-    let b1 = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [9, FLOOR, 7], &row.iter().map(|&c| (c, Material::Wall, 2.0)).collect::<Vec<_>>())).unwrap();
+    let b1 = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [9, FLOOR, 7], &row.iter().map(|&c| (c, Material::StoneWall, 2.0)).collect::<Vec<_>>())).unwrap();
     let lone = [20, FLOOR + 1, 8];
-    let b2 = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [20, FLOOR, 7], &[(lone, Material::Wall, 2.0)])).unwrap();
+    let b2 = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [20, FLOOR, 7], &[(lone, Material::StoneWall, 2.0)])).unwrap();
     for (b, c) in [(b1, row[0]), (b1, row[1]), (b2, lone)] {
         let h = granted(&mut sim, Material::Rock, 2);
         state_mut(&mut sim).buildings.0.iter_mut().find(|x| x.id == b).unwrap().cell_mut(c).unwrap().stock = Some(h);
     }
-    let op = dig::request_op(sim.fauna_mut(), Request::Build { cell: row[0], material: Material::Wall, blueprint: b1 }, None, cell_top(row[0])).unwrap();
+    let op = dig::request_op(sim.fauna_mut(), Request::Build { cell: row[0], material: Material::StoneWall, blueprint: b1 }, None, cell_top(row[0])).unwrap();
     for _ in 0..3 {
         sim.step();
     }
     assert!(matches!(outcome(&sim, op), Some(Outcome::Committed(_))), "fixture: cell 0 built");
-    assert_eq!(material(&sim, row[0]), Material::Wall);
+    assert_eq!(material(&sim, row[0]), Material::StoneWall);
     let items0 = state(&sim).items.0.len();
     blueprints::cancel(sim.fauna_mut(), b1, V).unwrap();
     blueprints::cancel(sim.fauna_mut(), b2, V).unwrap();
@@ -386,18 +387,18 @@ fn cancelling_a_half_supplied_blueprint_sets_down_exactly_its_unbuilt_supply() {
 #[test]
 fn a_built_wall_and_door_dug_back_return_their_embodied_stock_exactly() {
     let mut c = config();
-    c.settlement.dig.wall = BuildCost { stock: BuildStock::Stone, qty: 2.0 };
+    c.settlement.dig.walls.stone.per_m3 = 2.0;
     let mut sim = sim(32, 16, c);
     let (wall, door) = ([10, FLOOR + 1, 8], [12, FLOOR + 1, 8]);
-    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [11, FLOOR, 7], &[(wall, Material::Wall, 2.0), (door, Material::Door, 1.0)])).unwrap();
+    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [11, FLOOR, 7], &[(wall, Material::StoneWall, 2.0), (door, Material::Door, 1.0)])).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(2));
-    for (c, m) in [(wall, Material::Wall), (door, Material::Door)] {
+    for (c, m) in [(wall, Material::StoneWall), (door, Material::Door)] {
         dig::request_op(sim.fauna_mut(), Request::Build { cell: c, material: m, blueprint: b }, None, cell_top(c)).unwrap();
     }
     for _ in 0..3 {
         sim.step();
     }
-    assert_eq!((material(&sim, wall), material(&sim, door)), (Material::Wall, Material::Door), "fixture: built");
+    assert_eq!((material(&sim, wall), material(&sim, door)), (Material::StoneWall, Material::Door), "fixture: built");
     assert!(state(&sim).buildings.get(b).unwrap().complete);
     let items0 = state(&sim).items.0.len();
     let ops: Vec<_> = [wall, door].iter().map(|&c| dig::request_op(sim.fauna_mut(), Request::Dig { cell: c }, None, cell_top(c)).unwrap()).collect();
@@ -414,8 +415,8 @@ fn a_built_wall_and_door_dug_back_return_their_embodied_stock_exactly() {
     assert!(bld.cells.iter().all(|c| !c.built && c.stock.is_none()), "its cells unbuilt, their stock gone back: {:?}", bld.cells);
     let new = &s.items.0[items0..];
     assert_eq!(new.iter().map(|i| cells_of(&i.stock.stock, Material::Rock)).sum::<u64>(), 3, "the wall's two stone and the door's one");
-    assert_eq!(new.iter().map(|i| cells_of(&i.stock.stock, Material::Wall) + cells_of(&i.stock.stock, Material::Door)).sum::<u64>(), 0, "no wall or door cells as stock");
-    assert_eq!(in_world(&sim, Material::Wall) + in_world(&sim, Material::Door), 0);
+    assert_eq!(new.iter().map(|i| cells_of(&i.stock.stock, Material::StoneWall) + cells_of(&i.stock.stock, Material::Door)).sum::<u64>(), 0, "no wall or door cells as stock");
+    assert_eq!(in_world(&sim, Material::StoneWall) + in_world(&sim, Material::Door), 0);
     assert_eq!(held(&sim, Material::Rock), 3);
     closes(&sim);
 }
@@ -441,7 +442,7 @@ fn resting_veilhound(sim: &mut Sim, x: u32, z: u32) -> u64 {
 /// that loses or duplicates the cell's supply.
 #[test]
 fn a_wall_cell_over_a_standing_animal_waits_then_is_refused_and_keeps_its_supply() {
-    wild_body_blocks_fill(Material::Wall);
+    wild_body_blocks_fill(Material::StoneWall);
 }
 
 #[test]
@@ -522,15 +523,15 @@ fn dig_dump_and_build_ops_share_the_flushs_cell_and_chunk_caps() {
     c.settlement.flush_max_chunks = 2;
     let mut sim = sim(96, 8, c);
     let (dig0, dump1, build2, dig0b, build1) = ([4, FLOOR, 4], [40, FLOOR + 1, 4], [72, FLOOR + 1, 4], [6, FLOOR, 4], [44, FLOOR + 1, 4]);
-    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [60, FLOOR, 3], &[(build2, Material::Wall, 1.0), (build1, Material::Wall, 1.0)])).unwrap();
+    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [60, FLOOR, 3], &[(build2, Material::StoneWall, 1.0), (build1, Material::StoneWall, 1.0)])).unwrap();
     blueprints::grant_supply(sim.fauna_mut(), b).unwrap();
     let spoil = granted(&mut sim, Material::Soil, 1);
     let ops = [
         dig::request_op(sim.fauna_mut(), Request::Dig { cell: dig0 }, None, cell_top(dig0)).unwrap(),
         dig::request_op(sim.fauna_mut(), Request::Dump { cell: dump1 }, Some(spoil), cell_top(dump1)).unwrap(),
-        dig::request_op(sim.fauna_mut(), Request::Build { cell: build2, material: Material::Wall, blueprint: b }, None, cell_top(build2)).unwrap(),
+        dig::request_op(sim.fauna_mut(), Request::Build { cell: build2, material: Material::StoneWall, blueprint: b }, None, cell_top(build2)).unwrap(),
         dig::request_op(sim.fauna_mut(), Request::Dig { cell: dig0b }, None, cell_top(dig0b)).unwrap(),
-        dig::request_op(sim.fauna_mut(), Request::Build { cell: build1, material: Material::Wall, blueprint: b }, None, cell_top(build1)).unwrap(),
+        dig::request_op(sim.fauna_mut(), Request::Build { cell: build1, material: Material::StoneWall, blueprint: b }, None, cell_top(build1)).unwrap(),
     ];
     let committed = |sim: &Sim| ops.map(|op| matches!(outcome(sim, op), Some(Outcome::Committed(_))));
     let mut first = None;
@@ -546,7 +547,7 @@ fn dig_dump_and_build_ops_share_the_flushs_cell_and_chunk_caps() {
     }
     assert_eq!(first, Some([true, true, false, true, false]), "the first flush: ops 1, 2, 4");
     assert_eq!(committed(&sim), [true; 5], "the waiting ops commit at the next flush");
-    assert_eq!([dig0, dump1, build2, dig0b, build1].map(|c| material(&sim, c)), [Material::Air, Material::Soil, Material::Wall, Material::Air, Material::Wall]);
+    assert_eq!([dig0, dump1, build2, dig0b, build1].map(|c| material(&sim, c)), [Material::Air, Material::Soil, Material::StoneWall, Material::Air, Material::StoneWall]);
     closes(&sim);
 }
 
@@ -659,7 +660,7 @@ fn a_build_with_no_stone_anywhere_is_missing_materials_and_builds_nothing() {
     let mut sim = sim(32, 16, config());
     let id = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 8 }, 0.0).expect("a colonist");
     let cells = [[14, FLOOR + 1, 8], [15, FLOOR + 1, 8]];
-    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [14, FLOOR, 7], &cells.map(|c| (c, Material::Wall, 1.0)))).unwrap();
+    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [14, FLOOR, 7], &cells.map(|c| (c, Material::StoneWall, 1.0)))).unwrap();
     let mut seen = false;
     for t in 0..(4 * TICK_HZ) {
         sim.step();

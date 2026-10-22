@@ -7,7 +7,7 @@
 //!   through both edit paths (`apply(SetMaterial)` and `apply_batch`); the terrain version
 //!   moves on every real change. The expected table is written out here by hand from the
 //!   plan's classes, not read from `Material::passage`.
-//! - **Water per material.** A wall reads `[world.materials.wall]`, a door
+//! - **Water per material.** A wall reads `[world.materials.stone_wall]`, a door
 //!   `[world.materials.door]`: with the wall given rock's row and the door sealed, pooled
 //!   water seeps into a wall floor exactly as into a rock floor and never into a door floor;
 //!   with the rows swapped, the door soaks and the wall stays dry (each reads its own row).
@@ -23,18 +23,20 @@ use cubarium_voxel::{CellEdit, Command, Config, Material, MaterialProps, Materia
 fn class(m: Material) -> u8 {
     match m {
         Material::Air => 0,
-        Material::Bedrock | Material::Rock | Material::Soil | Material::Wall => 1,
+        Material::Bedrock | Material::Rock | Material::Soil | Material::StoneWall | Material::TimberWall | Material::EarthWall => 1,
         Material::Door => 2,
     }
 }
 
-const ALL: [Material; 6] = [
+const ALL: [Material; 8] = [
     Material::Air,
     Material::Bedrock,
     Material::Rock,
     Material::Soil,
-    Material::Wall,
+    Material::StoneWall,
     Material::Door,
+    Material::TimberWall,
+    Material::EarthWall,
 ];
 
 fn quiet(width: u32, depth: u32, height: u32, materials: Materials) -> World {
@@ -163,10 +165,10 @@ fn pool_over(floor: Material, materials: Materials, ticks: u32) -> (f64, f64, f6
 #[test]
 fn a_wall_seeps_as_rock_a_door_is_sealed_and_each_reads_its_own_row() {
     let ticks = 200;
-    let rock_and_sealed = Materials { rock: SEEPS, soil: MaterialProps::SOIL, wall: SEEPS, door: MaterialProps::NONE };
+    let rock_and_sealed = Materials { rock: SEEPS, soil: MaterialProps::SOIL, stone_wall: SEEPS, door: MaterialProps::NONE, ..Materials::DEFAULT };
     let (rock_pore, _, rock_res, _) = pool_over(Material::Rock, rock_and_sealed, ticks);
     assert!(rock_pore > 1e-3, "the rock floor took no water in {ticks} ticks: the test cannot see seepage ({rock_pore})");
-    let (wall_pore, _, wall_res, _) = pool_over(Material::Wall, rock_and_sealed, ticks);
+    let (wall_pore, _, wall_res, _) = pool_over(Material::StoneWall, rock_and_sealed, ticks);
     assert!(
         (wall_pore - rock_pore).abs() <= 1e-9 * rock_pore,
         "a wall with rock's row must seep as rock: wall {wall_pore} m3, rock {rock_pore} m3"
@@ -182,13 +184,13 @@ fn a_wall_seeps_as_rock_a_door_is_sealed_and_each_reads_its_own_row() {
     }
 
     // Swapped: each built material must read its own row.
-    let swapped = Materials { rock: SEEPS, soil: MaterialProps::SOIL, wall: MaterialProps::NONE, door: SEEPS };
+    let swapped = Materials { rock: SEEPS, soil: MaterialProps::SOIL, stone_wall: MaterialProps::NONE, door: SEEPS, ..Materials::DEFAULT };
     let (door_pore, ..) = pool_over(Material::Door, swapped, ticks);
     assert!(
         (door_pore - rock_pore).abs() <= 1e-9 * rock_pore,
         "a door given rock's row must seep as rock: door {door_pore}, rock {rock_pore}"
     );
-    let (wall_pore, ..) = pool_over(Material::Wall, swapped, ticks);
+    let (wall_pore, ..) = pool_over(Material::StoneWall, swapped, ticks);
     assert_eq!(wall_pore, 0.0, "a wall given a sealed row took pore water");
 }
 
@@ -203,7 +205,7 @@ fn a_wall_seeps_as_rock_a_door_is_sealed_and_each_reads_its_own_row() {
 /// water tables disagree with the saved one's.
 #[test]
 fn a_world_with_a_wall_and_a_door_round_trips_and_the_older_schema_is_refused() {
-    let mut w = quiet(8, 1, 6, Materials { wall: SEEPS, ..Materials::DEFAULT });
+    let mut w = quiet(8, 1, 6, Materials { stone_wall: SEEPS, ..Materials::DEFAULT });
     for x in 0..8 {
         set(&mut w, x, 0, 0, Material::Bedrock);
     }
@@ -212,7 +214,7 @@ fn a_world_with_a_wall_and_a_door_round_trips_and_the_older_schema_is_refused() 
     w.apply(Command::AddWater { x: 6, y: 1, z: 0, volume_m3: 0.1 * v });
     for y in 1..5 {
         set(&mut w, 4, y, 0, Material::Door);
-        set(&mut w, 6, y, 0, Material::Wall);
+        set(&mut w, 6, y, 0, Material::StoneWall);
     }
     for x in 1..4 {
         w.apply(Command::AddWater { x, y: 1, z: 0, volume_m3: v });
@@ -230,7 +232,7 @@ fn a_world_with_a_wall_and_a_door_round_trips_and_the_older_schema_is_refused() 
         }
     }
     assert_eq!(back.view().material_at(4, 2, 0), Material::Door);
-    assert_eq!(back.view().material_at(6, 2, 0), Material::Wall);
+    assert_eq!(back.view().material_at(6, 2, 0), Material::StoneWall);
     // The terrain version is state; the solid change record is not (a decoded world is
     // another world to every route cache, which rebuilds it whole).
     assert_eq!(back.terrain_version(), w.terrain_version(), "terrain version");

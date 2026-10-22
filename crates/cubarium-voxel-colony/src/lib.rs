@@ -49,6 +49,7 @@ pub mod query;
 pub mod route;
 pub mod stock;
 pub(crate) mod trip;
+pub mod wear;
 
 use std::sync::Arc;
 
@@ -81,7 +82,10 @@ pub const SAVE_NAME: &str = "colony";
 /// 5: TRAVEL-ARRIVE-2 — the watchdog keys on target and destination across phases.
 /// 6: FOOD-STAPLE — a store's capacity in organic units with its own cells and m³ capacities;
 /// meat cut and haul loads are body shares (no conversion: pre-0.1 saves start fresh).
-pub const COLONY_SCHEMA: u32 = 6;
+/// 7: WALL-MATERIALS — a building cell's wear and its worn-in-place mark (`SiteCell::wear`,
+/// `SiteCell::worn`); the wall cells are of three materials (no conversion: pre-0.1 saves
+/// start fresh).
+pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;

@@ -87,6 +87,19 @@ struct Occupant {
     passes_doors: bool,
 }
 
+/// No bodies: the wear pass's (it writes no stock to a colonist's hands).
+struct NoBodies;
+
+impl CommitBodies for NoBodies {
+    fn at(&self, _id: u64) -> Option<[f64; 3]> {
+        None
+    }
+
+    fn feed(&mut self, _id: u64, _food: cubarium_voxel_fauna::Food, _amount: Taken) -> Taken {
+        Taken::default()
+    }
+}
+
 /// The roster after the barrier: positions, and boxes for the occupancy check.
 struct RosterBodies {
     at: BTreeMap<u64, [f64; 3]>,
@@ -195,11 +208,14 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
     let tick = world.tick();
     let period = ecs.resource::<FaunaCore>().config().settlement.edit_period_ticks(TICK_HZ);
     let flush_due = !state.pending.queue.is_empty() && tick % period == 0;
+    // WALL-MATERIALS: the wear pass over the built walls, on its own clock.
+    let wear_due = tick % crate::wear::period_ticks(&ecs.resource::<FaunaCore>().config().settlement) == 0
+        && state.buildings.0.iter().any(|b| b.cells.iter().any(|c| c.built && c.material.is_wall()));
     if !state.is_empty() {
         state.pending.next_flush_tick = tick + (period - tick % period);
     }
     let mut pass = CommitPass { runs: ecs.get_resource::<CommitPass>().map_or(0, |p| p.runs) + 1, ..CommitPass::default() };
-    if requests.is_empty() && !flush_due {
+    if requests.is_empty() && !flush_due && !wear_due {
         pass.backlog = state.pending.queue.len() as u32;
         ecs.insert_resource(state);
         ecs.insert_resource(pass);
@@ -231,6 +247,11 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
         let mut bodies = roster_bodies(ecs, &config);
         let mut cx = CommitCx { world, flora, state: &mut state, carries: &mut carries, generations: &generations, bodies: &mut bodies, config: &config, tick };
         flush(&mut cx, &mut pass);
+    }
+    if wear_due {
+        let mut bodies = NoBodies;
+        let mut cx = CommitCx { world, flora, state: &mut state, carries: &mut carries, generations: &generations, bodies: &mut bodies, config: &config, tick };
+        crate::wear::pass(&mut cx);
     }
     for (id, carry) in carries {
         if let Some(&e) = entities.get(&id)

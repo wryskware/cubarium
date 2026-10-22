@@ -242,7 +242,10 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     always fresh. `Reproduction::breeds` is named config.
 // 98: colony P1 CONTRACT — `FaunaLedger::swallowed_colony` (the colony's feeding inflow, a
 //     positional ledger field). Schema-97 worlds are refused: always fresh.
-pub const SCHEMA: u32 = 98;
+// 99: WALL-MATERIALS — `FounderState::sleep_cover` (a shelter's saving on its sleeper's upkeep,
+//     a positional field of every body). Schema-98 worlds are refused: always fresh, no
+//     conversion (pre-0.1).
+pub const SCHEMA: u32 = 99;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

@@ -94,9 +94,11 @@ struct VoxelScene {
     // far slower than `rainK`, so the veil gathers and thins rather than switching).
     rainH: vec4<f32>,
     camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2), -
-    // MAT-BUILT (colony P1): the built cells' looks, interim until Wrysk picks (§8 Q3).
-    wallC: vec4<f32>,         // the wall's base colour; w: its pattern (0 planks, 1 dressed stone, 2 packed earth)
+    // MAT-BUILT (colony P1), WALL-MATERIALS: the built cells' looks, interim until the art pass.
+    wallC: vec4<f32>,         // the stone wall's base colour; w: its pattern (0 planks, 1 dressed stone, 2 packed earth)
     doorC: vec4<f32>,         // the door's base colour; w: its pattern (0 boards, 1 neon panel, 2 hide curtain)
+    timberC: vec4<f32>,       // the timber wall's, likewise
+    earthC: vec4<f32>,        // the packed-earth wall's, likewise
 }
 
 @group(0) @binding(0) var<uniform> u: VoxelScene;
@@ -357,10 +359,18 @@ fn vineTexel(v: vec4<u32>, x: i32, y: i32, z: i32, dx: i32, dy: i32) -> vec4<f32
 
 // --- colour ---------------------------------------------------------------------------
 
-// MAT-BUILT: a built wall (1) or door (2) packs as rock's material code with no part, its
-// kind in the style byte (`VoxelTexel::pack_built`); 0 for every other texel.
+// MAT-BUILT, WALL-MATERIALS: a built stone wall (1), door (2), timber wall (3) or earth wall
+// (4) packs as rock's material code with no part, its kind in the style byte
+// (`VoxelTexel::pack_built`); 0 for every other texel.
 fn builtOf(v: vec4<u32>) -> i32 {
-    return select(0, i32(v.a), (v.r & 31u) == 2u && (v.a == 1u || v.a == 2u));
+    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 4u);
+}
+
+// A built wall kind's uniform row: its base colour and its pattern.
+fn wallRow(b: i32) -> vec4<f32> {
+    if (b == 3) { return u.timberC; }
+    if (b == 4) { return u.earthC; }
+    return u.wallC;
 }
 
 fn bHash(a: i32, b: i32, c: i32) -> f32 {
@@ -380,9 +390,9 @@ fn builtTexel(b: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> ve
     var up = f32(y) + 1.0 - fv;
     if (salt == 1) { h = f32(x) + fu; up = f32(z) + fv; }
     let px = 1.0 / f32(S);   // one face texel, in voxels
-    if (b == 1) {
-        let base = u.wallC.rgb;
-        let look = i32(u.wallC.w + 0.5);
+    if (b != 2) {
+        let base = wallRow(b).rgb;
+        let look = i32(wallRow(b).w + 0.5);
         if (look == 0) {
             // Timber: plank courses a voxel high, butt joints staggered every 8 voxels (a
             // metre), a dark seam under each course, each plank its own tone.
@@ -438,7 +448,7 @@ fn builtTexel(b: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> ve
 
 // A built cell's flat colour (where no face texel is at hand: a reflected underside).
 fn builtFlat(b: i32) -> vec3<f32> {
-    return select(u.doorC.rgb, u.wallC.rgb, b == 1);
+    return select(wallRow(b).rgb, u.doorC.rgb, b == 2);
 }
 
 fn strataOf(m: i32) -> vec3<f32> {

@@ -457,8 +457,10 @@ impl Config {
         for (name, m) in [
             ("rock", &self.materials.rock),
             ("soil", &self.materials.soil),
-            ("wall", &self.materials.wall),
+            ("stone_wall", &self.materials.stone_wall),
             ("door", &self.materials.door),
+            ("timber_wall", &self.materials.timber_wall),
+            ("earth_wall", &self.materials.earth_wall),
         ] {
             ensure!(
                 m.wilting_point <= m.field_capacity,

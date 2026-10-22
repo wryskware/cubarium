@@ -53,15 +53,20 @@ use crate::{Config, World};
 /// **27: PIPES** — `World::pipe_flow`, the virtual pipes' face discharges (and the speed the
 /// next exchange's Courant bound reads), joined the state.
 ///
-/// **28: MAT-BUILT** — two built materials, `Material::Wall` (4) and `Material::Door` (5), and
+/// **28: MAT-BUILT** — two built materials, `Material::StoneWall` (4) and `Material::Door` (5), and
 /// the passage class (a door's own) that counts as a flip in the terrain change record.
+///
+/// **29: WALL-MATERIALS** — two more built walls, `Material::TimberWall` (6) and
+/// `Material::EarthWall` (7); the stone wall keeps code 4 (renamed `StoneWall`, its name now
+/// `stone_wall`). A saved material byte means something new. No conversion: pre-0.1 saves
+/// start fresh.
 ///
 /// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
 /// carries names, so an older save takes the new knob's default.
-pub const SCHEMA: u32 = 28;
+pub const SCHEMA: u32 = 29;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

@@ -864,7 +864,8 @@ fn knob_rows() -> Vec<Row> {
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
     ]);
     // `fauna.settlement.dig.*` (colony P1 J-DIG-BUILD): dig, dump and build. Interim values; the
-    // costs' stock (`wall.stock`, `door.stock`: stone, spoil or wood) is a switch, no row.
+    // door's stock (`door.stock`: stone, spoil or wood) and the quicks' shelter wall
+    // (`shelter_wall`: timber, stone or earth) are switches, no row.
     rows.extend([
         s("dig.dig_rock_s", "s per cell", nonneg, "COLONY P1: work to dig one rock cell (stone)"),
         s("dig.dig_soil_s", "s per cell", nonneg, "COLONY P1: work to dig one soil cell (spoil)"),
@@ -875,7 +876,22 @@ fn knob_rows() -> Vec<Row> {
         s("dig.load_wood", "org-units", pos, "COLONY P1: wood a colonist fetches at most for supply"),
         s("dig.crews", "designations", pos, "COLONY P1: how many colonists build one blueprint at once (its designations)"),
         s("dig.refusals_max", "ops", pos, "COLONY P1: refusals of one cell's op in a row before a job gives the cell up"),
-        s("dig.wall.qty", "cells or org-units", nonneg, "COLONY P1 (Wrysk's Q3, interim stone): stock one wall or roof cell costs"),
+        s("dig.walls.timber.per_m3", "org-units per m3", nonneg, "WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts)"),
+        s("dig.walls.timber.work_s_per_unit", "s per org-unit", nonneg, "WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.timber.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: timber wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.timber.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: timber wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.timber.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete timber shelter saves (comfort; proposal)"),
+        s("dig.walls.stone.per_m3", "m3 dug rock per m3 (cells per cell)", nonneg, "WALL-MATERIALS: stone wall's stock per m3 of wall (dressed ashlar: a cell of rock a cell)"),
+        s("dig.walls.stone.work_s_per_unit", "s per cell of rock", nonneg, "WALL-MATERIALS: stone wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.stone.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: stone wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.stone.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: stone wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.stone.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete stone shelter saves (comfort; proposal)"),
+        s("dig.walls.earth.per_m3", "m3 dug soil per m3 (cells per cell)", nonneg, "WALL-MATERIALS: earth wall's stock per m3 of wall (rammed ~1.9 t/m3 over dug ~1.4 t/m3)"),
+        s("dig.walls.earth.work_s_per_unit", "s per cell of spoil", nonneg, "WALL-MATERIALS: earth wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.earth.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: earth wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.earth.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: earth wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.earth.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete earth shelter saves (comfort; proposal)"),
+        s("dig.wear_period_s", "s", pos, "WALL-MATERIALS: seconds between the colony's wear passes over its built walls"),
         s("dig.door.qty", "cells or org-units", nonneg, "COLONY P1 (Wrysk's Q3, interim stone): stock one door cell costs"),
         s("dig.shelter.inner_x", "cells", pos, "COLONY P1: the shelter's inside along x"),
         s("dig.shelter.inner_z", "cells", pos, "COLONY P1: the shelter's inside along z"),

@@ -47,6 +47,7 @@ fn config() -> FaunaConfig {
     s.dig.dig_rock_s = 0.2;
     s.dig.dig_soil_s = 0.1;
     s.dig.build_s = 0.1;
+    s.dig.walls.stone.work_s_per_unit = 0.1;
     s.dig.dump_s = 0.05;
     s.dig.load_cells = 8;
     s.dig.shelter = cubarium_voxel_fauna::settlement::ShelterShape { inner_x: 2, inner_z: 2, headroom: 3, door_width: 2 };

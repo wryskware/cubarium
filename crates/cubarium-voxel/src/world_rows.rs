@@ -364,12 +364,14 @@ pub(crate) fn rows() -> Vec<Row> {
                 .search((wp - 0.15_f64).max(0.02), (wp + 0.15_f64).min(0.9)),
         ]);
     }
-    // Colony P1 MAT-BUILT: the built materials' water rules. Interim until Wrysk picks what
-    // walls are built from (plan §8 Q3); the door is sealed by default. Not searched: what a
-    // wall is made of is his call, not an ecological fit.
+    // Colony P1 MAT-BUILT, WALL-MATERIALS: the built materials' water rules (Wrysk's Q3
+    // 2026-10-22: timber, stone and earth are all building materials); the door is sealed by
+    // default. Not searched: what a wall is made of is his call, not an ecological fit.
     for (mat, prov) in [
-        ("wall", "placeholder (interim: rock's crevice numbers until colony P1 Q3)"),
+        ("stone_wall", "placeholder (rock's crevice numbers: dressed rock)"),
         ("door", "placeholder (interim: a sealed door, no pore space)"),
+        ("timber_wall", "placeholder (interim: rock's crevice numbers)"),
+        ("earth_wall", "derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's)"),
     ] {
         let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
             p(&format!("materials.{mat}.{field}"), unit, range, what).prov(prov)
