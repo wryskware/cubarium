@@ -5,6 +5,7 @@
 //! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
 //!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
 //!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [wall=timber|stone|earth]
+//!   [min_den_m=0] (quick: the bank stands at least this far from every pack's den)
 //!   [out=DIR] [grown_cache=DIR|off]
 //! ```
 //!
@@ -158,7 +159,7 @@ fn main() -> Result<(), String> {
                 Some(w) => WallMaterial::from_name(w).ok_or(format!("no wall material {w} (timber, stone, earth)"))?,
                 None => sim.fauna().config().settlement.dig.shelter_wall,
             };
-            quick(&mut sim, &mut out, founded_tick, grow, arrive_min, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32, wall)
+            quick(&mut sim, &mut out, founded_tick, grow, arrive_min, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32, wall, num("min_den_m=", 0.0)?)
         }
         "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
         m => Err(format!("no mode {m}")),
@@ -232,9 +233,17 @@ impl Walk {
     }
 }
 
-fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk) -> Option<Bank> {
+fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk, min_den_m: f64) -> Option<Bank> {
     let w = sim.world();
     let c = w.config();
+    let ring = f64::from(c.width) * c.voxel_m;
+    let near_den = |x0: i64, z0: u32| {
+        sim.fauna().packs().iter().any(|p| {
+            let dx = (f64::from(p.den.x) - x0 as f64) * c.voxel_m;
+            let dx = dx - ring * (dx / ring).round();
+            dx.hypot((f64::from(p.den.z) - f64::from(z0)) * c.voxel_m) < min_den_m
+        })
+    };
     let s = sim.fauna().config().settlement.dig.shelter;
     let (ox, oz) = (i64::from(s.inner_x.max(1) + 2), s.inner_z.max(1) + 2);
     let door = blueprints::door_width(sim.fauna().config(), c.voxel_m).min(s.inner_x.max(1));
@@ -242,6 +251,9 @@ fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk) -> Option<Bank> {
     let mut best: Option<(usize, Bank)> = None;
     for z0 in (12..c.depth.saturating_sub(oz + 16)).step_by(3) {
         for x0 in (0..i64::from(c.width)).step_by(3) {
+            if near_den(x0, z0) {
+                continue;
+            }
             let step_x = x0 + i64::from(door_x0 + door / 2);
             let Some(floor) = top(w, step_x, z0 - 1) else { continue };
             let mut dig = Vec::new();
@@ -311,6 +323,7 @@ fn quick(
     minutes: u64,
     colonists: u32,
     wall: WallMaterial,
+    min_den_m: f64,
 ) -> Result<(), String> {
     let per_min = 60 * u64::from(TICK_HZ);
     // The terrarium grows the world first, `arrive_min` minutes from its founding (one line an
@@ -344,7 +357,7 @@ fn quick(
     let arrived = sim.world().tick();
     let walk = Walk::of(sim);
     grove(sim, out, "arrival");
-    let bank = find_bank(sim, 400, &walk).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
+    let bank = find_bank(sim, 400, &walk, min_den_m).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
     let v = sim.world().config().voxel_m;
     let knobs = sim.fauna().config().settlement;
     let s = knobs.dig.shelter;
