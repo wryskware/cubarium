@@ -1,4 +1,8 @@
 {
+  "orders": {
+    "levels": 5,
+    "normal": 3
+  },
   "colonists": [
     {
       "id": 9001,
@@ -17,6 +21,16 @@
         17.5,
         5.25,
         12.0
+      ],
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
       ]
     },
     {
@@ -32,25 +46,107 @@
         63.875,
         9.0,
         0.125
-      ]
+      ],
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": []
     }
   ],
   "designations": [
     {
       "id": 57,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
       "kind": "dig",
       "status": "claimed",
       "by": 9002,
       "cells": 30,
-      "blocked": null
+      "blocked": null,
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": []
     },
     {
       "id": 58,
+      "at": [
+        19.375,
+        8.375,
+        10.375
+      ],
       "kind": "fell",
       "status": "open",
       "by": null,
       "cells": 1,
-      "blocked": "no_colonist_free"
+      "blocked": "no_colonist_free",
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": []
+    },
+    {
+      "id": 59,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
+      "kind": "hunt",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": null,
+      "priority": 2,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "at": [
+        18.5,
+        5.25,
+        12.0
+      ],
+      "kind": "gather",
+      "status": "open",
+      "by": null,
+      "cells": 4,
+      "blocked": null,
+      "priority": 4,
+      "not_delivered": {
+        "reason": "en_route",
+        "eta_tick": 72040,
+        "eta_s": 1.0,
+        "from": [
+          17.5,
+          5.25,
+          12.0
+        ],
+        "launched_tick": 71960
+      },
+      "interrupted": null,
+      "refused": []
     }
   ],
   "stores": [

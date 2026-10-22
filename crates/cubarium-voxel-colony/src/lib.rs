@@ -20,6 +20,7 @@
 //! - [`designate`], [`assign`], [`route`], [`needs`], [`buildings`]: designations and blocked
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
+//! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -44,6 +45,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod marks;
 pub mod needs;
+pub mod offer;
 pub mod ops;
 pub mod query;
 pub mod route;
@@ -62,7 +64,7 @@ use serde::{Deserialize, Serialize};
 pub use assign::{Claims, Reservation, Reservations, Target};
 pub use boundary::ColonyParam;
 pub use buildings::{Building, BuildingKind, Buildings, SiteCell, Store, Stores};
-pub use designate::{Blocked, Designation, DesignationKind, Designations, Status};
+pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designations, Interrupt, Interruption, Refusal, Refuse, Status, Undelivered};
 pub use jobs::{ARRIVE_VOXELS, Dest, Job, JobKind, Phase};
 pub use ledger::{ColonyLedger, Holdings};
 pub use marks::ColonyMarks;
@@ -93,6 +95,8 @@ pub const SAVE_NAME: &str = "colony";
 /// cannot read: a field retyped). Before 0.1 a bump without a converter says "no conversion" in
 /// its commit; from 0.1 a converter is required.
 ///
+/// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
+/// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
 /// WALL-MATERIALS (on 7): a building cell's wear and worn-in-place mark (`SiteCell::wear`,
 /// `SiteCell::worn`) are `#[serde(default)]` fields, and the wall cells' three materials are
 /// variants by name (`StoneWall` reads the old `Wall`): not a bump.
@@ -375,11 +379,13 @@ pub struct Geometry {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// The voxel edge, metres (ORDERS-SIM-A: where a drone flies).
+    pub voxel_m: f64,
 }
 
 impl Geometry {
     pub fn new(config: &cubarium_voxel::Config) -> Self {
-        Self { width: config.width, height: config.height, depth: config.depth }
+        Self { width: config.width, height: config.height, depth: config.depth, voxel_m: config.voxel_m }
     }
 
     fn cell(self, mut cell: Cell) -> Result<Cell, String> {
@@ -635,6 +641,49 @@ pub fn request_cell(fauna: &mut Fauna, cell: Cell, expect: Material, to: Materia
         }
         Ok(id)
     })
+}
+
+/// **Place an order** (ORDERS-SIM-A) of `kind` for the placeholder colony with `dots` priority
+/// dots (normal when `None`; held to the levels). `instant` is the explicit dev/test flag: the
+/// order opens at once. Otherwise a drone flies it from the colony's first store
+/// ([`designate::drone`]) and it opens when the drone arrives; with no store, or no place to fly
+/// to, it is never delivered (its reason kept). Its id. Between ticks only.
+pub fn offer(fauna: &mut Fauna, kind: DesignationKind, dots: Option<u8>, instant: bool) -> Result<u64, String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    let geometry = geometry(fauna).ok();
+    let knobs = fauna.config().settlement.orders;
+    let tick = fauna.tick();
+    let animal_at = |id: u64| {
+        let view = fauna.view();
+        view.animals.binary_search_by_key(&id, |a| a.id).ok().map(|k| {
+            let p = view.animals[k].pose;
+            [p.x, p.y_m, p.z]
+        })
+    };
+    let delivery = if instant {
+        Delivery::Instant
+    } else {
+        let g = geometry.ok_or_else(|| "a drone needs the world's Geometry resource".to_string())?;
+        let state = fauna.ecs().resource::<ColonyState>();
+        let probe = Designation::new(0, kind.clone(), tick, 0, Delivery::Instant);
+        let place = probe.place(g.voxel_m, animal_at, |b| state.buildings.get(b).map(|b| b.origin));
+        designate::drone(state, place, &knobs, tick, f64::from(g.width) * g.voxel_m)
+    };
+    let priority = knobs.dots(dots.unwrap_or(knobs.normal));
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    let id = state.ids.take();
+    state.designations.push(Designation::new(id, kind, tick, priority, delivery));
+    Ok(id)
+}
+
+/// **Set order `id`'s priority dots** (ORDERS-SIM-A: the wheel on what you point at), held to
+/// 1..=levels; the dots it now has. Between ticks only.
+pub fn set_priority(fauna: &mut Fauna, id: u64, dots: u8) -> Result<u8, String> {
+    let dots = fauna.config().settlement.orders.dots(dots);
+    let mut state = state_mut(fauna)?;
+    let d = state.designations.get_mut(id).ok_or_else(|| format!("no designation {id}"))?;
+    d.priority = dots;
+    Ok(dots)
 }
 
 /// **Dev op: cancel pending op `op`**: its stock back to its colonist's hands (standing, with

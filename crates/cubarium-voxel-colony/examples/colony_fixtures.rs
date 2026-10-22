@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use cubarium_voxel_colony::BuildingKind;
 use cubarium_voxel_colony::marks::{BuildingMark, ColonyMarks, DesignationMark, GhostMark, ItemMark, PendingMark};
 use cubarium_voxel_colony::query::{
-    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, Layer, StockRow, StoreRow,
+    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, StockRow,
+    StoreRow, BrushKind, BrushTarget, JobsAtReply, OrderLevels,
 };
 use cubarium_voxel_colony::stock::Item;
 use serde::de::DeserializeOwned;
@@ -56,7 +57,7 @@ fn write<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(dir: &Pa
 fn designate(kind: DesignateKind, a: [i64; 3], b: [i64; 3], layer: Layer, face: [i8; 3]) -> EditEnvelope {
     let bounds = BoxSel::from_corners(a, b, WIDTH);
     bounds.validate().expect("a fixture box keeps its rules");
-    EditEnvelope { colony: ColonyEdit::Designate { kind, bounds, layer, face } }
+    EditEnvelope { colony: ColonyEdit::Designate { kind, bounds, layer, face, priority: None, instant: false } }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -92,10 +93,22 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
     write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: 6 } })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
+    // ORDERS-SIM-A: a drag with dots set, and the wheel on an order.
+    write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 41] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;
+    write(&dir, "edit_priority.json", &EditEnvelope { colony: ColonyEdit::Priority { id: 58, dots: 5 } })?;
+
+    // Brush strokes: canonical picked cells in stroke order, without repeats.
+    write(&dir, "edit_paint.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Gather, at: vec![[77, 33, 41], [78, 33, 41]], radius: 2.0, animals: vec![], priority: None, instant: false } })?;
+    write(&dir, "edit_paint_seam.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Fell, at: vec![[511, 40, 100], [0, 40, 100], [1, 40, 100]], radius: 1.0, animals: vec![], priority: None, instant: false } })?;
+    write(&dir, "edit_paint_hunt_click.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Hunt, at: vec![], radius: 0.0, animals: vec![8001], priority: Some(4), instant: false } })?;
+    write(&dir, "reply_edit_paint.json", &EditReply { ok: true, id: Some(62), ids: vec![62, 63], count: 2, error: None })?;
+    write(&dir, "reply_jobs_at_tree.json", &JobsAtReply { jobs: vec![BrushKind::Fell, BrushKind::Gather], target: BrushTarget::Stand, species: Some("vaulttree".into()) })?;
+    write(&dir, "reply_jobs_at_animal.json", &JobsAtReply { jobs: vec![BrushKind::Hunt], target: BrushTarget::Animal, species: Some("frondgrazer".into()) })?;
+    write(&dir, "reply_jobs_at_ground.json", &JobsAtReply { jobs: vec![], target: BrushTarget::Ground, species: None })?;
 
     // The replies.
-    write(&dir, "reply_edit_ok.json", &EditReply { ok: true, id: Some(57), count: 30, error: None })?;
-    write(&dir, "reply_edit_error.json", &EditReply { ok: false, id: None, count: 0, error: Some("box x length 0 is below 1".into()) })?;
+    write(&dir, "reply_edit_ok.json", &EditReply { ok: true, id: Some(57), ids: vec![57], count: 30, error: None })?;
+    write(&dir, "reply_edit_error.json", &EditReply { ok: false, id: None, ids: vec![], count: 0, error: Some("box x length 0 is below 1".into()) })?;
     let carry = StockRow { id: 61, item: Item::Wood, items: 1.5 };
     let worker = ColonistRow {
         id: 9001,
@@ -107,6 +120,8 @@ fn main() -> anyhow::Result<()> {
         rest: 0.0,
         fear: 0.0,
         at: [17.5, 5.25, 12.0],
+        interrupted: None,
+        refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
     };
     let stuck = ColonistRow {
         id: 9002,
@@ -118,12 +133,53 @@ fn main() -> anyhow::Result<()> {
         rest: 0.0,
         fear: 0.5,
         at: [63.875, 9.0, 0.125],
+        interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
+        refused: Vec::new(),
     };
     let colony = ColonyReply {
+        orders: OrderLevels { levels: 5, normal: 3 },
         colonists: vec![worker.clone(), stuck],
         designations: vec![
-            DesignationRow { id: 57, kind: "dig".into(), status: "claimed".into(), by: Some(9002), cells: 30, blocked: None },
-            DesignationRow { id: 58, kind: "fell".into(), status: "open".into(), by: None, cells: 1, blocked: Some("no_colonist_free".into()) },
+            DesignationRow {
+                id: 57,
+                at: Some([63.875, 9.0, 0.125]),
+                kind: "dig".into(),
+                status: "claimed".into(),
+                by: Some(9002),
+                cells: 30,
+                blocked: None,
+                priority: 3,
+                not_delivered: None,
+                interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
+                refused: Vec::new(),
+            },
+            DesignationRow { id: 58, at: Some([19.375, 8.375, 10.375]), kind: "fell".into(), status: "open".into(), by: None, cells: 1, blocked: Some("no_colonist_free".into()), priority: 3, not_delivered: None, interrupted: None, refused: Vec::new() },
+            DesignationRow {
+                id: 59,
+                at: Some([17.5, 5.25, 12.0]),
+                kind: "hunt".into(),
+                status: "open".into(),
+                by: None,
+                cells: 1,
+                blocked: None,
+                priority: 2,
+                not_delivered: None,
+                interrupted: None,
+                refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
+            },
+            DesignationRow {
+                id: 60,
+                at: Some([18.5, 5.25, 12.0]),
+                kind: "gather".into(),
+                status: "open".into(),
+                by: None,
+                cells: 4,
+                blocked: None,
+                priority: 4,
+                not_delivered: Some(NotDeliveredRow { reason: "en_route".into(), eta_tick: Some(72_040), eta_s: Some(1.0), from: Some([17.5, 5.25, 12.0]), launched_tick: 71_960 }),
+                interrupted: None,
+                refused: Vec::new(),
+            },
         ],
         stores: vec![StoreRow {
             id: 12,

@@ -1661,7 +1661,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5986 rows)
+**`fauna.*`** (5994 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7408,6 +7408,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.gather.carry_body_fraction` | 0.2 | x body | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body |
 | `fauna.settlement.gather.wood_yield` | 1.0 | fraction | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield) |
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
+| `fauna.settlement.orders.levels` | 5 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: how many priority dot levels an order has (dots run 1..=levels) |
+| `fauna.settlement.orders.normal` | 3 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: the dots a new order gets unless set (normal), within 1..=levels |
+| `fauna.settlement.orders.allow_per_dot` | 0.25 | burden 0..1 per dot | [0, inf) |  | N | placeholder | ORDERS-SIM-A: each dot above normal adds this to every allowance (below normal takes it off) |
+| `fauna.settlement.orders.danger_allow` | 0.5 | danger 0..1 | [0, inf) |  | N | placeholder | ORDERS-SIM-A: the danger (fear, or a sensed threat's nearness to the work) a colonist accepts at normal dots; scaled by its bold score |
+| `fauna.settlement.orders.hunger_allow` | 0.75 | hunger 0..1 | [0, inf) |  | N | placeholder | ORDERS-SIM-A: the hunger (gut and reserve) a colonist accepts at normal dots |
+| `fauna.settlement.orders.tired_allow` | 1.0 | tiredness 0..1 | [0, inf) |  | N | placeholder | ORDERS-SIM-A: the tiredness (its hour to rest near: 1) a colonist accepts at normal dots |
+| `fauna.settlement.orders.danger_radius_m` | 16.0 | m | [0, inf) |  | N | placeholder | ORDERS-SIM-A: a threat the colonist senses this near the work counts as danger, 1 on it to 0 here (0: never) |
+| `fauna.settlement.orders.drone_speed_mps` | 5.0 | m/s | [0, inf) |  | N | placeholder | ORDERS-SIM-A: a drone's straight-line speed from the first store to a new order, which opens on arrival (0: at once) |
 | `fauna.settlement.dig.dig_rock_s` | 6.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one rock cell (stone) |
 | `fauna.settlement.dig.dig_soil_s` | 3.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one soil cell (spoil) |
 | `fauna.settlement.dig.dig_built_s` | 4.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to take one built cell (wall, door) back down |

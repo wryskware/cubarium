@@ -310,10 +310,12 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
             .find(|d| matches!(d.kind, DesignationKind::Hunt { .. }) && d.status == Status::Claimed(by))
     {
         d.status = Status::Done;
+        // ORDERS-SIM-A: the butcher hand-off carries the hunt's dots.
+        let priority = d.priority;
         let pool = carrion(cx, site);
         let open = cx.state.designations.list.iter().any(|d| d.status != Status::Done && d.kind == DesignationKind::Butcher { site });
         if pool > SPENT && !open {
-            push(cx.state, DesignationKind::Butcher { site }, cx.tick);
+            push(cx.state, DesignationKind::Butcher { site }, cx.tick, priority);
         }
         return Outcome::Committed(Amounts::default());
     }
@@ -376,18 +378,11 @@ fn done_at(state: &mut ColonyState, site: Site) {
     }
 }
 
-/// A new open designation of `kind` of the placeholder colony, made at `tick`: its id.
-pub(crate) fn push(state: &mut ColonyState, kind: DesignationKind, tick: u64) -> u64 {
+/// A new open designation of `kind` of the placeholder colony, made at `tick` by the colony
+/// itself (open at once: no drone) with `priority` dots: its id.
+pub(crate) fn push(state: &mut ColonyState, kind: DesignationKind, tick: u64, priority: u8) -> u64 {
     let id = state.ids.take();
-    state.designations.push(Designation {
-        id,
-        colony: crate::PLACEHOLDER_COLONY,
-        kind,
-        status: Status::Open,
-        since: tick,
-        blocked: None,
-        reasons: [0; crate::Blocked::ALL.len()],
-    });
+    state.designations.push(Designation::new(id, kind, tick, priority, crate::designate::Delivery::Instant));
     id
 }
 
@@ -470,7 +465,7 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
         }
     }
     for &site in &new {
-        push(state, DesignationKind::Butcher { site }, f.tick);
+        push(state, DesignationKind::Butcher { site }, f.tick, f.knobs.orders.normal_dots());
     }
     new.len() as u32
 }
@@ -478,7 +473,5 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
 /// **Dev op: designate the carrion pool on `site` for butchering** (tests, the quick; the
 /// session's designations are SESSION-COLONY's): its id. Between ticks only.
 pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, site: Site) -> Result<u64, String> {
-    let tick = fauna.tick();
-    let mut state = crate::state_mut(fauna)?;
-    Ok(push(&mut state, DesignationKind::Butcher { site }, tick))
+    crate::offer(fauna, DesignationKind::Butcher { site }, None, true)
 }

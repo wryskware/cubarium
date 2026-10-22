@@ -89,6 +89,9 @@ pub struct SettlementConfig {
     pub dig: DigBuildConfig,
     /// Fell, hunt and butcher (J-WOOD-MEAT): work times, loads, the chase and the colonist's strike.
     pub wood_meat: WoodMeatConfig,
+    /// ORDERS-SIM-A: orders are offers (priority dots, take or refuse) and the drones that
+    /// deliver them ([`OrderKnobs`]).
+    pub orders: OrderKnobs,
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -145,6 +148,7 @@ impl Default for SettlementConfig {
             sleep: SleepKnobs::default(),
             dig: DigBuildConfig::default(),
             wood_meat: WoodMeatConfig::default(),
+            orders: OrderKnobs::default(),
         }
     }
 }
@@ -210,5 +214,65 @@ pub struct SleepKnobs {
 impl Default for SleepKnobs {
     fn default() -> SleepKnobs {
         SleepKnobs { go_below: 0.6 }
+    }
+}
+
+/// **Orders are offers** (ORDERS-SIM-A; Wrysk, 2026-10-22: "agree with 6 completely", "lets start
+/// with A", `design/colony-orders-brainstorm-2026-10-22.md` "Combined model"). Every designation
+/// carries a few **priority dots**, normal by default; a colonist weighs an offer against its
+/// danger, hunger and tiredness, and more dots raise what it accepts. A drone lays each new
+/// order: it opens when the drone arrives. Interim engineering values, Wrysk's to tune.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrderKnobs {
+    /// How many dot levels an offer has: dots run 1..=levels.
+    pub levels: u8,
+    /// The dots a new order gets unless the player sets them ("normal"), within 1..=levels.
+    pub normal: u8,
+    /// What one dot above normal adds to each allowance below (one below takes it off), in the
+    /// burdens' 0..1 scale.
+    pub allow_per_dot: f64,
+    /// The danger a colonist accepts at normal dots, 0..1: its fear reading (alert ½, fleeing 1)
+    /// or the nearness of a threat it senses to the work (1 on it, 0 at `danger_radius_m`). ½:
+    /// an alert body still takes normal work; one that knows a threat within half the radius of
+    /// the work does not. The bold accept more, the shy less (their lineage's temperament
+    /// amplitude on `bold`).
+    pub danger_allow: f64,
+    /// The hunger a colonist accepts at normal dots, 0..1 (its gut and reserve's reading, at
+    /// least ½ with its eating latch on). ¾: only a body whose reserve has run well down turns
+    /// a normal order away.
+    pub hunger_allow: f64,
+    /// The tiredness a colonist accepts at normal dots, 0..1 (1 while its lineage's rhythm says
+    /// its hour to rest is near, the sleep job's own test). 1: a normal order is taken at any
+    /// hour, as before offers; below normal a tired colonist declines.
+    pub tired_allow: f64,
+    /// How near the work a threat the colonist senses counts as danger, metres (0: threats near
+    /// the work never count). 16: the colonist's day sight, the scavenge radius.
+    pub danger_radius_m: f64,
+    /// A drone's straight-line speed from the colony's first store to a new order, m/s; the
+    /// order opens when it arrives (0 or below: no flight time, orders open at once).
+    pub drone_speed_mps: f64,
+}
+
+impl Default for OrderKnobs {
+    fn default() -> OrderKnobs {
+        OrderKnobs { levels: 5, normal: 3, allow_per_dot: 0.25, danger_allow: 0.5, hunger_allow: 0.75, tired_allow: 1.0, danger_radius_m: 16.0, drone_speed_mps: 5.0 }
+    }
+}
+
+impl OrderKnobs {
+    /// `dots` held to 1..=levels.
+    pub fn dots(&self, dots: u8) -> u8 {
+        dots.clamp(1, self.levels.max(1))
+    }
+
+    /// The normal dots, held to 1..=levels.
+    pub fn normal_dots(&self) -> u8 {
+        self.dots(self.normal)
+    }
+
+    /// An allowance of `base` at normal dots, at `dots`: `base + allow_per_dot × (dots − normal)`.
+    pub fn allowance(&self, base: f64, dots: u8) -> f64 {
+        base + self.allow_per_dot * (f64::from(self.dots(dots)) - f64::from(self.normal_dots()))
     }
 }

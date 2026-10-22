@@ -2,5 +2,6 @@
   "ok": false,
   "id": null,
   "count": 0,
+  "ids": [],
   "error": "box x length 0 is below 1"
 }
