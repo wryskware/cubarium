@@ -323,6 +323,37 @@ impl CubariumSession {
         }
     }
 
+    /// `edit` without the wait, for the HUD's frames: the edit goes to the loop now and this
+    /// returns its ticket at once; take the reply on a later frame with `take_reply`.
+    #[func]
+    fn edit_send(&self, json: Variant) -> i64 {
+        self.session.edit_send(&to_json(&json)) as i64
+    }
+
+    /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
+    /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
+    #[func]
+    fn query_send(&self, name: GString, args: Variant) -> i64 {
+        self.session.query_send(&name.to_string(), &query_args(&args)) as i64
+    }
+
+    /// The reply for a ticket from `edit_send` or `query_send`, never waiting:
+    /// `{"state": "pending"}` until the loop answers; then once `{"state": "ready",
+    /// "reply": …}` (a read's refusal as `{"error": reason}`, as `query` gives it); or once
+    /// `{"state": "lost", "why": "closed" | "replaced" | "loop_gone" | "no_reply" |
+    /// "unknown"}` when no answer will come (`cubarium_session::replies` has the rule).
+    #[func]
+    fn take_reply(&self, ticket: i64) -> Variant {
+        use cubarium_session::Reply;
+        let out = match self.session.take_reply(u64::try_from(ticket).unwrap_or(0)) {
+            Reply::Pending => serde_json::json!({ "state": "pending" }),
+            Reply::Ready(Ok(reply)) => serde_json::json!({ "state": "ready", "reply": reply }),
+            Reply::Ready(Err(e)) => serde_json::json!({ "state": "ready", "reply": { "error": e } }),
+            Reply::Lost(why) => serde_json::json!({ "state": "lost", "why": why.name() }),
+        };
+        to_variant(&out)
+    }
+
     #[func]
     fn pause(&self) {
         self.session.command(Command::Pause);
@@ -359,13 +390,7 @@ impl CubariumSession {
     /// `{"error": reason}`.
     #[func]
     fn query(&self, name: GString, args: Variant) -> Variant {
-        let mut args = to_json(&args);
-        if let Some(seed) = args.get("seed").cloned()
-            && let Ok(n) = seed_of(&seed)
-        {
-            args["seed"] = Value::from(n);
-        }
-        match self.session.query(&name.to_string(), &args) {
+        match self.session.query(&name.to_string(), &query_args(&args)) {
             Ok(v) => to_variant(&v),
             Err(e) => to_variant(&serde_json::json!({ "error": e })),
         }
@@ -390,6 +415,17 @@ impl CubariumSession {
     fn take_notices(&self) -> Variant {
         to_variant(&serde_json::to_value(self.session.take_notices()).unwrap_or(Value::Null))
     }
+}
+
+/// A query's arguments as JSON, a `seed` given as text read as its number.
+fn query_args(args: &Variant) -> Value {
+    let mut args = to_json(args);
+    if let Some(seed) = args.get("seed").cloned()
+        && let Ok(n) = seed_of(&seed)
+    {
+        args["seed"] = Value::from(n);
+    }
+    args
 }
 
 /// `d[key] = v`, whatever `v` passes as.
