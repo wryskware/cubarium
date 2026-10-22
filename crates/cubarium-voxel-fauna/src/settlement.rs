@@ -145,6 +145,13 @@ impl SettlementConfig {
     pub fn ticks(s: f64, tick_hz: u32) -> u64 {
         (s * f64::from(tick_hz)).round().max(0.0) as u64
     }
+
+    /// **One carried load** (FOOD-STAPLE-2): the organic units a carrier of `body` organic units
+    /// takes in its hands, `gather.carry_body_fraction` of its body. Every load a colonist picks,
+    /// gathers or cuts off a carcass is this size; the gates that need room for one load read it.
+    pub fn carry_load(&self, body: f64) -> f64 {
+        (self.gather.carry_body_fraction * body).max(0.0)
+    }
 }
 
 /// **The gather job's numbers** (J-GATHER, colony P1 §3 wave 2: fruit from designated stands and
@@ -158,7 +165,8 @@ pub struct GatherKnobs {
     /// Work seconds per organic unit of dead wood gathered off the ground. 10: the old pace
     /// (20 s a 2-unit log).
     pub wood_s_per_org: f64,
-    /// A gatherer's load, organic units, as a share of its own body's organic units. 0.2: a
+    /// A carrier's load (gather, and a butcher's cut: [`SettlementConfig::carry_load`]), organic
+    /// units, as a share of its own body's organic units. 0.2: a
     /// person carries about a fifth of their mass all day (a 13 kg colonist's 2.6 kg; 58.5 of
     /// its 292.5).
     pub carry_body_fraction: f64,

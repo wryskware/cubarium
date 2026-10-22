@@ -137,7 +137,7 @@ fn trip(f: &Frozen<'_>, sites: &[Site], at: [f64; 3], body: &Animal, held: f64, 
     let k = f.knobs;
     let founder = body.founder?;
     let carrier = crate::trip::Carrier::of(f.config, k, founder, body.body);
-    let room = (k.gather.carry_body_fraction * body.body - held).max(0.0);
+    let room = (k.carry_load(body.body) - held).max(0.0);
     if !(room > EPS) {
         return None;
     }
@@ -210,7 +210,7 @@ fn held(me: &Seat) -> f64 {
 
 /// The organic units its hands still take: `carry_body_fraction` of its body less its load.
 fn room(me: &Seat, body: &Animal, knobs: &SettlementConfig) -> f64 {
-    (knobs.gather.carry_body_fraction * body.body - held(me)).max(0.0)
+    (knobs.carry_load(body.body) - held(me)).max(0.0)
 }
 
 /// A designated site's goal: its top face (the assignment pass's for a gather designation).
@@ -533,7 +533,7 @@ pub(crate) fn commit_take(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     };
     // FOOD-STAPLE: its hands take a share of its body, organic units.
     let Some(body) = cx.bodies.body_organic(by) else { return Outcome::Rejected(Reject::ClaimantGone) };
-    let want = knobs.gather.carry_body_fraction * body - carried;
+    let want = knobs.carry_load(body) - carried;
     if !(want > EPS) {
         return Outcome::Rejected(Reject::NoRoom);
     }

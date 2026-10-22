@@ -115,8 +115,8 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let pool0 = pool(&sim);
     assert!(pool0 > 0.0, "the carcass pools carrion");
     let load = pool0 / 6.0;
-    sim.fauna_mut().config_mut().settlement.wood_meat.meat_load = load;
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
+    set_meat_load(&mut sim, colonist, load);
     place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store, reachable for now");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     let working = (0..600).any(|_| {
@@ -220,4 +220,11 @@ fn a_hunt_with_no_store_on_the_hunters_ground_stays_open_until_one_is() {
             || state(sim.fauna()).designations.get(d).is_none_or(|d| d.status != Status::Open)
     });
     assert!(taken, "with a store on its ground the hunt is taken");
+}
+
+/// Sets the colony's carried load (`carry_load`, a share of the carrier's body) so that
+/// `colonist`'s load is `load` organic units (FOOD-STAPLE-2: a butcher's cut is that load).
+fn set_meat_load(sim: &mut Sim, colonist: u64, load: f64) {
+    let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
+    sim.fauna_mut().config_mut().settlement.gather.carry_body_fraction = load / body;
 }

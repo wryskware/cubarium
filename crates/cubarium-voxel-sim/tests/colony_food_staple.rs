@@ -178,3 +178,37 @@ fn it_eats_first_the_food_its_gut_gains_most_from() {
     let (fruit, meat) = first_feed(tie);
     assert!(fruit > 0.0 && meat == 0.0, "a tie: fruit first (fruit {fruit}, meat {meat})");
 }
+
+/// **A butcher's cut is one carried load** (FOOD-STAPLE-2): `carry_body_fraction` of the
+/// cutter's own body, like every other load, never a fixed amount. The fraction is set
+/// explicitly (0.1) and the carcass holds more than a cut; the first cut in the colonist's hands
+/// is a tenth of its body, and the pool loses exactly that.
+#[test]
+fn a_butchers_cut_is_a_share_of_the_cutters_body() {
+    let fraction = 0.1;
+    let mut config = FaunaConfig::default();
+    config.settlement.wood_meat.scavenge_radius_m = 0.0;
+    config.settlement.wood_meat.butcher_s = 1.0;
+    config.settlement.gather.carry_body_fraction = fraction;
+    let mut sim = sim_with(config);
+    let site = carcass(&mut sim, 10);
+    let pool0 = pool(&sim, site);
+    let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 8 }, 0.0).expect("a colonist");
+    let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
+    let load = fraction * body;
+    assert!(load > 0.0 && load < pool0, "fixture: a cut ({load}) is less than the carcass ({pool0})");
+    place_store(sim.fauna_mut(), ground(6, 6), V, 1e6).expect("a store");
+    colony::jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
+    let mut cut = None;
+    for _ in 0..1200 {
+        sim.step();
+        let held = colony::colonist(sim.fauna(), colonist).and_then(|(_, _, carry, _)| carry.load.as_ref().map(|h| h.stock.qty()));
+        if let Some(q) = held.filter(|q| *q > 0.0) {
+            cut = Some(q);
+            break;
+        }
+    }
+    let cut = cut.expect("the colonist cut meat");
+    assert!((cut - load).abs() <= 1e-9 * load, "the cut is {fraction} of the body {body}: {cut} vs {load}");
+    assert!((pool0 - pool(&sim, site) - cut).abs() <= 1e-9 * pool0, "the pool lost the cut");
+}

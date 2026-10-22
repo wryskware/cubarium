@@ -386,8 +386,10 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         // otherwise the cuts would be set down loose and the job taken again. A site with no
         // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
         // isn't known yet, needs such a store (one meat load) on the hunter's own component.
+        // FOOD-STAPLE-2: a meat load is the colonist's carried load (`carry_load`, a share of its
+        // body); a wood load is the stump's loose lot (`wood_meat.wood_load`).
         let output = match des.kind {
-            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.wood_meat.meat_load),
+            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.carry_load(seat.body.body)),
             DesignationKind::Fell { .. } => Some(f.knobs.wood_meat.wood_load),
             _ => None,
         };

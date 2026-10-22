@@ -293,7 +293,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 ///   and the carcass's site gets an open butcher designation when its pool holds carrion and
 ///   none is open there. Nothing is cut.
 /// - **A cut**: the colonist within reach of the site, its hands empty or holding meat; up to
-///   `wood_meat.meat_load` less what it holds, off the pool through the plants' `take_carrion`
+///   one carried load (`SettlementConfig::carry_load` of its body) less what it holds, off the pool through the plants' `take_carrion`
 ///   (pro rata, possibly less: wildlife ate first), re-booked to the colony
 ///   (`book_to_colony`; the colony's `from_flora`), into its hands. A spent pool marks the
 ///   site's butcher designations done.
@@ -322,7 +322,9 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     if !cx.in_reach(by, at) {
         return Outcome::Rejected(Reject::OutOfReach);
     }
-    let load = cx.knobs().wood_meat.meat_load;
+    // FOOD-STAPLE-2: a cut is one carried load, a share of the cutter's body.
+    let Some(body) = by.and_then(|b| cx.bodies.body_organic(b)) else { return Outcome::Rejected(Reject::ClaimantGone) };
+    let load = cx.knobs().carry_load(body);
     let carried = match by.and_then(|b| cx.carries.get(&b)).and_then(|c| c.load.as_ref()) {
         None => 0.0,
         Some(h) if h.stock.key() == LotKey::Bio(BioFood::Meat) => h.stock.qty(),
@@ -389,7 +391,7 @@ pub(crate) fn scavenge_due(knobs: &SettlementConfig, state: &ColonyState, tick: 
 /// **The scavenge pass** (module note; serial, before the assignment pass, on its period): open
 /// butcher designations on spent pools are closed (`TargetGone`: the pool decayed or was eaten),
 /// then each carcass pool near a store on its ground with no butcher designation open or
-/// claimed, whose one cut pays (`min(pool, meat_load)` for the walk there and back from its
+/// claimed, whose one cut pays (`min(pool, carry_load)` of the grown colonist's body, for the walk there and back from its
 /// nearest such store and `butcher_s` of work), gets one. Reads the plants as the boundary finds
 /// them (wildlife has not eaten this tick yet; the cut at Commit takes what is left).
 ///
@@ -452,7 +454,7 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
         let Some(d) = stores.iter().filter(|(_, c)| *c == comp).map(|(p, _)| dist(*p, at)).filter(|d| *d <= wm.scavenge_radius_m).min_by(f64::total_cmp) else {
             continue;
         };
-        if carrier.pays(BioFood::Meat, g.carrion.min(wm.meat_load), 2.0 * d, wm.butcher_s, f.knobs.trip_margin) {
+        if carrier.pays(BioFood::Meat, g.carrion.min(f.knobs.carry_load(carrier.body)), 2.0 * d, wm.butcher_s, f.knobs.trip_margin) {
             new.push(g.site);
         }
     }

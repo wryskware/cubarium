@@ -96,7 +96,8 @@ fn a_hunted_grazer_is_struck_down_butchered_and_stored() {
     wm.strike.windup_s = 0.1;
     wm.strike.recovery_s = 0.2;
     wm.butcher_s = 0.2;
-    wm.meat_load = 1e6;
+    // A load of a thousand bodies: more than a carcass, less than the store (the hunt gate).
+    config.settlement.gather.carry_body_fraction = 1e3;
     let mut sim = sim_of(flat_world(32, 12), config);
     let colonist = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 13, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {

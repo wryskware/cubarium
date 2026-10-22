@@ -10,7 +10,7 @@
 //! rules and hand-worked geometry (V = 0.25 m voxels), not from the code's current output.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_colony::{jobs, place_store, state, Blocked, Item, JobKind, Phase, Status};
+use cubarium_voxel_colony::{jobs, place_store, state, Blocked, JobKind, Phase, Status};
 use cubarium_voxel_fauna::{BodySpec, ComponentId, Fauna, FaunaConfig, Founder, Placed, RouteGraph};
 use cubarium_voxel_flora::{Flora, FloraConfig, PlantPlaced, PlantStage, Site, Species};
 use cubarium_voxel_sim::colony_start::{choose, spaced};
@@ -89,14 +89,24 @@ fn job_kind(sim: &Sim, colonist: u64) -> JobKind {
     cubarium_voxel_colony::colonist(sim.fauna(), colonist).expect("the colonist").1.kind
 }
 
-/// One load of `item` in item units (the store-room measure), from this config's own knobs.
-fn load_items(config: &FaunaConfig, item: Item) -> f64 {
-    let load = match item {
-        Item::Wood => config.settlement.wood_meat.wood_load,
-        Item::Meat => config.settlement.wood_meat.meat_load,
-        _ => unreachable!(),
-    };
-    load / item.unit(&config.settlement.units)
+/// One load of the fell's wood in the store-room measure (FOOD-STAPLE: a store's organic room is
+/// organic units, as the stump's loose wood lots are), from this config's own knobs.
+fn wood_load(config: &FaunaConfig) -> f64 {
+    config.settlement.wood_meat.wood_load
+}
+
+/// One meat load in the store-room measure: the colonist's carried load (FOOD-STAPLE-2, a share
+/// of its body), organic units.
+fn meat_load(sim: &Sim, colonist: u64) -> f64 {
+    let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
+    sim.fauna().config().settlement.carry_load(body)
+}
+
+/// Sets the colony's carried load (`carry_load`, a share of the carrier's body) so that
+/// `colonist`'s load is `load` organic units (FOOD-STAPLE-2: a butcher's cut is that load).
+fn set_meat_load(sim: &mut Sim, colonist: u64, load: f64) {
+    let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
+    sim.fauna_mut().config_mut().settlement.gather.carry_body_fraction = load / body;
 }
 
 fn stand(sim: &mut Sim, site: Site) -> u64 {
@@ -281,7 +291,7 @@ fn a_butcher_with_its_only_store_across_the_wall_waits_for_one_on_its_ground() {
 fn a_fell_needs_a_store_with_room_for_one_whole_load_on_its_ground() {
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.fell_s = 0.2;
-    let one = load_items(&config, Item::Wood);
+    let one = wood_load(&config);
     assert!(one > 0.0);
     let mut world = flat_world();
     walls(&mut world, &[12, 24]);
@@ -311,9 +321,10 @@ fn a_fell_needs_a_store_with_room_for_one_whole_load_on_its_ground() {
 #[test]
 fn a_hunt_with_only_a_full_store_on_the_hunters_ground_stays_open() {
     let config = FaunaConfig::default();
-    let one = load_items(&config, Item::Meat);
     let mut sim = sim_with(flat_world(), FloraConfig::default(), config);
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
+    let one = meat_load(&sim, colonist);
+    assert!(one > 0.0);
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 9, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
@@ -382,8 +393,8 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
     let pool = |sim: &Sim| sim.flora().view().ground_at(site).map_or((0.0, 0.0, 0.0), |g| (g.carrion, g.carrion_mineral, g.carrion_energy));
     let pool0 = pool(&sim);
     // A load well under the pool: the pool can't be spent by one cut.
-    sim.fauna_mut().config_mut().settlement.wood_meat.meat_load = pool0.0 / 5.0;
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
+    set_meat_load(&mut sim, colonist, pool0.0 / 5.0);
     place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store, reachable for now");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     let working = (0..600).any(|_| {

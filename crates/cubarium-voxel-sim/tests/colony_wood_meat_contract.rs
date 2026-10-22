@@ -276,7 +276,7 @@ fn the_colony_strike_knobs_change_nothing_without_a_hunt() {
 /// there; a hungry Veilhound (a carrion eater; colonists taken off its prey list here, so it
 /// only scavenges) eats from the pool while a colonist butchers it, wildlife first. With carrion decay off, every tick: the pool as it was =
 /// the meat the colony took + the carrion left + what the animals' mouths took. Each cut is at
-/// most `meat_load`. Both must have eaten, or it proves nothing.
+/// most one carried load (`carry_load`). Both must have eaten, or it proves nothing.
 #[test]
 fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     let mut flora = FloraConfig::default();
@@ -295,12 +295,12 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     let at_site = sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion);
     assert!(pool0 > 0.0 && (at_site - pool0).abs() < 1e-12, "the carcass pools on its face: {at_site} of {pool0}");
     let load = pool0 / 6.0;
-    sim.fauna_mut().config_mut().settlement.wood_meat.meat_load = load;
     let eaten = |sim: &Sim| sim.fauna().view().ledger.eaten_carrion_by_founder.iter().sum::<f64>();
     let eaten0 = eaten(&sim);
     let hound = place(&mut sim, Founder::Chorister, 12, 8, 0.0);
     drive(&mut sim, hound, Founder::Chorister);
     let colonist = sim.spawn_colonist(At::Face { x: 4, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
+    set_meat_load(&mut sim, colonist, load);
     let store = place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     for t in 0..1200 {
@@ -582,4 +582,11 @@ fn a_butcher_with_a_missing_or_spent_pool_closes_as_target_gone() {
         assert_eq!(butcher.status, Status::Done);
         assert_eq!(butcher.blocked, Some(Blocked::TargetGone));
     }
+}
+
+/// Sets the colony's carried load (`carry_load`, a share of the carrier's body) so that
+/// `colonist`'s load is `load` organic units (FOOD-STAPLE-2: a butcher's cut is that load).
+fn set_meat_load(sim: &mut Sim, colonist: u64, load: f64) {
+    let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
+    sim.fauna_mut().config_mut().settlement.gather.carry_body_fraction = load / body;
 }

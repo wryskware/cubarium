@@ -856,7 +856,7 @@ fn knob_rows() -> Vec<Row> {
         s("units.water", "m3 per item", pos, "COLONY P1 display: cubic metres in one water load"),
         s("gather.fruit_s_per_org", "s per org-unit", nonneg, "COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face"),
         s("gather.wood_s_per_org", "s per org-unit", nonneg, "COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered"),
-        s("gather.carry_body_fraction", "x body", pos, "COLONY P1 FOOD-STAPLE: a gatherer's load, organic units, as a share of its own body"),
+        s("gather.carry_body_fraction", "x body", pos, "COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body"),
         s("gather.wood_yield", "fraction", nonneg, "COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield)"),
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
     ]);
@@ -889,7 +889,6 @@ fn knob_rows() -> Vec<Row> {
         s("wood_meat.fell_s", "s", nonneg, "COLONY P1: work at the stump before a stand is felled"),
         s("wood_meat.wood_load", "org-units", pos, "COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this"),
         s("wood_meat.butcher_s", "s", nonneg, "COLONY P1: work at a carcass before each cut of meat"),
-        s("wood_meat.meat_load", "org-units", pos, "COLONY P1: carrion a colonist cuts off a site's pool and carries at most"),
         s("wood_meat.scavenge_radius_m", "m", nonneg, "COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never)"),
         s("wood_meat.scavenge_period_s", "s", pos, "COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores"),
         s("wood_meat.strike_ask_m", "m", pos, "COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike"),

@@ -88,10 +88,9 @@ pub struct WoodMeatConfig {
     /// Organic units of wood in one loose load a felled stand's wood is laid down in at the
     /// stump (the haul job carries each to a store).
     pub wood_load: f64,
-    /// Seconds of work at a carcass before each cut of meat.
+    /// Seconds of work at a carcass before each cut of meat. A cut is one carried load
+    /// (FOOD-STAPLE-2: [`crate::SettlementConfig::carry_load`], a share of the cutter's body).
     pub butcher_s: f64,
-    /// Organic units of meat (carrion off the site's pool) a colonist cuts and carries at most.
-    pub meat_load: f64,
     /// Metres from its prey within which a hunter faces it, closes straight and asks the act for
     /// a strike each tick (beyond it, it follows its route to the prey).
     pub strike_ask_m: f64,
@@ -122,7 +121,6 @@ impl Default for WoodMeatConfig {
             fell_s: 30.0,
             wood_load: 4.0,
             butcher_s: 10.0,
-            meat_load: 4.0,
             strike_ask_m: 1.5,
             chase_forward: 1.0,
             hunt_give_up_s: 300.0,
