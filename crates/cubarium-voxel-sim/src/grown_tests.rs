@@ -131,6 +131,26 @@ fn the_key_follows_content_seed_and_minute() {
     assert_ne!(grown::key(b"a", 1, 180), grown::key(b"a", 1, 120));
 }
 
+/// **The world regrows each day**: the same content, seed and minute on another day is another
+/// entry, and storing today's world removes the earlier day's (and only that key's).
+#[test]
+fn a_new_day_is_a_new_entry_and_replaces_the_old_day() {
+    let r = root("day");
+    let sim = grown(0);
+    let yesterday = Cache::on_day(&r, b"text", 1, 0, 100);
+    let today = Cache::on_day(&r, b"text", 1, 0, 101);
+    let other = Cache::on_day(&r, b"other", 1, 0, 100);
+    assert_ne!(yesterday.key(), today.key());
+    store(&yesterday, &sim, false);
+    store(&other, &sim, false);
+    assert!(matches!(today.lookup(&[]), Lookup::Missing), "another day's world is not today's");
+    store(&today, &sim, false);
+    loaded(&today);
+    assert!(!yesterday.path().exists(), "the earlier day's world is removed");
+    loaded(&other);
+    let _ = std::fs::remove_dir_all(&r);
+}
+
 /// **A worktree's config shares the main checkout's cache.**
 #[test]
 fn a_worktree_config_finds_the_main_checkout() {

@@ -82,9 +82,18 @@ pub fn default_root(config: &Path) -> Option<PathBuf> {
 }
 
 impl Cache {
-    /// The cache entry under `root` for this config file's content, seed and minute.
+    /// The cache entry under `root` for this config file's content, seed and minute, grown
+    /// today: the key ends `-day<N>` (UTC days since the epoch), so the world regrows from the
+    /// current code once a day and ecology changes reach the quicks within a day (code
+    /// changes don't change the key otherwise).
     pub fn new(root: impl Into<PathBuf>, config_text: &[u8], seed: u64, minute: u64) -> Cache {
-        Cache { root: root.into(), key: key(config_text, seed, minute), minute }
+        let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+        Cache::on_day(root, config_text, seed, minute, day)
+    }
+
+    /// [`Cache::new`] for a given day number.
+    pub fn on_day(root: impl Into<PathBuf>, config_text: &[u8], seed: u64, minute: u64, day: u64) -> Cache {
+        Cache { root: root.into(), key: format!("{}-day{day}", key(config_text, seed, minute)), minute }
     }
 
     pub fn key(&self) -> &str {
@@ -138,7 +147,10 @@ impl Cache {
         let placed = std::fs::rename(&tmp, &dir);
         let _ = std::fs::remove_dir_all(&stale);
         match placed {
-            Ok(()) => Ok(dir),
+            Ok(()) => {
+                self.prune_older_days();
+                Ok(dir)
+            }
             // Another quick's whole world got there first (a directory rename never
             // replaces a non-empty one): keep it.
             Err(_) if dir.join("minute").is_file() => {
@@ -148,6 +160,21 @@ impl Cache {
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
                 Err(format!("{} -> {}: {e}", tmp.display(), dir.display()))
+            }
+        }
+    }
+}
+
+impl Cache {
+    /// Remove this config, seed and minute's entries from other days (a newer world replaces
+    /// them; best effort).
+    fn prune_older_days(&self) {
+        let Some(stem) = self.key.rsplit_once("-day").map(|(stem, _)| format!("{stem}-day")) else { return };
+        let Ok(entries) = std::fs::read_dir(&self.root) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name != self.key && name.starts_with(&stem) {
+                let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
