@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
 //!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
-//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [out=DIR]
+//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [out=DIR] [grown_cache=DIR|off]
 //! ```
 //!
 //! The world is founded as a study founds it (`found`) and run as the display runs it
@@ -31,6 +31,16 @@
 //!   excess of the edit window over the control at the same offset) and the **40-tick
 //!   window's** total excess, with the cells and chunks each flush wrote.
 //!
+//! **The grown-world cache** (QUICK-CKPT, `cubarium_voxel_sim::grown`): `mode=quick` takes
+//! its world grown to `arrive_min` (sim minutes after founding, as `voxel_census` counts
+//! them) from `ROOT/<config content hash>-seed<seed>-m<arrive_min>/world`, shared with the
+//! census quicks (ROOT `grown_cache=DIR`, else `$CUB_GROWN_CACHE`, else the main checkout's
+//! `runs/checkpoints/grown`; `grown_cache=off` for none, and none with a `set=`). A miss or a
+//! refused entry founds, settles and grows the world here and saves it before the colonists
+//! come. The colonists arrive at the first dawn at or after `arrive_min` on the world's day
+//! clock (`grown::first_dawn_min`, an `arrival:` line); the colony window is `minutes` from
+//! that arrival either way.
+//!
 //! With `out=DIR` the lines also go to `DIR/report.txt` and `DIR/DONE` is written at the end.
 
 use std::io::Write as _;
@@ -42,6 +52,7 @@ use cubarium_voxel_colony::{blueprints, BuildingKind, ColonyState, Held, Request
 use cubarium_voxel_fauna::{Founder, TICK_HZ};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::found::{found, LayerConfig, Seeds};
+use cubarium_voxel_sim::grown;
 use cubarium_voxel_sim::params::{Layers, Params};
 use cubarium_voxel_sim::staged::Residuals;
 use cubarium_voxel_sim::{Sim, SimConfig};
@@ -76,25 +87,67 @@ fn main() -> Result<(), String> {
     }
     let mut out = Out { file: dir.as_ref().map(|d| std::fs::File::create(d.join("report.txt"))).transpose().map_err(|e| e.to_string())? };
     let t0 = Instant::now();
-    let f = found(&p.world, &LayerConfig::new(&p, p.world.voxel_m), p.fauna.founder_counts(), Seeds::from(seed), false);
-    let mut sim = Sim::ambient(f.world, f.flora, f.fauna, SimConfig::with_threads(threads));
-    let settle = (num("settle_s=", 20.0)? * f64::from(TICK_HZ)) as u64;
-    for _ in 0..settle {
-        sim.step();
+    let mode = get("mode=").unwrap_or("quick");
+    let arrive_min = num("arrive_min=", 180.0)? as u64;
+    // QUICK-CKPT: the grown world from the cache (module doc), or none and why.
+    let cache = match (mode, get("grown_cache=")) {
+        ("quick", Some("off")) => Err("grown_cache=off".to_string()),
+        ("quick", _) if args.iter().any(|a| a.starts_with("set=")) => Err("set= shapes the world".to_string()),
+        ("quick", dir) => dir
+            .map(std::path::PathBuf::from)
+            .or_else(|| grown::default_root(std::path::Path::new(file)))
+            .ok_or_else(|| format!("{file} is in no repository; give grown_cache=DIR"))
+            .and_then(|root| Ok(grown::Cache::new(root, &std::fs::read(file).map_err(|e| format!("{file}: {e}"))?, seed, arrive_min))),
+        _ => Err(format!("mode={mode}")),
+    };
+    let mut grow: Option<(grown::Cache, Option<String>)> = None;
+    let mut loaded = None;
+    match cache {
+        Err(why) => println!("grown world: cache off ({why})"),
+        Ok(cache) => match cache.lookup(&[]) {
+            grown::Lookup::Loaded(s) => {
+                println!("grown world: loaded {} (minute {})", cache.path().display(), s.minute);
+                loaded = Some(Sim::ambient(s.world, s.flora, s.fauna, SimConfig::with_threads(threads)));
+            }
+            grown::Lookup::Missing => {
+                println!("grown world: none at {}; growing it to minute {arrive_min}", cache.path().display());
+                grow = Some((cache, None));
+            }
+            grown::Lookup::Refused(why) => {
+                println!("grown world: refused ({why}); regrowing to minute {arrive_min}");
+                grow = Some((cache, Some(why)));
+            }
+        },
     }
+    let grown_already = loaded.is_some();
+    // The founding's tick: the minutes to `arrive_min` count from here, as the census counts them.
+    let (mut sim, founded_tick) = match loaded {
+        Some(sim) => (sim, None),
+        None => {
+            let f = found(&p.world, &LayerConfig::new(&p, p.world.voxel_m), p.fauna.founder_counts(), Seeds::from(seed), false);
+            let mut sim = Sim::ambient(f.world, f.flora, f.fauna, SimConfig::with_threads(threads));
+            let founded = sim.world().tick();
+            let settle = (num("settle_s=", 20.0)? * f64::from(TICK_HZ)) as u64;
+            for _ in 0..settle {
+                sim.step();
+            }
+            (sim, Some(founded))
+        }
+    };
     let c = sim.world().config().clone();
     out.line(&format!(
-        "== {file} seed {seed}: {}x{}x{} at {} m; founded and settled in {:.1} s; {threads} threads; {} plants, {} animals",
+        "== {file} seed {seed}: {}x{}x{} at {} m; {} in {:.1} s; {threads} threads; {} plants, {} animals",
         c.width,
         c.height,
         c.depth,
         c.voxel_m,
+        if grown_already { "loaded grown" } else { "founded and settled" },
         t0.elapsed().as_secs_f64(),
         sim.flora().view().stands.len(),
         sim.fauna().view().animals.len()
     ));
-    let r = match get("mode=").unwrap_or("quick") {
-        "quick" => quick(&mut sim, &mut out, num("arrive_min=", 180.0)? as u64, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
+    let r = match mode {
+        "quick" => quick(&mut sim, &mut out, founded_tick, grow, arrive_min, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32),
         "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
         m => Err(format!("no mode {m}")),
     };
@@ -233,16 +286,48 @@ struct Flushes {
     max_ms: f64,
 }
 
-fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists: u32) -> Result<(), String> {
+/// `founded_tick`: the founding's world tick when this run grows the world itself (`None`
+/// when it came grown from the cache); `grow`: the cache to save it into once grown, and
+/// whether the entry there was refused.
+fn quick(
+    sim: &mut Sim,
+    out: &mut Out,
+    founded_tick: Option<u64>,
+    grow: Option<(grown::Cache, Option<String>)>,
+    arrive_min: u64,
+    minutes: u64,
+    colonists: u32,
+) -> Result<(), String> {
     let per_min = 60 * u64::from(TICK_HZ);
-    // The terrarium grows the world first (one line an hour, so a long grow shows progress).
-    while sim.world().tick() < arrive_min * per_min {
-        sim.step();
-        let t = sim.world().tick();
-        if t.is_multiple_of(60 * per_min) {
-            out.line(&format!("colony_dig_build: growing: minute {} of {arrive_min}; {} animals", t / per_min, sim.fauna().view().animals.len()));
+    // The terrarium grows the world first, `arrive_min` minutes from its founding (one line an
+    // hour, so a long grow shows progress).
+    if let Some(t0) = founded_tick {
+        while sim.world().tick() - t0 < arrive_min * per_min {
+            sim.step();
+            let t = sim.world().tick() - t0;
+            if t.is_multiple_of(60 * per_min) {
+                out.line(&format!("colony_dig_build: growing: minute {} of {arrive_min}; {} animals", t / per_min, sim.fauna().view().animals.len()));
+            }
+        }
+        if let Some((cache, refused)) = &grow {
+            let (w, fl, fa) = sim.layers();
+            match cache.store(w, fl, fa, refused.is_some()) {
+                Ok(path) => match refused {
+                    None => out.line(&format!("grown world: grew and saved {}", path.display())),
+                    Some(why) => out.line(&format!("grown world: refused ({why}), regrew; saved {}", path.display())),
+                },
+                Err(e) => out.line(&format!("grown world: could not save it ({e}); the run goes on")),
+            }
         }
     }
+    // QUICK-CKPT: the colonists arrive at the first dawn at or after `arrive_min` (a quick at
+    // minute 180 arrived at night and slept its window); the sim steps there first.
+    let arrive = grown::first_dawn_min(sim.world(), arrive_min, arrive_min);
+    out.line(&format!("colony_dig_build: arrival: the first dawn at or after minute {arrive_min} is minute {arrive} (+{} min)", arrive - arrive_min));
+    for _ in 0..(arrive - arrive_min) * per_min {
+        sim.step();
+    }
+    let arrived = sim.world().tick();
     let walk = Walk::of(sim);
     let bank = find_bank(sim, 400, &walk).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
     let v = sim.world().config().voxel_m;
@@ -290,7 +375,7 @@ fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists:
         }
     }
     out.line(&format!(
-        "colony_dig_build: start minute {arrive_min}: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
+        "colony_dig_build: start minute {arrive}: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
         bank.x0,
         bank.z0,
         bank.floor,
@@ -302,7 +387,7 @@ fn quick(sim: &mut Sim, out: &mut Out, arrive_min: u64, minutes: u64, colonists:
     let mut building: Option<u64> = None;
     let mut fl = Flushes::default();
     let mut verdict_dig_done = None;
-    let end = (arrive_min + minutes) * per_min;
+    let end = arrived + minutes * per_min;
     while sim.world().tick() < end {
         let t = Instant::now();
         sim.step();
