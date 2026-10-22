@@ -33,6 +33,19 @@
 //! `colonists=FILE.toml` [`colonists_out=FILE`] (COLONIST-BODY, `examples/support/colonists.rs`)
 //! places colonists with the god tool near the lake at the spec's minute and writes one row
 //! per colonist per minute (alive, energy, what it ate, sleep, flights) and a summary.
+//! **The grown-world cache** (QUICK-CKPT, `cubarium_voxel_sim::grown`): a `config=` run with
+//! `colonists=` whose `at_min` is inside the run takes its grown world from
+//! `ROOT/<config content hash>-seed<seed>-m<at_min>/world` (ROOT `grown_cache=DIR`, else
+//! `$CUB_GROWN_CACHE`, else the main checkout's `runs/checkpoints/grown`; `grown_cache=off`
+//! for none). A hit loads it and starts at `at_min`, running the colonists' minute hooks
+//! before its first row as the grown run does at that minute, and ends at the same minute
+//! (`HOURS` counts from founding either way); a miss or a refused entry founds and grows in-process and saves the
+//! world at `at_min`, before the colonists come. Only on the quicks' own arguments: any
+//! argument that shapes the world or the run beyond them turns it off, said on stderr.
+//! **Dawn arrival** (QUICK-CKPT): with `colony_quick=` and `colonists=`, the colonists arrive
+//! at the first dawn at or after `at_min` on the world's day clock
+//! (`cubarium_voxel_sim::grown::first_dawn_min`; an `arrival:` line on stderr), and the run
+//! is lengthened by the wait, so the window after arrival keeps its length.
 //! `colony=FILE.toml` runs the P1 scripted colony manager (spawn, blueprints, grants, greedy
 //! designations); its `settlement_*` columns join the main census CSV. See
 //! `support/colony_manager.rs` for the spec and tally-window semantics.
@@ -217,7 +230,44 @@ const FIELD_PATCH_COVER_MIN: f64 = 0.5;
 const FOUNDING_ONLY: &[&str] = &[
     "preset=", "config=", "seed=", "generated", "closed", "nofauna", "set=", "eggbank=", "introduce=", "world=",
     "gap=", "night=", "still", "save=", "save_min=", "params=", "genome=", "gene=", "expand=", "edit=",
+    "grown_cache=",
 ];
+
+/// The arguments the grown-world cache allows besides `HOURS`: the colony quicks' own. Any
+/// other may shape the world or the run before the colonists come, so it turns the cache off.
+const GROWN_CACHE_ARGS: &[&str] = &[
+    "config=", "seed=", "threads=", "colonists=", "colonists_out=", "colony_quick=", "run=", "check_min=",
+    "segment_min=", "keep=", "grown_cache=", "vitals=", "stuck_window_min=", "stuck_body_lengths=",
+    "starving_fullness=", "heuristic",
+];
+
+/// The grown-world cache for this run (QUICK-CKPT, module doc), or why there is none.
+fn grown_cache(args: &[String], seed: u64, hours: f64) -> Result<cubarium_voxel_sim::grown::Cache, String> {
+    let arg = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+    if arg("grown_cache=") == Some("off") {
+        return Err("grown_cache=off".into());
+    }
+    let config = arg("config=").ok_or("no config=")?;
+    let spec = arg("colonists=").ok_or("no colonists=")?;
+    if let Some(other) = args.iter().skip(2).find(|a| !GROWN_CACHE_ARGS.iter().any(|k| a.starts_with(k))) {
+        return Err(format!("{other} shapes the run"));
+    }
+    let at_min = std::fs::read_to_string(spec)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("at_min").and_then(toml::Value::as_integer))
+        .ok_or_else(|| format!("{spec}: no at_min"))? as u64;
+    if at_min == 0 || hours * 60.0 <= at_min as f64 {
+        return Err(format!("the colonists come at minute {at_min}, nothing to grow before a run of {hours} h"));
+    }
+    let text = std::fs::read(config).map_err(|e| format!("{config}: {e}"))?;
+    let root = match arg("grown_cache=") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => cubarium_voxel_sim::grown::default_root(std::path::Path::new(config))
+            .ok_or_else(|| format!("{config} is in no repository; give grown_cache=DIR"))?,
+    };
+    Ok(cubarium_voxel_sim::grown::Cache::new(root, &text, seed, at_min))
+}
 
 fn main() {
     let raw: Vec<String> = std::env::args().collect();
@@ -273,7 +323,10 @@ fn main() {
         cubarium::voxel::chiplet::split_overlap_pools(b)
             .expect("pin=B needs more than B physical cores");
     }
-    let timing = Timing {
+    let mut timing = Timing {
+        grown_store: None,
+        grown_start: false,
+        arrive_at_dawn: args.iter().any(|a| a.starts_with("colony_quick=")) && args.iter().any(|a| a.starts_with("colonists=")),
         drift,
         vitals: args.iter().find_map(|a| a.strip_prefix("vitals=")).map(|dir| {
             let number = |name: &str, default: f64| {
@@ -425,6 +478,40 @@ fn main() {
         );
         run(&mut sim, hours, minute0, save.as_ref(), &timing, stage, &summary_start);
         return;
+    }
+    // QUICK-CKPT: the grown world from the cache, or grow it here and save it at its minute.
+    match grown_cache(&args, seed_base, hours) {
+        Err(why) if args.iter().any(|a| a.starts_with("colonists=")) => eprintln!("grown world: cache off ({why})"),
+        Err(_) => {}
+        Ok(cache) => {
+            let driven_by_policy = cubarium::voxel::policy_founders(&policies);
+            match cache.lookup(&driven_by_policy) {
+                cubarium_voxel_sim::grown::Lookup::Loaded(saved) => {
+                    eprintln!("grown world: loaded {} (minute {})", cache.path().display(), saved.minute);
+                    let summary_start = SummaryStart {
+                        fauna: *saved.fauna.view().ledger,
+                        flora: saved.flora.view().ledger.clone(),
+                        loaded: true,
+                    };
+                    let (world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
+                    install_founders_with(&mut fauna, &policies).expect("the explicit founder policies validate");
+                    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
+                    timing.segment_kind = SegmentKind::Load;
+                    timing.grown_start = true;
+                    let rest = hours - minute as f64 / 60.0;
+                    run(&mut sim, rest, minute, save.as_ref(), &timing, stage, &summary_start);
+                    return;
+                }
+                cubarium_voxel_sim::grown::Lookup::Missing => {
+                    eprintln!("grown world: none at {}; growing it to minute {}", cache.path().display(), cache.minute());
+                    timing.grown_store = Some((cache, None));
+                }
+                cubarium_voxel_sim::grown::Lookup::Refused(why) => {
+                    eprintln!("grown world: refused ({why}); regrowing to minute {}", cache.minute());
+                    timing.grown_store = Some((cache, Some(why)));
+                }
+            }
+        }
     }
     let nofauna = args.iter().any(|a| a == "nofauna");
     // `eggbank=off`: the predation control arm, the same world with no egg bank.
@@ -671,6 +758,16 @@ struct Timing {
     /// `colonists=FILE.toml` [`colonists_out=FILE`]: COLONIST-BODY's probe
     /// (`support/colonists.rs`): colonists placed near the lake at a minute and followed.
     colonist_args: Vec<String>,
+    /// QUICK-CKPT: the grown-world cache this growing run saves into at its minute (before
+    /// the colonists come), and whether the entry there was refused (replace it).
+    grown_store: Option<(cubarium_voxel_sim::grown::Cache, Option<String>)>,
+    /// QUICK-CKPT: this run starts on a grown world from the cache: the colonists' minute
+    /// hooks run at the start minute, before its first row, as the grown run's do.
+    grown_start: bool,
+    /// QUICK-CKPT: a colony quick's (`colony_quick=` with `colonists=`) colonists arrive at the
+    /// first dawn at or after the spec's `at_min`, and the run is lengthened by the wait so
+    /// the colony window after arrival keeps its length.
+    arrive_at_dawn: bool,
 }
 
 /// How a process's run began, for the vitals readouts (doc comment, `vitals=`).
@@ -929,6 +1026,26 @@ fn run(
     // Include minute-zero colony events in the staged liveness baseline.
     let mut colony_run = colony_manager::Driver::from_args(&timing.colonist_args, sim, minute0, timing.segment_kind != SegmentKind::Found);
     let mut total_ticks = (hours * 3600.0 * f64::from(TICK_HZ)) as u64;
+    // QUICK-CKPT: a quick's colonists arrive at the first dawn at or after `at_min`; the run
+    // waits for it and keeps its window after arrival (a resumed one keeps its own end).
+    let dawn = if timing.arrive_at_dawn {
+        timing
+            .colonist_args
+            .iter()
+            .find_map(|a| a.strip_prefix("colonists="))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("at_min").and_then(toml::Value::as_integer))
+            .map(|at| {
+                let at = at as u64;
+                let dawn = cubarium_voxel_sim::grown::first_dawn_min(sim.world(), minute0, at);
+                eprintln!("arrival: the first dawn at or after minute {at} is minute {dawn} (+{} min)", dawn - at);
+                total_ticks += (dawn - at) * TICKS_PER_MIN;
+                dawn
+            })
+    } else {
+        None
+    };
     // A staged run (`run=DIR`): checkpoints, `STOP`, the liveness check; a resumed one
     // keeps its own end.
     let mut runner = stage.map(|(cfg, args)| {
@@ -955,9 +1072,6 @@ fn run(
         reach_report(&reach, "reach", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &file);
     }
     print_header();
-    // Every run's first row is its start: a founding's minute 0, or the load minute of a
-    // loaded or resumed one, before any tick.
-    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
     let mut harvester = harvest::Harvester::from_args(&timing.harvest_args, minute0, timing.segment_kind == SegmentKind::Resume);
     if let Some(h) = harvester.as_mut()
         && timing.segment_kind != SegmentKind::Resume
@@ -965,13 +1079,32 @@ fn run(
         h.start(sim, minute0);
     }
     let mut colonists = colonists::Colonists::from_args(&timing.colonist_args, minute0, timing.segment_kind == SegmentKind::Resume);
+    if let (Some(c), Some(dawn)) = (colonists.as_mut(), dawn) {
+        c.arrive_at(dawn);
+    }
     // J-GATHER's quick (`colony_quick=gather`).
     let mut gather_quick = gather_quick::Quick::from_args(&timing.colonist_args);
     // J-WOOD-MEAT's quick (`colony_quick=wood_meat`).
     let mut wood_meat_quick = wood_meat_quick::Quick::from_args(&timing.colonist_args);
-    if let Some(c) = colonists.as_mut() {
+    if timing.grown_start {
+        // QUICK-CKPT: a grown world from the cache. The grown run places the colonists in its
+        // minute hook at `at_min`, before that minute's row; this run's start minute is that
+        // minute, so the same hooks run here, before its first row.
+        if let Some(c) = colonists.as_mut() {
+            c.minute(sim, minute0);
+        }
+        if let Some(q) = gather_quick.as_mut() {
+            q.minute(sim, minute0);
+        }
+        if let Some(q) = wood_meat_quick.as_mut() {
+            q.minute(sim, minute0);
+        }
+    } else if let Some(c) = colonists.as_mut() {
         c.adopt(sim, minute0);
     }
+    // Every run's first row is its start: a founding's minute 0, or the load minute of a
+    // loaded or resumed one, before any tick.
+    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -1054,6 +1187,19 @@ fn run(
                 let start = std::time::Instant::now();
                 v.minute(sim, minute as f64).expect("write vitals minute");
                 vitals_time += start.elapsed();
+            }
+            // QUICK-CKPT: the grown world into the cache at its minute, before the colonists.
+            if let Some((cache, refused)) = &timing.grown_store
+                && minute == cache.minute()
+            {
+                let (w, fl, fa) = sim.layers();
+                match cache.store(w, fl, fa, refused.is_some()) {
+                    Ok(path) => match refused {
+                        None => eprintln!("grown world: grew and saved {}", path.display()),
+                        Some(why) => eprintln!("grown world: refused ({why}), regrew; saved {}", path.display()),
+                    },
+                    Err(e) => eprintln!("grown world: could not save it ({e}); the run goes on"),
+                }
             }
             // HARVEST-PROBE: this minute's takes, before its row reads the world.
             if let Some(h) = harvester.as_mut() {
