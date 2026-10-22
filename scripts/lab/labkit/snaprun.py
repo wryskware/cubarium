@@ -6,8 +6,13 @@
 
 Builds never run in a live, shared checkout. The snapshot is a detached git worktree at
 SHA under --trees (or an extracted `git archive` on a host without the repo). Its target/
-is seeded once from the newest candidate profile dir with `cp -a --reflink=always`; when
-reflink fails it builds cold, never a full copy. Nothing goes under /tmp (tmpfs).
+is seeded once from the newest candidate profile dir: when that candidate's target is a btrfs
+subvolume, target/ becomes a writable snapshot of it (one metadata operation); otherwise
+target/ is a new subvolume (a plain directory off btrfs) and the profile is copied in with
+`cp -a --reflink=always`; when reflink fails it builds cold, never a full copy. The seed runs
+once per tree under the tree's lock, into a temporary name renamed into place (seed()). labd's janitor
+deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
+under /tmp (tmpfs).
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
 """
 
@@ -40,6 +45,95 @@ def on_tmpfs(path):
             if len(parts[1]) >= len(best):
                 best, kind = parts[1], parts[2]
     return kind in ("tmpfs", "ramfs") or path.startswith("/tmp/")
+
+
+def fs_type(path):
+    """The filesystem type of the mount holding `path` (longest /proc/mounts prefix)."""
+    path = str(Path(path).absolute())
+    best, kind, options = "", "", ""
+    for line in Path("/proc/mounts").read_text().splitlines():
+        parts = line.split()
+        if path == parts[1] or path.startswith(parts[1].rstrip("/") + "/"):
+            if len(parts[1]) >= len(best):
+                best, kind, options = parts[1], parts[2], parts[3]
+    return kind, options
+
+
+def is_subvolume(path):
+    """True when `path` is the root of a btrfs subvolume (inode 256 on btrfs)."""
+    path = Path(path)
+    try:
+        return (path.is_dir() and not path.is_symlink() and path.stat().st_ino == 256
+                and fs_type(path.resolve())[0] == "btrfs")
+    except OSError:
+        return False
+
+
+def subvolume_rm_allowed(path):
+    """True when this user may `btrfs subvolume delete` under `path`: root, or a mount with
+    user_subvol_rm_allowed. LABD_SUBVOL_RM=delete|rm forces the answer (tests)."""
+    forced = os.environ.get("LABD_SUBVOL_RM", "auto")
+    if forced in ("delete", "rm"):
+        return forced == "delete"
+    return os.geteuid() == 0 or "user_subvol_rm_allowed" in fs_type(Path(path).resolve())[1].split(",")
+
+
+def make_target(path):
+    """Create an empty target directory: a btrfs subvolume where possible, else a directory."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if fs_type(path.parent.resolve())[0] == "btrfs":
+        done = subprocess.run(["btrfs", "subvolume", "create", str(path)], capture_output=True,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return "subvolume"
+    path.mkdir(parents=True, exist_ok=True)
+    return "directory"
+
+
+def snapshot_target(source, target):
+    """Make `target` a writable snapshot of the subvolume `source`. True on success."""
+    if not is_subvolume(source) or os.path.lexists(target):
+        return False
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["btrfs", "subvolume", "snapshot", str(source), str(target)], capture_output=True,
+                          stdin=subprocess.DEVNULL)
+    return done.returncode == 0
+
+
+def io_full_avg60(path="/proc/pressure/io"):
+    """The "full" avg60 percent of IO pressure (0.0 when PSI is unavailable)."""
+    try:
+        for line in Path(os.environ.get("LABD_PSI_IO", path)).read_text().splitlines():
+            if line.startswith("full "):
+                return float(line.split("avg60=")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        pass
+    return 0.0
+
+
+def delete_tree(tree, log=None):
+    """Delete a snapshot tree. Its target/ subvolume goes by `btrfs subvolume delete`, which
+    returns at once while the btrfs cleaner frees the space in the background; the rest (the
+    source checkout) is left for the caller's rm. Returns (subvolume deleted, rm argv): the
+    caller runs the argv (rm -rf at the lowest best-effort IO priority) detached. Without user_subvol_rm_allowed
+    the delete falls back to that rm for the whole tree, and says so in `log`."""
+    tree = Path(tree)
+    target = tree / "target"
+    deleted = False
+    if is_subvolume(target):
+        if subvolume_rm_allowed(target):
+            done = subprocess.run(["btrfs", "subvolume", "delete", str(target)], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=120)
+            deleted = done.returncode == 0
+            if not deleted and log:
+                log(f"btrfs subvolume delete {target} failed ({done.stderr.strip()[-200:]}); rm -rf instead")
+        elif log:
+            log(f"WARNING: {target} is a subvolume but its mount lacks user_subvol_rm_allowed; "
+                "rm -rf at low IO priority instead (slow, as much IO as a full delete)")
+    # Best-effort at the lowest level, not idle (-c 3): /build's BFQ can starve idle-class IO, and an
+    # idle-class rm holding a btrfs transaction commit stalls every writer behind it.
+    return deleted, ["ionice", "-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", str(tree)]
 
 
 def git(tree, *args):
@@ -125,30 +219,114 @@ def align_mtimes(tree, source):
     return identical, stamped
 
 
-def seed(args, tree, log):
-    target = tree / "target"
-    if (target / args.profile).exists():
-        return f"reused {target}"
+def tree_lock(trees, name, mode=fcntl.LOCK_EX):
+    """Open and flock <trees>/<name>.lock (the janitor takes the same lock before pruning <name>).
+    Returns the open file (closing it releases the lock), or None when a non-blocking lock is held."""
+    stream = open(Path(trees) / f"{name}.lock", "a")
+    try:
+        fcntl.flock(stream, mode)
+    except BlockingIOError:
+        stream.close()
+        return None
+    return stream
+
+
+def seed_candidates(args, tree):
+    """Profile dirs to seed from, newest first: the --seed targets, then other snapshot trees. Never a
+    tree being made (.partial) or being deleted (.trash-*): a pruned tree vanishes under the copy
+    (1022-011516-lifespan-tests-check-ws-0b3f seeded from a .trash-* tree and lost its target)."""
     candidates = [Path(s).expanduser() / args.profile for s in args.seed]
-    candidates += [t / "target" / args.profile for t in Path(args.trees).glob("*") if t != tree and t.is_dir()]
-    candidates = [c for c in candidates if c.is_dir() and not on_tmpfs(c)]
-    if not candidates:
-        return "cold: no seed target"
-    source = max(candidates, key=lambda c: c.stat().st_mtime)
-    (target / args.profile).parent.mkdir(parents=True, exist_ok=True)
+    candidates += [t / "target" / args.profile for t in Path(args.trees).glob("*")
+                   if t != tree and t.is_dir() and not t.name.startswith(".") and not t.name.endswith(".partial")]
+    found = []
+    for c in candidates:
+        try:
+            if c.is_dir() and not on_tmpfs(c):
+                found.append((c.stat().st_mtime, c))
+        except OSError:
+            continue
+    return [c for _, c in sorted(found, key=lambda pair: pair[0], reverse=True)]
+
+
+def seed(args, tree, log):
+    """Seed tree/target/<profile> once. The caller holds the tree's lock (tree_lock), so one seed per
+    tree runs at a time; every seed is built under a temporary name and renamed into place, so a
+    seed that fails removes only its own temporary copy and never a target another job uses. When
+    no seed works, the profile dir is still created (claimed) under the lock: the next job at this
+    commit then finds it and builds into it rather than copying over a running cold build."""
+    target = tree / "target"
+    profile_dir = target / args.profile
+    if profile_dir.exists():
+        return f"reused {target}"
     started = time.monotonic()
-    done = subprocess.run(["cp", "-a", "--reflink=always", str(source), str(target / args.profile)],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    if done.returncode:
-        shutil.rmtree(target / args.profile, ignore_errors=True)
-        log.write(f"reflink seed from {source} failed ({done.stderr.strip()[-200:]}); building cold\n")
-        return f"cold: reflink from {source} failed"
+    tag = f"seed-{os.getpid()}-{time.monotonic_ns()}"
+    how = None
+    for source in seed_candidates(args, tree):
+        origin_tree = source.parent.parent
+        # A candidate snapshot tree is held with a shared lock while it is read: the janitor
+        # (exclusive, non-blocking) then skips it. A held candidate is passed over.
+        guard = None
+        if origin_tree.parent == Path(args.trees):
+            guard = tree_lock(args.trees, origin_tree.name, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if guard is None:
+                continue
+        try:
+            source_target = source.parent.resolve()
+            if not target.exists() and is_subvolume(source_target):
+                temporary = tree / f".target.{tag}"
+                if snapshot_target(source_target, temporary):
+                    # The snapshot carries the source's .wrysk-tree marker; rustc-gentle would
+                    # refuse to build this tree into a target that names another tree.
+                    if (temporary / ".wrysk-tree").exists():
+                        (temporary / ".wrysk-tree").write_text(f"{tree}\n")
+                    (temporary / args.profile).mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.rename(temporary, target)
+                    except OSError:
+                        delete_tree_target(temporary)
+                    else:
+                        how = f"snapshot of {source_target}"
+                        break
+            if not target.exists():
+                make_target(target)
+            temporary = target / f".{args.profile}.{tag}"
+            done = subprocess.run(["cp", "-a", "--reflink=always", str(source), str(temporary)],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            if done.returncode == 0:
+                try:
+                    os.rename(temporary, profile_dir)
+                except OSError:
+                    shutil.rmtree(temporary, ignore_errors=True)
+                    return f"reused {target} (appeared during the seed)"
+                how = f"reflink copy of {source}"
+                break
+            shutil.rmtree(temporary, ignore_errors=True)
+            log.write(f"reflink seed from {source} failed ({done.stderr.strip()[-200:]})\n")
+        finally:
+            if guard:
+                guard.close()
+    if how is None:
+        if not target.exists():
+            make_target(target)
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        log.write("no usable seed; building cold\n")
+        return "cold: no usable seed target"
     # The seed's source tree is the directory holding its target/; without one (a bare target
     # dir), every source file is stamped now and only non-path dependencies stay fresh.
     origin = source.parent.parent if source.parent.name == "target" else None
     identical, stamped = align_mtimes(tree, origin)
     note = f"; mtimes: {identical} files as in {origin}, {stamped} stamped now"
-    return f"seeded from {source} in {time.monotonic() - started:.1f}s{note}"
+    return f"seeded: {how} in {time.monotonic() - started:.1f}s{note}"
+
+
+def delete_tree_target(path):
+    """Remove a target this process just created: a subvolume by `btrfs subvolume delete` when
+    allowed, else rm."""
+    if is_subvolume(path) and subvolume_rm_allowed(path):
+        if subprocess.run(["btrfs", "subvolume", "delete", str(path)], capture_output=True,
+                          stdin=subprocess.DEVNULL).returncode == 0:
+            return
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def main():
@@ -173,8 +351,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     tree = trees / args.commit[:16]
     log = sys.stderr
-    with open(trees / f"{args.commit[:16]}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with tree_lock(trees, args.commit[:16]):
         snapshot(args, tree)
         seeded = seed(args, tree, log)
     log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
