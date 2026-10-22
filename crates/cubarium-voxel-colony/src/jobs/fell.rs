@@ -70,7 +70,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 return;
             }
             let goal = Goal { key: GoalKey::Site(site), at: crate::jobs::butcher::site_at(site, f.voxel_m), reach_m: reach };
-            match f.travel(body, &goal, reach) {
+            match crate::jobs::arrive(f, body, &goal, reach, crate::jobs::Spot::Point(goal.at)) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     let mut next = job.at(Phase::Work, f.tick);

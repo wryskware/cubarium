@@ -16,7 +16,7 @@
 //! - [`ledger`]: the colony's books, for the staged audit;
 //! - [`ops`]: requests, ops, receipts and the terrain queue (the transaction rule);
 //! - [`commit`]: the Commit phase's dispatcher and the terrain flush;
-//! - [`codec`]: the save (`COLONY_SCHEMA` 3), validated before any write;
+//! - [`codec`]: the save (`COLONY_SCHEMA` 4), validated before any write;
 //! - [`designate`], [`assign`], [`route`], [`needs`], [`buildings`]: designations and blocked
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
@@ -75,7 +75,9 @@ pub const SAVE_NAME: &str = "colony";
 /// 2: colony P1 CONTRACT — stocks with one owner each, ops, receipts, designations, buildings,
 /// the terrain queue and the ledger (schema-1 saves are refused).
 /// 3: continuous blocked duration, no-reachable-store reason, modulo flush clock.
-pub const COLONY_SCHEMA: u32 = 3;
+/// 4: TRAVEL-ARRIVE — the travel watchdog's record on the job, the `no_progress` reason, the
+/// shunned work.
+pub const COLONY_SCHEMA: u32 = 4;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;
@@ -172,6 +174,10 @@ pub struct ColonyState {
     pub ledger: ColonyLedger,
     /// Implicit haul diagnostics, refreshed by assignment.
     pub haul_blocked: std::collections::BTreeMap<StockId, designate::Blocked>,
+    /// **Shunned work** (TRAVEL-ARRIVE): `(colonist, claim target)` → the tick before which the
+    /// assignment pass does not hand that colonist that target again (its travel was dropped for
+    /// no progress).
+    pub shunned: std::collections::BTreeMap<(u64, Target), u64>,
 }
 
 impl ColonyState {

@@ -89,7 +89,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 out.push(Out::Claim(Target::Item(id)));
             }
             let goal = Goal { key: GoalKey::Item(id), at: item.at, reach_m: reach };
-            match f.travel(body, &goal, reach) {
+            match super::arrive(f, body, &goal, reach, super::Spot::Point(goal.at)) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     out.push(Out::PickUp(id));
@@ -120,7 +120,11 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 return;
             };
             let arrive = if matches!(dest, Dest::Dump(_)) { super::ARRIVE_VOXELS * f.voxel_m } else { reach };
-            match f.travel(body, &goal, arrive) {
+            let spot = match dest {
+                Dest::Dump(c) | Dest::Blueprint { cell: c, .. } => super::Spot::Fill(c),
+                _ => super::Spot::Point(goal.at),
+            };
+            match super::arrive(f, body, &goal, arrive, spot) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     if matches!(dest, Dest::Dump(_)) {

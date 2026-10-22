@@ -203,6 +203,18 @@ pub struct Job {
     pub blocked: Option<Blocked>,
     /// Start of the current uninterrupted block, independent of the phase clock.
     pub blocked_since: Option<u64>,
+    /// The travel watchdog's record of this phase's travel (TRAVEL-ARRIVE; the boundary's).
+    pub watch: Option<Watch>,
+}
+
+/// **The travel watchdog's record** (TRAVEL-ARRIVE): the travel phase it watches (the phase's
+/// start tick), the shortest route distance to the goal it has reached (route steps; `None`
+/// before one is measured) and the tick it last fell by `travel_progress_steps`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub phase_since: u64,
+    pub best: Option<u32>,
+    pub since: u64,
 }
 
 impl Job {
@@ -233,8 +245,66 @@ impl Job {
         self.since = tick;
         self.blocked = None;
         self.blocked_since = None;
+        self.watch = None;
         self
     }
+
+    /// Whether its phase is a travel the watchdog watches: the job's own walking phases, for
+    /// every kind but the hunt (its goal is a fleeing animal: its route distance need not fall).
+    pub fn travelling(&self) -> bool {
+        matches!(self.phase, Phase::Travel | Phase::Deliver | Phase::SeekingFood | Phase::TravelToRest)
+            && !matches!(self.kind, JobKind::Idle | JobKind::Hunt)
+            && self.yielded.is_none()
+    }
+}
+
+/// **Where a job's work step accepts its colonist** (TRAVEL-ARRIVE): the one arrival rule every
+/// job's travel shares ([`in_reach`], [`arrive`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Spot {
+    /// Within `reach_m` of a point (an item, a store, a stand's or carcass's site, a shelter):
+    /// what the commit's `in_reach` accepts (it takes 1.5 × that across).
+    Point([f64; 3]),
+    /// Within `reach_m` of a cell's bottom centre, not standing on it (a dig: `dig::work`).
+    Dig(Cell),
+    /// Within `reach_m` of a cell's bottom centre, clear of it by an arrival's slack (a dump, a
+    /// blueprint cell supplied or built: `dig::work_dump`, `build::work`).
+    Fill(Cell),
+}
+
+/// **Whether `body` may work `spot` where it stands**: within `reach_m` of the spot's point
+/// (horizontally, wrapped; twice it in height, as [`crate::route::within`]), standing on its
+/// lineage's walking graph (its own support face is the node under it), and for a cell the
+/// dig's or the fill's rule. A travel that comes this near has arrived: the exact standing face
+/// is only the route's goal. (DIG-CLOSE: held to half a voxel of that face, colonists bound for
+/// faces inside a dug bank overshot it, stepped off its ledges and circled the bank.)
+pub(crate) fn in_reach(f: &Frozen<'_>, body: &Animal, spot: Spot) -> bool {
+    let Some(founder) = body.founder else { return false };
+    let at = match spot {
+        Spot::Point(p) => p,
+        Spot::Dig(c) | Spot::Fill(c) => dig::cell_point(c, f.voxel_m),
+    };
+    if !crate::route::within(body, at, f.knobs.reach_m, f.ring_m) {
+        return false;
+    }
+    let on_graph = f.routes.epoch(founder).is_some_and(|e| crate::route::node_of(&e.graph, &f.world, f.config, body).is_some_and(|i| e.graph.faces[i] == body.site));
+    if !on_graph {
+        return false;
+    }
+    match spot {
+        Spot::Point(_) => true,
+        Spot::Dig(c) => [body.site.x, body.site.y, body.site.z] != c,
+        Spot::Fill(c) => {
+            let b = f.config.founder(founder).body_at(body.body);
+            !dig::overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius() + ARRIVE_VOXELS * f.voxel_m, b.height_m)
+        }
+    }
+}
+
+/// **One tick's travel toward `goal`, arrived once [`in_reach`] of `spot`** (or within
+/// `arrive_m` of the goal's point, the route's own arrival).
+pub(crate) fn arrive(f: &Frozen<'_>, body: &Animal, goal: &Goal, arrive_m: f64, spot: Spot) -> Travel {
+    if in_reach(f, body, spot) { Travel::Arrived } else { f.travel(body, goal, arrive_m) }
 }
 
 /// [`Job::walk_to`]'s arrival: this many voxels from the column's centre, horizontally (a probe's

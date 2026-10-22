@@ -144,6 +144,8 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     }
     let mut out = Assigned::default();
     state.haul_blocked.retain(|id, _| state.items.get(*id).is_some());
+    // TRAVEL-ARRIVE: a shun lasts until its tick.
+    state.shunned.retain(|_, until| *until > f.tick);
     routes.retain_hauls(&state.items);
     let idle: Vec<usize> = (0..seats.len()).filter(|&k| seats[k].job.kind == JobKind::Idle).collect();
     if idle.is_empty() {
@@ -240,7 +242,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         let mut cands = candidates(f, state, routes, &field, seat, w, d);
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
         for why in failures { note(state, why); }
-        cands.retain(|c| !busy.contains(&c.claim));
+        cands.retain(|c| !busy.contains(&c.claim) && !state.shunned.contains_key(&(seat.id, c.claim)));
         cands.sort_by_key(|c| c.id);
         let mut best: Option<(u32, u64, usize)> = None;
         let mut unreachable = 0;
@@ -275,6 +277,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             && let Some(des) = state.designations.get_mut(dg)
         {
             des.status = Status::Claimed(by);
+            // Taken again: the watchdog's mark is over (other reasons are their owners').
+            if des.blocked == Some(Blocked::NoProgress) {
+                des.blocked = None;
+            }
         }
         if c.reservation != Reservation::default() {
             state.reservations.0.insert(by, c.reservation);

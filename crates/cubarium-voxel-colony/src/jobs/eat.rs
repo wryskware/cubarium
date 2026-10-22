@@ -148,7 +148,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 return;
             };
             let reach = f.knobs.reach_m;
-            match f.travel(body, &store_goal(f, store), reach) {
+            let goal = store_goal(f, store);
+            match crate::jobs::arrive(f, body, &goal, reach, crate::jobs::Spot::Point(goal.at)) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     let mut next = job.at(Phase::Await, f.tick);

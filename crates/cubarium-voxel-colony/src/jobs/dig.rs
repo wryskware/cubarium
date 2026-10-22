@@ -39,7 +39,7 @@ use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
 use crate::commit::{CommitCx, Shape, Written};
 use crate::designate::{Blocked, Designation, DesignationKind, Status};
-use crate::jobs::{Dest, Job, Phase, ARRIVE_VOXELS};
+use crate::jobs::{Dest, Job, Phase, Spot, ARRIVE_VOXELS};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, GoalKey, Travel};
 use crate::stock::{BioFood, Cell, Held, Stock};
@@ -151,30 +151,6 @@ pub(crate) fn reaches(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
     let reach = f.knobs.reach_m;
     let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.ring_m);
     dx.hypot(dz) <= 1.5 * reach && (body.pose.y_m - p[1]).abs() <= 2.0 * reach.max(0.25)
-}
-
-/// **Whether `body` may work cell `c` where it stands**: within `reach_m` of the cell's bottom
-/// centre (horizontally; twice it in height, as [`crate::route::within`]), standing in its own
-/// walking component, not on the cell for a dig, clear of it by an arrival's slack for a fill.
-/// A travel that comes this near has arrived: the exact standing face is only the route's goal.
-/// (DIG-CLOSE: held to half a voxel of that face, colonists bound for faces inside the dug bank
-/// overshot it, stepped off its ledges and circled the bank for the rest of the run.)
-pub(crate) fn in_reach_off(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand) -> bool {
-    let Some(founder) = body.founder else { return false };
-    if !crate::route::within(body, cell_point(c, f.voxel_m), f.knobs.reach_m, f.ring_m) {
-        return false;
-    }
-    let on_graph = f.routes.epoch(founder).is_some_and(|e| crate::route::node_of(&e.graph, &f.world, f.config, body).is_some_and(|i| e.graph.faces[i] == body.site));
-    if !on_graph {
-        return false;
-    }
-    match how {
-        Stand::Dig => [body.site.x, body.site.y, body.site.z] != c,
-        Stand::Fill => {
-            let b = f.config.founder(founder).body_at(body.body);
-            !overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius() + ARRIVE_VOXELS * f.voxel_m, b.height_m)
-        }
-    }
 }
 
 /// Whether `body` (as it stands) is in cell `c`.
@@ -469,8 +445,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     };
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
     // Arrived on the way, too: within reach of the cell and not on it (what `work` asks).
-    let near = in_reach_off(f, body, c, Stand::Dig);
-    match if near { Travel::Arrived } else { f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) } {
+    match crate::jobs::arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Dig(c)) {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             let mut next = job.at(Phase::Work, f.tick);
@@ -529,8 +504,11 @@ fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             None => return start_delivery(f, me, body, Job { dest: None, ..job }, out),
         },
     };
-    let near = matches!(dest, Dest::Dump(c) if in_reach_off(f, body, c, Stand::Fill));
-    match if near { Travel::Arrived } else { f.travel(body, &goal, arrive) } {
+    let spot = match dest {
+        Dest::Dump(c) | Dest::Blueprint { cell: c, .. } => Spot::Fill(c),
+        _ => Spot::Point(goal.at),
+    };
+    match crate::jobs::arrive(f, body, &goal, arrive, spot) {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             match dest {

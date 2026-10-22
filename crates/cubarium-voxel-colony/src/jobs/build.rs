@@ -36,7 +36,7 @@ use crate::buildings::{Building, SiteCell};
 use crate::commit::{CommitCx, Shape, Written};
 use crate::designate::{Blocked, DesignationKind, Status};
 use crate::jobs::dig::{blocked_of, body_in, cell_point, reaches, stand_for, stand_goal, Stand};
-use crate::jobs::{Dest, Job, Phase, ARRIVE_VOXELS};
+use crate::jobs::{arrive, Dest, Job, Phase, Spot, ARRIVE_VOXELS};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, Travel};
 use crate::stock::{Cell, Held, LotKey};
@@ -286,7 +286,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
         let Some(dest @ Dest::Store(store)) = job.dest else { return decide(f, me, body, job, out) };
         let Some(goal) = crate::jobs::haul::dest_goal(f, dest) else { return decide(f, me, body, job, out) };
         let Some((key, _)) = short(sc) else { return decide(f, me, body, job, out) };
-        return match f.travel(body, &goal, f.knobs.reach_m) {
+        return match arrive(f, body, &goal, f.knobs.reach_m, Spot::Point(goal.at)) {
             Travel::Arrived => {
                 out.push(Out::Hold(Actions::REST));
                 out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), FETCHING)));
@@ -301,7 +301,8 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
     let Some(s) = stand(f, body, b, sc) else { return hold_blocked(f, &job, Blocked::OutOfReach, out) };
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
-    match f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) {
+    // Arrived on the way, too: within reach of the cell and clear of it (what `work` asks).
+    match arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Fill(cell)) {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             if mode(&job) == SUPPLYING {

@@ -47,6 +47,16 @@ pub struct SettlementConfig {
     pub reach_m: f64,
     /// Route steps ahead a travelling colonist steers at (`RouteGraph::pursue`).
     pub pursue_steps: u32,
+    /// TRAVEL-ARRIVE watchdog: seconds a travel may go without its route distance to its goal
+    /// falling by [`SettlementConfig::travel_progress_steps`] before its job is dropped
+    /// (`NoProgress`).
+    pub travel_progress_s: f64,
+    /// TRAVEL-ARRIVE watchdog: route steps a travel's distance to its goal must fall by within
+    /// [`SettlementConfig::travel_progress_s`].
+    pub travel_progress_steps: u32,
+    /// TRAVEL-ARRIVE: seconds a colonist whose travel was dropped for no progress leaves that
+    /// work to others before it may take it again.
+    pub travel_shun_s: f64,
     /// A dev-placed store's capacity, item units ([`SettlementConfig::units`]).
     pub store_items: f64,
     /// **Display units**: how much stock one item is, per item kind, in the stock's own unit
@@ -104,6 +114,10 @@ impl Default for SettlementConfig {
             yield_hold_s: 60.0,
             reach_m: 0.5,
             pursue_steps: 8,
+            // A walker covers several steps a second; twenty seconds without four is a loop.
+            travel_progress_s: 20.0,
+            travel_progress_steps: 4,
+            travel_shun_s: 120.0,
             store_items: 40.0,
             units: ItemUnits::default(),
             gather: GatherKnobs::default(),

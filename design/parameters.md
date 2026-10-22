@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5962 rows)
+**`fauna.*`** (5965 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7381,6 +7381,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.yield_hold_s` | 60.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them |
 | `fauna.settlement.reach_m` | 0.5 | m | (0, inf) |  | N | placeholder | COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up |
 | `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
+| `fauna.settlement.travel_progress_s` | 20.0 | s | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress) |
+| `fauna.settlement.travel_progress_steps` | 4 | route steps | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s |
+| `fauna.settlement.travel_shun_s` | 120.0 | s | [0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a colonist whose travel was dropped for no progress leaves that work this long before taking it again |
 | `fauna.settlement.store_items` | 40.0 | item units | [0, inf) |  | N | placeholder | COLONY P1: a dev-placed store's capacity |
 | `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
 | `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |

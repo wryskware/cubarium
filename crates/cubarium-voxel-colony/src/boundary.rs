@@ -66,6 +66,10 @@ pub(crate) enum Out {
     TargetGone,
     /// Why its job stopped.
     Block(Blocked),
+    /// Its job is dropped for this reason (the travel watchdog's `NoProgress`): idle, its claims
+    /// and reservations released, its designation open again with the reason shown, its target
+    /// shunned by it for `travel_shun_s`.
+    Drop(Blocked),
     /// Its body flees: the job yields (§2.5.2).
     Yield,
     /// The flight is over: the job resumes.
@@ -159,6 +163,54 @@ impl Frozen<'_> {
     }
 }
 
+impl Frozen<'_> {
+    /// **The travel watchdog** (TRAVEL-ARRIVE) on colonist `me`'s plan `out`, toward `goal`: its
+    /// job's new record. While the job is in a travel phase ([`jobs::Job::travelling`]) and its
+    /// plan neither stops nor leaves the phase, the route distance from the node under its body
+    /// to the goal's approach face (route steps, its lineage's field) is measured; the record
+    /// keeps the shortest, renewed whenever the distance falls by `travel_progress_steps` (an
+    /// unmeasured tick — off the graph, no field — makes no progress). Once
+    /// `travel_progress_s` passes without that, the plan is replaced by a rest and a
+    /// [`Out::Drop`] of `NoProgress`. Any other plan clears the record.
+    pub(crate) fn watchdog(&self, me: &Seat, goal: Option<&Goal>, out: &mut Vec<Out>) -> Option<jobs::Watch> {
+        let job = &me.job;
+        let stopped = out.iter().any(|o| match o {
+            Out::Block(_) | Out::Done | Out::TargetGone | Out::Yield | Out::Drop(_) => true,
+            Out::Job(next) => next.phase != job.phase || next.since != job.since,
+            _ => false,
+        });
+        let Some(goal) = goal.filter(|_| job.travelling() && !stopped) else { return None };
+        let dist = me.body.founder.and_then(|founder| {
+            let epoch = self.routes.epoch(founder)?;
+            let site = self.routes.approach_of(founder, goal.key).flatten()?;
+            let field = self.routes.field(founder, site)?;
+            let from = crate::route::node_of(&epoch.graph, &self.world, self.config, &me.body)?;
+            field.get(&from).copied()
+        });
+        let fresh = jobs::Watch { phase_since: job.since, best: dist, since: self.tick };
+        let w = match job.watch {
+            Some(w) if w.phase_since == job.since => w,
+            _ => return Some(fresh),
+        };
+        let gain = self.knobs.travel_progress_steps.max(1);
+        let progressed = match (dist, w.best) {
+            (Some(d), Some(best)) => d.saturating_add(gain) <= best,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if progressed {
+            return Some(jobs::Watch { best: dist, since: self.tick, ..w });
+        }
+        if self.tick.saturating_sub(w.since) >= SettlementConfig::ticks(self.knobs.travel_progress_s, cubarium_voxel_fauna::TICK_HZ).max(1) {
+            out.clear();
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Drop(Blocked::NoProgress));
+            return None;
+        }
+        Some(w)
+    }
+}
+
 impl ColonyParam<'_, '_> {
     /// **The colony boundary** (module note). With no colonist it touches nothing of the animal
     /// layer; with no output it opens no lane. `world` is the world the animals read this tick,
@@ -217,29 +269,34 @@ impl ColonyParam<'_, '_> {
         // 3. The assignment pass.
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
         pass.assigned = assigned.jobs;
-        // 4. Goals prepared, then the plans.
+        // 4. Goals prepared, then the plans; then the travel watchdog on each.
+        let mut goals: Vec<Option<Goal>> = Vec::with_capacity(seats.len());
         for s in &seats {
             let f = Frozen { cx: &cx, state: &self.state, routes: &self.routes };
-            if let (Some(goal), Some(founder)) = (jobs::goal(&f, s), s.body.founder) {
-                drop(f);
+            let goal = jobs::goal(&f, s);
+            drop(f);
+            if let (Some(goal), Some(founder)) = (goal, s.body.founder) {
                 self.routes.prepare(founder, &goal, ring_m, config.settlement.route_fields_max as usize);
             }
+            goals.push(goal);
         }
-        let plans: Vec<(Seat, Vec<Out>)> = {
+        let plans: Vec<(Seat, Vec<Out>, Option<jobs::Watch>)> = {
             let f = Frozen { cx: &cx, state: &self.state, routes: &self.routes };
             seats
                 .into_iter()
-                .map(|seat| {
+                .zip(goals)
+                .map(|(seat, goal)| {
                     let mut out = Vec::new();
                     let body = seat.body;
                     jobs::plan(&f, &seat, &body, &mut out);
-                    (seat, out)
+                    let watch = f.watchdog(&seat, goal.as_ref(), &mut out);
+                    (seat, out, watch)
                 })
                 .collect()
         };
         drop(cx);
         // Assigned jobs are written even when the plan said nothing.
-        let any = plans.iter().any(|(_, out)| !out.is_empty()) || assigned.jobs > 0;
+        let any = plans.iter().any(|(seat, out, watch)| !out.is_empty() || *watch != seat.job.watch) || assigned.jobs > 0;
         if !any {
             return;
         }
@@ -247,7 +304,7 @@ impl ColonyParam<'_, '_> {
         let (state, requests, colonists) = (&mut *self.state, &mut *self.requests, &mut self.colonists);
         let knobs = config.settlement;
         fauna.ext_lane(|lane| {
-            for (seat, outs) in plans {
+            for (seat, outs, watch) in plans {
                 if lane.body(seat.id).is_none() {
                     continue;
                 }
@@ -324,6 +381,30 @@ impl ColonyParam<'_, '_> {
                             job.blocked = Some(why);
                             job.blocked_since.get_or_insert(tick);
                         }
+                        Out::Drop(why) => {
+                            let until = tick + SettlementConfig::ticks(knobs.travel_shun_s, cubarium_voxel_fauna::TICK_HZ);
+                            let ix = Blocked::ALL.iter().position(|b| *b == why).unwrap_or(0);
+                            match job.designation.and_then(|d| state.designations.get_mut(d)) {
+                                Some(d) => {
+                                    if d.status == crate::designate::Status::Claimed(seat.id) {
+                                        d.status = crate::designate::Status::Open;
+                                    }
+                                    d.blocked = Some(why);
+                                    d.reasons[ix] = d.reasons[ix].saturating_add(1);
+                                    state.shunned.insert((seat.id, Target::Designation(d.id)), until);
+                                }
+                                None => {
+                                    if let Some(t) = job.target {
+                                        state.shunned.insert((seat.id, t), until);
+                                        if let Target::Item(item) = t {
+                                            state.haul_blocked.insert(item, why);
+                                        }
+                                    }
+                                }
+                            }
+                            crate::release(state, seat.id);
+                            *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
+                        }
                         Out::Yield => match job.yielded {
                             None => job.yielded = Some(Yield { since: tick, released: false }),
                             Some(y) if !y.released && tick.saturating_sub(y.since) >= SettlementConfig::ticks(knobs.yield_hold_s, cubarium_voxel_fauna::TICK_HZ) => {
@@ -351,6 +432,8 @@ impl ColonyParam<'_, '_> {
                         }
                     }
                 }
+                // The watchdog's record, while the job is still in the phase it watched.
+                job.watch = if job.kind == seat.job.kind && job.generation == seat.job.generation && job.phase == seat.job.phase && job.since == seat.job.since { watch } else { None };
             }
         });
     }

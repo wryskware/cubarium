@@ -1,4 +1,4 @@
-//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 3, inside the animal
+//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 4, inside the animal
 //! layer's snapshot ([`SaveExt`]).
 //!
 //! It holds the colonists' components (each with its body's pose at save, where an orphaned
@@ -66,6 +66,7 @@ pub struct ColonySave {
     pub next_flush_tick: u64,
     pub ledger: ColonyLedger,
     pub haul_blocked: std::collections::BTreeMap<u64, crate::designate::Blocked>,
+    pub shunned: Vec<((u64, Target), u64)>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -127,6 +128,7 @@ impl ColonySave {
             next_flush_tick: state.pending.next_flush_tick,
             ledger: state.ledger,
             haul_blocked: state.haul_blocked.clone(),
+            shunned: state.shunned.iter().filter(|((by, _), _)| saved(by)).map(|(&k, &t)| (k, t)).collect(),
             bodies,
         }
     }
@@ -349,6 +351,7 @@ impl ColonySave {
             pending,
             ledger: self.ledger,
             haul_blocked: self.haul_blocked,
+            shunned: self.shunned.into_iter().collect(),
         };
         (state, self.bodies)
     }
@@ -360,6 +363,7 @@ impl ColonySave {
 pub(crate) fn forget(state: &mut ColonyState, ids: &[u64], tick: u64) -> u32 {
     state.claims.release(ids);
     state.reservations.release(ids);
+    state.shunned.retain(|(by, _), _| ids.binary_search(by).is_err());
     for d in &mut state.designations.list {
         if let Status::Claimed(by) = d.status
             && ids.binary_search(&by).is_ok()
