@@ -659,6 +659,10 @@ pub struct FreePick {
     pub hit: Option<SurfaceHit>,
     /// The animal under it, or the nearest within the pick radius in front of the surface.
     pub animal: Option<u64>,
+    /// PICK-STAND: the flora stand whose drawn cell the surface is (a stamped plant cell:
+    /// trunk, crown, a model's voxel), read from the packer's own stand-owner grid at that
+    /// cell; `None` for terrain, sky, an animal, a ground mark, a log or a vine.
+    pub stand: Option<u64>,
     /// The camera and picture size of the frame the pick was read from, and that frame's tag
     /// in the free camera's flight (it is handed over with or before the pick).
     pub cam: CoreCamera,
@@ -1299,8 +1303,12 @@ impl Shared {
         st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
             let animal = self.free_animal(hit, &p.cam, p.size, p.at, p.radius, width);
+            // What you see is what you pick: the stand the packer stamped in the hit cell.
+            let stand = hit
+                .filter(|h| h.kind == 2 && animal.is_none())
+                .and_then(|h| st.sink.packer.stands.owner_id(i64::from(h.cell[0]), h.cell[1], h.cell[2]));
             if let Ok(mut slot) = self.free_pick.lock() {
-                *slot = Some(FreePick { at: p.at, hit, animal, cam: p.cam, size: p.size, tag });
+                *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
             }
         }
         let n = done.len();

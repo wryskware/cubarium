@@ -216,7 +216,17 @@ enum ToSim {
     /// as an `edit` notice when there is none.
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
-    JobsAt([i64; 3], Option<u64>, Sender<Result<Value, String>>),
+    JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+}
+
+/// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
+/// plant stand and the face number it hit (`free_pick`'s `stand` and `face`).
+#[derive(Clone, Copy, Debug)]
+struct JobsAtArgs {
+    cell: [i64; 3],
+    animal: Option<u64>,
+    stand: Option<u64>,
+    face: Option<u8>,
 }
 
 enum ToReader {
@@ -1021,12 +1031,22 @@ impl Session {
             "jobs_at" => {
                 let cell = serde_json::from_value::<[i64; 3]>(args.get("cell").cloned().ok_or("`jobs_at` wants {cell: [x,y,z], animal: id or -1}")?)
                     .map_err(|e| format!("invalid jobs_at cell: {e}"))?;
-                let animal = match args.get("animal") {
-                    None => None,
-                    Some(v) if v.as_i64() == Some(-1) => None,
-                    Some(v) => Some(v.as_u64().ok_or("jobs_at animal must be an id or -1")?),
+                // An id, or −1 / absent for none.
+                let id_or_none = |key: &str| -> Result<Option<u64>, String> {
+                    match args.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) if v.as_i64() == Some(-1) => Ok(None),
+                        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("jobs_at {key} must be an id or -1")),
+                    }
                 };
-                self.send(ToSim::JobsAt(cell, animal, tx));
+                let animal = id_or_none("animal")?;
+                let stand = id_or_none("stand")?;
+                let face = match id_or_none("face")? {
+                    None => None,
+                    Some(f) if f <= 5 => Some(f as u8),
+                    Some(_) => return Err("jobs_at face must be 0..=5 or -1".into()),
+                };
+                self.send(ToSim::JobsAt(JobsAtArgs { cell, animal, stand, face }, tx));
             }
             _ => return Ok(None),
         }
@@ -1644,9 +1664,9 @@ impl Loop {
                     .and_then(|r| colony_query(&r.sim, id));
                 let _ = reply.send(out);
             }
-            ToSim::JobsAt(cell, animal, reply) => {
+            ToSim::JobsAt(args, reply) => {
                 let out = self.run.as_mut().ok_or_else(|| "no world is running".to_string())
-                    .map(|r| to(&colony_jobs_at(&mut r.sim, cell, animal)));
+                    .map(|r| to(&colony_jobs_at(&mut r.sim, args)));
                 let _ = reply.send(out);
             }
             ToSim::Line(line) if line.trim_start().starts_with("edit ") => {
@@ -2107,11 +2127,12 @@ fn colony_paint(
     at: &[[i64; 3]],
     radius: f64,
     animals: &[u64],
+    picked_stands: &[u64],
 ) -> Result<Vec<colony::DesignationKind>, String> {
     use colony::DesignationKind as K;
     use colony::query::BrushKind;
-    if at.is_empty() && animals.is_empty() {
-        return Err("paint needs picked cells or animals".into());
+    if at.is_empty() && animals.is_empty() && picked_stands.is_empty() {
+        return Err("paint needs picked cells, animals or stands".into());
     }
     let columns = colony_brush_columns(sim.world(), at, radius)?;
     let mut sites: Vec<_> = columns
@@ -2132,7 +2153,7 @@ fn colony_paint(
                 .view()
                 .stands
                 .iter()
-                .filter(|s| sites.binary_search(&s.site).is_ok())
+                .filter(|s| sites.binary_search(&s.site).is_ok() || picked_stands.contains(&s.id))
                 .map(|s| (s.id, s.site))
                 .collect();
             stands.sort_unstable_by_key(|s| s.0);
@@ -2147,6 +2168,14 @@ fn colony_paint(
             );
         }
         BrushKind::Gather => {
+            // PICK-STAND: the picked stands' own sites (a crown pick names its tree, whose
+            // fruit is booked on its site) and the vine-bearing wall cells the stroke picked
+            // (a vine hangs below its column's top, which the footprint alone never reaches).
+            let flora = sim.flora().view();
+            sites.extend(flora.stands.iter().filter(|s| picked_stands.contains(&s.id)).map(|s| s.site));
+            sites.extend(at.iter().filter_map(|&cell| colony_vine_site(sim.world(), sim.flora(), cell, None)));
+            sites.sort_unstable();
+            sites.dedup();
             let sites: Vec<_> = sites
                 .into_iter()
                 .filter(|&s| colony::jobs::gather::available(sim.flora(), s))
@@ -2183,11 +2212,57 @@ fn shown_species(id: &str) -> String {
     crate::guide::display_name(id).unwrap_or(id).to_string()
 }
 
-fn colony_jobs_at(
-    sim: &mut Sim,
+/// **The vine-bearing wall voxel a pick names** (PICK-STAND), as gather's sites are: the
+/// solid voxel `cell` itself when a covered face of it is the one hit (`face`, the pick's face
+/// number: 0 −z, 2 +z, 3 −x, 4 +x, 5 −y; any of its covered faces when `None`), or, for a
+/// pick on a stamped vine cell (the vine drawn as voxels: the air cell in front of its
+/// face), the wall voxel behind it whose covered face looks into `cell`.
+fn colony_vine_site(
+    world: &World,
+    flora: &cubarium_voxel_flora::Flora,
     cell: [i64; 3],
-    animal: Option<u64>,
-) -> colony::query::JobsAtReply {
+    face: Option<u8>,
+) -> Option<cubarium_voxel_flora::Site> {
+    use cubarium_voxel_flora::{Face, FaceDir, Site};
+    let c = world.config();
+    if cell[0] < 0
+        || cell[0] >= i64::from(c.width)
+        || cell[1] < 0
+        || cell[1] >= i64::from(c.height)
+        || cell[2] < 0
+        || cell[2] >= i64::from(c.depth)
+    {
+        return None;
+    }
+    let [x, y, z] = cell.map(|v| v as u32);
+    let cover = flora.view().cover;
+    let covered = |s: (u32, u32, u32), dir| cover.face(Face::new(s.0, s.1, s.2, dir)).is_some();
+    if world.view().material_at(cell[0], y, z).is_solid() {
+        let dirs: &[FaceDir] = match face {
+            None => &FaceDir::ALL,
+            Some(0) => &[FaceDir::NegZ],
+            Some(2) => &[FaceDir::PosZ],
+            Some(3) => &[FaceDir::NegX],
+            Some(4) => &[FaceDir::PosX],
+            Some(5) => &[FaceDir::Down],
+            // The top face carries no vine.
+            Some(_) => &[],
+        };
+        return dirs.iter().any(|&d| covered((x, y, z), d)).then_some(Site { x, y, z });
+    }
+    FaceDir::ALL.iter().find_map(|&d| {
+        let (dx, dy, dz) = d.offset();
+        let (wx, wy, wz) = (cell[0] - dx, cell[1] - dy, cell[2] - dz);
+        if wy < 0 || wy >= i64::from(c.height) || wz < 0 || wz >= i64::from(c.depth) {
+            return None;
+        }
+        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz as u32);
+        covered(w, d).then_some(Site { x: w.0, y: w.1, z: w.2 })
+    })
+}
+
+fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply {
+    let JobsAtArgs { cell, animal, stand, face } = args;
     use colony::query::{BrushKind as J, BrushTarget as T, JobsAtReply};
     let mut reply = JobsAtReply {
         jobs: Vec::new(),
@@ -2209,8 +2284,16 @@ fn colony_jobs_at(
     }
     let [x, y, z] = cell.map(|v| v as u32);
     let site = cubarium_voxel_flora::Site { x, y, z };
-    if let Some(st) = sim.flora().view().stand_at(site) {
-        let stand = (st.id, st.site);
+    // PICK-STAND: the stand the pick drew (a crown or trunk cell above its root names it by
+    // id); else one rooted on the picked cell, when its top was hit (or no face is given): a
+    // side of that cell is the wall, and maybe its vine.
+    let flora = sim.flora().view();
+    let on_top = face.is_none_or(|f| f == 1);
+    let picked = stand
+        .and_then(|id| flora.stands.iter().find(|s| s.id == id))
+        .or_else(|| flora.stand_at(site).filter(|_| on_top));
+    if let Some(st) = picked {
+        let (stand, site) = ((st.id, st.site), st.site);
         reply.target = T::Stand;
         reply.species = Some(shown_species(st.species.name()));
         if !sim
@@ -2224,16 +2307,10 @@ fn colony_jobs_at(
         if colony::jobs::gather::available(sim.flora(), site) {
             reply.jobs.push(J::Gather);
         }
-    } else if sim
-        .flora()
-        .view()
-        .cover
-        .iter()
-        .any(|f| f.face.x == x && f.face.y == y && f.face.z == z)
-    {
+    } else if let Some(wall) = colony_vine_site(sim.world(), sim.flora(), cell, face) {
         reply.target = T::Vine;
         reply.species = Some(shown_species(crate::guide::LATTICEVINE));
-        if colony::jobs::gather::available(sim.flora(), site) {
+        if colony::jobs::gather::available(sim.flora(), wall) {
             reply.jobs.push(J::Gather);
         }
     } else if sim
@@ -2308,8 +2385,8 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             }
             colony_orders(sim, orders, priority, instant)
         }
-        ColonyEdit::Paint { kind, at, radius, animals, priority, instant } => {
-            let orders = colony_paint(sim, kind, &at, radius, &animals)?;
+        ColonyEdit::Paint { kind, at, radius, animals, stands, priority, instant } => {
+            let orders = colony_paint(sim, kind, &at, radius, &animals, &stands)?;
             colony_orders(sim, orders, priority, instant)
         }
         ColonyEdit::Cancel { id } => colony_cancel(sim, id).map(|(id, count)| (id, count, Vec::new())),

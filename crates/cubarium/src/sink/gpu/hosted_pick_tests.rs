@@ -170,3 +170,130 @@ fn defect_the_pointer_cleared_while_the_camera_turns_leaves_no_pick() {
     pick_until(&host, Duration::from_secs(10), "no pick once the pointer is cleared", |p| p.is_none());
     host.set_free(false);
 }
+
+/// Draw frames until the published pick at `at` satisfies `ok`, bounded; panics with the
+/// whole pick seen last.
+fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl Fn(&FreePick) -> bool) -> FreePick {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        while host.take_frame().is_some() {}
+        let pick = host.free_pick();
+        if let Some(p) = pick.filter(|p| p.at == at && ok(p)) {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "not within {within:?}: {what}; the pick published is {pick:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// **PICK-STAND: what the pointer is over is what the pick names.** A still world (a soil
+/// floor) with a mature vaulttree and an awake browser well apart, seen through the hosted
+/// free camera. (1) The pointer at the projected centre of the stand's highest drawn crown
+/// cell (read off the packer's own stand grid, so above its root): the pick is a stamped
+/// plant cell (kind 2) above the root and its `stand` is that stand's id, with no animal.
+/// (2) The pointer at `free_animal_screen(id)`: the pick's `animal` is the browser's id and
+/// its `stand` none. (3) The pointer on bare floor: neither. Rejects a pick that carries no
+/// stand id (the crown unpickable: the bug the live loop found), one that names the stand
+/// only at its root, and a visible animal that does not pick.
+#[test]
+fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
+    use cubarium_voxel_flora::{PlantStage, Site, Species};
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 48, height: 40, depth: 16, ..Config::default() };
+    let mut world = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+        }
+    }
+    let (mut flora, mut fauna) = bare();
+    let root = Site { x: 10, y: 1, z: 8 };
+    let stand = flora.place_plant(&world, Species::Vaulttree, root, PlantStage::Mature).expect("fixture: the vaulttree");
+    let stand = flora.view().stand_at(root).map(|s| s.id).unwrap_or_else(|| panic!("fixture: the stand on its root ({stand:?})"));
+    let cubarium_voxel_fauna::Placed::Body { id: animal, .. } = fauna
+        .place_body(&world, &flora, cubarium_voxel_fauna::Founder::Browser, cubarium_voxel_fauna::Spot::Face(Site { x: 34, y: 1, z: 8 }), Default::default())
+        .expect("fixture: the browser")
+    else {
+        panic!("fixture: a body")
+    };
+    let host = host("pick-stand");
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = SunPath::March);
+
+    // The stand's highest drawn crown cell, from the packer's own grid.
+    let crown = until(&host, Duration::from_secs(30), "the stand's crown in the packer's grid", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let stands = &guard.as_ref()?.sink.packer.stands;
+        stands
+            .cells()
+            .filter(|&(x, y, z)| {
+                matches!(stands.at(i64::from(x), i64::from(y), z), crate::voxel::stand::Part::Crown { .. })
+                    && stands.owner_id(i64::from(x), y, z) == Some(stand)
+            })
+            .max_by_key(|&(x, y, z)| (y, std::cmp::Reverse((x, z))))
+    });
+    assert!(crown.1 > root.y + 2, "fixture: the crown cell {crown:?} stands well above the root {root:?}");
+    let centre = |(x, y, z): (u32, u32, u32)| [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
+    host.free_set_focus(centre(crown));
+    let screen = |p: [f32; 3]| {
+        until(&host, Duration::from_secs(30), "the point on screen", || {
+            while host.take_frame().is_some() {}
+            host.free_world_screen(p).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32)
+        })
+    };
+    // The focus moves over a few frames; aim once the crown's pixel holds still.
+    let mut at = screen(centre(crown));
+    for _ in 0..40 {
+        let next = screen(centre(crown));
+        if (next.0 - at.0).abs() < 0.01 && (next.1 - at.1).abs() < 0.01 {
+            break;
+        }
+        at = next;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let px = (at.0 as u32, at.1 as u32);
+    host.free_set_pointer(Some(px), 0.0);
+    let p = pick_at(&host, px, Duration::from_secs(30), "a pick of the crown naming its stand", |p| p.stand == Some(stand));
+    let hit = p.hit.expect("the crown pick has a surface");
+    assert_eq!(hit.kind, 2, "the crown pick is a stamped plant cell: {p:?}");
+    assert!(hit.cell[1] > root.y + 1, "the pick named the stand above its root: {p:?}");
+    assert_eq!(p.animal, None, "{p:?}");
+
+    // The browser, where `free_animal_screen` puts it.
+    host.free_set_focus([34.5, 2.5, 8.5]);
+    let mut at = (-1.0, -1.0);
+    for _ in 0..80 {
+        while host.take_frame().is_some() {}
+        if let Some(s) = host.free_animal_screen(animal).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32) {
+            if (s.0 - at.0).abs() < 0.01 && (s.1 - at.1).abs() < 0.01 {
+                break;
+            }
+            at = s;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(at.0 >= 0.0, "the browser never came on screen (free_animal_screen: {:?})", host.free_animal_screen(animal));
+    let px = (at.0 as u32, at.1 as u32);
+    host.free_set_pointer(Some(px), 0.0);
+    let p = pick_at(&host, px, Duration::from_secs(30), "a pick at free_animal_screen naming the browser", |p| p.animal == Some(animal));
+    assert_eq!(p.stand, None, "{p:?}");
+
+    // Bare floor between them: neither.
+    let floor = screen([40.5, 2.0, 4.5]);
+    let px = (floor.0 as u32, floor.1 as u32);
+    host.free_set_pointer(Some(px), 0.0);
+    let p = pick_at(&host, px, Duration::from_secs(30), "a pick of the bare floor", |p| p.hit.is_some());
+    assert_eq!((p.stand, p.animal, p.hit.map(|h| h.kind)), (None, None, Some(1)), "{p:?}");
+    host.set_free(false);
+}

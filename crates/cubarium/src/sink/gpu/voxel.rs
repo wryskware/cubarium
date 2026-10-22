@@ -2082,9 +2082,11 @@ impl Packer {
         let mut stands = Stands::empty(p.width, p.height, p.depth);
         stands.set_vine_cells(!tiles);
         stands.set_incremental(true);
+        // The lit tier divides a stand's own shade out of its own cells; the free camera's
+        // pick names the stand under the cursor from them (PICK-STAND), on every tier. Off
+        // the lit tier and the plant pass no draw reads them, so the picture is unchanged.
+        stands.track_owners();
         if p.lit {
-            // The lit tier divides a stand's own shade out of its own cells.
-            stands.track_owners();
             stands.set_emission(emission.on);
         }
         let mut animals = Animals::empty(p.width, p.height, p.depth);

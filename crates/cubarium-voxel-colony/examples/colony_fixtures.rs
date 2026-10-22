@@ -98,9 +98,9 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_priority.json", &EditEnvelope { colony: ColonyEdit::Priority { id: 58, dots: 5 } })?;
 
     // Brush strokes: canonical picked cells in stroke order, without repeats.
-    write(&dir, "edit_paint.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Gather, at: vec![[77, 33, 41], [78, 33, 41]], radius: 2.0, animals: vec![], priority: None, instant: false } })?;
-    write(&dir, "edit_paint_seam.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Fell, at: vec![[511, 40, 100], [0, 40, 100], [1, 40, 100]], radius: 1.0, animals: vec![], priority: None, instant: false } })?;
-    write(&dir, "edit_paint_hunt_click.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Hunt, at: vec![], radius: 0.0, animals: vec![8001], priority: Some(4), instant: false } })?;
+    write(&dir, "edit_paint.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Gather, at: vec![[77, 33, 41], [78, 33, 41]], radius: 2.0, animals: vec![], stands: vec![], priority: None, instant: false } })?;
+    write(&dir, "edit_paint_seam.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Fell, at: vec![[511, 40, 100], [0, 40, 100], [1, 40, 100]], radius: 1.0, animals: vec![], stands: vec![], priority: None, instant: false } })?;
+    write(&dir, "edit_paint_hunt_click.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Hunt, at: vec![], radius: 0.0, animals: vec![8001], stands: vec![], priority: Some(4), instant: false } })?;
     write(&dir, "reply_edit_paint.json", &EditReply { ok: true, id: Some(62), ids: vec![62, 63], count: 2, error: None })?;
     write(&dir, "reply_jobs_at_tree.json", &JobsAtReply { jobs: vec![BrushKind::Fell, BrushKind::Gather], target: BrushTarget::Stand, species: Some("Vaulttree".into()) })?;
     write(&dir, "reply_jobs_at_animal.json", &JobsAtReply { jobs: vec![BrushKind::Hunt], target: BrushTarget::Animal, species: Some("Frondgrazer".into()) })?;

@@ -47,6 +47,11 @@ pub enum ColonyEdit {
         at: Vec<[i64; 3]>,
         radius: f64,
         animals: Vec<u64>,
+        /// PICK-STAND: the plant stand ids under the cursor during the stroke (`free_pick`'s
+        /// `stand`), so a stroke on a tree's crown reaches that tree; fell and gather take
+        /// them by their own filters, hunt ignores them. Absent: none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stands: Vec<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<u8>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -103,7 +108,9 @@ pub enum BrushTarget {
     None,
 }
 
-/// `query("jobs_at", {cell: [x,y,z], animal: id or -1})`.
+/// `query("jobs_at", {cell: [x,y,z], animal: id or -1})`; PICK-STAND adds the optional
+/// `stand` (a stand id or −1, `free_pick`'s `stand`) and `face` (`free_pick`'s face number,
+/// or −1), so a crown pick names its tree and a wall pick its vine face.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobsAtReply {
     pub jobs: Vec<BrushKind>,

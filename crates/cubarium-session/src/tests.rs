@@ -1703,3 +1703,58 @@ fn tickets_never_outlive_their_bound_and_a_stopped_loop_loses_them() {
 
 // Independent tests of the send-now replies (HUD-NONBLOCK-TESTS).
 mod replies_indep;
+
+/// PICK-STAND: a rock wall at x = 12 (y 2..=8) with a latticevine up its −x side, beads on
+/// (12, 4, 4)'s −x face. Returns the beaded face.
+fn vine_wall(world: &mut cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora) -> cubarium_voxel_flora::Face {
+    use cubarium_voxel_flora::{Face, FaceDir, Site, SpurPhase, VineSeed};
+    for z in 0..12 {
+        for y in 2..=8 {
+            world.apply(cubarium_voxel::Command::SetMaterial { x: 12, y, z, material: cubarium_voxel::Material::Rock });
+        }
+    }
+    let first = Face::new(12, 2, 4, FaceDir::NegX);
+    let id = flora
+        .seed_vine(world, VineSeed { root: Site { x: 11, y: 1, z: 4 }, first, reserve: 100.0, lineage: None })
+        .expect("fixture: the vine founder");
+    for y in 3..=5 {
+        assert!(flora.cover_face(world, id, Face::new(12, y, 4, FaceDir::NegX), 1.0), "fixture: cover y {y}");
+    }
+    let beaded = Face::new(12, 4, 4, FaceDir::NegX);
+    assert!(flora.set_spur(beaded, SpurPhase::Fruit, 1.0e-3), "fixture: beads");
+    beaded
+}
+
+/// PICK-STAND: a pick on a vine is what the free camera returns for it — the wall's terrain
+/// cell and the face it was hit on (vine tiles drawn on terrain), or, with the vine drawn as
+/// stamped cells, the air cell in front of the wall — below the column's top. `jobs_at` on
+/// either names the vine and offers gather; `paint` gathers there; the wall's bare top
+/// face and the bare face beside the beads are not the vine.
+#[test]
+fn pick_stand_vine_face_pick_resolves_to_the_vine_in_jobs_at_and_paint() {
+    let session = colony_session_with(|world, flora, _| {
+        vine_wall(world, flora);
+    });
+    let ask = |cell: [i64; 3], face: i64| {
+        session.query("jobs_at", &json!({"cell": cell, "animal": -1, "face": face})).unwrap()
+    };
+    // Face numbering of the pick: 3 is −x, 1 is +y (top).
+    let on_wall = ask([12, 4, 4], 3);
+    assert_eq!((on_wall["target"].clone(), on_wall["jobs"].clone()), (json!("vine"), json!(["gather"])), "{on_wall}");
+    let stamped = ask([11, 4, 4], 3);
+    assert_eq!((stamped["target"].clone(), stamped["jobs"].clone()), (json!("vine"), json!(["gather"])), "{stamped}");
+    assert_eq!(ask([12, 8, 4], 1)["target"], "ground", "the wall's top is not the vine");
+    assert_eq!(ask([12, 4, 6], 3)["target"], "ground", "a bare face of the wall");
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[12,4,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[11,4,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "the stamped vine cell: {reply:?}");
+    assert_eq!(reply.count, 1);
+}
