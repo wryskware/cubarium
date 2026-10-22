@@ -598,19 +598,19 @@ fn repeated_dig_and_dump_cycles_conserve_and_close() {
 
 /// **A save between excavate and return keeps the colony's books, and 44 is refused.**
 /// The layer is saved and loaded while the colony holds a parcel, and the parcel itself
-/// round-trips through postcard (the colony will save it). The loaded layer's
+/// round-trips through the state codec (the colony will save it). The loaded layer's
 /// `colony_*_out` is the parcel's total; returning the loaded parcel to the loaded layer
-/// balances `colony_*_in` against it and closes. A save tagged schema 44 is refused.
+/// balances `colony_*_in` against it and closes. A save of the previous schema is refused.
 /// Catches: the colony flows not saved (the books open after a load), a parcel that does not
-/// survive serialisation, a build still reading schema-44 saves.
+/// survive serialisation, a build still reading the previous schema's saves.
 #[test]
-fn a_save_mid_parcel_keeps_the_colony_books_and_schema_44_is_refused() {
+fn a_save_mid_parcel_keeps_the_colony_books_and_the_previous_schema_is_refused() {
     let (_world, mut flora) = populated(SpoilSeeds::Rot);
     let parcel = flora.excavate(DIG);
     let total = t3(parcel.total(flora.config()));
     let bytes = snapshot::encode(&flora);
     let mut loaded = snapshot::decode(&bytes).expect("its own save");
-    let held: DugParcel = postcard::from_bytes(&postcard::to_stdvec(&parcel).unwrap()).unwrap();
+    let held: DugParcel = cubarium_voxel::statecodec::decode(&cubarium_voxel::statecodec::encode(&parcel)).unwrap();
     assert_eq!(held, parcel, "the parcel survives serialisation");
     near3(colony_out(&loaded.view().ledger), total, "the loaded layer remembers what it handed over");
     closes(&loaded, "after the load");
@@ -619,9 +619,7 @@ fn a_save_mid_parcel_keeps_the_colony_books_and_schema_44_is_refused() {
     near3(colony_in(&loaded.view().ledger), total, "the return after the load");
     closes(&loaded, "after the return");
 
-    let mut old = postcard::to_stdvec(&44u32).unwrap();
-    let tag_len = postcard::to_stdvec(&snapshot::SCHEMA).unwrap().len();
-    old.extend_from_slice(&bytes[tag_len..]);
-    let err = format!("{:#}", snapshot::decode(&old).expect_err("a schema-44 save is refused"));
-    assert!(err.contains("schema 44"), "{err}");
+    let old = cubarium_voxel::statecodec::retag(&bytes, snapshot::SCHEMA - 1).expect("a named envelope");
+    let err = format!("{:#}", snapshot::decode(&old).expect_err("an older schema's save is refused"));
+    assert!(err.contains(&format!("schema {}", snapshot::SCHEMA - 1)), "{err}");
 }

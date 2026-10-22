@@ -641,7 +641,7 @@ fn the_owners_snapshot_encoder_keeps_a_pending_extension() {
     let (_w, f, _) = three_bodies();
     let core = crate::snapshot::encode_core_only(&f);
     let mut bytes = core.clone();
-    bytes.extend(postcard::to_stdvec(&vec![("zz-other".to_string(), vec![1u8, 2, 3])]).unwrap());
+    bytes.extend(crate::snapshot::trailer(&[("zz-other".to_string(), vec![1u8, 2, 3])]));
     let loaded = Fauna::load(&bytes).expect("a layer with an unknown extension loads");
     assert_eq!(crate::snapshot::encode(&loaded), bytes, "the encoder writes the pending extension back");
     assert_eq!(crate::snapshot::encode_core_only(&loaded), core, "the core-only encoder does not");

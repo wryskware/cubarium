@@ -288,9 +288,7 @@ fn a_save_at_the_old_schema_is_refused() {
     let w = plain(32, 16, 24);
     let mut fauna = Fauna::new(FaunaConfig::default());
     introduce(&mut fauna, &w, Founder::Browser, 6, 8);
-    let mut bytes = fauna.save();
-    assert_eq!(bytes[0], crate::SCHEMA as u8, "fixture: the tag is the leading varint byte");
-    bytes[0] = crate::SCHEMA as u8 - 1;
+    let bytes = cubarium_voxel::statecodec::retag(&fauna.save(), crate::SCHEMA - 1).expect("fixture: a named envelope");
     let err = format!("{:#}", Fauna::load(&bytes).expect_err("the schema before temperament"));
     assert!(err.contains("start a fresh world"), "{err}");
 }

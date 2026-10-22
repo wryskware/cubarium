@@ -416,17 +416,16 @@ impl WgpuWindowTarget {
                             })?;
                         }
                         postbox.wait_after_attempt(presented);
-                        gpu.device.poll(wgpu::PollType::Poll)?;
+                        gpu.poll_now()?;
                     }
                     Ok(())
                 })();
                 if let Err(e) = run {
                     let _ = completed.send(Completed::Failed(format!("{e:#}")));
                 }
-                let _ = gpu.device.poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(Duration::from_secs(30)),
-                });
+                // Not on a lost or faulted device (wgpu panics polling a lost one); a wait
+                // that times out marks it faulted (SKY-BAKE-BOUND).
+                let _ = gpu.wait_off_frame(None, Duration::from_secs(30));
                 if let Some(frame) = held.take() {
                     let slot = frame.slot;
                     drop(frame);
@@ -462,7 +461,7 @@ impl WgpuWindowTarget {
         Ok((gpu, target))
     }
     pub fn draw<S: FrameSource>(&mut self, src: &mut S, frame: S::Frame<'_>) -> Result<f64> {
-        self.gpu.device.poll(wgpu::PollType::Poll)?;
+        self.gpu.poll_now()?;
         let gpu = &self.gpu;
         let size = self.size;
         self.frames.draw(src, |src| {
@@ -483,7 +482,7 @@ impl WgpuWindowTarget {
     pub fn finish<S: FrameSource>(&mut self, src: &mut S) -> Result<()> {
         let gpu = &self.gpu;
         self.frames.finish_and_join(src, &mut self.worker, || {
-            Ok(gpu.device.poll(wgpu::PollType::Poll).map(|_| ())?)
+            gpu.poll_now().map(|_| ())
         })
     }
 

@@ -634,22 +634,23 @@ impl SkyWorker {
     }
 
     /// [`SkyWorker::spawn`] baking whole planes on `gpu` (SKY-PLANES: seconds where the CPU
-    /// takes minutes at 512²), on the CPU where it cannot.
-    pub(crate) fn spawn_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+    /// takes minutes at 512²), on the CPU where it cannot, in dispatches of at most `cell_steps`
+    /// loop steps (`[light] sky_bake_cell_steps`).
+    pub(crate) fn spawn_on(gpu: Arc<cubarium_gpu::Gpu>, cell_steps: u64) -> SkyWorker {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
             .max(1);
-        SkyWorker::with(threads, false, Some(gpu))
+        SkyWorker::with_bake(threads, false, Some(gpu), cell_steps)
     }
 
     /// [`SkyWorker::preview`] baking whole planes on `gpu`, as [`SkyWorker::spawn_on`].
-    pub(crate) fn preview_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+    pub(crate) fn preview_on(gpu: Arc<cubarium_gpu::Gpu>, cell_steps: u64) -> SkyWorker {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
             .max(1);
-        SkyWorker::with(threads, true, Some(gpu))
+        SkyWorker::with_bake(threads, true, Some(gpu), cell_steps)
     }
 
     /// A still world's worker (a new-world preview): its plane waits its turn behind the
@@ -671,8 +672,14 @@ impl SkyWorker {
 
     /// A worker on `threads` CPU threads; with `gpu`, its whole bakes go to the GPU first
     /// ([`gpu_plane`]), and to the CPU when that fails (then for good, if the pipeline could not
-    /// be built). Local re-bakes stay on the CPU: they cost milliseconds.
+    /// be built, or once the device is lost or faulted). Local re-bakes stay on the CPU: they
+    /// cost milliseconds.
     pub(crate) fn with(threads: usize, queued: bool, gpu: Option<Arc<cubarium_gpu::Gpu>>) -> SkyWorker {
+        SkyWorker::with_bake(threads, queued, gpu, cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT)
+    }
+
+    /// [`SkyWorker::with`], its GPU bakes in dispatches of at most `cell_steps` loop steps.
+    fn with_bake(threads: usize, queued: bool, gpu: Option<Arc<cubarium_gpu::Gpu>>, cell_steps: u64) -> SkyWorker {
         let mut gpu = gpu.filter(|_| gpu_bake_allowed());
         let (jobs, inbox) = mpsc::channel::<(u64, Config, Vec<Material>)>();
         let (outbox, done) = mpsc::channel();
@@ -731,7 +738,7 @@ impl SkyWorker {
                                     && baker.is_none()
                                 {
                                     match cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(g) {
-                                        Ok(b) => baker = Some(b),
+                                        Ok(b) => baker = Some(b.with_cell_steps(cell_steps)),
                                         Err(e) => {
                                             eprintln!("cubarium voxel: no GPU sky bake, the sky plane bakes on the CPU: {e:#}");
                                             gpu = None;
@@ -742,7 +749,16 @@ impl SkyWorker {
                                     match gpu_plane(g, b, &config, &solid, &mut plane, &stop) {
                                         Ok(true) => on_gpu = true,
                                         Ok(false) => break,
-                                        Err(e) => eprintln!("cubarium voxel: the GPU sky bake failed, this plane bakes on the CPU: {e:#}"),
+                                        Err(e) => {
+                                            eprintln!("cubarium voxel: the GPU sky bake failed, this plane bakes on the CPU: {e:#}");
+                                            // SKY-BAKE-BOUND: a device that timed out or was
+                                            // lost gets no more bakes (no retries).
+                                            if g.check_alive().is_err() {
+                                                eprintln!("cubarium voxel: the GPU's device is lost or faulted, every sky plane from now on bakes on the CPU");
+                                                gpu = None;
+                                                baker = None;
+                                            }
+                                        }
                                     }
                                 }
                                 how = if on_gpu { "baked on the GPU" } else { "baked" }.into();

@@ -224,9 +224,9 @@ fn ridge(world: &mut World) {
                         m = Material::Bedrock;
                     }
                 }
-                world.material[c.index(x as i64, y as u32, z as u32)] = m;
+                std::sync::Arc::make_mut(&mut world.material)[c.index(x as i64, y as u32, z as u32)] = m;
             }
-            world.material[c.index(x as i64, 0, z as u32)] = Material::Bedrock;
+            std::sync::Arc::make_mut(&mut world.material)[c.index(x as i64, 0, z as u32)] = Material::Bedrock;
         }
     }
 
@@ -251,7 +251,7 @@ fn ridge(world: &mut World) {
                     }
                     let i = c.index(x as i64, y as u32, z as u32);
                     if world.material[i] == Material::Rock {
-                        world.material[i] = Material::Soil;
+                        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Soil;
                     }
                 }
             }
@@ -564,7 +564,7 @@ fn staged(world: &mut World, r: &Recipe) {
         return;
     }
     let (_, volume, report) = staged_terrain(&c, r);
-    world.material = volume.material;
+    world.material = std::sync::Arc::new(volume.material);
     outlet_and_spring(world, &volume.surface, w, d, h, Some(report.lake));
     // **The river's loop closes underground** (WX1b), as the terrariums' does: when the
     // recipe draws its stream from the aquifer and drains its lake, the drain is the
@@ -1705,7 +1705,7 @@ pub fn repair_isolated(world: &mut World) -> usize {
     let mut edits = Vec::with_capacity(pockets.len());
     for &i in &pockets {
         edits.push(crate::edit_log::Edit { cell: i as u32, was: world.material[i], now: Material::Rock, version: 0 });
-        world.material[i] = Material::Rock;
+        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         world.solid.set(&world.config, i, Material::Rock);
         world.free[i] = 0.0;
     }
@@ -1769,7 +1769,7 @@ mod tests {
             })
             .collect();
         let mut world = World::empty(config.clone());
-        world.material = volume.material;
+        world.material = std::sync::Arc::new(volume.material);
         repair_isolated(&mut world);
         (world, water)
     }
@@ -1934,7 +1934,7 @@ mod tests {
                 // The stages already built it; wrapping their volume is a world, and
                 // generating a second one for the same seed is a second of wall clock.
                 let mut world = World::empty(config);
-                world.material = volume.material;
+                world.material = std::sync::Arc::new(volume.material);
                 repair_isolated(&mut world);
                 world.rebuild_active_sets();
                 assert!(
@@ -2955,13 +2955,13 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=4 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
         let air = |world: &mut World, x: i64, y: u32| {
             for z in 0..config.depth {
-                world.material[config.index(x, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
             }
         };
         // A shaft open to the sky at x = 5, and a roofed slot beside it at x = 4:

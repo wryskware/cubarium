@@ -1403,6 +1403,9 @@ mod mesh_glyphs;
 // SKY-CUT's cached fan (RENDER-TESTS-A).
 mod sky_cut;
 
+// SKYCUT-BOUND's frame bound through the core: stale counts, a stalled count (SKYCUT-TESTS).
+mod sky_cut_bound;
+
 // DIG-PATH's partial sky-fan rebuild (DIG-PATH-TESTS).
 mod dig_path;
 

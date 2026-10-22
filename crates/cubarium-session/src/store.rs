@@ -317,9 +317,14 @@ pub struct LoadedSave {
     pub world_file: PathBuf,
 }
 
-/// The schema tag at the front of a saved layer.
+/// The schema at the front of a saved plant or animal layer: a named envelope's, or the tag of
+/// a positional save from before SAVE-FORMAT (refused as another version: its tags are all
+/// below the named schemas).
 fn schema_tag(bytes: &[u8]) -> Option<u32> {
-    postcard::take_from_bytes::<u32>(bytes).ok().map(|(t, _)| t)
+    use cubarium_voxel::statecodec::Head;
+    cubarium_voxel::statecodec::head(bytes).map(|h| match h {
+        Head::Named(t) | Head::Positional(t) => t,
+    })
 }
 
 /// The newest `world-N.voxel` in `dir`, by tick.

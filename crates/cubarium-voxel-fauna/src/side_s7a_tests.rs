@@ -457,8 +457,6 @@ fn equal_side_states_save_equal_bytes_whatever_the_map_history() {
 #[test]
 fn a_schema_94_save_is_refused() {
     let (_w, _flora, fauna, _ids) = saved_state();
-    let mut bytes = fauna.save();
-    assert_eq!(bytes[0], crate::snapshot::SCHEMA as u8, "fixture: the tag is the leading varint byte");
-    bytes[0] = 94;
+    let bytes = cubarium_voxel::statecodec::retag(&fauna.save(), 94).expect("fixture: a named envelope");
     assert!(Fauna::load(&bytes).is_err(), "a schema-94 save loaded");
 }

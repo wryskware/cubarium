@@ -114,6 +114,7 @@ pub struct HuntMemory {
     pub productive: [FruitlessPatch; FRUITLESS_SLOTS],
     /// **The search image**: seconds of contact with size-eligible prey per lineage, decayed
     /// with [`HuntConfig::search_memory_s`].
+    #[serde(with = "crate::keys::by_founder")]
     pub image: [f64; Founder::COUNT],
     /// The tick the image was last decayed to.
     pub image_tick: u64,

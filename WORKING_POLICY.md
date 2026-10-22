@@ -104,17 +104,24 @@ symlink to its own `/build/targets/cubarium/<main | worktree-name>`, so `target/
 keep working. labd's cache is `/build/labd`: reflinks only work within one filesystem.
 
 - **Seed a new worktree's target with `scripts/seed-target.sh <worktree> [--from <tree>]`**,
-  run from the main checkout. It reflinks main's (or `--from`'s) target, without
-  `incremental/` and `examples/`, and aligns the source mtimes so cargo rebuilds what differs.
-  Without `/build` mounted, it seeds a real `target/` directory as before.
+  run from the main checkout. Each target is a btrfs subvolume: the seed is a writable snapshot
+  of main's (or `--from`'s) target (instant, whatever its size), and the source mtimes are
+  aligned so cargo rebuilds what differs. A source that is not yet a subvolume is reflink-copied
+  as before (slow); `scripts/host/migrate-target-subvol.sh <tree>` converts it. Without `/build`
+  mounted, it seeds a real `target/` directory as before.
+- **Remove a worktree with `scripts/remove-worktree.sh <worktree> [--force]`**, not a bare
+  `git worktree remove`: it deletes the tree's target subvolume at once (`btrfs subvolume
+  delete`; the cleaner frees the space in the background). Git has no removal hook.
 - **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
   one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
   `.wrysk-tree` marker names another tree. A
   trailing slash (`cp -a target/ ...`) copies the data across filesystems instead.
-- `scripts/host/migrate-build-targets.sh` moved the existing trees. A weekly user timer
-  (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) deletes the targets of
-  removed worktrees, incremental sessions older than 7 days and artifacts unchanged for 14
-  days. Whatever it deletes rebuilds.
+- A nightly user timer (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) is the
+  backstop: it deletes the targets of removed worktrees one at a time (at most
+  `SWEEP_MAX_DELETES`, default 20, a night; deferred while IO pressure is high or builds run),
+  incremental sessions older than 7 days and artifacts unchanged for 14 days. Whatever it
+  deletes rebuilds. Background deletes use `ionice -c 2 -n 7`, never idle class: BFQ can
+  starve idle IO that holds a btrfs commit. They run in `background-build.slice` when it exists.
 - Dev builds carry line tables only (`[profile.dev] debug = "line-tables-only"`, none for
   dependencies). Backtraces keep file:line for our crates.
 

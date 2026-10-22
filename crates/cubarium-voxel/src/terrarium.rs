@@ -1274,7 +1274,7 @@ pub fn build(world: &mut World, t: &Terrarium) -> Report {
             Some((x as u32, y as u32, z as u32))
         })
         .collect();
-    world.material = b.g.mat;
+    world.material = std::sync::Arc::new(b.g.mat);
     world.lake_drain = drain;
     // No outlet: the lake stands at the water table, joined to the aquifer through a
     // drain in its floor, and the stream at the spring is that aquifer coming up. The
@@ -4119,7 +4119,7 @@ mod creek_tests {
         for z in 2..d {
             for x in 0..w as i64 {
                 for y in 1..=bed(z) + if inside(x) { 0 } else { 3 } {
-                    world.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -4341,7 +4341,7 @@ mod creek_tests {
         // backwater one reach upstream of the brink.
         for y in sill + 1..b.g.h { b.g.put(right + 1, y, inlet_z + 1, Tag::Mass); }
         let mut world = World::empty(c.clone());
-        world.material = b.g.mat;
+        world.material = std::sync::Arc::new(b.g.mat);
         world.lake_drain = (0..b.g.d).flat_map(|z| (0..b.g.w).map(move |x| (x,z))).filter(|&(x,z)| b.lake[col(b.g.w,x,z)]).map(|(x,z)| (x as u32, 0, z as u32)).collect();
         world.rebuild_active_sets();
         (world, overflow, sill, design)
@@ -4423,7 +4423,7 @@ mod creek_tests {
         for z in 2..d {
             for x in 0..w as i64 {
                 for y in 1..=bed(z) + if inside(x) { 0 } else { 6 } {
-                    world.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -4549,7 +4549,7 @@ mod creek_tests {
             for x in 0..w as i64 {
                 let top = if (4..=8).contains(&x) || z <= 2 { bed(z) } else { 15 };
                 for y in 1..=top {
-                    world.material[c.index(x, y as u32, z as u32)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[c.index(x, y as u32, z as u32)] = Material::Rock;
                 }
             }
         }
@@ -4606,7 +4606,7 @@ mod creek_tests {
         let sill = bed_row(&r.b.g, r.overflow[0].0, r.overflow[0].1);
         let bed = bed_row(&r.b.g, ix, iz);
         let mut w = World::empty(c.clone());
-        w.material = r.b.g.mat.clone();
+        w.material = std::sync::Arc::new(r.b.g.mat.clone());
         w.rebuild_active_sets();
         // Forty times the base stream (1.6 cells a tick): far past anything the creek carries.
         let per_tick = 40.0 * t.water.reentry_m3_per_s * crate::DT;
@@ -4897,7 +4897,7 @@ mod creek_tests {
         channel(&mut b, &overflow, 0, sill, None, false, None, &unlipped);
         hold_sill(&mut b, &creek, 0, &overflow, sill);
         let mut world = World::empty(c.clone());
-        world.material = b.g.mat;
+        world.material = std::sync::Arc::new(b.g.mat);
         world.rebuild_active_sets();
         (world, overflow, sill, design)
     }

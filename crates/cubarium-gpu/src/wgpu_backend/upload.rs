@@ -112,7 +112,7 @@ impl UploadRing {
         self.slots.first().map_or(0, |s| s.segments.len())
     }
     pub fn begin(&mut self, gpu: &Gpu, slot: usize) -> Result<Upload<'_>> {
-        gpu.device.poll(wgpu::PollType::Poll)?;
+        gpu.poll_now()?;
         ensure!(
             !self.flight.contains(&slot),
             "upload slot is still in flight"

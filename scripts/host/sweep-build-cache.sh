@@ -1,20 +1,39 @@
 #!/usr/bin/env bash
-# Weekly sweep of the build drive's cargo targets.
+# Nightly sweep of the build drive's cargo targets: the backstop behind
+# scripts/remove-worktree.sh, which deletes a removed tree's target at once.
 #
 #   scripts/host/sweep-build-cache.sh [--dry-run] [--install]
 #
 # For every /build/targets/<project>/<name> (WRYSK_BUILD_ROOT replaces /build for tests):
-#   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole directory;
+#   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole target, by
+#     `btrfs subvolume delete` when it is a subvolume (rm -rf at low IO priority when it is
+#     not, or when the mount lacks user_subvol_rm_allowed), one at a time;
 #   - its tree is alive: delete incremental sessions older than 7 days, and artifact units
 #     (deps/, examples/, build/, .fingerprint/ entries sharing one -<hash>) none of whose files
 #     changed in 14 days. The mount is noatime, so mtime is the signal: a dependency compiled
 #     long ago and still in use goes too, and rebuilds once;
 #   - a cargo/rustc process in the tree or a binary running out of the target: skip it;
 #   - no marker, or the tree's target points elsewhere: leave it and say so.
-# Runs at idle CPU and IO priority and logs the bytes freed to stdout and
+# labd's build slots (<root>/labd/slots/<k>/target; LABD_SLOTS names another slots dir) are live
+# targets too and get the same 7/14-day rules, under the slot's lease: the sweep takes
+# <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
+# never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
+#
+# Pacing: a subvolume delete returns at once, but the btrfs cleaner then does about as much
+# disk work as an rm -rf, so deletes go one at a time with the cleaner given time between them,
+# and the sweep backs off while the disk is busy. Knobs (environment):
+#   SWEEP_MAX_DELETES=20     orphan targets deleted per run; the rest wait for the next night
+#   SWEEP_IO_FULL_MAX=20     busy when /proc/pressure/io "full" avg60 is above this percent
+#   SWEEP_DEFER_ON_BUILDS=1  busy while any cargo/rustc/build-script process runs (labd's too)
+#   SWEEP_BUSY_WAIT=1800     seconds in all the run waits for a busy disk to calm, then defers
+#   SWEEP_BUSY_POLL=60       seconds between checks while waiting
+#   SWEEP_CLEANER_TIMEOUT=900  seconds `btrfs subvolume sync` may wait for the cleaner (root only)
+#   SWEEP_DELETE_GAP=180     seconds between subvolume deletes when that sync is not permitted
+# Every deferral is logged. Runs at idle CPU and lowest best-effort IO priority inside
+# background-build.slice, and logs to stdout and
 # ${XDG_STATE_HOME:-~/.local/state}/build-sweep.log.
 #
-# --install writes build-cache-sweep.service and .timer (weekly) into the systemd user
+# --install writes build-cache-sweep.service and .timer (nightly, 04:00) into the systemd user
 # directory and reloads it. It does not enable the timer:
 #   systemctl --user enable --now build-cache-sweep.timer
 set -euo pipefail
@@ -23,7 +42,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=build-lib.sh
 source "$here/build-lib.sh"
 
-usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 dry=0
 install=0
@@ -46,10 +65,14 @@ if ((install)); then
     exit 0
 fi
 
-# Idle priority for the whole sweep (the unit sets it too; this covers manual runs).
+# Low priority for the whole sweep (the unit sets it too; this covers manual runs): idle CPU,
+# best-effort IO at the lowest level (BG_IONICE in build-lib.sh says why not idle IO), inside
+# background-build.slice (the unit's Slice=; a transient scope for a manual run).
 if [[ -z ${WRYSK_SWEEP_IDLE:-} ]]; then
     export WRYSK_SWEEP_IDLE=1
-    exec /usr/bin/chrt -i 0 /usr/bin/nice -n 19 /usr/bin/ionice -c 3 /usr/bin/bash "${BASH_SOURCE[0]}" "$@"
+    reexec_in_build_slice /usr/bin/chrt -i 0 /usr/bin/nice -n 19 /usr/bin/ionice -c 2 -n 7 \
+        /usr/bin/bash "${BASH_SOURCE[0]}" "$@"
+    exec /usr/bin/chrt -i 0 /usr/bin/nice -n 19 /usr/bin/ionice -c 2 -n 7 /usr/bin/bash "${BASH_SOURCE[0]}" "$@"
 fi
 
 root=$(build_root) || { printf 'sweep: /build is not a mounted btrfs; nothing to do\n'; exit 0; }
@@ -75,6 +98,48 @@ remove() {
     else
         printf '%s\0' "$@" | xargs -0 rm -rf --
     fi
+}
+
+max_deletes=${SWEEP_MAX_DELETES:-20}
+io_full_max=${SWEEP_IO_FULL_MAX:-20}
+defer_on_builds=${SWEEP_DEFER_ON_BUILDS:-1}
+busy_budget=${SWEEP_BUSY_WAIT:-1800}
+busy_poll=${SWEEP_BUSY_POLL:-60}
+cleaner_timeout=${SWEEP_CLEANER_TIMEOUT:-900}
+delete_gap=${SWEEP_DELETE_GAP:-180}
+busy_waited=0
+BUSY_WHY=
+
+# disk_busy: true (with BUSY_WHY set) when IO pressure is high or a build is running.
+disk_busy() {
+    local full
+    full=$(io_full_avg60)
+    if ((full > io_full_max)); then
+        BUSY_WHY="IO pressure full avg60 ${full}% > ${io_full_max}%"
+        return 0
+    fi
+    if ((defer_on_builds)); then
+        snapshot_procs
+        if ((${#PROC_CWDS[@]})); then
+            BUSY_WHY="${#PROC_CWDS[@]} cargo/rustc/build-script process(es) running"
+            return 0
+        fi
+    fi
+    BUSY_WHY=
+    return 1
+}
+
+# calm_enough: wait (within the run's SWEEP_BUSY_WAIT budget) for the disk to calm. False when
+# the budget is spent; the caller defers the rest of its work. A dry run never waits.
+calm_enough() {
+    while disk_busy; do
+        if ((dry || busy_waited + busy_poll > busy_budget)); then
+            return 1
+        fi
+        sleep "$busy_poll"
+        busy_waited=$((busy_waited + busy_poll))
+    done
+    return 0
 }
 
 # stale_units <profile dir> <cutoff epoch>: print artifact entries whose whole unit is older
@@ -109,18 +174,57 @@ snapshot_procs
 total=0
 say "$mode of $root/targets"
 
+orphans_done=0
+deferred=()
+stopped=
 shopt -s nullglob
-for dir in "$root"/targets/*/*/; do
+slots=${LABD_SLOTS:-$root/labd/slots}
+slots=${slots%/}
+for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
     dir=${dir%/}
+    slot=
+    [[ $dir == "$slots"/*/target ]] && slot=${dir%/target}
     marker=$dir/$BUILD_MARKER
     if [[ ! -f $marker ]]; then
         say "left alone (no $BUILD_MARKER marker): $dir"
         continue
     fi
     owner=$(<"$marker")
+    if [[ -n $stopped ]]; then
+        deferred+=("$dir")
+        continue
+    fi
+    if [[ -n $slot && ( $owner != "$slot" || ! -e $slot/.git ) ]]; then
+        say "left alone (build slot whose checkout is missing or marker names $owner): $dir"
+        continue
+    fi
     if [[ ! -e $owner/.git ]]; then
         if tree_busy "$dir" "$dir"; then
             say "skipped busy orphan: $dir"
+            continue
+        fi
+        if ((orphans_done >= max_deletes)); then
+            deferred+=("$dir")
+            continue
+        fi
+        if ! calm_enough; then
+            stopped="disk busy ($BUSY_WHY) after waiting ${busy_waited}s"
+            deferred+=("$dir")
+            continue
+        fi
+        orphans_done=$((orphans_done + 1))
+        if is_subvol "$dir"; then
+            if ((dry)); then
+                say "orphan (tree $owner is gone): would delete subvolume $dir"
+                continue
+            fi
+            id=$(btrfs inspect-internal rootid -- "$dir" 2>/dev/null) || id=
+            note=$(remove_target "$dir" 2>&1) || true
+            say "orphan (tree $owner is gone): ${note//$'\n'/; }"
+            if [[ $note == "deleted subvolume"* ]]; then
+                # One delete at a time: let the cleaner finish this one before the next.
+                wait_for_cleaner "$root" "$id" "$delete_gap" "$cleaner_timeout"
+            fi
             continue
         fi
         bytes=$(sum_bytes "$dir")
@@ -136,6 +240,22 @@ for dir in "$root"/targets/*/*/; do
     if tree_busy "$owner" "$dir" "$owner/target"; then
         say "skipped busy: $dir ($owner)"
         continue
+    fi
+    if ! calm_enough; then
+        stopped="disk busy ($BUSY_WHY) after waiting ${busy_waited}s"
+        deferred+=("$dir")
+        continue
+    fi
+    lease=
+    if [[ -n $slot ]]; then
+        # The slot's lease, exclusively and without waiting: a job holding it is building or testing
+        # there, and no job can reset the slot under the sweep while it is held.
+        exec {lease}>>"$slots/$(basename -- "$slot").lock"
+        if ! flock -n -x "$lease"; then
+            exec {lease}>&-
+            say "skipped busy slot (leased by a job): $dir"
+            continue
+        fi
     fi
     freed=0
     while IFS= read -r -d '' fingerprint; do
@@ -153,7 +273,15 @@ for dir in "$root"/targets/*/*/; do
     done < <(find "$dir" -mindepth 2 -maxdepth 3 -type d -name .fingerprint -print0)
     # Emptied incremental crate directories.
     ((dry)) || find "$dir" -mindepth 3 -maxdepth 4 -path '*/incremental/*' -type d -empty -delete 2>/dev/null || true
+    if [[ -n $lease ]]; then
+        exec {lease}>&-
+    fi
     total=$((total + freed))
     say "live: $deleted $(human "$freed") in $dir"
 done
-say "$mode done: $deleted $(human "$total") apparent (reflink-shared data counts in full); avail $(df -h --output=avail "$root" | tail -1 | tr -d ' ')"
+if ((${#deferred[@]})); then
+    reason=${stopped:-the cap of $max_deletes orphan deletes per run (SWEEP_MAX_DELETES)}
+    say "deferred to the next run: ${#deferred[@]} target(s), $reason"
+    for dir in "${deferred[@]}"; do say "  deferred: $dir"; done
+fi
+say "$mode done: $deleted $(human "$total") apparent (reflink-shared data counts in full; subvolume deletes are not measured); avail $(df -h --output=avail "$root" | tail -1 | tr -d ' ')"

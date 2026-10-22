@@ -72,6 +72,8 @@ mod landform_rows;
 mod world_rows;
 pub mod savedoc;
 pub mod snapshot;
+/// The entity-state codec: named MessagePack, per-key arrays by name (SAVE-FORMAT).
+pub mod statecodec;
 /// The designed terrarium: a ring of tree and tower, built up from parts.
 pub mod terrarium;
 /// The two-voxel rule: no one-voxel fins, slots, sheets or slits.

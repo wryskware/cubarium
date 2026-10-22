@@ -15,7 +15,9 @@ pub enum Material {
     /// **A built wall of dressed stone** (colony P1, MAT-BUILT; WALL-MATERIALS): solid to
     /// bodies, light, sky and routes like rock, with its own pore numbers
     /// (`[world.materials.stone_wall]`). Plants never root on it. Only the colony builds it;
-    /// the generator never places it. Code 4 (MAT-BUILT's one wall).
+    /// the generator never places it. Code 4 (MAT-BUILT's one wall; saves by name before
+    /// WALL-MATERIALS call it `Wall`).
+    #[serde(alias = "Wall")]
     StoneWall = 4,
     /// **A built door** (colony P1, MAT-BUILT): solid by default — to water, light, scent,
     /// every body's motor and every lineage's routes — with its own pore numbers
