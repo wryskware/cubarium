@@ -776,7 +776,7 @@ impl<'a> VoxelView<'a> {
         // another origin, so it is computed as asked).
         if let Some(memo) = self.sky_memo
             && (0..i64::from(c.width)).contains(&x)
-            && let Some(slot) = memo.slot(self.terrain_version, c.cells(), c.index(x, y, z))
+            && let Some(slot) = memo.slot(self.terrain_version, c, c.index(x, y, z))
         {
             use std::sync::atomic::Ordering;
             let held = slot.load(Ordering::Relaxed);
@@ -1126,6 +1126,7 @@ pub struct World {
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
 /// `0..=1`) has these bits.
 const SKY_EMPTY: u64 = u64::MAX;
+const SKY_SEGMENT_ROWS: usize = 16;
 
 /// **A cache, not state**: each cell's terrain sky visibility, computed the first time a
 /// reader asks for it and read from then on, until the terrain moves (SPEED-MATURE). The
@@ -1134,7 +1135,8 @@ const SKY_EMPTY: u64 = u64::MAX;
 /// (once, under a lock) before any is read. Shared by every reader of the world through
 /// its views — the plants' light and gates, the animals' `Light` receptor, the vines —
 /// lock-free: a slot is one atomic word, and two readers racing to fill it store the same
-/// value. Allocated on first use; a clone or a decoded world starts empty.
+/// value. A directory is allocated on first use; each 16-row column segment is
+/// allocated only when queried. A clone or a decoded world starts empty.
 pub(crate) struct SkyMemo {
     /// Runtime identity for terrain-derived caches held by readers of this world.
     id: u64,
@@ -1143,8 +1145,22 @@ pub(crate) struct SkyMemo {
 
 struct SkyMemoData {
     version: std::sync::atomic::AtomicU64,
-    slots: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>>,
+    slots: std::sync::OnceLock<SkyPages>,
     reset: std::sync::Mutex<()>,
+}
+
+/// A directory of column segments. Only queried segments own atomic values.
+struct SkyPages {
+    plane: usize,
+    cells: usize,
+    segments: Box<[std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64; SKY_SEGMENT_ROWS]>>]>,
+}
+
+impl SkyPages {
+    fn address(&self, i: usize) -> (usize, usize) {
+        let (col, y) = (i % self.plane, i / self.plane);
+        ((y / SKY_SEGMENT_ROWS) * self.plane + col, y % SKY_SEGMENT_ROWS)
+    }
 }
 
 impl Default for SkyMemo {
@@ -1193,8 +1209,8 @@ impl SkyMemo {
         self.data = live.data.clone();
     }
 
-    fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
-        self.data.slot(version, cells, i)
+    fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
+        self.data.slot(version, config, i)
     }
 
     pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
@@ -1212,7 +1228,14 @@ impl Clone for SkyMemoData {
         let _held = self.reset.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let slots = std::sync::OnceLock::new();
         if let Some(old) = self.slots.get() {
-            let _ = slots.set(old.iter().map(|s| AtomicU64::new(s.load(Ordering::Relaxed))).collect());
+            let segments = old.segments.iter().map(|segment| {
+                let copy = std::sync::OnceLock::new();
+                if let Some(values) = segment.get() {
+                    let _ = copy.set(Box::new(std::array::from_fn(|i| AtomicU64::new(values[i].load(Ordering::Relaxed)))));
+                }
+                copy
+            }).collect();
+            let _ = slots.set(SkyPages { plane: old.plane, cells: old.cells, segments });
         }
         Self {
             version: AtomicU64::new(self.version.load(Ordering::Acquire)),
@@ -1225,12 +1248,20 @@ impl Clone for SkyMemoData {
 impl SkyMemoData {
     /// Cell `i`'s slot for terrain `version` in a world of `cells`, emptied first if the
     /// slots were filled at another version.
-    fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
+    fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
         use std::sync::atomic::{AtomicU64, Ordering};
-        let slots = self
-            .slots
-            .get_or_init(|| (0..cells).map(|_| AtomicU64::new(SKY_EMPTY)).collect());
-        if slots.len() != cells || i >= cells {
+        let cells = config.cells();
+        if i >= cells {
+            return None;
+        }
+        let plane = config.width as usize * config.depth as usize;
+        let slots = self.slots.get_or_init(|| SkyPages {
+            plane,
+            cells,
+            segments: (0..plane * (config.height as usize).div_ceil(SKY_SEGMENT_ROWS))
+                .map(|_| std::sync::OnceLock::new()).collect(),
+        });
+        if slots.cells != cells || slots.plane != plane {
             return None;
         }
         if self.version.load(Ordering::Acquire) != version {
@@ -1240,13 +1271,19 @@ impl SkyMemoData {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.version.load(Ordering::Acquire) != version {
                 crate::voxel_reader!(SkyMemo, whole);
-                for s in slots.iter() {
-                    s.store(SKY_EMPTY, Ordering::Relaxed);
+                for values in slots.segments.iter().filter_map(|segment| segment.get()) {
+                    for s in values.iter() {
+                        s.store(SKY_EMPTY, Ordering::Relaxed);
+                    }
                 }
                 self.version.store(version, Ordering::Release);
             }
         }
-        Some(&slots[i])
+        let (segment, row) = slots.address(i);
+        let values = slots.segments[segment].get_or_init(|| {
+            Box::new(std::array::from_fn(|_| AtomicU64::new(SKY_EMPTY)))
+        });
+        Some(&values[row])
     }
 }
 
@@ -1262,12 +1299,11 @@ impl SkyMemoData {
     /// is a cone over a [`SKY_LOCAL_SHARE`]th of the world: an edit near the top of a tall
     /// open column, whose cone spreads over most of the ground below.
     pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
-        use std::sync::atomic::AtomicU64;
         let n = config.cells();
         let Some(slots) = self.slots.get_mut() else {
             return;
         };
-        if *self.version.get_mut() != old || slots.len() != n {
+        if *self.version.get_mut() != old || slots.cells != n {
             return;
         }
         #[cfg(feature = "profile")]
@@ -1279,8 +1315,12 @@ impl SkyMemoData {
         if cone.volume() * SKY_LOCAL_SHARE > n {
             return;
         }
-        let slots: &mut [AtomicU64] = slots;
-        cone.for_each(|x, y, z| *slots[config.index(i64::from(x), y, z)].get_mut() = SKY_EMPTY);
+        cone.for_each(|x, y, z| {
+            let (segment, row) = slots.address(config.index(i64::from(x), y, z));
+            if let Some(values) = slots.segments[segment].get_mut() {
+                *values[row].get_mut() = SKY_EMPTY;
+            }
+        });
         *self.version.get_mut() = new;
     }
 }
@@ -2437,5 +2477,18 @@ impl crate::memory::HeapBytes for SkyMemoData {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
         self.slots.heap_bytes(r, &child(p, "slots"));
+    }
+}
+
+impl crate::memory::HeapBytes for SkyPages {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        let directory = child(p, "directory");
+        let bytes = std::mem::size_of_val(&*self.segments);
+        r.record(&directory, bytes, bytes);
+        r.span(&directory, self.segments.as_ptr(), bytes);
+        for segment in self.segments.iter() {
+            segment.heap_bytes(r, &child(p, "values"));
+        }
     }
 }

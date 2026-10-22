@@ -194,7 +194,7 @@ fn shared_sky_survives_digs_fills_lends_restores_and_saves() {
     println!("SKY_BYTES before={} after={one}", live.config.cells() * 16);
     copy.sky_memo.heap_bytes(&mut report, "copy");
     assert_eq!(report.total(), one, "shared allocation counted once");
-    assert_eq!(report.rows["live.slots"].allocated, live.config.cells() * 8);
+    assert_eq!(report.rows["live.slots.values"].allocated, live.config.width as usize * live.config.depth as usize * SKY_SEGMENT_ROWS * 8);
     for order in orders(&live.config).into_iter().take(6) {
         // The old read copy remains valid even while live invalidates its own memo.
         std::thread::scope(|scope| {
@@ -239,4 +239,53 @@ fn shared_sky_lazy_reset_does_not_mix_versions_during_detach() {
         assert_eq!(reader.join().unwrap(), truth);
     });
     assert_eq!(fill_memo(&live), fill_memo(&World::load(&live.save()).unwrap()));
+}
+
+#[test]
+fn sky_paged_allocates_only_queried_column_segments() {
+    use crate::memory::{HeapBytes, Report};
+    let w = World::empty(Config { width: 8, depth: 4, height: 35, ..Config::default() });
+    assert!(w.sky_memo.data.slots.get().is_none());
+    for y in [0, 15, 16, 31, 32, 33] {
+        let view = w.view();
+        assert_eq!(view.sky_visibility(3, y, 2), view.sky_visibility_direct(3, y, 2));
+    }
+    let pages = w.sky_memo.data.slots.get().unwrap();
+    assert_eq!(pages.segments.iter().filter(|s| s.get().is_some()).count(), 3);
+    let mut report = Report::default();
+    w.sky_memo.heap_bytes(&mut report, "sky");
+    assert_eq!(report.rows["sky.slots.values"].allocated, 3 * SKY_SEGMENT_ROWS * 8);
+    println!("SKY_PAGED_BYTES dense={} paged={}", w.config.cells() * 8, report.total());
+}
+
+#[test]
+fn sky_paged_parallel_reads_match_direct_across_segments_edits_and_lends() {
+    let mut live = World::empty(Config { width: 8, depth: 4, height: 35, ..Config::default() });
+    let roof: Vec<_> = (0..8).flat_map(|x| (0..4).map(move |z| ce(x, 17, z, Material::Rock))).collect();
+    live.apply_batch(&roof);
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    let check = |world: &World| std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let view = world.view();
+                for y in 0..world.config.height {
+                    for z in 0..world.config.depth {
+                        for x in -1..=i64::from(world.config.width) {
+                            assert_eq!(view.sky_visibility(x, y, z), view.sky_visibility_direct(x, y, z), "({x},{y},{z})");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    for order in [vec![], vec![ce(0, 17, 2, Material::Air), ce(7, 17, 2, Material::Air)], vec![ce(3, 32, 1, Material::Rock)]] {
+        live.apply_batch(&order);
+        check(&live);
+        check(&copy);
+        copy.take_readable_from(&mut live, &mut lend);
+        check(&copy);
+        live.restore_water_from(&copy, &mut lend, 1);
+        live.tick += 1;
+    }
 }
