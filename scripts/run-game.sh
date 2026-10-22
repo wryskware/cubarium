@@ -31,9 +31,6 @@ if [ "$agent" = 0 ] && [ -f "$profile" ]; then
 fi
 cpus=${CUBARIUM_CPUS-$cpus}
 
-# ALLOC: glibc hands freed memory back (scripts/malloc-env.sh).
-# shellcheck source=malloc-env.sh
-. "$repo_dir/scripts/malloc-env.sh"
 cmd=("$godot_bin" "${args[@]}" "$@")
 [ -n "$cpus" ] && cmd=(taskset -c "$cpus" "${cmd[@]}")
 exec "${cmd[@]}"

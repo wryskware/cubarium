@@ -22,9 +22,6 @@ if [ -n "${STATE:-}" ]; then
   mkdir -p "$STATE"
   args+=(--state "$STATE")
 fi
-# ALLOC: glibc hands freed memory back (scripts/malloc-env.sh).
-# shellcheck source=malloc-env.sh
-. "$repo_dir/scripts/malloc-env.sh"
 cmd=("$repo_dir/target/release/cubarium" "${args[@]}" "$@")
 if [ -n "${RUN_CPUS:-}" ]; then
   exec taskset -c "$RUN_CPUS" "${cmd[@]}"
