@@ -29,6 +29,7 @@ Pipeline (all mechanical; no look decisions are made here):
    colour is the modal palette index of the coloured samples in it; voxels with none
    (interior, or surfaces no view sees) take the colour of the nearest coloured voxel
    (breadth-first over solid voxels).
+   Optional (--majority P): a surface colour majority filter, P passes (majority_filter).
 5. Write <name>-<N>.vox / .glb as voxel_from_views.py does, <name>-mesh-1m.glb (the raw
    mesh, same placement, untextured) and with --render a headless comparison sheet.
 
@@ -348,6 +349,42 @@ def fill_colours(solid, col):
     return col
 
 
+def majority_filter(solid, col, passes, share):
+    """Surface colour majority filter. A surface voxel is solid with at least one empty
+    6-neighbour. Per pass (all voxels updated at once from the previous pass), each surface
+    voxel counts the colours of itself and its surface 26-neighbours; it takes the most common
+    colour T when T differs from its own, count(T) > count(own) and count(T) >= share * the
+    number of voxels counted. Solidity never changes. Returns the colours and changes per pass."""
+    X, Y, Z = solid.shape
+    sp = np.pad(solid, 1)
+    empty6 = np.zeros_like(solid)
+    for ax in range(3):
+        for d in (-1, 1):
+            empty6 |= ~np.roll(sp, d, ax)[1:-1, 1:-1, 1:-1]
+    surf = solid & empty6 & (col >= 0)
+    k = int(col.max()) + 1
+    changed = []
+    for _ in range(passes):
+        onehot = np.zeros((X + 2, Y + 2, Z + 2, k), np.int16)
+        xs, ys, zs = np.nonzero(surf)
+        onehot[xs + 1, ys + 1, zs + 1, col[xs, ys, zs]] = 1
+        cnt = np.zeros((X, Y, Z, k), np.int16)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    cnt += onehot[1 + dx:X + 1 + dx, 1 + dy:Y + 1 + dy, 1 + dz:Z + 1 + dz]
+        c = cnt[xs, ys, zs]
+        top = c.argmax(1)
+        own = col[xs, ys, zs]
+        ctop, cown, tot = c[np.arange(len(top)), top], c[np.arange(len(top)), own], c.sum(1)
+        sw = (top != own) & (ctop > cown) & (ctop >= share * tot)
+        new = col.copy()
+        new[xs[sw], ys[sw], zs[sw]] = top[sw]
+        col = new
+        changed.append(int(sw.sum()))
+    return col, changed
+
+
 def leg_yaw(pts, H, ymin):
     band = pts[(pts[:, 1] > ymin + 0.03 * H) & (pts[:, 1] < ymin + 0.25 * H)]
     xz = band[:, [0, 2]] - band[:, [0, 2]].mean(0)
@@ -466,6 +503,10 @@ def main():
     ap.add_argument("--samples-per-voxel", type=float, default=6.0)
     ap.add_argument("--min-piece", type=float, default=0.002)
     ap.add_argument("--yaw", default="0", help="'auto' (legs onto x) or degrees")
+    ap.add_argument("--majority", type=int, default=0,
+                    help="surface colour majority filter passes after colouring (0 = off)")
+    ap.add_argument("--majority-share", type=float, default=0.5,
+                    help="the winning colour needs at least this share of the counted voxels")
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--show", help="image for the comparison's input column (front row)")
     ap.add_argument("--show-back", help="image for the input column's back row")
@@ -564,6 +605,10 @@ def main():
         col = np.where(cnt.sum(-1) > 0, cnt.argmax(-1), -1).astype(np.int32)
         surf_coloured = int((solid & (col >= 0)).sum())
         col = fill_colours(solid, col)
+        if a.majority:
+            col, changed = majority_filter(solid, col, a.majority, a.majority_share)
+            print(f"N={n}: majority filter, {a.majority} pass(es), share {a.majority_share:g}: "
+                  f"{changed} surface voxels recoloured of {int(solid.sum())}")
         # trim empty margins symmetrically about the leg centre line (keeps it on a cell boundary)
         used_x = np.where(solid.any((1, 2)))[0]
         ex = max(half_x - used_x[0], used_x[-1] + 1 - half_x)

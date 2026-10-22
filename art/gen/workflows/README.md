@@ -38,6 +38,20 @@ renamed because the older FLUX.2 VAE of that name differs). All four match the r
     python3 art/gen/tools/comfy_run.py art/gen/workflows/flux3-klein-distilled-t2i.json --out DIR/0001.png \
         --set 4.inputs.text=@prompt.txt --set 8.inputs.seed=201
 
+## Hunyuan3D image-to-mesh (added 2026-10-22, shape only)
+
+Tencent Hunyuan3D through ComfyUI's native nodes (`ImageOnlyCheckpointLoader` → `Hunyuan3Dv2Conditioning`/`…MultiView`,
+`EmptyLatentHunyuan3Dv2`, `VAEDecodeHunyuan3D`, `VoxelToMesh` surface net, `SaveGLB`). The output GLB is untextured;
+colour comes from projecting the views (`tools/voxel_from_mesh.py`). Run them with `tools/img2mesh_hunyuan.py`
+(`prep` cuts and centres the figure on white, `run` uploads, queues and copies the GLB).
+**Licence: Tencent Hunyuan3D Community License — not valid in the EU, the UK or South Korea.**
+Weights are Tencent's official files in `/home/wrysk/ComfyUI-Shared/models/checkpoints/`.
+
+| file | role | model files | defaults |
+| --- | --- | --- | --- |
+| `hunyuan3d-v21-i2m.json` | single image to mesh | `hunyuan_3d_v2.1.safetensors` (Hunyuan3D 2.1 DiT + VAE + image encoder in one checkpoint) | Image on node 2 (`LoadImage`, centre-cropped by node 13), latent resolution 4096 (node 4), 30 steps, cfg 5, euler/normal, seed node 7, octree 256 (node 8), surface net threshold 0.6 (node 9). RTX 5090: 16–18 s per mesh including queue (four colonists, 2026-10-22). |
+| `hunyuan3d-v2mv-i2m.json` | front/left/back/right views to mesh | `hunyuan3d-dit-v2-mv_fp16.safetensors` (Hunyuan3D 2mv) | `LoadImage` nodes 20–23 (front, left, back, right; `img2mesh_hunyuan.py` drops unused views), latent 3072, 20 steps, cfg 7.5, euler/normal, octree 256. RTX 5090: 14–16 s per mesh with three views. |
+
 ## Transparent sprites
 
 Wrap the subject exactly as Wrysk specified:
