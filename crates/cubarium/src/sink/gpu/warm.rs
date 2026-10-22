@@ -78,7 +78,8 @@ static WARM: Warm = Warm {
 /// The app's headless/hosted device. Window surfaces select their own device.
 static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
 
-pub(crate) fn shared_gpu() -> Result<Arc<Gpu>> {
+/// The shared headless/hosted device, opened on first use and kept for the process.
+pub fn shared_gpu() -> Result<Arc<Gpu>> {
     let mut stored = GPU.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(gpu) = stored.as_ref() {
         return Ok(gpu.clone());
@@ -347,6 +348,19 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
     });
     cubarium_gpu::pipeline_cache::save(&gpu)?;
     Ok(())
+}
+
+/// The warm-up's compile on the calling thread, to its end: the walk's [`Pipelines::All`],
+/// the render core's beside them, then the disk cache saved. For tools that measure a
+/// renderer apart from its compile (`examples/mem_audit.rs`); the app warms with [`start`].
+pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
+    let mut failed = None;
+    compile(cfg, screen, &[Pipelines::All], |kind, made| {
+        if let Err(e) = made {
+            failed = Some(e.context(format!("warm {kind:?} pipelines")));
+        }
+    })?;
+    failed.map_or(Ok(()), Err)
 }
 
 // --- the render core's pipelines (RCG-WARM) ------------------------------------------------

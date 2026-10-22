@@ -145,6 +145,17 @@ impl Blocked {
     }
 }
 
+impl cubarium_voxel::statecodec::Key for Blocked {
+    const COUNT: usize = Blocked::ALL.len();
+    fn key(i: usize) -> &'static str {
+        Blocked::ALL[i].name()
+    }
+}
+
+cubarium_voxel::keyed_with! {
+    by_blocked = Keyed<crate::designate::Blocked, Plain>;
+}
+
 /// **One designation.**
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Designation {
@@ -156,7 +167,9 @@ pub struct Designation {
     pub since: u64,
     /// The most common reason nobody took it, once nobody has for `blocked_after_s`.
     pub blocked: Option<Blocked>,
-    /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order.
+    /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order;
+    /// saved as a map by reason name, so a reason added is not a new layout.
+    #[serde(with = "by_blocked")]
     pub reasons: [u32; Blocked::ALL.len()],
 }
 

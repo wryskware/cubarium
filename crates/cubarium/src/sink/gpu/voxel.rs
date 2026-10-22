@@ -211,6 +211,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     water_hz: f32,
     /// Whether the water moves every frame rather than in steps (`[light] water_smooth`).
     water_smooth: bool,
+    /// The slicer's sky fan: loop steps one frame casts at most (`[light] sky_cut_cell_steps`).
+    sky_cut_cell_steps: u64,
     /// Capture-only: draw every staged world as if it were raining ([`Self::set_force_rain`]).
     force_rain: bool,
     /// Capture-only: a scripted weather loop over the world's own
@@ -327,7 +329,7 @@ impl VoxelGpuSink<Offscreen> {
         if let Some(l) = sink.packer.light.as_mut() {
             match o.sky {
                 SkyBake::Now => {}
-                SkyBake::Queued => l.worker = SkyWorker::preview_on(sink.gpu.clone()),
+                SkyBake::Queued => l.worker = SkyWorker::preview_on(sink.gpu.clone(), cfg.light.sky_bake_cell_steps),
                 SkyBake::Never => {
                     l.bake = false;
                     l.current = true;
@@ -429,7 +431,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // SKY-PLANES: whole sky planes bake on this renderer's device.
         if let Some(l) = packer.light.as_mut() {
-            l.worker = SkyWorker::spawn_on(gpu.clone());
+            l.worker = SkyWorker::spawn_on(gpu.clone(), cfg.light.sky_bake_cell_steps);
         }
         Ok(VoxelGpuSink {
             figure_track: models_on.then(|| FigureTrack::new(cfg.figures.clone(), params.width)),
@@ -447,6 +449,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             capture: options.capture,
             water_hz: cfg.light.water_hz,
             water_smooth: cfg.light.water_smooth,
+            sky_cut_cell_steps: cfg.light.sky_cut_cell_steps,
             force_rain: false,
             weather_preview: None,
             tops: (None, Vec::new()),
@@ -581,6 +584,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
+                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
@@ -1424,6 +1428,13 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
     fn drop(&mut self) {
         self.target.destroy(&self.gpu, &mut self.renderer);
         self.renderer.destroy(&self.gpu);
+        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) is
+        // never dropped, so `Gpu`'s own save at drop never runs for it. The pipelines this
+        // sink compiled reach the next process (and spare it the cold compile's minute and its
+        // driver memory) only through this save, which writes only when the cache grew.
+        if let Err(error) = cubarium_gpu::pipeline_cache::save(&self.gpu) {
+            eprintln!("cubarium: save pipeline cache: {error:#}");
+        }
     }
 }
 

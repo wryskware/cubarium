@@ -21,6 +21,7 @@
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
 //! read the same). Exact: no knob.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use cubarium_voxel::VoxelView;
@@ -124,8 +125,8 @@ impl Slab {
 /// re-lays only the bodies that moved.
 #[derive(Clone, Debug, Default)]
 struct Bodies {
-    /// Per cell, how many of these bodies fill it; empty until the first lay.
-    count: Vec<u8>,
+    /// Nonempty cells only; the dense occupancy byte remains the query path.
+    count: HashMap<usize, u8>,
     /// Sorted by id (the animals are).
     slabs: Vec<Slab>,
     /// Scratch: the stage's slabs.
@@ -135,7 +136,7 @@ struct Bodies {
 impl Bodies {
     /// Forget every body, for a grid laid from zero.
     fn reset(&mut self) {
-        self.count.fill(0);
+        self.count.clear();
         self.slabs.clear();
     }
 
@@ -185,7 +186,7 @@ impl Bodies {
     ) {
         let count = &mut self.count;
         slab.column_cells(c, col, |cell| {
-            let n = &mut count[cell];
+            let n = count.entry(cell).or_default();
             *n = if add { n.saturating_add(1) } else { n.saturating_sub(1) };
             let b = &mut cells[cell];
             *b &= !(body | multi);
@@ -194,6 +195,9 @@ impl Bodies {
             }
             if *n >= 2 {
                 *b |= multi;
+            }
+            if *n == 0 {
+                count.remove(&cell);
             }
         });
     }
@@ -936,11 +940,6 @@ impl LiveGrid {
             Flavour::Flat => &mut self.flat,
             Flavour::Volume => &mut self.volume,
         };
-        if bodies.count.len() != self.cells.len() {
-            // The grid was laid from zero at a new size: nothing of these bodies is in it.
-            bodies.count = vec![0; self.cells.len()];
-            bodies.slabs.clear();
-        }
         let mut next = std::mem::take(&mut bodies.next);
         next.clear();
         let height = i64::from(c.height);
@@ -1173,6 +1172,6 @@ impl CellOccupancy for LiveView<'_> {
     }
 }
 
-crate::memory::owner!(Bodies { vectors [count, slabs, next] maps [] fields [] });
+crate::memory::owner!(Bodies { vectors [slabs, next] maps [count] fields [] });
 crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot] maps [] fields [] });
 crate::memory::owner!(LiveGrid { vectors [cells, stands, discs, ground, mask] maps [] fields [pools, flat, volume] });

@@ -14,8 +14,9 @@
 //!   malformed trailer;
 //! - a colonist's world steps the same at one thread and several.
 //!
-//! Tiny flat worlds, explicit seeds. The trailer is located by its stated layout (postcard
-//! `Vec<(String, Vec<u8>)>` after the envelope), checked before use.
+//! Tiny flat worlds, explicit seeds. The trailer is located by its stated layout (the
+//! extension list after the envelope, `cubarium_voxel_fauna::{trailer, read_trailer}`),
+//! checked before use.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::{colonist, colonists, items, ColonyPass, Needs};
@@ -105,56 +106,21 @@ fn load_up(sim: &mut Sim, id: u64) {
 
 // ------------------------------------------------------------------ the trailer
 
-/// A postcard varint at `b[*at..]`.
-fn varint(b: &[u8], at: &mut usize) -> usize {
-    let (mut v, mut shift) = (0usize, 0);
-    loop {
-        let byte = b[*at];
-        *at += 1;
-        v |= usize::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return v;
-        }
-        shift += 7;
-    }
-}
-
 /// `save` split as (core bytes, the colony blob), checking the trailer's stated layout: one
-/// extension, named "colony", its blob running to the end.
+/// extension, named "colony", the trailer running to the end.
 fn split(save: &[u8], core: &[u8]) -> (Vec<u8>, Vec<u8>) {
     assert!(save.len() > core.len() && save[..core.len()] == *core, "fixture: the save is the core then a trailer");
-    let t = &save[core.len()..];
-    let mut at = 0;
-    assert_eq!(varint(t, &mut at), 1, "fixture: one extension");
-    let n = varint(t, &mut at);
-    assert_eq!(&t[at..at + n], b"colony", "fixture: named colony");
-    at += n;
-    let len = varint(t, &mut at);
-    assert_eq!(at + len, t.len(), "fixture: the blob runs to the end");
-    (core.to_vec(), t[at..].to_vec())
-}
-
-fn varint_bytes(mut v: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return out;
-        }
-        out.push(b | 0x80);
-    }
+    let mut exts = cubarium_voxel_fauna::read_trailer(&save[core.len()..]).expect("fixture: the trailer reads to the end");
+    assert_eq!(exts.len(), 1, "fixture: one extension");
+    let (name, blob) = exts.pop().unwrap();
+    assert_eq!(name, "colony", "fixture: named colony");
+    (core.to_vec(), blob)
 }
 
 /// `core` with a trailer holding `blob` under "colony".
 fn join(core: &[u8], blob: &[u8]) -> Vec<u8> {
     let mut out = core.to_vec();
-    out.extend(varint_bytes(1));
-    out.extend(varint_bytes(6));
-    out.extend(b"colony");
-    out.extend(varint_bytes(blob.len()));
-    out.extend(blob);
+    out.extend(cubarium_voxel_fauna::trailer(&[("colony".to_string(), blob.to_vec())]));
     out
 }
 
@@ -274,8 +240,9 @@ fn pending_colony_bytes_ride_clone_and_are_read_on_install() {
 fn another_colony_schema_is_refused_and_kept_pending() {
     let (_sim, _ids, save, core) = saved_colony();
     let (core, mut blob) = split(&save, &core);
-    assert_eq!(blob[0] as u32, cubarium_voxel_colony::COLONY_SCHEMA, "fixture: the blob leads with its schema");
-    blob[0] += 1;
+    use cubarium_voxel::statecodec::{Head, head, retag};
+    assert_eq!(head(&blob), Some(Head::Named(cubarium_voxel_colony::COLONY_SCHEMA)), "fixture: the blob leads with its schema");
+    blob = retag(&blob, cubarium_voxel_colony::COLONY_SCHEMA + 1).unwrap();
     let bytes = join(&core, &blob);
     let mut bare = Fauna::load(&bytes).expect("the animal layer reads; the colony bytes wait");
     assert!(cubarium_voxel_colony::install(&mut bare).is_err(), "another colony schema was read");

@@ -2095,7 +2095,7 @@ pub(super) fn founder_feed(
             a.founder.expect("a founder body"),
             a.pose,
             a.site.y,
-            view.is_support(cx, a.site.y, cz),
+            crate::passage_view(view, manifest.founder.passes_doors()).is_support(cx, a.site.y, cz),
         )
     };
     if !supported {

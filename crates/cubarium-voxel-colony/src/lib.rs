@@ -16,7 +16,7 @@
 //! - [`ledger`]: the colony's books, for the staged audit;
 //! - [`ops`]: requests, ops, receipts and the terrain queue (the transaction rule);
 //! - [`commit`]: the Commit phase's dispatcher and the terrain flush;
-//! - [`codec`]: the save (`COLONY_SCHEMA` 6), validated before any write;
+//! - [`codec`]: the save (`COLONY_SCHEMA` 7, by field name), validated before any write;
 //! - [`designate`], [`assign`], [`route`], [`needs`], [`buildings`]: designations and blocked
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
@@ -81,7 +81,17 @@ pub const SAVE_NAME: &str = "colony";
 /// 5: TRAVEL-ARRIVE-2 — the watchdog keys on target and destination across phases.
 /// 6: FOOD-STAPLE — a store's capacity in organic units with its own cells and m³ capacities;
 /// meat cut and haul loads are body shares (no conversion: pre-0.1 saves start fresh).
-pub const COLONY_SCHEMA: u32 = 6;
+/// 7: SAVE-FORMAT (2026-10-22, main's colony 2 merged onto 6) — written by field name
+/// ([`cubarium_voxel::statecodec`]): every struct a map by field name, every enum variant by
+/// name, a designation's `reasons` a map by [`Blocked`] name. Schemas 1–6 (positional postcard)
+/// are refused by name, not converted (no conversion: pre-0.1).
+///
+/// From 7, a field added with `#[serde(default)]`, removed, or renamed with `#[serde(alias)]`,
+/// and a new enum variant (an item, a job, a building kind, a blocked reason), are not new
+/// versions. Bump only when what a saved field means changes (or for a change those rules
+/// cannot read: a field retyped). Before 0.1 a bump without a converter says "no conversion" in
+/// its commit; from 0.1 a converter is required.
+pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;

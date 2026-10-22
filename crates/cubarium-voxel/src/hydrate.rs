@@ -986,7 +986,7 @@ mod tests {
         for z in 0..depth {
             for x in 0..width as i64 {
                 for y in 1..=top {
-                    world.material[config.index(x, y, z)] = Material::Soil;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Soil;
                 }
             }
         }
@@ -999,7 +999,7 @@ mod tests {
             for z in 0..c.depth {
                 for y in floor..c.height {
                     if world.material[c.index(x, y, z)].is_solid() {
-                        world.material[c.index(x, y, z)] = Material::Air;
+                        std::sync::Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Air;
                     }
                 }
             }
@@ -1113,17 +1113,17 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=5 {
-                    world.material[config.index(x, y, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Bedrock;
                 }
             }
             // A bowl from x = 3 to 8, floor at y = 3, roofed at y = 7, mouth at x = 3.
             for x in 3..=8i64 {
                 for y in 4..=6 {
-                    world.material[config.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
                 }
             }
             for x in 4..=8i64 {
-                world.material[config.index(x, 7, z)] = Material::Bedrock;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 7, z)] = Material::Bedrock;
             }
         }
         world.rebuild_active_sets();
@@ -1180,11 +1180,11 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=4 {
-                    world.material[config.index(x, y, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Bedrock;
                 }
             }
             for x in 2..=4i64 {
-                world.material[config.index(x, 4, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 4, z)] = Material::Air;
             }
         }
         world.rebuild_active_sets();
@@ -1426,7 +1426,7 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=5 {
-                    w.material[c.index(x, y, z)] = if y == 1 {
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = if y == 1 {
                         Material::Bedrock
                     } else {
                         Material::Soil
@@ -1436,15 +1436,15 @@ mod tests {
             // The pit: open sky over it, floor cells at y = 4, spilling at y = 6.
             for x in 3..=7i64 {
                 for y in 4..=5 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
             // The sump: two cells at y = 2 under rock, with a shaft at x = 12.
             for x in 11..=12i64 {
-                w.material[c.index(x, 2, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 2, z)] = Material::Air;
             }
             for y in 3..=5 {
-                w.material[c.index(12, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(12, y, z)] = Material::Air;
             }
         }
         w.rebuild_active_sets();
@@ -1620,30 +1620,30 @@ mod tests {
                 // The lower ground, to y = 3; the shelf behind it, to y = 7.
                 let top = if x >= 8 { 7 } else { 3 };
                 for y in 1..=top {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             // The upper pool: a rock bowl on the shelf, x 10..13, floor at y = 8, with a
             // notch in its front rim at x = 10 one voxel below the rest.
             for x in 10..=13i64 {
-                w.material[c.index(x, 8, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 8, z)] = Material::Rock;
             }
             for x in 11..=13i64 {
-                w.material[c.index(x, 9, z)] = Material::Rock;
-                w.material[c.index(x, 10, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 9, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 10, z)] = Material::Rock;
             }
             for x in 11..=12i64 {
                 for y in 9..=10 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
             // The notch: x = 10 tops out at y = 9, a voxel under the rim at 10.
-            w.material[c.index(10, 9, z)] = Material::Rock;
+            std::sync::Arc::make_mut(&mut w.material)[c.index(10, 9, z)] = Material::Rock;
             // The lower basin: a real bowl, x 2..5, floor at y = 1, rimmed at y = 3 by the
             // ground either side of it, so the lake has somewhere to be and a top to it.
             for x in 2..=5i64 {
                 for y in 2..=3 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
         }
@@ -1926,12 +1926,12 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=3 {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             // Two bowls at the same floor with a bar of rock between them.
             for x in [2i64, 3, 4, 7, 8, 9] {
-                w.material[c.index(x, 3, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 3, z)] = Material::Air;
             }
         }
         w.rebuild_active_sets();
@@ -2240,12 +2240,12 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=5 {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             for x in 2..=5i64 {
                 for y in 4..=5 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
         }
@@ -2399,10 +2399,10 @@ mod tests {
             for x in 0..config.width as i64 {
                 let m = if x < 2 { Material::Soil } else { Material::Rock };
                 for y in 1..=10 {
-                    world.material[config.index(x, y, z)] = m;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = m;
                 }
                 if x >= 6 {
-                    world.material[config.index(x, 12, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, 12, z)] = Material::Bedrock;
                 }
             }
         }
@@ -2526,12 +2526,12 @@ mod tests {
                 for x in 0..config.width as i64 {
                     let top = if x >= 8 { 10 } else { 7 };
                     for y in 1..=top {
-                        w.material[config.index(x, y, z)] = Material::Rock;
+                        std::sync::Arc::make_mut(&mut w.material)[config.index(x, y, z)] = Material::Rock;
                     }
                 }
                 for x in 2..=5i64 {
                     for y in 6..=7 {
-                        w.material[config.index(x, y, z)] = Material::Air;
+                        std::sync::Arc::make_mut(&mut w.material)[config.index(x, y, z)] = Material::Air;
                     }
                 }
             }

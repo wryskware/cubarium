@@ -36,6 +36,8 @@ profile = [
 bevy_ecs.workspace = true
 # ASTRA-FIX-1: the colony-load tests write malformed colony payloads byte by byte.
 postcard = { version = "1", features = ["use-std"] }
+# SAVE-FORMAT: the save-by-name tests edit a real save as a value tree.
+ciborium = "0.2"
 
 # The tick-profile bench needs the phase timers, so it only builds with them.
 [[example]]

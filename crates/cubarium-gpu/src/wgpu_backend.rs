@@ -447,6 +447,12 @@ impl Gpu {
             .map(|c| (c.loaded, c.uses.load(std::sync::atomic::Ordering::Relaxed)))
     }
 
+    /// The disk cache's bytes: what it was seeded with at open, or last saved. The driver
+    /// holds a cache this size in host memory for the device's life (diagnostics).
+    pub fn disk_cache_bytes(&self) -> Option<usize> {
+        self.disk_cache.as_ref().map(|c| c.bytes())
+    }
+
     pub fn pipeline_cache_stats(&self) -> crate::pipeline_cache::Stats {
         self.resident.stats()
     }
@@ -497,12 +503,46 @@ impl Gpu {
         }
         Ok(())
     }
+    /// **Mark this device faulted** (SKY-BAKE-BOUND, after the 10-21 freeze): from now on
+    /// [`Self::check_alive`] fails, as on a lost device, so every path that asks before it
+    /// submits stops submitting to it, and [`Self::wait`] fails without polling it. A device that
+    /// is already lost or faulted keeps its first reason.
+    pub fn fault(&self, why: &str) {
+        let mut lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        if lost.is_none() {
+            eprintln!("cubarium GPU: {why}: nothing more is submitted to this device");
+            *lost = Some(format!("device faulted: {why}"));
+        }
+    }
     /// Block until `submission` (`None`: everything submitted) finishes on the GPU, or
     /// `timeout`; counted ([`Self::waits`]). ASTRA D4: the free camera's asynchronous frames
-    /// and picks wait through none of these.
-    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> std::result::Result<wgpu::PollStatus, wgpu::PollError> {
+    /// and picks wait through none of these. As [`Self::wait_off_frame`].
+    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> Result<wgpu::PollStatus> {
         self.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) })
+        self.wait_off_frame(submission, timeout)
+    }
+    /// [`Self::wait`], not counted: for waits off the frame path (the sky bake's). A device that
+    /// is lost or faulted fails at once and is not polled (wgpu panics polling a lost device);
+    /// a wait that times out marks the device faulted ([`Self::fault`]): a submission that
+    /// outruns it is one the GPU could not finish or preempt, and another would only pile up.
+    pub fn wait_off_frame(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> Result<wgpu::PollStatus> {
+        self.check_alive()?;
+        match self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) }) {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                if matches!(error, wgpu::PollError::Timeout) {
+                    self.fault(&format!("a submission still running after {timeout:?}"));
+                }
+                Err(error.into())
+            }
+        }
+    }
+    /// **A poll that never blocks** (map callbacks, finished submissions): as
+    /// `device.poll(Poll)`, but a lost or faulted device fails at once and is not polled
+    /// (SKYCUT-BOUND: wgpu panics polling a lost device; [`Self::wait_off_frame`] does the same).
+    pub fn poll_now(&self) -> Result<wgpu::PollStatus> {
+        self.check_alive()?;
+        Ok(self.device.poll(wgpu::PollType::Poll)?)
     }
     /// How many blocking waits went through [`Self::wait`] on this device (the readback
     /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
@@ -786,7 +826,7 @@ impl PresentPass {
             });
             resources.len() - 1
         };
-        gpu.device.poll(wgpu::PollType::Poll)?;
+        gpu.poll_now()?;
         let r = &mut resources[index];
         r.uploads.reclaim_completed();
         let slot = r.uploads.available().context("present ring is full")?;
@@ -1092,9 +1132,9 @@ impl ReadbackRing {
         gpu: &Gpu,
         mut done: impl FnMut(u64, ReadbackRows<'_>),
     ) -> Result<usize> {
-        if let Err(error) = gpu.device.poll(wgpu::PollType::Poll) {
+        if let Err(error) = gpu.poll_now() {
             self.cancel();
-            return Err(error.into());
+            return Err(error);
         }
         let mut count = 0;
         while let Some(&i) = self.flight.front() {

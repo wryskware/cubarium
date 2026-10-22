@@ -1202,8 +1202,7 @@ fn a_save_round_trip_keeps_each_cohorts_mother_and_an_old_schema_is_refused() {
     };
     assert_eq!(mothers(&back), mothers(&fauna), "every cohort's mother survives");
     assert!(mothers(&back).iter().flat_map(|(_, m)| m).any(|m| *m == Some(MOTHER_B)), "fixture: mother B is held");
-    let mut older = bytes.clone();
-    older[0] = crate::snapshot::SCHEMA as u8 - 1;
+    let older = cubarium_voxel::statecodec::retag(&bytes, crate::snapshot::SCHEMA - 1).expect("a named envelope");
     let err = format!("{:#}", crate::snapshot::decode(&older).expect_err("the schema before the mothers"));
     assert!(err.contains("start a fresh world"), "{err}");
 }

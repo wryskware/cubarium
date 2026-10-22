@@ -354,6 +354,10 @@ impl Disk {
             uses: AtomicUsize::new(0),
         })
     }
+    /// Bytes seeded at open, or written by the last save that grew the cache.
+    pub fn bytes(&self) -> usize {
+        self.seed_bytes.load(Ordering::Relaxed)
+    }
     pub fn save(&self) -> Result<Saved> {
         let _turn = self.save_turn.lock().unwrap_or_else(|e| e.into_inner());
         let Some(data) = self.cache.get_data() else {
