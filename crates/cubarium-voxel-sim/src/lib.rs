@@ -84,6 +84,7 @@ use cubarium_voxel_fauna::{Fauna, FaunaParam, Senses};
 use cubarium_voxel_flora::Flora;
 
 mod arena;
+pub mod colony_start;
 pub mod edit;
 pub mod engagement;
 pub mod mode_scenes;

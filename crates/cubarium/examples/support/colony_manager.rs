@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cubarium_voxel::Material;
 use cubarium_voxel_fauna::{Departure, Founder, TICK_HZ};
 use cubarium_voxel_flora::Site;
-use cubarium_voxel_sim::{Sim, colony, edit::At, staged::Residuals};
+use cubarium_voxel_sim::{Sim, colony, colony_start, edit::At, staged::Residuals};
 use serde::Deserialize;
 
 use colony::{BuildingKind, DesignationKind, Item, Job, JobKind, LotKey, Outcome, Phase, Status, Stock};
@@ -236,14 +236,30 @@ impl Manager {
             for x in 0..c.width {
                 let p = [(f64::from(x) + 0.5) * c.voxel_m, (f64::from(z) + 0.5) * c.voxel_m];
                 let d = distance(p, s.center_m, ring);
-                if d <= s.radius_m
-                    && let Some(site) = top(sim, i64::from(x), z)
-                {
+                if let Some(site) = top(sim, i64::from(x), z) {
                     faces.push((d, site));
                 }
             }
         }
         faces.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1.x, a.1.z).cmp(&(b.1.x, b.1.z))));
+        // COLONY-REACH-GATES: every colonist on one walking component: the largest among the
+        // faces within the radius that fits them all, else the world's largest (its faces
+        // nearest the centre, past the radius).
+        let walk = sim.colonist_walk();
+        let near: Vec<Site> = faces.iter().filter(|f| f.0 <= s.radius_m).map(|f| f.1).collect();
+        let ground = colony_start::choose(&walk, &near, s.count, s.spacing_m, ring);
+        let faces: Vec<(f64, Site)> = match ground {
+            Some(g) => faces.into_iter().filter(|f| (!g.near || f.0 <= s.radius_m) && g.holds(&walk, f.1)).collect(),
+            None => faces.into_iter().filter(|f| f.0 <= s.radius_m).collect(),
+        };
+        if let Some(g) = ground {
+            eprintln!(
+                "colony_manager: the colony's ground: a walking component of {} nodes ({})",
+                g.size,
+                if g.near { "the largest within the radius that fits them" } else { "none within the radius fits them: the world's largest" }
+            );
+        }
+        drop(walk);
         let mut placed = Vec::new();
         for (_, site) in faces {
             let p = position(sim, site);
@@ -268,7 +284,7 @@ impl Manager {
                 }
             }
         }
-        assert_eq!(placed.len(), s.count, "colony manager: insufficient spawn faces within radius");
+        assert_eq!(placed.len(), s.count, "colony manager: insufficient spawn faces on the colony's ground");
         self.anchor = Some(s.center_m);
         self.placed = true;
         if let Some(store) = &self.spec.store {
