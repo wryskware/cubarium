@@ -447,6 +447,12 @@ impl Gpu {
             .map(|c| (c.loaded, c.uses.load(std::sync::atomic::Ordering::Relaxed)))
     }
 
+    /// The disk cache's bytes: what it was seeded with at open, or last saved. The driver
+    /// holds a cache this size in host memory for the device's life (diagnostics).
+    pub fn disk_cache_bytes(&self) -> Option<usize> {
+        self.disk_cache.as_ref().map(|c| c.bytes())
+    }
+
     pub fn pipeline_cache_stats(&self) -> crate::pipeline_cache::Stats {
         self.resident.stats()
     }
