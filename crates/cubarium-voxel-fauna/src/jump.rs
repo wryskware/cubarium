@@ -125,6 +125,9 @@ pub fn drop_of(founder: Founder) -> DropRule {
         // Small bodies a fall hardly hurts.
         Founder::Blind => DropRule { max_m: 1.0, wound_per_m: 0.02, ..none },
         Founder::Capgnawer => DropRule { max_m: 1.0, wound_per_m: 0.03, ..none },
+        // COLONIST-BODY: 1 m tall, a person jumping down: two heights, hurt more than a light
+        // climber, and into water from 3 m (it swims out).
+        Founder::Colonist => DropRule { max_m: 2.0, wound_per_m: 0.12, water_max_m: 3.0, ..none },
         // The colony (COLONY C1) is anchored: it never moves, so never jumps.
         Founder::Bellwing | Founder::RippleSnail | Founder::Colony => none,
     }
@@ -182,6 +185,8 @@ pub(crate) fn reflex(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, f
 pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     let a = *fauna.me;
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.config.founder(founder);
     let rule = phys.drop;
     let v = view.config.voxel_m;
@@ -398,6 +403,8 @@ pub(crate) const WADE_TIME_MARGIN_S: f64 = 10.0;
 pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Option<Actions> {
     let a = *fauna.me;
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.config.founder(founder);
     let grounded = a.mobility.mode == crate::MobilityMode::Ground
         && a.mobility.climb.is_none()
@@ -585,3 +592,6 @@ fn a_cruise(phys: &FounderPhysiology) -> f64 {
     let c = phys.cruise_body_lengths_per_s * phys.adult_length_m;
     if c.is_finite() && c > 0.0 { c } else { 1.0 }
 }
+
+crate::memory::owner!(WadeWay { vectors [faces] maps [] fields [] });
+cubarium_voxel::heap_struct!(Wade { way, read });

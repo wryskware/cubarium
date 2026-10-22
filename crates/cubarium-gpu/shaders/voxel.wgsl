@@ -42,7 +42,7 @@ fn blockFrontLit(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<
 
     let m = matOf(v);
     let slot = select(2 * (m - 1), TEX_TURF_SIDE, m == 3 && openUp && texOn(TEX_TURF_SIDE));
-    var body = blockBody(v, faceBase(m, slot, x, y, z, 0, dx, dy));
+    var body = blockBody(v, faceBase(v, m, slot, x, y, z, 0, dx, dy));
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy) * (u.roofK.z / 0.04));
     }
@@ -79,7 +79,7 @@ fn blockFront(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<f32
     let m = matOf(v);
     // Soil under open sky wears the turf: the same soil, with a fringe over its top rows.
     let slot = select(2 * (m - 1), TEX_TURF_SIDE, m == 3 && openUp && texOn(TEX_TURF_SIDE));
-    var body = blockBody(v, faceBase(m, slot, x, y, z, 0, dx, dy));
+    var body = blockBody(v, faceBase(v, m, slot, x, y, z, 0, dx, dy));
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy) * (u.roofK.z / 0.04));
     }
@@ -115,7 +115,7 @@ fn blockTopLit(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<f3
     let backContinues = z + 1 < D && solidAt(x, y, z + 1) && !solidAt(x, y + 1, z + 1);
 
     let m = matOf(v);
-    var body = blockBody(v, faceBase(m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
+    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy + 100) * (u.roofK.z / 0.04));
     }
@@ -139,7 +139,7 @@ fn blockTop(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<f32> 
     let backContinues = z + 1 < D && solidAt(x, y, z + 1) && !solidAt(x, y + 1, z + 1);
 
     let m = matOf(v);
-    var body = blockBody(v, faceBase(m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
+    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy + 100) * (u.roofK.z / 0.04));
     }
@@ -1208,7 +1208,7 @@ fn rainRing(w: vec2<f32>, copy: i32) -> f32 {
 // A ceiling seen in a reflection: the underside of a solid, which the picture never
 // draws; the ambient ladder's floor rung and whatever local light reaches it.
 fn undersideLit(c: vec3<i32>, v: vec4<u32>, hp: vec3<f32>) -> vec3<f32> {
-    let body = blockBody(v, strataOf(matOf(v)));
+    let body = blockBody(v, select(strataOf(matOf(v)), builtFlat(builtOf(v)), builtOf(v) != 0));
     return hazed(body * ladderLight(0.0, 0.0, glowAt(hp - vec3(0.0, 0.5, 0.0))),
                  hazeAt(f32(c.z)));
 }
@@ -1308,7 +1308,7 @@ fn reflectionShade(found: bool, c: vec3<i32>, hp: vec3<f32>, axis: i32, r: vec3<
     var canopy: f32;
     if (solid) {
         let m = matOf(v);
-        base = blockBody(v, faceBase(m, 2 * (m - 1), c.x, c.y, c.z, 0, t.y, dy));
+        base = blockBody(v, faceBase(v, m, 2 * (m - 1), c.x, c.y, c.z, 0, t.y, dy));
         canopy = canopyAt(c.x, c.z - 1, c.y);
     } else {
         let atlasY = (partOf(v) * 8 + glyphOf(v)) * (S + RISE) + dy;

@@ -1332,13 +1332,21 @@ fn runner_target(
     Some(free[Rng::keyed(DOMAIN_RUNNER, world_seed, home_index, tick).below(free.len())])
 }
 
-/// The support face in column `(x, z)` at `y`, or one voxel above or below it.
+/// [`highest_support`] where a seed, spore or litter may land: never a built wall or door
+/// (colony P1, MAT-BUILT). A column topped by one is no landing, as a column with no
+/// support face is not.
+fn landing_support(view: &VoxelView<'_>, x: i64, z: u32) -> Option<Site> {
+    highest_support(view, x, z).filter(|&s| !crate::step::built_site(view, s))
+}
+
+/// The support face in column `(x, z)` at `y`, or one voxel above or below it, never a built
+/// one.
 pub(crate) fn support_near(view: &VoxelView<'_>, x: i64, z: u32, y: u32) -> Option<Site> {
     let width = view.config.width as i64;
     [Some(y), y.checked_add(1), y.checked_sub(1)]
         .into_iter()
         .flatten()
-        .find(|&yy| view.is_support(x, yy, z))
+        .find(|&yy| view.is_support(x, yy, z) && !view.material_at(x, yy, z).is_built())
         .map(|yy| Site {
             x: x.rem_euclid(width) as u32,
             y: yy,
@@ -1470,7 +1478,7 @@ fn wald_target(
     for _ in 0..config.wind_tries {
         let (dx, dz) = wald_offset(&mut rng, mean, shape, c.voxel_m, cap);
         let z = reflect(home.z as i64 + dz, c.depth);
-        if let Some(site) = highest_support(view, home.x as i64 + dx, z)
+        if let Some(site) = landing_support(view, home.x as i64 + dx, z)
             && site != home
         {
             return Some(site);
@@ -1513,7 +1521,7 @@ fn drop_target(
             continue;
         }
         for dx in -hop..=hop {
-            let Some(site) = highest_support(view, home.x as i64 + dx, z as u32) else {
+            let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
                 continue;
             };
             if site == home || targets.contains(&site) {
@@ -1579,7 +1587,7 @@ fn wind_target(
     for _ in 0..config.wind_tries {
         let (dx, dz) = wind_offset(&mut rng, config, hop, cap);
         let z = reflect(home.z as i64 + dz, c.depth);
-        if let Some(site) = highest_support(view, home.x as i64 + dx, z)
+        if let Some(site) = landing_support(view, home.x as i64 + dx, z)
             && site != home
         {
             return Some(site);
@@ -1640,7 +1648,7 @@ fn spore_target(
         if (dx, dz) == (0, 0) || z < 0 || z >= c.depth as i64 {
             continue;
         }
-        let Some(site) = highest_support(view, home.x as i64 + dx, z as u32) else {
+        let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
             continue;
         };
         if site == home {
@@ -1686,7 +1694,7 @@ fn dark_spore_target(
             continue;
         }
         let (x, z) = (home.x as i64 + dx, z as u32);
-        let Some(top) = highest_support(view, x, z) else {
+        let Some(top) = landing_support(view, x, z) else {
             continue;
         };
         if top != home {
@@ -1754,7 +1762,7 @@ fn water_target(
             continue;
         }
         for dx in -hop..=hop {
-            let Some(site) = highest_support(view, home.x as i64 + dx, z as u32) else {
+            let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
                 continue;
             };
             if site == home || !is_margin(view, site, sc) {
@@ -3130,3 +3138,13 @@ mod tests {
         );
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AttemptTrace {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.sites.heap_bytes(r, &child(p, "sites"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Attempts {});

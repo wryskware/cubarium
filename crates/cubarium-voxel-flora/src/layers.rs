@@ -358,3 +358,9 @@ mod tests {
         assert!((stocks[0] - 0.4).abs() < 1e-15, "bottom-up: {stocks:?}");
     }
 }
+
+impl cubarium_voxel::memory::HeapBytes for Profile {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        r.vec(&cubarium_voxel::memory::child(p, "layers"), &self.layers);
+    }
+}

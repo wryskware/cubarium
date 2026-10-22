@@ -577,7 +577,8 @@ fn prune_unsupported(flora: &mut Flora, world: &World) {
     } = flora;
     let view = world.view();
     crate::groundcover::prune(config, field, ledger, &view);
-    let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z);
+    // A face built over (a wall or a door cell where the ground was) holds nothing either.
+    let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, *site);
 
     // Nearly every tick every site is still supported: then nothing is copied at all.
     if !stands.iter().all(|s| supported(&s.site)) {
@@ -4783,6 +4784,9 @@ pub struct Gates {
     /// `standing_depth_m >= water_depth_min_m` — and **always true** for a species with
     /// no standing-water requirement.
     pub standing_ok: bool,
+    /// The site is natural ground, not a built wall or door ([`built_site`]): nothing
+    /// establishes on a built cell (colony P1, MAT-BUILT).
+    pub ground_ok: bool,
 }
 
 impl Gates {
@@ -4801,6 +4805,7 @@ impl Gates {
             && self.light_ok
             && self.substrate_ok
             && self.standing_ok
+            && self.ground_ok
     }
 }
 
@@ -4894,7 +4899,17 @@ pub fn establishment_gates_with_sky(
         darkness,
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
+        ground_ok: !built_site(view, site),
     }
+}
+
+/// Whether `site`'s support cell is a **built** wall or door ([`Material::is_built`]). No
+/// plant, cover, vine or seed bank establishes on one, and a site whose cell is built over
+/// loses its plants as a buried one does ([`prune_unsupported`]).
+pub(crate) fn built_site(view: &VoxelView<'_>, site: Site) -> bool {
+    site.y < view.config.height
+        && site.z < view.config.depth
+        && view.material_at(i64::from(site.x), site.y, site.z).is_built()
 }
 
 /// The deepest **settled standing water** on `site`'s own face or beside it, metres:
@@ -6203,3 +6218,55 @@ mod seedling_reflush_tests;
 #[cfg(test)]
 #[path = "step_sky_record_tests.rs"]
 mod sky_record_tests;
+
+cubarium_voxel::heap_struct!(DrinkSlot {0});
+cubarium_voxel::heap_struct!(DrinkPlan {0});
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "cell"), &self.cell);
+        r.vec(&child(p, "touched"), &self.touched);
+        r.vec(&child(p, "vine_wants"), &self.vine_wants);
+        r.vec(&child(p, "vine_box"), &self.vine_box);
+        r.vec(&child(p, "vine_drinkable"), &self.vine_drinkable);
+        r.vec(&child(p, "field_wants"), &self.field_wants);
+        r.vec(&child(p, "field_ids"), &self.field_ids);
+        r.vec(&child(p, "field_got"), &self.field_got);
+        r.vec(&child(p, "stand_ids"), &self.stand_ids);
+        r.vec(&child(p, "vine_ids"), &self.vine_ids);
+        r.vec(&child(p, "short"), &self.short);
+        r.vec(&child(p, "receipts"), &self.receipts);
+        r.vec(&child(p, "batch"), &self.batch);
+        r.vec(&child(p, "gave"), &self.gave);
+        self.chunks.heap_bytes(r, &child(p, "chunks"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkChunk {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "out"), &self.out);
+        r.vec(&child(p, "drinkable"), &self.drinkable);
+        self.bands.heap_bytes(r, &child(p, "bands"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootGeometry {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.boxes.heap_bytes(r, &child(p, "boxes"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootCoords {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+    }
+}

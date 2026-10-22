@@ -1,0 +1,15 @@
+# COLONIST-BODY probe, seed 2: wide world, 6 colonists placed near the lake at minute 30,
+# followed to minute 210 (3 h) at full fidelity. Read README.md beside this file.
+kind = "command"
+name = "colonist-body-seed2"
+argv = ["{bin}", "3.5", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/colonist-body/config/desktop/terrarium-wide.toml", "seed=2", "threads=4", "colonists=/home/wrysk/wryskware/cubarium/.claude/worktrees/colonist-body/design/7_Research/colonist-body-2026-10-21/colonists.toml", "colonists_out={out}/colonists.csv", "run={out}/run", "check_min=3", "segment_min=20", "keep=1"]
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/colonist-body", commit = "cd8fdf3a9974694227cc655785b311cfb92dccb1", name = "voxel_census" }
+threads = 4
+mem_gb = 8
+l3 = true
+hosts = ["desktop"]
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"
+liveness = { stall_min = 30, paths = ["run/status"] }
+est_h = 2.5
+timeout_h = 6

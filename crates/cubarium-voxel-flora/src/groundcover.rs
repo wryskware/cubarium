@@ -411,10 +411,10 @@ pub(crate) fn found(
 
 // ------------------------------------------------------------------ prep
 
-/// Cells whose face is no longer a support: every stock booked out as removed, its cover
+/// Cells whose face is no longer a support or is built over: every stock booked out as removed, its cover
 /// under [`FloraLedger::cover_removed`]; seed density on such a face goes out with it.
 pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>) {
-    let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z);
+    let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z) && !crate::step::built_site(view, *s);
     if !field.seeds.iter().all(|d| supported(&d.site)) {
         field.seeds.retain(|d| {
             if supported(&d.site) {
@@ -1549,4 +1549,59 @@ pub fn drawn_stand(config: &FloraConfig, cell: &FieldCell, stock: &CoverStock) -
     st.parcel = stock.parcel / a;
     st.defence = stock.defence;
     st
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for GroundCover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "seeds"), &self.seeds);
+        self.cells.heap_bytes(r, &child(p, "cells"));
+        self.access.heap_bytes(r, &child(p, "access"));
+        self.show.heap_bytes(r, &child(p, "show"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for FieldCell {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "stocks"), &self.stocks);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for ShowLog {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "shown"), &self.shown);
+        r.vec(&child(p, "dirty"), &self.dirty);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AccessCache {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "start"), &self.start);
+        r.vec(&child(p, "entries"), &self.entries);
+        self.key.heap_bytes(r, &child(p, "key"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for AccessKey {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "roots"), &self.roots);
+    }
+}
+
+impl GroundCover {
+    pub(crate) fn trim_capacity(&mut self) -> usize {
+        use cubarium_voxel::memory::trim_vec;
+        let mut saved = trim_vec(&mut self.cells) + trim_vec(&mut self.seeds);
+        for cell in &mut self.cells { saved += trim_vec(&mut cell.stocks); }
+        saved
+    }
 }

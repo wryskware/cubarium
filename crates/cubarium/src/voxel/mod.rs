@@ -234,6 +234,9 @@ pub struct VoxelConfig {
     pub pack: PackConfig,
     /// **The vaulttree's drapes as thin cords** (`[drape]`, DRAPE-CORD): GPU renderer only.
     pub drape: DrapeConfig,
+    /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
+    /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
+    pub built: BuiltConfig,
     /// **The observatory** (`crates/cubarium-observatory`): serve the running world's
     /// stats and the companion dashboard over HTTP at this address, e.g.
     /// `"127.0.0.1:7878"` (this machine only) or `"0.0.0.0:7878"` (the LAN; no auth).
@@ -274,6 +277,7 @@ impl Default for VoxelConfig {
             foliage_fade_s: stand::FOLIAGE_FADE_S,
             pack: PackConfig::default(),
             drape: DrapeConfig::default(),
+            built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
         }
@@ -383,6 +387,38 @@ impl Default for PackConfig {
 /// wave_octaves = 3    # sines summed, each ~half the period and half the amplitude
 /// wave_ratios = "jittered" # "octave": exactly 1:2:4; "jittered": ~1:2.3:4.6, per strand
 /// ```
+/// `[built]`: **how built walls and doors are drawn** (colony P1, MAT-BUILT). Every
+/// candidate is **interim**: none is decided until Wrysk picks one (plan §8 Q3), and the
+/// sheet `art/gen/runs/mat-built-2026-10-22/wall-looks.png` shows them side by side.
+///
+/// ```toml
+/// [built]
+/// wall = 0   # 0 timber planks, 1 dressed stone, 2 packed earth
+/// door = 0   # 0 board door, 1 neon panel, 2 hide curtain
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuiltConfig {
+    /// The wall's candidate (`cubarium_gpu::voxel::BuiltLook::WALL_LOOKS`).
+    pub wall: u32,
+    /// The door's candidate (`cubarium_gpu::voxel::BuiltLook::DOOR_LOOKS`).
+    pub door: u32,
+}
+
+impl BuiltConfig {
+    /// The renderer's [`cubarium_gpu::voxel::BuiltLook`]: each candidate's own base colour
+    /// ([`present::WALL_LOOK_SRGB`], [`present::DOOR_LOOK_SRGB`]) and its pattern.
+    pub fn look(&self) -> cubarium_gpu::voxel::BuiltLook {
+        let pick = |table: &[u32; 3], i: u32| crate::present::srgb_linear(table[(i as usize).min(table.len() - 1)]);
+        cubarium_gpu::voxel::BuiltLook {
+            wall: pick(&present::WALL_LOOK_SRGB, self.wall),
+            wall_look: self.wall,
+            door: pick(&present::DOOR_LOOK_SRGB, self.door),
+            door_look: self.door,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DrapeConfig {
@@ -533,6 +569,7 @@ pub enum CordShapeConfig {
 /// flower_cycle_s = 90.0  # flower_cycle: seconds from on to off and on again
 /// colour_fade_s = 4.0  # seconds a plant cell's colour or vine tile takes to change (0: at once)
 /// sky_fade_s = 1.0     # the app's views: seconds the sky's shading eases in over a first picture drawn before it (0: at once)
+/// sky_bake_cell_steps = 134217728 # the GPU sky bake: loop steps one dispatch takes at most (2^27; each its own submission)
 /// # FOG-MOTION (2026-10-10, Wrysk picked "deep"): "fixed", "breathing", "flowing", "deep"
 /// fog_motion = "deep"  # how the ground fog moves ("fixed": the old look; costs the same)
 /// fog_breath = 0.5     # breathing/flowing/deep: a bank's density swings this share either way
@@ -716,6 +753,13 @@ pub struct LightConfig {
     /// those were drawn under and let down over this time. `0` switches at once. The
     /// desktop window and the panel hold their first frame for the plane and never ease.
     pub sky_fade_s: f32,
+    /// **SKY-BAKE-BOUND** (after the 10-21 freeze, when one sky-bake submission outran its wait
+    /// and the device was lost): the most kernel loop steps (cells times the steps of their fan
+    /// the kernel can take, `cubarium_gpu::wgpu_backend::sky_bake::plan_dispatches`) one
+    /// dispatch of the GPU sky bake may take; each dispatch is a submission of its own, waited
+    /// for. Smaller holds the GPU for less at a time and bakes in more submissions; the plane is
+    /// the same byte for byte. The default is a few milliseconds a dispatch on a mid-range GPU.
+    pub sky_bake_cell_steps: u64,
     /// How the ground fog moves (FOG-MOTION, 2026-10-10: **a trial** for Wrysk to pick
     /// from video): `"fixed"` (its pattern evolving and drifting with the clouds, as it
     /// was), `"breathing"` (and each fog bank's density swells and thins slowly, every bank
@@ -800,6 +844,7 @@ impl Default for LightConfig {
             flower_cycle_s: 90.0,
             colour_fade_s: 4.0,
             sky_fade_s: 1.0,
+            sky_bake_cell_steps: cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT,
             fog_motion: FogMotionKind::Deep,
             fog_breath: cubarium_gpu::weather::FOG_BREATH_DEFAULT,
             fog_breath_s: cubarium_gpu::weather::FOG_BREATH_S_DEFAULT,

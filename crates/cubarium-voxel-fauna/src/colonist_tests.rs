@@ -1,0 +1,224 @@
+//! **COLONIST-BODY** (implementer's checks; `design/colony-sim-roadmap-2026-10-19.md` §5 P0):
+//! the colonist lineage on the predation fixture's small plains, driven by its own heuristic
+//! through the whole tick. It eats fruit it reaches and meat under it, sleeps by its rhythm at
+//! night, runs from a Veilhound coming at it, is a hound's prey by the size window like any
+//! animal, and never comes into breeding by the animal rule (the switch off; on, it would).
+//! A child of `step` beside the predation files, sharing their fixture.
+//!
+//! Every case reads the thresholds it relies on from the config (or sets them); no shipped
+//! number is asserted.
+
+use super::predation_fixture::*;
+use crate::{Activity, Fauna, FaunaConfig, Food, Founder, StartingStores, State};
+use cubarium_voxel::World;
+use cubarium_voxel_flora::{Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, Site, Species as Plant};
+
+const COL: Founder = Founder::Colonist;
+const VH: Founder = Founder::Chorister;
+
+/// Hungry enough to eat at once: a grown body with a third of a reserve.
+const HUNGRY: StartingStores = StartingStores { body: 1.0, reserve: 0.3 };
+
+/// The hunting fixture's table with remote senses every tick and births off for every lineage
+/// but where a case turns them on.
+fn config() -> FaunaConfig {
+    let mut c = hunting_config();
+    c.perception.remote_hz = f64::from(crate::TICK_HZ);
+    c
+}
+
+/// A colonist at `(x_m, LANE_Z)` facing `heading`, driven by its own heuristic.
+fn colonist(fauna: &mut Fauna, world: &World, x_m: f64, heading: f64, stores: StartingStores) -> u64 {
+    let id = introduce(fauna, world, COL, stores);
+    place(fauna, id, x_m, LANE_Z, heading);
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(id, crate::heuristic(COL, teachers));
+    id
+}
+
+fn eaten(fauna: &Fauna, food: Food) -> f64 {
+    fauna.ledger.eaten_by_founder_food[COL.index()][food.index()]
+}
+
+/// Lanternberries that hang fruit fast and never drop it (the seedporter cases' fixture).
+fn fruit_flora() -> FloraConfig {
+    let mut c = FloraConfig::default();
+    c.lanternberry.fruit_per_s = 1e-3;
+    c.lanternberry.fruit_cap = 2e-3;
+    c.lanternberry.fruit_drop_s = 1e9;
+    c.lanternberry.fruit_mineral_fraction = 0.01;
+    c.lanternberry.propagule_rate = 0.0;
+    c.lanternberry.flower_s = 0.0;
+    c.lanternberry.fruit_rest_s = 0.0;
+    c
+}
+
+/// **It picks the fruit it reaches.** A hungry colonist standing at a fruiting lanternberry
+/// at noon eats fruit (its lineage's books and the stand's crop both move); with the crop
+/// gone (no fruit on the stand), it eats none.
+#[test]
+fn a_hungry_colonist_picks_the_fruit_it_reaches() {
+    for fruiting in [true, false] {
+        let mut world = at_hour(12.0, 401);
+        let mut fc = fruit_flora();
+        if !fruiting {
+            fc.lanternberry.fruit_per_s = 0.0;
+        }
+        let mut flora = Flora::new(fc);
+        let (sx, sz) = (12i64, (LANE_Z / VOXEL_M) as u32);
+        let wood = flora.config().species(Plant::Lanternberry).wood_max;
+        assert!(flora.apply(&world, FloraCommand::Seed { x: sx, z: sz, species: Plant::Lanternberry, wood }));
+        for _ in 0..40 {
+            flora.step(&mut world);
+        }
+        let site = flora.view().stands.iter().find(|s| i64::from(s.site.x) == sx).expect("the stand").site;
+        let crop = flora.view().stand_at(site).expect("the stand").fruit;
+        assert_eq!(crop > 0.0, fruiting, "fixture: the stand's crop");
+        let mut fauna = Fauna::new(config());
+        fauna.set_births_enabled(false);
+        // One cell west of the stand, facing it.
+        colonist(&mut fauna, &world, (sx as f64 - 0.5) * VOXEL_M, EAST, HUNGRY);
+        let ate = step_until(&mut fauna, &world, &mut flora, 400, |f| eaten(f, Food::Fruit) > 0.0);
+        if fruiting {
+            assert!(ate.is_some(), "a hungry colonist at a stand in fruit eats it");
+            assert!(flora.view().stand_at(site).expect("the stand").fruit < crop, "the stand's crop is what it ate");
+        } else {
+            assert!(ate.is_none(), "no fruit, none eaten: {}", eaten(&fauna, Food::Fruit));
+        }
+    }
+}
+
+/// **Meat is food.** A hungry colonist standing on a carcass's carrion eats it; the same
+/// colonist with carrion off its diet eats none.
+#[test]
+fn a_hungry_colonist_eats_the_carrion_it_stands_on() {
+    for meat in [true, false] {
+        let world = clock_off(402);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut c = config();
+        if !meat {
+            c.founders[COL.index()].diet = crate::Diet::only(Food::Fruit);
+        }
+        let mut fauna = Fauna::new(c);
+        fauna.set_births_enabled(false);
+        let x = 3.0;
+        let id = colonist(&mut fauna, &world, x, EAST, HUNGRY);
+        let at = animal(&fauna, id).site;
+        assert_eq!(at, Site { x: (x / VOXEL_M) as u32, y: SURFACE_Y, z: (LANE_Z / VOXEL_M) as u32 });
+        assert!(flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 5.0, mineral: 0.25, energy: 10.0 }));
+        let ate = step_until(&mut fauna, &world, &mut flora, 200, |f| eaten(f, Food::Carrion) > 0.0);
+        assert_eq!(ate.is_some(), meat, "carrion eaten with it on the diet ({meat}): {}", eaten(&fauna, Food::Carrion));
+    }
+}
+
+/// **It sleeps by night and works by day.** Fed colonists at midnight spend more ticks
+/// asleep than awake; at noon, more awake than asleep (its diurnal leaning; the orderings only).
+#[test]
+fn a_fed_colonist_sleeps_more_at_midnight_than_at_noon() {
+    let mut asleep_share = Vec::new();
+    for hour in [0.0, 12.0] {
+        let world = at_hour(hour, 403);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(crate::rhythm::fixed_config());
+        fauna.set_births_enabled(false);
+        let c = fauna.config.founders[COL.index()];
+        assert_eq!(c.active, Activity::Leaning, "fixture: the colonist leans (its rhythm), not on/off");
+        let ids: Vec<u64> =
+            (0..4).map(|k| colonist(&mut fauna, &world, 1.0 + 2.5 * f64::from(k), EAST, StartingStores::FULL)).collect();
+        let (mut asleep, mut n) = (0u32, 0u32);
+        for t in 0..3000 {
+            fauna.step_with(&world, &mut flora, 1);
+            if t >= 600 {
+                for &id in &ids {
+                    n += 1;
+                    if fauna.view().animal(id).is_some_and(|a| a.state == State::Asleep) {
+                        asleep += 1;
+                    }
+                }
+            }
+        }
+        asleep_share.push(f64::from(asleep) / f64::from(n));
+    }
+    assert!(asleep_share[0] > 0.5, "midnight: asleep {:.2} of ticks", asleep_share[0]);
+    assert!(asleep_share[1] < 0.5, "noon: asleep {:.2} of ticks", asleep_share[1]);
+}
+
+/// **It runs from a Veilhound coming at it.** A colonist with a hound walking at it from half
+/// its flight start distance is fleeing it within a second (its own senses and vigilance:
+/// the hound is a threat because the colonist is on its prey list); with the colonist off the
+/// hound's list, the same hound is no threat and it never flees.
+#[test]
+fn a_colonist_runs_from_a_veilhound_coming_at_it() {
+    for listed in [true, false] {
+        let world = clock_off(404);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut c = config();
+        c.founders[COL.index()].active = Activity::Always;
+        c.founders[VH.index()].active = Activity::Always;
+        if !listed {
+            c.founders[VH.index()].hunter.as_mut().expect("the hound hunts").prey[COL.index()] = false;
+        }
+        let start = c.founders[COL.index()].vigilance.flee_start_m;
+        assert!(start > 0.0, "fixture: the colonist has a flight");
+        let mut fauna = Fauna::new(c);
+        fauna.set_births_enabled(false);
+        let col = colonist(&mut fauna, &world, 2.0, EAST, StartingStores::FULL);
+        let hound = introduce(&mut fauna, &world, VH, StartingStores::FULL);
+        place(&mut fauna, hound, 2.0 + 0.5 * start, LANE_Z, WEST);
+        drive(&mut fauna, hound, 1.0, false);
+        let fled = step_until(&mut fauna, &world, &mut flora, crate::TICK_HZ, |f| {
+            f.percept(col).is_some_and(|p| p.vigil.fleeing && p.vigil.flee_id == hound)
+        });
+        assert_eq!(fled.is_some(), listed, "a hound coming at it, the colonist on its list: {listed}");
+    }
+}
+
+/// **A hound's prey by the size window, like any animal.** For a grown hound and a grown
+/// colonist, `is_prey_of` is exactly the window rule on the colonist's size (its list entry on);
+/// off the list, never. A lanternjaw's answer is its own window rule too.
+#[test]
+fn a_colonist_is_prey_by_the_size_window_like_any_animal() {
+    let world = clock_off(405);
+    for listed in [true, false] {
+        let mut c = config();
+        for h in [VH, Founder::Lanternjaw] {
+            c.founders[h.index()].hunter.as_mut().expect("a hunter").prey[COL.index()] = listed;
+        }
+        let mut fauna = Fauna::new(c);
+        let col = colonist(&mut fauna, &world, 2.0, EAST, StartingStores::FULL);
+        for h in [VH, Founder::Lanternjaw] {
+            let id = introduce(&mut fauna, &world, h, StartingStores::FULL);
+            place(&mut fauna, id, 5.0, LANE_Z, WEST);
+            let (hunter, prey) = (animal(&fauna, id), animal(&fauna, col));
+            let cfg = fauna.config();
+            let p = cfg.founder(h);
+            let window = p.hunter.expect("a hunter").prey_max_ratio * p.size(hunter.body);
+            let expect = listed && crate::predation::window_size(cfg, &prey) <= window;
+            assert_eq!(crate::predation::is_prey_of(cfg, &hunter, &prey), expect, "{} on a colonist, listed {listed}", h.name());
+        }
+    }
+}
+
+/// **It does not breed by the animal rule.** A grown, full colonist is never eligible to
+/// conceive (its `reproduction.breeds` off); the same body with the switch on is.
+#[test]
+fn a_full_grown_colonist_never_comes_into_breeding_unless_the_switch_is_on() {
+    for breeds in [false, true] {
+        let world = clock_off(406);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut c = config();
+        c.founders[COL.index()].core.reproduction.breeds = breeds;
+        let mut fauna = Fauna::new(c);
+        let id = colonist(&mut fauna, &world, 2.0, EAST, StartingStores::FULL);
+        let core = fauna.config.founder(COL).core;
+        {
+            let mut a = animal_mut(&mut fauna, id);
+            a.body = core.body_max;
+            a.reserve = core.reserve_of(core.body_max);
+        }
+        for _ in 0..3 {
+            fauna.step_with(&world, &mut flora, 1);
+        }
+        assert_eq!(animal(&fauna, id).reproduction.eligible_now, breeds, "breeds {breeds}");
+    }
+}

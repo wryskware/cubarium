@@ -69,9 +69,11 @@ pub struct Edit {
 }
 
 impl Edit {
-    /// Whether it turned a cell solid or void.
+    /// Whether it changed the cell's passage class ([`Material::passage`]): void, solid or
+    /// door. Air↔solid as before, and also Air↔Door and Door↔Wall/Rock/Soil, so a door
+    /// built or taken out moves the solid version and every warm route graph patches.
     pub fn flips(&self) -> bool {
-        self.was.is_solid() != self.now.is_solid()
+        self.was.passage() != self.now.passage()
     }
 }
 
@@ -308,3 +310,13 @@ impl TerrainLog {
         self.entries.is_empty()
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for TerrainLog {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        self.entries.heap_bytes(r, &child(p, "entries"));
+    }
+}
+
+crate::heap_struct!(Entry {});

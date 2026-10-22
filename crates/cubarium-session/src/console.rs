@@ -18,7 +18,7 @@ use cubarium_voxel_sim::habitat;
 /// from, so a new command cannot be added to only one of the two.
 pub const COMMANDS: &str = "p [on|off] pause/resume, s [N] step, +/- speed, speed X set the speed, r [m3] rain, a M3 charge the aquifer (negative withdraws), \
                         h M3 add water to the atmosphere (closed budget only), \
-                        m X Y Z air|rock|soil|bedrock set material, \
+                        m X Y Z air|rock|soil|bedrock|wall|door set material, \
                         f X Z bloomcrown|umbrellafrond [wood] seed a stand, \
                         c X Z clear a stand, \
                         g X Z introduce a frondgrazer, \
@@ -462,19 +462,14 @@ impl Console {
                 }
             }
             "m" | "material" => {
-                let usage = "m X Y Z air|rock|soil|bedrock";
+                let usage = "m X Y Z air|rock|soil|bedrock|wall|door";
                 let Some((x, y, z)) = coords(world, usage, &rest, out) else {
                     return;
                 };
-                let material = match rest.get(3).map(|w| w.to_ascii_lowercase()).as_deref() {
-                    Some("air") => Material::Air,
-                    Some("rock") => Material::Rock,
-                    Some("soil") => Material::Soil,
-                    Some("bedrock") => Material::Bedrock,
-                    other => {
-                        say!(out, "`{usage}` — `{}` is not a material", other.unwrap_or(""));
-                        return;
-                    }
+                let word = rest.get(3).map(|w| w.to_ascii_lowercase());
+                let Some(material) = word.as_deref().and_then(Material::from_name) else {
+                    say!(out, "`{usage}` — `{}` is not a material", word.as_deref().unwrap_or(""));
+                    return;
                 };
                 // The core moves the water the old material held; the new state is the
                 // receipt, so a displaced cell says so itself.

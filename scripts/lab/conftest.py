@@ -3,6 +3,7 @@
 - Puts scripts/lab, scripts/lab/tests and scripts/studies on sys.path so any test file runs alone.
 - Test state dirs are throwaway: sqlite skips fsync there (LABD_TEST_SQLITE_SYNC, read by
   labkit.store; inherited by daemon/CLI subprocesses the tests start). The live daemon never sets it.
+- LABD_GPU_WATCH=off: test daemons never follow the real kernel log (labkit/gpuguard.py).
 - Runs the collected tests in parallel worker processes (no pytest-xdist needed). Each worker is a
   plain pytest over whole test classes; it streams its reports back and the parent replays them,
   so the usual summary, failures and --durations come out as if the run were serial. Every test
@@ -27,6 +28,8 @@ for path in (HERE.parent / "studies", HERE, HERE / "tests"):
         sys.path.insert(0, str(path))
 
 os.environ.setdefault("LABD_TEST_SQLITE_SYNC", "OFF")
+# No test daemon follows the real kernel log (journalctl); GPU guard tests inject a fake source.
+os.environ.setdefault("LABD_GPU_WATCH", "off")
 
 WORKER = "LABD_TEST_WORKER"      # set in a worker: path of the file its reports go to
 PARENT = "LABD_TEST_PARENT"      # set in a worker: the parent's pid (a worker exits when it goes)

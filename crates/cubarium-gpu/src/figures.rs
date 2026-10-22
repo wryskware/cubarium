@@ -1178,3 +1178,16 @@ mod tests {
         assert_eq!(crease_masks(&[[-128, 0, 0], [127, 0, -1]])[0][4], 0);
     }
 }
+
+impl Packed {
+    /// Visit observable retained CPU allocations; device buffers are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.tiles"), &self.tiles);
+        crate::memory::vec(visit, &format!("{path}.counts"), &self.counts);
+        crate::memory::vec(visit, &format!("{path}.casts"), &self.casts);
+        crate::memory::vec(visit, &format!("{path}.figs"), &self.figs);
+        crate::memory::vec(visit, &format!("{path}.palette"), &self.palette);
+        crate::memory::vec(visit, &format!("{path}.bones"), &self.bones);
+        crate::memory::vec(visit, &format!("{path}.reach"), &self.reach);
+    }
+}

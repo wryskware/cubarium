@@ -428,3 +428,5 @@ impl crate::Fauna {
         self.side().rove.get(&id).map_or(0.0, |r| r.lead_s)
     }
 }
+
+crate::memory::owner!(Rove { vectors [cells] maps [] fields [] });

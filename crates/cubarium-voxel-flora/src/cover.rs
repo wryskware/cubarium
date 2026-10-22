@@ -214,13 +214,15 @@ fn front_in(c: &WorldConfig, f: Face) -> Option<(u32, u32, u32)> {
 /// Whether `face` can carry cover: its voxel is solid terrain and the voxel in front of it
 /// is inside the world, air, and not flooded (free water under the world's
 /// [`cubarium_voxel::Config::standing_support_fill`]).
-/// Any solid material qualifies.
+/// Any solid natural material qualifies; a built wall or door never does (colony P1,
+/// MAT-BUILT: nothing establishes on a built cell).
 pub fn face_eligible(view: &VoxelView<'_>, face: Face) -> bool {
     let c = view.config;
     if face.x >= c.width || face.y >= c.height || face.z >= c.depth {
         return false;
     }
-    if !view.material_at(face.x as i64, face.y, face.z).is_solid() {
+    let m = view.material_at(face.x as i64, face.y, face.z);
+    if !m.is_solid() || m.is_built() {
         return false;
     }
     let Some((fx, fy, fz)) = front_in(c, face) else {
@@ -1268,12 +1270,14 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         cover.rt.light_version = Some(view.terrain_version);
     }
 
-    // A vine whose root support is gone dies whole: its tissue is booked out with the
-    // terrain that took it, as a stand's is.
+    // A vine whose root support is gone (or built over) dies whole: its tissue is booked
+    // out with the terrain that took it, as a stand's is.
     let mut vi = 0;
     while vi < cover.vines.len() {
         let v = cover.vines[vi];
-        if view.is_support(v.root.x as i64, v.root.y, v.root.z) {
+        if view.is_support(v.root.x as i64, v.root.y, v.root.z)
+            && !view.material_at(v.root.x as i64, v.root.y, v.root.z).is_built()
+        {
             vi += 1;
             continue;
         }
@@ -1308,6 +1312,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         let ok = x.voxel < UNRESOLVED - 1
             && x.front < UNRESOLVED - 1
             && view.material[x.voxel as usize].is_solid()
+            && !view.material[x.voxel as usize].is_built()
             && view.material[x.front as usize] == Material::Air
             && view.free[x.front as usize] < view.config.standing_support_fill;
         if !ok {
@@ -2881,3 +2886,31 @@ impl Flora {
         n
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Cover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "vines"), &self.vines);
+        r.vec(&child(p, "faces"), &self.faces);
+        r.vec(&child(p, "contest_queue"), &self.contest_queue);
+        self.rt.heap_bytes(r, &child(p, "rt"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Runtime {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "extra"), &self.extra);
+        r.vec(&child(p, "aux"), &self.aux);
+        r.vec(&child(p, "dirty"), &self.dirty);
+        r.vec(&child(p, "nbuf"), &self.nbuf);
+        self.wall_columns.heap_bytes(r, &child(p, "wall_columns"));
+        self.wall_cells.heap_bytes(r, &child(p, "wall_cells"));
+        self.index.heap_bytes(r, &child(p, "index"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Face {});

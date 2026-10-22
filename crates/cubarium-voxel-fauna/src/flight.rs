@@ -1275,6 +1275,80 @@ pub(crate) fn fruit_at_hit(
         .any(|(owner, l)| l.cell == y && owner.stand().and_then(|site| fv.stand_at(site)).is_some_and(|s| s.fruit > 0.0))
 }
 
+/// Walk the open segment to the nearest crown-box point. Coordinates are in the
+/// picker's unwrapped ring image; VoxelView wraps x for the solidity query.
+/// Each step crosses a voxel boundary, so work is O(reach / voxel_m).
+fn fruit_segment_clear(view: &VoxelView<'_>, p: (f64, f64, f64), q: [f64; 3]) -> bool {
+    let v = view.config.voxel_m;
+    let p = [p.0 / v, p.1 / v, p.2 / v];
+    let d = std::array::from_fn::<_, 3, _>(|i| q[i] / v - p[i]);
+    let mut cell = p.map(|a| a.floor() as i64);
+    let step = d.map(|a| {
+        if a > 0.0 {
+            1
+        } else if a < 0.0 {
+            -1
+        } else {
+            0
+        }
+    });
+    let delta = d.map(|a| {
+        if a == 0.0 {
+            f64::INFINITY
+        } else {
+            1.0 / a.abs()
+        }
+    });
+    let mut next = std::array::from_fn::<_, 3, _>(|i| {
+        if step[i] == 0 {
+            f64::INFINITY
+        } else {
+            let boundary = cell[i] + i64::from(step[i] > 0);
+            (boundary as f64 - p[i]) / d[i]
+        }
+    });
+    loop {
+        if cell[1] < 0
+            || cell[1] >= i64::from(view.config.height)
+            || cell[2] < 0
+            || cell[2] >= i64::from(view.config.depth)
+            || view.is_solid(cell[0], cell[1] as u32, cell[2] as u32)
+        {
+            return false;
+        }
+        let t = next.into_iter().fold(f64::INFINITY, f64::min);
+        // The endpoint's crown voxel is checked separately. Do not enter the
+        // voxel beyond an endpoint on a box face.
+        if t >= 1.0 {
+            return true;
+        }
+        for i in 0..3 {
+            if next[i] == t {
+                cell[i] += step[i];
+                next[i] += delta[i];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fruit_segment_stops_at_intervening_rock_including_across_the_ring() {
+    use cubarium_voxel::{Command, Config, Material, World};
+    let mut world = World::empty(Config { width: 8, height: 8, depth: 8, voxel_m: 1.0, ..Config::default() });
+    // Both endpoints are air. One path crosses x=3; the other crosses the seam at x=0.
+    for (wall, p, q) in [
+        (3, (2.5, 3.5, 3.5), [4.0, 3.5, 3.5]),
+        (0, (7.5, 3.5, 3.5), [9.0, 3.5, 3.5]),
+    ] {
+        assert!(fruit_segment_clear(&world.view(), p, q));
+        world.apply(Command::SetMaterial { x: wall, y: 3, z: 3, material: Material::Rock });
+        assert!(!fruit_segment_clear(&world.view(), p, q));
+        assert!(!fruit_segment_clear(&world.view(), (q[0], q[1], q[2]), [p.0, p.1, p.2]));
+        world.apply(Command::SetMaterial { x: wall, y: 3, z: 3, material: Material::Air });
+    }
+}
+
 /// **The nearest fruit within `reach` of `p`** (F3): a foliage cell of a stand hanging
 /// fruit (any of its foliage layers holding foliage), or a latticevine face in fruit holding
 /// beads and facing `p`. `(the source, its fruit stock)`; a stand wins a tie.
@@ -1322,7 +1396,21 @@ pub(crate) fn fruit_in_reach(
                     let bx = ox + ddx as f64 * v;
                     let bz = oz + ddz as f64 * v;
                     let d = box_distance(p, (bx, bx + v), y, (bz, bz + v));
-                    if d <= reach && best.as_ref().is_none_or(|b| d < b.0) {
+                    if d <= reach
+                        && best.as_ref().is_none_or(|b| d < b.0)
+                        && layer.cell >= 0
+                        && layer.cell < i64::from(c.height)
+                        && !view.is_solid(i64::from(stand.site.x) + ddx, layer.cell as u32, gz as u32)
+                        && fruit_segment_clear(
+                            view,
+                            p,
+                            [
+                                p.0.clamp(bx, bx + v),
+                                p.1.clamp(y.0, y.1),
+                                p.2.clamp(bz, bz + v),
+                            ],
+                        )
+                    {
                         best = Some((d, Bloom::Stand(stand.site), stand.fruit));
                     }
                 }
@@ -1505,3 +1593,5 @@ impl OpenAir {
     }
 }
 
+
+crate::memory::owner!(OpenAir { vectors [comp] maps [] fields [] });

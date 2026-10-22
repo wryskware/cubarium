@@ -35,6 +35,8 @@ pub const MAX_CALL_KINDS: usize = 2;
 pub fn kinds_of(founder: Founder) -> &'static [&'static str] {
     match founder {
         Founder::Browser => &["bolt_alarm"],
+        // COLONIST-BODY: the grazer's sensed alarm (a shout and a run).
+        Founder::Colonist => &["bolt_alarm"],
         Founder::Loftstrider => &["alarm_snort", "distress_bleat"],
         Founder::Chorister => &["hunt_cue", "regroup_howl"],
         Founder::Seedporter => &["alarm", "distress"],
@@ -182,6 +184,8 @@ pub fn calls_of(founder: Founder) -> CallTable {
         // CALLS-REST step 2: today's bolt alarm on the substrate, unchanged: a sensed kind,
         // heard by every hearer (§5).
         Founder::Browser => CallTable { sensed: [true, false], heed: [Heed::Everyone, Heed::Nobody], ..d },
+        // COLONIST-BODY: the grazer's bolt alarm, heeded by every colonist that hears it.
+        Founder::Colonist => CallTable { sensed: [true, false], heed: [Heed::Everyone, Heed::Nobody], ..d },
         // A hunt cue is quiet; a howl carries far.
         Founder::Chorister => CallTable { range_m: 60.0, loudness: [0.3, 1.0], ..d },
         // YOUNG-ROAM: a young's distress call at an excursion's end (an infant marmoset's
@@ -644,3 +648,5 @@ pub fn sensed_alarm(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, now:
     let fresh = 2 * fauna.config.perception.stagger_ticks();
     heard(fauna, a.id).iter().filter(|r| usize::from(r.kind) == k && r.tick + fresh >= now).max_by_key(|r| r.tick).copied()
 }
+
+crate::memory::owner!(Heard { vectors [records] maps [] fields [] });

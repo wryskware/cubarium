@@ -376,8 +376,13 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
         fauna.ledger_mut().hunt_off_route += 1;
     }
     let a = fauna.animals[i];
-    // Which foods mark which prey lineage's habitat.
-    let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f)).collect();
+    // Which foods mark which prey lineage's habitat. COLONIST-BODY: only a lineage the world
+    // founds or holds now: a prey neither founded nor placed (the colonist in an ambient
+    // world, placed only by a god tool) is no reason to patrol its foods.
+    let held = |f: Founder| {
+        fauna.config.founder(f).founding_count > 0 || fauna.animals.iter().any(|o| o.founder == Some(f))
+    };
+    let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f) && held(f)).collect();
     let mut weight: Vec<f64> = lineages.iter().map(|&f| attack_preference(&cfg, h, &a.hunt.image, f)).collect();
     // S2: one more cue, the scent its prey lay (its record's channels, review §4 item 3).
     let followed = a.founder.map(|f| crate::perception::prey_channels(&fauna.config, f)).unwrap_or_default();

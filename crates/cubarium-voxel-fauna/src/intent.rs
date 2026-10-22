@@ -211,7 +211,14 @@ pub fn menu_of(founder: Founder) -> &'static Menu {
         Founder::Loftstrider => &LOFTSTRIDER,
         Founder::Chorister => &VEILHOUND,
         Founder::Lanternjaw => &LANTERNJAW,
-        Founder::Blind | Founder::Browser | Founder::Capgnawer | Founder::RippleSnail | Founder::Bellwing => &PLAIN,
+        // COLONIST-BODY: a colonist's intents are its colony's jobs (P1); its lineage's own
+        // menu is the plain one item.
+        Founder::Blind
+        | Founder::Browser
+        | Founder::Capgnawer
+        | Founder::RippleSnail
+        | Founder::Bellwing
+        | Founder::Colonist => &PLAIN,
     }
 }
 

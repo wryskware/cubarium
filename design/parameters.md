@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (443 rows)
+**`world.*`** (451 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -139,6 +139,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.soil.permeability_per_s` | 0.2 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.02–2 log | - | derived: a loam (voxel-plant-viability W) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.soil.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] | 0.45–0.8500000000000001 | - | derived: a loam (voxel-plant-viability W) | the share of the pores the material holds against gravity |
 | `world.materials.soil.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] | 0.13000000000000003–0.43000000000000005 | - | derived: a loam (voxel-plant-viability W) | the share of the pores held too tightly for roots to draw |
+| `world.materials.wall.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of a built cell that holds pore water |
+| `world.materials.wall.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.wall.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores the built cell holds against gravity |
+| `world.materials.wall.wilting_point` | 0.2 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.door.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of a built cell that holds pore water |
+| `world.materials.door.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: a sealed door, no pore space) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.door.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores the built cell holds against gravity |
+| `world.materials.door.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
@@ -1645,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5390 rows)
+**`fauna.*`** (5904 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -3038,7 +3046,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.lanternjaw.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.lanternjaw.hunter.lure_power` | 1.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.lanternjaw.hunter.prey_weight.*` | 0.5, 0.25, 1.0, 1.0 … (10 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
+| `fauna.founders.lanternjaw.hunter.prey_weight.*` | 0.5, 0.25, 1.0, 1.0 … (11 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.lanternjaw.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.lanternjaw.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
 | `fauna.founders.lanternjaw.flight.flight_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second airborne at cruise |
@@ -5608,7 +5616,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.hunter.recovery_s` | 1.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.seedporter.hunter.strike_cost_s` | 2.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.seedporter.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.seedporter.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0 … (10 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
+| `fauna.founders.seedporter.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0 … (11 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.seedporter.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.seedporter.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
 | `fauna.founders.seedporter.flight.flight_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second airborne at cruise |
@@ -6122,7 +6130,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.chorister.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.chorister.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.chorister.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0 … (10 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
+| `fauna.founders.chorister.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0 … (11 values) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.chorister.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.chorister.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
 | `fauna.founders.chorister.flight.flight_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second airborne at cruise |
@@ -6829,6 +6837,520 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.colony.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.colony.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
+| `fauna.founders.colonist.core.maintenance_per_s` | 0.000009305555555555555 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.colonist.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.colonist.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.colonist.core.body_max` | 292.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.colonist.core.growth_max_per_s` | 0.055575 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colonist.core.body_min` | 29.25 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.colonist.core.birth_body` | 175.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.colonist.core.birth_cost` | 58.5 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.colonist.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.colonist.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.colonist.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
+| `fauna.founders.colonist.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
+| `fauna.founders.colonist.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
+| `fauna.founders.colonist.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
+| `fauna.founders.colonist.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.colonist.core.reproduction.surplus_floor` | 29.25 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.colonist.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.colonist.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
+| `fauna.founders.colonist.core.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.colonist.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
+| `fauna.founders.colonist.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
+| `fauna.founders.colonist.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.colonist.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
+| `fauna.founders.colonist.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.colonist.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
+| `fauna.founders.colonist.core.reproduction.incubation_s` | 0.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.colonist.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.colonist.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
+| `fauna.founders.colonist.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
+| `fauna.founders.colonist.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
+| `fauna.founders.colonist.core.reproduction.nest_seek` | (absent) | switch | [0, 1] |  | - | placeholder | SHREDDER-NEST: refused by a crowded nest, it walks to the nearest free egg face within nest_seek_m and lays there (false: it waits out its retry where it is) |
+| `fauna.founders.colonist.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
+| `fauna.founders.colonist.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest not ended by a clutch is given up after this; the body then waits out its retry |
+| `fauna.founders.colonist.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.colonist.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.colonist.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
+| `fauna.founders.colonist.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
+| `fauna.founders.colonist.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
+| `fauna.founders.colonist.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.colonist.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
+| `fauna.founders.colonist.fruit_bite_half_stock` | 0.00001 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
+| `fauna.founders.colonist.give_up_fraction` | 0.05 | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
+| `fauna.founders.colonist.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
+| `fauna.founders.colonist.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
+| `fauna.founders.colonist.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
+| `fauna.founders.colonist.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
+| `fauna.founders.colonist.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
+| `fauna.founders.colonist.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.colonist.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
+| `fauna.founders.colonist.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
+| `fauna.founders.colonist.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.colonist.larva.crowd_per_m2` | (absent) | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h) |
+| `fauna.founders.colonist.larva.emerge_body_fraction` | (absent) | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
+| `fauna.founders.colonist.larva.emerge_reserve_fraction` | (absent) | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
+| `fauna.founders.colonist.larva.foliage_yield` | (absent) | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
+| `fauna.founders.colonist.larva.cohorts_max` | (absent) | cohorts | [0, inf) |  | - | placeholder | LARVA: cohorts a host holds; a new clutch merges the two oldest |
+| `fauna.founders.colonist.larva.visible_count` | (absent) | larvae | [0, inf) |  | - | placeholder | LARVA: a host is food in sight with at least this many hatched larvae |
+| `fauna.founders.colonist.larva.step_s` | (absent) | s | (0, inf) |  | - | placeholder | LARVA: the field's clock (deaths, growth, emergence run this often) |
+| `fauna.founders.colonist.larva.lay_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | LARVA: a layer lays at a vaulttree within this of its crown's disc and band |
+| `fauna.founders.colonist.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
+| `fauna.founders.colonist.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
+| `fauna.founders.colonist.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
+| `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.colonist.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
+| `fauna.founders.colonist.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.colonist.motor_respiration_per_s` | 0.000009305555555555555 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.colonist.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
+| `fauna.founders.colonist.step_down_m` | 0.5 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
+| `fauna.founders.colonist.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
+| `fauna.founders.colonist.climb_speed_fraction` | 0.5 | x cruise | (0, inf) | 0.1–1 | B | decision | pace of a wall climb, a fraction of the cruise |
+| `fauna.founders.colonist.cruise_body_lengths_per_s` | 4.0 | body lengths/s | (0, inf) | 0.3–3 | A | decision, digest | full-forward pace (cruise = this x adult length) |
+| `fauna.founders.colonist.yaw_cap_rad_per_s` | 2.0 | rad/s | (0, inf) | 1–10 | B | placeholder, digest | the turn rate of full turn effort |
+| `fauna.founders.colonist.wade_height_fraction` | 0.5 | x current height | [0, inf) | 0–1 | B | placeholder, digest | deepest water walked into |
+| `fauna.founders.colonist.drown_height_fraction` | 1.0 | x current height | [0, inf) |  | A | decision, digest | water deeper than this is over it |
+| `fauna.founders.colonist.drown_after_s` | 60.0 | s | [0, inf) | 10–36000 log | - | placeholder, digest | continuous time under water before it drowns |
+| `fauna.founders.colonist.adult_length_m` | 0.25 | m | (0, inf) | yes | N | decision, digest | adult body length (cruise is 1 BL/s) |
+| `fauna.founders.colonist.adult_width_m` | 0.25 | m | (0, inf) | yes | N | decision, digest | adult body width |
+| `fauna.founders.colonist.adult_height_m` | 1.0 | m | (0, inf) | yes | N | decision, digest | adult body height |
+| `fauna.founders.colonist.eye_height_fraction` | 0.9 | x body height | [0, inf) |  | - | placeholder, digest | the eye over the standing surface |
+| `fauna.founders.colonist.mouth_ceiling_fraction` | 1.2 | x body height | [0, inf) | 0.3–2.5 | - | placeholder, digest | the mouth band's ceiling |
+| `fauna.founders.colonist.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
+| `fauna.founders.colonist.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
+| `fauna.founders.colonist.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.colonist.founding_together` | (absent) | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
+| `fauna.founders.colonist.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
+| `fauna.founders.colonist.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
+| `fauna.founders.colonist.amphibious.dry_ground_s` | (absent) | s | (0, inf) |  | - | decision | out of water, its drying clock fills in this on bone-dry ground (pore fill 0), by night in dry weather |
+| `fauna.founders.colonist.amphibious.wet_ground_s` | (absent) | s | (0, inf) |  | - | decision | ... and in this on saturated ground (pore fill 1, or a film of water) |
+| `fauna.founders.colonist.amphibious.rehydrate_per_s` | (absent) | clock fraction/s | [0, inf) |  | - | decision | the clock falls this fast in water (standing water within water_margin_m) |
+| `fauna.founders.colonist.amphibious.step_moisture_min` | (absent) | pore fill 0..1 | [0, 1] |  | - | decision | the least ground moisture a step onto a face out of water needs |
+| `fauna.founders.colonist.amphibious.return_fraction` | (absent) | clock fraction | [0, inf) |  | - | decision | at night or in rain its heuristic heads for water past this, and it is held to the water-bound rule until it drinks |
+| `fauna.founders.colonist.amphibious.day_return_fraction` | (absent) | clock fraction | [0, inf) |  | - | decision | ... and past this by day in dry weather (the activity bias) |
+| `fauna.founders.colonist.amphibious.day_drying_factor` | (absent) | x | [0, inf) |  | - | decision | the clock runs this many times as fast while the sun is up |
+| `fauna.founders.colonist.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
+| `fauna.founders.colonist.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
+| `fauna.founders.colonist.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.colonist.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
+| `fauna.founders.colonist.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
+| `fauna.founders.colonist.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
+| `fauna.founders.colonist.amphibious.roam_after_rain_s` | (absent) | s | [0, inf) |  | - | placeholder | the roam hours last this long after rain stops |
+| `fauna.founders.colonist.amphibious.egg_water_max_m` | (absent) | m | [0, inf) |  | - | placeholder | shore eggs: the egg face is within this horizontal distance of standing water |
+| `fauna.founders.colonist.amphibious.egg_climb_max_m` | (absent) | m | [0, inf) |  | - | placeholder | shore eggs: the egg face stands at most this far above that water's surface |
+| `fauna.founders.colonist.amphibious.egg_moisture_min` | (absent) | pore fill 0..1 | [0, 1] |  | - | placeholder | shore eggs: the least ground moisture of the egg face |
+| `fauna.founders.colonist.amphibious.egg_drown_s` | (absent) | s | [0, inf) |  | - | decision | shore eggs: an egg under standing water this long without a break dies to the litter |
+| `fauna.founders.colonist.amphibious.egg_dry_moisture` | (absent) | pore fill 0..1 | [0, 1] |  | - | decision | shore eggs: an egg on ground drier than this ... |
+| `fauna.founders.colonist.amphibious.egg_dry_s` | (absent) | s | [0, inf) |  | - | decision | ... for this long without a break dies to the litter |
+| `fauna.founders.colonist.amphibious.egg_search_m` | (absent) | m | [0, inf) |  | - | placeholder | a ready layer looks this far for a shore egg face it can afford whose nest is not crowded |
+| `fauna.founders.colonist.amphibious.graze_give_up` | (absent) | fraction of a site's film capacity | [0, inf) |  | - | placeholder | wanting food on a face with less film than this, it walks to a richer face (0: it stays on any film it tastes) |
+| `fauna.founders.colonist.amphibious.graze_worth` | (absent) | fraction of a site's film capacity | [0, inf) |  | - | placeholder | ... one holding at least this per snail on it (itself counted) ... |
+| `fauna.founders.colonist.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
+| `fauna.founders.colonist.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
+| `fauna.founders.colonist.mouth_reach_length_fraction` | 1.0 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
+| `fauna.founders.colonist.yield_by_food.*` | 0.5, 0.5, 0.6, 0.5 … (8 values) | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.colonist.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65 … (8 values) | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.colonist.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
+| `fauna.founders.colonist.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
+| `fauna.founders.colonist.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
+| `fauna.founders.colonist.catch_gain_min` | 0.0 | organic units | [0, inf) |  | - | placeholder | MIMIC: minimum yield less expected strike upkeep cost |
+| `fauna.founders.colonist.catch_foray_m` | 5.0 | m | [0, inf) |  | - | placeholder | MIMIC-2: sensed low bellwing cluster search radius; 0 disables forays |
+| `fauna.founders.colonist.catch_foray_min` | 2.0 | bodies | [0, inf) |  | - | placeholder | MIMIC-2: minimum sensed profitable visitors before a fruit-search detour |
+| `fauna.founders.colonist.catch_foray_s` | 8.0 | s | [0, inf) |  | - | placeholder | MIMIC-2: maximum catch foray without a reward, before avoiding its patch |
+| `fauna.founders.colonist.active_window.before_rise_h` | 0.0 | h on the 24-h day clock | [0, inf) |  | - | decision | it wakes this long before sunrise on top of its rhythm (LURE: dawn flight) |
+| `fauna.founders.colonist.active_window.after_set_h` | 0.0 | h on the 24-h day clock | [0, inf) |  | - | decision | it stays awake this long after sunset on top of its rhythm (LURE: dusk flight) |
+| `fauna.founders.colonist.rhythm.day` | 0.9 | chance | [0, 1] |  | - | placeholder | a leaning's waking chance with the sun up, beyond twilight_h of the horizon |
+| `fauna.founders.colonist.rhythm.night` | 0.05 | chance | [0, 1] |  | - | placeholder | a leaning's waking chance with the sun down, beyond twilight_h of the horizon |
+| `fauna.founders.colonist.rhythm.twilight` | 0.5 | chance | [0, 1] |  | - | placeholder | a leaning's waking chance at sunrise and sunset (above both: a dawn and dusk peak) |
+| `fauna.founders.colonist.rhythm.twilight_h` | 1.0 | h on the 24-h day clock | [0, inf) |  | - | placeholder | the chance eases from the twilight value to the day or night value over this either side of the horizon |
+| `fauna.founders.colonist.rhythm.rest_mean_h` | 1.5 | h on the 24-h day clock | [0, inf) |  | - | placeholder | a rest bout's mean length (rests begin at random so the awake share follows the chance; 0: never rests) |
+| `fauna.founders.colonist.rhythm.rest_min_h` | 0.25 | h on the 24-h day clock | [0, inf) |  | - | placeholder | a rest bout's shortest length (the rest is this plus an exponential draw) |
+| `fauna.founders.colonist.cadence.cycle_s` | 10.0 | s | [0, inf) |  | - | placeholder | stop and go: one moving bout and its pause, a pause at a random point in each (0: steady cruise) |
+| `fauna.founders.colonist.cadence.pause_min_s` | 1.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's shortest (uniform draw) |
+| `fauna.founders.colonist.cadence.pause_max_s` | 3.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
+| `fauna.founders.colonist.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
+| `fauna.founders.colonist.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
+| `fauna.founders.colonist.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.colonist.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
+| `fauna.founders.colonist.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
+| `fauna.founders.colonist.gut.stomach_k` | 0.05 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
+| `fauna.founders.colonist.gut.bite_per_body_s` | 0.0002171296296296297 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.colonist.gut.digestion_s.*` | 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321 … (8 values) | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.colonist.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
+| `fauna.founders.colonist.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
+| `fauna.founders.colonist.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
+| `fauna.founders.colonist.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.colonist.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
+| `fauna.founders.colonist.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
+| `fauna.founders.colonist.burr_coat` | 0.5 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
+| `fauna.founders.colonist.senses.sight_m` | 16.0 | m | [0, inf) |  | - | placeholder | sight by day: a moving body within this (3D) inside its field, terrain not blocking the line of sight (0: blind) |
+| `fauna.founders.colonist.senses.sight_night_m` | 3.0 | m | [0, inf) |  | - | placeholder | sight's range below the day line |
+| `fauna.founders.colonist.senses.sight_still_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | a still body is seen within this fraction of the range |
+| `fauna.founders.colonist.senses.sight_half_angle_deg` | 90.0 | deg | [0, inf) |  | - | placeholder | sight's field half-angle from the heading (180: all around) |
+| `fauna.founders.colonist.senses.hearing_m` | 8.0 | m | [0, inf) |  | - | placeholder | hearing's range, all around (0: deaf) |
+| `fauna.founders.colonist.senses.hearing_min` | 0.32666666666666666 | m/s at the default exponents | [0, inf) |  | - | placeholder | the faintest received loudness heard: emission speed^a x length^b over the distance, through terrain x occlusion |
+| `fauna.founders.colonist.senses.tremor_m` | 0.5 | m | [0, inf) |  | - | placeholder | tremor's range for bodies on the ground (0: none) |
+| `fauna.founders.colonist.senses.tremor_min` | 0.003 | organic x m/s / m^2 | [0, inf) |  | - | placeholder | the faintest footfall felt (mass x speed / d^2, through terrain x occlusion) |
+| `fauna.founders.colonist.senses.smell_min` | 0.9 | scent units | [0, inf) |  | - | placeholder | the faintest scent level smelled on the scent field (0: no smell) |
+| `fauna.founders.colonist.senses.light_m` | 0.0 | m | [0, inf) |  | - | placeholder | the photoreceptor's range for a beacon (3D; 0: no light sense) |
+| `fauna.founders.colonist.senses.light_min` | 0.0 | contrast | [0, inf) |  | - | placeholder | the faintest beacon level read: contrast x 1 / (1 + (d / half_m)^2) |
+| `fauna.founders.colonist.senses.cyan_m` | 0.0 | m | [0, inf) |  | - | placeholder | FLOWER-FRUIT: a still cyan light (a glowcap) draws only within this (3D); 0: light_m alone |
+| `fauna.founders.colonist.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
+| `fauna.founders.colonist.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
+| `fauna.founders.colonist.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.colonist.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
+| `fauna.founders.colonist.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
+| `fauna.founders.colonist.vigilance.flee_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
+| `fauna.founders.colonist.vigilance.flee_stop_m` | 12.0 | m | [0, inf) |  | - | placeholder | S2: flight stops beyond this of the last-known threat... |
+| `fauna.founders.colonist.vigilance.calm_s` | 10.0 | s | [0, inf) |  | - | placeholder | S2: ...once no threat has come within the stop distance for this long |
+| `fauna.founders.colonist.vigilance.group_min` | 1 | threats | [0, inf) |  | - | placeholder | S2: an adult flees only from at least this many threats (a juvenile from one); retired under a defence layer (LS-DEFEND) |
+| `fauna.founders.colonist.vigilance.run_noise` | 3.0 | x emission | [0, inf) |  | - | placeholder | S2: its emission while it flees or bolts (a run is loud) |
+| `fauna.founders.colonist.vigilance.sleep_hearing` | 0.5 | fraction | [0, 1] |  | - | placeholder | RHYTHMS-CADENCE: asleep, it hears a running body at this share of its awake sensitivity and wakes (0: sleeps through) |
+| `fauna.founders.colonist.vigilance.scan_every_s` | 0.0 | s | [0, inf) |  | - | placeholder | S2: cropping between scan pauses (0: never scans) |
+| `fauna.founders.colonist.vigilance.scan_s` | 0.0 | s | [0, inf) |  | - | placeholder | S2: a scan pause |
+| `fauna.founders.colonist.vigilance.scan_kin_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD-PULL many eyes: kin it knows within this share the watch (0: it scans alone) |
+| `fauna.founders.colonist.vigilance.scan_kin_gain` | 0.0 | x scan_every_s | [0, inf) |  | - | placeholder | HERD-PULL many eyes: each such kin lengthens the cropping between scans by this x scan_every_s |
+| `fauna.founders.colonist.vigilance.scan_kin_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL many eyes: ...counting at most this many (a big herd still scans) |
+| `fauna.founders.colonist.vigilance.orient_s` | 3.0 | s | [0, inf) |  | - | placeholder | S2: it faces a newly sensed approaching threat this long (0: never orients) |
+| `fauna.founders.colonist.vigilance.alarm_emission_factor` | 2.0 | x walking emission | [0, inf) |  | - | placeholder | S2: a kin heard this loud (x its walking emission) is bolting, and it bolts too (0: no alarm) |
+| `fauna.founders.colonist.vigilance.alarm_bolt_s` | 3.0 | s | [0, inf) |  | - | placeholder | S2: an alarm bolt lasts this long |
+| `fauna.founders.colonist.vigilance.alarm_refractory_s` | 20.0 | s | [0, inf) |  | - | placeholder | S2: after a bolt it hears no alarm this long |
+| `fauna.founders.colonist.vigilance.freeze_tremor` | 0.0 | organic x m/s / m^2 | [0, inf) |  | - | placeholder | S2: footfall (left + right) that freezes it (0: never) |
+| `fauna.founders.colonist.vigilance.withdraw_tremor` | 0.0 | organic x m/s / m^2 | [0, inf) |  | - | placeholder | S2: footfall at which it also turns away in place |
+| `fauna.founders.colonist.vigilance.freeze_s` | 0.0 | s | [0, inf) |  | - | placeholder | S2: a freeze lasts this long after the last tremor that set it |
+| `fauna.founders.colonist.vigilance.refuge_search_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: an arboreal body in flight runs to a stand it climbs within this |
+| `fauna.founders.colonist.vigilance.calm_margin_m` | 3.0 | m | [0, inf) |  | - | placeholder | FEAR: it walks off a hunter it watches (asleep, or resting and not facing it) closer than this (3D; 0 never) |
+| `fauna.founders.colonist.vigilance.calm_facing_deg` | 30.0 | deg | [0, inf) |  | - | placeholder | FEAR: a still hunter heading within this of the bearing to it faces it (a threat) |
+| `fauna.founders.colonist.vigilance.hunt_facing_deg` | 0.0 | deg | [0, inf) |  | - | placeholder | LS-CALM: with read_hunt, a hunter it sees moving with its heading within this of it or a kin it senses is hunting (pressing); still, resting or headed off it is not |
+| `fauna.founders.colonist.vigilance.lost_calm_s` | 30.0 | s | [0, inf) |  | - | placeholder | FEAR-2: a flight or refuge watch whose hunter it has not known within the stop distance for this long ends (0 never) |
+| `fauna.founders.colonist.herding.comfort_m` | 4.0 | m | [0, inf) |  | - | placeholder | HERD-PULL: a heuristic body whose nearest known kin is beyond this drifts back toward the kin it knows (0: off) |
+| `fauna.founders.colonist.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
+| `fauna.founders.colonist.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
+| `fauna.founders.colonist.herding.memory_s` | 60.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.colonist.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
+| `fauna.founders.colonist.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
+| `fauna.founders.colonist.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
+| `fauna.founders.colonist.nursing.nurse_reserve_floor` | 0.0 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: she never nurses below this fraction of her reserve cap; a mother in poor condition cuts milk |
+| `fauna.founders.colonist.nursing.nurse_efficiency` | 0.0 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: the share of what she passes the young receives, the rest respired; milk synthesis is ~80 % efficient |
+| `fauna.founders.colonist.nursing.follow_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a dependent young sensing its mother beyond this drifts back toward her instead of the troop (0: troop only); inside the contact radius |
+| `fauna.founders.colonist.nursing.follow_pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: that drift's share of its walking turn; an infant keeps to its mother over its own foraging |
+| `fauna.founders.colonist.nursing.leash_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-FOLLOW: a sated dependent young forages on its own within this of its mother and goes back past it; a hungry one goes to her as to food (0: drift only); young primates forage within a few metres of the mother |
+| `fauna.founders.colonist.nursing.mother_memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-FOLLOW: out of its senses, a dependent young heads for where it last sensed its mother this long (0: only in sense); a separated infant searches where it lost her for minutes |
+| `fauna.founders.colonist.grooming.groom_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-GROOM: contact to pick a troop-mate's larva (0 off); primates groom within arm's reach, about one body length |
+| `fauna.founders.colonist.grooming.groom_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-GROOM: continuous contact per larva (0 off); bouts take minutes, one parasite seconds to tens of seconds |
+| `fauna.founders.colonist.grooming.groom_seek_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-GROOM: notice infested kin within actual sight; primates approach nearby troop members to groom |
+| `fauna.founders.colonist.intent.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples; the tree-guard colony's is minutes (COLONY C5: its change runs in hours, a sample every 10 s) |
+| `fauna.founders.colonist.intent.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable (the colony's read once its minutes-long hold has passed) |
+| `fauna.founders.colonist.intent.temperature` | 1.0 | logit units | (0, inf) |  | - | placeholder | CONTRACTS: the fixed softmax temperature the margin's probabilities are taken at |
+| `fauna.founders.colonist.intent.subject_lost_s` | 10.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a subject unsensed for this long becomes none and ends its hold; an animal that loses sight of another searches for seconds, not minutes |
+| `fauna.founders.colonist.intent.kin_slots` | 0 | slots | [0, inf) |  | - | placeholder, digest | CONTRACTS: kin rows a menu lineage's brain sees (a sensed mother or calf keeps one); a family or pack member sees its group (§2.1 kin 1 -> 4) |
+| `fauna.founders.colonist.intent.threat_slots` | 0 | slots | [0, inf) |  | - | placeholder, digest | CONTRACTS: threat rows a menu lineage's brain sees |
+| `fauna.founders.colonist.intent.prey_slots` | 0 | slots | [0, inf) |  | - | placeholder, digest | CONTRACTS: prey rows a menu lineage's brain sees |
+| `fauna.founders.colonist.intent.place_slots` | 0 | slots | [0, inf) |  | - | placeholder, digest | CONTRACTS: place rows (rest spot, den, guard or cut-off point) a menu lineage's brain sees |
+| `fauna.founders.colonist.intent.adult_fraction` | 0.8 | x body_max | [0, 1] |  | - | placeholder | CONTRACTS: a body under this fraction of its lineage's adult body is young for the menu (calves go to adults, adults guard) |
+| `fauna.founders.colonist.kick.windup_s` | (absent) | s | [0, inf) |  | - | placeholder | CONTRACTS: from a kick's request to contact; a hoof's swing, ~0.4 s |
+| `fauna.founders.colonist.kick.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | CONTRACTS: after contact before the next kick, aimed or back (one budget); 1.25 s (BALANCE; the contract's ~2.5 s) |
+| `fauna.founders.colonist.kick.reach_m` | (absent) | m | [0, inf) |  | - | placeholder | CONTRACTS: from the kick's origin to the target's footprint; beyond a hound's bite (~1.3 m vs 0.84 m) |
+| `fauna.founders.colonist.kick.origin_forward_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | CONTRACTS: the kick's origin ahead of the body's centre, as a bite's jaw |
+| `fauna.founders.colonist.kick.arc_deg` | (absent) | deg | [0, inf) |  | - | placeholder | CONTRACTS: the front arc's half-angle; a kick and a kick-back reach only a body inside it |
+| `fauna.founders.colonist.kick.band_low_fraction` | (absent) | x own height | [0, inf) |  | - | placeholder | CONTRACTS: the kick's height band's floor over the kicker's base |
+| `fauna.founders.colonist.kick.band_high_fraction` | (absent) | x own height | [0, inf) |  | - | placeholder | CONTRACTS: the kick's height band's top over the kicker's base |
+| `fauna.founders.colonist.kick.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | CONTRACTS: a landed kick wounds damage x (size_kicker / size_target); ~a third off a grown hound at ratio 1.9 (topic 6) |
+| `fauna.founders.colonist.defence.threat_m` | 12.0 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a threat sensed within this engages the defence (watch, move off; a calf runs to its adults); the loftstrider's day sight |
+| `fauna.founders.colonist.defence.guard_m` | 6.0 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a pressing threat within this of an adult, or of a calf it stands by, is met (guard); its old flee start, ~3 lengths |
+| `fauna.founders.colonist.defence.guard_gap_m` | 0.25 | m | [0, inf) |  | - | placeholder | LS-DEFEND: guard and calf points stand this clear of the two footprints (shoulder to shoulder) |
+| `fauna.founders.colonist.defence.arrive_m` | 0.75 | m | [0, inf) |  | - | placeholder | LS-DEFEND: at a guard or calf point within this, it has arrived |
+| `fauna.founders.colonist.defence.charge_m` | 4.0 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a hound within this of the guard point, outside kick reach, is charged while the kick is ready (0 never); cows and bulls charge wolves |
+| `fauna.founders.colonist.defence.leash_m` | 2.5 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a charge turns back this far from the guard point (charge and return) |
+| `fauna.founders.colonist.defence.bunch_m` | 4.0 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a grown body with no calf to stand by keeps within this of its nearest grown kin (adults bunch); under two lengths |
+| `fauna.founders.colonist.defence.cross_m` | 2.5 | m | [0, inf) |  | - | placeholder | LS-DEFEND: a calf's way to an adult (or a guard point) is unsafe with a pressing threat within this of it; a rush's last bound |
+| `fauna.founders.colonist.defence.facing_deg` | 30.0 | deg | [0, inf) |  | - | placeholder | LS-DEFEND: a grown kin seen heading within this of a hound faces it (sector spread: face a hound no other adult faces) |
+| `fauna.founders.colonist.defence.mother_weight` | 1.5 | factor | [0, inf) |  | - | placeholder | LS-DEFEND: a mother's go-to-calf score on her own calf x this (topic 7: mothers most, allomothers too) |
+| `fauna.founders.colonist.defence.w_calm` | 1.0 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: the calm intents' score (graze, stay with family, rest: today's rules) |
+| `fauna.founders.colonist.defence.w_watch` | 1.5 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: watch's score (a threat seen within threat_m) |
+| `fauna.founders.colonist.defence.w_move_off` | 2.0 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: move off's score (a threat approaching at range, no calf in reach of it) |
+| `fauna.founders.colonist.defence.w_go_to_calf` | 2.5 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: go to calf's score (a distress call heeded, or a calf nearer a threat than any adult) |
+| `fauna.founders.colonist.defence.w_guard` | 3.0 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: guard's score (a pressing threat within guard_m) |
+| `fauna.founders.colonist.defence.w_go_to_adults` | 3.0 | logit | [0, inf) |  | - | placeholder | LS-DEFEND: a young body's go-to-adults score (a threat sensed, or an alarm or distress heeded) |
+| `fauna.founders.colonist.defence.keep_m` | 8.0 | m | [0, inf) |  | - | placeholder | LS-CALM: a hound it sees within this that is not hunting makes it move off (adults walk away at cruise, calves go to their adults), no guard or kick (0: it only watches) |
+| `fauna.founders.colonist.defence.kick_not_closing` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FEED-KICK: the aimed kick goes at a hound in reach that is not closing as sight shows it (still, or moving headed more than a right angle away from the kicker and every calf it senses); false (the loftstrider's): only a hound seen closing on it or a calf |
+| `fauna.founders.colonist.young.pace_floor` | 0.5 | x adult cruise | [0, 1] |  | - | placeholder | YOUNG-ROAM: a young body's cruise and sprint are its own length's (x (body/birth_body)^(1/3)), never under this fraction of the adult's (1: adult pace at any size); hoofed calves run with the herd at about half the adults' speed |
+| `fauna.founders.colonist.young.independence_s` | 0.0 | s | [0, inf) |  | - | placeholder | YOUNG-ROAM: a young body keeps to its mother on a loosening leash, and makes excursions, until this age (0: off); giraffe calves stay 12-16 months of a ~20-month interbirth |
+| `fauna.founders.colonist.young.follow_m` | 0.0 | m | [0, inf) |  | - | placeholder | YOUNG-ROAM: a young body's comfort distance from its mother at birth (a nursing lineage's at weaning: infants do not stray); 0: off |
+| `fauna.founders.colonist.young.roam_m` | 0.0 | m | [0, inf) |  | - | placeholder | YOUNG-ROAM: ...growing with its age to this at independence (Wrysk: curiosity to stray, increasing the older they get) |
+| `fauna.founders.colonist.young.follow_pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | YOUNG-ROAM: past the comfort, the leash's share of its walking turn back toward its mother (instead of the troop's or family's mean) |
+| `fauna.founders.colonist.young.excursion_per_h.*` | 0.0, 0.0 | 1/h | [0, inf) |  | - | placeholder | YOUNG-ROAM: the chance per hour a calm leashed young sets off toward something it senses (a food, another animal, an unvisited place), at the roam's start and at independence; linear between (balance knobs, topic 8) |
+| `fauna.founders.colonist.young.excursion_m` | 0.0 | m | [0, inf) |  | - | placeholder | YOUNG-ROAM: an unvisited place an excursion makes for is this far, away from its mother |
+| `fauna.founders.colonist.young.arrive_m` | 0.0 | m | [0, inf) |  | - | placeholder | YOUNG-ROAM: within this of its goal the excursion ends (quietly) |
+| `fauna.founders.colonist.young.excursion_s` | 0.0 | s | [0, inf) |  | - | placeholder | YOUNG-ROAM: an excursion ends (quietly) after this long |
+| `fauna.founders.colonist.young.lost_s.*` | 0.0, 0.0 | s | [0, inf) |  | - | placeholder | CALF-ROAM: out on an excursion, the young gives up and bleats once it has sensed no kin for this long, at the roam's start and at independence; linear between (0: as soon as it loses sight; older calves wander farther, balance knobs, topic 8) |
+| `fauna.founders.colonist.calls.range_m` | 0.0 | m | [0, inf) |  | - | placeholder | CONTRACTS: a call of loudness 1 is heard this far on open ground (0: no calls); hoofed and canid calls carry tens to hundreds of metres |
+| `fauna.founders.colonist.calls.loudness.*` | 1.0, 1.0 | x range | [0, inf) |  | - | placeholder | CONTRACTS: each call kind's loudness (kinds_of order); through terrain x perception.occlusion |
+| `fauna.founders.colonist.calls.cooldown_s.*` | 5.0, 5.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a caller emits each kind at most once per this (CALLS-REST: per kind) |
+| `fauna.founders.colonist.calls.records` | 4 | records | [0, inf) |  | - | placeholder | CONTRACTS: call records a hearer keeps |
+| `fauna.founders.colonist.calls.keep_s` | 10.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a call record is dropped this long after its call |
+| `fauna.founders.colonist.calls.refractory_s` | 2.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a call of a kind from near a record younger than this is ignored |
+| `fauna.founders.colonist.calls.dedup_m` | 2.0 | m | [0, inf) |  | - | placeholder | CONTRACTS: calls of a kind from within this of a record's point refresh it (one caller) |
+| `fauna.founders.colonist.calls.asleep_loudness` | 0.5 | loudness | [0, inf) |  | - | placeholder | CONTRACTS: a sleeper records a call only at least this loud after occlusion |
+| `fauna.founders.colonist.calls.trigger_m.*` | 0.0, 0.0 | m | [0, inf) |  | - | placeholder | CALLS-REST: the heuristic calls a kind at a pressing threat within this (the alarm: seen; the distress: a calf chased); 0 never |
+| `fauna.founders.colonist.calls.calf_below` | 0.5 | x birth_body | [0, 1] |  | - | placeholder | CALLS-REST: a young body under this share of the adult body is a calf: it bleats and does not snort |
+| `fauna.founders.colonist.calls.alone_m` | 0.0 | m | [0, inf) |  | - | placeholder | CALLS-REST: a calf with a pressing threat and no adult-sized kin known within this bleats; 0 never |
+| `fauna.founders.colonist.calls.heed_s.*` | 0.0, 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: a heeding hearer reacts while the call's record is younger than this; 0 no reaction |
+| `fauna.founders.colonist.calls.stranger_delay_s.*` | 0.0, 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: a hearer that does not know the caller's voice reacts this long after first hearing it (the mother goes first) |
+| `fauna.founders.colonist.calls.gather_m` | 0.0 | m | [0, inf) |  | - | placeholder | CALLS-REST: an alarm's hearer walks to its nearest known kin until within this, then stands head up facing the call |
+| `fauna.founders.colonist.calls.arrive_m` | 0.0 | m | [0, inf) |  | - | placeholder | CALLS-REST: a distress call's hearer walks to where it came from until within this |
+| `fauna.founders.colonist.rest.rest_sense` | 0.5 | x awake ranges | [0, inf) |  | - | placeholder | CALLS-REST: in light rest it senses at this share of its sight, hearing and tremor ranges |
+| `fauna.founders.colonist.rest.light_min_s` | 60.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: at least this much light rest before a deep bout and between two |
+| `fauna.founders.colonist.rest.deep_per_min` | 0.5 | /min | [0, inf) |  | - | placeholder | CALLS-REST: past light_min_s, a deep bout begins at this rate per minute of light rest |
+| `fauna.founders.colonist.rest.deep_min_s` | 60.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: a deep bout's shortest draw; giraffe deep sleep median 55 s |
+| `fauna.founders.colonist.rest.deep_max_s` | 120.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: a deep bout's longest draw; giraffe deep sleep mean ~2 min |
+| `fauna.founders.colonist.rest.deep_alone_scale` | 1.0 | x rate | [0, inf) |  | - | placeholder | CALLS-REST: sleeps lighter: the deep-bout rate times this while it has seen no relative up or in light rest within kin_awake_s |
+| `fauna.founders.colonist.rest.kin_awake_s` | 60.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: a sight of a relative up or in light rest counts this long |
+| `fauna.founders.colonist.rest.need_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the sleep-need ceiling: no deep bout for this long and it takes one at its next chance (0 none) |
+| `fauna.founders.colonist.rest.rush_over_cruise` | 0.0 | x cruise | [0, inf) |  | - | placeholder | CALLS-REST: a body faster than this x its cruise is rushing; its footfall wakes this lineage's sleepers like a fleeing prey's (0: no) |
+| `fauna.founders.colonist.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
+| `fauna.founders.colonist.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
+| `fauna.founders.colonist.rest.brain_bout_s` | 3.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.colonist.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
+| `fauna.founders.colonist.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
+| `fauna.founders.colonist.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
+| `fauna.founders.colonist.hunker.shelter_seek_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: seek a known closed adult within this |
+| `fauna.founders.colonist.hunker.shelter_margin_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: gap beyond summed footprints and base height tolerance for shelter |
+| `fauna.founders.colonist.hunker.shelter_exposure` | 1.0 | fraction | [0, 1] |  | - | placeholder | HERD: fraction of strikes that reach a juvenile behind an adult shield |
+| `fauna.founders.colonist.hunker.enter_m` | 0.0 | m | [0, inf) |  | - | placeholder | HUNKER: it clamps down under its shield at an approaching threat within this |
+| `fauna.founders.colonist.hunker.leave_m` | 0.0 | m | [0, inf) |  | - | placeholder | HUNKER: ...and comes out once none has been within this for the calm |
+| `fauna.founders.colonist.hunker.calm_s` | 0.0 | s | [0, inf) |  | - | placeholder | HUNKER: the calm at full condition |
+| `fauna.founders.colonist.hunker.hunger_calm_exp` | 0.0 | exponent | [0, inf) |  | - | placeholder | HUNKER: calm x condition^this (a hungrier body comes out sooner) |
+| `fauna.founders.colonist.hunker.min_condition` | 0.0 | fraction | [0, 1] |  | - | placeholder | HUNKER: below this condition it does not hunker |
+| `fauna.founders.colonist.hunker.shield` | 0.0 | fraction | [0, 1] |  | - | placeholder | HUNKER: chance a strike glances off a grown, unwounded hunkered body |
+| `fauna.founders.colonist.hunker.shield_growth_exp` | 0.0 | exponent | [0, inf) |  | - | placeholder | HUNKER: the shield grows as (body / adult body)^this |
+| `fauna.founders.colonist.hunker.wound_opens` | 0.0 | x wound | [0, inf) |  | - | placeholder | HUNKER: a wound w takes this x w of the shield away |
+| `fauna.founders.colonist.hunker.pry_per_member_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | HUNKER: one hunter in contact pries it open at this (1 opens) |
+| `fauna.founders.colonist.hunker.resist_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | HUNKER: it resists the prying at this (above one member: one cannot open it) |
+| `fauna.founders.colonist.hunker.pry_reach_m` | 0.0 | m | [0, inf) |  | - | placeholder | HUNKER: a hunter is in contact within half their summed lengths plus this |
+| `fauna.founders.colonist.hunker.opened_s` | 0.0 | s | [0, inf) |  | - | placeholder | HUNKER: turned over, it is open (no shield, no armour) this long |
+| `fauna.founders.colonist.hunker.ring_m` | 0.0 | m | [0, inf) |  | - | placeholder | HUNKER: kin within this is beside it (bunched; hunkered, a ring) |
+| `fauna.founders.colonist.hunker.ring_resist_per_kin` | 0.0 | x resist | [0, inf) |  | - | placeholder | HUNKER: each hunkered kin within ring_m adds this x the resistance |
+| `fauna.founders.colonist.hunker.ring_kin_max` | 0 | kin | [0, inf) |  | - | placeholder | HUNKER: ...counting at most this many |
+| `fauna.founders.colonist.sprint.body_lengths_per_s` | 11.200000000000001 | BL/s | [0, inf) |  | - | placeholder | GAIT: top speed a rush or ground flight asks for (at or below the cruise: no sprint) |
+| `fauna.founders.colonist.sprint.endurance_s` | 15.0 | s | [0, inf) |  | - | placeholder | GAIT: seconds at top speed from rested to spent (0: no sprint) |
+| `fauna.founders.colonist.sprint.recovery_s` | 60.0 | s | [0, inf) |  | - | placeholder | GAIT: seconds off the sprint from spent to rested |
+| `fauna.founders.colonist.sprint.resume_fraction` | 0.5 | fraction | [0, 1] |  | - | placeholder | GAIT: a winded body sprints again once rested to this |
+| `fauna.founders.colonist.drop.after_s` | 30.0 | s | [0, inf) |  | - | placeholder | DROP: trapped this long (off its route graph, no walking way back on, no glide) it jumps down |
+| `fauna.founders.colonist.drop.max_m` | 2.0 | m | [0, inf) |  | - | placeholder | DROP: deepest jump down an adult takes (a smaller body: x its height / the adult's; at or under the step: no jump) |
+| `fauna.founders.colonist.drop.wound_per_m` | 0.12 | wound per m | [0, inf) |  | - | placeholder | DROP: wound a landing adds per metre dropped beyond step_down_m (1 kills) |
+| `fauna.founders.colonist.drop.water_max_m` | 3.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
+| `fauna.founders.colonist.wade.swim_out` | (absent) | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
+| `fauna.founders.colonist.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
+| `fauna.founders.colonist.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.colonist.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.colonist.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.colonist.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.colonist.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.colonist.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
+| `fauna.founders.colonist.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
+| `fauna.founders.colonist.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
+| `fauna.founders.colonist.hunter.jaw_forward_length_fraction` | (absent) | x body length | [0, inf) | 0.2–0.8 | - | placeholder | the jaw's point ahead of the body's centre |
+| `fauna.founders.colonist.hunter.windup_s` | (absent) | s | [0, inf) |  | - | placeholder | the crouch |
+| `fauna.founders.colonist.hunter.strike_warning_scale` | (absent) | x looming range | [0, 1] |  | - | placeholder | SP-FLUSH: visual warning range of this hunter's strike (1: whole-body lunge; smaller: short arm grab); closing-body looming is unchanged |
+| `fauna.founders.colonist.hunter.lunge_s` | (absent) | s | [0, inf) |  | - | placeholder | the lunge |
+| `fauna.founders.colonist.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
+| `fauna.founders.colonist.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
+| `fauna.founders.colonist.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.colonist.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
+| `fauna.founders.colonist.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
+| `fauna.founders.colonist.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
+| `fauna.founders.colonist.flight.flight_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second airborne at cruise |
+| `fauna.founders.colonist.flight.hover_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second hovering |
+| `fauna.founders.colonist.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
+| `fauna.founders.colonist.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
+| `fauna.founders.colonist.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
+| `fauna.founders.colonist.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.colonist.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
+| `fauna.founders.colonist.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
+| `fauna.founders.colonist.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
+| `fauna.founders.colonist.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.colonist.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.colonist.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
+| `fauna.founders.colonist.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
+| `fauna.founders.colonist.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
+| `fauna.founders.colonist.flight.flush_climb_fraction` | (absent) | x burst speed | [0, inf) |  | - | placeholder | FLUSH: the burst's climb |
+| `fauna.founders.colonist.flight.flush_burst_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: the burst's length |
+| `fauna.founders.colonist.flight.flush_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: after the takeoff it flies on away and up, neither sipping nor landing by choice, this long |
+| `fauna.founders.colonist.glider.climb_min_stand_m` | (absent) | m | [0, inf) |  | - | decision | the shortest stand whose stem it climbs (crown top over the support) |
+| `fauna.founders.colonist.glider.glide_ratio` | (absent) | m across per m down | (0, inf) |  | - | decision | a glide's horizontal metres per metre of descent |
+| `fauna.founders.colonist.glider.glide_speed_fraction` | (absent) | x ground cruise | (0, inf) |  | - | decision | a glide's speed, a multiple of the lineage's cruise |
+| `fauna.founders.colonist.glider.glide_cost_factor` | (absent) | x basal upkeep | [0, inf) |  | - | decision | a second gliding, upkeep included |
+| `fauna.founders.colonist.glider.glide_min_height_m` | (absent) | m | [0, inf) |  | - | decision | a glide starts only from this height over the landing surface |
+| `fauna.founders.colonist.glider.roost_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at its rest hour or in a downpour a grounded glider walks to the nearest climbable stand within this |
+| `fauna.founders.colonist.glider.fruit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry grounded glider on its heuristic walks to the nearest fruiting stand within this (a world query, not a sense) |
+| `fauna.founders.colonist.glider.roost_budget_m` | (absent) | m | [0, inf) |  | - | placeholder | at its rest hour a glider on its heuristic roosts in a vaulttree crown, else on a vine-climbed ledge top, within this (0: off) |
+| `fauna.founders.colonist.glider.roost_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | a preferred roost's trip (walk and climb) may spend this share |
+| `fauna.founders.colonist.glider.roost_ledge_min_m` | (absent) | m | [0, inf) |  | - | placeholder | a roost ledge stands at least this over the foot of its vine wall |
+| `fauna.founders.colonist.glider.check_search_m` | (absent) | m | [0, inf) | 0–32 | - | placeholder | NUTS: a hungry grounded glider with no food in sight walks to the nearest host that may hold hidden food within this, climbs and looks (0: off; tamarins travel tens of m between feeding trees) |
+| `fauna.founders.colonist.glider.check_memory_s` | (absent) | s | [0, inf) | 0–14400 | - | placeholder | NUTS: how long it remembers whether a checked tree held food; no recheck of an empty one until then (trap-lining tamarins and marmosets) |
+| `fauna.founders.colonist.glider.check_walk_factor` | (absent) | ratio | (0, inf) | 0.5–8 | - | placeholder | SP-PROTEIN: a check walk is given up after walking this many times its longest route (route_detour x check_search_m) at its own cruise without arriving, and lapses when not walked that long (a giving-up time growing with patch distance, Charnov 1976) |
+| `fauna.founders.colonist.glider.crave_nitrogen` | (absent) | craving 0-1 | [0, 1] | 0–1 | - | placeholder | SP-CRAVE: nitrogen craving ceiling (scaled down as the absorbed-N pool fills, crave_pool_full) of a body building tissue (young under birth_body, gestating or nursing mother, brood short) or with fuel full over a lagging reserve; it wins over a lower energy craving, so the walk goes to the food funding most tissue per second and plain fruit in sight starts a tree check (0: none; protein leverage, Felton et al. 2009) |
+| `fauna.founders.colonist.glider.crave_fuel_full` | (absent) | fraction of fuel cap | [0, 1] |  | - | placeholder | SP-CRAVE: fuel this full over a reserve under crave_reserve_lag reads as nitrogen binding (the N-free store full, the N-funded one not) |
+| `fauna.founders.colonist.glider.crave_reserve_lag` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | SP-CRAVE: a reserve under this, with fuel at crave_fuel_full, lags (nitrogen craving) |
+| `fauna.founders.colonist.glider.crave_energy_low` | (absent) | fraction of fuel+reserve room | [0, 1] | 0–1 | - | placeholder | SP-CRAVE: the energy craving rises from 0 at this fullness of fuel and reserve to 1 empty (1 with the emergency latch); the walk then goes to the food absorbed most per second (0: none) |
+| `fauna.founders.colonist.glider.crave_pool_full` | (absent) | fraction of N-pool cap | [0, 1] | 0–1 | - | placeholder | CRAVE-POOL: the nitrogen craving is crave_nitrogen with the absorbed-N pool empty, falling linearly to 0 at this fill of the pool's ceiling (n_pool_cap * n_tissue * body): unbuilt absorbed N means it lacks energy to build, not nitrogen (0: pool not read; protein status regulates protein intake, Simpson & Raubenheimer 2012) |
+| `fauna.founders.colonist.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
+| `fauna.founders.colonist.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
+| `fauna.founders.colonist.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
+| `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
+| `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
+| `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
+| `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
+| `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
+| `fauna.founders.colonist.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
+| `fauna.founders.colonist.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
+| `fauna.founders.colonist.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
+| `fauna.founders.colonist.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
+| `fauna.founders.colonist.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
+| `fauna.founders.colonist.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
+| `fauna.founders.colonist.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
+| `fauna.founders.colonist.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
+| `fauna.founders.colonist.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
+| `fauna.founders.colonist.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
+| `fauna.founders.colonist.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
+| `fauna.founders.colonist.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
+| `fauna.founders.colonist.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
+| `fauna.founders.colonist.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
+| `fauna.founders.colonist.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
+| `fauna.founders.colonist.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
+| `fauna.founders.colonist.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
+| `fauna.founders.colonist.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
+| `fauna.founders.colonist.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
+| `fauna.founders.colonist.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
+| `fauna.founders.colonist.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
+| `fauna.founders.colonist.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
+| `fauna.founders.colonist.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.colonist.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
+| `fauna.founders.colonist.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
+| `fauna.founders.colonist.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
+| `fauna.founders.colonist.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
+| `fauna.founders.colonist.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
+| `fauna.founders.colonist.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
+| `fauna.founders.colonist.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
+| `fauna.founders.colonist.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
+| `fauna.founders.colonist.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
+| `fauna.founders.colonist.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
+| `fauna.founders.colonist.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
+| `fauna.founders.colonist.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
+| `fauna.founders.colonist.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
+| `fauna.founders.colonist.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
+| `fauna.founders.colonist.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
+| `fauna.founders.colonist.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
+| `fauna.founders.colonist.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
+| `fauna.founders.colonist.pack.tactics.usable_meals` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the meat counted is at most what the hounds at hand can eat before the carcass is gone: gut room now plus the gut's take over carcass_keep_s, bounded by reserve room and upkeep (false: the whole carcass) |
+| `fauna.founders.colonist.pack.tactics.carcass_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-FIX: the time a kill stays worth returning to, as a hound judges it (about the carrion's e-folding time, 1 / flora.carrion_decomposition) |
+| `fauna.founders.colonist.pack.tactics.chase_cost_per_m` | (absent) | meals/m | [0, inf) |  | - | placeholder | VH-TACTICS: value spent per metre between hound and prey |
+| `fauna.founders.colonist.pack.tactics.p_one` | (absent) | chance | [0, 1] |  | - | placeholder | VH-TACTICS: one hound's p_kill on a grown, sound, alert prey of its own length before the factors (each p_kill x below multiplies its odds p / (1 - p)) |
+| `fauna.founders.colonist.pack.tactics.size_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (own length / prey length)^this: a bigger body is harder to pull down |
+| `fauna.founders.colonist.pack.tactics.young_length_fraction` | (absent) | x adult length | [0, 1] |  | - | placeholder | VH-TACTICS: a body shorter than this share of its lineage's adult length looks young |
+| `fauna.founders.colonist.pack.tactics.young_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (1 + this x (1 - length / adult length)) |
+| `fauna.founders.colonist.pack.tactics.lame_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (1 + this) for a body seen limping |
+| `fauna.founders.colonist.pack.tactics.isolation_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (1 + isolation_gain x min(d, this) / this), d to its nearest sensed grown kin |
+| `fauna.founders.colonist.pack.tactics.isolation_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: ...the gain for a prey with no grown kin within isolation_m |
+| `fauna.founders.colonist.pack.tactics.resting_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (1 + this) for a body seen lying or asleep |
+| `fauna.founders.colonist.pack.tactics.fleeing_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: p_kill x (1 + this) for a body seen running away from the hound |
+| `fauna.founders.colonist.pack.tactics.guard_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: grown kin within this of a prey guard it |
+| `fauna.founders.colonist.pack.tactics.adult_factor` | (absent) | factor | [0, 1] |  | - | placeholder | VH-TACTICS: p_kill x this per guard (numbers) |
+| `fauna.founders.colonist.pack.tactics.adults_max` | (absent) | guards | [0, inf) |  | - | placeholder | VH-TACTICS: ...counting at most this many |
+| `fauna.founders.colonist.pack.tactics.facing_factor` | (absent) | factor | [0, 1] |  | - | placeholder | VH-TACTICS: p_kill x this per grown body (guards and the prey) seen facing a hound |
+| `fauna.founders.colonist.pack.tactics.facing_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a body faces a point within this of its heading |
+| `fauna.founders.colonist.pack.tactics.guard_factor` | (absent) | factor | [0, 1] |  | - | placeholder | VH-TACTICS: p_kill x this per guard in guard stance (none shows one until LS-DEFEND) |
+| `fauna.founders.colonist.pack.tactics.kicker_length_ratio` | (absent) | x own length | [0, inf) |  | - | placeholder | VH-TACTICS: a grown body at least this many hound lengths kicks |
+| `fauna.founders.colonist.pack.tactics.kick_chance` | (absent) | expected kicks | [0, inf) |  | - | placeholder | VH-TACTICS: risk: each kicker about the prey is worth this many expected kicks |
+| `fauna.founders.colonist.pack.tactics.kick_facing_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: ...x (1 + this) facing a hound |
+| `fauna.founders.colonist.pack.tactics.kick_guard_gain` | (absent) | factor | [0, inf) |  | - | placeholder | VH-TACTICS: ...x (1 + this) in guard stance |
+| `fauna.founders.colonist.pack.tactics.wound_cost` | (absent) | meals per kick | [0, inf) |  | - | placeholder | VH-TACTICS: an expected kick costs this much value, x (1 + own wound) |
+| `fauna.founders.colonist.pack.tactics.hunger_relief` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-TACTICS: risk x (1 - this x hunger): a starving hound risks more |
+| `fauna.founders.colonist.pack.tactics.kick_reach_fraction` | (absent) | x kicker length | [0, inf) |  | - | placeholder | VH-TACTICS: a kicker's reach as a hound judges it |
+| `fauna.founders.colonist.pack.tactics.kick_memory_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a kick it saw keeps it dc_kick_m farther off that body this long |
+| `fauna.founders.colonist.pack.tactics.kick_recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a kicker it saw kick is taken as recovering this long (no kick expected; a harry opening) |
+| `fauna.founders.colonist.pack.tactics.keep_clear` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FEED-KICK: a grown hound walks straight away from a kicker it saw or felt kick within kick_memory_s, or sees in guard stance, nearer than clear_lengths where it senses it or last sensed it within intent.subject_lost_s (or kick_memory_s of its kick), before eating, resting or walking home; on a hunt, from any kicker but the hunted lineage's; a carcass within clear_lengths of such a kicker is weighed as the hunt weighs a kick (usable meals less chase_cost_per_m of the walk less kick_chance x facing/guard gains x wound_cost x (1 + wound) x (1 - hunger_relief x hunger)): under commit_value or past give_up, it gives it up as a hunt is given up (shuns it for shun_s and rests off for rest_s; in an emergency it neither shuns it nor rests off, and waits off it watching), else it goes and is not kept clear of those kickers (false: as before) |
+| `fauna.founders.colonist.pack.tactics.clear_lengths` | (absent) | x kicker length | [0, inf) |  | - | placeholder | VH-FEED-KICK: the distance keep_clear keeps from such a kicker, in its lengths as seen, centre to centre |
+| `fauna.founders.colonist.pack.tactics.commit_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a chase starts on a value of at least this |
+| `fauna.founders.colonist.pack.tactics.group_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a prey with another of its lineage within this is in a group (tested first) |
+| `fauna.founders.colonist.pack.tactics.test_floor` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a group is tested when its best member is worth at least this (below commit_value) |
+| `fauna.founders.colonist.pack.tactics.test_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: the test's open approach stops this far from the group |
+| `fauna.founders.colonist.pack.tactics.test_watch_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: the test's watch |
+| `fauna.founders.colonist.pack.tactics.test_rush_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: the test's rush at the group, then commit or break off |
+| `fauna.founders.colonist.pack.tactics.commit_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a commitment holds its target this long before another may take the hunt |
+| `fauna.founders.colonist.pack.tactics.switch_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | VH-TACTICS: after the commitment, another prey takes the hunt worth this many times the target |
+| `fauna.founders.colonist.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
+| `fauna.founders.colonist.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
+| `fauna.founders.colonist.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
+| `fauna.founders.colonist.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.colonist.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
+| `fauna.founders.colonist.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
+| `fauna.founders.colonist.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
+| `fauna.founders.colonist.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
+| `fauna.founders.colonist.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
+| `fauna.founders.colonist.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.colonist.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
+| `fauna.founders.colonist.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
+| `fauna.founders.colonist.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
+| `fauna.founders.colonist.pack.tactics.dc_kick_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc + this after a kick seen from the target |
+| `fauna.founders.colonist.pack.tactics.approach_band_m` | (absent) | m | (0, inf) |  | - | placeholder | VH-TACTICS: encircle: the approach force reaches full pace this far off dc |
+| `fauna.founders.colonist.pack.tactics.repel_gain` | (absent) | x pace | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: the repulsion's strength |
+| `fauna.founders.colonist.pack.tactics.repel_floor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: the repulsion is taken at no nearer than this x dc (finite for bodies on top of each other) |
+| `fauna.founders.colonist.pack.tactics.side_bias` | (absent) | x pace | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: a tangential bias by the hound's approach side, x (1 - r / dc) per repelling body nearer than dc (a stable tie-break that fades once apart) |
+| `fauna.founders.colonist.pack.tactics.still_pace` | (absent) | x pace | [0, 1] |  | - | placeholder | VH-TACTICS: encircle: under this pace a hound on the ring stands, facing the target |
+| `fauna.founders.colonist.pack.tactics.arrive_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a walk to a point (the test's stand, the cut-off point) has arrived within this |
+| `fauna.founders.colonist.pack.tactics.flee_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a moving body heading within this of straight away from the hound is running away |
+| `fauna.founders.colonist.pack.tactics.cut_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-TACTICS: the cut-off point lies this share along the safe part of the line from target to its nearest grown kin |
+| `fauna.founders.colonist.pack.tactics.cut_taken_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate within this of the cut-off point holds it already |
+| `fauna.founders.colonist.pack.tactics.lead_max_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: intercept: the longest lead |
+| `fauna.founders.colonist.pack.tactics.lead_min_s` | (absent) | s | (0, inf) |  | - | placeholder | VH-TACTICS: intercept: a blocked lead is halved down to this, then the interception fails |
+| `fauna.founders.colonist.pack.tactics.intercept_cross_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: intercept: worth taking when the target crosses the hound's line at more than this |
+| `fauna.founders.colonist.pack.tactics.intercept_pace_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | VH-TACTICS: intercept: ...or runs at this share of the hound's sprint or faster |
+| `fauna.founders.colonist.pack.tactics.harry_face_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: harry: a target facing another hound within this is an opening |
+| `fauna.founders.colonist.pack.tactics.harry_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: harry: a dart lasts this long, and the next starts no sooner than this after |
+| `fauna.founders.colonist.pack.tactics.harry_hounds` | (absent) | hounds | [0, inf) |  | - | placeholder | VH-TACTICS: harry only with at least this many hounds (itself included) within da |
+| `fauna.founders.colonist.pack.tactics.role_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate moving within this of straight at the target, nearer, is driving it |
+| `fauna.founders.colonist.pack.tactics.w_drive` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the drive option's base score |
+| `fauna.founders.colonist.pack.tactics.drive_bonus` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: ...plus this per sign the target is driveable (running, young, lame, isolated) |
+| `fauna.founders.colonist.pack.tactics.w_cut_off` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the cut-off option's base score |
+| `fauna.founders.colonist.pack.tactics.cut_bonus` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: ...plus this per reason (young or running to adults; a packmate driving) |
+| `fauna.founders.colonist.pack.tactics.w_intercept` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the intercept option's score |
+| `fauna.founders.colonist.pack.tactics.w_encircle` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the encircle option's score (a kicker at bay) |
+| `fauna.founders.colonist.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
+| `fauna.founders.colonist.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
+| `fauna.founders.colonist.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.colonist.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
+| `fauna.founders.colonist.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
+| `fauna.founders.colonist.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
+| `fauna.founders.colonist.pack.tactics.den_howl_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a hungry hound at its den howls at most this often (0: never) |
+| `fauna.founders.colonist.pack.tactics.substitute_p_kill` | (absent) | chance | [0, 1] |  | - | placeholder | VH-TACTICS: a young body in the capsule with a one-hound p_kill of at least this may be struck in place of the target |
+| `fauna.founders.colonist.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
+| `fauna.founders.colonist.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
+| `fauna.founders.colonist.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
+| `fauna.founders.colonist.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
+| `fauna.founders.colonist.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
+| `fauna.founders.colonist.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.colonist.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
+| `fauna.founders.colonist.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
+| `fauna.founders.colonist.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
+| `fauna.founders.colonist.temperament.nudge_sd` | 0.2 | score (-1..+1) | [0, inf) |  | - | decision | TEMPERAMENT: a newborn copies its mother's (or its clutch's) score plus a Gaussian nudge of this sd, clamped to -1..+1 (0: an exact copy) |
+| `fauna.founders.colonist.temperament.fresh_share` | 0.1 | chance per birth | [0, 1] |  | - | decision | TEMPERAMENT: a birth draws fresh scores (uniform over -1..+1) instead of inheriting at this chance (fresh blood; 1: every birth fresh) |
+| `fauna.founders.colonist.temperament.scale.commit_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's chase threshold (pack.tactics.commit_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.colonist.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
+| `fauna.founders.colonist.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
+| `fauna.founders.colonist.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.colonist.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
+| `fauna.founders.colonist.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
+| `fauna.founders.colonist.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
+| `fauna.founders.colonist.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
+| `fauna.founders.colonist.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
+| `fauna.founders.colonist.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.colony.attack_m2_per_h` | 0.12 | leaf m2 per worker-hour | [0, inf) |  | - | placeholder | COLONY: search rate per worker (the Holling a) |
 | `fauna.colony.handling_s` | 360.0 | s per larva | [0, inf) |  | - | placeholder | COLONY: handling time per larva (the Holling Th) |
 | `fauna.colony.colony_yield` | 0.13 | brood org per larva org | [0, inf) |  | - | placeholder | COLONY: brood made per organic unit of larva killed |

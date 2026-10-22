@@ -2085,11 +2085,16 @@ pub(super) fn founder_feed(
             a.founder.expect("a founder body"),
             a.pose,
             a.site.y,
-            view.is_support(cx, a.site.y, cz),
+            crate::passage_view(view, manifest.founder.passes_doors()).is_support(cx, a.site.y, cz),
         )
     };
     if !supported {
         return false;
+    }
+    // COLONIST-BODY: a hand picker takes the fruit in its hands' reach first (a walker
+    // with fruit in its diet and no glider: the colonist); else its mouth's meal.
+    if glider::hand_picker(phys) && glider::hand_fruit_feed(fauna, i, view, flora, manifest, phys, effort) {
+        return true;
     }
     let cols = body::mouth_columns(view, &pose, geometry);
     // Which food is at this mouth, and how much of it — the `E` the bite diminishes

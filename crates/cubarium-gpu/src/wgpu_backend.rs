@@ -497,12 +497,39 @@ impl Gpu {
         }
         Ok(())
     }
+    /// **Mark this device faulted** (SKY-BAKE-BOUND, after the 10-21 freeze): from now on
+    /// [`Self::check_alive`] fails, as on a lost device, so every path that asks before it
+    /// submits stops submitting to it, and [`Self::wait`] fails without polling it. A device that
+    /// is already lost or faulted keeps its first reason.
+    pub fn fault(&self, why: &str) {
+        let mut lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        if lost.is_none() {
+            eprintln!("cubarium GPU: {why}: nothing more is submitted to this device");
+            *lost = Some(format!("device faulted: {why}"));
+        }
+    }
     /// Block until `submission` (`None`: everything submitted) finishes on the GPU, or
     /// `timeout`; counted ([`Self::waits`]). ASTRA D4: the free camera's asynchronous frames
-    /// and picks wait through none of these.
-    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> std::result::Result<wgpu::PollStatus, wgpu::PollError> {
+    /// and picks wait through none of these. As [`Self::wait_off_frame`].
+    pub fn wait(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> Result<wgpu::PollStatus> {
         self.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) })
+        self.wait_off_frame(submission, timeout)
+    }
+    /// [`Self::wait`], not counted: for waits off the frame path (the sky bake's). A device that
+    /// is lost or faulted fails at once and is not polled (wgpu panics polling a lost device);
+    /// a wait that times out marks the device faulted ([`Self::fault`]): a submission that
+    /// outruns it is one the GPU could not finish or preempt, and another would only pile up.
+    pub fn wait_off_frame(&self, submission: Option<wgpu::SubmissionIndex>, timeout: Duration) -> Result<wgpu::PollStatus> {
+        self.check_alive()?;
+        match self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) }) {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                if matches!(error, wgpu::PollError::Timeout) {
+                    self.fault(&format!("a submission still running after {timeout:?}"));
+                }
+                Err(error.into())
+            }
+        }
     }
     /// How many blocking waits went through [`Self::wait`] on this device (the readback
     /// ring's drain, the render core's synchronous frames and readbacks, headless frames).

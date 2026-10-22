@@ -453,7 +453,7 @@ fn main() {
             let comps = route_components(
                 &wv,
                 &faces,
-                RouteRule { step: p.step_limits(v), climbs_walls: p.climbs_walls },
+                RouteRule { step: p.step_limits(v), climbs_walls: p.climbs_walls, passes_doors: false },
                 body.headroom_voxels(v),
             );
             let mut size: HashMap<usize, usize> = HashMap::new();
@@ -883,7 +883,7 @@ fn main() {
                 let comps = route_components(
                     &wv,
                     &faces,
-                    RouteRule { step: p.step_limits(v), climbs_walls: p.climbs_walls },
+                    RouteRule { step: p.step_limits(v), climbs_walls: p.climbs_walls, passes_doors: false },
                     g.headroom_voxels(v),
                 );
                 let mine = faces

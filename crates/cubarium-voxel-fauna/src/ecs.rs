@@ -1019,3 +1019,92 @@ impl Fauna {
 fn same(a: &Animal, b: &Animal) -> bool {
     postcard::to_stdvec(a).ok() == postcard::to_stdvec(b).ok()
 }
+
+/// Retained fauna heap in an ECS world, usable both by a standalone layer and Sim.
+/// Table component/entity capacities are exact payload sizes. Bevy archetype,
+/// query/resource bookkeeping and opaque controller buffers remain in RSS's remainder.
+/// This borrows the existing resources and components without building a query or copy.
+pub fn heap_bytes(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &str) {
+    use cubarium_voxel::memory::{HeapBytes as _, child};
+    use std::mem::size_of;
+    fn resource<T: Resource>(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        if world.contains_resource::<T>() {
+            r.record(p, size_of::<T>(), size_of::<T>());
+        }
+    }
+    if let Some(core) = world.get_resource::<FaunaCore>() {
+        resource::<FaunaCore>(world, r, &child(p, "core.resource"));
+        core.heap_bytes(r, &child(p, "core"));
+    }
+    if let Some(roster) = world.get_resource::<Roster>() {
+        resource::<Roster>(world, r, &child(p, "roster.resource"));
+        roster.heap_bytes(r, &child(p, "roster"));
+    }
+    if let Some(pending) = world.get_resource::<Pending>() {
+        resource::<Pending>(world, r, &child(p, "pending.resource"));
+        r.vec(&child(p, "pending"), &pending.0);
+    }
+    if let Some(ids) = world.get_resource::<IdIndex>() {
+        resource::<IdIndex>(world, r, &child(p, "id_index.resource"));
+        r.vec(&child(p, "id_index"), &ids.0);
+        for &(_, e) in &ids.0 {
+            if let Some(sides) = world.get::<Sides>(e) {
+                sides.heap_bytes(r, &child(p, "ecs.sides"));
+            }
+            if let Some(brain) = world.get::<Brain>(e)
+                && let Some(controller) = &brain.0
+            {
+                crate::memory::controller(r, &child(p, "ecs.controllers"), &**controller);
+            }
+        }
+    }
+    resource::<ParamCache>(world, r, &child(p, "ecs.param_cache_lower_bound"));
+    resource::<RosterSync>(world, r, &child(p, "ecs.roster_sync"));
+    let Some(body_id) = world.component_id::<AnimalId>() else {
+        return;
+    };
+    for table in world.storages().tables.iter() {
+        if table.get_column(body_id).is_none() {
+            continue;
+        }
+        let capacity = table.capacity();
+        let len = table.entities().len();
+        r.record(
+            &child(p, "ecs.entities"),
+            capacity * size_of::<Entity>(),
+            len * size_of::<Entity>(),
+        );
+        macro_rules! column {
+            ($ty:ty, $name:literal) => {
+                if let Some(id) = world.component_id::<$ty>()
+                    && table.get_column(id).is_some()
+                {
+                    r.record(
+                        &child(p, concat!("ecs.", $name)),
+                        capacity * size_of::<$ty>(),
+                        len * size_of::<$ty>(),
+                    );
+                    let ticks = 2 * size_of::<bevy_ecs::change_detection::Tick>();
+                    r.record(
+                        &child(p, "ecs.component_ticks"),
+                        capacity * ticks,
+                        len * ticks,
+                    );
+                    if table.get_changed_by_slice_for(id).into_option().is_some() {
+                        let locations = size_of::<&'static std::panic::Location<'static>>();
+                        r.record(
+                            &child(p, "ecs.change_locations"),
+                            capacity * locations,
+                            len * locations,
+                        );
+                    }
+                }
+            };
+        }
+        column!(AnimalId, "animal_id");
+        column!(Body, "bodies");
+        column!(Listed, "listed");
+        column!(Sides, "side_slots");
+        column!(Brain, "brain_slots");
+    }
+}

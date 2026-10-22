@@ -5,8 +5,16 @@
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --features profile --example terrain_edit_cost -- \
 //!   mode=cost|tps [config=FILE.toml] [set=world.width=512 ...] [seed=1] [threads=12] [reps=6]
-//!   [settle_s=20] [minutes=2] [every_s=3] [apply=batch|cells] [before=1]
+//!   [settle_s=20] [minutes=2] [every_s=3] [apply=batch|cells] [before=1] [routes=both|check|global]
 //! ```
+//!
+//! PATH-EXPORT: `routes=both` (with `mode=cost`) measures the after arm and then the arm with
+//! the route graphs brought to an edit as before PATH-EXPORT (`RouteExport::Global`: whole
+//! chunks retested, each changed lineage's graph exported and labelled whole) on the same
+//! founded world. `routes=check` with `mode=check` compares the local route graphs, carried
+//! across each edit and checked in place against the whole path (`RouteExport::Check`, which
+//! panics on a difference), with a twin on the whole path, both with the change record on:
+//! the animals must stay identical every tick. `routes=global` runs the before arm alone.
 //!
 //! `before=1` is the arm before TERRAIN-EDITS: the change record answers no reader of material
 //! diffs (`profile::set_record_off`), so every reader made local rebuilds globally as it did.
@@ -42,6 +50,7 @@ use cubarium_voxel::profile::{self, Phase, Reader};
 use cubarium_voxel::{CellEdit, Command, Material, TICK_HZ, World};
 use cubarium_voxel_sim::found::{LayerConfig, Seeds, found};
 use cubarium_voxel_sim::params::{Layers, Params};
+use cubarium_voxel_fauna::RouteExport;
 use cubarium_voxel_sim::{Sim, SimConfig};
 use std::time::Instant;
 
@@ -68,6 +77,18 @@ fn main() -> Result<(), String> {
     } else {
         Sim::ambient(f.world, f.flora, f.fauna, SimConfig::with_threads(threads))
     };
+    let routes = get("routes=");
+    match routes {
+        Some("global") => sim.fauna_mut().set_route_export(RouteExport::Global),
+        Some("check") => sim.fauna_mut().set_route_export(RouteExport::Check),
+        _ => {}
+    }
+    let mut twin = twin;
+    if routes == Some("check")
+        && let Some(t) = twin.as_mut()
+    {
+        t.fauna_mut().set_route_export(RouteExport::Global);
+    }
     let found_s = t0.elapsed().as_secs_f64();
     let hz = f64::from(TICK_HZ);
     let settle = (num("settle_s=", 20.0)? * hz) as u64;
@@ -91,6 +112,14 @@ fn main() -> Result<(), String> {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let cells = get("apply=") == Some("cells");
     match get("mode=").unwrap_or("cost") {
+        "cost" if routes == Some("both") => {
+            println!("## AFTER (routes local)");
+            sim.fauna_mut().set_route_export(RouteExport::Local);
+            cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells)?;
+            println!("## BEFORE (routes global)");
+            sim.fauna_mut().set_route_export(RouteExport::Global);
+            cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells)
+        }
         "cost" if get("before=") == Some("both") => {
             println!("## AFTER (record on)");
             profile::set_record_off(false);
@@ -101,7 +130,7 @@ fn main() -> Result<(), String> {
         }
         "cost" => cost(&mut sim, &mut rng, num("reps=", 6.0)? as usize, cells),
         "tps" => tps(&mut sim, &mut rng, num("minutes=", 2.0)?, num("every_s=", 3.0)?, cells),
-        "check" => check(&mut sim, &mut twin.expect("made above"), &mut rng, num("minutes=", 2.0)?, num("every_s=", 3.0)?, settle),
+        "check" => check(&mut sim, &mut twin.expect("made above"), &mut rng, num("minutes=", 2.0)?, num("every_s=", 3.0)?, settle, routes == Some("check")),
         m => Err(format!("no mode {m}")),
     }
 }
@@ -313,9 +342,10 @@ fn state(sim: &Sim) -> (Vec<u8>, String, String, String) {
     (w.save(), format!("{:?}", f.view().stands), format!("{:?}", f.view().ground), format!("{:?}", a.view().animals))
 }
 
-fn check(sim: &mut Sim, twin: &mut Sim, rng: &mut Rng, minutes: f64, every_s: f64, settle: u64) -> Result<(), String> {
+fn check(sim: &mut Sim, twin: &mut Sim, rng: &mut Rng, minutes: f64, every_s: f64, settle: u64, routes: bool) -> Result<(), String> {
     let hz = f64::from(TICK_HZ);
-    let twin_off = std::env::var("TWIN_SAME").is_err();
+    // PATH-EXPORT's route check: the arms differ only in how the route graphs follow an edit.
+    let twin_off = std::env::var("TWIN_SAME").is_err() && !routes;
     // Settled side by side, in lock step.
     for _ in 0..settle {
         profile::set_record_off(false);
@@ -354,6 +384,11 @@ fn check(sim: &mut Sim, twin: &mut Sim, rng: &mut Rng, minutes: f64, every_s: f6
         }
     }
     println!("check: {n} ticks, {orders} orders ({cells} cells): local and global arms identical every tick");
+    let (a, b) = (sim.fauna().route_stats(), twin.fauna().route_stats());
+    println!(
+        "route graphs: terrain graphs built {} (carried {}), kept {}, L0 patches {} / whole {}; twin built {} (carried {}), kept {}",
+        a.terrain_builds, a.terrain_spliced, a.terrain_kept, a.l0_patches, a.l0_builds, b.terrain_builds, b.terrain_spliced, b.terrain_kept
+    );
     Ok(())
 }
 

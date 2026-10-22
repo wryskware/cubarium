@@ -30,6 +30,9 @@
 //! paint, clear: `cubarium_voxel_sim::edit::Scenario`) after founding or `load=`, before the
 //! first tick, and reports each applied and refused entry on stderr.
 //!
+//! `colonists=FILE.toml` [`colonists_out=FILE`] (COLONIST-BODY, `examples/support/colonists.rs`)
+//! places colonists with the god tool near the lake at the spec's minute and writes one row
+//! per colonist per minute (alive, energy, what it ate, sleep, flights) and a summary.
 //! `harvest=FILE.toml` [`harvest_out=FILE`] runs the scripted harvester
 //! (`examples/support/harvest.rs`, HARVEST-PROBE): each simulated minute, before its row, it
 //! fells stands, strips fruit, hauls dead wood, hunts bodies or pumps the aquifer at the
@@ -145,6 +148,8 @@
 mod census_drift;
 #[path = "support/harvest.rs"]
 mod harvest;
+#[path = "support/colonists.rs"]
+mod colonists;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -311,6 +316,7 @@ fn main() {
             ),
         edit: args.iter().find_map(|a| a.strip_prefix("edit=")).map(str::to_string),
         harvest_args: args.iter().filter(|a| a.starts_with("harvest=") || a.starts_with("harvest_out=")).cloned().collect(),
+        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=")).cloned().collect(),
         segment_kind: if staged::resumed(&args) {
             SegmentKind::Resume
         } else if args.iter().any(|a| a.starts_with("load=")) {
@@ -651,6 +657,9 @@ struct Timing {
     /// `harvest=FILE.toml` [`harvest_out=FILE`]: the scripted harvester (`support/harvest.rs`,
     /// HARVEST-PROBE). Carried into `resume=`.
     harvest_args: Vec<String>,
+    /// `colonists=FILE.toml` [`colonists_out=FILE`]: COLONIST-BODY's probe
+    /// (`support/colonists.rs`): colonists placed near the lake at a minute and followed.
+    colonist_args: Vec<String>,
 }
 
 /// How a process's run began, for the vitals readouts (doc comment, `vitals=`).
@@ -942,6 +951,10 @@ fn run(
     {
         h.start(sim, minute0);
     }
+    let mut colonists = colonists::Colonists::from_args(&timing.colonist_args, minute0, timing.segment_kind == SegmentKind::Resume);
+    if let Some(c) = colonists.as_mut() {
+        c.adopt(sim, minute0);
+    }
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -985,6 +998,9 @@ fn run(
             t.tick(stepped.elapsed().as_secs_f64() * 1e3, sim);
         }
         lj.after(sim, attached_before);
+        if let Some(c) = colonists.as_mut() {
+            c.tick(sim);
+        }
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
             if let Some(p) = shredder_probe.as_mut() { p.sample(sim); }
@@ -1018,6 +1034,10 @@ fn run(
             // HARVEST-PROBE: this minute's takes, before its row reads the world.
             if let Some(h) = harvester.as_mut() {
                 h.minute(sim, minute);
+            }
+            // COLONIST-BODY: the placement at its minute, then each colonist's row.
+            if let Some(c) = colonists.as_mut() {
+                c.minute(sim, minute);
             }
             print_row(minute, sim, ms, timing.patch_min);
             if minute % 60 == 0 {
@@ -1077,6 +1097,9 @@ fn run(
         reach_report(&reach, "reach end", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &format!("reach-m{minute}.tsv"));
     }
     weather.summary(sim);
+    if let Some(c) = colonists.as_mut() {
+        c.finish(sim, tick / TICKS_PER_MIN);
+    }
     if let Some(p) = shredder_probe { p.report(sim); }
     spells.end(tick / TICKS_PER_MIN);
     lj.summary(sim);

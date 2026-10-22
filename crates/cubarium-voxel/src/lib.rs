@@ -103,7 +103,7 @@ pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};
 pub use ledger::Ledger;
-pub use material::{Material, MaterialProps, Materials};
+pub use material::{Material, MaterialProps, Materials, Passage};
 pub use terrarium::Terrarium;
 pub use recipe::{
     Benches, Erosion, Hollows, Landform, PRESETS, Preset, Recipe, RidgeShape, Strata, Streams, Tiers,
@@ -121,3 +121,6 @@ pub use world::{
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick.
 pub const DT: f64 = 1.0 / TICK_HZ as f64;
+
+/// Read-only retained heap diagnostics.
+pub mod memory;

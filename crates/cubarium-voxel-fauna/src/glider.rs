@@ -107,12 +107,20 @@ fn floor_at(view: &VoxelView<'_>, x: f64, z: f64, y_m: f64) -> Option<(f64, Site
 /// climbing the stem a fruiting crown cell within its radius plus its mouth reach of its
 /// middle. A vine face in fruit is reached from anywhere within that reach (the beads hang
 /// on the wall down to its foot). `(the source, its stock)`.
+///
+/// **COLONIST-BODY: a walker's hands.** A body with no glider table whose diet holds fruit (the
+/// colonist) reaches any stand's fruiting crown cell, as a vine face, within the same reach
+/// of its middle: it picks from the ground what a glider climbs to.
 pub(crate) fn glider_fruit_in_reach(
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
     phys: &crate::FounderPhysiology,
 ) -> Option<(Bloom, f64)> {
+    if hand_picker(phys) {
+        let (p, reach) = fruit_mouth(a, phys);
+        return flight::fruit_in_reach(view, fv, p, reach, Some(None));
+    }
     let held = match (a.mobility.mode, a.mobility.perch) {
         (
             MobilityMode::Perched | MobilityMode::Climb,
@@ -132,6 +140,35 @@ pub(crate) fn glider_fruit_in_reach(
     }
     let (p, reach) = fruit_mouth(a, phys);
     flight::fruit_in_reach(view, fv, p, reach, held.map(Some))
+}
+
+/// **COLONIST-BODY: a walker that picks fruit by hand**: no glider table, fruit in its eating
+/// diet. Its bite is [`hand_fruit_feed`] from the walker's own act.
+pub(crate) fn hand_picker(phys: &crate::FounderPhysiology) -> bool {
+    phys.glider.is_none() && phys.flight.is_none() && phys.eating_diet().eats(Food::Fruit)
+}
+
+/// **COLONIST-BODY: a hand picker's fruit bite** (the walker's act, [`super::founder_feed`]):
+/// the fruit in its hands' reach ([`glider_fruit_in_reach`]), bitten as a glider bites it
+/// ([`glider_fruit_bite`]: the gut's bite at fruit's yield, booked eaten, any seeds by the
+/// lineage's gut seed table). Only while the eating latch is on; `false` with no fruit in
+/// reach or no room for a bite.
+pub(super) fn hand_fruit_feed(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    effort: f64,
+) -> bool {
+    if !fauna.animals[i].eating || !hand_picker(phys) {
+        return false;
+    }
+    let Some((source, stock)) = glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], phys) else {
+        return false;
+    };
+    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, source, stock)
 }
 
 /// The mouth's point and reach for fruit: the body's middle, and its radius plus its mouth
@@ -1279,6 +1316,11 @@ fn glider_fruit_bite(
         return false;
     };
     let taken = fauna.ledger_mut().book_eaten(taken, Food::Fruit);
+    // COLONIST-BODY: a hand picker's fruit is in its lineage's food books as a walker's
+    // mouth bites are (`ingest_bite`); a glider's fruit keeps its own books below.
+    if hand_picker(phys) {
+        fauna.ledger_mut().eaten_by_founder_food[founder.index()][Food::Fruit.index()] += taken.organic;
+    }
     let k = match source {
         Bloom::Stand(_) => 0,
         Bloom::Vine(_) => 1,
@@ -2771,6 +2813,8 @@ pub(crate) fn off_graph_exit_own(fauna: &mut crate::own::Own<'_>, view: &VoxelVi
 fn off_graph_exit_on(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::RouteGraph, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
     let fauna = &fauna.see();
     let Some(founder) = a.founder else { return OffGraph::On };
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let tc = fauna.config.teachers;
     let phys = *fauna.config.founder(founder);
     let v = view.config.voxel_m;
@@ -2845,6 +2889,8 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
 ) -> Option<(Actions, usize)> {
     let a = fauna.animal(i);
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.layer().core().config.founder(founder);
     let tc = fauna.layer().config.teachers;
     let v = view.config.voxel_m;

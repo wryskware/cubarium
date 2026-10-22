@@ -634,22 +634,23 @@ impl SkyWorker {
     }
 
     /// [`SkyWorker::spawn`] baking whole planes on `gpu` (SKY-PLANES: seconds where the CPU
-    /// takes minutes at 512²), on the CPU where it cannot.
-    pub(crate) fn spawn_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+    /// takes minutes at 512²), on the CPU where it cannot, in dispatches of at most `cell_steps`
+    /// loop steps (`[light] sky_bake_cell_steps`).
+    pub(crate) fn spawn_on(gpu: Arc<cubarium_gpu::Gpu>, cell_steps: u64) -> SkyWorker {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
             .max(1);
-        SkyWorker::with(threads, false, Some(gpu))
+        SkyWorker::with_bake(threads, false, Some(gpu), cell_steps)
     }
 
     /// [`SkyWorker::preview`] baking whole planes on `gpu`, as [`SkyWorker::spawn_on`].
-    pub(crate) fn preview_on(gpu: Arc<cubarium_gpu::Gpu>) -> SkyWorker {
+    pub(crate) fn preview_on(gpu: Arc<cubarium_gpu::Gpu>, cell_steps: u64) -> SkyWorker {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
             .max(1);
-        SkyWorker::with(threads, true, Some(gpu))
+        SkyWorker::with_bake(threads, true, Some(gpu), cell_steps)
     }
 
     /// A still world's worker (a new-world preview): its plane waits its turn behind the
@@ -671,8 +672,14 @@ impl SkyWorker {
 
     /// A worker on `threads` CPU threads; with `gpu`, its whole bakes go to the GPU first
     /// ([`gpu_plane`]), and to the CPU when that fails (then for good, if the pipeline could not
-    /// be built). Local re-bakes stay on the CPU: they cost milliseconds.
+    /// be built, or once the device is lost or faulted). Local re-bakes stay on the CPU: they
+    /// cost milliseconds.
     pub(crate) fn with(threads: usize, queued: bool, gpu: Option<Arc<cubarium_gpu::Gpu>>) -> SkyWorker {
+        SkyWorker::with_bake(threads, queued, gpu, cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT)
+    }
+
+    /// [`SkyWorker::with`], its GPU bakes in dispatches of at most `cell_steps` loop steps.
+    fn with_bake(threads: usize, queued: bool, gpu: Option<Arc<cubarium_gpu::Gpu>>, cell_steps: u64) -> SkyWorker {
         let mut gpu = gpu.filter(|_| gpu_bake_allowed());
         let (jobs, inbox) = mpsc::channel::<(u64, Config, Vec<Material>)>();
         let (outbox, done) = mpsc::channel();
@@ -731,7 +738,7 @@ impl SkyWorker {
                                     && baker.is_none()
                                 {
                                     match cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(g) {
-                                        Ok(b) => baker = Some(b),
+                                        Ok(b) => baker = Some(b.with_cell_steps(cell_steps)),
                                         Err(e) => {
                                             eprintln!("cubarium voxel: no GPU sky bake, the sky plane bakes on the CPU: {e:#}");
                                             gpu = None;
@@ -742,7 +749,16 @@ impl SkyWorker {
                                     match gpu_plane(g, b, &config, &solid, &mut plane, &stop) {
                                         Ok(true) => on_gpu = true,
                                         Ok(false) => break,
-                                        Err(e) => eprintln!("cubarium voxel: the GPU sky bake failed, this plane bakes on the CPU: {e:#}"),
+                                        Err(e) => {
+                                            eprintln!("cubarium voxel: the GPU sky bake failed, this plane bakes on the CPU: {e:#}");
+                                            // SKY-BAKE-BOUND: a device that timed out or was
+                                            // lost gets no more bakes (no retries).
+                                            if g.check_alive().is_err() {
+                                                eprintln!("cubarium voxel: the GPU's device is lost or faulted, every sky plane from now on bakes on the CPU");
+                                                gpu = None;
+                                                baker = None;
+                                            }
+                                        }
                                     }
                                 }
                                 how = if on_gpu { "baked on the GPU" } else { "baked" }.into();
@@ -2546,5 +2562,105 @@ mod tests {
             .map(|k| plane[(k / 2) * 4 + (k % 2) * 2])
             .collect();
         assert!(cells.windows(2).all(|p| p[0] > p[1]), "{cells:?}");
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Canopy {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "steps"), &self.steps);
+        r.vec(&child(path, "count"), &self.count);
+        r.vec(&child(path, "discs"), &self.discs);
+        r.vec(&child(path, "slot_of"), &self.slot_of);
+        r.vec(&child(path, "crowns"), &self.crowns);
+        r.vec(&child(path, "pass"), &self.pass);
+        self.inc.heap_bytes(r, &child(path, "inc"));
+        for v in &self.discs {
+            r.vec(&child(path, "discs.items"), v);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for CanopyInc {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "seen"), &self.seen);
+        r.vec(&child(path, "k_of"), &self.k_of);
+        r.vec(&child(path, "free"), &self.free);
+        r.vec(&child(path, "cover"), &self.cover);
+        r.vec(&child(path, "foot"), &self.foot);
+        r.vec(&child(path, "dirty"), &self.dirty);
+        r.vec(&child(path, "marked"), &self.marked);
+        r.vec(&child(path, "scratch"), &self.scratch);
+        crate::memory::map(r, &child(path, "by_id.payload_lower_bound"), &self.by_id);
+        for v in &self.cover {
+            r.vec(&child(path, "cover.items"), v);
+        }
+        for v in &self.foot {
+            r.vec(&child(path, "foot.items"), v);
+        }
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for Glow {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "total"), &self.total);
+        r.vec(&child(path, "air"), &self.air);
+        r.vec(&child(path, "bytes"), &self.bytes);
+        r.vec(&child(path, "light"), &self.light);
+        r.vec(&child(path, "sources"), &self.sources);
+        r.vec(&child(path, "seen"), &self.seen);
+        crate::memory::deque(r, &child(path, "queue"), &self.queue);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for GlowSet {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "bytes"), &self.bytes);
+        r.vec(&child(path, "grids"), &self.grids);
+        r.vec(&child(path, "live"), &self.live);
+        r.vec(&child(path, "support"), &self.support);
+        r.vec(&child(path, "union"), &self.union);
+        r.vec(&child(path, "gains"), &self.gains);
+        r.vec(&child(path, "buckets"), &self.buckets);
+        r.vec(&child(path, "sum"), &self.sum);
+        r.vec(&child(path, "footprint_seen"), &self.footprint_seen);
+        r.vec(&child(path, "anim_src"), &self.anim_src);
+        r.vec(&child(path, "anim"), &self.anim);
+        r.vec(&child(path, "anim_in"), &self.anim_in);
+        r.vec(&child(path, "anim_cells"), &self.anim_cells);
+        r.vec(&child(path, "anim_prev"), &self.anim_prev);
+        crate::memory::map(
+            r,
+            &child(path, "footprints.payload_lower_bound"),
+            &self.footprints,
+        );
+        for v in &self.grids {
+            v.heap_bytes(r, &child(path, "grids.items"));
+        }
+        for v in &self.support {
+            r.vec(&child(path, "support.items"), v);
+        }
+        for v in &self.buckets {
+            r.vec(&child(path, "buckets.items"), v);
+        }
+        for v in self.footprints.values() {
+            r.vec(&child(path, "footprints.values"), v);
+        }
+        crate::memory::deque(r, &child(path, "footprint_queue"), &self.footprint_queue);
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for SkyWorker {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        self.landed.heap_bytes(r, &child(path, "landed"));
     }
 }

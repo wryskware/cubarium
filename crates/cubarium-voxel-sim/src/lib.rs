@@ -478,6 +478,10 @@ impl Sim {
             water::prepare_pool(config.overlap_split().0);
         }
 
+        // Founding grows these vectors geometrically. Retain their elements, not
+        // the unused construction capacity, when installing the live schedule.
+        let mut flora = flora;
+        flora.trim_capacity();
         let mut world = world;
         if config.water_every > 1 {
             world.set_water_every(config.water_every);
@@ -795,6 +799,20 @@ impl Sim {
     /// lineage's body and rules. Between ticks only.
     pub fn make_colonist(&mut self, id: u64) -> Result<(), String> {
         cubarium_voxel_colony::make_colonist(&mut self.fauna, id)
+    }
+
+    /// **Dev op (COLONIST-BODY): place a new colonist** — a body of the colonist lineage
+    /// ([`cubarium_voxel_fauna::Founder::Colonist`]), grown, its reserve and stomach full — at
+    /// `at` (as [`crate::edit::Edit::place_animal`] snaps it), a member of the placeholder
+    /// colony ([`cubarium_voxel_colony::make_colonist`]). It makes matter (a god tool's, booked
+    /// `introduced_*_in`), so it is never gameplay. Its id, or why not (nothing changed).
+    /// Between ticks only.
+    pub fn spawn_colonist(&mut self, at: crate::edit::At, heading_rad: f64) -> Result<u64, String> {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(1.0), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
+        match self.edit(|e| e.place_animal(cubarium_voxel_fauna::Founder::Colonist, at, spec))? {
+            cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
+            other => Err(format!("a colonist placement made {other:?}")),
+        }
     }
 
     /// **Dev op (COLONY-BRIDGE): set colonist `id`'s job** — a probe, not gameplay
@@ -1367,5 +1385,28 @@ fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: Re
 fn sys_settle(mut flora: ResMut<FloraLayer>, mut pending: ResMut<PendingDrink>) {
     if let Some(plan) = pending.0.take() {
         flora.0.finish_drink(plan);
+    }
+}
+
+/// Accounting is valid between ticks: phase-local temporaries have been returned.
+impl cubarium_voxel::memory::HeapBytes for Sim {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.world().heap_bytes(r, &child(p, "world"));
+        self.flora().heap_bytes(r, &child(p, "flora"));
+        self.fauna.heap_bytes(r, &child(p, "fauna"));
+        let ecs = self.fauna.ecs();
+        if let Some(w) = ecs.get_resource::<LaggedWorld>() {
+            w.0.heap_bytes(r, &child(p, "lagged_world"));
+        }
+        if let Some(lend) = ecs.get_resource::<Lend>() {
+            lend.0.heap_bytes(r, &child(p, "lend"));
+        }
+        if let Some(pending) = ecs.get_resource::<PendingDrink>() {
+            pending.0.heap_bytes(r, &child(p, "pending_drink"));
+        }
+        if let Some(senses) = self.senses() {
+            senses.heap_bytes(r, &child(p, "senses"));
+        }
     }
 }

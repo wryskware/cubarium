@@ -342,6 +342,17 @@ pub fn rhythm_of(founder: Founder) -> Rhythm {
             rest_min_h: 0.5,
             ..r
         },
+        // COLONIST-BODY: a day-active settler, the seedporter's diurnal leaning (awake through
+        // the day, asleep through the night but a short wake, rests of an hour and a half).
+        Founder::Colonist => Rhythm {
+            day: 0.9,
+            night: 0.05,
+            twilight: 0.5,
+            twilight_h: 1.0,
+            rest_mean_h: 1.5,
+            rest_min_h: 0.25,
+            ..r
+        },
         // COLONY C1: the colony keeps no leaning (it is never in the circadian stage).
         Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => r,
     }
@@ -361,7 +372,8 @@ pub fn cadence_of(founder: Founder) -> Cadence {
     };
     match founder {
         Founder::Blind | Founder::Capgnawer => paced(8.0, 0.5, 2.5),
-        Founder::Browser | Founder::Loftstrider => paced(10.0, 1.0, 3.0),
+        // COLONIST-BODY: stop-and-go like the grazer (a walk of ~10 s, a 1–3 s stop).
+        Founder::Browser | Founder::Loftstrider | Founder::Colonist => paced(10.0, 1.0, 3.0),
         Founder::Seedporter => paced(8.0, 0.5, 2.0),
         Founder::Chorister => paced(12.0, 1.0, 3.0),
         // COLONY C5: no pace; the colony samples its controller in its own phase, on its
