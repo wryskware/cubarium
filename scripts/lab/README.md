@@ -54,7 +54,7 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **Every GPU job is flagged.** `lab submit` (and labd, for a spec dropped into `incoming/`) sets
   `gpu = true` when the spec's argv, `command`, env, cached binary or a shell script it runs touches
   the GPU, and says so on stderr (stdout stays the job id). Signals: a cargo test run
-  (`cargo test`, `cargo nextest run`, `cargo bench`) of `cubarium-gpu` (`[lab] gpu_packages`), of the
+  (`cargo test`, `cargo nextest run`, `cargo bench`) of `cubarium-gpu`, `cubarium` or `cubarium-godot` (`[lab] gpu_packages`: the latter two run GPU tests when a device is present), of the
   whole workspace (`--workspace`/`--all` without `--exclude cubarium-gpu`, or a bare `cargo test` in
   the workspace root), or with `--features rtx`; `cargo run -p cubarium-gpu`; `--gpu`, `gpu=on`,
   `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`, `CUBARIUM_GPU=`/`CUBARIUM_GODOT_GPU=`;

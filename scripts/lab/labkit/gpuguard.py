@@ -41,7 +41,7 @@ import re
 import shutil
 import subprocess
 
-DEFAULT_GPU_PACKAGES = ("cubarium-gpu",)
+DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
 DEVICE_LOST = re.compile(r"(?i:device\s+(?:is\s+)?lost)|VK_ERROR_DEVICE_LOST|DeviceLost")
 SOURCE_GPU = re.compile(r"\bcubarium_gpu\b|\bsink::gpu\b|\bwgpu\b")
