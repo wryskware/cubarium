@@ -388,6 +388,24 @@ impl WorldRenderer {
             .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
     }
 
+    /// Where world point `p` (voxels) is in the free camera's newest frame, picture pixels;
+    /// (−1, −1) behind the camera or before its first frame.
+    #[func]
+    fn free_world_screen(&self, p: Vector3) -> Vector2 {
+        self.hosted
+            .as_ref()
+            .and_then(|h| h.free_world_screen([p.x, p.y, p.z]))
+            .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
+    }
+
+    /// Move the free camera's focus to `p` (voxels), keeping yaw, pitch and zoom.
+    #[func]
+    fn free_set_focus(&self, p: Vector3) {
+        if let Some(h) = &self.hosted {
+            h.free_set_focus([p.x, p.y, p.z]);
+        }
+    }
+
     /// Draw animal `id` highlighted (−1: none).
     #[func]
     fn set_highlight(&self, id: i64) {

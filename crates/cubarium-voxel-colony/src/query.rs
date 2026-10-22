@@ -41,6 +41,17 @@ pub enum ColonyEdit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         instant: bool,
     },
+    /// Paint picked cells with one brush job; radius is horizontal cells, x wrapped.
+    Paint {
+        kind: BrushKind,
+        at: Vec<[i64; 3]>,
+        radius: f64,
+        animals: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
+    },
     /// ORDERS-SIM-A: set designation `id`'s priority dots (held to the levels).
     Priority { id: u64, dots: u8 },
     /// Cancel designation (or blueprint) `id`.
@@ -70,6 +81,35 @@ pub enum DesignateKind {
     Hunt,
     Dig,
     Dump,
+}
+
+/// The P1 brush's fixed verb order: fell, gather, hunt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushKind {
+    Fell,
+    Gather,
+    Hunt,
+}
+
+/// The picked target's kind, even when it currently offers no brush job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushTarget {
+    Stand,
+    Vine,
+    Animal,
+    Ground,
+    None,
+}
+
+/// `query("jobs_at", {cell: [x,y,z], animal: id or -1})`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JobsAtReply {
+    pub jobs: Vec<BrushKind>,
+    pub target: BrushTarget,
+    /// Display name used by the field guide, when a species is present.
+    pub species: Option<String>,
 }
 
 /// **A box of cells** (module note): `x = [x0, len]` wrapped, `y` and `z` inclusive.
@@ -135,6 +175,9 @@ pub struct EditReply {
     pub id: Option<u64>,
     /// How many records it made (cells designated, colonists spawned).
     pub count: u32,
+    /// Every designation made by this edit, in creation order.
+    #[serde(default)]
+    pub ids: Vec<u64>,
     pub error: Option<String>,
 }
 
@@ -172,6 +215,8 @@ pub struct ColonistRow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DesignationRow {
     pub id: u64,
+    /// Metres, from Designation::place; hunts follow their live target.
+    pub at: Option<[f64; 3]>,
     pub kind: String,
     pub status: String,
     /// The colonist working it.
@@ -197,6 +242,9 @@ pub struct NotDeliveredRow {
     pub reason: String,
     pub eta_tick: Option<u64>,
     pub eta_s: Option<f64>,
+    /// Drone launch origin in metres; null when no origin exists.
+    pub from: Option<[f64; 3]>,
+    pub launched_tick: u64,
 }
 
 /// ORDERS-SIM-A: an order's interruption: colonist `by` was taken off order `designation` by
@@ -227,10 +275,12 @@ pub fn not_delivered(d: &crate::Designation, tick: u64) -> Option<NotDeliveredRo
         crate::Delivery::Drone { eta } if tick >= eta => None,
         crate::Delivery::Drone { eta } => Some(NotDeliveredRow {
             reason: "en_route".into(),
+            from: d.delivery_from,
+            launched_tick: d.since,
             eta_tick: Some(eta),
             eta_s: Some((eta - tick) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)),
         }),
-        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None }),
+        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None, from: d.delivery_from, launched_tick: d.since }),
     }
 }
 
@@ -281,9 +331,17 @@ pub struct Backlog {
     pub next_flush_tick: u64,
 }
 
+/// Priority dot controls, from the running world's order knobs.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrderLevels {
+    pub levels: u8,
+    pub normal: u8,
+}
+
 /// **`query("colony")`'s reply.**
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColonyReply {
+    pub orders: OrderLevels,
     pub colonists: Vec<ColonistRow>,
     pub designations: Vec<DesignationRow>,
     pub stores: Vec<StoreRow>,

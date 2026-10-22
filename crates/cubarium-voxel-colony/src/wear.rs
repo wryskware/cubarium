@@ -213,10 +213,16 @@ fn reopen(cx: &mut CommitCx<'_>, bi: usize) {
         }
     }
     if !any {
+        let normal = cx.knobs().orders.normal_dots();
         for _ in 0..cx.knobs().dig.crews.max(1) {
             let d = cx.state.ids.take();
-            let normal = cx.knobs().orders.normal_dots();
-            cx.state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, normal, crate::designate::Delivery::Instant));
+            cx.state.designations.push(Designation::new(
+                d,
+                DesignationKind::Build { blueprint: id },
+                tick,
+                normal,
+                crate::Delivery::Instant,
+            ));
         }
     }
 }

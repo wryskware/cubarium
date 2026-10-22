@@ -13,10 +13,12 @@
 //! wood is laid at the stump as loose loads of at most `wood_meat.wood_load`, which the haul job
 //! carries to a store with room.
 
-use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
-use cubarium_voxel_flora::Site;
+use bevy_ecs::system::SystemState;
+use cubarium_voxel::World;
+use cubarium_voxel_fauna::{Actions, Animal, Fauna, FaunaParam, SettlementConfig, TICK_HZ};
+use cubarium_voxel_flora::{Flora, Site};
 
-use crate::boundary::{Frozen, Out, Seat};
+use crate::boundary::{ColonyParam, Frozen, Out, Seat};
 use crate::commit::CommitCx;
 use crate::designate::{DesignationKind, Status};
 use crate::jobs::Phase;
@@ -27,6 +29,23 @@ use crate::ColonyState;
 
 /// Whether this job plans and commits.
 pub const READY: bool = true;
+
+/// The input stands whose fell output gate accepts at least one current colonist.
+/// Refreshes only derived body/route views; no orders, claims or jobs are written.
+pub fn available(
+    world: &World,
+    flora: &Flora,
+    fauna: &mut Fauna,
+    stands: &[(u64, Site)],
+) -> Vec<u64> {
+    if stands.is_empty() {
+        return Vec::new();
+    }
+    let ecs = fauna.ecs_mut();
+    let mut params = SystemState::<(FaunaParam, ColonyParam)>::new(ecs);
+    let (mut fauna, colony) = params.get_mut(ecs).expect("installed colony and fauna resources");
+    colony.fell_available(&mut fauna, world, flora, stands)
+}
 
 /// The fell designation's stand and site, for job `me`.
 fn stand_of(f: &Frozen<'_>, me: &Seat) -> Option<(u64, Site)> {
