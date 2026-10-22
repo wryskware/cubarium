@@ -2293,6 +2293,10 @@ mod tests {
 #[cfg(test)]
 mod core_tests;
 
+// SKYCUT-TESTS: the sky-cut frame bound against an f32 replay of the kernel (CPU).
+#[cfg(test)]
+mod skycut_bound;
+
 impl RenderCore {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
