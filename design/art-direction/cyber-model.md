@@ -52,3 +52,17 @@ Outputs and complete prompts: `art/gen/runs/cyber-model-2026-10-22/`.
   "LIFE SIGN", "FAUNA DETECTED") with brackets round the unit; drone flight arcs; telemetry and scanner
   panels in the corners. The text in the images is generated filler; the ideas are the tags, brackets,
   arcs and corner panels.
+
+## What else the Google batch covers (my read, 2026-10-22; not picks)
+- **Plans as amber ghosts:** a selected volume in amber wireframe (`AI_colony_build_mode_view_…205`), an amber
+  shelter ghost with wireframe colonists (`AI_model_Build_Mode_view_…158`), amber dig and build volumes
+  (`AI_model_view_of_colony_…150`, `Colony_isometric_view_with_drones_…144`).
+- **Unknown versus scanned:** a glitchy noise texture for unknown ground, with a clean wireframe inside a cyan
+  scan ring (`AI_model_scanning_unknown_data_…131`). That's the survey-beacon idea almost exactly.
+- **Radius rings and marks:** blue and orange rings, red X marks and yellow dot clusters
+  (`AI_model_overview_of_colony_…137`).
+- **Drones and refusals:** coloured flight trails, red X marks (`Colony_drone_flight_paths_voxel_…834`),
+  glitchy "BLOCKED" tags (`Colony_isometric_view_with_drones_…144`).
+- **A plant highlight filter:** flora glowing white (`AI_model_building_colony_structures_…208`).
+- **Not covered yet:** the beacon as an object, the brush stroke and the drones laying marks, priority dots,
+  the job ring, unidentified species, the AI log, and how blocked, refused and interrupted differ.
