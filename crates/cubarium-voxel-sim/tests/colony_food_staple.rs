@@ -82,12 +82,15 @@ fn butchers_at(sim: &Sim, site: Site) -> Vec<Status> {
 fn a_carcass_near_a_store_is_butchered_without_the_player() {
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.scavenge_radius_m = 2.0;
-    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     let mut sim = sim_with(config);
     let near = carcass(&mut sim, 10);
     let far = carcass(&mut sim, 22);
     let far0 = pool(&sim, far);
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 8 }, 0.0).expect("a colonist");
+    // FOOD-STAPLE-3: work is paced per unit of the cut; one second for the first cut here.
+    let body = sim.fauna().view().animal(colonist).expect("the colonist").body;
+    let cut = pool(&sim, near).min(sim.fauna().config().settlement.carry_load(body));
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / cut;
     let store = place_store(sim.fauna_mut(), ground(6, 6), V, 1e6).expect("a store");
     let mut stored_at = None;
     for t in 0..2400 {
@@ -188,7 +191,6 @@ fn a_butchers_cut_is_a_share_of_the_cutters_body() {
     let fraction = 0.1;
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.scavenge_radius_m = 0.0;
-    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     config.settlement.gather.carry_body_fraction = fraction;
     let mut sim = sim_with(config);
     let site = carcass(&mut sim, 10);
@@ -197,6 +199,8 @@ fn a_butchers_cut_is_a_share_of_the_cutters_body() {
     let body = sim.fauna().view().animals.iter().find(|a| a.id == colonist).expect("the colonist").body;
     let load = fraction * body;
     assert!(load > 0.0 && load < pool0, "fixture: a cut ({load}) is less than the carcass ({pool0})");
+    // FOOD-STAPLE-3: work is paced per unit of the cut; one second for this one.
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / load;
     place_store(sim.fauna_mut(), ground(6, 6), V, 1e6).expect("a store");
     colony::jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     let mut cut = None;

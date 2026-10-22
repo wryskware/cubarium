@@ -396,8 +396,12 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         // body); FOOD-STAPLE-3: so is a wood haul's (lots from the stump, at least one `wood_load`).
         let output = match des.kind {
             DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.carry_load(seat.body.body)),
-            // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share.
-            DesignationKind::Fell { .. } => Some(f.knobs.carry_load(seat.body.body).max(f.knobs.wood_meat.wood_load)),
+            // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
+            // whole lot), never more than the stand's wood.
+            DesignationKind::Fell { site, .. } => {
+                let wood = f.flora.view().stand_at(site).map_or(f64::INFINITY, |s| s.wood);
+                Some(f.knobs.carry_load(seat.body.body).max(f.knobs.wood_meat.wood_load).min(wood))
+            }
             _ => None,
         };
         if let Some(load) = output

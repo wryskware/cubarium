@@ -95,7 +95,6 @@ fn a_hunted_grazer_is_struck_down_butchered_and_stored() {
     wm.strike.power = 1e3;
     wm.strike.windup_s = 0.1;
     wm.strike.recovery_s = 0.2;
-    wm.meat_s_per_org = 0.2 / 4.0;
     // A load of a thousand bodies: more than a carcass, less than the store (the hunt gate).
     config.settlement.gather.carry_body_fraction = 1e3;
     let mut sim = sim_of(flat_world(32, 12), config);
@@ -104,6 +103,10 @@ fn a_hunted_grazer_is_struck_down_butchered_and_stored() {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
+    // FOOD-STAPLE-3: work is paced per unit of the cut; at most 0.2 s for a cut of the grazer's
+    // whole body (its carrion is no more than that).
+    let grazer_body = sim.fauna().view().animal(grazer).expect("the grazer").body;
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 0.2 / grazer_body;
     let store = place_store(sim.fauna_mut(), [4.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     let hunt = jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
     let killed = Departure::Killed { by: Founder::Colonist }.index();

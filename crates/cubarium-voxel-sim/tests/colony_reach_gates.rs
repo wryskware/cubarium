@@ -102,8 +102,7 @@ fn a_fell_with_no_store_on_its_ground_stays_open_until_one_is() {
 fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let mut flora = FloraConfig::default();
     flora.carrion_decomposition = 0.0;
-    let mut config = FaunaConfig::default();
-    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
+    let config = FaunaConfig::default();
     let mut sim = Sim::new(flat_world(), Flora::new(flora), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 9, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,
@@ -117,6 +116,8 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let load = pool0 / 6.0;
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
     set_meat_load(&mut sim, colonist, load);
+    // FOOD-STAPLE-3: work is paced per unit of the cut; one second for this one.
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / load;
     place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store, reachable for now");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     let working = (0..600).any(|_| {

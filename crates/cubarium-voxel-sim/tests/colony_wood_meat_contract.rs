@@ -283,8 +283,6 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     flora.carrion_decomposition = 0.0;
     let mut config = FaunaConfig::default();
     config.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey[Founder::Colonist.index()] = false;
-    let wm = &mut config.settlement.wood_meat;
-    wm.meat_s_per_org = 3.0 / 4.0;
     let mut sim = sim_with(flat_world(32, 12), flora, config, 1);
     let grazer = place(&mut sim, Founder::Browser, 12, 6, 1.0);
     let site = body(&sim, grazer).unwrap().site;
@@ -301,6 +299,8 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     drive(&mut sim, hound, Founder::Chorister);
     let colonist = sim.spawn_colonist(At::Face { x: 4, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     set_meat_load(&mut sim, colonist, load);
+    // FOOD-STAPLE-3: work is paced per unit of the cut; three seconds for each one here.
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 3.0 / load;
     let store = place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     for t in 0..1200 {

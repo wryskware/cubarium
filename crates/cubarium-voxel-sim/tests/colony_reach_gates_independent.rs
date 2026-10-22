@@ -291,14 +291,18 @@ fn a_butcher_with_its_only_store_across_the_wall_waits_for_one_on_its_ground() {
 fn a_fell_needs_a_store_with_room_for_one_whole_load_on_its_ground() {
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.fell_s = 0.2;
-    let one = wood_load(&config);
-    assert!(one > 0.0);
+    let lot = wood_load(&config);
     let mut world = flat_world();
     walls(&mut world, &[12, 24]);
     let mut sim = sim_with(world, FloraConfig::default(), config);
     let site = face(9, 6);
     let id = stand(&mut sim, site);
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
+    // FOOD-STAPLE-3: one haul's load is the stump's lots up to the colonist's carried load (at
+    // least one whole lot), never more than the stand's wood.
+    let wood = sim.flora().view().stand_at(site).expect("standing").wood;
+    let one = meat_load(&sim, colonist).max(lot).min(wood);
+    assert!(one > 0.0);
     place_store(sim.fauna_mut(), ground(3, 6), V, one * (1.0 - 1e-6)).expect("a store just short of one load");
     let d = jobs::fell::designate(sim.fauna_mut(), id, site).expect("a fell designation");
     for t in 0..200 {
@@ -386,8 +390,7 @@ fn no_reachable_store_counts_only_the_blocked_designation_at_most_once_per_colon
 fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retaken() {
     let mut flora = FloraConfig::default();
     flora.carrion_decomposition = 0.0;
-    let mut config = FaunaConfig::default();
-    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
+    let config = FaunaConfig::default();
     let mut sim = sim_with(flat_world(), flora, config);
     let site = carcass(&mut sim, 9, 6);
     let pool = |sim: &Sim| sim.flora().view().ground_at(site).map_or((0.0, 0.0, 0.0), |g| (g.carrion, g.carrion_mineral, g.carrion_energy));
@@ -395,6 +398,8 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
     // A load well under the pool: the pool can't be spent by one cut.
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
     set_meat_load(&mut sim, colonist, pool0.0 / 5.0);
+    // FOOD-STAPLE-3: work is paced per unit of the cut; one second for this one.
+    sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / (pool0.0 / 5.0);
     place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store, reachable for now");
     let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
     let working = (0..600).any(|_| {
