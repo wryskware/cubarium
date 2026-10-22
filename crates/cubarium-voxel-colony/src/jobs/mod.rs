@@ -203,16 +203,16 @@ pub struct Job {
     pub blocked: Option<Blocked>,
     /// Start of the current uninterrupted block, independent of the phase clock.
     pub blocked_since: Option<u64>,
-    /// The travel watchdog's record of this phase's travel (TRAVEL-ARRIVE; the boundary's).
+    /// The travel watchdog's record for this target, shared across phases.
     pub watch: Option<Watch>,
 }
 
-/// **The travel watchdog's record** (TRAVEL-ARRIVE): the travel phase it watches (the phase's
-/// start tick), the shortest route distance to the goal it has reached (route steps; `None`
-/// before one is measured) and the tick it last fell by `travel_progress_steps`.
+/// **The travel watchdog's record**: the target and destination it watches, the shortest
+/// measured route distance, and the tick of the last route or work progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watch {
-    pub phase_since: u64,
+    pub target: Option<Target>,
+    pub dest: Option<Dest>,
     pub best: Option<u32>,
     pub since: u64,
 }
@@ -245,7 +245,6 @@ impl Job {
         self.since = tick;
         self.blocked = None;
         self.blocked_since = None;
-        self.watch = None;
         self
     }
 

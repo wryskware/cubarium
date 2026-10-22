@@ -154,3 +154,97 @@ fn a_travel_making_progress_is_not_dropped() {
     assert!(dug.is_some(), "dug");
     assert!(cubarium_voxel_colony::colonist(sim.fauna(), id).is_some());
 }
+
+fn watchdog_config() -> FaunaConfig {
+    let mut c = config();
+    c.settlement.travel_progress_s = 1.0;
+    c.settlement.travel_progress_steps = 100_000;
+    c.settlement.travel_shun_s = 3.0;
+    c
+}
+
+/// A dropped carrier uses the existing SetDown transaction, retaining the entire parcel
+/// and its stock id; it cannot immediately take that parcel home again during the shun.
+#[test]
+fn gap_carrier_sets_down_its_shunned_load() {
+    use cubarium_voxel_colony as colony;
+    let mut sim = sim(watchdog_config());
+    let id = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 12 }, 0.0).unwrap();
+    dig::designate_dump(sim.fauna_mut(), vec![[40, FLOOR + 1, 12]]).unwrap();
+    sim.step();
+    let stock = Stock::Cells {
+        material: Material::Soil,
+        count: 1,
+        parcels: vec![cubarium_voxel_flora::DugParcel {
+            litter: cubarium_voxel_flora::Taken { organic: 0.4, mineral: 0.1, energy: 2.0 },
+            ..Default::default()
+        }],
+    };
+    let item = colony::give_carry(sim.fauna_mut(), id, stock.clone()).unwrap();
+    run_until(&mut sim, 40, |s| colony::state(s.fauna()).shunned.contains_key(&(id, colony::assign::Target::Item(item))))
+        .expect("delivery dropped");
+    let pose = body(&sim, id).pose;
+    run_until(&mut sim, 4, |s| colony::state(s.fauna()).items.get(item).is_some())
+        .expect("shunned load set down instead of sent home again");
+    let state = colony::state(sim.fauna());
+    let loose = state.items.get(item).unwrap();
+    assert_eq!(loose.stock.stock, stock, "every parcel preserved exactly");
+    assert_eq!(loose.at, [pose.x, pose.y_m, pose.z], "set down where it stood");
+    assert!(colony::colonist(sim.fauna(), id).unwrap().2.load.is_none());
+    assert!(state.ops.0.is_empty(), "no second copy in escrow");
+    assert!(state.reservations.0.is_empty());
+    for _ in 0..30 {
+        sim.step();
+        assert_eq!(colony::state(sim.fauna()).items.get(item).unwrap().stock.stock, stock);
+        assert!(colony::colonist(sim.fauna(), id).unwrap().2.load.is_none());
+    }
+}
+
+/// Force Work on alternate ticks while still far from the dig: the actual work planner
+/// returns to Travel without progress. Neither that transition nor Job::at may restart time.
+#[test]
+fn gap_work_travel_bounce_still_times_out() {
+    use cubarium_voxel_colony as colony;
+    let mut sim = sim(watchdog_config());
+    let id = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 12 }, 0.0).unwrap();
+    let d = dig::designate_dig(sim.fauna_mut(), vec![[40, FLOOR, 12]]).unwrap();
+    run_until(&mut sim, 40, |s| colony::colonist(s.fauna(), id).unwrap().1.watch.is_some()).unwrap();
+    let mut dropped = false;
+    for step in 0..30 {
+        if step % 2 == 0 {
+            let tick = sim.fauna().tick();
+            let ecs = sim.fauna_mut().ecs_mut();
+            let e = ecs.resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(id).unwrap();
+            let mut job = ecs.get_mut::<colony::Job>(e).unwrap();
+            *job = job.at(Phase::Work, tick);
+        }
+        sim.step();
+        if colony::colonist(sim.fauna(), id).unwrap().1.kind == JobKind::Idle {
+            dropped = true;
+            break;
+        }
+    }
+    assert!(dropped, "phase bouncing must not restart the watchdog window");
+    assert_eq!(colony::state(sim.fauna()).designations.get(d).unwrap().blocked, Some(Blocked::NoProgress));
+}
+
+/// Assignment still evaluates the loose haul every tick, but its diagnostic must live
+/// until the shun expires and then clear when that haul can be taken again.
+#[test]
+fn gap_haul_mark_lasts_until_shun_expires() {
+    use cubarium_voxel_colony as colony;
+    let mut sim = sim(watchdog_config());
+    let id = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 12 }, 0.0).unwrap();
+    dig::designate_dump(sim.fauna_mut(), vec![[44, FLOOR + 1, 12]]).unwrap();
+    let item = colony::place_item(sim.fauna_mut(), Stock::cells(Material::Soil, 1), [40.5 * V, f64::from(FLOOR + 1) * V, 12.5 * V]).unwrap();
+    run_until(&mut sim, 40, |s| colony::state(s.fauna()).shunned.contains_key(&(id, colony::assign::Target::Item(item))))
+        .expect("haul dropped before pickup");
+    let until = colony::state(sim.fauna()).shunned[&(id, colony::assign::Target::Item(item))];
+    while sim.fauna().tick() < until {
+        assert_eq!(colony::state(sim.fauna()).haul_blocked.get(&item), Some(&Blocked::NoProgress), "mark retained for the shun");
+        sim.step();
+    }
+    sim.step();
+    assert!(!colony::state(sim.fauna()).shunned.contains_key(&(id, colony::assign::Target::Item(item))));
+    assert_ne!(colony::state(sim.fauna()).haul_blocked.get(&item), Some(&Blocked::NoProgress), "expired mark clears");
+}

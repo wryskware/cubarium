@@ -112,7 +112,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             }
             let Some(dest) = job.dest else {
                 set_down(f, me, out);
-                out.push(Out::Block(Blocked::NoReachableStore));
+                out.push(Out::Block(job.blocked.unwrap_or(Blocked::NoReachableStore)));
                 return;
             };
             let Some(goal) = delivery_goal(f, body, dest) else {
@@ -172,8 +172,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 }
             }
             // Keep the explanation through the SetDown receipt and onto the idle job.
-            if job.count == SETTING_DOWN && job.blocked == Some(Blocked::NoReachableStore) {
-                out.push(Out::Block(Blocked::NoReachableStore));
+            if job.count == SETTING_DOWN && let Some(why) = job.blocked {
+                out.push(Out::Block(why));
             }
         }
         _ => out.push(Out::Done),

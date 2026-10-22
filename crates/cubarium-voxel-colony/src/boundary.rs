@@ -165,32 +165,46 @@ impl Frozen<'_> {
 
 impl Frozen<'_> {
     /// **The travel watchdog** (TRAVEL-ARRIVE) on colonist `me`'s plan `out`, toward `goal`: its
-    /// job's new record. While the job is in a travel phase ([`jobs::Job::travelling`]) and its
-    /// plan neither stops nor leaves the phase, the route distance from the node under its body
+    /// job's new record. While the job travels, the route distance from the node under its body
     /// to the goal's approach face (route steps, its lineage's field) is measured; the record
     /// keeps the shortest, renewed whenever the distance falls by `travel_progress_steps` (an
     /// unmeasured tick — off the graph, no field — makes no progress). Once
     /// `travel_progress_s` passes without that, the plan is replaced by a rest and a
-    /// [`Out::Drop`] of `NoProgress`. Any other plan clears the record.
+    /// [`Out::Drop`] of `NoProgress`. Phase changes preserve the record for the same target;
+    /// actual work or a pickup renews it. Non-travel phases retain it without timing out.
     pub(crate) fn watchdog(&self, me: &Seat, goal: Option<&Goal>, out: &mut Vec<Out>) -> Option<jobs::Watch> {
         let job = &me.job;
         let stopped = out.iter().any(|o| match o {
-            Out::Block(_) | Out::Done | Out::TargetGone | Out::Yield | Out::Drop(_) => true,
-            Out::Job(next) => next.phase != job.phase || next.since != job.since,
+            Out::Done | Out::TargetGone | Out::Drop(_) => true,
+            Out::Job(next) => next.target != job.target || next.dest != job.dest,
             _ => false,
         });
-        let Some(goal) = goal.filter(|_| job.travelling() && !stopped) else { return None };
-        let dist = me.body.founder.and_then(|founder| {
+        if stopped { return None; }
+        let watch = job.watch.filter(|w| w.target == job.target && w.dest == job.dest);
+        let worked = out.iter().any(|o| match o {
+            Out::PickUp(_) => true,
+            Out::Job(next) => next.progress > job.progress,
+            _ => false,
+        });
+        if worked {
+            return watch.map(|w| jobs::Watch { best: None, since: self.tick, ..w });
+        }
+        let travelling = job.travelling() || out.iter().any(|o| matches!(o, Out::Job(next) if next.travelling()));
+        // Let a transaction resolve; requesting it does not itself renew the clock.
+        if !travelling || out.iter().any(|o| matches!(o, Out::Block(_) | Out::Yield | Out::Request(_))) {
+            return watch;
+        }
+        let dist = goal.and_then(|goal| me.body.founder.and_then(|founder| {
             let epoch = self.routes.epoch(founder)?;
             let site = self.routes.approach_of(founder, goal.key).flatten()?;
             let field = self.routes.field(founder, site)?;
             let from = crate::route::node_of(&epoch.graph, &self.world, self.config, &me.body)?;
             field.get(&from).copied()
-        });
-        let fresh = jobs::Watch { phase_since: job.since, best: dist, since: self.tick };
-        let w = match job.watch {
-            Some(w) if w.phase_since == job.since => w,
-            _ => return Some(fresh),
+        }));
+        let fresh = jobs::Watch { target: job.target, dest: job.dest, best: dist, since: self.tick };
+        let w = match watch {
+            Some(w) => w,
+            None => return Some(fresh),
         };
         let gain = self.knobs.travel_progress_steps.max(1);
         let progressed = match (dist, w.best) {
@@ -402,6 +416,12 @@ impl ColonyParam<'_, '_> {
                                     }
                                 }
                             }
+                            // A designated job can also be dropped on its delivery leg. Its
+                            // designation shun must follow the carried parcel into hands-go-home.
+                            if let Some(load) = &carry.load {
+                                state.shunned.insert((seat.id, Target::Item(load.id)), until);
+                                state.haul_blocked.insert(load.id, why);
+                            }
                             crate::release(state, seat.id);
                             *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
                         }
@@ -432,8 +452,8 @@ impl ColonyParam<'_, '_> {
                         }
                     }
                 }
-                // The watchdog's record, while the job is still in the phase it watched.
-                job.watch = if job.kind == seat.job.kind && job.generation == seat.job.generation && job.phase == seat.job.phase && job.since == seat.job.since { watch } else { None };
+                // Phase changes keep the record; a different job or target starts afresh.
+                job.watch = watch.filter(|w| job.kind == seat.job.kind && job.generation == seat.job.generation && job.target == w.target && job.dest == w.dest);
             }
         });
     }

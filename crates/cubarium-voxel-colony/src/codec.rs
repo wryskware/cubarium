@@ -1,4 +1,4 @@
-//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 4, inside the animal
+//! **The colony's save** (colony P1 §2.5; Astra 13–15): [`COLONY_SCHEMA`] 5, inside the animal
 //! layer's snapshot ([`SaveExt`]).
 //!
 //! It holds the colonists' components (each with its body's pose at save, where an orphaned
