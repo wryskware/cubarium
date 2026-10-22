@@ -159,6 +159,8 @@ fn a_caged_grazer_behind_rock_is_never_struck() {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
+    // REACH-GATES-2: a store on the hunter's ground, so the hunt is taken and the cage is what stops it.
+    place_store(sim.fauna_mut(), [4.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
     for t in 0..300 {
         sim.step();

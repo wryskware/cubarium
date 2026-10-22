@@ -104,6 +104,8 @@ fn hunt_scene(config: FaunaConfig, threads: usize) -> (Sim, u64, u64) {
     let mut sim = sim_with(flat_world(32, 12), FloraConfig::default(), config, threads);
     let colonist = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
+    // REACH-GATES-2: a hunt is taken only with a store for its meat on the hunter's ground.
+    cubarium_voxel_colony::place_store(sim.fauna_mut(), [3.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
     (sim, colonist, grazer)
 }
@@ -327,7 +329,7 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
 
 /// **Wood at the stump in loads.** A stand whose wood is 3.5 loads is laid as four loose items
 /// at its site — three of `wood_load`, one of half — summing to what the colony booked off the
-/// plants (no store, so they lie there).
+/// plants (read the tick the stand falls, before any haul).
 #[test]
 fn a_felled_stands_wood_lies_at_the_stump_in_loads_of_at_most_wood_load() {
     let mut config = FaunaConfig::default();
@@ -342,6 +344,8 @@ fn a_felled_stands_wood_lies_at_the_stump_in_loads_of_at_most_wood_load() {
     let load = wood / 3.5;
     sim.fauna_mut().config_mut().settlement.wood_meat.wood_load = load;
     sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
+    // COLONY-REACH-GATES: a fell or butcher is taken only with a store on its ground.
+    place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     let d = jobs::fell::designate(sim.fauna_mut(), stand, site).expect("a fell designation");
     let mut felled = false;
     for t in 0..600 {
@@ -387,6 +391,8 @@ fn a_fell_whose_stand_went_during_the_work_takes_nothing_and_closes() {
         other => panic!("a stand: {other:?}"),
     };
     let colonist = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
+    // COLONY-REACH-GATES: a fell or butcher is taken only with a store on its ground.
+    place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     let d = jobs::fell::designate(sim.fauna_mut(), stand, site).expect("a fell designation");
     let mut working = false;
     for t in 0..400 {
@@ -546,6 +552,8 @@ fn a_butcher_with_a_missing_or_spent_pool_closes_as_target_gone() {
                 z: 6,
             }
         };
+        // COLONY-REACH-GATES: a butcher is taken only with a store on its ground.
+        place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
         let d = jobs::butcher::designate(sim.fauna_mut(), site).unwrap();
         if spent {
             let colonist = sim

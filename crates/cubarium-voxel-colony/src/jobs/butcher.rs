@@ -24,7 +24,7 @@
 //! butcher designation on the carcass's site (when its pool holds carrion and none is open
 //! there).
 
-use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
+use cubarium_voxel_fauna::{Actions, Animal, ComponentId, Founder, SettlementConfig, TICK_HZ};
 use cubarium_voxel_flora::Site;
 
 use crate::boundary::{Frozen, Out, Seat};
@@ -90,14 +90,54 @@ pub(crate) fn store_with_room(f: &Frozen<'_>, at: [f64; 3], items: f64, by: u64)
         .map(|(_, id)| id)
 }
 
+/// **COLONY-REACH-GATES: the nearest store reachable on walking component `comp`** of lineage
+/// `founder`'s epoch graph (horizontal, wrapped, from `at`; ties by id) with room for `items`
+/// item units for colonist `by`: a store whose approach face ([`crate::route::approach`]) is a
+/// node of that component. `None` with no epoch, or none such.
+pub(crate) fn store_on(f: &Frozen<'_>, founder: Founder, comp: ComponentId, at: [f64; 3], items: f64, by: u64) -> Option<u64> {
+    let epoch = f.routes.epoch(founder)?;
+    let units = &f.knobs.units;
+    f.state
+        .stores
+        .0
+        .iter()
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), units) + 1e-12 >= items)
+        .filter(|s| {
+            let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
+            crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|site| epoch.graph.component_of(site)) == Some(comp)
+        })
+        .map(|s| {
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
+            (dx.hypot(dz), s.id)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
+/// The walking component body `body` stands on in its lineage's epoch graph, if prepared.
+pub(crate) fn component_of_body(f: &Frozen<'_>, body: &Animal) -> Option<(Founder, ComponentId)> {
+    let founder = body.founder?;
+    let epoch = f.routes.epoch(founder)?;
+    let node = crate::route::node_of(&epoch.graph, &f.world, f.config, body)?;
+    Some((founder, epoch.graph.components[node]))
+}
+
 /// Hand on to `Deliver`: to the nearest store with room for the carry, else set it down here.
+/// COLONY-REACH-GATES: with the routes prepared, only a store on the colonist's own walking
+/// component counts, so a cut whose store can't be reached is set down at once and the job
+/// stops (the assignment pass then leaves the designation open, no_reachable_store).
 pub(crate) fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let Some(held) = me.carry.load.as_ref() else {
         out.push(Out::Done);
         return;
     };
     let items = held.stock.items(&f.knobs.units);
-    match store_with_room(f, [body.pose.x, body.pose.y_m, body.pose.z], items, me.id) {
+    let at = [body.pose.x, body.pose.y_m, body.pose.z];
+    let store = match component_of_body(f, body) {
+        Some((founder, comp)) => store_on(f, founder, comp, at, items, me.id),
+        None => store_with_room(f, at, items, me.id),
+    };
+    match store {
         Some(store) => {
             let mut next = me.job.at(Phase::Deliver, f.tick);
             next.dest = Some(Dest::Store(store));

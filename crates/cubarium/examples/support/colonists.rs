@@ -174,9 +174,9 @@ impl Colonists {
         self.sample(sim);
     }
 
-    /// **The dry land near the lake** (module note): support faces with no standing water over
-    /// them, between `min_m` and `max_m` of the lake's nearest open-water column, nearest
-    /// first, ties by column.
+    /// **The dry land by the lake** (module note): top support faces with no standing water over
+    /// them, at least `min_m` from the lake's nearest open-water column, nearest first, ties by
+    /// column. The shore is those within `max_m`; the rest are the fallback ground's.
     fn shore(&self, sim: &Sim) -> Vec<(f64, u32, u32, u32)> {
         let world = sim.world();
         let c = world.config();
@@ -212,7 +212,7 @@ impl Colonists {
                         dx.min(ring - dx).hypot(cz - wz)
                     })
                     .fold(f64::INFINITY, f64::min);
-                if d >= self.spec.min_m && d <= self.spec.max_m {
+                if d >= self.spec.min_m {
                     out.push((d, x, s.y, z));
                 }
             }
@@ -222,15 +222,34 @@ impl Colonists {
     }
 
     /// Place the colonists: shore faces in a seeded order, each at least `spacing_m` from those
-    /// placed; a face the god tool refuses is skipped.
+    /// placed; a face the god tool refuses is skipped. COLONY-REACH-GATES: all on one walking
+    /// component ([`cubarium_voxel_sim::colony_start::choose`]): the largest among the shore's
+    /// that fits `count`, else the world's largest, on its dry faces nearest the lake.
     fn place(&mut self, sim: &mut Sim, minute: u64) {
-        let mut faces = self.shore(sim);
+        let all = self.shore(sim);
+        let mut faces: Vec<(f64, u32, u32, u32)> = all.iter().copied().filter(|f| f.0 <= self.spec.max_m).collect();
         for i in (1..faces.len()).rev() {
             let j = (mix(self.spec.seed ^ (i as u64).wrapping_mul(0x9E37)) % (i as u64 + 1)) as usize;
             faces.swap(i, j);
         }
         let v = sim.world().config().voxel_m;
         let ring = f64::from(sim.world().config().width) * v;
+        let site = |&(_, x, y, z): &(f64, u32, u32, u32)| cubarium_voxel_flora::Site { x, y, z };
+        let walk = sim.colonist_walk();
+        let near: Vec<_> = faces.iter().map(site).collect();
+        let ground = cubarium_voxel_sim::colony_start::choose(&walk, &near, self.spec.count, self.spec.spacing_m, ring);
+        let shore_n = faces.len();
+        if let Some(g) = ground {
+            let pool = if g.near { faces } else { all };
+            faces = pool.into_iter().filter(|f| g.holds(&walk, site(f))).collect();
+            eprintln!(
+                "colonists: the colony's ground: a walking component of {} nodes ({}; largest {})",
+                g.size,
+                if g.near { "the largest by the shore that fits them" } else { "none by the shore fits them: the world's largest" },
+                walk.sizes().values().copied().max().unwrap_or(0)
+            );
+        }
+        drop(walk);
         let mut taken: Vec<(f64, f64)> = Vec::new();
         let mut ids = Vec::new();
         let mut refused = 0usize;
@@ -255,7 +274,7 @@ impl Colonists {
             }
         }
         eprintln!(
-            "colonists: placed {} of {} at minute {minute} ({} shore faces, {refused} refused): ids {ids:?}",
+            "colonists: placed {} of {} at minute {minute} ({shore_n} shore faces, {} on the ground, {refused} refused): ids {ids:?}",
             ids.len(),
             self.spec.count,
             faces.len()
