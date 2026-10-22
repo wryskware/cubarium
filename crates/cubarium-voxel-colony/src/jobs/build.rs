@@ -531,10 +531,11 @@ pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> A
     cx.state.ledger.cells_built[w.now as usize] += 1;
     let Some(sc) = cx.state.buildings.get_mut(blueprint).and_then(|b| b.cell_mut(cell)) else { return amounts };
     let rammed = sc.worn && w.was.is_solid() && sc.need.is_some_and(|(k, _)| k == crate::stock::LotKey::Cells(w.was as u8));
+    // The cost is read while the cell still counts as worn: a rammed cell's own soil is part of it.
+    let need = sc.need_now(rammed);
     sc.built = true;
     sc.worn = false;
     sc.wear = 0.0;
-    let need = sc.need_now(rammed);
     let supplied = sc.stock.take();
     let (embodied, rest) = match (need, supplied) {
         // Its cost is all it holds: that stock is embodied whole.
