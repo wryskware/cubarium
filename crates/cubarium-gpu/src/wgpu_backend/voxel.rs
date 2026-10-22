@@ -81,6 +81,9 @@ pub struct VoxelRenderer {
     owed: BrickOwed,
     carried: Vec<Carried>,
     last_upload: usize,
+    /// UPLOAD-RING: the CPU ms the last recorded frame spent writing its uploads
+    /// (from taking its ring slot to handing the copies to the encoder).
+    last_upload_ms: f64,
     upload_totals: (u64, u64),
     frame_uploads: Vec<(u64, u64)>,
     dirty: bool,
@@ -490,6 +493,12 @@ impl VoxelRenderer {
     /// What the last pack will upload when its frame runs, bytes.
     pub fn last_upload_bytes(&self) -> usize {
         self.last_upload
+    }
+
+    /// UPLOAD-RING: the CPU ms the last recorded frame spent writing its uploads into
+    /// mapped memory (diagnostics).
+    pub fn last_upload_ms(&self) -> f64 {
+        self.last_upload_ms
     }
 
     /// Cumulative image-upload bytes and staged batches recorded for submission.
@@ -1018,6 +1027,7 @@ impl VoxelRenderer {
             owed: BrickOwed::new(p.width, p.height, p.depth),
             carried: vec![Carried::default(); STAGING_RING],
             last_upload: 0,
+            last_upload_ms: 0.0,
             upload_totals: (0, 0),
             frame_uploads: vec![(0, 0); STAGING_RING],
             dirty: false,
@@ -1380,6 +1390,7 @@ impl VoxelRenderer {
         self.plant_recorded[frame.slot] = false;
         self.frame_uploads[frame.slot] = (0, 0);
         self.present_frames.push_back(None);
+        let upload_started = std::time::Instant::now();
         let mut writer = self.uploads.begin(gpu, frame.slot)?;
         let upload = self.dirty && frame.staging.is_some();
         self.dirty = false;
@@ -1619,6 +1630,7 @@ impl VoxelRenderer {
             self.emit_written[frame.slot] = self.emit_version;
         }
         writer.finish(encoder);
+        self.last_upload_ms = upload_started.elapsed().as_secs_f64() * 1e3;
         let [
             world,
             sky_world,
