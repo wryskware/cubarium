@@ -104,12 +104,83 @@ fn inside(b: &Building, width: u32, s: Site) -> bool {
     sx <= x1 && s.z >= z0 && s.z <= z1
 }
 
+/// **Whether a body of radius `r` and height `h` standing at `(x, y0, z)` (metres) is in the
+/// way of building `b`**: in one of its unbuilt cells that a body blocks (a wall or roof cell;
+/// a door cell lets a colonist through), by the flush's occupancy rule (DIG-SHELTER).
+pub(crate) fn in_the_way(f: &Frozen<'_>, b: &Building, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
+    let (v, w, d) = (f.voxel_m, i64::from(f.world.config.width), i64::from(f.world.config.depth));
+    let cells = |lo: f64, hi: f64| ((lo / v).floor() as i64 - 1)..=((hi / v).floor() as i64 + 1);
+    let ys = (y0 / v).floor().max(0.0) as u32..=((y0 + h) / v).ceil().max(0.0) as u32;
+    for cx in cells(x - r, x + r) {
+        for cz in cells(z - r, z + r).filter(|&cz| (0..d).contains(&cz)) {
+            for y in ys.clone() {
+                let cell = [cx.rem_euclid(w) as u32, y, cz as u32];
+                if b.cell(cell).is_some_and(|c| !c.built && c.material != Material::Door)
+                    && crate::jobs::dig::overlaps(cell, v, f.ring_m, (x, y0, z), r, h)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Its body's disc radius and height, metres.
+fn dims(f: &Frozen<'_>, body: &Animal) -> Option<(f64, f64)> {
+    let b = f.config.founder(body.founder?).body_at(body.body);
+    Some((b.footprint_radius(), b.height_m))
+}
+
+/// Whether `body`, as it stands, is in the way of building `b` ([`in_the_way`]).
+fn blocking(f: &Frozen<'_>, body: &Animal, b: &Building) -> bool {
+    dims(f, body).is_some_and(|(r, h)| in_the_way(f, b, (body.pose.x, body.pose.y_m, body.pose.z), r, h))
+}
+
+/// A body standing on face `s`: its top centre, metres.
+fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
+    ((f64::from(s.x) + 0.5) * v, (f64::from(s.y) + 1.0) * v, (f64::from(s.z) + 0.5) * v)
+}
+
 /// A blueprint cell's standing face: a fill's (clear of it), never on one of the building's own
-/// cells (a wall's top is no place to build from), and a door's outside the footprint.
+/// cells (a wall's top is no place to build from), a door's outside the footprint, and clear of
+/// every unbuilt wall and roof cell by an arrival's slack (DIG-SHELTER: a builder standing in
+/// the next cell of the course deferred that cell's op, two crews each in the other's cell
+/// were refused until both let go, and the one left idle there blocked the course).
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
     let width = f.world.config.width;
     let door = c.material == Material::Door;
-    stand_for(f, body, c.cell, Stand::Fill, &|s| b.cell([s.x, s.y, s.z]).is_some() || (door && inside(b, width, s)))
+    let (r, h) = dims(f, body)?;
+    let slack = ARRIVE_VOXELS * f.voxel_m;
+    stand_for(f, body, c.cell, Stand::Fill, &|s| {
+        b.cell([s.x, s.y, s.z]).is_some() || (door && inside(b, width, s)) || in_the_way(f, b, on_face(s, f.voxel_m), r + slack, h)
+    })
+}
+
+/// **Where an idle colonist in the way of a blueprint steps to** (DIG-SHELTER): when `body`
+/// stands in an unbuilt wall or roof cell of an unfinished building, the nearest face by
+/// walking steps (`field`: steps from its own node) that is its column's top (a walk's goal),
+/// on none of a building's cells, and clear of every unfinished building's unbuilt cells by an
+/// arrival's slack. `None` when it is in no one's way (or no such face is in its field).
+pub(crate) fn step_off(f: &Frozen<'_>, body: &Animal, graph: &cubarium_voxel_fauna::RouteGraph, field: &rustc_hash::FxHashMap<usize, u32>) -> Option<(u32, u32)> {
+    let open = || f.state.buildings.0.iter().filter(|b| !b.complete);
+    if !open().any(|b| blocking(f, body, b)) {
+        return None;
+    }
+    let (r, h) = dims(f, body)?;
+    let (v, slack) = (f.voxel_m, ARRIVE_VOXELS * f.voxel_m);
+    field
+        .iter()
+        .filter_map(|(&i, &steps)| {
+            let s = graph.faces[i];
+            let top = f.world.surface_y(i64::from(s.x), s.z) == Some(s.y);
+            let clear = || {
+                f.state.buildings.0.iter().all(|b| b.cell([s.x, s.y, s.z]).is_none()) && open().all(|b| !in_the_way(f, b, on_face(s, v), r + slack, h))
+            };
+            (top && clear()).then(|| (steps, graph.node_key(i), (s.x, s.z)))
+        })
+        .min()
+        .map(|(_, _, xz)| xz)
 }
 
 /// **The cell this crew builds next** and its standing face (module note).
@@ -301,8 +372,10 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
     let Some(s) = stand(f, body, b, sc) else { return hold_blocked(f, &job, Blocked::OutOfReach, out) };
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
-    // Arrived on the way, too: within reach of the cell and clear of it (what `work` asks).
-    match arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Fill(cell)) {
+    // Arrived on the way, too: within reach of the cell, clear of it and out of the way of the
+    // building's other unbuilt cells (what `work` asks); else on to the standing face.
+    let arrived = if blocking(f, body, b) { f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) } else { arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Fill(cell)) };
+    match arrived {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             if mode(&job) == SUPPLYING {
@@ -326,7 +399,7 @@ fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
         return decide(f, me, body, job, out);
     }
-    if !reaches(f, body, cell) || body_in(f, body, cell) {
+    if !reaches(f, body, cell) || body_in(f, body, cell) || blocking(f, body, b) {
         let next = with_mode(job.at(Phase::Travel, f.tick), BUILDING);
         out.push(Out::Job(next));
         return travel(f, &Seat { job: next, ..me.clone() }, body, out);
