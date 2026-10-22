@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5962 rows)
+**`fauna.*`** (5967 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7381,7 +7381,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.yield_hold_s` | 60.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them |
 | `fauna.settlement.reach_m` | 0.5 | m | (0, inf) |  | N | placeholder | COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up |
 | `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
-| `fauna.settlement.store_items` | 40.0 | item units | [0, inf) |  | N | placeholder | COLONY P1: a dev-placed store's capacity |
+| `fauna.settlement.store_organic` | 500.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
+| `fauna.settlement.store_cells` | 320.0 | cells | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil |
+| `fauna.settlement.store_m3` | 0.4 | m3 | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for water |
+| `fauna.settlement.trip_margin` | 2.0 | x trip cost | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost |
 | `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
 | `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
 | `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |
@@ -7389,10 +7392,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.units.meal` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
 | `fauna.settlement.units.spoil` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one load of spoil |
 | `fauna.settlement.units.water` | 0.01 | m3 per item | (0, inf) |  | N | placeholder | COLONY P1 display: cubic metres in one water load |
-| `fauna.settlement.gather.fruit_work_s` | 10.0 | s per item | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per fruit item picked off a stand or a vine face |
-| `fauna.settlement.gather.wood_work_s` | 20.0 | s per item | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per wood item of dead wood gathered |
-| `fauna.settlement.gather.carry_items` | 4.0 | item units | (0, inf) |  | N | placeholder | COLONY P1 J-GATHER: item units a gatherer carries before taking its load to a store |
-| `fauna.settlement.gather.min_items` | 0.25 | item units | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: a designated face is worth the walk only while it holds this much |
+| `fauna.settlement.gather.fruit_s_per_org` | 20.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
+| `fauna.settlement.gather.wood_s_per_org` | 10.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered |
+| `fauna.settlement.gather.carry_body_fraction` | 0.2 | x body | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a gatherer's load, organic units, as a share of its own body |
+| `fauna.settlement.gather.wood_yield` | 1.0 | fraction | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield) |
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.dig.dig_rock_s` | 6.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one rock cell (stone) |
 | `fauna.settlement.dig.dig_soil_s` | 3.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one soil cell (spoil) |
@@ -7417,6 +7420,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.wood_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
 | `fauna.settlement.wood_meat.butcher_s` | 10.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at a carcass before each cut of meat |
 | `fauna.settlement.wood_meat.meat_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: carrion a colonist cuts off a site's pool and carries at most |
+| `fauna.settlement.wood_meat.scavenge_radius_m` | 16.0 | m | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never) |
+| `fauna.settlement.wood_meat.scavenge_period_s` | 5.0 | s | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores |
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
 | `fauna.settlement.wood_meat.chase_forward` | 1.0 | x cruise | (0, inf) |  | N | placeholder | COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows) |
 | `fauna.settlement.wood_meat.hunt_give_up_s` | 300.0 | s | (0, inf) |  | N | placeholder | COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again) |
