@@ -71,7 +71,8 @@ fn turning_particles_off_mid_run_fades_the_held_stream_from_the_frame_clock() {
     observe(&mut fx, &w, &f, &a, 3, &[]);
     assert!(3.0 * tick_s < at);
     assert_eq!(emitters(&mut fx, at + 0.5)[0].weight, mid, "a later tick keeps the fade");
-    assert!(emitters(&mut fx, at + f64::from(fx.fade_s)).is_empty(), "gone once faded");
+    let fade_s = f64::from(fx.fade_s);
+    assert!(emitters(&mut fx, at + fade_s).is_empty(), "gone once faded");
 }
 
 #[test]
