@@ -155,6 +155,7 @@ pub struct Materials {
     /// Soil.
     pub soil: MaterialProps,
     /// A dressed-stone wall's water rule ([`MaterialProps::STONE_WALL`]).
+    #[serde(alias = "wall")]
     pub stone_wall: MaterialProps,
     /// A built door's water rule (interim; [`MaterialProps::DOOR`], sealed).
     pub door: MaterialProps,
@@ -329,6 +330,18 @@ mod tests {
     use super::*;
 
     const ALL: [Material; 8] = Material::ALL;
+
+    /// A config written before WALL-MATERIALS names the stone wall's water rule `wall`: it
+    /// still loads, into `stone_wall`.
+    #[test]
+    fn the_old_wall_key_loads_as_the_stone_wall() {
+        let mut row = Materials::DEFAULT.stone_wall;
+        row.pore_capacity = 0.0123;
+        let text = format!("[wall]\n{}", toml::to_string(&row).expect("a row"));
+        let m: Materials = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.stone_wall, row);
+        assert_eq!(m.rock, Materials::DEFAULT.rock, "the other rows keep their defaults");
+    }
 
     /// Every material that holds water holds some of it against gravity, and roots can
     /// draw some of what it holds: `0 < wilting_point < field_capacity < 1`.
