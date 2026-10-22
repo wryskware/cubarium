@@ -66,3 +66,10 @@ Outputs and complete prompts: `art/gen/runs/cyber-model-2026-10-22/`.
 - **A plant highlight filter:** flora glowing white (`AI_model_building_colony_structures_…208`).
 - **Not covered yet:** the beacon as an object, the brush stroke and the drones laying marks, priority dots,
   the job ring, unidentified species, the AI log, and how blocked, refused and interrupted differ.
+
+## Wrysk's read of the batch (2026-10-22)
+> okay i would take its designs VERY loosely. i dont really want to base on them. but this at least proves
+> to me we've got a good direction. and i think the amber/white glow colors are good for pending/highlighted stuff
+
+- The batch confirms the direction; it is not a base to design from. Use it only very loosely.
+- **Amber glow = pending** (plans, ghosts, orders not yet done); **white glow = highlighted**.
