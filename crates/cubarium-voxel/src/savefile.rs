@@ -36,9 +36,9 @@ fn decompress_with_limit(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>> {
     if !bytes.starts_with(MAGIC) {
         return Ok(Cow::Borrowed(bytes));
     }
-    if let Some(size) = zstd::zstd_safe::get_frame_content_size(bytes)
-        .map_err(|e| anyhow::anyhow!("invalid zstd save header: {e:?}"))?
-    {
+    let declared = zstd::zstd_safe::get_frame_content_size(bytes)
+        .map_err(|e| anyhow::anyhow!("invalid zstd save header: {e:?}"))?;
+    if let Some(size) = declared {
         ensure!(
             size <= limit,
             "zstd save declares {size} bytes, exceeding limit {limit}"
@@ -51,7 +51,11 @@ fn decompress_with_limit(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>> {
     decoder
         .window_log_max(27)
         .context("bounding zstd save window")?;
+    // The writer pledges the frame's size: reserve it once rather than growing by chunks.
     let mut out = Vec::new();
+    if let Some(size) = declared {
+        out.try_reserve_exact(size as usize).context("allocating expanded save")?;
+    }
     let mut chunk = [0u8; 64 * 1024];
     loop {
         let remaining = limit - out.len() as u64;
@@ -66,8 +70,7 @@ fn decompress_with_limit(bytes: &[u8], limit: u64) -> Result<Cow<'_, [u8]>> {
             n as u64 <= remaining,
             "zstd save output exceeds limit {limit}"
         );
-        out.try_reserve_exact(n)
-            .context("allocating expanded save")?;
+        out.try_reserve(n).context("allocating expanded save")?;
         out.extend_from_slice(&chunk[..n]);
     }
 }
