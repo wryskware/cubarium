@@ -26,6 +26,8 @@ spare meat comes from the founding cohort ageing out together, plus a carrion sc
   none). A small nectar trickle between flowerings keeps the bellwings fed (my call). It builds after POLLINATION
   merges. Image candidates go to him before any model. Take 4 (the drifting bladder) is saved for a future species
   (backlog §25).
+- **Bloomcrown fruit look (2026-10-22):** "sheet looks good. pointed plates." Swelling #3 and ripe #5 of
+  `art/gen/runs/bloomcrown-fruit-2026-10-22/` (artbook `bloomcrown-fruit-*.png`); round plates out.
 - **Lifespans:** "lifespan shouldnt be identical for every individual.. there should be some natural variance."
   LIFESPAN-SPREAD carries this: a senescence-shaped draw, and founders with a steady population's ages.
 
