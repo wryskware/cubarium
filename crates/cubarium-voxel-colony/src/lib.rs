@@ -110,7 +110,7 @@ pub const PLACEHOLDER_COLONY: u64 = 0;
 /// **This body is a colonist** of colony `colony`. Sparse: few bodies have one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
-#[require(Job, Carry, Needs)]
+#[require(Job, Carry, Needs, Wary)]
 pub struct Colonist {
     pub colony: u64,
 }
@@ -130,6 +130,48 @@ pub struct Needs {
     pub hunger: f64,
     pub rest: f64,
     pub fear: f64,
+}
+
+/// **FLEE-SITE: the places a colonist fled from**, its own memory (`crate::offer`'s danger
+/// reads it). Each flight its body makes adds one: the point it fled (where it last knew the
+/// threat when the flight began) and the flight's first and latest ticks. A place is forgotten
+/// `fauna.settlement.orders.fled_memory_s` after its flight ended. Written each boundary from
+/// the flight that actually happened ([`cubarium_voxel_fauna::ecs::ExtView::flight`]); never
+/// shared with other colonists. A save without it loads with no memory.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[component(storage = "SparseSet")]
+pub struct Wary {
+    /// Oldest first.
+    #[serde(default)]
+    pub fled: Vec<FledFrom>,
+}
+
+/// One place a colonist fled from ([`Wary`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FledFrom {
+    /// The point it fled, metres.
+    pub x: f64,
+    pub z: f64,
+    /// The tick the flight began (it names the flight) and the last tick it was fleeing.
+    pub since: u64,
+    pub last: u64,
+}
+
+impl Wary {
+    /// Its memory at `tick`: a flight `flight` (`(x, z, began)`, [`ExtView::flight`]) while it
+    /// flees — a new place, or the same flight's latest tick — and every place whose flight
+    /// ended more than `memory` ticks ago forgotten.
+    ///
+    /// [`ExtView::flight`]: cubarium_voxel_fauna::ecs::ExtView::flight
+    pub fn note(&mut self, flight: Option<(f64, f64, u64)>, tick: u64, memory: u64) {
+        if let Some((x, z, since)) = flight {
+            match self.fled.last_mut() {
+                Some(f) if f.since == since => f.last = tick,
+                _ => self.fled.push(FledFrom { x, z, since, last: tick }),
+            }
+        }
+        self.fled.retain(|f| tick.saturating_sub(f.last) <= memory);
+    }
 }
 
 // ------------------------------------------------------------------ the colony's state
@@ -733,6 +775,14 @@ pub fn claims(fauna: &Fauna) -> Vec<(Target, u64)> {
 /// Every colonist standing in the roster, `(animal id, colonist)`, in id order.
 pub fn colonists(fauna: &Fauna) -> Vec<(u64, Colonist)> {
     codec::body_records(fauna.ecs()).into_iter().map(|r| (r.id, r.colonist)).collect()
+}
+
+/// **FLEE-SITE: colonist `id`'s memory of the places it fled from** ([`Wary`]), if it is one.
+pub fn wary(fauna: &Fauna, id: u64) -> Option<Wary> {
+    let world = fauna.ecs();
+    let entity = world.get_resource::<IdIndex>()?.get(id)?;
+    world.get::<Colonist>(entity)?;
+    world.get::<Wary>(entity).cloned()
 }
 
 /// Body `id`'s colony components, when it is a colonist.

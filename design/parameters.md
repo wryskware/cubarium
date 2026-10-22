@@ -1661,7 +1661,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5994 rows)
+**`fauna.*`** (5995 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7030,7 +7030,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.vigilance.refuge_search_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: an arboreal body in flight runs to a stand it climbs within this |
 | `fauna.founders.colonist.vigilance.calm_margin_m` | 3.0 | m | [0, inf) |  | - | placeholder | FEAR: it walks off a hunter it watches (asleep, or resting and not facing it) closer than this (3D; 0 never) |
 | `fauna.founders.colonist.vigilance.calm_facing_deg` | 30.0 | deg | [0, inf) |  | - | placeholder | FEAR: a still hunter heading within this of the bearing to it faces it (a threat) |
-| `fauna.founders.colonist.vigilance.hunt_facing_deg` | 0.0 | deg | [0, inf) |  | - | placeholder | LS-CALM: with read_hunt, a hunter it sees moving with its heading within this of it or a kin it senses is hunting (pressing); still, resting or headed off it is not |
+| `fauna.founders.colonist.vigilance.hunt_facing_deg` | 45.0 | deg | [0, inf) |  | - | placeholder | LS-CALM: with read_hunt, a hunter it sees moving with its heading within this of it or a kin it senses is hunting (pressing); still, resting or headed off it is not |
 | `fauna.founders.colonist.vigilance.lost_calm_s` | 30.0 | s | [0, inf) |  | - | placeholder | FEAR-2: a flight or refuge watch whose hunter it has not known within the stop distance for this long ends (0 never) |
 | `fauna.founders.colonist.herding.comfort_m` | 4.0 | m | [0, inf) |  | - | placeholder | HERD-PULL: a heuristic body whose nearest known kin is beyond this drifts back toward the kin it knows (0: off) |
 | `fauna.founders.colonist.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
@@ -7415,6 +7415,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.orders.hunger_allow` | 0.75 | hunger 0..1 | [0, inf) |  | N | placeholder | ORDERS-SIM-A: the hunger (gut and reserve) a colonist accepts at normal dots |
 | `fauna.settlement.orders.tired_allow` | 1.0 | tiredness 0..1 | [0, inf) |  | N | placeholder | ORDERS-SIM-A: the tiredness (its hour to rest near: 1) a colonist accepts at normal dots |
 | `fauna.settlement.orders.danger_radius_m` | 16.0 | m | [0, inf) |  | N | placeholder | ORDERS-SIM-A: a threat the colonist senses this near the work counts as danger, 1 on it to 0 here (0: never) |
+| `fauna.settlement.orders.fled_memory_s` | 300.0 | s | [0, inf) |  | N | placeholder | FLEE-SITE: a colonist remembers a place it fled from this long; its danger there fades from the flight's end to none (0: no memory) |
 | `fauna.settlement.orders.drone_speed_mps` | 5.0 | m/s | [0, inf) |  | N | placeholder | ORDERS-SIM-A: a drone's straight-line speed from the first store to a new order, which opens on arrival (0: at once) |
 | `fauna.settlement.dig.dig_rock_s` | 6.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one rock cell (stone) |
 | `fauna.settlement.dig.dig_soil_s` | 3.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to dig one soil cell (spoil) |

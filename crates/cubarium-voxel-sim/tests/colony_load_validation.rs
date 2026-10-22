@@ -79,6 +79,7 @@ fn rec(id: u64, stock: u64) -> BodyRecord {
         carry: Carry { load: Some(Held { id: stock, stock: bio(BioFood::Wood, 1.5) }) },
         needs: Needs { hunger: 0.25, rest: 0.5, fear: 0.0 },
         at: pose(id),
+        wary: Default::default(),
     }
 }
 

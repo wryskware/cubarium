@@ -345,6 +345,12 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         return;
     }
     if me.job.yielded.is_some() {
+        // FLEE-SITE: the flight is over; the order it held is an offer again, weighed with the
+        // place it just fled in its memory (`crate::offer`).
+        if let Some(why) = crate::offer::reweigh(f, me) {
+            out.push(Out::Decline(why));
+            return;
+        }
         out.push(Out::Resume);
     }
     if me.job.phase.body_driven() {

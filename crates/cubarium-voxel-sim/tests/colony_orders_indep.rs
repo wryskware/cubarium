@@ -60,6 +60,7 @@ fn order_knobs() -> OrderKnobs {
         hunger_allow: 1.0,
         tired_allow: 1.0,
         danger_radius_m: 0.0,
+        fled_memory_s: 0.0,
         drone_speed_mps: 1.0,
     }
 }

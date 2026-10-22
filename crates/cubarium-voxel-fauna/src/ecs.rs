@@ -721,6 +721,14 @@ impl<'a> ExtView<'a> {
         crate::side::SideSeen::frozen(self.side).percepts().get(&id).is_some_and(|p| p.vigil.fleeing)
     }
 
+    /// **FLEE-SITE: body `id`'s flight**, while it flees ([`ExtView::fleeing`]): the point it
+    /// flees from (where it last knew the threat, `(x, z)` metres) and the tick the flight began
+    /// ([`crate::Vigil`]'s `from_x`, `from_z`, `flee_tick`). `None` when it is not fleeing.
+    pub fn flight(&self, id: u64) -> Option<(f64, f64, u64)> {
+        let p = crate::side::SideSeen::frozen(self.side).percepts().get(&id).copied()?;
+        p.vigil.fleeing.then_some((p.vigil.from_x, p.vigil.from_z, p.vigil.flee_tick))
+    }
+
     /// **ORDERS-SIM-A: the threats body `id` senses**, from its own percept in the frozen side
     /// projection by the flight's own rule (fresh tracks of bodies whose lineage hunts its own:
     /// [`crate::vigil`]), each `(threat id, x, z)` in metres, nearest first. Empty for a body
