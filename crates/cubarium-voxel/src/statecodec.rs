@@ -6,8 +6,10 @@
 //! variant written by name** (`rmp-serde`'s `to_vec_named`). A per-key array (one entry per
 //! founder, food, plant species, …) is saved as a map keyed by the key's name through
 //! [`Keyed`], so a new species or food is not a new layout either. Bulk numeric grids (a
-//! value per cell) stay compact: positional bytes inside the named envelope (the flora's
-//! [`Compact`] fields); the world layer is not on this codec at all.
+//! value per cell) stay compact: positional bytes inside the named envelope ([`compact`]: the
+//! plant layer's per-cell `ground` and `sky` and its ground-cover field's cells and seeds); a
+//! change to a compact value's element type is a layout change, so a bump. The world layer
+//! (voxels, water) is not on this codec at all.
 //!
 //! ## What a change to a saved struct needs (the tolerance rules)
 //!
@@ -260,6 +262,17 @@ macro_rules! keyed_with {
 /// named envelope. Its own layout is positional, so a change to its element type is a bump.
 pub mod compact {
     use super::*;
+
+    /// `v` as a compact field holds it: for fixtures and tools that build or edit a value
+    /// through its serialized form (a compact field reads as these bytes in any format).
+    pub fn encode<V: Serialize>(v: &V) -> Vec<u8> {
+        postcard::to_stdvec(v).expect("a compact value always serializes")
+    }
+
+    /// What [`encode`] wrote, read back.
+    pub fn decode<V: DeserializeOwned>(bytes: &[u8]) -> Result<V, postcard::Error> {
+        postcard::from_bytes(bytes)
+    }
 
     pub fn serialize<V: Serialize, S: Serializer>(v: &V, s: S) -> Result<S::Ok, S::Error> {
         let bytes = postcard::to_stdvec(v).map_err(serde::ser::Error::custom)?;

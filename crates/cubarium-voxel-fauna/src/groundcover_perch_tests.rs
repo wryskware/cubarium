@@ -109,12 +109,14 @@ fn stock(config: &FloraConfig, species: Plant, cover: f64, faces: u32, wood_pf: 
 }
 
 /// A field holding exactly `cells` (sorted by site, stocks by species, as the field keeps
-/// them), built through its serialized form: the field's cell list is crate-private.
+/// them), built through its serialized form: the field's cell list is crate-private (and
+/// saved compact, as its positional bytes: SAVE-FORMAT).
 fn field_of(mut cells: Vec<FieldCell>) -> GroundCover {
     cells.sort_by_key(|c| c.site);
     for c in &mut cells {
         c.stocks.sort_by_key(|s| s.species);
     }
+    let cells = cubarium_voxel::statecodec::compact::encode(&cells);
     serde_json::from_value(serde_json::json!({ "cells": cells })).expect("fixture: a field")
 }
 
@@ -711,8 +713,6 @@ fn a_field_perch_survives_a_snapshot_and_a_schema_91_save_is_refused() {
     assert_eq!(back.view().animals, fauna.view().animals, "the same bodies");
     assert_eq!(back.view().animal(id).expect("the flyer").mobility.perch, want, "the field perch");
 
-    assert_eq!(bytes[0], crate::snapshot::SCHEMA as u8, "fixture: the tag is the leading varint byte");
-    let mut older = bytes.clone();
-    older[0] = 91;
+    let older = cubarium_voxel::statecodec::retag(&bytes, 91).expect("fixture: a named envelope");
     assert!(Fauna::load(&older).is_err(), "a schema-91 save is refused");
 }

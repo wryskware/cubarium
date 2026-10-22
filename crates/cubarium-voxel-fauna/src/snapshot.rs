@@ -905,12 +905,12 @@ mod tests {
         a.fuel = layer(Vec::new(), 0).config.frondgrazer.fuel_cap * a.body;
         a.fuel_energy = a.fuel * a.energy / (a.body + a.reserve);
         let fauna = layer(vec![a], 1);
-        let mut bytes = encode(&fauna);
+        let bytes = encode(&fauna);
         let back = decode(&bytes).expect("fuel world round trip");
         assert_eq!(back.animals()[0].fuel, a.fuel);
         assert_eq!(back.animals()[0].fuel_energy, a.fuel_energy);
         assert_eq!(back.view().energy(), fauna.view().energy());
-        bytes[0] = 77;
+        let bytes = cubarium_voxel::statecodec::retag(&bytes, 77).expect("a named envelope");
         let err = format!("{:#}", decode(&bytes).expect_err("schema 77 refused"));
         assert!(err.contains("start a fresh world"), "{err}");
     }

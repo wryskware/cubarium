@@ -5881,13 +5881,20 @@ pub struct Flora {
     config: FloraConfig,
     tick: u64,
     stands: Vec<Stand>,
+    /// A record per support cell: saved **compact** (SAVE-FORMAT: positional bytes inside the
+    /// named envelope, [`cubarium_voxel::statecodec::compact`]), since by name it was ~85% of
+    /// the plant layer's save, two thirds of that the field names. A change to [`Ground`] (or
+    /// what it holds) is therefore a layout change: bump [`snapshot::SCHEMA`].
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
     ground: Vec<Ground>,
     ledger: FloraLedger,
     /// The latticevines and their covered faces ([`cover`]).
     cover: Cover,
     /// Sky visibility per site, sorted by site: pure terrain geometry, so it is dropped
     /// whole when the world's `terrain_version` moves and refilled lazily. A `Vec` with
-    /// a binary search, never a `HashMap`: this layer iterates nothing unordered.
+    /// a binary search, never a `HashMap`: this layer iterates nothing unordered. Saved
+    /// compact (a value per site, like `ground`).
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
     sky: Vec<(Site, f64)>,
     /// The `terrain_version` `sky` was filled against, `None` before the first tick.
     sky_version: Option<u64>,

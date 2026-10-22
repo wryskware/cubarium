@@ -95,8 +95,10 @@ use cubarium_voxel::World;
 //     field_seed_decayed}`: a state layout change. No new knobs.
 // 45: FLORA-TAKE — FloraLedger::colony_*_{in,out}, separate colony boundary
 //     flows (positional state layout). Felling and spoil-seed knobs are named config.
-// 46: SAVE-FORMAT — the state written by field name ([`cubarium_voxel::statecodec`]). The
-//     positional saves (45 and before) are refused by name: no conversion.
+// 46: SAVE-FORMAT — the state written by field name ([`cubarium_voxel::statecodec`]); the
+//     per-cell records (`Flora::{ground, sky}`, `GroundCover::{cells, seeds}`) stay compact
+//     (positional bytes inside the named envelope: a change to their element types is a bump).
+//     The positional saves (45 and before) are refused by name: no conversion.
 pub const SCHEMA: u32 = 46;
 
 #[derive(Serialize)]
