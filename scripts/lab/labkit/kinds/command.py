@@ -24,7 +24,7 @@ task; a window needs hidden = true (scripts/hidden.sh, local host only).
 
 from pathlib import Path
 
-from ..core import Kind, SpecError, Task
+from ..core import Kind, SpecError, Task, needs_pin
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
@@ -118,7 +118,7 @@ class Command(Kind):
             if not isinstance(binary, dict):
                 raise SpecError("binary must be a table {commit, name, tree}")
             tree = ctx.path(spec, binary.get("tree", "."))
-            if not binary.get("pinned"):
+            if needs_pin(binary):
                 # commit omitted or "working": the working tree (a dirty tree is snapshotted);
                 # any ref (HEAD, a sha, a branch) pins that commit.
                 ref = binary.get("commit")
