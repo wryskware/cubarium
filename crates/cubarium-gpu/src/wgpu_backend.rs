@@ -531,6 +531,13 @@ impl Gpu {
             }
         }
     }
+    /// **A poll that never blocks** (map callbacks, finished submissions): as
+    /// `device.poll(Poll)`, but a lost or faulted device fails at once and is not polled
+    /// (SKYCUT-BOUND: wgpu panics polling a lost device; [`Self::wait_off_frame`] does the same).
+    pub fn poll_now(&self) -> Result<wgpu::PollStatus> {
+        self.check_alive()?;
+        Ok(self.device.poll(wgpu::PollType::Poll)?)
+    }
     /// How many blocking waits went through [`Self::wait`] on this device (the readback
     /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
     pub fn waits(&self) -> u64 {
@@ -813,7 +820,7 @@ impl PresentPass {
             });
             resources.len() - 1
         };
-        gpu.device.poll(wgpu::PollType::Poll)?;
+        gpu.poll_now()?;
         let r = &mut resources[index];
         r.uploads.reclaim_completed();
         let slot = r.uploads.available().context("present ring is full")?;
@@ -1119,9 +1126,9 @@ impl ReadbackRing {
         gpu: &Gpu,
         mut done: impl FnMut(u64, ReadbackRows<'_>),
     ) -> Result<usize> {
-        if let Err(error) = gpu.device.poll(wgpu::PollType::Poll) {
+        if let Err(error) = gpu.poll_now() {
             self.cancel();
-            return Err(error.into());
+            return Err(error);
         }
         let mut count = 0;
         while let Some(&i) = self.flight.front() {
