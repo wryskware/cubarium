@@ -15,6 +15,11 @@ extends Node
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
 ##
+## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
+## toggle (F5, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
+## HUD (ui/colony/colony_hud.gd), which takes the world view's input first; Esc closes its
+## ring or disarms its brush before anything else here. Off, today's view is untouched.
+##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
 ## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up).
 
@@ -31,6 +36,10 @@ const Dialog := preload("res://ui/dialog.tscn")
 const Notices := preload("res://ui/notices.tscn")
 const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
+const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
+const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
+## How often the shell looks for colonists in the running world (the populations snapshot).
+const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
 const SETTINGS := "user://shell.cfg"
 const THUMB := Vector2i(320, 160)
@@ -72,6 +81,13 @@ var tooltip_label: Label
 var busy_panel: PanelContainer
 var busy_label: Label
 var paused_label: Control
+## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
+## whether colonists were seen, and the free camera's state before colony mode turned it on.
+var colony
+var colony_forced = null
+var colony_seen := false
+var _colony_check := COLONY_CHECK_S
+var _free_before := false
 
 ## The player paused the world (Select or P) outside any menu.
 var player_paused := false
@@ -176,6 +192,11 @@ func _build_ui() -> void:
 	paused_label = PausedBadge.instantiate()
 	paused_label.visible = false
 	ui.add_child(paused_label)
+
+	# Under every panel and screen: the colony HUD (off until colony mode).
+	colony = ColonyHudScene.instantiate()
+	ui.add_child(colony)
+	colony.setup(session, world_view)
 
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
@@ -343,6 +364,11 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("shell_pause") and not overlay_open() and not _typing():
 		get_viewport().set_input_as_handled()
 		set_player_paused(not player_paused)
+	elif event is InputEventKey and event.pressed and ColonyBindings.is_key("dev_colony_mode", event) \
+			and has_world() and not overlay_open() and not _typing():
+		get_viewport().set_input_as_handled()
+		colony_forced = not colony_mode()
+		_sync_colony_mode()
 
 
 func _typing() -> bool:
@@ -366,6 +392,8 @@ func escape(start := false) -> void:
 func back_one(start := false) -> bool:
 	if dialog.is_open():
 		dialog.cancel()
+		return true
+	if not overlay_open() and colony.escape():
 		return true
 	if picker.visible:
 		if not picker.back_one():
@@ -468,7 +496,7 @@ func close_all() -> void:
 	menu.visible = false
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	for n in session.take_notices():
 		_on_notice(n)
 	for n in session.take_save_notices():
@@ -490,6 +518,47 @@ func _process(_delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	_colony_check += delta
+	if _colony_check >= COLONY_CHECK_S:
+		_colony_check = 0.0
+		colony_seen = has_world() and _has_colonists()
+		_sync_colony_mode()
+	colony.visible = colony.active and not overlay_open()
+
+
+# --- Colony mode --------------------------------------------------------------------
+
+func colony_mode() -> bool:
+	if not has_world():
+		return false
+	return colony_seen if colony_forced == null else bool(colony_forced)
+
+
+## Whether the running world has living colonists, from the populations snapshot (no wait).
+func _has_colonists() -> bool:
+	var pops = session.query("populations", null)
+	if not (pops is Dictionary):
+		return false
+	for a in pops.get("animals", []):
+		if a is Dictionary and str(a.get("species", "")) == "colonist":
+			return int(a.get("alive", 0)) > 0
+	return false
+
+
+func _sync_colony_mode() -> void:
+	var on := colony_mode()
+	if on == colony.active:
+		return
+	if on:
+		_free_before = bool(world_view.get("free_camera"))
+		if world_view.has_method("set_free_camera"):
+			world_view.set_free_camera(true)
+		world_view.set("tool", colony)
+	else:
+		world_view.set("tool", null)
+		if world_view.has_method("set_free_camera") and not _free_before:
+			world_view.set_free_camera(false)
+	colony.set_active(on)
 
 
 # --- Dev metrics --------------------------------------------------------------------
@@ -844,6 +913,7 @@ func _on_notice(n: Dictionary) -> void:
 			if name != "":
 				_remember_slot(saves.home_of(name))
 			notices.add("Loaded \"%s\"." % name if name != "" else "Loaded.")
+			_colony_new_world()
 			inspect.close()
 			close_all()
 			world_view.reset_framing()
@@ -878,12 +948,22 @@ func found_candidate(i: int) -> String:
 
 ## The picked world is founded and installed: close everything over it and run it.
 func on_founded(_founding: Dictionary) -> void:
+	_colony_new_world()
 	inspect.close()
 	close_all()
 	world_view.reset_framing()
 	set_player_paused(false)
 	_remember_slot(String(session.home()).get_file())
 	_request_autosave("initial")
+
+
+## A new world is installed: colony mode follows its colonists again, with a fresh log.
+func _colony_new_world() -> void:
+	colony_forced = null
+	colony_seen = false
+	_colony_check = COLONY_CHECK_S
+	colony.reset()
+	_sync_colony_mode()
 
 
 # --- Inspect ------------------------------------------------------------------------

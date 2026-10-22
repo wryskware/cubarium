@@ -1,0 +1,177 @@
+extends RefCounted
+## **Every word the colony HUD says, in one table** (ORDERS-UI-SHELL), keyed by event and
+## reason. It is interim wording in the AI's voice, for Wrysk to rewrite: change it here and
+## nothing else moves. The code only ever names keys (`LINES`, `REASONS`, `HINTS`, `VERBS`).
+##
+## Placeholders: {who} a colonist, {kind} the order's job, {verb} its -ing form, {why} the
+## reason's words, {count} targets, {eta} seconds, {target} what was pointed at.
+
+## Colonists have no names yet (a gap for Wrysk): this is how one is called.
+const WHO := "colonist {id}"
+
+## One line per log event and mark state.
+const LINES := {
+	# The AI made an order (a brush stroke or the dev box): with a drone, or at once.
+	"made": "Marked {count} for {verb}. A drone is taking the mark out.",
+	"made_instant": "Marked {count} for {verb}.",
+	# Its drone arrived: the order is open to the colonists.
+	"delivered": "The {kind} mark is down. It's open to anyone.",
+	"taken": "{who} took the {kind} order.",
+	"done": "The {kind} order is done.",
+	"cancelled": "I called off the {kind} order.",
+	# The four cases Wrysk keeps distinct.
+	"not_delivered": "The {kind} mark never landed: {why}.",
+	"impossible": "Nobody can work the {kind} order: {why}.",
+	"interrupted": "{who} left the {kind} order: {why}.",
+	"refused": "{who} won't take the {kind} order: {why}.",
+	# A mark's hover line while its drone is still flying (not delivered, en route).
+	"en_route": "The {kind} mark is on its way, {eta} s out.",
+	# An open order with nothing wrong (its mark's hover line).
+	"open": "The {kind} order is open. Nobody has taken it yet.",
+	"claimed": "{who} is on the {kind} order.",
+	# A colonist's own mark, when its job (not an order) is stuck.
+	"colonist_impossible": "{who} is stuck: {why}.",
+}
+
+## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).
+const REASONS := {
+	"impossible": {
+		"unreachable": "nobody can reach it",
+		"route_not_ready": "the way there isn't worked out yet",
+		"no_colonist_free": "nobody is free",
+		"claimed_by_another": "someone else holds it",
+		"no_store_room": "the stores are full",
+		"no_reachable_store": "no store is in reach",
+		"missing_materials": "the materials are missing",
+		"target_gone": "what it was for is gone",
+		"out_of_reach": "it's out of reach",
+		"waiting_to_commit": "the ground is still settling",
+		"occupied": "something is in the way",
+		"flooded": "it's under water",
+		"all_resting": "everyone is resting",
+		"no_progress": "the work isn't getting anywhere",
+	},
+	"interrupted": {
+		"fled": "ran from danger",
+		"ate": "went to eat",
+		"slept": "went to sleep",
+	},
+	"refused": {
+		"danger": "it's too dangerous for them",
+		"hunger": "they're too hungry",
+		"tired": "they're too tired",
+	},
+	"not_delivered": {
+		"en_route": "the drone is still flying",
+		"no_drone_origin": "there's nowhere to send a drone from",
+		"no_place": "there's nowhere to lay it",
+	},
+}
+
+## Short hints at the cursor.
+const HINTS := {
+	"nothing_here": "Nothing to do with {target} yet.",
+	"no_pick": "Point at something first.",
+	"refused": "Not marked: {why}.",
+	"no_session": "No world is running.",
+}
+
+## How a hint names what was pointed at (`jobs_at`'s `target`).
+const TARGETS := {
+	"stand": "this plant",
+	"vine": "this vine",
+	"animal": "this animal",
+	"ground": "the ground",
+	"none": "empty space",
+}
+
+## Job verbs: the ring's segment labels, and the {verb} in lines.
+const VERBS := {
+	"fell": "fell",
+	"gather": "gather",
+	"hunt": "hunt",
+	"dig": "dig",
+	"dump": "dump",
+	"build": "build",
+	"haul": "haul",
+	"butcher": "butcher",
+}
+const VERBS_ING := {
+	"fell": "felling",
+	"gather": "gathering",
+	"hunt": "hunting",
+	"dig": "digging",
+	"dump": "dumping",
+	"build": "building",
+	"haul": "hauling",
+	"butcher": "butchering",
+}
+
+## The order card and the colonist bar.
+const CARD := {
+	"title": "{kind} order {id}",
+	"targets": "{count} targets",
+	"target": "1 target",
+	"dots": "Priority",
+	"cancel": "Cancel",
+	"state_none": "",
+}
+const BAR := {
+	"job": "{job} · {phase}",
+	"hunger": "H",
+	"rest": "R",
+	"fear": "F",
+}
+const HUD := {
+	"brush": "Brush",
+	"brush_armed": "Brush on",
+	"radius": "{r} cells",
+	"log_title": "AI log",
+	"dev_title": "Dev (not the player's interface)",
+	"dev_box": "Box: {kind}",
+	"dev_box_off": "Box off",
+	"dev_spawn": "Spawn 6 colonists here",
+	"dev_instant": "Instant delivery",
+}
+
+
+static func who(id: int) -> String:
+	return WHO.format({"id": id})
+
+
+## The words for `reason` under `event`; an unknown reason reads as its own name.
+static func reason(event: String, name: String) -> String:
+	var table: Dictionary = REASONS.get(event, {})
+	return table.get(name, name.replace("_", " "))
+
+
+static func verb(kind: String) -> String:
+	return VERBS.get(kind, kind)
+
+
+static func verb_ing(kind: String) -> String:
+	return VERBS_ING.get(kind, kind)
+
+
+## The line for log entry or mark state `e` (`key`, `reason`, `kind`, `colonist`, `count`,
+## `eta_s`).
+static func line(e: Dictionary) -> String:
+	var key: String = e.get("key", "")
+	var template: String = LINES.get(key, key)
+	var colonist := int(e.get("colonist", -1))
+	return template.format({
+		"who": who(colonist) if colonist >= 0 else "Someone",
+		"kind": str(e.get("kind", "")),
+		"verb": verb_ing(str(e.get("kind", ""))),
+		"why": reason(_reason_table(key), str(e.get("reason", ""))),
+		"count": int(e.get("count", 0)),
+		"eta": "%.0f" % maxf(float(e.get("eta_s", 0.0)), 0.0),
+	})
+
+
+static func hint(key: String, fields := {}) -> String:
+	return String(HINTS.get(key, key)).format(fields)
+
+
+static func _reason_table(key: String) -> String:
+	return "impossible" if key == "colonist_impossible" else key
