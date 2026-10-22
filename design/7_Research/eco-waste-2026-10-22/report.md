@@ -22,7 +22,8 @@ has a ton of spare meat lying around?? that doesnt seem right..".
 large carcass.
 
 - 27–65 % of the carcass mass in the soak is the founding cohort ageing out together. Every animal is born at minute 0,
-  and the founding pack ages out with them.
+  and the founding pack ages out with them. LIFESPAN-SPREAD (founders with a steady population's ages) takes care of
+  this.
 - Under that wave sits a structural cause. Grazers live 12 physiological days, so 14–22 % of everything they eat ends
   up as carcass. Real mammal herbivores turn only about 1–3 % of their food into body mass (recalled, not checked).
 - The only big meat-eater is one pack, and it sees carcasses only within 3 m.
@@ -163,9 +164,9 @@ Source: vitals `life.csv`. Mass is peak_size × body_max, an upper bound.
     trophic level and would need a re-budget.
   - The colonists' carrion staple already fills this role: 6 colonists eat 20–37 % of the steady leftover.
 
-**Author's suggestion:** M1 first; it fixes a world-building error and also explains the pack's collapse at 24 h.
-Then M2, which turns on a sense that is already built. Leave decay as it is, and let the colonists be the scavengers.
-After M1, expect a steady leftover of about 300–500/h in this world. That is not a bug.
+**Author's suggestion:** M2 after LIFESPAN-SPREAD lands; it turns on a sense that is already built, and it needs
+living hounds, which the age fix gives past 24 h. Leave decay as it is, and let the colonists be the scavengers.
+After the age fix, expect a steady leftover of about 300–500/h in this world. That is not a bug.
 
 ## Sources (web, checked 2026-10-22)
 
