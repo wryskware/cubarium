@@ -70,7 +70,7 @@ fn terraced_ring_matches_the_definition() {
 }
 
 /// A ring narrower than the Loftstrider's mouth window: its columns wrap onto themselves, so
-/// the window deduplicates wrapped repeats and some columns fall outside it.
+/// faces' offsets cross the seam and the window folds wrapped repeats.
 #[test]
 fn narrow_ring_matches_the_definition() {
     let world = terrain(9, 26, 30, |x, z| 2 + (x + z) % 2);
