@@ -125,7 +125,7 @@ pub(crate) fn component_of_body(f: &Frozen<'_>, body: &Animal) -> Option<(Founde
 /// Hand on to `Deliver`: to the nearest store with room for the carry, else set it down here.
 /// COLONY-REACH-GATES: with the routes prepared, only a store on the colonist's own walking
 /// component counts, so a cut whose store can't be reached is set down at once and the job
-/// stops (the assignment pass then leaves the designation open, unreachable).
+/// stops (the assignment pass then leaves the designation open, no_reachable_store).
 pub(crate) fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let Some(held) = me.carry.load.as_ref() else {
         out.push(Out::Done);

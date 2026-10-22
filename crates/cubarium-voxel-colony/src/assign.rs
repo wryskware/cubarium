@@ -381,23 +381,31 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         // COLONY-REACH-GATES: a butcher or fell job is taken only when a store with room for one
         // load of its output lies on the job site's walking component (the site's approach face's);
         // otherwise the cuts would be set down loose and the job taken again. A site with no
-        // approach face is left to the reach test below.
+        // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
+        // isn't known yet, needs such a store (one meat load) on the hunter's own component.
         let output = match des.kind {
-            DesignationKind::Butcher { .. } => Some((crate::stock::Item::Meat, f.knobs.wood_meat.meat_load)),
+            DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some((crate::stock::Item::Meat, f.knobs.wood_meat.meat_load)),
             DesignationKind::Fell { .. } => Some((crate::stock::Item::Wood, f.knobs.wood_meat.wood_load)),
             _ => None,
         };
         if let Some((item, load)) = output
             && let Some(founder) = seat.body.founder
             && let Some(epoch) = routes.epoch(founder)
-            && let Some(comp) = crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|s| epoch.graph.component_of(s))
         {
-            let unit = item.unit(&f.knobs.units);
-            let items = if unit > 0.0 { load / unit } else { 0.0 };
             let frozen = crate::boundary::Frozen { cx: f, state, routes };
-            if crate::jobs::butcher::store_on(&frozen, founder, comp, goal.at, items, seat.id).is_none() {
-                no_store.push(id);
-                continue;
+            let comp = if matches!(des.kind, DesignationKind::Hunt { .. }) {
+                crate::jobs::butcher::component_of_body(&frozen, &seat.body).map(|(_, c)| c)
+            } else {
+                crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|s| epoch.graph.component_of(s))
+            };
+            if let Some(comp) = comp {
+                let unit = item.unit(&f.knobs.units);
+                let items = if unit > 0.0 { load / unit } else { 0.0 };
+                let from = if matches!(des.kind, DesignationKind::Hunt { .. }) { [seat.body.pose.x, seat.body.pose.y_m, seat.body.pose.z] } else { goal.at };
+                if crate::jobs::butcher::store_on(&frozen, founder, comp, from, items, seat.id).is_none() {
+                    no_store.push(id);
+                    continue;
+                }
             }
         }
         out.push(Candidate {
@@ -411,8 +419,8 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     if no_stand {
         note(state, Blocked::Unreachable);
     }
-    // The designations with no reachable store stay open, each counted unreachable.
-    let ix = Blocked::ALL.iter().position(|b| *b == Blocked::Unreachable).unwrap_or(0);
+    // The designations with no reachable store stay open, each counted under NoReachableStore.
+    let ix = Blocked::ALL.iter().position(|b| *b == Blocked::NoReachableStore).unwrap_or(0);
     for id in no_store {
         if let Some(d) = state.designations.get_mut(id) {
             d.reasons[ix] = d.reasons[ix].saturating_add(1);

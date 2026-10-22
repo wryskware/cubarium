@@ -56,14 +56,14 @@ fn ground(x: u32, z: u32) -> [f64; 3] {
     [(f64::from(x) + 0.5) * V, f64::from(SUPPORT_Y + 1) * V, (f64::from(z) + 0.5) * V]
 }
 
-fn unreachable_count(sim: &Sim, d: u64) -> u32 {
-    let ix = Blocked::ALL.iter().position(|b| *b == Blocked::Unreachable).unwrap();
+fn no_store_count(sim: &Sim, d: u64) -> u32 {
+    let ix = Blocked::ALL.iter().position(|b| *b == Blocked::NoReachableStore).unwrap();
     state(sim.fauna()).designations.get(d).map_or(0, |d| d.reasons[ix])
 }
 
 /// The walls at x 12 and 24 split the ring in two: x 25..=11 (the colonist's side) and 13..=23.
 /// A fell with its only store across the wall is never taken (the stand stands, the designation
-/// stays open and counts unreachable); a store on the colonist's side lets it be felled.
+/// stays open and counts no_reachable_store); a store on the colonist's side lets it be felled.
 #[test]
 fn a_fell_with_no_store_on_its_ground_stays_open_until_one_is() {
     let mut config = FaunaConfig::default();
@@ -86,7 +86,7 @@ fn a_fell_with_no_store_on_its_ground_stays_open_until_one_is() {
     }
     assert!(sim.flora().view().stand_at(site).is_some_and(|s| s.id == stand), "the stand still stands");
     assert_eq!(state(sim.fauna()).designations.get(d).map(|d| d.status), Some(Status::Open), "the designation stays open");
-    assert!(unreachable_count(&sim, d) > 0, "and counts unreachable");
+    assert!(no_store_count(&sim, d) > 0, "and counts no_reachable_store");
     place_store(sim.fauna_mut(), ground(3, 6), V, 1e6).expect("a store on the colonist's side");
     let felled = (0..600).any(|_| {
         sim.step();
@@ -97,7 +97,7 @@ fn a_fell_with_no_store_on_its_ground_stays_open_until_one_is() {
 
 /// A butcher running when its only store goes out of reach (walls rise between the carcass and
 /// the store while it cuts) sets that cut down loose at once and stops: no second cut, one loose load,
-/// the designation open and counted unreachable, the pool not spent.
+/// the designation open and counted no_reachable_store, the pool not spent.
 #[test]
 fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let mut flora = FloraConfig::default();
@@ -152,7 +152,7 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     assert_eq!(s.items.0.len(), 1, "the cut lies loose where it was set down");
     assert!(!held, "its hands are empty");
     assert_eq!(s.designations.get(d).map(|d| d.status), Some(Status::Open), "the designation stays open");
-    assert!(unreachable_count(&sim, d) > 0, "and counts unreachable");
+    assert!(no_store_count(&sim, d) > 0, "and counts no_reachable_store");
     assert!(pool(&sim) > pool0 - load - 1e-9, "the pool is not spent");
 }
 
@@ -188,4 +188,36 @@ fn the_colony_ground_is_the_largest_near_component_that_fits_else_the_largest() 
     let g = colony_start::choose(&walk, &small, fit + 1, 0.5, ring).unwrap();
     assert_eq!((g.component, g.near), (kl, false));
     assert!(g.holds(&walk, large[0]) && !g.holds(&walk, small[0]));
+}
+
+/// REACH-GATES-2: a hunt is taken only with a store for one meat load on the hunter's own
+/// walking component (the kill site isn't known at assignment). With its only store across the
+/// wall the hunt stays open, counted no_reachable_store, and the grazer is never struck; a store
+/// on the hunter's side lets the hunt be taken.
+#[test]
+fn a_hunt_with_no_store_on_the_hunters_ground_stays_open_until_one_is() {
+    let mut world = flat_world();
+    walls(&mut world, &[12, 24]);
+    let mut sim = sim_with(world, FaunaConfig::default());
+    let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
+    let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 9, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
+        Ok(Placed::Body { id, .. }) => id,
+        other => panic!("a grazer: {other:?}"),
+    };
+    place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store across the wall");
+    let d = jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
+    for t in 0..100 {
+        sim.step();
+        let (_, job, _, _) = cubarium_voxel_colony::colonist(sim.fauna(), colonist).expect("the colonist");
+        assert_ne!(job.kind, JobKind::Hunt, "tick {t}: the hunt was taken with no store on the hunter's ground");
+    }
+    assert_eq!(state(sim.fauna()).designations.get(d).map(|d| d.status), Some(Status::Open), "the hunt stays open");
+    assert!(no_store_count(&sim, d) > 0, "and counts no_reachable_store");
+    place_store(sim.fauna_mut(), ground(3, 6), V, 1e6).expect("a store on the hunter's side");
+    let taken = (0..100).any(|_| {
+        sim.step();
+        cubarium_voxel_colony::colonist(sim.fauna(), colonist).is_some_and(|(_, job, _, _)| job.kind == JobKind::Hunt)
+            || state(sim.fauna()).designations.get(d).is_none_or(|d| d.status != Status::Open)
+    });
+    assert!(taken, "with a store on its ground the hunt is taken");
 }

@@ -104,6 +104,8 @@ fn hunt_scene(config: FaunaConfig, threads: usize) -> (Sim, u64, u64) {
     let mut sim = sim_with(flat_world(32, 12), FloraConfig::default(), config, threads);
     let colonist = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
+    // REACH-GATES-2: a hunt is taken only with a store for its meat on the hunter's ground.
+    cubarium_voxel_colony::place_store(sim.fauna_mut(), [3.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
     jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
     (sim, colonist, grazer)
 }
