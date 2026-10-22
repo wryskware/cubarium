@@ -83,6 +83,8 @@ pub(crate) enum Out {
     /// Cancel its pending op.
     #[allow(dead_code, reason = "the job slices' first maker (a dig abandoned, a build cancelled)")]
     Cancel(OpId),
+    /// Its body's sleep cover changes to this (WALL-MATERIALS comfort, [`crate::wear::cover`]).
+    Cover(f64),
 }
 
 /// One colonist as the boundary found it.
@@ -310,6 +312,11 @@ impl ColonyParam<'_, '_> {
                     let mut out = Vec::new();
                     let body = seat.body;
                     jobs::plan(&f, &seat, &body, &mut out);
+                    // WALL-MATERIALS comfort: the cover of the complete shelter it lies in.
+                    let cover = crate::wear::cover(&f, &body);
+                    if cover != body.founder_state.sleep_cover {
+                        out.push(Out::Cover(cover));
+                    }
                     let watch = f.watchdog(&seat, goal.as_ref(), &mut out);
                     (seat, out, watch)
                 })
@@ -484,6 +491,9 @@ impl ColonyParam<'_, '_> {
                         }
                         Out::Cancel(op) => {
                             crate::cancel_op(state, requests, &mut carry, op, tick);
+                        }
+                        Out::Cover(saving) => {
+                            lane.cover(seat.id, saving);
                         }
                     }
                 }

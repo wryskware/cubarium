@@ -134,7 +134,7 @@ fn ground_built_over_is_booked_out_as_a_burial_is() {
     let (_, buried, burial_removed, _) = after_edit(|w| set(w, 3, 3, 3, Material::Rock));
     assert!(buried.stands_at(HOME).is_empty(), "fixture: a burial takes the stand");
     assert!(burial_removed[0] > 0.0, "fixture: a burial books something out");
-    for built in [Material::Wall, Material::Door] {
+    for built in [Material::StoneWall, Material::Door] {
         let (world, flora, got, _) = after_edit(|w| set(w, 3, 2, 3, built));
         let what = format!("the face built over with a {built:?}");
         assert!(world.view().is_support(3, 2, 3), "fixture: {what} is still a support face");
@@ -171,7 +171,7 @@ fn field_cover_built_over_is_booked_out() {
     };
     let (buried, _, held) = arm(&|w| set(w, 3, 3, 3, Material::Rock));
     assert!(buried.view().field.cell_at(HOME).is_none(), "fixture: a burial takes the field cell ({held})");
-    for built in [Material::Wall, Material::Door] {
+    for built in [Material::StoneWall, Material::Door] {
         let (flora, got, held) = arm(&|w| set(w, 3, 2, 3, built));
         assert!(flora.view().field.cell_at(HOME).is_none(), "{built:?}: the field cover survived on a built cell");
         assert!(got[0] >= held * (1.0 - 1e-9), "{built:?}: booked out {} of the {held} the cell held", got[0]);
@@ -293,7 +293,7 @@ fn a_vine_never_climbs_or_roots_onto_a_built_wall() {
     };
     let (rock_reached, _) = run(Material::Rock);
     assert!(rock_reached > 0, "the all-rock control never covered the faces that are built in the other arms: the test cannot see a refusal");
-    for built in [Material::Wall, Material::Door] {
+    for built in [Material::StoneWall, Material::Door] {
         let (reached, flora) = run(built);
         assert_eq!(reached, 0, "{built:?}: a vine covered a built face");
         assert!(!flora.view().cover.faces().is_empty(), "{built:?}: the vine died on the rock (fixture)");
@@ -314,7 +314,7 @@ const WALL_TOP: Site = Site { x: 5, y: 3, z: 3 };
 #[test]
 fn seeds_and_litter_set_down_on_a_wall_top_do_not_stay() {
     let mut world = plain(8);
-    set(&mut world, 5, 3, 3, Material::Wall);
+    set(&mut world, 5, 3, 3, Material::StoneWall);
     let mut flora = Flora::new(FloraConfig::default());
     let beside = Site { x: 4, y: 2, z: 3 };
     let e_b = flora.config().bloomcrown.energy_density;
@@ -339,7 +339,7 @@ fn seeds_and_litter_set_down_on_a_wall_top_do_not_stay() {
 /// door top for every stage, where the same column with soil on top takes a plant.
 #[test]
 fn the_dev_placement_refuses_a_built_site() {
-    for built in [Material::Wall, Material::Door] {
+    for built in [Material::StoneWall, Material::Door] {
         let mut world = plain(8);
         set(&mut world, 5, 3, 3, built);
         let mut flora = Flora::new(FloraConfig::default());
@@ -365,7 +365,7 @@ fn the_dev_placement_refuses_a_built_site() {
 /// on a built cell" asks; the same column with rock on top takes it (a support face).
 #[test]
 fn the_founding_commands_refuse_a_built_column_top() {
-    for built in [Material::Wall, Material::Door] {
+    for built in [Material::StoneWall, Material::Door] {
         let mut world = plain(8);
         set(&mut world, 5, 3, 3, built);
         let mut flora = Flora::new(FloraConfig::default());
@@ -392,7 +392,7 @@ fn the_founding_commands_refuse_a_built_column_top() {
 #[test]
 fn whatever_is_placed_on_a_built_top_is_booked_out_within_a_step() {
     let mut world = plain(8);
-    set(&mut world, 5, 3, 3, Material::Wall);
+    set(&mut world, 5, 3, 3, Material::StoneWall);
     let mut flora = Flora::new(FloraConfig::default());
     let _ = flora.apply(&world, Command::SeedOnFace { site: WALL_TOP, species: Species::Bloomcrown, wood: 0.4 });
     let _ = flora.place_plant(&world, Species::Umbrellafrond, WALL_TOP, PlantStage::Seed);

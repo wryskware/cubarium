@@ -773,6 +773,18 @@ impl ExtLane<'_, '_> {
         true
     }
 
+    /// **WALL-MATERIALS: set body `id`'s sleep cover** ([`crate::FounderState::sleep_cover`]):
+    /// the share of its sleep upkeep the shelter it lies in saves. `false`, writing nothing,
+    /// when the body may not take a job.
+    pub fn cover(&mut self, id: u64, saving: f64) -> bool {
+        if id >= self.pending_from {
+            return false;
+        }
+        let Some(i) = self.cx.animals.index_of(id) else { return false };
+        self.cx.animals[i].founder_state.sleep_cover = saving.clamp(0.0, 1.0);
+        true
+    }
+
     /// **Colony P1 (CONTRACT, Astra 16): ask the act to strike `prey` with `hunter`** this tick:
     /// an intent in the tick's queue, which the act drains through the strike machine (its cost,
     /// windup, lunge, contact, guard, dodge and recovery: J-WOOD-MEAT's resolution in

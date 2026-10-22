@@ -17,7 +17,8 @@
 //!    the next cell when it is built). Hands holding another kind set it down first; no store
 //!    holding the lot: `MissingMaterials`, and after `blocked_after_s` it lets the designation
 //!    go.
-//! 3. **Build**: at the standing face, `build_s` of work, then a **`Build`** op and **`Await`**.
+//! 3. **Build**: at the standing face, its work ([`work_s`]: a wall cell its material's
+//!    `work_s_per_unit` × its cost, any other cell `build_s`), then a **`Build`** op and **`Await`**.
 //!    The flush checks it like every terrain op (air, no standing water — `Flooded`, no body
 //!    in the cell — `Occupied`) and writes the material; the cell's cost becomes its embodied
 //!    stock (booked `cells_built`); with every cell built the building is complete and its
@@ -25,8 +26,14 @@
 //!
 //! A refused op counts against the job; after `refusals_max` in a row it lets the designation
 //! go. Cancelling a blueprint (`blueprints::cancel`) sets its supplied stock down loose.
+//!
+//! **A worn earth cell** (WALL-MATERIALS, `crate::wear`): water wore it back to soil, which
+//! still fills the cell. Its rebuild rams that soil again: the cell is open to build while the
+//! world shows soil there ([`in_place`]), it needs its cost less that one cell, and its Build op
+//! expects soil, whose cell becomes part of the rebuilt cell's embodied spoil.
 
-use cubarium_voxel::Material;
+use cubarium_voxel::{Material, VoxelView};
+use cubarium_voxel_fauna::settlement::WallMaterial;
 use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
 use cubarium_voxel_flora::Site;
 
@@ -198,7 +205,7 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &B
         !c.built
             && f.state.claims.holder(Target::Site(c.cell)).is_none_or(|by| by == me)
             && !f.state.pending.by_cell.contains_key(&c.cell)
-            && !f.world.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]).is_solid()
+            && (!f.world.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]).is_solid() || in_place(&f.world, c))
             && crate::blueprints::supported(&f.world, c.cell)
     };
     let walls_left = b.cells.iter().any(|c| !c.built && c.material != Material::Door);
@@ -214,7 +221,7 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &B
         return Some((c.cell, s));
     }
     // Supplied cells first (a surplus waits in them for the next), then the short ones.
-    let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(c).is_none());
+    let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(&f.world, c).is_none());
     let pick = |list: &[&SiteCell]| {
         let n = list.len();
         (0..n).map(|i| list[(k + i) % n]).find_map(|c| stand(f, body, b, c).map(|s| (c.cell, s)))
@@ -222,9 +229,32 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &B
     pick(&ready).or_else(|| pick(&short_ones))
 }
 
-/// What a cell still lacks of its cost, in the cost's unit (none: supplied).
-fn short(c: &SiteCell) -> Option<(LotKey, f64)> {
-    let (key, qty) = c.need?;
+/// **Whether `c` is a worn cell whose own stock still fills it** in `view` (module note: a worn
+/// earth cell's soil; a dressed-stone cell's rock, were stone ever to wear): its rebuild works
+/// that cell again, so it needs one cell less and its Build op expects that material.
+pub(crate) fn in_place(view: &VoxelView<'_>, c: &SiteCell) -> bool {
+    let here = view.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]);
+    c.worn && !c.built && here.is_solid() && c.need.is_some_and(|(k, _)| k == LotKey::Cells(here as u8))
+}
+
+/// Whether cell `c`'s place is open to build in `view`: air, or a worn earth cell's own soil.
+fn open_in(view: &VoxelView<'_>, c: &SiteCell) -> bool {
+    !view.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]).is_solid() || in_place(view, c)
+}
+
+/// **The work seconds to build cell `c`** (WALL-MATERIALS): a wall cell's material's
+/// `work_s_per_unit` × its cost (the full cost: a worn cell's soil is rammed again too), any
+/// other cell (a door) `dig.build_s`.
+pub fn work_s(knobs: &SettlementConfig, c: &SiteCell) -> f64 {
+    match WallMaterial::of(c.material) {
+        Some(w) => knobs.dig.walls.of(w).work_s_per_unit.max(0.0) * c.need.map_or(0.0, |(_, q)| q.max(0.0)),
+        None => knobs.dig.build_s,
+    }
+}
+
+/// What a cell still lacks of its cost, in the cost's unit (none: supplied), in `view`'s world.
+fn short(view: &VoxelView<'_>, c: &SiteCell) -> Option<(LotKey, f64)> {
+    let (key, qty) = c.need_now(in_place(view, c))?;
     let have = c.stock.as_ref().filter(|h| h.stock.key() == key).map_or(0.0, |h| h.stock.qty());
     (have + 1e-12 < qty).then_some((key, qty - have))
 }
@@ -312,7 +342,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
     let sc = b.cell(cell).expect("chosen from it");
     let carry = me.carry.load.as_ref();
     let mut next = Job { target: Some(Target::Site(cell)), dest: None, progress: 0.0, op: None, ..job };
-    match short(sc) {
+    match short(&f.world, sc) {
         None => {
             if carry.is_some_and(|h| sc.need.is_none_or(|(k, _)| h.stock.key() != k)) {
                 return set_down(f, next, out);
@@ -344,7 +374,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
 fn fetch_want(f: &Frozen<'_>, b: &Building, key: LotKey) -> f64 {
     // What its unbuilt cells cost of the lot, less what they hold of it (a cell's surplus moves
     // on to the next when it is built).
-    let need: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.need).filter(|(k, _)| *k == key).map(|(_, q)| q).sum();
+    let need: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.need_now(in_place(&f.world, c))).filter(|(k, _)| *k == key).map(|(_, q)| q).sum();
     let held: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.stock.as_ref()).filter(|h| h.stock.key() == key).map(|h| h.stock.qty()).sum();
     let lacking = (need - held).max(0.0);
     let load = match key {
@@ -364,7 +394,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     if mode(&job) == FETCHING {
         let Some(dest @ Dest::Store(store)) = job.dest else { return decide(f, me, body, job, out) };
         let Some(goal) = crate::jobs::haul::dest_goal(f, dest) else { return decide(f, me, body, job, out) };
-        let Some((key, _)) = short(sc) else { return decide(f, me, body, job, out) };
+        let Some((key, _)) = short(&f.world, sc) else { return decide(f, me, body, job, out) };
         return match arrive(f, body, &goal, f.knobs.reach_m, Spot::Point(goal.at)) {
             Travel::Arrived => {
                 out.push(Out::Hold(Actions::REST));
@@ -375,7 +405,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             Travel::Blocked(why) => hold_blocked(f, &job, why, out),
         };
     }
-    if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
+    if !open_in(&f.world, sc) || f.state.pending.by_cell.contains_key(&cell) {
         return decide(f, me, body, job, out);
     }
     let Some(s) = stand(f, body, b, sc) else { return hold_blocked(f, &job, Blocked::OutOfReach, out) };
@@ -398,13 +428,13 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
 }
 
-/// `Work` the supplied cell for `build_s`, then ask for the `Build`.
+/// `Work` the supplied cell for its [`work_s`], then ask for the `Build`.
 fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let job = me.job;
     let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
     let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
-    let Some(sc) = b.cell(cell).filter(|c| !c.built && short(c).is_none()) else { return decide(f, me, body, job, out) };
-    if f.world.material_at(i64::from(cell[0]), cell[1], cell[2]).is_solid() || f.state.pending.by_cell.contains_key(&cell) {
+    let Some(sc) = b.cell(cell).filter(|c| !c.built && short(&f.world, c).is_none()) else { return decide(f, me, body, job, out) };
+    if !open_in(&f.world, sc) || f.state.pending.by_cell.contains_key(&cell) {
         return decide(f, me, body, job, out);
     }
     if !reaches(f, body, cell) || body_in(f, body, cell) || blocking_any(f, body) {
@@ -414,7 +444,7 @@ fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
     out.push(Out::Hold(Actions::REST));
     let progress = job.progress + 1.0 / f64::from(TICK_HZ);
-    if progress + 1e-9 >= f.knobs.dig.build_s {
+    if progress + 1e-9 >= work_s(f.knobs, sc) {
         out.push(Out::Job(with_mode(Job { progress: 0.0, ..job.at(Phase::Await, f.tick) }, BUILDING)));
         out.push(Out::Request(Request::Build { cell, material: sc.material, blueprint: b.id }));
     } else {
@@ -474,27 +504,38 @@ pub(crate) fn shape(cx: &CommitCx<'_>, op: &Op) -> Result<Shape, Reject> {
     if c.built {
         return Err(Reject::TargetGone);
     }
-    if c.material != material || !material.is_solid() || short(c).is_some() {
+    let view = cx.world.view();
+    if c.material != material || !material.is_solid() || short(&view, c).is_some() {
         return Err(Reject::WrongStock);
     }
     if !cx.in_reach(op.colonist, cell_point(cell, cx.world.config().voxel_m)) {
         return Err(Reject::OutOfReach);
     }
-    Ok(Shape { cell, expect: Material::Air, to: material })
+    // A worn earth cell rams its own soil again (module note); every other cell fills air.
+    let expect = if in_place(&view, c) { view.material_at(i64::from(cell[0]), cell[1], cell[2]) } else { Material::Air };
+    Ok(Shape { cell, expect, to: material })
 }
 
 /// **A Build's credit side**: the cell's cost split off its supplied stock as its embodied
 /// stock (cells costs in whole cells), booked `cells_built`; what it held beyond the cost moves
 /// on to the next unbuilt cell short of that lot (in build order), else back to the hands. With
 /// every cell built the building is complete and its Build designations done.
+///
+/// **A worn earth cell rammed again** (module note; the flush wrote soil to the wall): its cost
+/// less one cell is split off its supply, and the world's soil cell — booked
+/// `cells_from_world`, with the dug face's parcel — joins it as its embodied spoil.
 pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
     let Request::Build { cell, blueprint, .. } = op.request else { return Amounts::default() };
     let v = cx.world.config().voxel_m;
     let mut amounts = Amounts { cells: -1, ..Amounts::default() };
     cx.state.ledger.cells_built[w.now as usize] += 1;
     let Some(sc) = cx.state.buildings.get_mut(blueprint).and_then(|b| b.cell_mut(cell)) else { return amounts };
+    let rammed = sc.worn && w.was.is_solid() && sc.need.is_some_and(|(k, _)| k == crate::stock::LotKey::Cells(w.was as u8));
+    // The cost is read while the cell still counts as worn: a rammed cell's own soil is part of it.
+    let need = sc.need_now(rammed);
     sc.built = true;
-    let need = sc.need;
+    sc.worn = false;
+    sc.wear = 0.0;
     let supplied = sc.stock.take();
     let (embodied, rest) = match (need, supplied) {
         // Its cost is all it holds: that stock is embodied whole.
@@ -506,16 +547,33 @@ pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> A
         (None, h) => (None, h),
         (Some(_), None) => (None, None),
     };
+    // The rammed cell's own soil, out of the world into its embodied spoil.
+    let mut embodied = embodied;
+    if rammed {
+        let parcels: Vec<_> = w.parcel.clone().into_iter().filter(|p| *p != cubarium_voxel_flora::DugParcel::default()).collect();
+        let soil = crate::stock::Stock::Cells { material: w.was, count: 1, parcels };
+        cx.state.ledger.cells_from_world[w.was as usize] += 1;
+        match embodied.as_mut() {
+            Some(h) if h.stock.key() == soil.key() => h.stock.merge(soil).expect("one key"),
+            _ => {
+                if let Some(other) = embodied.take() {
+                    cx.give_back(op.colonist, other, [(f64::from(cell[0]) + 0.5) * v, (f64::from(cell[1]) + 1.0) * v, (f64::from(cell[2]) + 0.5) * v]);
+                }
+                embodied = Some(Held { id: cx.state.ids.take(), stock: soil });
+            }
+        }
+    }
     if let Some(h) = embodied.as_ref() {
         amounts.taken = h.stock.taken(cx.flora.config());
         amounts.stock = Some(h.id);
     }
+    let view = cx.world.view();
     let b = cx.state.buildings.get_mut(blueprint).expect("found above");
     b.cell_mut(cell).expect("found above").stock = embodied;
     // The rest moves on, or back to the hands.
     if let Some(rest) = rest.filter(|h| !h.stock.is_empty()) {
         let key = rest.stock.key();
-        let mut order: Vec<usize> = (0..b.cells.len()).filter(|&i| !b.cells[i].built && short(&b.cells[i]).is_some_and(|(k, _)| k == key)).collect();
+        let mut order: Vec<usize> = (0..b.cells.len()).filter(|&i| !b.cells[i].built && short(&view, &b.cells[i]).is_some_and(|(k, _)| k == key)).collect();
         order.sort_by_key(|&i| crate::blueprints::build_order(&b.cells[i]));
         match order.first() {
             Some(&i) => match b.cells[i].stock.as_mut() {

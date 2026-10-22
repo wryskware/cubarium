@@ -2059,7 +2059,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
             }
             Ok((first, count))
         }
-        ColonyEdit::Blueprint { kind: _, at, face } => {
+        ColonyEdit::Blueprint { kind: _, at, face, wall: _ } => {
             colony_face(face)?;
             let c = sim.world().config();
             if at[0] < 0

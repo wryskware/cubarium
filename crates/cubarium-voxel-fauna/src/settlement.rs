@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "settlement_dig.rs"]
 mod dig;
-pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape};
+pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape, VAULTTREE_WOOD_PER_M3, WallKnobs, WallMaterial, WallTable};
 #[path = "settlement_wood_meat.rs"]
 mod wood_meat;
 pub use wood_meat::{saved_strike_hunter, strike_hunter, ColonistStrike, WoodMeatConfig};

@@ -110,7 +110,7 @@ fn every_founder_moves_against_a_door_exactly_as_against_rock() {
     let (rock, door, wall, open) = (
         barrier_world(Material::Rock),
         barrier_world(Material::Door),
-        barrier_world(Material::Wall),
+        barrier_world(Material::StoneWall),
         barrier_world(Material::Air),
     );
     let c = FaunaConfig::default();
@@ -251,7 +251,7 @@ fn a_warm_route_graph_shuts_at_a_door_and_opens_when_it_goes() {
         assert_eq!(joined(&reopened[i]), open_joined[i], "{lineage:?}: the doorway opened again");
     }
     step(&mut world, &mut l0, Material::Rock, "Air -> Rock");
-    for (m, what) in [(Material::Door, "Rock -> Door"), (Material::Wall, "Door -> Wall")] {
+    for (m, what) in [(Material::Door, "Rock -> Door"), (Material::StoneWall, "Door -> Wall")] {
         let got = step(&mut world, &mut l0, m, what);
         for ((g, r), &lineage) in got.iter().zip(&rock_filled).zip(&LINEAGES) {
             if let Some(d) = g.differs_from(r) {

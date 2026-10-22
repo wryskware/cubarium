@@ -61,7 +61,7 @@ fn no_seed_spore_or_litter_lands_on_a_built_column_top() {
     let config = FloraConfig::default();
     let modes = [Dispersal::Drop, Dispersal::Wind, Dispersal::Spores, Dispersal::Water, Dispersal::Wald];
     let rock = capped(Material::Rock);
-    let built: Vec<(Material, World)> = [Material::Wall, Material::Door].into_iter().map(|m| (m, capped(m))).collect();
+    let built: Vec<(Material, World)> = [Material::StoneWall, Material::Door].into_iter().map(|m| (m, capped(m))).collect();
     for mode in modes {
         let mut sc = config.species(Species::Bloomcrown).clone();
         sc.dispersal = mode;

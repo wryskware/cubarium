@@ -180,7 +180,7 @@ fn dig_seconds(f: &Frozen<'_>, m: Material) -> f64 {
     let k = f.knobs.dig;
     match m {
         Material::Soil => k.dig_soil_s,
-        Material::Wall | Material::Door => k.dig_built_s,
+        m if m.is_built() => k.dig_built_s,
         _ => k.dig_rock_s,
     }
 }
@@ -642,6 +642,7 @@ pub(crate) fn commit_dig(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amo
             b.complete = false;
             let sc = b.cell_mut(c).expect("found above");
             sc.built = false;
+            sc.wear = 0.0;
             let embodied = sc.stock.take();
             cx.state.ledger.cells_unbuilt[w.was as usize] += 1;
             let mut amounts = Amounts { cells: 1, ..Amounts::default() };

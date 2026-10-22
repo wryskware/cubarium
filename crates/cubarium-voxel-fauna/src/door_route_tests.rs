@@ -58,7 +58,7 @@ fn built(doorway: Material, post: Material) -> World {
         }
         for y in G + 1..H {
             for x in [DOOR_X, SHUT_X] {
-                let m = if x == DOOR_X && DOOR_Z.contains(&z) && y <= DOOR_TOP { doorway } else { Material::Wall };
+                let m = if x == DOOR_X && DOOR_Z.contains(&z) && y <= DOOR_TOP { doorway } else { Material::StoneWall };
                 set(&mut world, x, y, z, m);
             }
         }
@@ -129,7 +129,7 @@ fn every_graph_follows_the_doorway_through_door_edits() {
     let mut batch = Fauna::new(c.clone());
     batch.set_route_export(RouteExport::Check);
     batch.pool_threads = 4;
-    for (k, m) in [Material::Air, Material::Door, Material::Wall, Material::Door, Material::Air].into_iter().enumerate() {
+    for (k, m) in [Material::Air, Material::Door, Material::StoneWall, Material::Door, Material::Air].into_iter().enumerate() {
         if k > 0 {
             set_doorway(&mut world, m);
         }
@@ -240,7 +240,7 @@ fn west_of_wall(p: &Pose) -> bool {
 #[test]
 fn a_door_stops_every_body_but_the_colonists() {
     let c = config();
-    for m in [Material::Air, Material::Door, Material::Wall] {
+    for m in [Material::Air, Material::Door, Material::StoneWall] {
         let world = world_with(m);
         for f in [COL, VH] {
             let open = m == Material::Air || (m == Material::Door && f == COL);
@@ -354,7 +354,7 @@ fn try_route_ticks(world: &World, f: Founder, ticks: usize) -> Option<Vec<Pose>>
 
 #[test]
 fn route_driven_door_crossing_and_wall_controls() {
-    for material in [Material::Air, Material::Door, Material::Wall] {
+    for material in [Material::Air, Material::Door, Material::StoneWall] {
         let mut world = built(material, Material::Air);
         // Full-height opening: no roof or step can explain a refusal.
         for z in DOOR_Z {

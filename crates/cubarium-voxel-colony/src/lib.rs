@@ -51,6 +51,7 @@ pub mod query;
 pub mod route;
 pub mod stock;
 pub(crate) mod trip;
+pub mod wear;
 
 use std::sync::Arc;
 
@@ -96,6 +97,9 @@ pub const SAVE_NAME: &str = "colony";
 ///
 /// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
 /// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
+/// WALL-MATERIALS (on 7): a building cell's wear and worn-in-place mark (`SiteCell::wear`,
+/// `SiteCell::worn`) are `#[serde(default)]` fields, and the wall cells' three materials are
+/// variants by name (`StoneWall` reads the old `Wall`): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).

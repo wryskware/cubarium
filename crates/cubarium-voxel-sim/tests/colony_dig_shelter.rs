@@ -55,9 +55,10 @@ fn config(inner: u32, crews: u32) -> FaunaConfig {
     s.occupied_retry_s = 1.0;
     s.blocked_after_s = 1.0;
     s.dig.build_s = 0.1;
+    s.dig.walls.stone.work_s_per_unit = 0.1;
     s.dig.load_cells = 8;
     s.dig.crews = crews;
-    s.dig.wall = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
+    s.dig.walls.stone.per_m3 = 1.0;
     s.dig.door = BuildCost { stock: BuildStock::Stone, qty: 1.0 };
     s.dig.shelter = ShelterShape { inner_x: inner, inner_z: inner, headroom: room, door_width: 0 };
     c

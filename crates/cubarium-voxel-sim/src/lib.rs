@@ -93,6 +93,9 @@ mod mode_scenes_tests;
 #[cfg(test)]
 mod edit_tests;
 pub mod found;
+pub mod grown;
+#[cfg(test)]
+mod grown_tests;
 #[cfg(test)]
 mod genome_tests;
 pub mod habitat;

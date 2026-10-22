@@ -46,9 +46,31 @@ pub struct SiteCell {
     pub need: Option<(LotKey, f64)>,
     pub stock: Option<Held>,
     pub built: bool,
+    /// **Its wear** (WALL-MATERIALS, `crate::wear`): how much of a built wall cell's life water
+    /// has used, `0..1`; at 1 it wears out and the cell is unbuilt again. 0 for a cell not built.
+    #[serde(default)]
+    pub wear: f64,
+    /// **Worn out in place** (WALL-MATERIALS): a packed-earth cell water wore back to soil,
+    /// which still fills the cell: its rebuild rams that soil again (the Build op expects soil
+    /// there, and the cell's own soil counts as one cell of its cost).
+    #[serde(default)]
+    pub worn: bool,
 }
 
 impl SiteCell {
+    /// An unbuilt cell of `material` needing `need`, never worn.
+    pub fn new(cell: Cell, material: Material, need: Option<(LotKey, f64)>) -> SiteCell {
+        SiteCell { cell, material, need, stock: None, built: false, wear: 0.0, worn: false }
+    }
+
+    /// What it still needs supplied: its cost, less the one cell of soil a worn earth cell
+    /// already holds in place (`in_place`: the world still shows that soil there).
+    pub fn need_now(&self, in_place: bool) -> Option<(LotKey, f64)> {
+        let (key, qty) = self.need?;
+        let qty = if self.worn && in_place { qty - 1.0 } else { qty };
+        (qty > 1e-12).then_some((key, qty))
+    }
+
     /// Whether it holds what it needs (nothing needed, or a stock of the key at least the amount).
     pub fn supplied(&self) -> bool {
         match (self.need, &self.stock) {
@@ -76,6 +98,12 @@ pub struct Building {
 }
 
 impl Building {
+    /// **The wall material its walls are of** (WALL-MATERIALS): its first wall cell's, `None`
+    /// for a building with no wall cell (a store, a workbench).
+    pub fn wall(&self) -> Option<cubarium_voxel_fauna::settlement::WallMaterial> {
+        self.cells.iter().find_map(|c| cubarium_voxel_fauna::settlement::WallMaterial::of(c.material))
+    }
+
     /// Cell `cell` of it.
     pub fn cell(&self, cell: Cell) -> Option<&SiteCell> {
         self.cells.binary_search_by_key(&cell, |c| c.cell).ok().map(|k| &self.cells[k])

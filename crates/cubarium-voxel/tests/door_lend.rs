@@ -50,7 +50,7 @@ fn a_read_copy_reads_doors_as_its_live_world_does() {
         copy.take_readable_from(&mut live, &mut lend);
         live.restore_water_from(&copy, &mut lend, 1);
         assert!(!copy.view().may_hold_doors(), "the copy starts door-free");
-        for (k, m) in [Material::Door, Material::Wall, Material::Door, Material::Air].into_iter().enumerate() {
+        for (k, m) in [Material::Door, Material::StoneWall, Material::Door, Material::Air].into_iter().enumerate() {
             for y in 2..5 {
                 set(&mut live, 2, y, 1, m);
             }

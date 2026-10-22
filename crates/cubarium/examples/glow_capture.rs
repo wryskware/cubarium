@@ -280,9 +280,9 @@ fn load_or_found(a: &Args, cfg: &VoxelConfig) -> Result<Sim> {
         eprintln!("glow_capture: ready {} after {:.1} s", status(&sim), started.elapsed().as_secs_f64());
         if let Some((w, f, b)) = &files {
             std::fs::create_dir_all(a.state.as_ref().unwrap())?;
-            std::fs::write(w, sim.world().save())?;
-            std::fs::write(f, cubarium_voxel_flora::snapshot::encode(sim.flora()))?;
-            std::fs::write(b, sim.fauna().save())?;
+            std::fs::write(w, cubarium_voxel::savefile::compress(&sim.world().save()))?;
+            std::fs::write(f, cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(sim.flora())))?;
+            std::fs::write(b, cubarium_voxel::savefile::compress(&sim.fauna().save()))?;
         }
     }
     Ok(sim)

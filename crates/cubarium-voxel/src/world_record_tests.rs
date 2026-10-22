@@ -301,7 +301,7 @@ fn material_share_detaches_for_digs_and_doors_and_rejoins_on_lend() {
     // No-op material commands must not allocate a terrain copy.
     live.apply_batch(&[ce(52, 8, 10, Material::Air)]);
     assert!(Arc::ptr_eq(&live.material, &copy.material));
-    for material in [Material::Rock, Material::Air, Material::Door, Material::Wall, Material::Door, Material::Air] {
+    for material in [Material::Rock, Material::Air, Material::Door, Material::StoneWall, Material::Door, Material::Air] {
         let old = copy.material.as_ref().clone();
         std::thread::scope(|scope| {
             let reader = scope.spawn(|| assert_eq!(copy.view().material, old));

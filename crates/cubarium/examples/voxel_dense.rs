@@ -106,13 +106,13 @@ fn save_to(dir: &Path, sim: &Sim, minute: u64) {
     let (world, flora, fauna) = sim.layers();
     let sub = dir.join(format!("m{minute:03}"));
     std::fs::create_dir_all(&sub).expect("snapshot dir");
-    std::fs::write(sub.join("world.bin"), world.save()).expect("write world");
+    std::fs::write(sub.join("world.bin"), cubarium_voxel::savefile::compress(&world.save())).expect("write world");
     std::fs::write(
         sub.join("flora.bin"),
-        cubarium_voxel_flora::snapshot::encode(flora),
+        cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)),
     )
     .expect("write flora");
-    std::fs::write(sub.join("fauna.bin"), fauna.save()).expect("write fauna");
+    std::fs::write(sub.join("fauna.bin"), cubarium_voxel::savefile::compress(&fauna.save())).expect("write fauna");
     std::fs::write(sub.join("minute"), minute.to_string()).expect("write minute");
     eprintln!(
         "saved {} (stands {})",

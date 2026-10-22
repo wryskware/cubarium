@@ -71,6 +71,7 @@ pub mod registry;
 mod landform_rows;
 mod world_rows;
 pub mod savedoc;
+pub mod savefile;
 pub mod snapshot;
 /// The entity-state codec: named MessagePack, per-key arrays by name (SAVE-FORMAT).
 pub mod statecodec;

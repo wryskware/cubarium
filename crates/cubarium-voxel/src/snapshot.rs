@@ -53,15 +53,20 @@ use crate::{Config, World};
 /// **27: PIPES** — `World::pipe_flow`, the virtual pipes' face discharges (and the speed the
 /// next exchange's Courant bound reads), joined the state.
 ///
-/// **28: MAT-BUILT** — two built materials, `Material::Wall` (4) and `Material::Door` (5), and
+/// **28: MAT-BUILT** — two built materials, `Material::StoneWall` (4) and `Material::Door` (5), and
 /// the passage class (a door's own) that counts as a flip in the terrain change record.
+///
+/// **29: WALL-MATERIALS** — two more built walls, `Material::TimberWall` (6) and
+/// `Material::EarthWall` (7); the stone wall keeps code 4 (renamed `StoneWall`, its name now
+/// `stone_wall`). A saved material byte means something new. No conversion: pre-0.1 saves
+/// start fresh.
 ///
 /// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
 /// carries names, so an older save takes the new knob's default.
-pub const SCHEMA: u32 = 28;
+pub const SCHEMA: u32 = 29;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -116,10 +121,13 @@ impl std::error::Error for SchemaMismatch {}
 /// The schema tag at the front of a saved world (positional postcard), if it has one. The plant
 /// and animal layers are named envelopes since SAVE-FORMAT: [`crate::statecodec::head`].
 pub fn schema_tag(bytes: &[u8]) -> Option<u32> {
-    postcard::take_from_bytes::<u32>(bytes).ok().map(|(t, _)| t)
+    let bytes = crate::savefile::decompress(bytes).ok()?;
+    postcard::take_from_bytes::<u32>(&bytes).ok().map(|(t, _)| t)
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
+    let decoded = crate::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
     let (tag, _): (u32, &[u8]) =
         postcard::take_from_bytes(bytes).context("not a voxel world snapshot")?;
     let mut world = match tag {

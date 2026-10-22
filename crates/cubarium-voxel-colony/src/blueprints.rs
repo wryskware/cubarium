@@ -6,9 +6,11 @@
 //!   face's level, `headroom` cells high, a roof one cell thick over the whole outer footprint,
 //!   and a doorway in the front wall (the low-z side), centred, `door_width` cells across
 //!   (0: the colonist's route disc across plus a cell) and the headroom high, filled with door
-//!   cells. A wall or roof cell costs `dig.wall`, a door cell `dig.door` (Wrysk's §8 Q3;
-//!   interim stone). Cells already solid where the template falls (a slope, a bank) are left
-//!   out: the ground is that part of the wall.
+//!   cells. Its walls and roof are of one **wall material** (WALL-MATERIALS, Wrysk's Q3: timber,
+//!   dressed stone or packed earth; [`plan_with`], or the knob `dig.shelter_wall` through
+//!   [`plan`]): each such cell is that material's world material and costs its stock by the
+//!   cell's volume ([`wall_cost`]); a door cell costs `dig.door`. Cells already solid where the
+//!   template falls (a slope, a bank) are left out: the ground is that part of the wall.
 //! - **The store** and **the workbench**: a footprint and, for the store, a capacity
 //!   (`store_organic`, `store_cells`, `store_m3`). They build no cell (their look is MARKS' interim box), so a placed one is
 //!   complete at once and a store takes lots from then on.
@@ -17,7 +19,7 @@
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
 
 use cubarium_voxel::{Material, VoxelView};
-use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig};
+use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig, WallMaterial};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 
 use crate::buildings::{Building, BuildingKind, SiteCell, Store};
@@ -52,6 +54,37 @@ pub struct Blueprint {
     pub at: [f64; 3],
 }
 
+/// **What one wall cell of `wall` costs** (WALL-MATERIALS), in its stock's own unit, before a
+/// cells stock is rounded to whole cells: `per_m3` × the cell's volume for wood (organic
+/// units), `per_m3` for dug rock or spoil (m³ of dug ground per m³ of wall is cells per cell).
+pub fn wall_cost(k: &DigBuildConfig, wall: WallMaterial, voxel_m: f64) -> f64 {
+    let per_m3 = k.walls.of(wall).per_m3.max(0.0);
+    match wall.stock() {
+        BuildStock::Wood => per_m3 * voxel_m * voxel_m * voxel_m,
+        BuildStock::Stone | BuildStock::Spoil => per_m3,
+    }
+}
+
+/// **A run of wall cells' costs** (WALL-MATERIALS): the `n`-th cell of a cells stock costs
+/// the whole cells that bring the run's total to `round(n · per_cell)` (so a 1.36-cell cost
+/// is 1, 1, 2, 1, 2, … and any run of cells sums to its rounded total); wood is not rounded.
+struct WallCosts {
+    stock: BuildStock,
+    per_cell: f64,
+    sum: f64,
+}
+
+impl WallCosts {
+    fn next(&mut self) -> f64 {
+        let before = self.sum;
+        self.sum += self.per_cell;
+        match self.stock {
+            BuildStock::Wood => self.per_cell,
+            BuildStock::Stone | BuildStock::Spoil => self.sum.round() - before.round(),
+        }
+    }
+}
+
 /// The doorway's width in cells: the knob, or the colonist's route disc across plus a cell.
 pub fn door_width(config: &FaunaConfig, voxel_m: f64) -> u32 {
     let k = config.settlement.dig.shelter.door_width;
@@ -62,10 +95,16 @@ pub fn door_width(config: &FaunaConfig, voxel_m: f64) -> u32 {
     ((disc / voxel_m).ceil() as u32).max(1) + 1
 }
 
-/// **Plan a blueprint of `kind`** on floor face `origin` (a support face: its low-x, low-z
-/// corner), in `view`'s world: its cells from the knobs, those already solid left out, x wrapped,
-/// rows past the world's depth or height left out.
+/// **Plan a blueprint of `kind`** on floor face `origin` in the knobs' shelter wall material
+/// (`dig.shelter_wall`): [`plan_with`].
 pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &VoxelView<'_>) -> Blueprint {
+    plan_with(config, kind, origin, view, config.settlement.dig.shelter_wall)
+}
+
+/// **Plan a blueprint of `kind`** on floor face `origin` (a support face: its low-x, low-z
+/// corner), in `view`'s world, a shelter's walls and roof of `wall`: its cells from the knobs,
+/// those already solid left out, x wrapped, rows past the world's depth or height left out.
+pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &VoxelView<'_>, wall: WallMaterial) -> Blueprint {
     let k: DigBuildConfig = config.settlement.dig;
     let wc = view.config;
     let v = wc.voxel_m;
@@ -91,7 +130,8 @@ pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &Voxel
             let door_x0 = 1 + (s.inner_x.max(1) - door) / 2;
             at = footprint(ox, oz);
             anchor = [wrap(i64::from(origin[0]) + i64::from(door_x0 + door / 2)), origin[1], origin[2].saturating_sub(1)];
-            let mut push = |dx: u32, dy: u32, dz: u32, material: Material, cost: BuildCost| {
+            let mut costs = WallCosts { stock: wall.stock(), per_cell: wall_cost(&k, wall, v), sum: 0.0 };
+            let mut push = |dx: u32, dy: u32, dz: u32, material: Material| {
                 let (y, z) = (origin[1] + dy, origin[2] + dz);
                 if y >= wc.height || z >= wc.depth {
                     return;
@@ -100,22 +140,20 @@ pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &Voxel
                 if view.material_at(i64::from(x), y, z).is_solid() {
                     return;
                 }
-                cells.push(SiteCell { cell: [x, y, z], material, need: need(cost), stock: None, built: false });
+                let cost = if material == Material::Door { k.door } else { BuildCost { stock: wall.stock(), qty: costs.next() } };
+                cells.push(SiteCell::new([x, y, z], material, need(cost)));
             };
+            let walls = wall.material();
             for dz in 0..oz {
                 for dx in 0..ox {
                     let edge = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
                     if edge {
                         let doorway = dz == 0 && dx >= door_x0 && dx < door_x0 + door;
                         for dy in 1..=h {
-                            if doorway {
-                                push(dx, dy, dz, Material::Door, k.door);
-                            } else {
-                                push(dx, dy, dz, Material::Wall, k.wall);
-                            }
+                            push(dx, dy, dz, if doorway { Material::Door } else { walls });
                         }
                     }
-                    push(dx, h + 1, dz, Material::Wall, k.wall);
+                    push(dx, h + 1, dz, walls);
                 }
             }
         }
@@ -245,5 +283,5 @@ pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
 
 /// The material with code `m` (`Material as u8`).
 fn material_of(m: u8) -> Material {
-    [Material::Air, Material::Bedrock, Material::Rock, Material::Soil, Material::Wall, Material::Door].get(m as usize).copied().unwrap_or(Material::Rock)
+    Material::ALL.get(m as usize).copied().unwrap_or(Material::Rock)
 }

@@ -22,7 +22,7 @@ fn posts(height: u32) -> World {
     }
     for y in 2..5 {
         set(&mut w, 1, y, 1, Material::Door);
-        set(&mut w, 2, y, 2, Material::Wall);
+        set(&mut w, 2, y, 2, Material::StoneWall);
     }
     w.step_with(1);
     w
@@ -61,7 +61,7 @@ fn the_door_open_view_reads_a_door_as_void_through_every_edit() {
         let mut w = posts(height);
         both(&w, &format!("h{height} built"));
         // The door post through the passage classes, its top cell alone.
-        for m in [Material::Air, Material::Door, Material::Wall, Material::Door, Material::Air, Material::Door] {
+        for m in [Material::Air, Material::Door, Material::StoneWall, Material::Door, Material::Air, Material::Door] {
             set(&mut w, 1, 4, 1, m);
             both(&w, &format!("h{height} top {m:?}"));
         }

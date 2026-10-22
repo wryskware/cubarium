@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (451 rows)
+**`world.*`** (459 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -139,14 +139,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.soil.permeability_per_s` | 0.2 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.02–2 log | - | derived: a loam (voxel-plant-viability W) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.soil.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] | 0.45–0.8500000000000001 | - | derived: a loam (voxel-plant-viability W) | the share of the pores the material holds against gravity |
 | `world.materials.soil.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] | 0.13000000000000003–0.43000000000000005 | - | derived: a loam (voxel-plant-viability W) | the share of the pores held too tightly for roots to draw |
-| `world.materials.wall.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of a built cell that holds pore water |
-| `world.materials.wall.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
-| `world.materials.wall.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores the built cell holds against gravity |
-| `world.materials.wall.wilting_point` | 0.2 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers until colony P1 Q3) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.stone_wall.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] |  | - | placeholder (rock's crevice numbers: dressed rock) | the share of a built cell that holds pore water |
+| `world.materials.stone_wall.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (rock's crevice numbers: dressed rock) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.stone_wall.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] |  | - | placeholder (rock's crevice numbers: dressed rock) | the share of the pores the built cell holds against gravity |
+| `world.materials.stone_wall.wilting_point` | 0.2 | fraction of pore capacity | [0, 1] |  | - | placeholder (rock's crevice numbers: dressed rock) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.materials.door.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of a built cell that holds pore water |
 | `world.materials.door.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: a sealed door, no pore space) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.door.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores the built cell holds against gravity |
 | `world.materials.door.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: a sealed door, no pore space) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.timber_wall.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] |  | - | placeholder (interim: rock's crevice numbers) | the share of a built cell that holds pore water |
+| `world.materials.timber_wall.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (interim: rock's crevice numbers) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.timber_wall.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers) | the share of the pores the built cell holds against gravity |
+| `world.materials.timber_wall.wilting_point` | 0.2 | fraction of pore capacity | [0, 1] |  | - | placeholder (interim: rock's crevice numbers) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.earth_wall.pore_capacity` | 0.25 | fraction of voxel volume | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of a built cell that holds pore water |
+| `world.materials.earth_wall.permeability_per_s` | 0.02 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.earth_wall.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores the built cell holds against gravity |
+| `world.materials.earth_wall.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
@@ -1653,7 +1661,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5977 rows)
+**`fauna.*`** (5994 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7417,7 +7425,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.load_wood` | 2.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
 | `fauna.settlement.dig.crews` | 3 | designations | (0, inf) |  | N | placeholder | COLONY P1: how many colonists build one blueprint at once (its designations) |
 | `fauna.settlement.dig.refusals_max` | 3 | ops | (0, inf) |  | N | placeholder | COLONY P1: refusals of one cell's op in a row before a job gives the cell up |
-| `fauna.settlement.dig.wall.qty` | 1.0 | cells or org-units | [0, inf) |  | N | placeholder | COLONY P1 (Wrysk's Q3, interim stone): stock one wall or roof cell costs |
+| `fauna.settlement.dig.walls.timber.per_m3` | 4.6082041355652406 | org-units per m3 | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts) |
+| `fauna.settlement.dig.walls.timber.work_s_per_unit` | 666.6371344730347 | s per org-unit | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
+| `fauna.settlement.dig.walls.timber.soak_life_s` | 36000.0 | s of full soak | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life soaked full (pore water above field capacity); 0 never wears |
+| `fauna.settlement.dig.walls.timber.flow_life_s` | 36000.0 | s of free water against it | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life with free water at a face; 0 never wears |
+| `fauna.settlement.dig.walls.timber.sleep_saving` | 0.3 | fraction of sleep upkeep | [0, 1] |  | N | placeholder | WALL-MATERIALS: share of a sleeper's upkeep a complete timber shelter saves (comfort; proposal) |
+| `fauna.settlement.dig.walls.stone.per_m3` | 1.0 | m3 dug rock per m3 (cells per cell) | [0, inf) |  | N | placeholder | WALL-MATERIALS: stone wall's stock per m3 of wall (dressed ashlar: a cell of rock a cell) |
+| `fauna.settlement.dig.walls.stone.work_s_per_unit` | 16.0 | s per cell of rock | [0, inf) |  | N | placeholder | WALL-MATERIALS: stone wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
+| `fauna.settlement.dig.walls.stone.soak_life_s` | 0.0 | s of full soak | [0, inf) |  | N | placeholder | WALL-MATERIALS: stone wall cell's life soaked full (pore water above field capacity); 0 never wears |
+| `fauna.settlement.dig.walls.stone.flow_life_s` | 0.0 | s of free water against it | [0, inf) |  | N | placeholder | WALL-MATERIALS: stone wall cell's life with free water at a face; 0 never wears |
+| `fauna.settlement.dig.walls.stone.sleep_saving` | 0.1 | fraction of sleep upkeep | [0, 1] |  | N | placeholder | WALL-MATERIALS: share of a sleeper's upkeep a complete stone shelter saves (comfort; proposal) |
+| `fauna.settlement.dig.walls.earth.per_m3` | 1.36 | m3 dug soil per m3 (cells per cell) | [0, inf) |  | N | placeholder | WALL-MATERIALS: earth wall's stock per m3 of wall (rammed ~1.9 t/m3 over dug ~1.4 t/m3) |
+| `fauna.settlement.dig.walls.earth.work_s_per_unit` | 2.941176470588235 | s per cell of spoil | [0, inf) |  | N | placeholder | WALL-MATERIALS: earth wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
+| `fauna.settlement.dig.walls.earth.soak_life_s` | 7200.0 | s of full soak | [0, inf) |  | N | placeholder | WALL-MATERIALS: earth wall cell's life soaked full (pore water above field capacity); 0 never wears |
+| `fauna.settlement.dig.walls.earth.flow_life_s` | 1800.0 | s of free water against it | [0, inf) |  | N | placeholder | WALL-MATERIALS: earth wall cell's life with free water at a face; 0 never wears |
+| `fauna.settlement.dig.walls.earth.sleep_saving` | 0.15 | fraction of sleep upkeep | [0, 1] |  | N | placeholder | WALL-MATERIALS: share of a sleeper's upkeep a complete earth shelter saves (comfort; proposal) |
+| `fauna.settlement.dig.wear_period_s` | 10.0 | s | (0, inf) |  | N | placeholder | WALL-MATERIALS: seconds between the colony's wear passes over its built walls |
 | `fauna.settlement.dig.door.qty` | 1.0 | cells or org-units | [0, inf) |  | N | placeholder | COLONY P1 (Wrysk's Q3, interim stone): stock one door cell costs |
 | `fauna.settlement.dig.shelter.inner_x` | 8 | cells | (0, inf) |  | N | placeholder | COLONY P1: the shelter's inside along x |
 | `fauna.settlement.dig.shelter.inner_z` | 8 | cells | (0, inf) |  | N | placeholder | COLONY P1: the shelter's inside along z |
@@ -7570,6 +7593,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.hunt.success_memory_s` | 1800.0 | s | [0, inf) | 120–14400 log | - | placeholder | how long a kill marks its place productive in the killer's memory |
 | `fauna.hunt.success_boost` | 1.0 | fraction | [0, inf) | 0–4 | - | placeholder | a patch by a remembered kill scores 1 + this times its food cue |
 | `fauna.hunt.patch_scent_weight` | 1.0 | weight | [0, inf) |  | - | placeholder | S2: its prey's scent on a square's food faces is one more patch cue at this weight (0: no scent) |
+| `fauna.hunt.carrion_trail_give_up_s` | 60.0 | s | [0, inf) | 15–300 log | - | placeholder | SCENT-CARRION: a carrion trail that has not brought a carcass into its scan by now is given up and its place held fruitless |
+| `fauna.hunt.carrion_trail_shun_m` | 3.0 | m | [0, inf) | 1–8 | - | placeholder | SCENT-CARRION: a given-up carrion trail is not taken again within this of where it was given up |
 | `fauna.perception.remote_hz` | 4.0 | Hz | (0, inf) | 1–20 | - | placeholder | how often a body's remote senses (sight, hearing, the pair's tremor) run, staggered by id |
 | `fauna.perception.max_candidates` | 8 | bodies | [0, inf) | 2–32 | - | placeholder | prey and threats weighed (one terrain ray each) per observer per remote sensing, nearest first |
 | `fauna.perception.bin_m` | 2.0 | m | (0, inf) | 0.5–8 | - | placeholder | the spatial bins bodies are sorted into each tick |

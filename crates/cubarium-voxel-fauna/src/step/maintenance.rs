@@ -1231,8 +1231,10 @@ pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         // sleeping while it rains").
         let m = a.mobility;
         let rain_rest = m.rain_grounded && m.mode == crate::MobilityMode::Perched;
+        // WALL-MATERIALS: asleep in a shelter, its cover saves its share of the sleep upkeep.
+        let cover = if a.state == State::Asleep { (1.0 - a.founder_state.sleep_cover).clamp(0.0, 1.0) } else { 1.0 };
         let rest = match a.founder {
-            Some(founder) if a.state == State::Asleep || rain_rest => config.founder(founder).sleep_upkeep,
+            Some(founder) if a.state == State::Asleep || rain_rest => config.founder(founder).sleep_upkeep * cover,
             _ => 1.0,
         };
         a.age_ticks = a.age_ticks.saturating_add(1);

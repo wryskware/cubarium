@@ -641,7 +641,7 @@ fn shelter(sim: &mut Sim, x: u32, complete: bool) -> u64 {
     let cells = if complete {
         Vec::new()
     } else {
-        vec![SiteCell { cell: [x + 1, TOP + 1, 6], material: Material::Rock, need: None, stock: None, built: false }]
+        vec![SiteCell { cell: [x + 1, TOP + 1, 6], material: Material::Rock, need: None, stock: None, built: false, wear: 0.0, worn: false }]
     };
     colony::place_building(sim.fauna_mut(), BuildingKind::Shelter, [x, TOP, 6], cells, 0.0).unwrap()
 }

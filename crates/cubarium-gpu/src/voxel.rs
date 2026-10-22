@@ -262,10 +262,15 @@ pub const MAX_GLYPHS: usize = 64;
 
 /// Plant part classes, as the texel's `part` field carries them.
 pub const PART_NONE: u8 = 0;
-/// A built wall's kind in its terrain texel's style byte ([`VoxelTexel::pack_built`]).
+/// A built dressed-stone wall's kind in its terrain texel's style byte
+/// ([`VoxelTexel::pack_built`]; MAT-BUILT's one wall).
 pub const BUILT_WALL: u8 = 1;
 /// A built door's kind.
 pub const BUILT_DOOR: u8 = 2;
+/// A built timber wall's kind (WALL-MATERIALS).
+pub const BUILT_TIMBER: u8 = 3;
+/// A built packed-earth wall's kind (WALL-MATERIALS).
+pub const BUILT_EARTH: u8 = 4;
 pub const PART_TRUNK: u8 = 1;
 pub const PART_CROWN: u8 = 2;
 pub const PART_CROWN_HEART: u8 = 3;
@@ -718,25 +723,32 @@ impl VoxelTexel {
         Self::pack_glyph(material, part, 0, free, dry, pore, style)
     }
 
-    /// A built cell (colony P1, MAT-BUILT): `material` is `Material as u8`. The texel has two
-    /// material bits, so a wall (4) or a door (5) packs as rock's code (2) — solid, edged and
-    /// lit as terrain — with its kind in the style byte ([`BUILT_WALL`], [`BUILT_DOOR`]),
+    /// A built cell (colony P1, MAT-BUILT; WALL-MATERIALS): `material` is `Material as u8`. The
+    /// texel has two material bits, so a stone wall (4), a door (5), a timber wall (6) or an
+    /// earth wall (7) packs as rock's code (2) — solid, edged and lit as terrain — with its kind
+    /// in the style byte ([`BUILT_WALL`], [`BUILT_DOOR`], [`BUILT_TIMBER`], [`BUILT_EARTH`]),
     /// which a terrain texel with no part leaves unread. Any other material packs as
     /// [`VoxelTexel::pack_glyph`] does. `style` is kept for a cell with a part in it.
     pub fn pack_built(material: u8, part: u8, glyph: u8, free: f32, dry: bool, pore: f32, style: u8) -> VoxelTexel {
-        match material {
-            4 | 5 if part == PART_NONE && glyph == 0 => {
-                Self::pack_glyph(2, part, 0, free, dry, pore, if material == 4 { BUILT_WALL } else { BUILT_DOOR })
-            }
-            4 | 5 => Self::pack_glyph(2, part, glyph, free, dry, pore, style),
-            m => Self::pack_glyph(m, part, glyph, free, dry, pore, style),
+        let kind = match material {
+            4 => BUILT_WALL,
+            5 => BUILT_DOOR,
+            6 => BUILT_TIMBER,
+            7 => BUILT_EARTH,
+            m => return Self::pack_glyph(m, part, glyph, free, dry, pore, style),
+        };
+        if part == PART_NONE && glyph == 0 {
+            Self::pack_glyph(2, part, 0, free, dry, pore, kind)
+        } else {
+            Self::pack_glyph(2, part, glyph, free, dry, pore, style)
         }
     }
 
-    /// A built terrain texel's kind: [`BUILT_WALL`], [`BUILT_DOOR`] or `0` (natural ground,
-    /// or a cell with a part in it), as the shaders' `builtOf` reads it.
+    /// A built terrain texel's kind: [`BUILT_WALL`], [`BUILT_DOOR`], [`BUILT_TIMBER`],
+    /// [`BUILT_EARTH`] or `0` (natural ground, or a cell with a part in it), as the shaders'
+    /// `builtOf` reads it.
     pub fn built(self) -> u8 {
-        if self.0[0] & 0x1F == 2 && (self.0[3] == BUILT_WALL || self.0[3] == BUILT_DOOR) { self.0[3] } else { 0 }
+        if self.0[0] & 0x1F == 2 && (BUILT_WALL..=BUILT_EARTH).contains(&self.0[3]) { self.0[3] } else { 0 }
     }
 
     #[inline]
@@ -1033,19 +1045,19 @@ pub struct VoxelParams {
     pub built: BuiltLook,
 }
 
-/// **How a built wall and a built door are drawn** (colony P1, MAT-BUILT). Interim until
-/// Wrysk picks: each candidate pattern is named in [`BuiltLook::WALL_LOOKS`] and
-/// [`BuiltLook::DOOR_LOOKS`], and its base colour comes from the presenter's constants
-/// (`crates/cubarium/src/voxel/present.rs`), like every other colour here.
+/// **How the built walls and a built door are drawn** (colony P1, MAT-BUILT; WALL-MATERIALS).
+/// Interim until the art pass: each wall material wears its own MAT-BUILT candidate (timber
+/// the planks, stone the dressed stone, earth the packed earth: [`BuiltLook::WALL_LOOKS`]),
+/// the door one of [`BuiltLook::DOOR_LOOKS`], and each base colour comes from the presenter's
+/// constants (`crates/cubarium/src/voxel/present.rs`), like every other colour here.
 ///
 /// A built cell rides in its texel as rock's material code with its kind in the style byte
 /// ([`VoxelTexel::pack_built`]): solid, edged and lit as terrain, coloured by this.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct BuiltLook {
-    /// The wall's base colour, linear light.
-    pub wall: [f32; 3],
-    /// Which wall pattern (an index into [`BuiltLook::WALL_LOOKS`]).
-    pub wall_look: u32,
+    /// Each wall material's base colour, linear light, in [`BuiltLook::WALL_LOOKS`]' order
+    /// (timber, stone, earth); each wears the pattern of its own index.
+    pub walls: [[f32; 3]; 3],
     /// The door's base colour, linear light.
     pub door: [f32; 3],
     /// Which door pattern (an index into [`BuiltLook::DOOR_LOOKS`]).
@@ -1058,11 +1070,12 @@ impl BuiltLook {
     /// The interim door patterns, by index.
     pub const DOOR_LOOKS: [&'static str; 3] = ["board door", "neon panel", "hide curtain"];
 
-    /// The uniform's two rows: colour and pattern index each.
-    pub(crate) fn rows(&self) -> [[f32; 4]; 2] {
-        let w = self.wall_look.min(Self::WALL_LOOKS.len() as u32 - 1) as f32;
+    /// The uniform's four rows, colour and pattern index each: `wallC` (the stone wall),
+    /// `doorC`, `timberC`, `earthC`.
+    pub(crate) fn rows(&self) -> [[f32; 4]; 4] {
         let d = self.door_look.min(Self::DOOR_LOOKS.len() as u32 - 1) as f32;
-        [[self.wall[0], self.wall[1], self.wall[2], w], [self.door[0], self.door[1], self.door[2], d]]
+        let row = |k: usize| [self.walls[k][0], self.walls[k][1], self.walls[k][2], k as f32];
+        [row(1), [self.door[0], self.door[1], self.door[2], d], row(0), row(2)]
     }
 }
 
@@ -1526,8 +1539,8 @@ pub(crate) struct VoxelUniforms {
     /// [`crate::weather::Look::rain_haze`]).
     pub(crate) rain_h: [f32; 4],
     pub(crate) camera: [i32; 4],
-    /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`.
-    pub(crate) built: [[f32; 4]; 2],
+    /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`, `timberC`, `earthC`.
+    pub(crate) built: [[f32; 4]; 4],
 }
 
 /// The most cells a highlight names one by one; a larger body is highlighted by its box.

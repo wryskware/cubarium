@@ -138,7 +138,7 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
     let mut workbenches = Vec::new();
     for b in &state.buildings.0 {
         for c in b.cells.iter().filter(|c| !c.built) {
-            ghosts.push(GhostMark { building: b.id, cell: c.cell, material: format!("{:?}", c.material).to_lowercase(), supplied: c.supplied() });
+            ghosts.push(GhostMark { building: b.id, cell: c.cell, material: c.material.name().into(), supplied: c.supplied() });
         }
         let store = b.store.and_then(|s| state.stores.get(s));
         let mark = BuildingMark {

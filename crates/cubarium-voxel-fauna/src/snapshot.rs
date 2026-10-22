@@ -255,6 +255,8 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     any saves from before we make this change"). Colony P1 CONTRACT's
 //     `FaunaLedger::swallowed_colony` (the colony's feeding inflow) is a `#[serde(default)]`
 //     field under the same schema, not a bump (the colony line's own positional 98 is gone).
+//     WALL-MATERIALS' `FounderState::sleep_cover` (a shelter's saving on its sleeper's upkeep)
+//     is a `#[serde(default)]` field under 98 too, not a bump.
 pub const SCHEMA: u32 = 98;
 
 #[derive(Serialize)]
@@ -340,6 +342,8 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     use cubarium_voxel::statecodec::{Head, head};
+    let decoded = cubarium_voxel::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
     let mut fauna = match head(bytes) {
         Some(Head::Named(SCHEMA)) => {
             let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {

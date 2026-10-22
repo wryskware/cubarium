@@ -45,8 +45,16 @@ pub enum ColonyEdit {
     Priority { id: u64, dots: u8 },
     /// Cancel designation (or blueprint) `id`.
     Cancel { id: u64 },
-    /// Place a blueprint of `kind` with its origin at `at` (a cell), on the picked face.
-    Blueprint { kind: BuildingKind, at: [i64; 3], face: [i8; 3] },
+    /// Place a blueprint of `kind` with its origin at `at` (a cell), on the picked face; a
+    /// shelter's walls of `wall` (WALL-MATERIALS: timber, stone or earth; none: the knob
+    /// `dig.shelter_wall`).
+    Blueprint {
+        kind: BuildingKind,
+        at: [i64; 3],
+        face: [i8; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>,
+    },
     /// Dev: spawn `n` colonists round `at` (metres).
     Spawn { at: [f64; 3], n: u32 },
     /// Dev: grant an unlock (no research in P1).

@@ -296,8 +296,8 @@ everything). Changes between takes are unioned, so a slow reader never misses on
 - `chunk_coords: PackedInt32Array`, three per chunk `(cx, cy, cz)`; `voxels: PackedByteArray`,
   `3 · 16³` bytes per chunk in the same order: a material plane, a free-water plane and a
   pore-water plane, each `x` fastest, then `y` (up), then `z` (depth):
-  `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil, 4 wall,
-  5 door (4 and 5 are built by the colony, never generated). Water: 0–255, the
+  `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil, 4 stone wall,
+  5 door, 6 timber wall, 7 earth wall (4 to 7 are built by the colony, never generated). Water: 0–255, the
   void (free) or pore fraction full; free water is never 0 in a cell that holds any. Cells
   past the world's edge read as air.
 - `tick`, `animals` (`ids`, `species`, `pos` (x, y, z metres, three each), `heading`,

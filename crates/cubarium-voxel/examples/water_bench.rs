@@ -244,8 +244,8 @@ fn main() {
             for _ in 0..300 {
                 tick(&mut w, threads, &mut scratch);
             }
-            std::fs::write(&steady_path, steady.save()).unwrap();
-            std::fs::write(&shower_path, w.save()).unwrap();
+            std::fs::write(&steady_path, cubarium_voxel::savefile::compress(&steady.save())).unwrap();
+            std::fs::write(&shower_path, cubarium_voxel::savefile::compress(&w.save())).unwrap();
             (steady, w)
         };
         let raining = shower.view().is_raining();

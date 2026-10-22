@@ -114,11 +114,11 @@ pub fn save_voxel_snapshot(dir: &Path, world: &World, layers: Option<(&Flora, &F
         let _ = write_whole(
             dir,
             &flora_file,
-            &cubarium_voxel_flora::snapshot::encode(flora),
-        ) && write_whole(dir, &fauna_file, &fauna.save());
+            &cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)),
+        ) && write_whole(dir, &fauna_file, &cubarium_voxel::savefile::compress(&fauna.save()));
     }
     let snap_file = dir.join(format!("world-{tick}.voxel"));
-    let landed = write_whole(dir, &snap_file, &world.save());
+    let landed = write_whole(dir, &snap_file, &cubarium_voxel::savefile::compress(&world.save()));
     if landed {
         eprintln!("cubarium voxel: saved snapshot {}", snap_file.display());
         prune_voxel_snapshots(dir, 5);
@@ -360,7 +360,16 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     }
     let (tick, world_file) = newest_world(dir)
         .ok_or_else(|| LoadError::Missing(format!("no world-N.voxel in {}", dir.display())))?;
-    let read = |p: &Path| std::fs::read(p).map_err(|e| LoadError::Damaged(format!("{}: {e}", p.display())));
+    // Normalize before inspecting entity schema tags; broken frames are damaged saves.
+    let read = |p: &Path| -> std::result::Result<Vec<u8>, LoadError> {
+        let bytes = std::fs::read(p).map_err(|e| LoadError::Damaged(format!("{}: {e}", p.display())))?;
+        match cubarium_voxel::savefile::decompress(&bytes)
+            .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", p.display())))?
+        {
+            std::borrow::Cow::Borrowed(_) => Ok(bytes),
+            std::borrow::Cow::Owned(expanded) => Ok(expanded),
+        }
+    };
     let bytes = read(&world_file)?;
     let world = match World::load(&bytes) {
         Ok(w) => w,

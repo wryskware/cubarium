@@ -2180,3 +2180,446 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     assert!(ds.windows(2).all(|p| p[1] >= p[0] - 1e-6), "its distance to the kicker never shrinks: {ds:?}");
     assert!(ds.last().unwrap() > &(ds[0] + 0.5), "it grows: {ds:?}");
 }
+
+// ------------------------------------------------------------------ SCENT-CARRION: the trail
+
+/// Steps the scent field `updates` times (0.5 s each) over the bodies as they stand.
+fn settle_scent(f: &mut Fauna, w: &World, flora: &Flora, updates: u32) {
+    for _ in 0..updates {
+        let mut field = std::mem::take(&mut f.scent);
+        field.update(&w.view(), &flora.view(), &f.animals(), &f.config);
+        f.scent = field;
+    }
+}
+
+/// Lays `organic` of carrion on the plain at `x_m` on the middle row, with a carcass record
+/// (`record`) or without (a smear under the record's cut-off, which no mouth takes).
+fn lay_carrion(flora: &mut Flora, x_m: f64, organic: f64, record: bool) -> Site {
+    let site = Site { x: (x_m / VOXEL_M) as u32, y: SURFACE_Y, z: (MID_Z / VOXEL_M) as u32 };
+    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: organic }));
+    if record {
+        assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic }));
+    }
+    site
+}
+
+/// A pack of two on the arena: hound `h` at x 8 facing east, hungry, its packmate far west
+/// (x 28 on the 32 m ring is 12 m behind it); a carcass of a hound's body `ahead_m` east of it,
+/// beyond its carcass scan, and the scent field settled (`settle` updates). The hound senses
+/// no body.
+fn trail_scene(ahead_m: f64, record: bool, settle: u32, configure: impl FnOnce(&mut FaunaConfig)) -> (World, Flora, Fauna, u64, Site) {
+    let w = arena(23);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    configure(&mut c);
+    let mut f = Fauna::new(c);
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    place(&mut f, h, 8.0, MID_Z, EAST);
+    place(&mut f, hs[1], 28.0, MID_Z, WEST);
+    let body = animal(&f, h).body;
+    let site = lay_carrion(&mut flora, 8.0 + ahead_m, body, record);
+    settle_scent(&mut f, &w, &flora, settle);
+    set_percept(&mut f, h, &[]);
+    (w, flora, f, h, site)
+}
+
+/// How far east of the hound the carcass in [`trail_scene`] lies: its scan and 5 m more.
+fn beyond_scan(c: &FaunaConfig) -> f64 {
+    c.hunt.carcass_scan_m + 5.0
+}
+
+/// The Veilhound follows carrion (it is an active hunter, eats carrion and smells); with the
+/// switch off no lineage does.
+#[test]
+fn the_veilhound_follows_carrion_and_the_switch_turns_every_lineage_off() {
+    let mut c = FaunaConfig::default();
+    assert!(crate::perception::follows_carrion(&c, CH));
+    assert!(crate::perception::patch_channels(&c, CH)[crate::ScentChannel::Carrion.index()]);
+    c.hunt.carrion_scent = false;
+    assert!(Founder::ALL.iter().all(|&g| !crate::perception::follows_carrion(&c, g)));
+}
+
+/// **A hungry hound smells a carcass beyond its scan and walks up the scent** (SCENT-CARRION):
+/// off a hunt, with nothing in its carcass scan, it reads the carrion gradient (east, toward
+/// the carcass) at its smell floor or above and walks there, feed off, labelled feeding; one
+/// trail sample is booked.
+#[test]
+fn a_hound_beyond_its_scan_walks_up_the_carrion_scent() {
+    let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let act = decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min && r.gx > 0.0, "fixture: it smells the carcass east of it: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 1, "{}", decision(&f, act, h));
+    assert!(act.forward > 0.0 && act.feed == 0.0 && act.turn.abs() < 0.5, "it walks east, feed off: {act:?}");
+    assert_eq!(held_of(&f, h).0, "feed");
+}
+
+/// **No scent, no detour**: the same scene with the carrion scent switch off, and with the
+/// switch on but no carrion scent laid (`scent.carrion_per_s` 0), takes no trail: no trail
+/// sample, and not labelled feeding.
+#[test]
+fn without_the_carrion_scent_the_hound_takes_no_trail() {
+    let ahead = beyond_scan(&FaunaConfig::default());
+    for (name, cfg) in [("switch off", (|c: &mut FaunaConfig| c.hunt.carrion_scent = false) as fn(&mut FaunaConfig)), ("nothing laid", |c: &mut FaunaConfig| c.scent.carrion_per_s = 0.0)] {
+        let (w, flora, mut f, h, _site) = trail_scene(ahead, true, 600, cfg);
+        let act = decide(&mut f, &w, &flora, h);
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "{name}: {}", decision(&f, act, h));
+        assert_ne!(held_of(&f, h).0, "feed", "{name}");
+    }
+}
+
+/// **The trail ends at the carcass and the hound eats there**: stepped as the world steps it,
+/// the hound reaches the carcass it smelled beyond its scan and eats carrion; the trail is booked
+/// as a find.
+#[test]
+fn a_hound_on_a_carrion_trail_reaches_the_carcass_and_eats() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let before = f.ledger.eaten_carrion_by_founder[CH.index()];
+    let max = (90.0 * f64::from(cubarium_voxel::TICK_HZ)) as u32;
+    let ate = fixture::step_until(&mut f, &w, &mut flora, max, |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > before);
+    let a = animal(&f, h);
+    let (cx, cz) = centre(site, VOXEL_M);
+    assert!(ate.is_some(), "it eats within 90 s: at ({:.2}, {:.2}), the carcass at ({cx:.2}, {cz:.2}); {}", a.pose.x, a.pose.z, decision(&f, Actions::REST, h));
+    assert!(f.ledger.carrion_trail_samples > 0 && f.ledger.carrion_trail_finds > 0, "by the trail: {} samples, {} finds", f.ledger.carrion_trail_samples, f.ledger.carrion_trail_finds);
+    assert!(dist((a.pose.x, a.pose.z), (cx, cz)) <= f.config.hunt.carcass_scan_m, "it ate at the carcass");
+}
+
+/// **A carcass it knows comes before one it smells** (the carcass rule's order): its kill a
+/// metre ahead (a carcass it knows, in its scan) and a bigger carcass beyond its scan whose
+/// scent it reads: it goes to its kill and takes no trail.
+#[test]
+fn a_hound_with_its_kill_in_reach_eats_there_not_up_a_farther_scent() {
+    let (w, mut flora, mut f, h, _far) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let kill = lay_carrion(&mut flora, 9.0, 0.25 * animal(&f, h).body, true);
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(kill); });
+    let act = decide(&mut f, &w, &flora, h);
+    assert_eq!(f.ledger.carrion_trail_samples, 0, "{}", decision(&f, act, h));
+    assert_eq!(held_of(&f, h).0, "feed");
+    assert_eq!(f.side().hounds[&h].carcass, Some(kill), "its kill stays the carcass it knows");
+}
+
+/// **A trail that finds nothing is given up** (`carrion_trail_give_up_s`): carrion with no
+/// carcass record (no mouth takes it) beyond its scan. Sample after sample it walks up the
+/// scent until the trail has run the give-up; then the trail ends, booked once, the place is
+/// remembered fruitless, and from there it takes the trail no more.
+#[test]
+fn a_carrion_trail_that_finds_no_carcass_is_given_up_and_not_taken_again() {
+    let (w, flora, mut f, h, _smear) = trail_scene(beyond_scan(&FaunaConfig::default()), false, 600, |_| {});
+    let period = f.config.manifest(CH).cadence_ticks();
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let bound = (give_up / (period as f64 * DT)).ceil() as usize + 3;
+    let start = f.tick;
+    let mut ended = None;
+    for _ in 0..bound {
+        f.tick += period;
+        set_percept(&mut f, h, &[]);
+        decide(&mut f, &w, &flora, h);
+        if f.ledger.carrion_trail_give_ups > 0 {
+            ended = Some(f.tick);
+            break;
+        }
+    }
+    let ended = ended.expect("given up within the bound");
+    let ran = (ended - start - period) as f64 * DT;
+    assert!(ran >= give_up && ran < give_up + 2.0 * period as f64 * DT, "it ran the give-up: {ran} s against {give_up} s");
+    let samples = f.ledger.carrion_trail_samples;
+    for _ in 0..3 {
+        f.tick += period;
+        set_percept(&mut f, h, &[]);
+        decide(&mut f, &w, &flora, h);
+    }
+    assert_eq!((f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups), (samples, 1), "no trail from the given-up place");
+}
+
+// ------------------------------------------------------------------ SCENT-CARRION: independent tests
+//
+// Written from the package's requirements (SCENT-CARRION-TESTS brief), not from the
+// implementation: whole-scene stepping where the claim is about where a hound goes and what it
+// eats; single samples where it is about which rule wins. Every knob a case leans on is read
+// from the config or set explicitly by the case.
+
+/// Matter in the closed scene, per stock, with what has left it booked back in: the plants'
+/// ground and the bodies, plus respiration (organic) and heat (energy), plus anything the
+/// fauna layer removed. Eating, spillage and dung only move matter inside this sum.
+fn closed_totals(f: &Fauna, flora: &Flora) -> [f64; 3] {
+    let v = f.view();
+    let l = v.ledger;
+    let flora = flora.view();
+    [
+        flora.organic() + v.organic() + l.respired_out + l.removed_organic_out,
+        flora.mineral() + v.mineral() + l.removed_mineral_out,
+        flora.energy() + v.energy() + l.heat_out + l.removed_energy_out,
+    ]
+}
+
+fn carrion_at(flora: &Flora, s: Site) -> f64 {
+    flora.view().ground_at(s).map_or(0.0, |g| g.carrion)
+}
+
+fn ticks_s(s: f64) -> u32 {
+    (s * f64::from(cubarium_voxel::TICK_HZ)).ceil() as u32
+}
+
+/// **A trail ends in a meal and the pack is called as at a kill, with every unit of matter
+/// accounted for**: the hound starts beyond its scan, walks the scent, eats at that carcass (the
+/// carrion the site lost is exactly what the Veilhounds' mouths took), howls the regroup howl
+/// from the carcass, and the scene's organic, mineral and energy close to rounding. Rejects a
+/// trail that stalls short of the scan, a feed that skips the carcass rule's howl, and a feed
+/// path that creates or loses matter.
+#[test]
+fn scent_trail_meal_is_eaten_at_the_carcass_with_the_howl_and_matter_conserved() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let (cx, cz) = centre(site, VOXEL_M);
+    let a0 = animal(&f, h);
+    assert!(dist((a0.pose.x, a0.pose.z), (cx, cz)) > f.config.hunt.carcass_scan_m, "fixture: beyond its scan");
+    let t0 = closed_totals(&f, &flora);
+    let c0 = carrion_at(&flora, site);
+    let mut howled_at_carcass = false;
+    let scan = f.config.hunt.carcass_scan_m;
+    let max = ticks_s(90.0);
+    let ate = fixture::step_until(&mut f, &w, &mut flora, max, |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0);
+    assert!(ate.is_some(), "it eats within 90 s: {}", decision(&f, Actions::REST, h));
+    assert!(f.ledger.carrion_trail_samples > 0, "it got there by the trail");
+    // The howl: the carcass it now knows calls the pack, as at a kill.
+    fixture::step_until(&mut f, &w, &mut flora, ticks_s(10.0), |fa| {
+        let a = animal(fa, h);
+        howled_at_carcass |= dist((a.pose.x, a.pose.z), (cx, cz)) <= scan && fa.calls.iter().any(|c| c.caller == h && usize::from(c.kind) == REGROUP_HOWL);
+        howled_at_carcass
+    });
+    assert!(howled_at_carcass, "it howls the regroup howl at the carcass: {}", decision(&f, Actions::REST, h));
+    let taken = c0 - carrion_at(&flora, site);
+    let eaten = f.ledger.eaten_carrion_by_founder[CH.index()];
+    assert!(taken > 0.0 && (taken - eaten).abs() <= 1e-9 * c0, "the site lost what the mouths took: {taken} vs {eaten}");
+    let t1 = closed_totals(&f, &flora);
+    for (k, what) in ["organic", "mineral", "energy"].iter().enumerate() {
+        assert!((t1[k] - t0[k]).abs() <= 1e-9 * t0[k].abs().max(1.0), "{what}: {} -> {}", t0[k], t1[k]);
+    }
+    fixture::assert_closes(&f, "after the trail and the meal");
+}
+
+/// **Round a wall the way the scent goes round**: a rock wall stands across the line between
+/// the hound and a carcass beyond its scan, open only at the far end of the arena's depth. The
+/// scent comes round through the gap, so the gradient the hound reads points toward the gap
+/// side (+z), and it walks round and eats. Rejects a trail that heads straight at the carcass
+/// (it would press into the wall until the give-up) and a gradient that leaks through rock.
+#[test]
+fn a_hound_walks_round_a_wall_the_way_the_carrion_scent_comes_round() {
+    let mut w = arena(31);
+    // Columns 48–49 (x 12–12.5 m), rows 0–47 (z 0–12 m): the gap is z 12–16 m.
+    wall(&mut w, (48, 49), (0, 47), 8);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    place(&mut f, h, 8.0, MID_Z, EAST);
+    place(&mut f, hs[1], 28.0, MID_Z, WEST);
+    let site = lay_carrion(&mut flora, 16.0, animal(&f, h).body, true);
+    assert!(8.0 > f.config.hunt.carcass_scan_m, "fixture: the carcass is beyond the scan");
+    settle_scent(&mut f, &w, &flora, 600);
+    set_percept(&mut f, h, &[]);
+    decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: it smells the carcass round the wall: {r:?}");
+    assert!(r.gz > 0.0, "the scent comes from the gap side: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 1);
+    let mut max_z: f64 = 0.0;
+    let ate = fixture::step_until(&mut f, &w, &mut flora, ticks_s(90.0), |fa| {
+        max_z = max_z.max(animal(fa, h).pose.z);
+        fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0
+    });
+    let a = animal(&f, h);
+    let (cx, cz) = centre(site, VOXEL_M);
+    assert!(ate.is_some(), "it eats within 90 s: at ({:.2}, {:.2}), max z {max_z:.2}, the carcass at ({cx:.2}, {cz:.2}); {}", a.pose.x, a.pose.z, decision(&f, Actions::REST, h));
+    assert!(max_z > 12.0, "it went round by the gap: max z {max_z:.2}");
+    assert_eq!(f.ledger.carrion_trail_give_ups, 0, "found, not given up");
+}
+
+/// **Two carcasses: the nearer scent wins**: equal carcasses beyond the scan, one east nearer,
+/// one west farther (the ring's wrap included, the east one is nearer both ways round). The
+/// hound eats at the nearer; the farther is untouched. Rejects a trail that reads the gradient's
+/// sign wrong (it would walk west) or that settles between two sources.
+#[test]
+fn of_two_carcasses_smelled_the_hound_eats_at_the_nearer() {
+    let w = arena(37);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    let scan = f.config.hunt.carcass_scan_m;
+    let (near_m, far_m) = (scan + 5.0, scan + 8.0);
+    assert!(near_m + far_m < RING - far_m, "fixture: the near one is nearer round the ring too");
+    place(&mut f, h, 8.0, MID_Z, 0.0);
+    // The packmate beside the hound, a little behind it, so it is nearer the east carcass too.
+    place(&mut f, hs[1], 9.0, MID_Z + 3.0, 0.0);
+    let body = animal(&f, h).body;
+    let near = lay_carrion(&mut flora, 8.0 + near_m, body, true);
+    let far = lay_carrion(&mut flora, (8.0 - far_m).rem_euclid(RING), body, true);
+    let far0 = carrion_at(&flora, far);
+    let near0 = carrion_at(&flora, near);
+    settle_scent(&mut f, &w, &flora, 600);
+    set_percept(&mut f, h, &[]);
+    let ate = fixture::step_until(&mut f, &w, &mut flora, ticks_s(90.0), |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0);
+    assert!(ate.is_some(), "it eats within 90 s: {}", decision(&f, Actions::REST, h));
+    assert!(carrion_at(&flora, near) < near0, "the nearer carcass was eaten");
+    assert_eq!(carrion_at(&flora, far), far0, "the farther carcass is untouched");
+}
+
+/// **A smelled carcass comes before a new hunt**: with a lone calf it could hunt in its senses
+/// and a carcass smelled beyond its scan, a hungry hound with no hunt in hand takes the trail and
+/// starts no hunt. The same scene with the switch off shows the calf is one it would hunt.
+#[test]
+fn a_smelled_carcass_comes_before_starting_a_hunt() {
+    for scent_on in [true, false] {
+        let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |c| c.hunt.carrion_scent = scent_on);
+        let calf = strider(&mut f, &w, true, 11.0, MID_Z - 3.0, EAST);
+        sees(&mut f, h, &[(calf, class::PREY)]);
+        let act = decide(&mut f, &w, &flora, h);
+        let m = f.side().hounds.get(&h).copied().unwrap_or_default();
+        if scent_on {
+            assert_eq!(f.ledger.carrion_trail_samples, 1, "{}", decision(&f, act, h));
+            assert_eq!(m.target, None, "no hunt started");
+            assert_eq!((f.ledger.hound_tests, f.ledger.pack_chases), (0, 0));
+            assert_eq!(held_of(&f, h).0, "feed");
+        } else {
+            assert_eq!(m.target, Some(calf), "control: the calf is a hunt it takes: {}", decision(&f, act, h));
+        }
+    }
+}
+
+/// **A hunt in hand is never dropped for a smell**: a hound committed to a lone calf, and one
+/// testing a family (a hunt in hand not yet committed), each started before any carrion scent
+/// reached it; the scent then settles round them. Next sample each keeps its quarry and takes no
+/// trail.
+#[test]
+fn a_hunt_in_hand_is_kept_when_a_carrion_scent_arrives() {
+    for committed in [true, false] {
+        let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 0, |_| {});
+        let quarry: Vec<u64> = if committed {
+            vec![strider(&mut f, &w, true, 11.0, MID_Z - 3.0, EAST)]
+        } else {
+            tactics_mut(&mut f).test_floor = f64::MIN;
+            vec![
+                strider(&mut f, &w, false, 12.0, MID_Z - 4.5, EAST),
+                strider(&mut f, &w, true, 12.5, MID_Z - 3.0, EAST),
+                strider(&mut f, &w, false, 12.0, MID_Z - 1.5, EAST),
+            ]
+        };
+        let all: Vec<(u64, u8)> = quarry.iter().map(|&id| (id, class::PREY)).collect();
+        sees(&mut f, h, &all);
+        decide(&mut f, &w, &flora, h);
+        let m = f.side().hounds[&h];
+        assert!(m.target.is_some_and(|t| quarry.contains(&t)) && m.committed == committed, "fixture ({committed}): a hunt in hand: {m:?}");
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "fixture: no scent yet");
+        settle_scent(&mut f, &w, &flora, 600);
+        f.tick += 1;
+        sees(&mut f, h, &all);
+        let act = decide(&mut f, &w, &flora, h);
+        let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+        assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: now it smells the carcass: {r:?}");
+        let m2 = f.side().hounds[&h];
+        assert!(m2.target.is_some_and(|t| quarry.contains(&t)), "({committed}) the hunt is kept: {}", decision(&f, act, h));
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "({committed}) no trail: {}", decision(&f, act, h));
+        assert_ne!(held_of(&f, h).0, "feed");
+    }
+}
+
+/// **A sated hound takes no trail**: the same smelled carcass, the hound not hungry (not eating,
+/// not in an emergency): it rests, it does not walk the scent.
+#[test]
+fn a_sated_hound_smelling_carrion_takes_no_trail() {
+    let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    animal_mut(&mut f, h).eating = false;
+    assert!(!animal(&f, h).emergency, "fixture: no emergency");
+    let act = decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: it smells the carcass: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 0, "{}", decision(&f, act, h));
+    assert_ne!(held_of(&f, h).0, "feed");
+}
+
+/// Steps `secs`, returning the tick of every controller sample on which the trail-sample count
+/// grew, and the tick of each give-up.
+fn trail_log(f: &mut Fauna, w: &World, flora: &mut Flora, secs: f64) -> (Vec<u64>, Vec<u64>) {
+    let (mut samples, mut give_ups) = (Vec::new(), Vec::new());
+    let (mut s0, mut g0) = (f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups);
+    for _ in 0..ticks_s(secs) {
+        f.step_with(w, flora, 1);
+        if f.ledger.carrion_trail_samples > s0 {
+            samples.push(f.tick);
+        }
+        if f.ledger.carrion_trail_give_ups > g0 {
+            give_ups.push(f.tick);
+        }
+        (s0, g0) = (f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups);
+    }
+    (samples, give_ups)
+}
+
+/// The trail knobs for the give-up cases, set by the case: a 20 s give-up and a fruitless
+/// memory far past the case's length.
+fn give_up_knobs(c: &mut FaunaConfig) {
+    c.hunt.carrion_trail_give_up_s = 20.0;
+    c.hunt.fruitless_memory_s = 3600.0;
+}
+
+/// **A smear is never eaten, and the trail to it is given up without a loop**: carrion with no
+/// carcass record (under the cut-off) laid beyond the scan, stepped as the world steps: the hound
+/// walks up its scent, eats none of it, gives the trail up once after `carrion_trail_give_up_s`
+/// of trail, and over the next stretch walks no trail again (the place is shunned, it does not
+/// wander out and back up the same scent). Rejects a trail with no give-up (it circles the smear
+/// for ever) and a shun so local that it walks straight back.
+#[test]
+fn a_trail_to_a_smear_is_given_up_once_and_not_walked_again() {
+    let (w, mut flora, mut f, h, smear) = trail_scene(beyond_scan(&FaunaConfig::default()), false, 600, give_up_knobs);
+    let mate = index_id(&f, h, 1);
+    animal_mut(&mut f, mate).eating = false;
+    let c0 = carrion_at(&flora, smear);
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 45.0);
+    let first = *samples.first().expect("it walks the smear's scent");
+    let given = *give_ups.first().unwrap_or_else(|| panic!("given up: {} samples, last at {:?}; {}", samples.len(), samples.last(), decision(&f, Actions::REST, h)));
+    let ran = (given - first) as f64 * DT;
+    let period = f.config.manifest(CH).cadence_ticks() as f64 * DT;
+    assert!(ran >= give_up - period && ran <= give_up + 3.0 * period, "given up after the give-up: {ran} s, knob {give_up} s");
+    assert_eq!(give_ups.len(), 1, "given up once: {give_ups:?}");
+    let after: Vec<u64> = samples.iter().copied().filter(|&t| t > given).collect();
+    assert!(after.is_empty(), "no trail after the give-up (a loop): {} samples after tick {given}, first {:?}", after.len(), after.first());
+    assert_eq!(carrion_at(&flora, smear), c0, "the smear is never eaten");
+    assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
+}
+
+/// **A carcass eaten by another before the hound arrives**: the hound is on the trail when
+/// most of the carcass is taken from under it (down past the record's cut-off, the record gone,
+/// a remnant left). It does not eat the remnant, its trail ends (given up or the scent lost)
+/// within the give-up, and it takes no trail again.
+#[test]
+fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, give_up_knobs);
+    let mate = index_id(&f, h, 1);
+    animal_mut(&mut f, mate).eating = false;
+    let (early, _) = trail_log(&mut f, &w, &mut flora, 3.0);
+    assert!(!early.is_empty(), "fixture: on the trail");
+    let organic = flora.view().ground_at(site).and_then(|g| g.carcass).expect("the record").organic;
+    let gone = flora.config().carcass_gone_fraction;
+    let c = carrion_at(&flora, site);
+    flora.take_carrion(site, c - 0.5 * gone * organic).expect("taken by another");
+    assert!(flora.view().ground_at(site).is_some_and(|g| g.carcass.is_none() && g.carrion > 0.0), "fixture: the record gone, a remnant left");
+    let rem = carrion_at(&flora, site);
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 40.0);
+    let end = f.tick;
+    let start = early[0];
+    let limit = start + u64::from(ticks_s(give_up + 3.0 * f.config.manifest(CH).controller_period_s));
+    assert!(samples.iter().all(|&t| t <= limit), "the trail ends within the give-up: last sample {:?}, limit {limit}, end {end}", samples.last());
+    assert!(give_ups.len() <= 1, "at most one give-up: {give_ups:?}");
+    assert_eq!(carrion_at(&flora, site), rem, "the remnant is not eaten");
+    assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
+}
+
+/// The id of hound `h`'s packmate number `k` (in id order, `h` excluded).
+fn index_id(f: &Fauna, h: u64, k: usize) -> u64 {
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && a.pack.is_some()).map(|a| a.id).collect();
+    ids.sort_unstable();
+    ids[k - 1]
+}

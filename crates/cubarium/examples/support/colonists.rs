@@ -170,6 +170,12 @@ impl Colonists {
         Some(Colonists { spec, out, out_path, placed: false, tallies: Vec::new(), deaths: Vec::new(), eaten0: [0.0; Food::COUNT] })
     }
 
+    /// Arrive at `minute` instead of the spec's `at_min` (QUICK-CKPT: a quick's colonists
+    /// arrive at the first dawn at or after it, `cubarium_voxel_sim::grown::first_dawn_min`).
+    pub fn arrive_at(&mut self, minute: u64) {
+        self.spec.at_min = minute;
+    }
+
     /// A resumed or loaded run past the placement: follow the colonists standing (their
     /// tallies start now).
     pub fn adopt(&mut self, sim: &Sim, minute: u64) {

@@ -21,6 +21,23 @@ unused at cfg 1 — raise cfg only if you actually want one), size in multiples 
 | `qwen21-ref-sheet.json` | reference-anchored sheets (turnaround, action, growth) | same models as `qwen21-official-t2i.json` | Official 2.1 graph with references: `TextEncodeQwenImage21` (node 470) takes images on its autogrow input, API names `images.image_1` … `images.image_16`, plus `vae` from node 472; `resolution` (1024) is the reference resize. LoadImage nodes 480, 481 hold refs 1–2; `comfy_run.py --ref a.png --ref b.png` uploads and rewires them (any count; none = no refs). Latent 2048×832 on node 473, 40 steps, cfg 1, euler/simple, seed on 475. Prompt refers to "image 1", "image 2". |
 | `qwen-edit-2509-ref.json` | edits, poses, angles, parts | UNET `qwen_image_edit_2509_fp8_e4m3fn` + LoRA `Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16` (strength 1.0), CLIP `qwen_2.5_vl_7b_fp8_scaled`, VAE `qwen_image_vae` | 4 steps, cfg 1, euler/simple. Node 5 is `LoadImage`: upload the reference first (`curl -F image=@ref.png -F overwrite=true http://127.0.0.1:8188/upload/image`) and pass its name with `--set 5.inputs.image=<name>`. Node 6 is the edit instruction, node 7 the negative. Superseded for reference-guided generation by `qwen21-ref-sheet.json` (Qwen 2.1 takes references natively). |
 
+## FLUX 3 Klein (added 2026-10-22, plumbing only; not the sprite default)
+
+BFL's FLUX 3 Image Klein (5.6B-class, FLUX Kommunity License; needs ComfyUI >= 0.41, here 0.42.1).
+Weights are the BFL "comfy" repo files, int8 ConvRot builds in `/home/wrysk/ComfyUI-Shared/models/`
+(`diffusion_models/flux3-image-klein-int8-convrot.safetensors` distilled, `.../flux3-image-klein-base-int8-convrot.safetensors` base,
+`text_encoders/qwen3vl_4b_int8_convrot.safetensors`, `vae/flux3-klein-vae.safetensors` = the repo's `vae/flux2-vae.safetensors`,
+renamed because the older FLUX.2 VAE of that name differs). All four match the repo's sha256 (checked 2026-10-22). Graph: UNETLoader, CLIPLoader type `flux3`,
+`ModelSamplingFlux` (shift 2.77259 = ln 16), `EmptyFlux2LatentImage`, KSampler euler/simple. No prompt upsampler (prompt goes in node 4 verbatim).
+
+| file | role | defaults |
+| --- | --- | --- |
+| `flux3-klein-distilled-t2i.json` | fast t2i | 16 steps, cfg 1 (fixed; distilled ignores more), 1024x1024. Prompt node 4 `text`, seed node 8, size nodes 6 + 7 (`width`/`height` on both). RTX 5090: 2.0 s per image warm, 18 s with a cold model load. |
+| `flux3-klein-base-t2i.json` | full model | 50 steps, cfg 4, otherwise the same. RTX 5090: 12 s per image including model load. |
+
+    python3 art/gen/tools/comfy_run.py art/gen/workflows/flux3-klein-distilled-t2i.json --out DIR/0001.png \
+        --set 4.inputs.text=@prompt.txt --set 8.inputs.seed=201
+
 ## Transparent sprites
 
 Wrap the subject exactly as Wrysk specified:

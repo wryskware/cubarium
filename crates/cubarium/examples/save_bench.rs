@@ -1,13 +1,14 @@
-//! **SAVE-FORMAT's bench**: how big a save is and how long it takes to write and read, per
+//! **SAVE-ZSTD's bench**: how big a save is and how long it takes to write and read, per
 //! layer, on a founded and briefly stepped world. CPU only, no windows.
 //!
 //! `save_bench config=config/desktop/terrarium-wide.toml [width= height= depth=] seed=1
 //! threads=8 minutes=1 reps=5 [colonists=N] [out=DIR]`
 //!
 //! Prints, per layer (`world`, `flora`, `fauna`) and for the whole save (`all`):
-//! - `SIZE layer=… raw=BYTES zstd3=BYTES` (`zstd -3` of the raw bytes, for information: saves
-//!   are written uncompressed);
-//! - `TIME layer=… op=encode|decode reps=R min_ms=… median_ms=…`, each rep timed alone.
+//! - `SIZE layer=… raw=BYTES disk=BYTES`, the actual compressed file size;
+//! - `TIME layer=… op=encode|decode reps=R min_ms=… median_ms=…`, including compression
+//!   or decompression, each rep timed alone. With `out=DIR`, whole-save `save|load`
+//!   timings include file I/O as well.
 //!
 //! `colonists=N` places up to N colonists with the god tool ([`Sim::spawn_colonist`]) on dry
 //! faces spread over the map before stepping, so the colony layer's save extension holds state.
@@ -15,30 +16,13 @@
 //! Run through labd and `scripts/run-study.py`.
 use anyhow::{Context, Result, bail};
 use cubarium::voxel::{load_config, params_of};
-use cubarium_voxel::World;
+use cubarium_voxel::{World, savefile};
 use cubarium_voxel_fauna::Senses;
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::found::{LayerConfig, Seeds, found};
 use cubarium_voxel_sim::{Sim, SimConfig};
-use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
-
-/// `zstd -3` of `bytes`, by the system's zstd (information only).
-fn zstd3(bytes: &[u8]) -> Option<usize> {
-    let mut child = std::process::Command::new("zstd")
-        .args(["-3", "-c", "-q"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let data = bytes.to_vec();
-    let writer = std::thread::spawn(move || stdin.write_all(&data));
-    let out = child.wait_with_output().ok()?;
-    writer.join().ok()?.ok()?;
-    out.status.success().then_some(out.stdout.len())
-}
 
 /// Each of `reps` runs of `f` timed alone, ms: `(min, median)`.
 fn timed<T>(reps: usize, mut f: impl FnMut() -> T) -> (f64, f64, T) {
@@ -133,21 +117,21 @@ fn main() -> Result<()> {
     );
 
     let (world, flora, fauna) = (sim.world(), sim.flora(), sim.fauna());
-    let (we_min, we_med, wb) = timed(reps, || world.save());
-    let (fe_min, fe_med, fb) = timed(reps, || cubarium_voxel_flora::snapshot::encode(flora));
-    let (ae_min, ae_med, ab) = timed(reps, || fauna.save());
+    let (we_min, we_med, wb) = timed(reps, || savefile::compress(&world.save()));
+    let (fe_min, fe_med, fb) = timed(reps, || savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)));
+    let (ae_min, ae_med, ab) = timed(reps, || savefile::compress(&fauna.save()));
     let (wd_min, wd_med, w2) = timed(reps, || World::load(&wb).expect("the world reads back"));
     let (fd_min, fd_med, _) =
         timed(reps, || cubarium_voxel_flora::snapshot::decode_in_world(&fb, &w2).expect("the plants read back"));
     let (ad_min, ad_med, _) = timed(reps, || cubarium_voxel_sim::saved::decode_fauna(&ab).expect("the animals read back"));
     let mut total = (0usize, 0usize);
     for (layer, bytes) in [("world", &wb), ("flora", &fb), ("fauna", &ab)] {
-        let z = zstd3(bytes).unwrap_or(0);
-        total.0 += bytes.len();
-        total.1 += z;
-        println!("SIZE layer={layer} raw={} zstd3={z}", bytes.len());
+        let raw = savefile::decompress(bytes)?.len();
+        total.0 += raw;
+        total.1 += bytes.len();
+        println!("SIZE layer={layer} raw={raw} disk={}", bytes.len());
     }
-    println!("SIZE layer=all raw={} zstd3={}", total.0, total.1);
+    println!("SIZE layer=all raw={} disk={} level={}", total.0, total.1, savefile::LEVEL);
     for (layer, op, min, med) in [
         ("world", "encode", we_min, we_med),
         ("flora", "encode", fe_min, fe_med),
@@ -163,9 +147,19 @@ fn main() -> Result<()> {
     if let Some(dir) = get("out=") {
         let dir = Path::new(dir);
         std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
-        for (name, bytes) in [("world.bin", &wb), ("flora.bin", &fb), ("fauna.bin", &ab)] {
-            std::fs::write(dir.join(name), bytes).with_context(|| dir.join(name).display().to_string())?;
-        }
+        let (min, med, ()) = timed(reps, || {
+            for (name, bytes) in [
+                ("world.bin", savefile::compress(&world.save())),
+                ("flora.bin", savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora))),
+                ("fauna.bin", savefile::compress(&fauna.save())),
+            ] {
+                std::fs::write(dir.join(name), bytes).expect("writing benchmark layer");
+            }
+        });
+        println!("TIME layer=all op=save reps={reps} min_ms={min:.2} median_ms={med:.2}");
+        let (min, med, loaded) = timed(reps, || cubarium_voxel_sim::saved::load(dir, &[]));
+        loaded.map_err(anyhow::Error::msg)?;
+        println!("TIME layer=all op=load reps={reps} min_ms={min:.2} median_ms={med:.2}");
     }
     Ok(())
 }
