@@ -213,7 +213,7 @@ fn reopen(cx: &mut CommitCx<'_>, bi: usize) {
         }
     }
     if !any {
-        let normal = cx.knobs().orders.normal;
+        let normal = cx.knobs().orders.normal_dots();
         for _ in 0..cx.knobs().dig.crews.max(1) {
             let d = cx.state.ids.take();
             cx.state.designations.push(Designation::new(
