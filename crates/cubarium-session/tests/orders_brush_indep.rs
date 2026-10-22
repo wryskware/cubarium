@@ -375,7 +375,6 @@ fn guide_name(id: &str) -> String {
 /// the guide's title (e.g. "Veilhound"), not the sim's code id, which for the pack predator is
 /// a retired name that must never reach the screen.
 #[test]
-#[ignore = "ORDERS-BRUSH-TESTS: fails today, jobs_at species returns the sim code id; see the report"]
 fn jobs_at_species_is_the_field_guides_display_name() {
     let mut hound = 0;
     let session = session_with(FloraConfig::default(), |world, flora, fauna| {

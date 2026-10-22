@@ -2107,6 +2107,11 @@ fn colony_paint(
     Ok(orders)
 }
 
+/// A species as `jobs_at` shows it: the field guide's name, or the id when the guide lacks it.
+fn shown_species(id: &str) -> String {
+    crate::guide::display_name(id).unwrap_or(id).to_string()
+}
+
 fn colony_jobs_at(
     sim: &mut Sim,
     cell: [i64; 3],
@@ -2121,7 +2126,7 @@ fn colony_jobs_at(
     if let Some(id) = animal {
         if let Some(a) = colony::jobs::hunt::target(sim.fauna(), id) {
             reply.target = T::Animal;
-            reply.species = a.founder.map(|f| f.name().into());
+            reply.species = a.founder.map(|f| shown_species(f.name()));
             if colony_hunt_target(sim.fauna(), id).is_some() {
                 reply.jobs.push(J::Hunt);
             }
@@ -2136,7 +2141,7 @@ fn colony_jobs_at(
     if let Some(st) = sim.flora().view().stand_at(site) {
         let stand = (st.id, st.site);
         reply.target = T::Stand;
-        reply.species = Some(st.species.name().into());
+        reply.species = Some(shown_species(st.species.name()));
         if !sim
             .with_layers_mut(|world, flora, fauna| {
                 colony::jobs::fell::available(world, flora, fauna, &[stand])
@@ -2156,7 +2161,7 @@ fn colony_jobs_at(
         .any(|f| f.face.x == x && f.face.y == y && f.face.z == z)
     {
         reply.target = T::Vine;
-        reply.species = Some(crate::guide::LATTICEVINE.into());
+        reply.species = Some(shown_species(crate::guide::LATTICEVINE));
         if colony::jobs::gather::available(sim.flora(), site) {
             reply.jobs.push(J::Gather);
         }

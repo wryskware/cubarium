@@ -35,6 +35,31 @@ use serde_json::{Value, json};
 /// vine cover layer).
 pub const LATTICEVINE: &str = "latticevine";
 
+/// The app's field guide (`game/data/field_guide.md`): each species is a `## Name` heading
+/// followed by its `id:` line. The one place a code id becomes the name a player reads.
+const FIELD_GUIDE: &str = include_str!("../../../game/data/field_guide.md");
+
+/// **The name the field guide shows for species `id`** (a [`Founder::name`] or plant species
+/// id), so a reply meant for the screen never carries a code id. `None` for an id the guide
+/// doesn't list.
+pub fn display_name(id: &str) -> Option<&'static str> {
+    static NAMES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut name = None;
+        for line in FIELD_GUIDE.lines() {
+            if let Some(n) = line.strip_prefix("## ") {
+                name = Some(n.trim());
+            } else if let (Some(n), Some(i)) = (name, line.strip_prefix("id:")) {
+                out.push((i.trim(), n));
+                name = None;
+            }
+        }
+        out
+    });
+    names.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+}
+
 /// The plants a food class comes off, by name: a stand's tissue by its income rule
 /// ([`Food::of_stand`]), nectar and fruit from the species (and the vine) that make them.
 pub fn sources(flora: &FloraConfig, food: Food) -> Vec<&'static str> {
