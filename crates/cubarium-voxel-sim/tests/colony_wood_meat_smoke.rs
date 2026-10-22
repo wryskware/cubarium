@@ -95,7 +95,7 @@ fn a_hunted_grazer_is_struck_down_butchered_and_stored() {
     wm.strike.power = 1e3;
     wm.strike.windup_s = 0.1;
     wm.strike.recovery_s = 0.2;
-    wm.butcher_s = 0.2;
+    wm.meat_s_per_org = 0.2 / 4.0;
     // A load of a thousand bodies: more than a carcass, less than the store (the hunt gate).
     config.settlement.gather.carry_body_fraction = 1e3;
     let mut sim = sim_of(flat_world(32, 12), config);

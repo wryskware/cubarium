@@ -289,8 +289,17 @@ impl ColonyParam<'_, '_> {
                             }
                         }
                         Out::PickUp(item) => {
+                            let at = state.items.get(item).map(|i| i.at);
                             if crate::pick_up(state, &mut carry, item, seat.id) {
                                 pass.taken += 1;
+                                // FOOD-STAPLE-3: a haul fills its hands from the lots lying there.
+                                if job.kind == jobs::JobKind::Haul
+                                    && let Some(at) = at
+                                    && let Some(body) = lane.body(seat.id).map(|a| a.body)
+                                {
+                                    let room = state.reservations.0.get(&seat.id).map_or(0.0, |r| r.room);
+                                    crate::pick_up_more(state, &mut carry, at, knobs.carry_load(body).min(room));
+                                }
                             }
                         }
                         Out::Request(r) => {

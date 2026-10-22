@@ -284,7 +284,7 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     let mut config = FaunaConfig::default();
     config.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey[Founder::Colonist.index()] = false;
     let wm = &mut config.settlement.wood_meat;
-    wm.butcher_s = 3.0;
+    wm.meat_s_per_org = 3.0 / 4.0;
     let mut sim = sim_with(flat_world(32, 12), flora, config, 1);
     let grazer = place(&mut sim, Founder::Browser, 12, 6, 1.0);
     let site = body(&sim, grazer).unwrap().site;

@@ -10,7 +10,7 @@
 //! The job's machine:
 //! 1. **`Travel`** to the site along the route (hands holding something else are emptied first:
 //!    a `SetDown` where it stands);
-//! 2. **`Work`** there for `wood_meat.butcher_s`, then a `Butcher` op;
+//! 2. **`Work`** there `wood_meat.meat_s_per_org` per unit of the cut, then a `Butcher` op;
 //! 3. **`Await`** its receipt: a cut in hand goes on to `Deliver`; nothing cut (the pool spent,
 //!    the site gone) ends the job;
 //! 4. **`Deliver`** to the nearest store with room for the load (none: it sets the load down
@@ -219,7 +219,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             out.push(Out::Hold(Actions::REST));
             let mut next = job;
             next.progress += 1.0 / f64::from(TICK_HZ);
-            if next.progress + 1e-9 >= knobs.wood_meat.butcher_s {
+            if next.progress + 1e-9 >= cut_work_s(f, me, body, site) {
                 next = next.at(Phase::Await, f.tick);
                 next.count = CUTTING;
                 next.progress = 0.0;
@@ -352,6 +352,16 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     Outcome::Committed(Amounts { taken, stock: Some(owner.id()), ..Amounts::default() })
 }
 
+/// **FOOD-STAPLE-3: the work before a cut**, seconds: `wood_meat.meat_s_per_org` per organic
+/// unit of the cut `commit_butcher` will take — one carried load less the meat in hand, or what
+/// the pool on `site` still holds.
+pub(crate) fn cut_work_s(f: &Frozen<'_>, me: &Seat, body: &Animal, site: Site) -> f64 {
+    let held = me.carry.load.as_ref().filter(|h| h.stock.key() == LotKey::Bio(BioFood::Meat)).map_or(0.0, |h| h.stock.qty());
+    let pool = f.flora.view().ground_at(site).map_or(0.0, |g| g.carrion);
+    let cut = (f.knobs.carry_load(body.body) - held).min(pool).max(0.0);
+    f.knobs.wood_meat.meat_s_per_org.max(0.0) * cut
+}
+
 /// The carrion pool on `site`, organic units.
 fn carrion(cx: &CommitCx<'_>, site: Site) -> f64 {
     cx.flora.view().ground_at(site).map_or(0.0, |g| g.carrion)
@@ -392,7 +402,7 @@ pub(crate) fn scavenge_due(knobs: &SettlementConfig, state: &ColonyState, tick: 
 /// butcher designations on spent pools are closed (`TargetGone`: the pool decayed or was eaten),
 /// then each carcass pool near a store on its ground with no butcher designation open or
 /// claimed, whose one cut pays (`min(pool, carry_load)` of the grown colonist's body, for the walk there and back from its
-/// nearest such store and `butcher_s` of work), gets one. Reads the plants as the boundary finds
+/// nearest such store and the cut's paced work), gets one. Reads the plants as the boundary finds
 /// them (wildlife has not eaten this tick yet; the cut at Commit takes what is left).
 ///
 /// `founder` is the colony's people's lineage (the colonists', the boundary's first seat's): its
@@ -454,7 +464,8 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
         let Some(d) = stores.iter().filter(|(_, c)| *c == comp).map(|(p, _)| dist(*p, at)).filter(|d| *d <= wm.scavenge_radius_m).min_by(f64::total_cmp) else {
             continue;
         };
-        if carrier.pays(BioFood::Meat, g.carrion.min(f.knobs.carry_load(carrier.body)), 2.0 * d, wm.butcher_s, f.knobs.trip_margin) {
+        let cut = g.carrion.min(f.knobs.carry_load(carrier.body));
+        if carrier.pays(BioFood::Meat, cut, 2.0 * d, wm.meat_s_per_org.max(0.0) * cut, f.knobs.trip_margin) {
             new.push(g.site);
         }
     }

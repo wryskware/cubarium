@@ -265,6 +265,50 @@ pub(crate) fn pick_up(state: &mut ColonyState, carry: &mut Carry, item: StockId,
     true
 }
 
+/// Whether a loose item is a wood lot (FOOD-STAPLE-3: a haul fills its hands from such lots).
+fn wood_lot(i: &LooseItem) -> bool {
+    i.stock.stock.key() == crate::stock::LotKey::Bio(crate::stock::BioFood::Wood)
+}
+
+/// **FOOD-STAPLE-3: a wood haul's bundle**, organic units: `item` and, while the sum stays within
+/// `cap`, whole unclaimed wood lots lying where it lies (a felled stand's stump lots, in id
+/// order). `item`'s own quantity alone when it is not wood.
+pub(crate) fn haul_bundle(state: &ColonyState, item: &LooseItem, cap: f64) -> f64 {
+    let mut total = item.stock.stock.qty();
+    if !wood_lot(item) {
+        return total;
+    }
+    for i in state.items.0.iter().filter(|i| i.stock.id != item.stock.id && i.at == item.at && wood_lot(i)) {
+        if state.claims.holder(Target::Item(i.stock.id)).is_none() && total + i.stock.stock.qty() <= cap + 1e-12 {
+            total += i.stock.stock.qty();
+        }
+    }
+    total
+}
+
+/// **FOOD-STAPLE-3: fill the hands from the stump.** After a haul picks up its wood lot at `at`,
+/// it takes the other unclaimed wood lots lying there whole, in id order, while its load stays
+/// within `cap` (its carried load and the store room it reserved). Each lot moves whole into the
+/// carry (parcels merge exactly). Returns how many it took.
+pub(crate) fn pick_up_more(state: &mut ColonyState, carry: &mut Carry, at: [f64; 3], cap: f64) -> u32 {
+    let Some(held) = carry.load.as_mut() else { return 0 };
+    if held.stock.key() != crate::stock::LotKey::Bio(crate::stock::BioFood::Wood) {
+        return 0;
+    }
+    let ids: Vec<StockId> = state.items.0.iter().filter(|i| i.at == at && wood_lot(i) && state.claims.holder(Target::Item(i.stock.id)).is_none()).map(|i| i.stock.id).collect();
+    let mut n = 0;
+    for id in ids {
+        let q = state.items.get(id).map_or(f64::INFINITY, |i| i.stock.stock.qty());
+        if held.stock.qty() + q > cap + 1e-12 {
+            continue;
+        }
+        let loose = state.items.take(id).expect("listed");
+        held.stock.merge(loose.stock.stock).expect("one key");
+        n += 1;
+    }
+    n
+}
+
 /// **A request made into an op** (the transaction rule): its id from the colony's counter, the
 /// carry moved into it when the request takes it (or, for a cell fill, the supply), a terrain op
 /// into the queue — refused at once with `CellBusy` when its cell has one pending, its stock

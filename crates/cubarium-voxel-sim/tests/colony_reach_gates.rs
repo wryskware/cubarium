@@ -103,7 +103,7 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let mut flora = FloraConfig::default();
     flora.carrion_decomposition = 0.0;
     let mut config = FaunaConfig::default();
-    config.settlement.wood_meat.butcher_s = 1.0;
+    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     let mut sim = Sim::new(flat_world(), Flora::new(flora), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 9, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,

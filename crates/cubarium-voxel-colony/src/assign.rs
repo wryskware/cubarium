@@ -337,7 +337,13 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 }
             };
             let reservation = match dest {
-                Dest::Store(s) => Reservation { qty: item.stock.stock.qty(), store: Some(s), room: items, measure },
+                // FOOD-STAPLE-3: a wood haul reserves room for the stump lots it will carry
+                // (`crate::haul_bundle`), as much of them as the store holds room for; the
+                // pick-up takes whole lots up to the reserved room.
+                Dest::Store(s) => {
+                    let room = crate::haul_bundle(state, item, f.knobs.carry_load(seat.body.body)).min(store_room(state, s, Some(seat.id), measure)).max(items);
+                    Reservation { qty: room, store: Some(s), room, measure }
+                }
                 _ => Reservation::default(),
             };
             out.push(Candidate {
@@ -387,10 +393,11 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         // approach face is left to the reach test below. REACH-GATES-2: a hunt, whose kill site
         // isn't known yet, needs such a store (one meat load) on the hunter's own component.
         // FOOD-STAPLE-2: a meat load is the colonist's carried load (`carry_load`, a share of its
-        // body); a wood load is the stump's loose lot (`wood_meat.wood_load`).
+        // body); FOOD-STAPLE-3: so is a wood haul's (lots from the stump, at least one `wood_load`).
         let output = match des.kind {
             DesignationKind::Butcher { .. } | DesignationKind::Hunt { .. } => Some(f.knobs.carry_load(seat.body.body)),
-            DesignationKind::Fell { .. } => Some(f.knobs.wood_meat.wood_load),
+            // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share.
+            DesignationKind::Fell { .. } => Some(f.knobs.carry_load(seat.body.body).max(f.knobs.wood_meat.wood_load)),
             _ => None,
         };
         if let Some(load) = output

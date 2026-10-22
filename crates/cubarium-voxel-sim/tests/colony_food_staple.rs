@@ -82,7 +82,7 @@ fn butchers_at(sim: &Sim, site: Site) -> Vec<Status> {
 fn a_carcass_near_a_store_is_butchered_without_the_player() {
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.scavenge_radius_m = 2.0;
-    config.settlement.wood_meat.butcher_s = 1.0;
+    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     let mut sim = sim_with(config);
     let near = carcass(&mut sim, 10);
     let far = carcass(&mut sim, 22);
@@ -188,7 +188,7 @@ fn a_butchers_cut_is_a_share_of_the_cutters_body() {
     let fraction = 0.1;
     let mut config = FaunaConfig::default();
     config.settlement.wood_meat.scavenge_radius_m = 0.0;
-    config.settlement.wood_meat.butcher_s = 1.0;
+    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     config.settlement.gather.carry_body_fraction = fraction;
     let mut sim = sim_with(config);
     let site = carcass(&mut sim, 10);

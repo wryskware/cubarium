@@ -387,7 +387,7 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
     let mut flora = FloraConfig::default();
     flora.carrion_decomposition = 0.0;
     let mut config = FaunaConfig::default();
-    config.settlement.wood_meat.butcher_s = 1.0;
+    config.settlement.wood_meat.meat_s_per_org = 1.0 / 4.0;
     let mut sim = sim_with(flat_world(), flora, config);
     let site = carcass(&mut sim, 9, 6);
     let pool = |sim: &Sim| sim.flora().view().ground_at(site).map_or((0.0, 0.0, 0.0), |g| (g.carrion, g.carrion_mineral, g.carrion_energy));
