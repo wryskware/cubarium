@@ -151,6 +151,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         let gone = match designation.kind {
             DesignationKind::Hunt { animal } => f.view.bodies().binary_search_by_key(&animal, |a| a.id).is_err(),
             DesignationKind::Fell { stand, site } => !f.flora.view().stand_at(site).is_some_and(|s| s.id == stand),
+            DesignationKind::Butcher { site } => !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > crate::jobs::butcher::SPENT),
             _ => false,
         };
         if gone {

@@ -62,6 +62,8 @@ pub(crate) enum Out {
     Job(Job),
     /// Its job is done: idle, its claims and reservations released.
     Done,
+    /// Close a missing target and release the job.
+    TargetGone,
     /// Why its job stopped.
     Block(Blocked),
     /// Its body flees: the job yields (§2.5.2).
@@ -279,7 +281,12 @@ impl ColonyParam<'_, '_> {
                                 *job = next;
                             }
                         }
-                        Out::Done => {
+                        Out::Done | Out::TargetGone => {
+                            if matches!(out, Out::TargetGone)
+                                && let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
+                            {
+                                d.target_gone();
+                            }
                             crate::release(state, seat.id);
                             if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
                                 && d.status == crate::designate::Status::Claimed(seat.id)
