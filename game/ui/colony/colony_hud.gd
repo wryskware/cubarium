@@ -755,7 +755,7 @@ func _update_hover() -> void:
 	var l: Label = _glyphs[best]
 	# Above the mark; the card (if any) opens below it.
 	var tip_size := tip.get_combined_minimum_size()
-	tip.position = _clamp_box(l.position + Vector2(0, -tip_size.y - 10), tip_size)
+	tip.position = _off_log(_clamp_box(l.position + Vector2(0, -tip_size.y - 10), tip_size), tip_size)
 	tip.visible = true
 
 
@@ -777,7 +777,8 @@ func _place_card() -> void:
 		var l: Label = _glyphs.get("d%d" % id)
 		var at := (l.position + Vector2(0, l.size.y + 12)) if l != null else pointer
 		card.reset_size()
-		card.position = _clamp_box(at, card.get_combined_minimum_size())
+		var card_size := card.get_combined_minimum_size()
+		card.position = _off_log(_clamp_box(at, card_size), card_size)
 	card.visible = true
 
 
@@ -925,6 +926,20 @@ func _radius_px(centre: Vector3, cells: int) -> float:
 	var a := _world_local(centre)
 	var b := _world_local(centre + Vector3(maxf(float(cells), 0.5), 0, 0))
 	return maxf(a.distance_to(b), 4.0) if b.x >= 0.0 else 4.0 + 6.0 * cells
+
+
+# A box that would land on the log moves just left of it, or above it when there's no room on the
+# left, so the translucent card and tip never sit over the log's text.
+func _off_log(at: Vector2, box_size: Vector2) -> Vector2:
+	if log_box == null or not log_box.visible:
+		return at
+	var log_rect := Rect2(log_box.position, log_box.size)
+	if not Rect2(at, box_size).intersects(log_rect):
+		return at
+	var left := log_rect.position.x - box_size.x - 12.0
+	if left >= 8.0:
+		return Vector2(left, at.y)
+	return Vector2(at.x, maxf(8.0, log_rect.position.y - box_size.y - 12.0))
 
 
 func _clamp_box(at: Vector2, box_size: Vector2) -> Vector2:
