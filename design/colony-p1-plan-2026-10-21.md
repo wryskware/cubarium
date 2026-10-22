@@ -50,6 +50,8 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   fine i guess." Stone: most durable, slowest to build. Wood: most comfortable, costs the grove. Packed earth from the
   dig's spoil: the cheap and quick one, least durable (my reading, not his words, veto-able). Door: the neon panel.
   The sheet's three wall looks stay interim until the art pass.
+- **Colonist placeholder look, Q4 (2026-10-22).** Block-out C (suit and pack) for now, interim only: "tbh i dont
+  especially like any of them lol. C was okay i guess..". The real colonist look still needs a design pass.
 - **Colonists arrive on a live world (2026-10-22, direction, not canon).** "i dont think colonists can come in on a
   fresh world with only founders. that doesnt quite fit them discovering a live world." His shape: terrarium mode grows
   a world; "once a world is advanced enough, you get the option to summon colonists"; also starter worlds, your own
