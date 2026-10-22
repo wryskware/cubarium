@@ -12,7 +12,8 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::wgpu_backend::render_core::{MESH_4X, Primary};
+use crate::wgpu_backend::render_core::skycut::CellBox;
+use crate::wgpu_backend::render_core::{MESH_4X, Primary, TerrainChange};
 
 /// The lidded world (pillars under a lid over everything) with the sky plane staged as the
 /// packer stages it, so the floor under the lid is sky-dark in the plane and the cut's fan is
@@ -218,8 +219,11 @@ fn a_bounded_partial_rebuild_draws_the_per_pixel_fan() {
         let (_, partial0) = core.sky_cut().last_rebuild_cells();
         // A budget well under the dig's cones: several frames.
         core.sky_cut().set_cell_steps(whole_steps(6) / 40 + 1);
+        // Told the dig's cells (DIG-PATH), as the slicer's edits are: `update_tiles` alone
+        // says the terrain moved somewhere unknown and recasts everything.
         rig.load(&b);
-        core.update_tiles(&rig.gpu, &[TileBox { x: 19..23, z: 11..15 }]).unwrap();
+        let dug = [CellBox { x: 20..22, y: 2..6, z: 12..14 }];
+        core.update_tiles_with(&rig.gpu, &[TileBox { x: 19..23, z: 11..15 }], TerrainChange::Cells(&dug)).unwrap();
         let (during, last) = until_whole(&rig, &mut core, &b, &v5, look);
         let (_, partial1) = core.sky_cut().last_rebuild_cells();
         assert_eq!(partial1, partial0 + 1, "{what}: the dig's rebuild was not partial");

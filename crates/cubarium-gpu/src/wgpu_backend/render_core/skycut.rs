@@ -843,10 +843,15 @@ mod tests {
         // A budget over the whole rebuild: one frame, one box (today's dispatch).
         let one = check(world, &whole, total);
         assert_eq!(one, vec![whole.to_vec()], "a rebuild within the budget is one box in one frame");
-        // Slabs, rows and runs of cells; the last frame partial; a budget under one cell.
+        // Slabs, rows and runs of cells; the last frame partial; budgets under the dearest cell
+        // (each such cell a frame of its own, cheaper ones still sharing) and under every cell.
+        // A frame spends at most the budget or, alone, its one cell: never more than the larger
+        // of the budget and the dearest cell.
+        let dearest = (0..9).flat_map(|z| (0..17).map(move |y| (y, z))).map(|(y, z)| u64::from(costs[(z * 20 + y) as usize])).max().unwrap();
         for budget in [total - 1, total / 3, 20_000, 3_000, 700, 1] {
             let frames = check(world, &whole, budget);
-            assert!(frames.len() as u64 >= total.div_ceil(budget.max(1)).min(13 * 17 * 9), "{budget}: {} frames", frames.len());
+            assert!(frames.len() as u64 >= total.div_ceil(budget.max(dearest)), "{budget}: {} frames", frames.len());
+            assert!(frames.len() <= 13 * 17 * 9, "{budget}: {} frames, more than the cells", frames.len());
         }
         // A partial rebuild's boxes (one split across the seam), several to a frame.
         let parts = [([10, 0, 2], [3, 8, 4]), ([0, 0, 2], [4, 8, 4]), ([5, 8, 0], [6, 4, 9])];
