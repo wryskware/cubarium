@@ -19,14 +19,11 @@ const TOP: u32 = 2;
 const NORMAL: u8 = 3;
 
 fn flat_world(width: u32) -> World {
-    let mut world = World::empty(VoxelConfig {
-        width,
-        height: 8,
-        depth: DEPTH,
-        voxel_m: V,
-        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
-        ..VoxelConfig::default()
-    });
+    flat_world_under(width, cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() })
+}
+
+fn flat_world_under(width: u32, day: cubarium_voxel::weather::DayClock) -> World {
+    let mut world = World::empty(VoxelConfig { width, height: 8, depth: DEPTH, voxel_m: V, day, ..VoxelConfig::default() });
     for z in 0..DEPTH {
         for x in 0..width {
             for y in 1..=TOP {
@@ -277,4 +274,71 @@ fn an_interrupted_job_reports_its_cause_until_retaken() {
     }
     assert_eq!(works(&sim, me), Some(d), "fixture: retaken");
     assert_eq!(designation(&sim, d).interrupted, None, "retaken: no longer interrupted");
+}
+
+/// HUNT-DANGER: a real colonist (its own lineage) at column (6, 6) with a store on its
+/// ground, a Veilhound at (20, 6) and a grazer at (10, 6), neither driven. The day clock runs
+/// from noon over a long day and the Veilhound's lineage is set nocturnal with no window, so
+/// it sleeps there. With `danger_radius_m` 0 (the knobs) no sensed threat weighs: what weighs
+/// is the quarry alone.
+fn hunt_scene() -> (Sim, u64, u64, u64) {
+    let day = cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Cycle, length_min: 1e6, start_hour: 12.0, ..Default::default() };
+    let world = flat_world_under(32, day);
+    let mut config = FaunaConfig { settlement: knobs(), ..FaunaConfig::default() };
+    let vh = &mut config.founders[Founder::Chorister.index()];
+    vh.active = cubarium_voxel_fauna::Activity::Nocturnal;
+    vh.active_window = cubarium_voxel_fauna::ActiveWindow { before_rise_h: 0.0, after_set_h: 0.0 };
+    let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+    sim.set_mode(ScheduleMode::Static);
+    let me = sim.spawn_colonist(cubarium_voxel_sim::edit::At::Face { x: 6, y: TOP, z: 6 }, 0.0).expect("a colonist");
+    sim.fauna_mut().body_mut(me).temperament = Temperament::NEUTRAL;
+    colony::place_store(sim.fauna_mut(), ground(3, 6), V, 1e6).unwrap();
+    let place = |sim: &mut Sim, founder: Founder, x: u32| match sim.edit(|e| {
+        e.place_animal(founder, cubarium_voxel_sim::edit::At::Face { x, y: TOP, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })
+    }) {
+        Ok(Placed::Body { id, .. }) => id,
+        other => panic!("{founder:?}: {other:?}"),
+    };
+    let hound = place(&mut sim, Founder::Chorister, 20);
+    let grazer = place(&mut sim, Founder::Browser, 10);
+    (sim, me, hound, grazer)
+}
+
+/// Whether body `id` rests.
+fn rests(sim: &Sim, id: u64) -> bool {
+    sim.fauna().view().animals.iter().find(|a| a.id == id).is_some_and(|a| a.rest.is_some())
+}
+
+/// **A hunt on a sleeping predator of colonists weighs as danger on the work** (danger 1):
+/// a neutral, unafraid colonist refuses it at normal dots (allowance 0.25) and at one dot more
+/// (0.75), for danger, and takes it at two more (1.25): the dots still buy the allowance.
+#[test]
+fn a_hunt_on_a_sleeping_predator_is_refused_for_danger_until_its_dots_cover_it() {
+    let (mut sim, me, hound, _) = hunt_scene();
+    let d = colony::jobs::hunt::designate(sim.fauna_mut(), hound).unwrap();
+    steps(&mut sim, 3);
+    assert!(rests(&sim, hound), "fixture: the Veilhound sleeps");
+    assert_eq!(colony::colonist(sim.fauna(), me).unwrap().3.fear, 0.0, "fixture: the colonist is unafraid");
+    assert_eq!(works(&sim, me), None, "refused at normal dots");
+    let o = designation(&sim, d);
+    assert_eq!(o.status, Status::Open);
+    assert_eq!(o.refusals.iter().map(|r| (r.by, r.why)).collect::<Vec<_>>(), vec![(me, Refuse::Danger)]);
+    colony::set_priority(sim.fauna_mut(), d, NORMAL + 1).unwrap();
+    steps(&mut sim, 2);
+    assert_eq!(works(&sim, me), None, "one dot more (0.75) is still under danger 1");
+    colony::set_priority(sim.fauna_mut(), d, NORMAL + 2).unwrap();
+    steps(&mut sim, 2);
+    assert!(rests(&sim, hound), "fixture: the Veilhound still sleeps");
+    assert_eq!(works(&sim, me), Some(d), "two dots more (1.25) cover it");
+}
+
+/// **A hunt on prey that cannot kill a colonist weighs as before**: the same colonist takes a
+/// grazer hunt at normal dots, with no refusal, while the sleeping Veilhound lies nearby.
+#[test]
+fn a_hunt_on_harmless_prey_is_taken_at_normal_dots() {
+    let (mut sim, me, _, grazer) = hunt_scene();
+    let d = colony::jobs::hunt::designate(sim.fauna_mut(), grazer).unwrap();
+    steps(&mut sim, 3);
+    assert_eq!(works(&sim, me), Some(d), "taken");
+    assert!(designation(&sim, d).refusals.is_empty());
 }
