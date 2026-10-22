@@ -258,6 +258,8 @@ fn a_hunt_is_never_dropped_for_no_progress() {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("{other:?}"),
     };
+    // REACH-GATES: a hunt needs a store with room on the hunter's ground.
+    cubarium_voxel_colony::place_store(sim.fauna_mut(), [10.5 * V, f64::from(FLOOR + 1) * V, (f64::from(Z) + 0.5) * V], V, 1000.0).unwrap();
     let d = hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
     run(&mut sim, 40, None, |s| job(s, id).kind == JobKind::Hunt).expect("the hunt taken");
     let ask = sim.fauna().config().settlement.wood_meat.strike_ask_m;
