@@ -72,7 +72,7 @@ fn alive(sim: &Sim, id: u64) -> bool {
 
 /// **A dig designation becomes stone in a store**: two soil and two rock cells beside the
 /// colonist are dug (air after), the rock reaches the store as cells, the soil is set down or
-/// carried (no dump here), and every cell is accounted for.
+/// carried (no dump here), keeping the designation blocked, and every cell is accounted for.
 #[test]
 fn a_dig_becomes_stone_in_the_store() {
     let mut sim = sim();
@@ -90,7 +90,8 @@ fn a_dig_becomes_stone_in_the_store() {
         assert_eq!(material(&sim, c), Material::Air, "cell {c:?} dug");
     }
     let state = cubarium_voxel_colony::state(sim.fauna());
-    assert_eq!(state.designations.get(d).map(|d| d.status), Some(cubarium_voxel_colony::Status::Done));
+    assert_eq!(state.designations.get(d).map(|d| d.status), Some(cubarium_voxel_colony::Status::Open));
+    assert_eq!(state.designations.get(d).and_then(|d| d.blocked), Some(cubarium_voxel_colony::Blocked::NoStoreRoom));
     let stone: u32 = state.stores.get(store).unwrap().lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum();
     assert_eq!(stone, 2, "both rock cells in the store");
     assert!(alive(&sim, id));

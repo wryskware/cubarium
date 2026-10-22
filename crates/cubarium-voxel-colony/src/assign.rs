@@ -126,6 +126,7 @@ pub struct Assigned {
 /// job is written into `seats` (the boundary writes it to the component). The claims and
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
+    crate::jobs::dig::refresh_loose(f, state);
     let mut out = Assigned::default();
     state.haul_blocked.retain(|id, _| state.items.get(*id).is_some());
     routes.retain_hauls(&state.items);
@@ -165,10 +166,13 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             let stores = state.stores.0.iter()
                 .filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items)
                 .map(|s| (s.id, s.at)).collect();
-            let dest = crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
+            let dest = if load.stock.item() == crate::stock::Item::Spoil {
+                let frozen = crate::boundary::Frozen { cx: f, state, routes };
+                crate::jobs::dig::dump_cell(&frozen, &seat.body).map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
+            } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
                 .ok_or(Blocked::NoReachableStore)
                 .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
-                    f.knobs.reach_m, f.ring_m, f.knobs.route_fields_max as usize));
+                    f.knobs.reach_m, f.ring_m, f.knobs.route_fields_max as usize)).map(Dest::Store) };
             crate::release(state, seat.id);
             let mut job = Job {
                 kind: JobKind::Haul, phase: Phase::Deliver,
@@ -176,13 +180,15 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                 ..Job::default()
             };
             match dest {
-                Ok(store) => {
-                    job.dest = Some(Dest::Store(store));
+                Ok(dest) => {
+                    job.dest = Some(dest);
                     job.target = Some(Target::Item(load.id));
                     state.claims.take(Target::Item(load.id), seat.id);
-                    state.reservations.0.insert(seat.id, Reservation {
-                        qty: load.stock.qty(), store: Some(store), room: items,
-                    });
+                    if let Dest::Store(store) = dest {
+                        state.reservations.0.insert(seat.id, Reservation {
+                            qty: load.stock.qty(), store: Some(store), room: items,
+                        });
+                    }
                 }
                 Err(_) => {
                     // A destinationless delivery uses haul's transactional SetDown.
@@ -285,9 +291,6 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 continue;
             }
             let items = item.stock.stock.items(&f.knobs.units);
-            if item.stock.stock.item() == crate::stock::Item::Spoil {
-                continue;
-            }
             let Some(founder) = seat.body.founder else {
                 continue;
             };
@@ -295,15 +298,20 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             let dest = match routes.resolve(founder, &goal, f.ring_m) {
                 None => Err(Blocked::OutOfReach),
                 Some(source) if routes.epoch(founder).and_then(|e| e.graph.face(source)).is_none_or(|node| !field.contains_key(&node)) => Err(Blocked::Unreachable),
+                Some(source) if item.stock.stock.item() == crate::stock::Item::Spoil => {
+                    let frozen = crate::boundary::Frozen { cx: f, state, routes };
+                    crate::jobs::dig::dump_from(&frozen, &seat.body, source)
+                        .map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
+                }
                 Some(source) => {
                     let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), &f.knobs.units) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
-                    routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize)
+                    routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize).map(Dest::Store)
                 }
             };
             let dest = match dest {
-                Ok(store) => {
+                Ok(dest) => {
                     state.haul_blocked.remove(&item.stock.id);
-                    Dest::Store(store)
+                    dest
                 }
                 Err(why) => {
                     state.haul_blocked.insert(item.stock.id, why);
@@ -329,6 +337,13 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     for id in near {
         let Some(des) = state.designations.get(id) else { continue };
         let kind = job_kind(&des.kind);
+        // Dump designations are destinations for dig/haul, never empty-handed work.
+        if matches!(des.kind, DesignationKind::Dump { .. }) { continue; }
+        if let DesignationKind::Dig { cells } = &des.kind {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            if crate::jobs::dig::backlog_full(&frozen, cells)
+                || (crate::jobs::dig::loose_cells(state, cells, f.voxel_m) > 0 && crate::jobs::dig::next_cell(&frozen, &seat.body, cells).is_none()) { continue; }
+        }
         if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, &des.kind, seat) {
             continue;
         }

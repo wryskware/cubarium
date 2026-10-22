@@ -1,9 +1,11 @@
+# DIG-FIX rerun; labd resolves the branch to an exact commit at submission.
 # J-DIG-BUILD quick (examples/colony_dig_build.rs mode=quick) on the wide world, seed 1. Read {out}/report.txt;
 # the quick ends with PASS/FAIL verdicts, the cost readout with one line per arm and rep.
 kind = "command"
-name = "j-dig-build-quick"
-argv = ["{bin}", "mode=quick", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/j-dig-build/config/desktop/terrarium-wide.toml", "seed=1", "threads=4", "out={out}/run"]
-binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/j-dig-build", commit = "3bda404f865fdfc17d273612c99db92c3eeefe3b", name = "colony_dig_build", package = "cubarium-voxel-sim", example = "colony_dig_build" }
+name = "dig-fix-quick"
+argv = ["{bin}", "mode=quick", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/dig-fix/config/desktop/terrarium-wide.toml", "seed=1", "threads=4", "out={out}/run"]
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/dig-fix", commit = "dig-fix", name = "colony_dig_build", package = "cubarium-voxel-sim", example = "colony_dig_build" }
+priority = 52
 threads = 4
 mem_gb = 8
 l3 = true

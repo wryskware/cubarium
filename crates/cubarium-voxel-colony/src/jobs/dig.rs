@@ -14,16 +14,15 @@
 //!    `dig_built_s` for a built wall or door), then a **`Dig`** op and **`Await`** its receipt.
 //!    The flush excavates the face first (FLORA-TAKE's `excavate`, booked `colony_*_out`), so
 //!    a dug soil cell's stock is the cell and its face's parcel; the stock lands in the hands.
-//! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil (and stone with no
-//!    store room) to the nearest free Dump cell (`Dump`, one cell an op, the rest coming back
+//! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil to the nearest reachable free Dump cell (`Dump`, one cell an op, the rest coming back
 //!    to the hands, after `dump_s` of work at a standing face clear of the cell); with nowhere
-//!    to put it, set down where it stands (`SetDown`, a loose item).
+//!    to put it, set down at the last dig cell (`SetDown`, a loose item).
+//!    Loose cells block the designation and pause digging at load_cells × crews; haul clears them.
 //!
 //! A refused op (`Occupied`, `MaterialChanged`, `OutOfReach`, …) counts against the cell; after
 //! `refusals_max` in a row the job gives up. The commit marks a Dig designation done when none
 //! of its cells is left to dig, a Dump designation when all its cells are filled. A colonist
-//! handed a Dump designation with nothing to dump holds `MissingMaterials` until
-//! `blocked_after_s`, then lets it go.
+//! with nothing to dump is not assigned a Dump designation: dumps are destinations.
 //!
 //! **A dug body never vanishes**: the animal layer drops a body whose support face is dug away
 //! to the floor below (`fauna::step::begin::terrain`), and the job never stands on the cell it
@@ -210,51 +209,80 @@ fn material(f: &Frozen<'_>, c: Cell) -> Material {
 
 /// **The nearest free Dump cell** and its standing face: an Air cell of any Dump designation
 /// with no standing water, a solid cell under it, no op pending, and a standing face clear of it.
-fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
-    let wc = f.world.config;
-    let mut best: Option<(f64, Cell, Site)> = None;
-    for d in &f.state.designations.list {
-        let DesignationKind::Dump { cells } = &d.kind else { continue };
-        if d.status == Status::Done {
-            continue;
-        }
-        for &c in cells {
-            if c[1] == 0 || c[1] >= wc.height || c[2] >= wc.depth || f.state.pending.by_cell.contains_key(&c) {
-                continue;
-            }
-            let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
-            if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() {
-                continue;
-            }
-            let p = cell_point(c, f.voxel_m);
-            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.ring_m);
-            let dist = dx.hypot(dz);
-            if best.as_ref().is_some_and(|(b, bc, _)| (*b, *bc) <= (dist, c)) {
-                continue;
-            }
-            if let Some(s) = stand_for(f, body, c, Stand::Fill, &|_| false) {
-                best = Some((dist, c, s));
-            }
-        }
-    }
-    best.map(|(_, c, s)| (c, s))
+pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
+    let epoch = f.routes.epoch(body.founder?)?;
+    let from = crate::route::node_of(&epoch.graph, &f.world, f.config, body)?;
+    dump_from(f, body, epoch.graph.faces[from])
 }
 
-/// The nearest store with room for `held` (wrapped horizontal distance, ties by id).
+/// Rank available dump approaches by route distance from the load, ties by cell.
+pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
+    let wc = f.world.config;
+    let epoch = f.routes.epoch(body.founder?)?;
+    let field = epoch.graph.distances(epoch.graph.face(source)?, u32::MAX);
+    let mut best: Option<(u32, Cell, Site)> = None;
+    for d in &f.state.designations.list {
+        let DesignationKind::Dump { cells } = &d.kind else { continue };
+        if d.status == Status::Done { continue; }
+        for &c in cells {
+            if c[1] == 0 || c[1] >= wc.height || c[2] >= wc.depth || f.state.pending.by_cell.contains_key(&c) { continue; }
+            let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
+            if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
+            let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
+            let Some(steps) = epoch.graph.face(site).and_then(|n| field.get(&n)).copied() else { continue };
+            if best.is_none_or(|(n, cell, _)| (steps, c) < (n, cell)) { best = Some((steps, c, site)); }
+        }
+    }
+    best.map(|(_, c, site)| (c, site))
+}
+
+/// The nearest reachable store with room, by route distance and then store id.
 pub(crate) fn store_for(f: &Frozen<'_>, body: &Animal, held: &Held, by: u64) -> Option<u64> {
-    let units = &f.knobs.units;
-    let items = held.stock.items(units);
-    f.state
-        .stores
-        .0
-        .iter()
-        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), units) + 1e-12 >= items)
-        .map(|s| {
-            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, s.at[0], s.at[2], f.ring_m);
-            (dx.hypot(dz), s.id)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(_, id)| id)
+    let items = held.stock.items(&f.knobs.units);
+    let founder = body.founder?;
+    let graph = &f.routes.epoch(founder)?.graph;
+    let field = graph.distances(crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX);
+    f.state.stores.0.iter()
+        .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), &f.knobs.units) + 1e-12 >= items)
+        .filter_map(|s| {
+            let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
+            let site = crate::route::approach(graph, &goal, f.ring_m)?;
+            Some((*field.get(&graph.face(site)?)?, s.id))
+        }).min().map(|(_, id)| id)
+}
+
+/// Loose dug cells remain at the cell last worked, so no new saved provenance is needed.
+pub(crate) fn loose_cells(state: &ColonyState, cells: &[Cell], v: f64) -> u64 {
+    state.items.0.iter().filter_map(|item| {
+        let (_, n) = item.stock.stock.cell_count()?;
+        let at = item.at.map(|x| (x / v).floor() as u32);
+        cells.contains(&at).then_some(u64::from(n))
+    }).sum()
+}
+
+/// Keep the designation visibly blocked while its spoil waits, even with no free worker.
+pub(crate) fn refresh_loose(cx: &crate::boundary::Ctx<'_>, state: &mut ColonyState) {
+    for i in 0..state.designations.list.len() {
+        let DesignationKind::Dig { cells } = &state.designations.list[i].kind else { continue };
+        let loose = loose_cells(state, cells, cx.voxel_m);
+        let left = cells.iter().any(|c| {
+            let m = cx.world.material_at(i64::from(c[0]), c[1], c[2]);
+            m.is_solid() && m != Material::Bedrock
+        });
+        let d = &mut state.designations.list[i];
+        if loose > 0 {
+            d.blocked = Some(Blocked::NoStoreRoom);
+            if d.status == Status::Done { d.status = Status::Open; }
+        } else if d.blocked == Some(Blocked::NoStoreRoom) {
+            d.blocked = None;
+            d.reasons = [0; Blocked::ALL.len()];
+            if !left { d.status = Status::Done; }
+        }
+    }
+}
+
+pub(crate) fn backlog_full(f: &Frozen<'_>, cells: &[Cell]) -> bool {
+    loose_cells(f.state, cells, f.voxel_m) >= u64::from(f.knobs.dig.load_cells.max(1)) * u64::from(f.knobs.dig.crews.max(1))
 }
 
 /// Where its travel goes this tick: the standing face of the cell it digs (`Travel`), or of
@@ -313,6 +341,13 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
     match &d.kind {
         DesignationKind::Dig { cells } => {
             let next = next_cell(f, body, cells);
+            let loose = loose_cells(f.state, cells, f.voxel_m);
+            if carry.is_none() && (backlog_full(f, cells) || (loose > 0 && next.is_none())) {
+                out.push(Out::Hold(Actions::REST));
+                out.push(Out::Done);
+                out.push(Out::Block(Blocked::NoStoreRoom));
+                return;
+            }
             let deliver_first = carry.is_some_and(|h| match (h.stock.cell_count(), next) {
                 (Some((_, n)), _) if n >= load => true,
                 (Some((m, _)), Some((c, _))) => m != material(f, c),
@@ -344,6 +379,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
             out.push(Out::Job(next));
             let seat = Seat { job: next, ..me.clone() };
             travel(f, &seat, body, out);
+            if loose > 0 { out.push(Out::Block(Blocked::NoStoreRoom)); }
         }
         DesignationKind::Dump { .. } => {
             if carry.is_some() {
@@ -369,6 +405,7 @@ fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut 
     let store = if stone { store_for(f, body, held, me.id) } else { None };
     let dest = match store {
         Some(s) => Some(Dest::Store(s)),
+        None if stone => None,
         None if held.stock.cell_count().is_some() => dump_cell(f, body).map(|(c, _)| Dest::Dump(c)),
         None => store_for(f, body, held, me.id).map(Dest::Store),
     };
@@ -390,6 +427,7 @@ fn set_down(f: &Frozen<'_>, job: Job, out: &mut Vec<Out>) {
     out.push(Out::Hold(Actions::REST));
     out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SETTING_DOWN)));
     out.push(Out::Request(Request::SetDown));
+    out.push(Out::Block(Blocked::NoStoreRoom));
 }
 
 /// `Travel` to the dig cell's standing face; arrived, `Work`.

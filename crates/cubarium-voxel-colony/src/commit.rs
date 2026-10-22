@@ -50,7 +50,7 @@ pub trait CommitBodies {
     fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken;
     /// Whether a body's disc and height are in cell `c` (the flush's occupancy check; never
     /// inside the lane, which carries no terrain op).
-    fn occupied(&self, _c: Cell, _v: f64, _ring_m: f64) -> bool {
+    fn occupied(&self, _c: Cell, _v: f64, _ring_m: f64, _to: Material) -> bool {
         false
     }
 }
@@ -75,6 +75,7 @@ struct Occupant {
     y0: f64,
     y1: f64,
     r: f64,
+    passes_doors: bool,
 }
 
 /// The roster after the barrier: positions, and boxes for the occupancy check.
@@ -92,8 +93,8 @@ impl CommitBodies for RosterBodies {
         Taken::default()
     }
 
-    fn occupied(&self, c: Cell, v: f64, ring_m: f64) -> bool {
-        occupied(&self.boxes, c, v, ring_m)
+    fn occupied(&self, c: Cell, v: f64, ring_m: f64, to: Material) -> bool {
+        occupied(&self.boxes, c, v, ring_m, to)
     }
 }
 
@@ -243,7 +244,7 @@ fn roster_bodies(ecs: &EcsWorld, config: &FaunaConfig) -> RosterBodies {
     for a in animals {
         at.insert(a.id, [a.pose.x, a.pose.y_m, a.pose.z]);
         if let Some(b) = cubarium_voxel_fauna::body_of(config, a) {
-            boxes.push(Occupant { id: a.id, x: a.pose.x, z: a.pose.z, y0: a.pose.y_m, y1: a.pose.y_m + b.height_m, r: b.footprint_radius() });
+            boxes.push(Occupant { passes_doors: a.founder.is_some_and(cubarium_voxel_fauna::Founder::passes_doors), id: a.id, x: a.pose.x, z: a.pose.z, y0: a.pose.y_m, y1: a.pose.y_m + b.height_m, r: b.footprint_radius() });
         }
     }
     RosterBodies { at, boxes }
@@ -492,13 +493,12 @@ struct Accepted {
 }
 
 /// Whether an animal's disc and height are in cell `c` (x wrapping round a ring `ring_m`).
-/// (A colonist in a door cell will not block the door: the door material and its passage
-/// predicate are MAT-BUILT's and DOOR-ROUTE's; until they land every body blocks.)
-fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64) -> bool {
+/// Only a door fill ignores bodies whose lineage passes doors; walls and dumps block all.
+fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64, to: Material) -> bool {
     let (y0, y1) = (f64::from(c[1]) * v, f64::from(c[1] + 1) * v);
     let (cx, cz) = ((f64::from(c[0]) + 0.5) * v, (f64::from(c[2]) + 0.5) * v);
     boxes.iter().any(|b| {
-        if !(b.y0 < y1 && b.y1 > y0) {
+        if (to == Material::Door && b.passes_doors) || !(b.y0 < y1 && b.y1 > y0) {
             return false;
         }
         let (dx, dz) = crate::route::wrapped(cx, cz, b.x, b.z, ring_m);
@@ -565,7 +565,7 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         }
         // An animal in a cell turning solid: wait, then refuse. (A body standing on a cell dug
         // out from under it falls to the floor below: the animal layer's terrain step.)
-        if to.is_solid() && cx.bodies.occupied(cell, v, ring_m) {
+        if to.is_solid() && cx.bodies.occupied(cell, v, ring_m, to) {
             let op = cx.state.ops.0.get_mut(&id).expect("listed");
             let since = *op.deferred_since.get_or_insert(cx.tick);
             if cx.tick.saturating_sub(since) >= retry {

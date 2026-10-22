@@ -413,14 +413,17 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
             let z0 = 16 + (next() % u64::from(c.depth.saturating_sub(40).max(1))) as u32;
             let wall = sim.fauna().config().settlement.dig.wall;
             let mut cells = Vec::new();
-            'b: for dz in 0..16u32 {
-                for dx in 0..16i64 {
+            // A random local patch can be entirely underwater on the wide map.
+            // Search all columns once, starting at that patch, for dry support.
+            'b: for dz in 0..c.depth {
+                for dx in 0..i64::from(c.width) {
                     if cells.len() as u32 >= want {
                         break 'b;
                     }
-                    let Some(t) = top(sim.world(), x0 + dx, z0 + dz) else { continue };
+                    let z = (z0 + dz) % c.depth;
+                    let Some(t) = top(sim.world(), x0 + dx, z) else { continue };
                     cells.push(cubarium_voxel_colony::SiteCell {
-                        cell: [wrap(sim.world(), x0 + dx), t + 1, z0 + dz],
+                        cell: [wrap(sim.world(), x0 + dx), t + 1, z],
                         material: Material::Wall,
                         need: (wall.qty > 0.0).then(|| (blueprints::lot_key(wall), wall.qty)),
                         stock: None,
@@ -430,7 +433,8 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
             }
             cells.sort_by_key(|c| c.cell);
             let list: Vec<[u32; 3]> = cells.iter().map(|c| c.cell).collect();
-            let bp = blueprints::Blueprint { kind: BuildingKind::Workbench, origin: list[0], cells, at: [0.0; 3] };
+            let origin = *list.first().ok_or("build cost arm: no dry support cells in this world")?;
+            let bp = blueprints::Blueprint { kind: BuildingKind::Workbench, origin, cells, at: [0.0; 3] };
             let b = blueprints::place(sim.fauna_mut(), bp)?;
             blueprints::grant_supply(sim.fauna_mut(), b)?;
             for cell in list {
@@ -484,6 +488,7 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
         }
         a => return Err(format!("no arm {a}")),
     }
+    if ops == 0 { return Err(format!("{arm} cost arm: no eligible cells; no measurement taken")); }
     Ok((ops, refusable))
 }
 

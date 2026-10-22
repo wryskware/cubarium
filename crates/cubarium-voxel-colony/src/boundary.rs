@@ -288,7 +288,10 @@ impl ColonyParam<'_, '_> {
                             }
                         }
                         Out::Request(r) => {
-                            let p = lane.body(seat.id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]).unwrap_or([0.0; 3]);
+                            let p = match (&r, job.kind, job.target) {
+                                (Request::SetDown, jobs::JobKind::Dig, Some(Target::Site(c))) => jobs::dig::cell_point(c, voxel_m),
+                                _ => lane.body(seat.id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]).unwrap_or([0.0; 3]),
+                            };
                             let id = crate::request(state, requests, &mut carry, Some((seat.id, job.generation)), r, world.config().width, p, tick);
                             job.op = Some(id);
                             pass.requested += 1;

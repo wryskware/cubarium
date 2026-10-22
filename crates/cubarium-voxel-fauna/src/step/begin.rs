@@ -132,7 +132,9 @@ pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     // walks it, and no one else.
     let open = view.doors_open();
     let view_of = |a: &Animal| if a.founder.is_some_and(crate::Founder::passes_doors) { &open } else { view };
-    let supported = |a: &Animal| view_of(a).is_support(i64::from(a.site.x), a.site.y, a.site.z);
+    // Flight owns its height and landing; the remembered ground face is not support.
+    let in_air = |a: &Animal| matches!(a.mobility.mode, crate::MobilityMode::Fly | crate::MobilityMode::Glide) || a.mobility.falling;
+    let supported = |a: &Animal| in_air(a) || view_of(a).is_support(i64::from(a.site.x), a.site.y, a.site.z);
     if fauna.animals.iter().all(supported) {
         return;
     }
@@ -142,7 +144,7 @@ pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     for a in fauna.animals.iter_mut() {
         let own = view_of(a);
         let (x, y, z) = (i64::from(a.site.x), a.site.y, a.site.z);
-        if own.is_support(x, y, z) || own.is_solid(x, y, z) {
+        if in_air(a) || own.is_support(x, y, z) || own.is_solid(x, y, z) {
             continue;
         }
         let Some(land) = (0..y).rev().find(|&ly| own.is_support(x, ly, z)) else { continue };

@@ -240,6 +240,15 @@ fn rock_dug_equals_stone_held_plus_stone_built_by_a_world_census() {
 /// face (no mineral provisioned there); the books close, water included.
 #[test]
 fn a_wet_face_with_seeds_and_carrion_is_dug_carried_and_dumped_whole_and_adds_no_mineral() {
+    wet_parcel_to_dump(false);
+}
+
+#[test]
+fn spoil_waits_loose_at_the_dig_site_then_hauls_its_whole_parcel_to_a_new_dump() {
+    wet_parcel_to_dump(true);
+}
+
+fn wet_parcel_to_dump(late_dump: bool) {
     let (w, d) = (32, 24);
     let mut world = world(w, d);
     let dig_cell = [14, FLOOR, 10];
@@ -272,6 +281,23 @@ fn a_wet_face_with_seeds_and_carrion_is_dug_carried_and_dumped_whole_and_adds_no
     let l0 = sim.flora().view().ledger;
     let (seeded0, removed0) = (l0.seeded_mineral_in, l0.removed_organic_out);
     let dg = dig::designate_dig(sim.fauna_mut(), vec![dig_cell]).unwrap();
+    if late_dump {
+        for _ in 0..400 {
+            sim.step();
+            if !state(&sim).items.0.is_empty() && idle_and_empty(&sim, id) { break; }
+        }
+        // Let the next assignment observe the committed loose stock.
+        sim.step();
+        let s = state(&sim);
+        assert_eq!(material(&sim, dig_cell), Material::Air);
+        assert_eq!(s.items.0.len(), 1, "one loose load at the dig site");
+        let loose = &s.items.0[0];
+        assert_eq!(loose.at.map(|x| (x / V).floor() as u32), dig_cell);
+        assert_eq!(cells_of(&loose.stock.stock, Material::Soil), 1);
+        assert_eq!(s.designations.get(dg).unwrap().blocked, Some(Blocked::NoStoreRoom));
+        assert_ne!(s.designations.get(dg).unwrap().status, Status::Done);
+        closes(&sim);
+    }
     let dp = dig::designate_dump(sim.fauna_mut(), vec![dump_cell]).unwrap();
     for _ in 0..3000 {
         sim.step();
@@ -413,15 +439,24 @@ fn resting_veilhound(sim: &mut Sim, x: u32, z: u32) -> u64 {
 /// that loses or duplicates the cell's supply.
 #[test]
 fn a_wall_cell_over_a_standing_animal_waits_then_is_refused_and_keeps_its_supply() {
+    wild_body_blocks_fill(Material::Wall);
+}
+
+#[test]
+fn a_wild_animal_also_blocks_a_door() {
+    wild_body_blocks_fill(Material::Door);
+}
+
+fn wild_body_blocks_fill(fill: Material) {
     let mut sim = sim(32, 16, config());
     let vh = resting_veilhound(&mut sim, 10, 8);
     let a = *sim.fauna().view().animal(vh).unwrap();
     let over = [a.site.x, a.site.y + 1, a.site.z];
     let free = [a.site.x + 8, a.site.y + 1, a.site.z];
-    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [a.site.x + 4, FLOOR, a.site.z], &[(over, Material::Wall, 1.0), (free, Material::Wall, 1.0)])).unwrap();
+    let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, [a.site.x + 4, FLOOR, a.site.z], &[(over, fill, 1.0), (free, fill, 1.0)])).unwrap();
     blueprints::grant_supply(sim.fauna_mut(), b).unwrap();
-    let held_op = dig::request_op(sim.fauna_mut(), Request::Build { cell: over, material: Material::Wall, blueprint: b }, None, cell_top(over)).unwrap();
-    let free_op = dig::request_op(sim.fauna_mut(), Request::Build { cell: free, material: Material::Wall, blueprint: b }, None, cell_top(free)).unwrap();
+    let held_op = dig::request_op(sim.fauna_mut(), Request::Build { cell: over, material: fill, blueprint: b }, None, cell_top(over)).unwrap();
+    let free_op = dig::request_op(sim.fauna_mut(), Request::Build { cell: free, material: fill, blueprint: b }, None, cell_top(free)).unwrap();
     let retry = (1.0 * f64::from(TICK_HZ)).round() as u64;
     let t0 = sim.world().tick();
     let mut refused_at = None;
@@ -434,7 +469,7 @@ fn a_wall_cell_over_a_standing_animal_waits_then_is_refused_and_keeps_its_supply
         }
     }
     assert!(matches!(outcome(&sim, free_op), Some(Outcome::Committed(_))), "the free cell built");
-    assert_eq!(material(&sim, free), Material::Wall);
+    assert_eq!(material(&sim, free), fill);
     assert_eq!(outcome(&sim, held_op), Some(Outcome::Rejected(Reject::Occupied)));
     let at = refused_at.unwrap();
     assert!(at - t0 >= retry, "refused only after occupied_retry_s ({} ticks in)", at - t0);
@@ -446,15 +481,9 @@ fn a_wall_cell_over_a_standing_animal_waits_then_is_refused_and_keeps_its_supply
     closes(&sim);
 }
 
-/// DEFECT (J-DIG-BUILD-TESTS; plan §2.6.2 "A colonist standing in a door cell doesn't block
-/// the door"): the flush's occupancy test (`commit.rs` `occupied`, still commented "until they
-/// land every body blocks") counts every body, so a door cell with a colonist in it is deferred
-/// and then refused `Occupied`. DOOR-ROUTE has landed (the colonist passes doors), so the door
-/// should build round it. A colonist idles on a face; a supplied door cell fills its body's
-/// cell; the door's Build op should commit and the colonist still stand.
+/// A door builds around a colonist, whose lineage passes doors (plan §2.6.2).
 #[test]
-#[ignore = "DEFECT: a colonist in a door cell blocks the door (commit.rs occupied ignores the passage rule)"]
-fn defect_a_colonist_in_a_door_cell_does_not_block_the_door() {
+fn a_colonist_in_a_door_cell_does_not_block_the_door() {
     let mut sim = sim(32, 16, config());
     let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 8 }, 0.0).expect("a colonist");
     sim.step();
@@ -647,4 +676,43 @@ fn a_two_crew_shelter_rises_course_by_course_closes_with_its_door_and_seals_no_c
     assert!(ci.is_some(), "the room's floor is a node of the colonist's graph");
     assert_eq!(ci, co, "inside and outside are one component: the shelter seals no colonist in");
     closes(&sim);
+}
+
+/// The load budget bounds loose stock for both soil and stone; a new destination resumes work.
+#[test]
+fn dig_backlog_pauses_at_the_load_budget_and_resumes_when_stock_can_leave() {
+    for m in [Material::Soil, Material::Rock] {
+        let mut cfg = config();
+        cfg.settlement.dig.load_cells = 1;
+        cfg.settlement.dig.crews = 1;
+        let mut w = world(32, 24);
+        let cells = vec![[14, FLOOR, 10], [15, FLOOR, 10]];
+        for &[x, y, z] in &cells {
+            w.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: m });
+        }
+        let mut sim = sim_of(w, Flora::new(FloraConfig::default()), cfg);
+        let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).unwrap();
+        sim.step();
+        let dg = dig::designate_dig(sim.fauna_mut(), cells.clone()).unwrap();
+        for _ in 0..300 { sim.step(); }
+        let s = state(&sim);
+        assert_eq!(cells.iter().filter(|&&c| material(&sim, c) == Material::Air).count(), 1);
+        assert_eq!(s.items.0.iter().map(|i| cells_of(&i.stock.stock, m)).sum::<u64>(), 1);
+        assert_eq!(s.designations.get(dg).unwrap().blocked, Some(Blocked::NoStoreRoom));
+        assert!(idle_and_empty(&sim, id));
+        closes(&sim);
+        if m == Material::Soil {
+            dig::designate_dump(sim.fauna_mut(), vec![[10, FLOOR + 1, 16], [11, FLOOR + 1, 16]]).unwrap();
+        } else {
+            colony::place_store(sim.fauna_mut(), [10.5 * V, f64::from(FLOOR + 1) * V, 16.5 * V], V, 100.0).unwrap();
+        }
+        for _ in 0..400 {
+            sim.step();
+            if cells.iter().all(|&c| material(&sim, c) == Material::Air) && idle_and_empty(&sim, id) && state(&sim).items.0.is_empty() { break; }
+        }
+        assert!(cells.iter().all(|&c| material(&sim, c) == Material::Air), "dig resumes for {m:?}");
+        assert!(state(&sim).items.0.is_empty(), "loose stock cleared for {m:?}");
+        assert!(idle_and_empty(&sim, id));
+        closes(&sim);
+    }
 }

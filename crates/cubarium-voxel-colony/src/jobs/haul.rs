@@ -39,7 +39,7 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
             Some(Target::Item(id)) => f.state.items.get(id).map(|i| Goal { key: GoalKey::Item(id), at: i.at, reach_m: reach }),
             _ => None,
         },
-        Phase::Deliver => dest_goal(f, me.job.dest?),
+        Phase::Deliver => delivery_goal(f, &me.body, me.job.dest?),
         _ => None,
     }
 }
@@ -53,6 +53,16 @@ pub(crate) fn dest_goal(f: &Frozen<'_>, dest: Dest) -> Option<Goal> {
         Dest::Blueprint { cell: c, .. } | Dest::Dump(c) => Some(Goal { key: GoalKey::Cell(c), at: cell(c), reach_m: reach }),
         Dest::Shelter(b) => f.state.buildings.get(b).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
         Dest::Column { x, z } => Some(Goal::column(x, z, f)),
+    }
+}
+
+/// Dump from a reachable standing face clear of the cell being filled.
+fn delivery_goal(f: &Frozen<'_>, body: &Animal, dest: Dest) -> Option<Goal> {
+    if let Dest::Dump(cell) = dest {
+        let site = super::dig::stand_for(f, body, cell, super::dig::Stand::Fill, &|_| false)?;
+        Some(super::dig::stand_goal(site, f.voxel_m, f.knobs.reach_m))
+    } else {
+        dest_goal(f, dest)
     }
 }
 
@@ -105,13 +115,21 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 out.push(Out::Block(Blocked::NoReachableStore));
                 return;
             };
-            let Some(goal) = dest_goal(f, dest) else {
+            let Some(goal) = delivery_goal(f, body, dest) else {
                 set_down(f, me, out);
                 return;
             };
-            match f.travel(body, &goal, reach) {
+            let arrive = if matches!(dest, Dest::Dump(_)) { super::ARRIVE_VOXELS * f.voxel_m } else { reach };
+            match f.travel(body, &goal, arrive) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
+                    if matches!(dest, Dest::Dump(_)) {
+                        let progress = job.progress + 1.0 / f64::from(TICK_HZ);
+                        if progress + 1e-9 < f.knobs.dig.dump_s {
+                            out.push(Out::Job(crate::jobs::Job { progress, ..job }));
+                            return;
+                        }
+                    }
                     let request = match dest {
                         Dest::Store(store) => Request::StoreIn { store },
                         Dest::Blueprint { building, cell } => Request::Supply { blueprint: building, cell },

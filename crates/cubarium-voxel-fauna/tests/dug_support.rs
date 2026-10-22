@@ -246,15 +246,9 @@ fn a_perched_flyer_whose_face_is_dug_falls_instead_of_vanishing() {
     assert_eq!(b.wound, a.wound, "a flyer takes no drop wound");
 }
 
-/// DEFECT (J-DIG-BUILD-TESTS): **a flying body over a dug face is snapped down to the floor.**
-/// `terrain()` sends every unsupported body that is not `Perched` down the walker's branch,
-/// which sets `pose.y_m` to the landing face's surface: a bellwing hovering 1 m up over the
-/// dug cell is moved 1.125 m down in one tick (a pop) and its height lost. A flyer in the air
-/// stands on nothing, so a dig under it should leave its height alone (the hover holds its
-/// height exactly: `flight_tests::a_bellwing_stays_aloft_paying_and_a_walker_there_is_refused`).
+/// A hovering flyer keeps its height when the remembered ground face is dug.
 #[test]
-#[ignore = "DEFECT: a hovering flyer over a dug face is teleported down to the floor below (begin.rs terrain walker branch)"]
-fn defect_a_hovering_flyer_over_a_dug_face_keeps_its_height() {
+fn a_hovering_flyer_over_a_dug_face_keeps_its_height() {
     let mut world = plain();
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(FaunaConfig::default());
