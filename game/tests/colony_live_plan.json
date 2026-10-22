@@ -47,7 +47,8 @@
    },
    "dur": 4,
    "ring_still": "ring",
-   "still": "stroke"
+   "still": "stroke",
+   "ring": true
   },
   {
    "t": 14,
@@ -139,6 +140,20 @@
    "do": "focus",
    "at": {
     "near": "site"
+   }
+  },
+  {
+   "t": 203,
+   "do": "arm"
+  },
+  {
+   "t": 204,
+   "do": "click_animal",
+   "species": [
+    "pack"
+   ],
+   "near": {
+    "near": "pack"
    }
   },
   {

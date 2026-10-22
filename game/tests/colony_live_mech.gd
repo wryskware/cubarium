@@ -103,7 +103,7 @@ func go() -> void:
 			if s.has("pick"):
 				print("PICK ", JSON.stringify(s["pick"]), " -> ", JSON.stringify(session.query("pick", s["pick"])))
 			if s.has("jobs_at"):
-				print("JOBS_AT ", s["jobs_at"], " -> ", session.query("jobs_at", {"cell": s["jobs_at"], "animal": int(s.get("animal", -1))}))
+				print("JOBS_AT ", s["jobs_at"], " -> ", session.query("jobs_at", {"cell": _ints(s["jobs_at"]), "animal": int(s.get("animal", -1))}))
 		if t >= next_report:
 			next_report += 10.0
 			report()

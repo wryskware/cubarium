@@ -112,6 +112,40 @@ func wait_sim(s: float) -> void:
 		await frame()
 
 
+## The session's send-now, take-later calls (HUD-NONBLOCK): a read or an edit goes out with
+## `query_send` / `edit_send` and its reply is taken on later frames, so the drive never
+## blocks a frame either. The reply, or null when it was lost or did not come in `timeout_s`
+## (wall seconds).
+func ask(name: String, args) -> Variant:
+	return await _take(session.query_send(name, args), "ask %s" % name)
+
+
+func send_edit(payload: Dictionary) -> Variant:
+	return await _take(session.edit_send(payload), "edit")
+
+
+func _take(ticket: int, what: String, timeout_s := 10.0) -> Variant:
+	var end := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while true:
+		var r := Brush.take(session, ticket)
+		match r["state"]:
+			"ready":
+				return r["reply"]
+			"lost":
+				say("%s: reply lost (%s)" % [what, r.get("why", "?")])
+				return null
+		if Time.get_ticks_msec() >= end:
+			say("%s: no reply in %.0f s" % [what, timeout_s])
+			return null
+		await frame()
+	return null
+
+
+## The newest stroke's reply once the brush has taken it (bounded), for the drive's log line.
+func _brush_settled(timeout_s := 5.0) -> void:
+	await until(func(): return hud.brush.state != Brush.State.ASKING and hud.brush.in_flight.is_empty(), timeout_s)
+
+
 func until(cond: Callable, timeout_s: float) -> bool:
 	var end := Time.get_ticks_msec() + int(timeout_s * 1000.0)
 	while not cond.call():
@@ -169,7 +203,7 @@ func run() -> void:
 	await still("dev", _rect_box(hud.dev_menu, 40))
 	# The dev menu's spawn edit at the site; up or down a metre at a time until it finds ground.
 	for dy in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, 4.0]:
-		var r = hud._send(Dev.spawn_payload([site[0], site[1] + dy, site[2]], int(plan.get("colonists", 6))))
+		var r = await send_edit(Dev.spawn_payload([site[0], site[1] + dy, site[2]], int(plan.get("colonists", 6))))
 		say("spawn at y %+.0f m: %s" % [dy, JSON.stringify(r)])
 		if r is Dictionary and bool(r.get("ok", false)):
 			break
@@ -241,7 +275,7 @@ func _step(st: Dictionary) -> void:
 			view.renderer.free_zoom(float(st.get("f", 1.0)))
 		"still":
 			if str(st["name"]) == "rest":
-				boxes["bar"] = _rect_box(hud.bar, 16)
+				boxes["bar"] = _bar_box()
 			await still(str(st["name"]), _named_box(str(st.get("box", "full"))))
 		"pointer":
 			await _move_to(Vector2(st["at"][0], st["at"][1]), float(st.get("dur", 0.5)))
@@ -262,7 +296,15 @@ func _stroke(st: Dictionary) -> void:
 		if not a.is_empty():
 			path.append(a)
 	if st.has("find"):
-		path = _find_targets(st["find"], str(st.get("job", "")))
+		var find: Dictionary = st["find"].duplicate()
+		find["ring"] = bool(st.get("ring", false))
+		path = await _find_targets(find, str(st.get("job", "")))
+		if path.is_empty() and find["ring"]:
+			say("no plant offering a ring near the targets: a plain stroke instead")
+			find["ring"] = false
+			st = st.duplicate()
+			st["ring"] = false
+			path = await _find_targets(find, str(st.get("job", "")))
 	if path.is_empty():
 		say("SKIP stroke: no targets")
 		return
@@ -277,7 +319,7 @@ func _stroke(st: Dictionary) -> void:
 		if q.x < 0.0:
 			continue
 		await _move_to(q, 0.6)
-		p0 = await _seek(q, want_job)
+		p0 = await _seek(q, want_job, 2 if bool(st.get("ring", false)) else 1)
 		if p0.x >= 0.0:
 			path = path.slice(i)
 			path[0] = null
@@ -287,6 +329,8 @@ func _stroke(st: Dictionary) -> void:
 		return
 	_button(MOUSE_BUTTON_LEFT, true, p0)
 	await frames(2)
+	# The press asks `jobs_at` and the brush is ASKING until the sim answers (frames go by).
+	await until(func(): return hud.brush.state != Brush.State.ASKING, 5.0)
 	if hud.brush.state == Brush.State.IDLE:
 		say("SKIP stroke: the press found no job (hint %s)" % hud.brush.hint)
 		_button(MOUSE_BUTTON_LEFT, false, p0)
@@ -314,7 +358,8 @@ func _stroke(st: Dictionary) -> void:
 		var p := _along(path, f, press_at)
 		if p.x >= 0.0:
 			_motion(p)
-		if not shot and f >= 0.6 and st.has("still"):
+		# Mid-stroke, at a moment no order card is open over it (the pointer crosses marks).
+		if not shot and f >= 0.4 and st.has("still") and (not hud.card.visible or f >= 1.0):
 			shot = true
 			await still(str(st["still"]), _box_round(pointer, 640, 360))
 		if f >= 1.0:
@@ -323,12 +368,13 @@ func _stroke(st: Dictionary) -> void:
 	await frames(2)
 	_button(MOUSE_BUTTON_LEFT, false, pointer)
 	await frames(2)
+	await _brush_settled()
 	say("stroke sent %s -> %s" % [JSON.stringify(hud.brush.last_payload).left(300), JSON.stringify(hud.brush.last_reply).left(200)])
 
 
 ## Search a few pixels round `q` for a point whose pick offers `job` (`jobs_at` on the pick, as
 ## the press will ask); the point, or (−1, −1).
-func _seek(q: Vector2, job: String) -> Vector2:
+func _seek(q: Vector2, job: String, min_jobs := 1) -> Vector2:
 	var offsets := [Vector2.ZERO]
 	for r in [10.0, 22.0]:
 		for k in 6:
@@ -344,8 +390,8 @@ func _seek(q: Vector2, job: String) -> Vector2:
 			continue
 		var cell = pick.get("cell")
 		var args := {"cell": Brush._cell(cell) if cell != null else [-1, -1, -1], "animal": int(pick.get("animal", -1))}
-		var r = session.query("jobs_at", args)
-		if r is Dictionary and job in r.get("jobs", []):
+		var r = await ask("jobs_at", args)
+		if r is Dictionary and job in r.get("jobs", []) and r.get("jobs", []).size() >= min_jobs:
 			return q + off
 	return Vector2(-1, -1)
 
@@ -356,7 +402,8 @@ func _find_targets(f: Dictionary, job: String) -> Array:
 	var c := _anchor(f.get("near", {"near": "site"}))
 	if c.is_empty():
 		return []
-	var picked = session.query("pick", {"x_m": c[0], "y_m": c[1], "z_m": c[2], "radius_m": float(f.get("radius_m", 6.0))})
+	var sent = await send_edit({"op": "pick", "x_m": c[0], "y_m": c[1], "z_m": c[2], "radius_m": float(f.get("radius_m", 6.0))})
+	var picked = sent.get("picked") if sent is Dictionary else null
 	var plants: Array = picked.get("plants", []).duplicate() if picked is Dictionary else []
 	if picked is Dictionary:
 		for v in picked.get("vines", []):
@@ -368,8 +415,11 @@ func _find_targets(f: Dictionary, job: String) -> Array:
 			continue
 		var site_cell: Dictionary = p["site"]
 		var cell := [int(site_cell["x"]), int(site_cell["y"]), int(site_cell["z"])]
-		var r = session.query("jobs_at", {"cell": cell, "animal": -1})
+		var r = await ask("jobs_at", {"cell": cell, "animal": -1})
 		if not (r is Dictionary) or not (job in r.get("jobs", [])):
+			continue
+		# A ring stroke wants a plant with more than one job (the ring opens on the press).
+		if bool(f.get("ring", false)) and r.get("jobs", []).size() < 2:
 			continue
 		out.append([(cell[0] + 0.5) * voxel_m, (cell[1] + 1.0) * voxel_m, (cell[2] + 0.5) * voxel_m])
 		if out.size() >= int(f.get("max", 3)):
@@ -413,6 +463,7 @@ func _click_animal(st: Dictionary) -> void:
 		await frames(2)
 		_button(MOUSE_BUTTON_LEFT, false, pointer)
 		await frames(2)
+		await _brush_settled()
 		say("click on %d sent %s -> %s (hint %s)" % [id, JSON.stringify(hud.brush.last_payload), JSON.stringify(hud.brush.last_reply).left(200), hud.brush.hint])
 		return
 	say("SKIP click: none of %s could be picked" % JSON.stringify(ids.slice(0, 4)))
@@ -513,7 +564,7 @@ func _hover_state(state: String, hold: float, name: String) -> bool:
 	await _move_to(p, 0.5)
 	await frames(4)
 	if name != "":
-		await still(name, _box_round(p + Vector2(180, 80), 800, 450))
+		await still(name, _hover_box(p))
 		marks[state] = [p.x, p.y]
 	await wait_sim(hold)
 	return true
@@ -521,6 +572,20 @@ func _hover_state(state: String, hold: float, name: String) -> bool:
 
 ## Hover an order's mark (the newest, or `id`) to open its card; `dots` presses + or - that
 ## many times while hovering (the priority edit).
+## The crop for a hovered mark: the mark with whatever its hover opened (the hover line, the
+## card), padded and widened to 16:9 round them, so the panel shows the mark and its line
+## rather than whatever lies to its lower right.
+func _hover_box(p: Vector2) -> Array:
+	var r := Rect2(p - Vector2(40, 40), Vector2(80, 80))
+	for c in [hud.tip, hud.card]:
+		if c != null and c.visible:
+			r = r.merge(c.get_global_rect())
+	r = r.grow(48)
+	var w := maxf(r.size.x, r.size.y * 16.0 / 9.0)
+	var h := w * 9.0 / 16.0
+	return _box_round(r.get_center(), mini(int(w), 1920), mini(int(h), 1080))
+
+
 func _hover_order(st: Dictionary) -> void:
 	var key := ""
 	var best := -1
@@ -713,12 +778,21 @@ func _rect_box(c: Control, pad: float) -> Array:
 	return _rect_pad(c.get_global_rect(), pad)
 
 
+## The colonist bar's crop: its first chips at a readable scale (16:9 from the bar's left end,
+## the world under it for context), not the whole 1920-px strip.
+func _bar_box() -> Array:
+	var r: Rect2 = hud.bar_scroll.get_global_rect() if hud.bar_scroll.visible else hud.bar.get_global_rect()
+	var w := minf(r.size.x + 48.0, 960.0)
+	var x0 := clampi(int(r.position.x - 24.0), 0, 1920 - int(w))
+	return [x0, 0, x0 + int(w), int(w * 9.0 / 16.0)]
+
+
 func _named_box(name: String) -> Array:
 	match name:
 		"log":
 			return _rect_box(hud.log_box, 24)
 		"bar":
-			return _rect_box(hud.bar, 24)
+			return _bar_box()
 		"card":
 			return _rect_box(hud.card, 60)
 	return [0, 0, 1920, 1080]
