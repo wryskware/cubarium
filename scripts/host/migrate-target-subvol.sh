@@ -50,7 +50,7 @@ done
 if [[ -z ${WRYSK_MIGRATE_IDLE:-} ]]; then
     export WRYSK_MIGRATE_IDLE=1
     again=(/usr/bin/chrt -i 0 /usr/bin/nice -n 19 /usr/bin/ionice -c 2 -n 7 /usr/bin/bash "${BASH_SOURCE[0]}"
-           "$arg" --old "$old" $( ((dry)) && echo --dry-run ))
+           "$arg" --old "$old" $( ((dry)) && echo --dry-run || true ))
     reexec_in_build_slice "${again[@]}"
     exec "${again[@]}"
 fi
@@ -90,7 +90,25 @@ fi
 
 started=$(date +%s)
 btrfs subvolume create -- "$new" > /dev/null
-if ! cp -a --reflink=always -- "$dir"/. "$new"/; then
+# Everything but each profile's incremental/ (thousands of small session files, rebuilt quickly):
+# copying them would double the metadata work of deleting the old directory.
+copy_target() {
+    local entry sub
+    for entry in "$dir"/* "$dir"/.[!.]*; do
+        [[ -e $entry || -L $entry ]] || continue
+        if [[ -d $entry && ! -L $entry && -d $entry/incremental ]]; then
+            mkdir -p -- "$new/${entry##*/}/incremental"
+            for sub in "$entry"/* "$entry"/.[!.]*; do
+                [[ -e $sub || -L $sub ]] || continue
+                [[ ${sub##*/} == incremental ]] && continue
+                cp -a --reflink=always -- "$sub" "$new/${entry##*/}/" || return 1
+            done
+        else
+            cp -a --reflink=always -- "$entry" "$new/" || return 1
+        fi
+    done
+}
+if ! copy_target; then
     remove_target "$new" > /dev/null || true
     die "reflink copy into $new failed; $dir is unchanged"
 fi
