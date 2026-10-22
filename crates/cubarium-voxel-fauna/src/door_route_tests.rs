@@ -333,7 +333,7 @@ fn route_ticks(world: &World, f: Founder, ticks: usize) -> Vec<Pose> {
     let mut flora = Flora::new(FloraConfig::default());
     let mut poses = Vec::new();
     for _ in 0..ticks {
-        let action = fauna.lane(|cx| crate::glider::walk_target(
+        let action = fauna.lane(|cx| super::glider::walk_target(
             cx, 0, &world.view(), &flora.view(), &[(0.0, 1, WEST_FACE)],
             f64::from(W) * V, 0.0,
         )).map_or(crate::Actions::REST, |(action, _)| action);
