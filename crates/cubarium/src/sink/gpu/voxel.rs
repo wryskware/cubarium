@@ -1424,6 +1424,13 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
     fn drop(&mut self) {
         self.target.destroy(&self.gpu, &mut self.renderer);
         self.renderer.destroy(&self.gpu);
+        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) is
+        // never dropped, so `Gpu`'s own save at drop never runs for it. The pipelines this
+        // sink compiled reach the next process (and spare it the cold compile's minute and its
+        // driver memory) only through this save, which writes only when the cache grew.
+        if let Err(error) = cubarium_gpu::pipeline_cache::save(&self.gpu) {
+            eprintln!("cubarium: save pipeline cache: {error:#}");
+        }
     }
 }
 
