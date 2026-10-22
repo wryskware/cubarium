@@ -31,14 +31,14 @@ use crate::needs;
 use crate::ops::{ColonyRequests, OpId, Request};
 use crate::route::{Goal, RouteCache, RouteEpoch, Travel};
 use crate::stock::StockId;
-use crate::{Carry, Colonist, ColonyPass, ColonyState, Needs};
+use crate::{Carry, Colonist, ColonyPass, ColonyState, Needs, Wary};
 
 /// **The colony boundary's reads and writes**: the colonists' colony components and the colony's
 /// resources. It holds no animal component and no animal resource (the bodies come through the
 /// [`FaunaParam`] it is handed), so a system may take it beside [`FaunaParam`].
 #[derive(SystemParam)]
 pub struct ColonyParam<'w, 's> {
-    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs), With<Colonist>>,
+    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs, &'static mut Wary), With<Colonist>>,
     state: ResMut<'w, ColonyState>,
     requests: ResMut<'w, ColonyRequests>,
     routes: ResMut<'w, RouteCache>,
@@ -77,6 +77,9 @@ pub(crate) enum Out {
     Interrupted(Interrupt),
     /// The flight is over: the job resumes.
     Resume,
+    /// FLEE-SITE: the flight is over, and weighed again as an offer its order is refused for
+    /// this burden: the order is open again with the refusal kept, the job idle.
+    Decline(crate::designate::Refuse),
     /// Ask the act to strike this animal (J-WOOD-MEAT).
     #[allow(dead_code, reason = "the hunt job (J-WOOD-MEAT) is its first maker")]
     Strike(u64),
@@ -96,6 +99,8 @@ pub(crate) struct Seat {
     pub carry: Carry,
     pub body: Animal,
     pub fleeing: bool,
+    /// FLEE-SITE: the places it fled from, as this boundary's step 1 noted them.
+    pub wary: Wary,
 }
 
 /// **What every pass of the boundary reads**: the frozen bodies, the world and plants as the
@@ -245,12 +250,12 @@ impl ColonyParam<'_, '_> {
         let raw: Vec<_> = self
             .colonists
             .iter()
-            .map(|(e, id, job, carry, _)| (id.0, e, *job, carry.clone()))
+            .map(|(e, id, job, carry, _, wary)| (id.0, e, *job, carry.clone(), wary.clone()))
             .collect();
         let seats: Vec<Seat> = {
             let view = fauna.ext_view();
             raw.into_iter()
-                .filter_map(|(id, entity, job, carry)| {
+                .filter_map(|(id, entity, job, carry, wary)| {
                     let body = *view.body(id)?;
                     Some(Seat {
                         id,
@@ -259,6 +264,7 @@ impl ColonyParam<'_, '_> {
                         carry,
                         body,
                         fleeing: view.fleeing(id),
+                        wary,
                     })
                 })
                 .collect()
@@ -327,7 +333,7 @@ impl ColonyParam<'_, '_> {
         let pass = &mut *self.pass;
         *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, orphans_on_load: pass.orphans_on_load, ..ColonyPass::default() };
         self.routes.begin();
-        let raw: Vec<(u64, Entity, Job, Carry)> = self.colonists.iter().map(|(e, id, job, carry, _)| (id.0, e, *job, carry.clone())).collect();
+        let raw: Vec<(u64, Entity, Job, Carry, Wary)> = self.colonists.iter().map(|(e, id, job, carry, _, wary)| (id.0, e, *job, carry.clone(), wary.clone())).collect();
         pass.colonists = raw.len() as u32;
         if raw.is_empty() && self.state.designations.list.is_empty() {
             return;
@@ -341,18 +347,27 @@ impl ColonyParam<'_, '_> {
             let view = fauna.ext_view();
             let mut seats: Vec<Seat> = raw
                 .into_iter()
-                .filter_map(|(id, entity, job, carry)| {
+                .filter_map(|(id, entity, job, carry, wary)| {
                     let body = *view.body(id)?;
-                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id) })
+                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id), wary })
                 })
                 .collect();
             seats.sort_unstable_by_key(|s| s.id);
             seats
         };
         pass.eligible = seats.len() as u32;
-        for s in &seats {
-            if let Ok((_, _, _, _, mut n)) = self.colonists.get_mut(s.entity) {
-                *n = needs::of(&s.body, &config, s.fleeing);
+        // FLEE-SITE: and the places they fled from, from the flights their bodies make.
+        let memory = cubarium_voxel_fauna::SettlementConfig::ticks(config.settlement.orders.fled_memory_s, cubarium_voxel_fauna::TICK_HZ);
+        {
+            let view = fauna.ext_view();
+            for s in &mut seats {
+                if let Ok((_, _, _, _, mut n, mut w)) = self.colonists.get_mut(s.entity) {
+                    *n = needs::of(&s.body, &config, s.fleeing);
+                    s.wary.note(view.flight(s.id), tick, memory);
+                    if *w != s.wary {
+                        *w = s.wary.clone();
+                    }
+                }
             }
         }
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
@@ -425,7 +440,7 @@ impl ColonyParam<'_, '_> {
                 if lane.body(seat.id).is_none() {
                     continue;
                 }
-                let Ok((_, _, mut job, mut carry, _)) = colonists.get_mut(seat.entity) else { continue };
+                let Ok((_, _, mut job, mut carry, _, _)) = colonists.get_mut(seat.entity) else { continue };
                 // ORDERS-SIM-A: the order this colonist works as the boundary found it.
                 let order = seat.job.designation;
                 // The assignment's job (the seat's, if it changed).
@@ -569,6 +584,17 @@ impl ColonyParam<'_, '_> {
                             {
                                 d.interrupted = None;
                             }
+                        }
+                        Out::Decline(why) => {
+                            if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d)) {
+                                if d.status == crate::designate::Status::Claimed(seat.id) {
+                                    d.status = crate::designate::Status::Open;
+                                }
+                                d.refuse(seat.id, why, tick);
+                            }
+                            crate::release(state, seat.id);
+                            *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                            break;
                         }
                         Out::Interrupted(cause) => {
                             if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d)) {

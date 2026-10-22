@@ -249,6 +249,15 @@ pub struct OrderKnobs {
     /// How near the work a threat the colonist senses counts as danger, metres (0: threats near
     /// the work never count). 16: the colonist's day sight, the scavenge radius.
     pub danger_radius_m: f64,
+    /// **FLEE-SITE**: how long a colonist remembers a place it fled from, seconds (0: no
+    /// memory). Its danger there is the nearness to the work of the point it fled (1 on it, 0
+    /// at `danger_radius_m`, as a threat it senses) times the memory's freshness, which fades
+    /// from 1 when the flight ends to 0 after this long. 300 (5 sim-minutes): in the 2026-10-22
+    /// live capture the pack held its butcher sites for the whole 9 minutes and the same site
+    /// was fled again 29–111 s later; at normal dots (`danger_allow` ½) the place itself stays
+    /// refused for the first half of the memory (150 s), longer than those returns, and the
+    /// memory is gone within the capture's span, so a site the pack leaves is worked again.
+    pub fled_memory_s: f64,
     /// A drone's straight-line speed from the colony's first store to a new order, m/s; the
     /// order opens when it arrives (0 or below: no flight time, orders open at once).
     pub drone_speed_mps: f64,
@@ -256,7 +265,7 @@ pub struct OrderKnobs {
 
 impl Default for OrderKnobs {
     fn default() -> OrderKnobs {
-        OrderKnobs { levels: 5, normal: 3, allow_per_dot: 0.25, danger_allow: 0.5, hunger_allow: 0.75, tired_allow: 1.0, danger_radius_m: 16.0, drone_speed_mps: 5.0 }
+        OrderKnobs { levels: 5, normal: 3, allow_per_dot: 0.25, danger_allow: 0.5, hunger_allow: 0.75, tired_allow: 1.0, danger_radius_m: 16.0, fled_memory_s: 300.0, drone_speed_mps: 5.0 }
     }
 }
 

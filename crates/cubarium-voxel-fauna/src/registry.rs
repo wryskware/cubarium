@@ -872,6 +872,7 @@ fn knob_rows() -> Vec<Row> {
         s("orders.hunger_allow", "hunger 0..1", nonneg, "ORDERS-SIM-A: the hunger (gut and reserve) a colonist accepts at normal dots"),
         s("orders.tired_allow", "tiredness 0..1", nonneg, "ORDERS-SIM-A: the tiredness (its hour to rest near: 1) a colonist accepts at normal dots"),
         s("orders.danger_radius_m", "m", nonneg, "ORDERS-SIM-A: a threat the colonist senses this near the work counts as danger, 1 on it to 0 here (0: never)"),
+        s("orders.fled_memory_s", "s", nonneg, "FLEE-SITE: a colonist remembers a place it fled from this long; its danger there fades from the flight's end to none (0: no memory)"),
         s("orders.drone_speed_mps", "m/s", nonneg, "ORDERS-SIM-A: a drone's straight-line speed from the first store to a new order, which opens on arrival (0: at once)"),
     ]);
     // `fauna.settlement.dig.*` (colony P1 J-DIG-BUILD): dig, dump and build. Interim values; the
