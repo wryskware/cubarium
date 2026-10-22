@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::wgpu_backend::render_core::skycut::CellBox;
+use crate::wgpu_backend::render_core::skycut::{CellBox, Stats, partial_regions};
 use crate::wgpu_backend::render_core::{MESH_4X, Primary, TerrainChange};
 
 /// The lidded world (pillars under a lid over everything) with the sky plane staged as the
@@ -128,10 +128,69 @@ fn the_cached_sky_fan_is_the_per_pixel_fan_and_follows_the_terrain_and_the_cut()
     rig.no_errors();
 }
 
-/// The loop steps [`skycut::plan_frames`] counts for a whole rebuild under a cut at `top`.
-fn whole_steps(top: u32) -> u64 {
-    let costs = crate::wgpu_backend::render_core::skycut::cell_costs((W, H, D));
-    (0..D).flat_map(|z| (0..top).map(move |y| (y, z))).map(|(y, z)| u64::from(costs[(z * H + y) as usize]) * u64::from(W)).sum()
+/// The loop steps the core plans a whole rebuild under a cut at `top` by (`SkyCut::steps_of`, on
+/// what it knows of the terrain now).
+fn whole_steps(core: &RenderCore, top: u32, look: CoreLook) -> u64 {
+    core.sky_cut().steps_of(&[([0, 0, 0], [W, top, D])], look.skip)
+}
+
+/// What `skyCutCount` should count of `scene`: each row's cells of terrain in 4³ and 16³ bricks
+/// that hold terrain, then whether each 4³ brick row holds terrain.
+fn counted(scene: &Scene) -> Vec<u32> {
+    let solid = |x: u32, y: u32, z: u32| scene.cells[idx(x, y, z)].material() != 0;
+    let brick = |x: u32, y: u32, z: u32, b: u32| {
+        let (x0, y0, z0) = (x / b * b, y / b * b, z / b * b);
+        (z0..(z0 + b).min(D)).any(|z| (y0..(y0 + b).min(H)).any(|y| (x0..(x0 + b).min(W)).any(|x| solid(x, y, z))))
+    };
+    let mut out = Vec::new();
+    for z in 0..D {
+        for y in 0..H {
+            out.push((0..W).filter(|&x| solid(x, y, z) && brick(x, y, z, 4) && brick(x, y, z, 16)).count() as u32);
+        }
+    }
+    for zb in 0..D.div_ceil(4) {
+        for yb in 0..H.div_ceil(4) {
+            out.push(u32::from((0..W.div_ceil(4)).any(|xb| brick(4 * xb, 4 * yb, 4 * zb, 4))));
+        }
+    }
+    out
+}
+
+/// SKYCUT-FIX: under a cut the core counts the terrain on the GPU, and what it reads back is
+/// what the cells hold (the cheap cells of each row, the brick rows holding terrain); a change
+/// of unknown extent forgets it, and the next cut frames count it again, of the new terrain.
+#[test]
+fn the_terrain_count_is_the_cells() {
+    let Some(mut rig) = rig() else { return };
+    let a = staged(lidded(true));
+    let mut b = a.clone();
+    for z in 3..9 {
+        for x in 30..36 {
+            for y in 6..14 {
+                b.solid(x, y, z, 2);
+            }
+        }
+    }
+    let look = plain();
+    let view = sliced(&slicer_views()[0], Some(5));
+    rig.load(&a);
+    let mut core = rig.core();
+    for _ in 0..3 {
+        rig.shot(&mut core, &view, look);
+    }
+    let want = Stats::from_words((W, H, D), &counted(&a));
+    let got = core.sky_cut().stats().expect("no count seen back after three cut frames");
+    assert_eq!((got.cheap, got.lit), (want.cheap, want.lit), "the count is not the cells'");
+    rig.load(&b);
+    core.update_tiles(&rig.gpu, &[TileBox { x: 29..37, z: 2..10 }]).unwrap();
+    assert!(core.sky_cut().stats().is_none(), "a change of unknown extent keeps the old count");
+    for _ in 0..3 {
+        rig.shot(&mut core, &view, look);
+    }
+    let want = Stats::from_words((W, H, D), &counted(&b));
+    let got = core.sky_cut().stats().expect("no count of the new terrain");
+    assert_eq!((got.cheap, got.lit), (want.cheap, want.lit), "the new count is not the new cells'");
+    rig.no_errors();
 }
 
 /// Cached frames of `view` until no rebuild is under way: each frame's picture while one is
@@ -176,14 +235,15 @@ fn a_bounded_rebuild_shows_the_old_cut_until_the_new_one_is_whole() {
         assert_eq!(d, 0, "{what}: the one-frame fan at 5 differs from the per-pixel fan");
         assert!(changed(&old5, &new) > 0, "{what}: the levels must differ in view");
 
-        // Bounded: about four frames for the cut at 4.
-        let budget = whole_steps(5) / 4 + 1;
+        // Bounded: about four frames for the cut at 4, on the bound the core plans by.
+        assert!(core.sky_cut().stats().is_some(), "{what}: the terrain was not counted");
+        let budget = whole_steps(&core, 4, look) / 4 + 1;
         core.sky_cut().set_cell_steps(budget);
         let (during, last) = until_whole(&rig, &mut core, &a, &v4, look);
         let (frames, _) = core.sky_cut().last_rebuild_frames();
         assert!(during.len() >= 2, "{what}: a quarter budget rebuilt in {} frames", during.len() + 1);
         assert_eq!(frames, during.len() as u64 + 1, "{what}: the rebuild's frames are the frames drawn");
-        assert!(frames <= whole_steps(5).div_ceil(budget) + 2, "{what}: {frames} frames for a quarter budget");
+        assert!(frames <= whole_steps(&core, 4, look).div_ceil(budget) + 2, "{what}: {frames} frames for a quarter budget");
         for (i, shot) in during.iter().enumerate() {
             assert_eq!(changed(shot, &old5), 0, "{what}: frame {i} of the rebuild is not the old cut's picture");
         }
@@ -217,13 +277,15 @@ fn a_bounded_partial_rebuild_draws_the_per_pixel_fan() {
         let v5 = sliced(&views[0], Some(5));
         let _ = until_whole(&rig, &mut core, &a, &v5, look);
         let (_, partial0) = core.sky_cut().last_rebuild_cells();
-        // A budget well under the dig's cones: several frames.
-        core.sky_cut().set_cell_steps(whole_steps(6) / 40 + 1);
         // Told the dig's cells (DIG-PATH), as the slicer's edits are: `update_tiles` alone
         // says the terrain moved somewhere unknown and recasts everything.
         rig.load(&b);
         let dug = [CellBox { x: 20..22, y: 2..6, z: 12..14 }];
         core.update_tiles_with(&rig.gpu, &[TileBox { x: 19..23, z: 11..15 }], TerrainChange::Cells(&dug)).unwrap();
+        // A budget of about a quarter of the dig's cones, on the bound the core plans by:
+        // several frames.
+        let cones = partial_regions(&dug, (W, H, D), 6);
+        core.sky_cut().set_cell_steps(core.sky_cut().steps_of(&cones, look.skip) / 4 + 1);
         let (during, last) = until_whole(&rig, &mut core, &b, &v5, look);
         let (_, partial1) = core.sky_cut().last_rebuild_cells();
         assert_eq!(partial1, partial0 + 1, "{what}: the dig's rebuild was not partial");
