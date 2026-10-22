@@ -52,6 +52,26 @@ Weights are Tencent's official files in `/home/wrysk/ComfyUI-Shared/models/check
 | `hunyuan3d-v21-i2m.json` | single image to mesh | `hunyuan_3d_v2.1.safetensors` (Hunyuan3D 2.1 DiT + VAE + image encoder in one checkpoint) | Image on node 2 (`LoadImage`, centre-cropped by node 13), latent resolution 4096 (node 4), 30 steps, cfg 5, euler/normal, seed node 7, octree 256 (node 8), surface net threshold 0.6 (node 9). RTX 5090: 16–18 s per mesh including queue (four colonists, 2026-10-22). |
 | `hunyuan3d-v2mv-i2m.json` | front/left/back/right views to mesh | `hunyuan3d-dit-v2-mv_fp16.safetensors` (Hunyuan3D 2mv) | `LoadImage` nodes 20–23 (front, left, back, right; `img2mesh_hunyuan.py` drops unused views), latent 3072, 20 steps, cfg 7.5, euler/normal, octree 256. RTX 5090: 14–16 s per mesh with three views. |
 
+## TRELLIS.2 image-to-mesh with colour (added 2026-10-22)
+
+Microsoft TRELLIS.2 (4B, **MIT**) through ComfyUI's native nodes (0.42.1; no custom nodes), image encoder DINOv3 ViT-L/16
+(**Meta DINOv3 License**, gated; accepted by Wrysk). Graph follows ComfyUI's own template `3d_pixal3d_trellis2_image_to_model`
+with the TRELLIS.2 switch on: structure (12 steps, cfg 7.5, shift 5, CFG 1 after 66.7 %, rescale 0.7) → shape 512 (20 steps,
+cfg 7.5, CFG 1 after 76.9 %, rescale 0.5) → upsample to 1536 → shape 1536 (12 steps) → texture (12 steps, cfg 1); seeds
+56/42/42/43. Then `DecimateMesh` to 700k faces (midpoint) and `PaintMesh` (each vertex takes its nearest texture voxel's base
+colour) → `SaveGLB` with per-vertex `COLOR_0` (= sRGB ** 2.2). The template's remesh/UV-unwrap/texture-bake branch is left out.
+Run with `tools/img2mesh_trellis2.py` (uploads image + mask, queues, copies the GLB); voxelise with
+`tools/voxel_from_mesh.py --colour-from mesh`.
+
+**Known failure (2026-10-22):** flat-colour vector-style inputs (the GPT "large flat areas of solid colour" redraws in
+`runs/colonist-voxel-colour-2026-10-22/flat/`) give good geometry but a black texture (vertex colour median 0), for all
+four figures, with another seed and with either mask; the shaded concept art colours normally in the same ComfyUI session.
+Feed it shaded art. Evidence: `runs/colonist-trellis2-flat-2026-10-22/` (`overview-flat.png`, `diag/`).
+
+| file | role | model files | defaults |
+| --- | --- | --- | --- |
+| `trellis2-i2m.json` | single image to coloured mesh | `diffusion_models/trellis_2_bf16.safetensors`, `vae/trellis_2_shape_vae_bf16.safetensors`, `vae/trellis_2_texture_vae_bf16.safetensors` (Comfy-Org/TRELLIS.2, Comfy's repackage of microsoft/TRELLIS.2-4B), `clip_vision/dinov3-vitl16-pretrain-lvd1689m.safetensors` (facebook/dinov3-vitl16-pretrain-lvd1689m `model.safetensors`, renamed). All four match the repos' sha256 (checked 2026-10-22). | Image node 5 (`LoadImage`), mask node 6 (`LoadImageMask`, red channel, white = figure, **same size as the image**), crop node 7 (`ImageCropToMask` 1024², pad 1.0, black behind), seeds on KSamplers 13/18/20/23, upsample resolution node 19, face budget node 27. RTX 5090 (2026-10-22, with the decimate node at 700k faces): 55–86 s per mesh warm, queue included; GPU 0 peak 19.4–22.0 GB used for the whole card. Before decimation: 208 s cold, 167 s warm, 25.7–28.8 GB (the 1.2 GB GLB export dominated). Undecimated output is ~25 M vertices / 49 M triangles (1.2 GB GLB), hence node 27. |
+
 ## Transparent sprites
 
 Wrap the subject exactly as Wrysk specified:

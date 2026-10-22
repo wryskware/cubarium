@@ -59,6 +59,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
+use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
@@ -748,6 +749,9 @@ struct Controls {
     drawn: Option<FigureMotion>,
     /// The free camera, while it is on.
     free: Option<FreeState>,
+    /// The particle level a viewer picked ([`Hosted::set_particle_level`]); `None`: the
+    /// config's `[particles]` as they are.
+    particles: Option<ParticleLevel>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1014,6 +1018,7 @@ impl Shared {
         if st.generation != snap.generation {
             return Packed::Stale;
         }
+        self.apply_particles(&mut st.sink);
         let started = Instant::now();
         let staged = st.sink.stage_snapshot(snap);
         let pack_ms = if staged { started.elapsed().as_secs_f64() * 1e3 } else { 0.0 };
@@ -1054,11 +1059,21 @@ impl Shared {
         packed
     }
 
+    /// The viewer's particle level, if one was picked, into `sink` (a change only once:
+    /// [`VoxelGpuSink::set_particles`] ignores the same knobs). Both the pack (before the feed
+    /// observes a tick) and the presenter (a paused world still fades) apply it.
+    fn apply_particles(&self, sink: &mut VoxelGpuSink<Offscreen>) {
+        if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
+            sink.set_particles(level.config(&self.cfg.particles));
+        }
+    }
+
     /// One pass of the presenter: hand back finished frames, and draw a new one if one is
     /// due and the picture would change. Returns whether frames are in flight.
     fn present(&self, due: bool) -> Result<bool> {
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let Some(st) = guard.as_mut() else { return Ok(false) };
+        self.apply_particles(&mut st.sink);
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
@@ -1223,6 +1238,8 @@ impl Shared {
                 }
                 let tag = st.sink.frames;
                 if st.ring.submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                    // APP-CACHE: what this frame compiled reaches the disk even on a kill.
+                    warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
                     st.flight.push_back((tag, HostedFrame {
                         width: p.raster_w, height: p.raster_h,
@@ -1643,7 +1660,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None }),
+            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -1995,6 +2012,21 @@ impl Hosted {
                 r.look_at(p, width);
             }
         });
+    }
+
+    /// The Settings tab's particle level, from the next frame on, in this world and every
+    /// one after: over the config's `[particles]` once a viewer has picked one. Kinds it
+    /// turns off fade out, kinds it turns on ease in.
+    pub fn set_particle_level(&self, level: ParticleLevel) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.particles = Some(level);
+        }
+    }
+
+    /// The level in force: the viewer's, else what the config's `[particles]` read as.
+    pub fn particle_level(&self) -> ParticleLevel {
+        self.shared.controls.lock().ok().and_then(|c| c.particles)
+            .unwrap_or_else(|| ParticleLevel::of(&self.shared.cfg.particles))
     }
 
     /// Draw animal `id` highlighted, or none.

@@ -130,6 +130,10 @@ func _ready() -> void:
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
+	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
+	# config's [particles]; never picked, the config's stand.
+	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
+		world_view.set_particle_level(settings.get_value("view", "particles", "off"))
 	# RTX-APP: the free camera's sun traced in hardware where the GPU can (no Settings control
 	# yet: `ray_queries = false` under [view] in the settings file keeps it marched).
 	if world_view.has_method("set_ray_queries"):
@@ -237,6 +241,7 @@ func _build_ui() -> void:
 	settings_page = tabbed.settings
 	settings_page.changed.connect(_on_motion_changed)
 	settings_page.scope_changed.connect(_on_scope_changed)
+	settings_page.particles_changed.connect(_on_particles_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -668,6 +673,22 @@ func _on_scope_changed(enabled: bool) -> void:
 	settings.save(settings_path)
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(enabled)
+
+
+## The particle level in force: the viewer's stored one, else what the renderer's config
+## reads as, else Off.
+func current_particle_level() -> String:
+	if settings.has_section_key("view", "particles"):
+		return settings.get_value("view", "particles", "off")
+	var live: String = world_view.particle_level() if world_view.has_method("particle_level") else ""
+	return live if live != "" else "off"
+
+
+func _on_particles_changed(level: String) -> void:
+	settings.set_value("view", "particles", level)
+	settings.save(settings_path)
+	if world_view.has_method("set_particle_level"):
+		world_view.set_particle_level(level)
 
 
 func _on_motion_changed(movement: String, subpixel: bool) -> void:

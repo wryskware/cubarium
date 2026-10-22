@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, StillLighting};
 use cubarium::voxel::figure::{FigureMotion, Movement};
+use cubarium::voxel::effects::ParticleLevel;
 use godot::classes::RenderingServer;
 use godot::prelude::*;
 
@@ -434,6 +435,28 @@ impl WorldRenderer {
             h.set_figure_motion(m);
         }
         GString::new()
+    }
+
+    /// The Settings tab's "Particle effects": `level` "off", "low", "medium" or "high", from
+    /// the renderer's next frame on, in this world and every one after, over the config's
+    /// `[particles]`. Kinds it turns off fade out, kinds it turns on ease in. Returns "" or
+    /// why not.
+    #[func]
+    fn set_particle_level(&self, level: GString) -> GString {
+        let name = level.to_string();
+        let Some(level) = ParticleLevel::parse(&name) else {
+            return GString::from(format!("unknown particle level {name:?}; valid values: off, low, medium, high").as_str());
+        };
+        let Some(h) = &self.hosted else { return GString::from("the renderer has not started") };
+        h.set_particle_level(level);
+        GString::new()
+    }
+
+    /// The particle level in force: the viewer's, else what the config's `[particles]` read
+    /// as; "" before the renderer starts.
+    #[func]
+    fn particle_level(&self) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.particle_level().name()))
     }
 
     /// The animals' live settings: `models` (false: stamped animals, which they do not

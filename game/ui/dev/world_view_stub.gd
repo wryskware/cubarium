@@ -52,6 +52,8 @@ var _animals := {}
 var _plants := {}
 var _hovered := -1
 var highlighted := -1
+## The particle level asked for (`set_particle_level`); "" for none.
+var particles := ""
 var following := -1
 var _zoom := 1.0
 var _centre := Vector2.ZERO
@@ -90,6 +92,15 @@ func reset_framing() -> void:
 	_zoom = 1.0
 	_centre = Vector2(_dims.x, _dims.y) * 0.5
 	_shown = _centre
+
+
+## The stub draws no particles: the level asked for, as the real view's renderer would say.
+func set_particle_level(level: String) -> void:
+	particles = level
+
+
+func particle_level() -> String:
+	return particles
 
 
 func set_highlight(id: int) -> void:

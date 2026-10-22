@@ -39,6 +39,7 @@ use crate::founding::{Busy, FoundingInfo, Job, Outcome, TERRAIN_TRIES, found_pic
 use crate::hook::{HookClock, LoopHook};
 use crate::founders::founder_recipes;
 use crate::params::{SimParams, VitalsConfig, WorldSpec};
+use crate::replies::{Lost, Reply, Source, Tickets};
 use crate::store::{self, SaveMeta};
 use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 
@@ -362,6 +363,8 @@ pub struct Session {
     workers: Arc<AtomicUsize>,
     terrain_tries: usize,
     placement_tries: usize,
+    /// Replies sent for and not yet taken ([`Session::edit_send`], [`crate::replies`]).
+    tickets: Mutex<Tickets>,
     #[cfg(test)]
     accept: Option<fn(&cubarium_voxel_sim::habitat::Seeded) -> bool>,
 }
@@ -545,6 +548,7 @@ impl Session {
             workers: Arc::new(AtomicUsize::new(0)),
             terrain_tries,
             placement_tries,
+            tickets: Mutex::new(Tickets::default()),
             #[cfg(test)]
             accept,
         }
@@ -840,6 +844,7 @@ impl Session {
 
     /// Install a world made elsewhere (a tool, a test) in place of whatever was running.
     pub fn install(&self, prepared: Prepared) {
+        self.drop_tickets(Lost::Replaced);
         self.send(ToSim::Install(Box::new(prepared), None));
     }
 
@@ -853,6 +858,7 @@ impl Session {
 
     /// Load a snapshot while attaching its world's persistent home in the same install.
     pub fn load_with_home(&self, dir: &Path, home: &Path) {
+        self.drop_tickets(Lost::Replaced);
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None));
     }
@@ -860,6 +866,7 @@ impl Session {
     /// [`Session::load`], waiting up to `timeout` for the outcome.
     pub fn load_blocking(&self, dir: &Path, timeout: Duration) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
+        self.drop_tickets(Lost::Replaced);
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the load did not finish in time".to_string())?
@@ -900,6 +907,7 @@ impl Session {
 
     /// Stop and drop the running world; the session stays, empty.
     pub fn close(&self) {
+        self.drop_tickets(Lost::Closed);
         self.send(ToSim::Close);
     }
 
@@ -938,6 +946,91 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         self.send(ToSim::Edit(cmd.clone(), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the edit did not finish in time".to_string())
+    }
+
+    /// [`Session::edit`] without the wait, for a caller on a frame clock: the edit goes to
+    /// the loop now and its reply is taken later with [`Session::take_reply`]. Returns the
+    /// ticket at once. See [`crate::replies`] for how long a ticket lives.
+    pub fn edit_send(&self, cmd: &Value) -> u64 {
+        let (tx, rx) = mpsc::channel();
+        self.send(ToSim::Edit(cmd.clone(), Some(tx)));
+        self.tickets().wait(Source::Edit(rx))
+    }
+
+    /// [`Session::query`] without the wait: the loop-bound reads (`colony`, `colonist`,
+    /// `jobs_at`) go to the loop now; any other read is answered at once and its ticket is
+    /// ready on the first take. A refusal (bad arguments, or `pick`, which is an edit: send
+    /// it with [`Session::edit_send`]) is the ticket's ready `Err`. Returns the ticket.
+    pub fn query_send(&self, name: &str, args: &Value) -> u64 {
+        if name == "pick" {
+            return self.tickets().ready(Err("`pick` is an edit: send {\"op\": \"pick\", …} with edit_send".into()));
+        }
+        match self.loop_read(name, args) {
+            Ok(Some(rx)) => self.tickets().wait(Source::Read(rx)),
+            Ok(None) => {
+                let reply = self.query(name, args);
+                self.tickets().ready(reply)
+            }
+            Err(e) => self.tickets().ready(Err(e)),
+        }
+    }
+
+    /// The reply for a ticket from [`Session::edit_send`] or [`Session::query_send`]:
+    /// [`Reply::Pending`] until the loop has answered, then the answer once; a ticket that
+    /// will never be answered is [`Reply::Lost`] once. Never waits.
+    pub fn take_reply(&self, ticket: u64) -> Reply {
+        self.tickets().take(ticket)
+    }
+
+    fn tickets(&self) -> std::sync::MutexGuard<'_, Tickets> {
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn drop_tickets(&self, why: Lost) {
+        self.tickets().drop_waiting(why);
+    }
+
+    /// Age every ticket (tests of the lifetime rule).
+    #[cfg(test)]
+    pub(crate) fn age_tickets(&self, by: Duration) {
+        self.tickets().age(by);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ticket_count(&self) -> usize {
+        self.tickets().len()
+    }
+
+    /// Send a loop-bound read (`colony`, `colonist`, `jobs_at`) and return where its answer
+    /// will come; `None` for any other name; `Err` for bad arguments (nothing sent).
+    fn loop_read(&self, name: &str, args: &Value) -> Result<Option<Receiver<Result<Value, String>>>, String> {
+        let (tx, rx) = mpsc::channel();
+        match name {
+            "colony" | "colonist" => {
+                let id = if name == "colonist" {
+                    Some(
+                        args.get("id")
+                            .and_then(Value::as_u64)
+                            .ok_or("`colonist` wants {\"id\": N}")?,
+                    )
+                } else {
+                    None
+                };
+                self.send(ToSim::ColonyQuery(id, tx));
+            }
+            "jobs_at" => {
+                let cell = serde_json::from_value::<[i64; 3]>(args.get("cell").cloned().ok_or("`jobs_at` wants {cell: [x,y,z], animal: id or -1}")?)
+                    .map_err(|e| format!("invalid jobs_at cell: {e}"))?;
+                let animal = match args.get("animal") {
+                    None => None,
+                    Some(v) if v.as_i64() == Some(-1) => None,
+                    Some(v) => Some(v.as_u64().ok_or("jobs_at animal must be an id or -1")?),
+                };
+                self.send(ToSim::JobsAt(cell, animal, tx));
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(rx))
     }
 
     // --- Reading --------------------------------------------------------------------
@@ -1045,34 +1138,12 @@ impl Session {
     /// point, including edits while paused; they wait up to five seconds without a hub lock.
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" => {
-                let id = if name == "colonist" {
-                    Some(
-                        args.get("id")
-                            .and_then(Value::as_u64)
-                            .ok_or("`colonist` wants {\"id\": N}")?,
-                    )
-                } else {
-                    None
-                };
-                let (tx, rx) = mpsc::channel();
-                self.send(ToSim::ColonyQuery(id, tx));
+            "colony" | "colonist" | "jobs_at" => {
+                let rx = self.loop_read(name, args)?.expect("a loop-bound read");
+                let what = if name == "jobs_at" { "jobs_at" } else { "colony" };
                 return rx
                     .recv_timeout(Duration::from_secs(5))
-                    .map_err(|_| "the colony query did not finish in time".to_string())?;
-            }
-            "jobs_at" => {
-                let cell = serde_json::from_value::<[i64; 3]>(args.get("cell").cloned().ok_or("`jobs_at` wants {cell: [x,y,z], animal: id or -1}")?)
-                    .map_err(|e| format!("invalid jobs_at cell: {e}"))?;
-                let animal = match args.get("animal") {
-                    None => None,
-                    Some(v) if v.as_i64() == Some(-1) => None,
-                    Some(v) => Some(v.as_u64().ok_or("jobs_at animal must be an id or -1")?),
-                };
-                let (tx, rx) = mpsc::channel();
-                self.send(ToSim::JobsAt(cell, animal, tx));
-                return rx.recv_timeout(Duration::from_secs(5))
-                    .map_err(|_| "the jobs_at query did not finish in time".to_string())?;
+                    .map_err(|_| format!("the {what} query did not finish in time"))?;
             }
             "patch" => {
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;

@@ -385,6 +385,13 @@ pub(crate) fn class_of(config: &FaunaConfig, observer: &Animal, o: &Animal) -> O
     None
 }
 
+/// **Whether body `other` is a threat to `observer`** by the record's own relation ([`class_of`]:
+/// `other`'s lineage hunts `observer`'s), whatever `other` is doing (ORDERS HUNT-DANGER: a
+/// colonist weighing a hunt on it).
+pub fn threat_to(config: &FaunaConfig, observer: &Animal, other: &Animal) -> bool {
+    class_of(config, observer, other) == Some(class::THREAT)
+}
+
 /// The occupancy the core's ray is marched under: terrain (and the world's edges and free
 /// water) only — no body or stand blocks it.
 pub(crate) struct TerrainOnly;

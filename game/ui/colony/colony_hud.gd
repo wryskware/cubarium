@@ -14,6 +14,14 @@ extends Control
 ##
 ## Polling: `query("colony")` every REFRESH_S on main.gd's refresh pattern (inspect panel,
 ## `_on_show_in_world`): a timer in `_process`, one query per tick of it, nothing waits.
+##
+## Nothing waits on the sim (HUD-NONBLOCK): the colony read and every edit go out with the
+## session's `query_send` / `edit_send` and their replies are taken on later frames
+## (`take_reply`). The HUD shows its last colony reply until the next one lands, and sends a
+## new read only when the last has been answered. A refusal hint shows only for a reply that
+## says refused (`ok: false`); while a stroke's reply is pending its footprint stays drawn as
+## the AI's pending intent (the stroke's own amber), and nothing else shows. A reply that
+## never comes is told in the AI log ("lost_*" lines), never as a refusal.
 
 signal follow_requested(id: int)
 
@@ -34,6 +42,13 @@ const LOG_WIDTH := 660
 const HINT_S := 2.5
 ## A colonist's mark sits this far (px) above its body's screen point.
 const COLONIST_MARK_LIFT := 26.0
+## The colonist bar's interim fit: its top and right margins, its clearance from the tools
+## column, the gap between chips, and how many rows show before it scrolls.
+const BAR_TOP := 40.0
+const BAR_MARGIN := 40.0
+const BAR_CLEAR := 24.0
+const BAR_SEPARATION := 12
+const BAR_ROWS := 3
 
 var session = null
 var view = null
@@ -71,7 +86,10 @@ var marks: Control
 var ring: Control
 var brush_button: BaseButton
 var radius_label: Label
-var bar: HBoxContainer
+## The colonist bar: chips in a wrapping row inside a scroll (see `_layout_bar`).
+var bar: HFlowContainer
+var bar_scroll: ScrollContainer
+var tools: VBoxContainer
 var log_box: PanelContainer
 var log_scroll: ScrollContainer
 var log_rows: VBoxContainer
@@ -91,6 +109,9 @@ var dev_instant: BaseButton
 var _glyphs := {}  # "d<id>" or "c<id>" -> Label
 var _chips := {}   # colonist id -> chip
 var _ring_chips: Array = []
+## The colony read in flight (−1 none), and edits in flight: ticket -> {"on_ok", "on_refused"}.
+var _colony_ticket := -1
+var _edits := {}
 
 
 func _ready() -> void:
@@ -131,7 +152,10 @@ func reset() -> void:
 	entries = []
 	cancelled = {}
 	pinned = -1
-	brush.cancel()
+	brush.forget()
+	# Answers still to come belong to the old world; the session forgets them in time.
+	_colony_ticket = -1
+	_edits = {}
 	for k in _glyphs.keys():
 		_glyphs[k].queue_free()
 	_glyphs = {}
@@ -244,11 +268,30 @@ func tool_key(event: InputEventKey) -> bool:
 	return false
 
 
-## Query the colony now (the timer's work; tests and pictures call it directly).
+## Ask for the colony now, unless a read is already out, and use whatever has landed (the
+## timer's work; tests and pictures call it directly). Never waits.
 func refresh() -> void:
 	if session == null:
 		return
-	var r = session.query("colony", null)
+	if _colony_ticket < 0:
+		_colony_ticket = session.query_send("colony", null)
+	_take_colony()
+
+
+## The colony read's reply, if it has landed: the log, marks and bar move to it.
+func _take_colony() -> void:
+	if _colony_ticket < 0 or session == null:
+		return
+	var t := Brush.take(session, _colony_ticket)
+	if t["state"] == "pending":
+		return
+	_colony_ticket = -1
+	if t["state"] != "ready":
+		return  # lost: the next tick asks again (a poll, so the log says nothing)
+	_apply_colony(t["reply"])
+
+
+func _apply_colony(r) -> void:
 	if not (r is Dictionary) or r.has("error"):
 		return
 	var s = session.status()
@@ -276,14 +319,20 @@ func _process(delta: float) -> void:
 	if _since >= REFRESH_S:
 		_since = 0.0
 		refresh()
-	if brush.state == Brush.State.PAINTING:
+	else:
+		_take_colony()
+	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
 		brush.sample()
+	brush.poll()
+	_brush_outcomes()
+	_poll_edits()
 	_place_marks()
 	_update_hover()
 	_place_card()
 	if _log_scroll_frames > 0:
 		_log_scroll_frames -= 1
 		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
+	_layout_bar()
 	if _hint_left > 0.0:
 		_hint_left -= delta
 		hint_box.visible = _hint_left > 0.0
@@ -291,16 +340,12 @@ func _process(delta: float) -> void:
 
 
 func _draw_overlay() -> void:
-	# The stroke so far: the AI's faint intent, amber as pending.
-	if brush.state == Brush.State.PAINTING:
-		var c := Look.AMBER
-		c.a = Look.FOOTPRINT_ALPHA
-		for cell in brush.cells:
-			var centre := Vector3(cell[0] + 0.5, cell[1] + 1.0, cell[2] + 0.5)
-			var p := _world_local(centre)
-			if p.x < 0.0:
-				continue
-			overlay.draw_arc(p, _radius_px(centre, brush.radius), 0.0, TAU, 32, c, Look.FOOTPRINT_WIDTH, true)
+	# The stroke so far, and strokes sent whose replies have not landed: the AI's faint
+	# intent, amber as pending.
+	for f in brush.in_flight:
+		_draw_footprint(f["cells"], int(f["radius"]))
+	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
+		_draw_footprint(brush.cells, brush.radius)
 	elif brush.armed and pointer.x >= 0.0 and brush.state == Brush.State.IDLE:
 		var pick: Dictionary = view.free_pick() if view != null else {}
 		if pick.get("cell") != null:
@@ -326,6 +371,17 @@ func _draw_overlay() -> void:
 		path.a = Look.DRONE_PATH_ALPHA
 		overlay.draw_line(a, b, path, 1.0, true)
 		overlay.draw_circle(a.lerp(b, drone_progress(nd)), Look.DRONE_DOT_PX, Look.AMBER)
+
+
+func _draw_footprint(cells: Array, radius: int) -> void:
+	var c := Look.AMBER
+	c.a = Look.FOOTPRINT_ALPHA
+	for cell in cells:
+		var centre := Vector3(cell[0] + 0.5, cell[1] + 1.0, cell[2] + 0.5)
+		var p := _world_local(centre)
+		if p.x < 0.0:
+			continue
+		overlay.draw_arc(p, _radius_px(centre, radius), 0.0, TAU, 32, c, Look.FOOTPRINT_WIDTH, true)
 
 
 ## How far along its flight a drone is, 0 to 1, now.
@@ -364,7 +420,7 @@ func _build() -> void:
 	add_child(ring)
 
 	# Top left: the brush button and its size.
-	var tools := VBoxContainer.new()
+	tools = VBoxContainer.new()
 	tools.name = "Tools"
 	tools.position = Vector2(40, 40)
 	tools.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -408,16 +464,23 @@ func _build() -> void:
 	dev_instant.toggled.connect(func(on: bool): brush.instant = on)
 	dev_list.add_child(dev_instant)
 
-	# Top centre: the colonist bar.
-	bar = HBoxContainer.new()
+	# Top centre: the colonist bar. Interim fit (HUD-NONBLOCK, 2026-10-22), not a design: the
+	# chips wrap into rows between the tools column and the right edge, up to BAR_ROWS rows,
+	# then scroll; the bar's real look waits for Wrysk's pass.
+	bar_scroll = ScrollContainer.new()
+	bar_scroll.name = "ColonistBarScroll"
+	bar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	bar_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	bar_scroll.visible = false
+	add_child(bar_scroll)
+	bar = HFlowContainer.new()
 	bar.name = "ColonistBar"
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.add_theme_constant_override("separation", 12)
-	bar.anchor_left = 0.5
-	bar.anchor_right = 0.5
-	bar.offset_top = 40
-	bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	add_child(bar)
+	bar.alignment = FlowContainer.ALIGNMENT_CENTER
+	bar.add_theme_constant_override("h_separation", BAR_SEPARATION)
+	bar.add_theme_constant_override("v_separation", BAR_SEPARATION)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar_scroll.add_child(bar)
 
 	# Bottom right: the AI log, newest at the bottom.
 	log_box = Kit.box(&"NoticeBox", Vector4i(14, 10, 14, 10))
@@ -512,16 +575,27 @@ func _toggle_brush() -> void:
 
 
 func _after_brush(at: Vector2) -> void:
-	if brush.hint != "":
-		show_hint(brush.hint, at)
+	_brush_outcomes(at)
 	_sync_ring()
 
 
 func _after_release(sent: Dictionary, at: Vector2) -> void:
-	if brush.hint != "":
-		show_hint(brush.hint, at)
+	_brush_outcomes(at)
 	if not sent.is_empty():
-		_since = REFRESH_S  # see the new orders on the next frame
+		_since = REFRESH_S  # ask for the colony on the next frame
+
+
+## What the brush heard back: hints at the cursor, a landed stroke's orders asked for at
+## once, a lost reply told in the log.
+func _brush_outcomes(at := Vector2(-1, -1)) -> void:
+	for o in brush.take_outcomes():
+		match o["key"]:
+			"hint":
+				show_hint(str(o["text"]), at if at.x >= 0.0 else pointer)
+			"landed":
+				_since = REFRESH_S
+			"lost":
+				_log_lost("lost_" + str(o["what"]), str(o["why"]), str(o.get("kind", "")))
 
 
 func _sync_ring() -> void:
@@ -605,14 +679,41 @@ func _dev_spawn() -> void:
 	_send(Dev.spawn_payload([focus.x * voxel_m, focus.y * voxel_m, focus.z * voxel_m], 6))
 
 
-func _send(payload: Dictionary) -> Variant:
+## Send an edit; its reply is taken on a later frame (`_poll_edits`): `on_ok(reply)` when
+## it applied, `on_refused(reply)` (after the refusal hint) when the sim refused it.
+func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable()) -> void:
 	if session == null:
-		return null
-	var r = session.edit(payload)
-	if r is Dictionary and not bool(r.get("ok", false)):
-		show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
-	_since = REFRESH_S
-	return r
+		return
+	_edits[session.edit_send(payload)] = {"on_ok": on_ok, "on_refused": on_refused}
+	_poll_edits()
+
+
+func _poll_edits() -> void:
+	if session == null:
+		return
+	for ticket in _edits.keys():
+		var t := Brush.take(session, ticket)
+		if t["state"] == "pending":
+			continue
+		var e: Dictionary = _edits[ticket]
+		_edits.erase(ticket)
+		_since = REFRESH_S
+		if t["state"] != "ready":
+			_log_lost("lost_edit", str(t.get("why", "unknown")), "")
+			continue
+		var r = t["reply"]
+		if r is Dictionary and not bool(r.get("ok", false)):
+			show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
+			if e["on_refused"].is_valid():
+				e["on_refused"].call(r)
+		elif e["on_ok"].is_valid():
+			e["on_ok"].call(r)
+
+
+## A reply that will never come, told plainly in the log (never as a refusal).
+func _log_lost(key: String, why: String, kind: String) -> void:
+	_add_entry({"key": key, "reason": why, "kind": kind, "designation": -1, "colonist": -1, "count": 0,
+		"place": null, "eta_s": 0.0})
 
 
 # --- priority dots and cancel --------------------------------------------------------------
@@ -638,18 +739,21 @@ func _set_priority(id: int, dots: int) -> void:
 	var d := _order(id)
 	if not d.is_empty() and int(d.get("priority", -1)) == dots:
 		return
-	var r = _send(Dev.priority_payload(id, dots))
-	if r is Dictionary and bool(r.get("ok", false)) and not d.is_empty():
-		d["priority"] = dots
-		_fill_card(d)
+	_send(Dev.priority_payload(id, dots), func(_r):
+		var now := _order(id)
+		if not now.is_empty():
+			now["priority"] = dots
+			if card_id == id:
+				_fill_card(now))
 
 
 func _cancel(id: int) -> void:
-	var r = _send(Dev.cancel_payload(id))
-	if r is Dictionary and bool(r.get("ok", false)):
-		cancelled[id] = true
-		if pinned == id:
-			pinned = -1
+	# Called off at once, so a colony reply that lands before the edit's own still says
+	# called off (not done); a refusal takes it back.
+	cancelled[id] = true
+	if pinned == id:
+		pinned = -1
+	_send(Dev.cancel_payload(id), Callable(), func(_r): cancelled.erase(id))
 
 
 func _order(id: int) -> Dictionary:
@@ -845,14 +949,63 @@ func _sync_bar() -> void:
 		_fill_chip(chip, c)
 	for id in _chips.keys():
 		if not seen.has(id):
+			bar.remove_child(_chips[id])
 			_chips[id].queue_free()
 			_chips.erase(id)
+	_layout_bar()
+
+
+## Place the bar (interim fit): centred on the screen as before when its chips fit on one row
+## clear of the tools column, else wrapped into rows across the room between that column and
+## the right margin, at most BAR_ROWS rows tall, scrolling past that. Sized to its chips, so
+## the world under the rest of the top edge stays clickable.
+func _layout_bar() -> void:
+	if bar_scroll == null:
+		return
+	var chips: Array = bar.get_children().filter(func(c): return c.visible and not c.is_queued_for_deletion())
+	bar_scroll.visible = not chips.is_empty()
+	if chips.is_empty():
+		return
+	var left := tools.position.x + tools.get_combined_minimum_size().x + BAR_CLEAR
+	var right := size.x - BAR_MARGIN
+	var room := maxf(right - left, 1.0)
+	var widths: Array = chips.map(func(c): return c.get_combined_minimum_size().x)
+	var chip_h: float = chips.map(func(c): return c.get_combined_minimum_size().y).max()
+	var one_row: float = widths.reduce(func(a, w): return a + w, 0.0) + BAR_SEPARATION * (chips.size() - 1)
+	var rows := _rows(widths, room)
+	var scroll_w := 0.0
+	if rows > BAR_ROWS:
+		scroll_w = bar_scroll.get_v_scroll_bar().get_combined_minimum_size().x
+		rows = _rows(widths, room - scroll_w)
+	var w := minf(one_row, room) if rows == 1 else room
+	var shown := mini(rows, BAR_ROWS)
+	var h := chip_h * shown + BAR_SEPARATION * (shown - 1)
+	var x := clampf(size.x * 0.5 - w * 0.5, left, maxf(left, right - w))
+	bar_scroll.position = Vector2(x, BAR_TOP)
+	bar_scroll.size = Vector2(w, h)
+	bar.custom_minimum_size = Vector2(w - scroll_w, 0)
+
+
+## How many rows chips of `widths` take, greedily, in `room` px (as the flow lays them out).
+static func _rows(widths: Array, room: float) -> int:
+	var rows := 1
+	var x := 0.0
+	for w in widths:
+		var need: float = w if x == 0.0 else x + BAR_SEPARATION + w
+		if need > room and x > 0.0:
+			rows += 1
+			x = w
+		else:
+			x = need
+	return rows
 
 
 func _make_chip(id: int) -> BaseButton:
 	var chip := Kit.button(&"Chip", Words.who(id))
 	chip.name = "Colonist_%d" % id
 	chip.focus_mode = Control.FOCUS_NONE
+	# Wheel over a chip scrolls the bar (interim fit); clicks still follow.
+	chip.mouse_filter = Control.MOUSE_FILTER_PASS
 	var row := Kit.content(chip)
 	row.add_theme_constant_override("separation", 8)
 	var job := Kit.label("", &"SmallText")

@@ -43,6 +43,65 @@ impl Default for ParticleConfig {
     }
 }
 
+/// The Settings tab's "Particle effects" (Off / Low / Medium / High): a viewer's choice of
+/// which particle kinds the feed admits, and how many. [`ParticleLevel::config`] is the one
+/// mapping; the world's other `[particles]` knobs stay the config's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParticleLevel {
+    Off,
+    Low,
+    Medium,
+    High,
+}
+impl ParticleLevel {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// `base` (the config's `[particles]`) at this level. Off: no particles. Low: the short
+    /// event effects (`puff`, `trail`) at half `base.max`. Medium: + `swarm`, the whole
+    /// `base.max`. High: + the continuous ambient kinds (`mist`, `mote`). The drawing knobs
+    /// and the probes' lifetime stay `base`'s.
+    pub fn config(self, base: &ParticleConfig) -> ParticleConfig {
+        let at_least = |l: Self| self as u8 >= l as u8;
+        ParticleConfig {
+            on: self != Self::Off,
+            max: if self == Self::Low { base.max / 2 } else { base.max },
+            puff: at_least(Self::Low),
+            trail: at_least(Self::Low),
+            swarm: at_least(Self::Medium),
+            mist: at_least(Self::High),
+            mote: at_least(Self::High),
+            ..base.clone()
+        }
+    }
+
+    /// The level a config reads as (the Settings tab before a viewer picks one): off unless
+    /// `on`, then the highest level whose kinds it admits.
+    pub fn of(config: &ParticleConfig) -> Self {
+        if !config.on {
+            Self::Off
+        } else if config.mist || config.mote {
+            Self::High
+        } else if config.swarm {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Identity {
     Event,
@@ -76,6 +135,9 @@ impl Frame<'_> {
 pub struct Effects {
     config: ParticleConfig,
     fade_s: f32,
+    /// The frame-clock time of the last [`Effects::set_config`]: emitters it turned off stop
+    /// no earlier, so a later tick never shortens their fade.
+    config_s: f64,
     last_tick: Option<u64>,
     world: Option<u64>,
     // Local epoch derived from snapshot world identity, also changed by a same-world seek.
@@ -97,6 +159,7 @@ impl Effects {
         Self {
             config,
             fade_s,
+            config_s: f64::NEG_INFINITY,
             last_tick: None,
             world: None,
             generation: 0,
@@ -144,6 +207,31 @@ impl Effects {
         if self.config.on {
             colony::observe(self, world, flora, fauna, previous);
         }
+        self.stop_unwanted(now.max(self.config_s));
+        self.last_tick = Some(fauna.tick);
+    }
+
+    pub fn config(&self) -> &ParticleConfig {
+        &self.config
+    }
+
+    /// New knobs while it runs (the Settings tab's level), at frame-clock time `now_s`
+    /// (unwrapped sim seconds, as [`Effects::frame`] takes). Nothing pops: the emitters of
+    /// kinds turned off stop their births at `now_s` and fade out by their normal fade;
+    /// kinds turned on are admitted from the next tick and ease in from their start. A
+    /// smaller `max` only denies new admissions.
+    pub fn set_config(&mut self, config: ParticleConfig, now_s: f64) {
+        if self.config == config {
+            return;
+        }
+        self.config = config;
+        self.config_s = now_s;
+        self.stop_unwanted(now_s);
+    }
+
+    /// Stop the births, at `at` or earlier if already stopped, of every held emitter its
+    /// kind's switch (or the trail's ground) no longer wants.
+    fn stop_unwanted(&mut self, at: f64) {
         for h in &mut self.held {
             let enabled = self.config.on
                 && match h.identity {
@@ -157,10 +245,9 @@ impl Effects {
                     Identity::Trail(..) => self.config.trail && h.wanted,
                 };
             if !enabled {
-                h.emitter.stop_s = Some(h.emitter.stop_s.map_or(now, |s| s.min(now)));
+                h.emitter.stop_s = Some(h.emitter.stop_s.map_or(at, |s| s.min(at)));
             }
         }
-        self.last_tick = Some(fauna.tick);
     }
 
     fn admit(&mut self, mut emitter: Emitter, identity: Identity, points: Vec<[f32; 3]>) {
@@ -257,3 +344,5 @@ fn expired(e: &Emitter, now: f64, fade_s: f32) -> bool {
 mod tests;
 #[cfg(test)]
 mod indep_tests;
+#[cfg(test)]
+mod level_tests;

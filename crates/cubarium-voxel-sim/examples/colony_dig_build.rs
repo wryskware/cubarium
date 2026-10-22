@@ -583,10 +583,17 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
         }
     }
     let deaths = &sim.fauna().view().ledger;
+    let colonist_deaths: Vec<String> = cubarium_voxel_fauna::Departure::ALL
+        .iter()
+        .filter_map(|c| {
+            let n = deaths.departed_founder(Founder::Colonist, *c);
+            (n > 0).then(|| format!("{c:?}={n}"))
+        })
+        .collect();
     format!(
         "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} wear_mean={wear_mean:.5} wear_max={wear_max:.5} worn_out={worn_out} raining={raining} store_stone={stone} store_spoil={spoil} store_wood={wood:.3} loose_items={} loose_spoil={loose_spoil} backlog={} \
          flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
-         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
+         colonist_deaths={colonist_deaths:?} jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
         ids.len(),
         l.cells_from_world[Material::Rock as usize],
         l.cells_from_world[Material::Soil as usize],
@@ -602,8 +609,6 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
         worst(r.from_flora),
         worst(r.to_flora),
         r.colony_cells,
-        deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed),
-        deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Fell),
         cubarium_voxel_colony::pass(sim.fauna()),
         cubarium_voxel_colony::route_counters(sim.fauna()),
     )

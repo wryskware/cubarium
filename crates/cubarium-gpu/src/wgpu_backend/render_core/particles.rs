@@ -570,7 +570,7 @@ impl ParticlePipelines {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+            cache: gpu.disk_pipeline_cache(),
         });
         Ok(Self { pipeline, cam_layout, layout })
     }
