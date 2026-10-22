@@ -825,7 +825,15 @@ impl Sim {
     /// `introduced_*_in`), so it is never gameplay. Its id, or why not (nothing changed).
     /// Between ticks only.
     pub fn spawn_colonist(&mut self, at: crate::edit::At, heading_rad: f64) -> Result<u64, String> {
-        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(1.0), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
+        self.spawn_colonist_arriving(at, heading_rad, 1.0, 1.0)
+    }
+
+    /// **Dev op (COLONY-QUICKS): [`Sim::spawn_colonist`] with its arrival set** — its reserve
+    /// as a fraction of what its body carries and its stomach as a fraction of its capacity,
+    /// each `0..=1` (`1.0, 1.0` is `spawn_colonist`). A quick's fixture (a hungry arrival
+    /// for an eat check), never the game's placement.
+    pub fn spawn_colonist_arriving(&mut self, at: crate::edit::At, heading_rad: f64, reserve: f64, stomach: f64) -> Result<u64, String> {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(reserve), stomach: Some(stomach), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
         match self.edit(|e| e.place_animal(cubarium_voxel_fauna::Founder::Colonist, at, spec))? {
             cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
             other => Err(format!("a colonist placement made {other:?}")),

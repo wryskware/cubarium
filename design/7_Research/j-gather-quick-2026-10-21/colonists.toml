@@ -1,9 +1,23 @@
-# J-GATHER quick (voxel_census colonists=THIS colony_quick=gather): six colonists placed by the
-# god tool (Sim::spawn_colonist) on dry land 0.5-6 m from the lake at sim minute 2, at least 1 m
-# apart; gather_quick then places a store and gather designations (no grants).
+# J-GATHER quick (voxel_census 3.5 colonists=THIS colony_quick=gather): six colonists placed by the
+# god tool (Sim::spawn_colonist_arriving) on dry land 0.5-6 m from the lake at sim minute 180, at
+# least 1 m apart; gather_quick then places a store and gather designations (no grants). Run the
+# census for 3.5 h (to minute 210: a 30-minute colony window).
+#
+# COLONY-QUICKS (2026-10-22, Wrysk: colonists come in on a live world, never a founder-only one):
+# minute 180 is past the founding transient on the wide world (10-19 base soak, seeds 1-2: vine
+# fruit reaches its ~30-35k plateau by 150-180; carrion stays 0-2 org until the first grown
+# carcasses at 150-190, then hundreds).
+#
+# arrive_stomach = 0: a hungry arrival, a fixture for the "something eaten from the store" check
+# (the game's colonists still arrive full). The body's own eating latch (rule 7: awake, on its
+# phase, stomach <= s_start x capacity, s_start = gut.s0 = 0.15 at a full reserve) is on at its
+# first waking tick; a full stomach digests only to ~0.43 of capacity in 30 minutes and never
+# gets there. The reserve stays full, so no emergency latch.
 seed = 1
-at_min = 2
+at_min = 180
 count = 6
 min_m = 0.5
 max_m = 6.0
 spacing_m = 1.0
+arrive_reserve = 1.0
+arrive_stomach = 0.0

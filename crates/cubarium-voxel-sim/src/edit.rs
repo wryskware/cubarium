@@ -1062,7 +1062,7 @@ pub fn place_entry(e: &mut Edit<'_>, x: &PlaceEntry) -> Result<String, String> {
                 Some(GroupEntry::Named(s)) if s == "new" => Group::New,
                 Some(GroupEntry::Named(s)) => return Err(format!("group {s:?}: auto, new or a pack id")),
             };
-            let spec = BodySpec { stage, fullness: x.fullness, group, heading_rad: x.heading };
+            let spec = BodySpec { stage, fullness: x.fullness, stomach: None, group, heading_rad: x.heading };
             e.place_animal(f, x.at, spec).map(|p| match p {
                 Placed::Body { id, pack } => format!("{} {id}{}", f.name(), pack.map_or(String::new(), |p| format!(" in pack {p}"))),
                 Placed::Eggs { site, eggs } => format!("{eggs} {} egg at {site:?}", f.name()),
@@ -1334,7 +1334,7 @@ fn place_json(e: &mut Edit<'_>, entry: &PlaceEntry) -> serde_json::Value {
                 Some(GroupEntry::Named(s)) if s == "new" => Group::New,
                 Some(GroupEntry::Named(s)) => return refused(format!("group {s:?}: auto, new or a pack id")),
             };
-            let spec = BodySpec { stage, fullness: entry.fullness, group, heading_rad: entry.heading };
+            let spec = BodySpec { stage, fullness: entry.fullness, stomach: None, group, heading_rad: entry.heading };
             match e.place_animal(f, entry.at, spec) {
                 Ok(p) => ok(serde_json::json!({ "placed": p })),
                 Err(w) => refused(w),

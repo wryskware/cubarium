@@ -103,13 +103,17 @@ pub struct BodySpec {
     /// fraction of its capacity, `0..=1`. `None`: the founding arrival
     /// (`founding.arrival_reserve` and `founding.arrival_stomach`).
     pub fullness: Option<f64>,
+    /// Its stomach alone as a fraction of its capacity, `0..=1`, over `fullness`'s (a dev
+    /// placement's fixture: COLONY-QUICKS's hungry arrival). `None`: as `fullness` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stomach: Option<f64>,
     pub group: Group,
     pub heading_rad: f64,
 }
 
 impl Default for BodySpec {
     fn default() -> BodySpec {
-        BodySpec { stage: BodyStage::Adult, fullness: None, group: Group::Auto, heading_rad: 0.0 }
+        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0 }
     }
 }
 
@@ -391,6 +395,11 @@ impl crate::live::Cx<'_> {
         {
             return Err(format!("fullness {f} is not within 0..=1"));
         }
+        if let Some(f) = spec.stomach
+            && !(f.is_finite() && (0.0..=1.0).contains(&f))
+        {
+            return Err(format!("stomach {f} is not within 0..=1"));
+        }
         if !spec.heading_rad.is_finite() {
             return Err("the heading is not finite".into());
         }
@@ -436,7 +445,7 @@ impl crate::live::Cx<'_> {
             return Err("the layer refused the body".into());
         }
         let id = self.ledger.births - 1;
-        self.set_arrival_stomach(id, full.unwrap_or(self.config.founding.arrival_stomach));
+        self.set_arrival_stomach(id, spec.stomach.or(full).unwrap_or(self.config.founding.arrival_stomach));
         let host_pose = host.and_then(|h| self.index_of(h)).map(|i| (self.animals[i].site, self.animals[i].pose));
         let i = self.index_of(id).expect("just placed");
         let a = &mut self.animals[i];
@@ -506,7 +515,7 @@ impl crate::live::Cx<'_> {
             Some(p) => Group::Join(p.pack),
             None => Group::Auto,
         };
-        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, group, heading_rad: m.pose.heading_rad };
+        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {
             unreachable!("a juvenile is a body");
         };

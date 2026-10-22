@@ -23,6 +23,9 @@
 //! min_m = 0.5       # dry land at least this far from the lake's open water...
 //! max_m = 6.0       # ...and within this of it
 //! spacing_m = 1.0   # colonists at least this far apart
+//! arrive_reserve = 1.0  # COLONY-QUICKS: the reserve's share of its cap at placement (default full)
+//! arrive_stomach = 1.0  # ...and the stomach's share of its capacity (default full; 0 = a hungry
+//!                       # arrival, a quick's fixture: `Sim::spawn_colonist_arriving`)
 //! ```
 //!
 //! `colonists_out=FILE` (default `colonists.csv`) gets one row per colonist per minute from the
@@ -49,6 +52,12 @@ pub struct Spec {
     pub max_m: f64,
     #[serde(default = "one")]
     pub spacing_m: f64,
+    /// The reserve's share of its cap at placement, `0..=1` (default 1: the god tool's full).
+    #[serde(default = "one")]
+    pub arrive_reserve: f64,
+    /// The stomach's share of its capacity at placement, `0..=1` (default 1).
+    #[serde(default = "one")]
+    pub arrive_stomach: f64,
 }
 
 fn half() -> f64 {
@@ -133,6 +142,10 @@ impl Colonists {
         let spec: Spec = toml::from_str(&text).unwrap_or_else(|e| panic!("colonists={path}: {e}"));
         assert!(spec.count > 0, "colonists={path}: count must be at least one");
         assert!(spec.min_m >= 0.0 && spec.max_m > spec.min_m, "colonists={path}: needs 0 <= min_m < max_m");
+        assert!(
+            [spec.arrive_reserve, spec.arrive_stomach].iter().all(|f| (0.0..=1.0).contains(f)),
+            "colonists={path}: arrive_reserve and arrive_stomach are shares within 0..=1"
+        );
         let out_path = args.iter().find_map(|a| a.strip_prefix("colonists_out=")).unwrap_or("colonists.csv").to_string();
         let kept = if resumed {
             std::fs::read_to_string(&out_path)
@@ -150,7 +163,10 @@ impl Colonists {
         };
         let mut out = std::fs::File::create(&out_path).unwrap_or_else(|e| panic!("colonists_out={out_path}: {e}"));
         write!(out, "{HEADER}\n{kept}").expect("colonists header");
-        eprintln!("colonists: {} at minute {} from {path}, rows to {out_path}", spec.count, spec.at_min);
+        eprintln!(
+            "colonists: {} at minute {} from {path} (arriving reserve {:.2}, stomach {:.2}), rows to {out_path}",
+            spec.count, spec.at_min, spec.arrive_reserve, spec.arrive_stomach
+        );
         Some(Colonists { spec, out, out_path, placed: false, tallies: Vec::new(), deaths: Vec::new(), eaten0: [0.0; Food::COUNT] })
     }
 
@@ -265,7 +281,7 @@ impl Colonists {
                 continue;
             }
             let heading = (mix(self.spec.seed.wrapping_add(ids.len() as u64)) % 6283) as f64 / 1000.0;
-            match sim.spawn_colonist(At::Face { x, y, z }, heading) {
+            match sim.spawn_colonist_arriving(At::Face { x, y, z }, heading, self.spec.arrive_reserve, self.spec.arrive_stomach) {
                 Ok(id) => {
                     taken.push((cx, cz));
                     ids.push(id);
