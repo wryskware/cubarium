@@ -570,6 +570,7 @@ pub enum CordShapeConfig {
 /// colour_fade_s = 4.0  # seconds a plant cell's colour or vine tile takes to change (0: at once)
 /// sky_fade_s = 1.0     # the app's views: seconds the sky's shading eases in over a first picture drawn before it (0: at once)
 /// sky_bake_cell_steps = 134217728 # the GPU sky bake: loop steps one dispatch takes at most (2^27; each its own submission)
+/// sky_cut_cell_steps = 1073741824 # the slicer's sky fan: loop steps one frame casts at most (2^30; longer rebuilds span frames)
 /// # FOG-MOTION (2026-10-10, Wrysk picked "deep"): "fixed", "breathing", "flowing", "deep"
 /// fog_motion = "deep"  # how the ground fog moves ("fixed": the old look; costs the same)
 /// fog_breath = 0.5     # breathing/flowing/deep: a bank's density swings this share either way
@@ -760,6 +761,15 @@ pub struct LightConfig {
     /// for. Smaller holds the GPU for less at a time and bakes in more submissions; the plane is
     /// the same byte for byte. The default is a few milliseconds a dispatch on a mid-range GPU.
     pub sky_bake_cell_steps: u64,
+    /// **SKYCUT-BOUND** (2026-10-21, after the 10-21 freeze): the most loop steps of the
+    /// slicer's sky fan (cells times the steps their 17 rays can take,
+    /// `cubarium_gpu::wgpu_backend::render_core::skycut::plan_frames`) one frame's submission
+    /// may cast. A rebuild over it (a new slicer level on a big world, a big terrain change
+    /// under the cut) is spread over frames while the old level and its light keep being drawn,
+    /// and the new level is drawn, whole, in the frame its last share is cast. Smaller holds the
+    /// GPU for less a frame and draws a new level later; the picture once drawn is the same.
+    /// The default is at most ~10 ms a frame on an RTX 5080 (real fans stop far sooner).
+    pub sky_cut_cell_steps: u64,
     /// How the ground fog moves (FOG-MOTION, 2026-10-10: **a trial** for Wrysk to pick
     /// from video): `"fixed"` (its pattern evolving and drifting with the clouds, as it
     /// was), `"breathing"` (and each fog bank's density swells and thins slowly, every bank
@@ -845,6 +855,7 @@ impl Default for LightConfig {
             colour_fade_s: 4.0,
             sky_fade_s: 1.0,
             sky_bake_cell_steps: cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT,
+            sky_cut_cell_steps: cubarium_gpu::wgpu_backend::render_core::skycut::CELL_STEPS_DEFAULT,
             fog_motion: FogMotionKind::Deep,
             fog_breath: cubarium_gpu::weather::FOG_BREATH_DEFAULT,
             fog_breath_s: cubarium_gpu::weather::FOG_BREATH_S_DEFAULT,

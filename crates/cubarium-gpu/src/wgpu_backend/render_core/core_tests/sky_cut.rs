@@ -126,3 +126,108 @@ fn the_cached_sky_fan_is_the_per_pixel_fan_and_follows_the_terrain_and_the_cut()
     }
     rig.no_errors();
 }
+
+/// The loop steps [`skycut::plan_frames`] counts for a whole rebuild under a cut at `top`.
+fn whole_steps(top: u32) -> u64 {
+    let costs = crate::wgpu_backend::render_core::skycut::cell_costs((W, H, D));
+    (0..D).flat_map(|z| (0..top).map(move |y| (y, z))).map(|(y, z)| u64::from(costs[(z * H + y) as usize]) * u64::from(W)).sum()
+}
+
+/// Cached frames of `view` until no rebuild is under way: each frame's picture while one is
+/// (none of them the last), and the last frame's picture.
+fn until_whole(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> (Vec<Shot>, Shot) {
+    let mut during = Vec::new();
+    for _ in 0..64 {
+        if matches!(look.primary, Primary::Mesh { .. }) {
+            core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).expect("sync meshes");
+        }
+        let shot = rig.shot(core, view, look);
+        if !core.sky_cut().last_rebuild_frames().1 {
+            return (during, shot);
+        }
+        during.push(shot);
+    }
+    panic!("the rebuild did not finish in 64 frames");
+}
+
+/// SKYCUT-BOUND: with a budget of about a quarter of a whole rebuild's steps, moving the cut
+/// down a level casts the new fan over several frames; every frame until the last draws the
+/// old level's picture exactly (the old cut and its fan, nothing half cast), and the last draws
+/// the new level's per-pixel picture exactly. On the ray and the mesh primary. Rejects frames
+/// drawn at the new level over a half-cast fan, a swap before the fan is whole, a bounded
+/// rebuild that differs from the one-frame one, and a budget that is not followed.
+#[test]
+fn a_bounded_rebuild_shows_the_old_cut_until_the_new_one_is_whole() {
+    let Some(mut rig) = rig() else { return };
+    let a = staged(lidded(true));
+    let views = slicer_views();
+    for (what, primary) in [("ray", Primary::Ray), ("mesh 4x", MESH_4X)] {
+        let look = CoreLook { primary, ..plain() };
+        rig.load(&a);
+        let mut core = rig.core();
+        let (v5, v4) = (sliced(&views[1], Some(5)), sliced(&views[1], Some(4)));
+        // Today's pictures, rebuilt in one frame: the cut at 4 per pixel, and at 5 cached (the
+        // core is left on it).
+        core.sky_cut().set_per_pixel(true);
+        let new = rig.shot(&mut core, &v4, look);
+        core.sky_cut().set_per_pixel(false);
+        let (d, old5) = cached_vs_per_pixel(&rig, &mut core, &a, &v5, look);
+        assert_eq!(d, 0, "{what}: the one-frame fan at 5 differs from the per-pixel fan");
+        assert!(changed(&old5, &new) > 0, "{what}: the levels must differ in view");
+
+        // Bounded: about four frames for the cut at 4.
+        let budget = whole_steps(5) / 4 + 1;
+        core.sky_cut().set_cell_steps(budget);
+        let (during, last) = until_whole(&rig, &mut core, &a, &v4, look);
+        let (frames, _) = core.sky_cut().last_rebuild_frames();
+        assert!(during.len() >= 2, "{what}: a quarter budget rebuilt in {} frames", during.len() + 1);
+        assert_eq!(frames, during.len() as u64 + 1, "{what}: the rebuild's frames are the frames drawn");
+        assert!(frames <= whole_steps(5).div_ceil(budget) + 2, "{what}: {frames} frames for a quarter budget");
+        for (i, shot) in during.iter().enumerate() {
+            assert_eq!(changed(shot, &old5), 0, "{what}: frame {i} of the rebuild is not the old cut's picture");
+        }
+        assert_eq!(changed(&last, &new), 0, "{what}: the swapped-in fan differs from the per-pixel fan at 4");
+    }
+    rig.no_errors();
+}
+
+/// SKYCUT-BOUND: a partial rebuild (a pillar under the cut dug away) over several frames is
+/// cast over a copy of the cells: once whole, the picture is the per-pixel fan's exactly, and
+/// it was partial. Rejects a second buffer that starts empty (the cells outside the dig's
+/// cones would be lost) and a copy that misses the swap.
+#[test]
+fn a_bounded_partial_rebuild_draws_the_per_pixel_fan() {
+    let Some(mut rig) = rig() else { return };
+    let a = staged(lidded(true));
+    let mut b = a.clone();
+    for z in 12..14 {
+        for x in 20..22 {
+            for y in 2..=5 {
+                b.cells[idx(x, y, z)] = VoxelTexel::default();
+            }
+        }
+    }
+    let b = staged(b);
+    let views = slicer_views();
+    for (what, primary) in [("ray", Primary::Ray), ("mesh 4x", MESH_4X)] {
+        let look = CoreLook { primary, ..plain() };
+        rig.load(&a);
+        let mut core = rig.core();
+        let v5 = sliced(&views[0], Some(5));
+        let _ = until_whole(&rig, &mut core, &a, &v5, look);
+        let (_, partial0) = core.sky_cut().last_rebuild_cells();
+        // A budget well under the dig's cones: several frames.
+        core.sky_cut().set_cell_steps(whole_steps(6) / 40 + 1);
+        rig.load(&b);
+        core.update_tiles(&rig.gpu, &[TileBox { x: 19..23, z: 11..15 }]).unwrap();
+        let (during, last) = until_whole(&rig, &mut core, &b, &v5, look);
+        let (_, partial1) = core.sky_cut().last_rebuild_cells();
+        assert_eq!(partial1, partial0 + 1, "{what}: the dig's rebuild was not partial");
+        assert!(!during.is_empty(), "{what}: the bounded partial rebuild took one frame");
+        core.sky_cut().set_per_pixel(true);
+        let reference = rig.shot(&mut core, &v5, look);
+        core.sky_cut().set_per_pixel(false);
+        assert_eq!(changed(&last, &reference), 0, "{what}: the bounded partial rebuild differs from the per-pixel fan");
+    }
+    rig.no_errors();
+}

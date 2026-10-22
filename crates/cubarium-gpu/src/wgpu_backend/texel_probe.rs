@@ -101,7 +101,7 @@ impl<M> TexelProbe<M> {
     /// Hand back the probes finished on the GPU, oldest first: each one's `M` and its
     /// texel's bytes. Never waits.
     pub fn poll(&mut self, gpu: &Gpu, mut done: impl FnMut(M, &[u8])) -> Result<usize> {
-        gpu.device.poll(wgpu::PollType::Poll)?;
+        gpu.poll_now()?;
         let mut n = 0;
         while let Some(&i) = self.armed.front() {
             let slot = &mut self.slots[i];

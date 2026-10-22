@@ -1737,7 +1737,18 @@ impl RenderCore {
             Antialias::Everywhere { samples } if mesh_samples.is_none() => samples.max(1) | 1,
             _ => 1,
         };
-        let top = view.visible_top(self.world_size.1);
+        // SKYCUT-BOUND: the slicer's sky fan cast (this frame's share of it) ahead of the
+        // passes, and the cut its cells are whole for drawn: the asked one once they are.
+        let asked = view.visible_top(self.world_size.1) as u32;
+        let shown_top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
+        let shown;
+        let view = if shown_top == asked {
+            view
+        } else {
+            shown = CoreView { slice: skycut::slice_for(shown_top, self.world_size.1), ..*view };
+            &shown
+        };
+        let top = shown_top as i32;
         let r = &view.rays;
         let mut block = Vec::with_capacity(CAM_BYTES as usize);
         let mut put = |v: [f32; 3], w: f32| {
@@ -1804,7 +1815,6 @@ impl RenderCore {
                 f.stamp(encoder, i);
             }
         };
-        self.sky_cut.ensure(gpu, encoder, world, top as u32, look.skip);
         stamp(encoder, 0);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.

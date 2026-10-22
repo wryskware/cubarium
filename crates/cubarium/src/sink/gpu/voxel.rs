@@ -211,6 +211,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     water_hz: f32,
     /// Whether the water moves every frame rather than in steps (`[light] water_smooth`).
     water_smooth: bool,
+    /// The slicer's sky fan: loop steps one frame casts at most (`[light] sky_cut_cell_steps`).
+    sky_cut_cell_steps: u64,
     /// Capture-only: draw every staged world as if it were raining ([`Self::set_force_rain`]).
     force_rain: bool,
     /// Capture-only: a scripted weather loop over the world's own
@@ -447,6 +449,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             capture: options.capture,
             water_hz: cfg.light.water_hz,
             water_smooth: cfg.light.water_smooth,
+            sky_cut_cell_steps: cfg.light.sky_cut_cell_steps,
             force_rain: false,
             weather_preview: None,
             tops: (None, Vec::new()),
@@ -581,6 +584,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
+                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
