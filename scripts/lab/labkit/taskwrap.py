@@ -113,6 +113,24 @@ def tree_mem_gb(root):
     return kb / 1024**2
 
 
+LAB_GPU_DEVICE = ("10de", "2b85")   # PCI vendor:device of the card lab GPU work uses (RTX 5090)
+
+
+def compute_gpu_present(device, root="/sys/bus/pci/devices"):
+    """Whether a PCI device with this vendor:device id is in this machine."""
+    try:
+        for d in Path(root).iterdir():
+            try:
+                if ((d / "vendor").read_text().strip(), (d / "device").read_text().strip()) == \
+                        (f"0x{device[0]}", f"0x{device[1]}"):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
 def sample_peak(root, peak, every=2.0):
     while True:
         try:
@@ -136,6 +154,10 @@ def main():
     env["WAYLAND_DISPLAY"] = "labd-no-display"
     env["CLAUDECODE"] = "1"        # cubarium refuses windows unless hidden.sh launched it
     env["LABD_TASK"] = "1"
+    # Wrysk 2026-10-21: lab GPU work runs on the RTX 5090, never the 5080 that drives his desktop.
+    # Mesa's device-select layer then shows Vulkan (wgpu, Godot) only that card; a spec's env wins.
+    if compute_gpu_present(LAB_GPU_DEVICE):
+        env["MESA_VK_DEVICE_SELECT"] = f"{LAB_GPU_DEVICE[0]}:{LAB_GPU_DEVICE[1]}!"
     env.update({k: str(v) for k, v in spec.get("env", {}).items()})
     argv = list(spec["argv"])
     if spec.get("hidden_script"):
