@@ -38,6 +38,11 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   - Workstations and stores are entities pinned to a cell, with a per-chunk index of points of interest.
   - The bevy ECS holds the colony layer.
 - **Q9.** A Timberborn-style free camera, smooth and antialiased, with today's edge rules.
+- **Colony food (2026-10-22).** Meat is the colony's staple for now: colonists keep their real body and upkeep, hunt,
+  butcher and scavenge carcasses, and fruit is a side food. Farming comes later as the route to ~100 colonists. His
+  words: "do option 1 for now, and farming will be a thing later, yeah". Evidence:
+  `design/7_Research/colonist-food-2026-10-21/budget.md` (fruit feeds 0.6 colonist on the wide world; uneaten carrion
+  16–30). The gather gate becomes unit-free whatever the food (budget §5).
 - **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
   three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
   builds tonight. This plan treats them as three map types, one per world (each asteroid is its own
