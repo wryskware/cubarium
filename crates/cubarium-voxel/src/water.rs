@@ -3409,7 +3409,9 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     w.soil.column_water(&mats, soil_col, &mut rows);
     let held = free_m3(w, i) + rows[y];
     rows[y] = 0.0;
-    w.material[i] = material;
+    if w.material[i] != material {
+        std::sync::Arc::make_mut(&mut w.material)[i] = material;
+    }
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
     w.free[i] = 0.0;

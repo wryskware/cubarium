@@ -289,3 +289,46 @@ fn sky_paged_parallel_reads_match_direct_across_segments_edits_and_lends() {
         live.tick += 1;
     }
 }
+
+#[test]
+fn material_share_detaches_for_digs_and_doors_and_rejoins_on_lend() {
+    use std::sync::Arc;
+    use crate::memory::{HeapBytes, Report};
+    let mut live = hills();
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    assert!(Arc::ptr_eq(&live.material, &copy.material));
+    // No-op material commands must not allocate a terrain copy.
+    live.apply_batch(&[ce(52, 8, 10, Material::Air)]);
+    assert!(Arc::ptr_eq(&live.material, &copy.material));
+    for material in [Material::Rock, Material::Air, Material::Door, Material::Wall, Material::Door, Material::Air] {
+        let old = copy.material.as_ref().clone();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| assert_eq!(copy.view().material, old));
+            live.apply_batch(&[ce(52, 8, 10, material)]);
+            reader.join().unwrap();
+        });
+        assert!(!Arc::ptr_eq(&live.material, &copy.material));
+        assert_eq!(*copy.material, old, "an old read copy is an immutable snapshot");
+        let decoded = World::load(&live.save()).unwrap();
+        assert_eq!(decoded.material, live.material);
+        copy.take_readable_from(&mut live, &mut lend);
+        assert!(Arc::ptr_eq(&live.material, &copy.material));
+        assert_eq!(copy.view().material, live.view().material);
+        assert_eq!(copy.solid.bits, live.solid.bits);
+        live.restore_water_from(&copy, &mut lend, 1);
+        live.tick += 1;
+    }
+    let mut report = Report::default();
+    live.material.heap_bytes(&mut report, "live");
+    let one = report.total();
+    copy.material.heap_bytes(&mut report, "copy");
+    assert_eq!(report.total(), one, "shared terrain counted once");
+    println!("MATERIAL_SHARE_BYTES before={} after={one}", live.material.capacity() * 2);
+    // Arc serialization has exactly the previous Vec wire representation.
+    assert_eq!(postcard::to_stdvec(&live.material).unwrap(), postcard::to_stdvec(&*live.material).unwrap());
+    drop(copy);
+    let unique = Arc::as_ptr(&live.material);
+    live.apply_batch(&[ce(52, 8, 10, Material::Rock)]);
+    assert_eq!(Arc::as_ptr(&live.material), unique, "unshared terrain edits stay in place");
+}

@@ -16,10 +16,10 @@
 //! member lists — copies the free water whole.
 //!
 //! **Terrain** travels by the change record (TERRAIN-EDITS, [`crate::edit_log`]): a lend after
-//! a dig copies only the edited cells' materials and solid bits into the read copy (and shares
-//! the live world's sky memo, already brought along by its cone), and the edited cells join the
+//! a dig patches only the edited cells' solid bits in the read copy (and shares
+//! the live world's material grid and sky memo), and the edited cells join the
 //! restore's rows, so the partial restore stays valid across the edit. A record that cannot
-//! say what changed copies the terrain whole, as before.
+//! say what changed copies the solid bits whole. Terrain edits detach the shared material grid.
 
 use crate::World;
 
@@ -83,7 +83,6 @@ impl World {
             let edits: Vec<crate::edit_log::Edit> = edits.collect();
             for e in &edits {
                 let i = e.cell as usize;
-                self.material[i] = e.now;
                 self.solid.set(&live.config, i, e.now);
                 lend.edited.push(e.cell);
             }
@@ -102,13 +101,13 @@ impl World {
         self.tick = live.tick;
         self.terrain_version = live.terrain_version;
         self.sky_memo.share_from(&live.sky_memo);
+        self.material.clone_from(&live.material);
         self.ledger.clone_from(&live.ledger);
         self.outlet_cell = live.outlet_cell;
         self.spring_cell = live.spring_cell;
         self.lake_drain.clone_from(&live.lake_drain);
         self.lake_datum_y = live.lake_datum_y;
         if terrain {
-            self.material.clone_from(&live.material);
             self.solid.bits.clone_from(&live.solid.bits);
         }
         if moved || self.solid_log.version() != live.solid_log.version() {

@@ -1017,7 +1017,8 @@ pub struct World {
     /// positional bytes: a new knob is not a new state layout.
     #[serde(skip)]
     pub(crate) config: Config,
-    pub(crate) material: Vec<Material>,
+    /// Shared with read copies; only terrain writers detach the grid.
+    pub(crate) material: std::sync::Arc<Vec<Material>>,
     pub(crate) free: Vec<f64>,
     /// **The soil's pore water** (WATER-TABLE (b)): buckets per (column, soil run, layer),
     /// and the saturated zone the water table holds full by rule ([`crate::soil`]). State.
@@ -1543,7 +1544,7 @@ impl World {
         }
         let n = config.cells();
         let mut world = World {
-            material: vec![Material::Air; n],
+            material: std::sync::Arc::new(vec![Material::Air; n]),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
@@ -1645,7 +1646,7 @@ impl World {
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
             solid_log: crate::edit_log::SolidLog::default(),
-            material,
+            material: std::sync::Arc::new(material),
             config,
         };
         world.aquifer_m3 = world
@@ -1905,7 +1906,7 @@ impl World {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
         (self.config.width, self.config.height, self.config.depth).hash(&mut h);
-        for m in &self.material {
+        for m in self.material.iter() {
             (*m as u8).hash(&mut h);
         }
         h.finish()
@@ -2430,7 +2431,7 @@ mod record_tests;
 impl crate::memory::HeapBytes for World {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
-        r.vec(&child(p, "material"), &self.material);
+        self.material.heap_bytes(r, &child(p, "material"));
         r.vec(&child(p, "free"), &self.free);
         r.vec(&child(p, "lake_drain"), &self.lake_drain);
         self.soil.heap_bytes(r, &child(p, "soil"));

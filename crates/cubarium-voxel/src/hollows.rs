@@ -902,7 +902,7 @@ mod tests {
         for z in 0..depth {
             for x in 0..width as i64 {
                 for y in 1..height - 4 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -911,7 +911,7 @@ mod tests {
 
     fn air(world: &mut World, x: i64, y: u32, z: u32) {
         let i = world.config().index(x, y, z);
-        world.material[i] = Material::Air;
+        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Air;
     }
 
     /// A slot `cells` tall at `(x, y0, z)`, and the columns beside it left solid.
@@ -935,13 +935,13 @@ mod tests {
         }
         Volume {
             config: c.clone(),
-            material: world.material.clone(),
+            material: world.material.as_ref().clone(),
             surface,
         }
     }
 
     fn install(world: &mut World, volume: &Volume) {
-        world.material = volume.material.clone();
+        world.material = std::sync::Arc::new(volume.material.clone());
         world.rebuild_active_sets();
     }
 
@@ -1051,7 +1051,7 @@ mod tests {
         // Put a wall back up in front of it and it is gone.
         for y in 5..10u32 {
             let i = world.config().index(3, y, 0);
-            world.material[i] = Material::Rock;
+            std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         }
         assert!(
             !floor_is_visible(&world, 3, 7, 2),
@@ -1158,7 +1158,7 @@ mod tests {
                     for y in 1..=top {
                         // Hard cap from y = 9 up, soft rock under it.
                         let hard = layered && (9..=10).contains(&y);
-                        world.material[config.index(x, y, z)] = if hard || y < 2 {
+                        std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = if hard || y < 2 {
                             Material::Bedrock
                         } else {
                             Material::Rock
@@ -1234,7 +1234,7 @@ mod tests {
             for x in 0..w as i64 {
                 for y in 1..=12 {
                     // A soft band from y = 5 to 9 inside hard rock.
-                    world.material[config.index(x, y, z)] = if (5..=9).contains(&y) {
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = if (5..=9).contains(&y) {
                         Material::Rock
                     } else {
                         Material::Bedrock
@@ -1316,7 +1316,7 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=5 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -1324,14 +1324,14 @@ mod tests {
         for z in 0..config.depth {
             for x in 4..=8i64 {
                 for y in 4..=6 {
-                    world.material[config.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
                 }
             }
             for y in 4..=6 {
-                world.material[config.index(3, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(3, y, z)] = Material::Air;
             }
             for x in 4..=8i64 {
-                world.material[config.index(x, 7, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 7, z)] = Material::Rock;
             }
         }
         world.rebuild_active_sets();
