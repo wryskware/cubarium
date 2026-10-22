@@ -267,9 +267,11 @@ pub struct Percept {
     pub n: u8,
     pub tracks: [Track; MAX_TRACKS],
     /// Per [`class`], the nearest item of the latest sensing that had one.
+    #[serde(with = "crate::keys::by_track_class")]
     pub best: [Track; class::COUNT],
     /// The body a behaviour pursues, at its last-known point.
     pub focus: Track,
+    #[serde(with = "crate::keys::by_scent")]
     pub scent: [ScentReading; ScentChannel::COUNT],
     pub tremor: [f64; 2],
     pub n_carcasses: u8,

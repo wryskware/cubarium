@@ -60,8 +60,15 @@ use serde::{Deserialize, Serialize};
 /// The name the colony's state is saved under in the animal layer's snapshot.
 pub const SAVE_NAME: &str = "colony";
 
-/// The colony save's own layout tag. Another is refused: always fresh, never migrate.
-pub const COLONY_SCHEMA: u32 = 1;
+/// The colony save's own schema. Another is refused: start a fresh world.
+///
+/// **SAVE-FORMAT (2: 2026-10-22)**: written by field name ([`cubarium_voxel::statecodec`]), so a
+/// field added with `#[serde(default)]`, removed, or renamed with `#[serde(alias)]`, and a new
+/// enum variant (an item, a job, a building kind), are not new versions. Bump only when what a
+/// saved field means changes (or for a change those rules cannot read: a field retyped). Before
+/// 0.1 a bump without a converter says "no conversion" in its commit; from 0.1 a converter is
+/// required. Schema 1 (positional postcard) is refused by name, not converted.
+pub const COLONY_SCHEMA: u32 = 2;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;
@@ -597,22 +604,25 @@ struct BodyRecord {
     needs: Needs,
 }
 
+/// The colony's save. Each map (a store's `held`, the claims) is written as its list of entries
+/// in key order, so a reader sees a key written twice or out of order and refuses it
+/// ([`ColonySaveIn::validate`]) rather than collapsing it to its last value.
 #[derive(Serialize)]
 struct ColonySave {
+    /// First, so [`cubarium_voxel::statecodec::head`] reads it without the rest.
     schema: u32,
     bodies: Vec<BodyRecord>,
     ids: ColonyIds,
     items: Items,
-    stores: Stores,
+    stores: Vec<StoreIn>,
     buildings: Buildings,
-    claims: Claims,
+    claims: Vec<(Target, u64)>,
 }
 
-/// [`ColonySave`] as read (its layout: postcard writes a map as its entries in order), with
-/// each map still a list of entries, so a key written twice or out of order is seen and
-/// refused ([`ColonySaveIn::validate`]) rather than collapsed to its last value.
+/// [`ColonySave`] as read.
 #[derive(Deserialize)]
 struct ColonySaveIn {
+    #[serde(rename = "schema")]
     _schema: u32,
     bodies: Vec<BodyRecord>,
     ids: ColonyIds,
@@ -622,8 +632,8 @@ struct ColonySaveIn {
     claims: Vec<(Target, u64)>,
 }
 
-/// [`Store`] as read: its `held` a list of entries.
-#[derive(Deserialize)]
+/// [`Store`] as saved: its `held` a list of entries.
+#[derive(Serialize, Deserialize)]
 struct StoreIn {
     id: u64,
     colony: u64,
@@ -769,16 +779,26 @@ impl SaveExt for ColonyCodec {
         if empty {
             return None;
         }
+        let stores = stores
+            .0
+            .into_iter()
+            .map(|s| StoreIn { id: s.id, colony: s.colony, building: s.building, held: s.held.into_iter().collect() })
+            .collect();
+        let claims = claims.0.into_iter().collect();
         let save = ColonySave { schema: COLONY_SCHEMA, bodies, ids, items, stores, buildings, claims };
-        Some(postcard::to_stdvec(&save).expect("the colony state always serializes"))
+        Some(cubarium_voxel::statecodec::encode(&save))
     }
 
     fn load(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let (schema, _): (u32, &[u8]) = postcard::take_from_bytes(bytes).map_err(|e| anyhow::anyhow!("not a colony save: {e}"))?;
-        if schema != COLONY_SCHEMA {
-            anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world");
+        use cubarium_voxel::statecodec::{Head, head};
+        match head(bytes) {
+            Some(Head::Named(COLONY_SCHEMA)) => {}
+            Some(Head::Named(schema)) => anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world"),
+            Some(Head::Positional(tag)) => anyhow::bail!("{}", cubarium_voxel::statecodec::positional_refusal("colony", tag)),
+            None => anyhow::bail!("not a colony save"),
         }
-        let save: ColonySaveIn = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
+        let save: ColonySaveIn =
+            cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
         // Every check before the first write, so a refusal leaves the world as it was.
         save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
         // A colonist whose body no longer stands died while no colony codec was installed (a
@@ -860,12 +880,13 @@ impl SaveExt for ColonyCodec {
                 Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: *e.get::<Carry>()?, needs: *e.get::<Needs>()? })
             })
             .collect();
-        (!records.is_empty()).then(|| postcard::to_stdvec(&records).expect("colonist records always serialize"))
+        (!records.is_empty()).then(|| cubarium_voxel::statecodec::encode(&records))
     }
 
     /// ASTRA-FIX-2 D2: the lifted colonists' components back on their entities.
     fn reenter(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let records: Vec<BodyRecord> = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
+        let records: Vec<BodyRecord> =
+            cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
         for r in records {
             let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
             world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));

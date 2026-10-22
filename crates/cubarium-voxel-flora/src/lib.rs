@@ -92,6 +92,8 @@ mod film_tests;
 mod seeds;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
+/// Per-key arrays saved as maps by name (SAVE-FORMAT).
+pub mod keys;
 mod step;
 #[doc(hidden)]
 pub mod study;
@@ -4161,8 +4163,11 @@ pub struct FloraLedger {
     /// Requested, funded and landed are kept apart because raising a rate that is already
     /// not the binding constraint creates no income. `funded − landed` is the material
     /// standing in parcels, plus whatever parcels have gone to litter with their donors.
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_requested: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_funded: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_landed: [f64; Species::COUNT],
     /// **The night budget's spend** (1b), per species, indexed by [`Species::index`]:
     /// reserve spent while the sun was down on `[reflush, nectar, fruit]`, organic units,
@@ -4170,6 +4175,7 @@ pub struct FloraLedger {
     /// (reserve into foliage, nectar and fruit, and the respiration already booked in
     /// `respired_out`), so in none of the `expected_*` totals.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub night_spend: [[f64; 3]; Species::COUNT],
     /// **Pollinator visits** booked (FLOWER-FRUIT), `[stands in flower, latticevine faces
     /// in flower]`, cumulative: a diagnostic count ([`Flora::visit_stand`],
@@ -4193,6 +4199,7 @@ pub struct FloraLedger {
     /// (at the crop's `fruit_drop_s`): a diagnostic subset of the litter's inputs, in none of
     /// the `expected_*` totals.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub fruit_fell: [f64; Species::COUNT],
     /// Organic matter the saprotrophs have withdrawn from dead wood and litter, per
     /// species, indexed by [`Species::index`]: a **diagnostic flux and not a boundary flow**, exactly like
@@ -4207,18 +4214,22 @@ pub struct FloraLedger {
     /// study could no longer tell what an animal ate from what the fungi digested. What
     /// leaves the system out of that uptake is the part the fungus does not keep, and that
     /// is `respired_out` like every other respiration.
+    #[serde(with = "crate::keys::by_species")]
     pub substrate_uptake: [f64; Species::COUNT],
     /// Fungal consumption split into [dead wood, litter], internal diagnostic flows.
     pub substrate_by_pool: [f64; 2],
     /// Decomposition split into [litter, dead wood, carrion], organic matter respired.
     pub decomposed_by_pool: [f64; 3],
     /// Mycelium eaten by animals, a diagnostic subset of consumed_organic_out.
+    #[serde(with = "crate::keys::by_species")]
     pub mycelium_taken: [f64; Species::COUNT],
     /// Cap tissue and mycelium the sun dried to the litter (GLOWCAP-2,
     /// [`SpeciesConfig::sun_mycelium_loss_per_s`]): a diagnostic, organic matter moved
     /// stand → litter inside the layer, no boundary term.
+    #[serde(with = "crate::keys::by_species")]
     pub sun_dried: [f64; Species::COUNT],
     /// Organic matter respired by each stand species (substrate loss and metabolism).
+    #[serde(with = "crate::keys::by_species")]
     pub stand_respired: [f64; Species::COUNT],
     /// **Seed counts per species**, indexed by [`Species::index`], cumulative:
     /// diagnostics like the `propagule_*` arrays, in no `expected_*` total.
@@ -4230,10 +4241,15 @@ pub struct FloraLedger {
     /// - `clonal_births`: runner and rhizome daughters — recruits without a seed.
     ///
     /// `establishments` is `seeds_germinated + clonal_births` summed over species.
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_landed: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_germinated: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_died: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_lost: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub clonal_births: [u64; Species::COUNT],
     /// **The canopy gate** ([`SpeciesConfig::establish_light_margin`]), per species, as
     /// cumulative diagnostics in no `expected_*` total: seed-bank checks at which a
@@ -4241,10 +4257,13 @@ pub struct FloraLedger {
     /// could not pay its newborn's upkeep (the seeds stayed banked); runner faces it
     /// refused; runner packages that found no face and stayed in the parent's parcel.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub canopy_refused: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_canopy_refused: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_kept: [u64; Species::COUNT],
     /// **Runner support** ([`SpeciesConfig::runner_support_s`]), per species: organic
     /// matter (and its mineral) parents moved from their reserves into their runner
@@ -4252,12 +4271,16 @@ pub struct FloraLedger {
     /// ended because the daughter paid its own upkeep (weaned) or because the time ran out
     /// or the parent was gone (ended).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_mineral: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_weaned: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_ended: [u64; Species::COUNT],
     /// **Latticevine counters** ([`cover`]), cumulative diagnostics in no `expected_*`
     /// total: founders and hand-seeded vines, sisters rooted, vines dead, faces covered by
@@ -4276,21 +4299,25 @@ pub struct FloraLedger {
     /// Ground covers killed by a seedling coming up through them, per
     /// **cover** species: a death, counted in `deaths` too, with its tissue booked to
     /// dead wood and litter like any other.
+    #[serde(with = "crate::keys::by_species")]
     pub overtopped: [u64; Species::COUNT],
     /// **Replacement events** by pair, `[cover][seedling]`, both indexed by
     /// [`Species::index`]: each overtopped death above, under the species that came up
     /// through it (velvetpad → springturf, velvetpad → a woody plant, springturf → a woody
     /// plant). A diagnostic counter in no `expected_*` total; each row sums to
     /// `overtopped[cover]`.
+    #[serde(with = "crate::keys::by_species_species")]
     pub overtop_pairs: [[u64; Species::COUNT]; Species::COUNT],
     /// Of the `overtopped` deaths, those a **runner** caused, rooting on the cover's face
     /// ([`SpeciesConfig::runners_overtop`]), per **cover** species. Counted under their
     /// pair in `overtop_pairs` as well.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_displaced: [u64; Species::COUNT],
     /// **Deaths by cause** (`[cause][species]`, [`DeathCause::index`]): every stand death
     /// in `deaths`, once, under what killed it. A diagnostic in no `expected_*` total.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub deaths_by_cause: [[u64; Species::COUNT]; DeathCause::COUNT],
     /// **The contest** ([`FaceLayer::Under`]), diagnostics in no `expected_*` total:
     /// - `recruits`: woody seeds that came up beside a ground cover, per species;
@@ -4300,10 +4327,13 @@ pub struct FloraLedger {
     ///   a recruit dying in its cover, a cover starving under a crown — each also in
     ///   `deaths_by_cause`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub recruits: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub escapes: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub under_deaths: [[u64; Species::COUNT]; DeathCause::COUNT],
     /// **Burrs**, per seed species, cumulative counts and organic matter — diagnostics in
     /// no `expected_*` total, since the carried seed is still this layer's material
@@ -4317,24 +4347,33 @@ pub struct FloraLedger {
     /// `picked = carried + dropped + dropped_at_carcass`, seed for seed and organic unit
     /// for organic unit.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_picked: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_dropped: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_dropped_at_carcass: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_picked_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_dropped_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_carcass_organic: [f64; Species::COUNT],
     /// **Curing**, per species: stands that cured, cured stands that woke, and the foliage
     /// curing dropped to the litter (also in `shed_organic`).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cures: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cure_wakes: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cure_shed_organic: [f64; Species::COUNT],
     /// **Food-side diagnostics** per species, indexed by [`Species::index`], cumulative
     /// organic matter, in no `expected_*` total (plant succession, Astra finding 5):
@@ -4347,9 +4386,13 @@ pub struct FloraLedger {
     /// - `foliage_taken`: foliage the consumers took ([`Flora::take_foliage`]).
     ///
     /// And `litter_taken`, the litter the consumers took ([`Flora::take_litter`]).
+    #[serde(with = "crate::keys::by_species")]
     pub foliage_built: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub shed_organic: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub overtopped_organic: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub foliage_taken: [f64; Species::COUNT],
     pub litter_taken: f64,
     /// **Glassfilm budget** (R2a), organic matter, cumulative diagnostics: what
@@ -4367,10 +4410,13 @@ pub struct FloraLedger {
     /// (`[cause][species]`, faces: a retreat to what the base holds, drowning, a remnant
     /// dying whole); and stocks that died whole.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_founded: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub cover_lost: [[f64; Species::COUNT]; DeathCause::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_extinct: [u64; Species::COUNT],
     /// **The field's slice 2** ([`groundcover_spread`]), diagnostics in no `expected_*`
     /// total, per species: cover taken by a Clear or a terrain edit (faces: the cause line
@@ -4380,12 +4426,16 @@ pub struct FloraLedger {
     /// `seeds_landed`, `seeds_lost`, `seeds_died`, `seeds_germinated`, `canopy_refused`,
     /// `propagule_*`, the burr counters and `recruits`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_removed: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_runner: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_seeded: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub field_seed_decayed: [f64; Species::COUNT],
 }
 
