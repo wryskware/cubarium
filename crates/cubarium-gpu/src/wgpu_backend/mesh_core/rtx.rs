@@ -227,7 +227,7 @@ impl RtxPipelines {
                         constants: &c,
                         ..Default::default()
                     },
-                    cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                    cache: gpu.disk_pipeline_cache(),
                 }))
             })
         };

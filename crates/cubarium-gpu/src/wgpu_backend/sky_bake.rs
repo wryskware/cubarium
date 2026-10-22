@@ -222,7 +222,7 @@ impl GpuSkyBake {
                 module: &module,
                 entry_point: Some("bake"),
                 compilation_options: Default::default(),
-                cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                cache: gpu.disk_pipeline_cache(),
             });
             Ok(Self { pipeline, layout, cell_steps: CELL_STEPS_DEFAULT })
         })

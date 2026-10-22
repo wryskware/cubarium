@@ -662,7 +662,7 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
             },
             // The app's own driver cache too, so a second process finds the core compiled
             // even when the driver's cache was cleared.
-            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+            cache: gpu.disk_pipeline_cache(),
         })
 }
 
@@ -901,7 +901,7 @@ impl CorePipelines {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+            cache: gpu.disk_pipeline_cache(),
         });
         Ok(Self {
             device: gpu.id(),

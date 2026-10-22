@@ -1304,6 +1304,8 @@ impl VoxelGpuSink<GpuTarget> {
         }
         let started = Instant::now();
         let ms = self.target.draw(&self.gpu, &mut self.renderer, ())?;
+        // APP-CACHE: what this frame compiled reaches the disk even if the process is killed.
+        warm::save_soon(&self.gpu, "a frame");
         self.frames += 1;
         if !self.renderer.redrew_last() {
             self.reshown += 1;
@@ -1436,13 +1438,14 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
     fn drop(&mut self) {
         self.target.destroy(&self.gpu, &mut self.renderer);
         self.renderer.destroy(&self.gpu);
+        // A frame's save still running (`warm::save_soon`) ends first, so none outlives a
+        // process that exits after dropping its sink.
+        cubarium_gpu::pipeline_cache::join_saves();
         // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) is
         // never dropped, so `Gpu`'s own save at drop never runs for it. The pipelines this
         // sink compiled reach the next process (and spare it the cold compile's minute and its
         // driver memory) only through this save, which writes only when the cache grew.
-        if let Err(error) = cubarium_gpu::pipeline_cache::save(&self.gpu) {
-            eprintln!("cubarium: save pipeline cache: {error:#}");
-        }
+        warm::save_here(&self.gpu, "the renderer's drop");
     }
 }
 

@@ -607,6 +607,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
         out.submitted = true;
+        // APP-CACHE: the core this frame may have compiled reaches the disk even on a kill.
+        warm::save_soon(&self.gpu, "a free-camera frame");
         out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
         Ok(out)
     }

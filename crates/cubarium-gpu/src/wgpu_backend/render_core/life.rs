@@ -274,7 +274,7 @@ fn compute_pipeline(
             constants,
             ..Default::default()
         },
-        cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+        cache: gpu.disk_pipeline_cache(),
     })
 }
 
@@ -591,7 +591,7 @@ fn render_pipeline(
         },
         multiview_mask: None,
         // The app's own driver cache too, as the core's (WARM-LIFE).
-        cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+        cache: gpu.disk_pipeline_cache(),
     })
 }
 

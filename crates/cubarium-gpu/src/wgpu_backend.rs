@@ -108,7 +108,7 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub name: String,
     pub(crate) resident: crate::pipeline_cache::Resident,
-    pub(crate) disk_cache: Option<crate::pipeline_cache::Disk>,
+    pub(crate) disk_cache: Option<Arc<crate::pipeline_cache::Disk>>,
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
@@ -424,7 +424,7 @@ impl Gpu {
             *reported.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
         });
         let disk_cache =
-            crate::pipeline_cache::Disk::open(&device, &adapter.get_info(), cache_directory);
+            crate::pipeline_cache::Disk::open(&device, &adapter.get_info(), cache_directory).map(Arc::new);
         Ok(Self {
             disk_cache,
             errors,
@@ -481,7 +481,17 @@ impl Gpu {
         let mut descriptor = d.clone();
         descriptor.cache = self.disk_cache.as_ref().map(|c| &c.cache);
         self.resident
-            .pipeline(&self.device, &descriptor, self.disk_cache.as_ref())
+            .pipeline(&self.device, &descriptor, self.disk_cache.as_deref())
+    }
+
+    /// The disk pipeline cache for a pipeline about to be created outside
+    /// [`Self::cached_render_pipeline`] (compute pipelines, the resolves), counted among the
+    /// cache's uses so a later [`crate::pipeline_cache::save_soon`] saves it.
+    pub(crate) fn disk_pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.disk_cache.as_ref().map(|c| {
+            c.uses.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            &c.cache
+        })
     }
 
     pub(crate) fn validated<T>(
@@ -1232,6 +1242,8 @@ impl Headless {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // A save still running from a frame finishes first (this one then finds less new).
+        crate::pipeline_cache::join_saves();
         if let Err(error) = crate::pipeline_cache::save(self) {
             eprintln!("cubarium: save pipeline cache: {error:#}");
         }
