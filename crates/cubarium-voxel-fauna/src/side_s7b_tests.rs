@@ -316,11 +316,10 @@ fn save_load_step_equals_step_with_the_new_saved_kinds_in_a_hunt() {
 #[test]
 fn a_schema_95_save_is_refused() {
     let (_w, _flora, fauna, _hounds) = hunt_scene(2);
-    let mut bytes = fauna.save();
-    assert_eq!(bytes[0], crate::snapshot::SCHEMA as u8, "fixture: the tag is the leading varint byte");
+    let bytes = fauna.save();
     assert_ne!(crate::snapshot::SCHEMA, 95, "fixture: the schema moved past 95");
     assert!(Fauna::load(&bytes).is_ok(), "fixture: the save loads as written");
-    bytes[0] = 95;
+    let bytes = cubarium_voxel::statecodec::retag(&bytes, 95).expect("fixture: a named envelope");
     assert!(Fauna::load(&bytes).is_err(), "a schema-95 save loaded");
 }
 

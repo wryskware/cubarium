@@ -173,8 +173,10 @@ fn configured() -> FaunaConfig {
 fn postcard_preserves_each_lineages_new_config_fields() {
     let f = Fauna::new(configured());
     let bytes = f.save();
-    let schema: u32 = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(schema, crate::snapshot::SCHEMA);
+    assert_eq!(
+        cubarium_voxel::statecodec::head(&bytes),
+        Some(cubarium_voxel::statecodec::Head::Named(crate::snapshot::SCHEMA))
+    );
     let back = Fauna::load(&bytes).unwrap();
     assert_eq!(back.config, f.config);
 }

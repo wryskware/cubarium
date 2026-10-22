@@ -567,11 +567,13 @@ fn counters_of<T: Serialize>(ledger: &T) -> serde_json::Value {
     serde_json::to_value(ledger).unwrap_or(serde_json::Value::Null)
 }
 
-/// A ledger value as one number: an array is summed, at any depth.
+/// A ledger value as one number: an array, or a per-key map (a per-founder or per-food counter,
+/// keyed by name since SAVE-FORMAT), is summed, at any depth.
 fn total(v: &serde_json::Value) -> Option<f64> {
     match v {
         serde_json::Value::Number(n) => n.as_f64(),
         serde_json::Value::Array(a) => a.iter().map(total).sum(),
+        serde_json::Value::Object(m) => m.values().map(total).sum(),
         _ => None,
     }
 }

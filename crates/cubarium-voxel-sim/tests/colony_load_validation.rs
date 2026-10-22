@@ -5,9 +5,9 @@
 //! survives every public round trip (save/load, a load still pending its codec, the owner's
 //! `Clone`), and the owner's serde document is the core only, as documented.
 //!
-//! The malformed payloads are written through a mirror of the colony save's positional layout
-//! (postcard); the valid one is checked to read and save back byte for byte, so the mirror is
-//! the codec's layout.
+//! The malformed payloads are written through a mirror of the colony save's layout (its field
+//! names, written by `cubarium_voxel::statecodec`); the valid one is checked to read and save
+//! back byte for byte, so the mirror is the codec's layout.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::{
@@ -106,14 +106,14 @@ fn valid(ids: &[u64]) -> SaveW {
 }
 
 fn payload(s: &SaveW) -> Vec<u8> {
-    postcard::to_stdvec(s).unwrap()
+    cubarium_voxel::statecodec::encode(s)
 }
 
 /// A fauna file: the core's envelope and an extension trailer of `exts` as given.
 fn file(core: &[u8], exts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut out = core.to_vec();
     let exts: Vec<(String, Vec<u8>)> = exts.iter().map(|(n, b)| (n.to_string(), b.clone())).collect();
-    out.extend(postcard::to_stdvec(&exts).unwrap());
+    out.extend(cubarium_voxel_fauna::trailer(&exts));
     out
 }
 

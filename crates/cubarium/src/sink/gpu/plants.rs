@@ -876,7 +876,9 @@ mod tests {
                 parcel: 0.0,
             };
             let cell = FieldCell { site: Site { x: 12, y: 0, z: 4 }, faces: 1, stocks: vec![stock] };
-            serde_json::from_value(serde_json::json!({ "cells": [cell] })).expect("a field")
+            // The field's cells are saved compact (SAVE-FORMAT): built as their bytes.
+            let cells = cubarium_voxel::statecodec::compact::encode(&vec![cell]);
+            serde_json::from_value(serde_json::json!({ "cells": cells })).expect("a field")
         };
         let mut stands = Stands::empty(c.width, c.height, c.depth);
         stands.track_owners();

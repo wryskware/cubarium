@@ -765,7 +765,7 @@ fn a_clutch_under_deep_water_becomes_carrion_of_the_same_currencies() {
 ///
 /// A live layer, saved mid-gestation with a clutch standing and both counters in play:
 /// everything comes back as it went in. The refusal is checked by rewriting the leading
-/// schema tag, which is one postcard varint byte — no hash is pinned and no old bytes
+/// schema entry (`cubarium_voxel::statecodec::retag`) — no hash is pinned and no old bytes
 /// are kept in the tree.
 #[test]
 fn the_snapshot_carries_the_escrow_the_counters_and_the_clutches_and_refuses_an_older_world() {
@@ -811,9 +811,7 @@ fn the_snapshot_carries_the_escrow_the_counters_and_the_clutches_and_refuses_an_
         "the escrow itself came back"
     );
 
-    let mut older = bytes.clone();
-    assert_eq!(older[0], SCHEMA as u8, "the tag is the leading varint byte");
-    older[0] = SCHEMA as u8 - 2; // older than the one-version legacy reader covers
+    let older = cubarium_voxel::statecodec::retag(&bytes, SCHEMA - 2).expect("a named envelope");
     let err = format!("{:#}", Fauna::load(&older).expect_err("an older world"));
     assert!(err.contains("start a fresh world"), "{err}");
     assert!(err.contains(&format!("is not {SCHEMA}")), "{err}");

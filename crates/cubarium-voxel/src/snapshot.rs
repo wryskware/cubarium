@@ -113,7 +113,8 @@ impl std::fmt::Display for SchemaMismatch {
 
 impl std::error::Error for SchemaMismatch {}
 
-/// The schema tag at the front of any saved layer (world, plants or animals), if it has one.
+/// The schema tag at the front of a saved world (positional postcard), if it has one. The plant
+/// and animal layers are named envelopes since SAVE-FORMAT: [`crate::statecodec::head`].
 pub fn schema_tag(bytes: &[u8]) -> Option<u32> {
     postcard::take_from_bytes::<u32>(bytes).ok().map(|(t, _)| t)
 }

@@ -188,10 +188,13 @@ impl FieldCell {
 /// not saved.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GroundCover {
+    /// Saved compact (SAVE-FORMAT: a record per cell, positional inside the named envelope):
+    /// a change to [`FieldCell`] is a layout change, a plant-schema bump.
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
     pub(crate) cells: Vec<FieldCell>,
     /// The field species' seed density, sorted by `(site, species)` (GROUNDCOVER-2). A
-    /// face may hold seed with no cell on it.
-    #[serde(default)]
+    /// face may hold seed with no cell on it. Saved compact, like `cells`.
+    #[serde(default, with = "cubarium_voxel::statecodec::compact")]
     pub(crate) seeds: Vec<SeedDensity>,
     /// Bumped by every change to which stocks exist: the access cache's key.
     #[serde(skip)]
