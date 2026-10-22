@@ -49,7 +49,7 @@ const STORING: u32 = 2;
 const CLEARING: u32 = 3;
 
 /// A carrion pool this small (organic units) is spent.
-const SPENT: f64 = 1e-9;
+pub(crate) const SPENT: f64 = 1e-9;
 
 /// Where a site is worked from: the top of its support face.
 pub(crate) fn site_at(site: Site, v: f64) -> [f64; 3] {
@@ -126,6 +126,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
     let reach = knobs.reach_m;
     let blocked_too_long = || f.tick.saturating_sub(job.since) > SettlementConfig::ticks(knobs.blocked_after_s, TICK_HZ);
     let meat = |h: &Held| h.stock.key() == LotKey::Bio(BioFood::Meat);
+    if matches!(job.phase, Phase::Travel | Phase::Work)
+        && site_of(f, me).is_some_and(|site| !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > SPENT))
+    {
+        out.push(Out::Hold(Actions::REST));
+        out.push(Out::TargetGone);
+        return;
+    }
     match job.phase {
         Phase::Travel => {
             let Some(site) = site_of(f, me) else {
@@ -281,7 +288,11 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         return Outcome::Rejected(Reject::NoRoom);
     }
     let Some(taken) = cx.flora.take_carrion(site, want).filter(|t| t.organic > 0.0) else {
-        done_at(cx.state, site);
+        for d in &mut cx.state.designations.list {
+            if d.kind == (DesignationKind::Butcher { site }) {
+                d.target_gone();
+            }
+        }
         return Outcome::Rejected(Reject::TargetGone);
     };
     cx.flora.book_to_colony(taken);

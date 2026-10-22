@@ -127,6 +127,21 @@ pub struct Assigned {
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
     crate::jobs::dig::refresh_loose(f, state);
+    // Validate before the idle/route gates: missing targets cannot supply an assignment goal.
+    for designation in &mut state.designations.list {
+        if designation.status != Status::Open {
+            continue;
+        }
+        let gone = match designation.kind {
+            DesignationKind::Hunt { animal } => f.view.bodies().binary_search_by_key(&animal, |a| a.id).is_err(),
+            DesignationKind::Fell { stand, site } => !f.flora.view().stand_at(site).is_some_and(|s| s.id == stand),
+            DesignationKind::Butcher { site } => !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > crate::jobs::butcher::SPENT),
+            _ => false,
+        };
+        if gone {
+            designation.target_gone();
+        }
+    }
     let mut out = Assigned::default();
     state.haul_blocked.retain(|id, _| state.items.get(*id).is_some());
     routes.retain_hauls(&state.items);

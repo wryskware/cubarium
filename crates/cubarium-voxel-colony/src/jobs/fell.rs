@@ -117,10 +117,14 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 }
 
 /// Every fell designation of stand `stand` done.
-fn done(state: &mut ColonyState, stand: u64) {
+fn done(state: &mut ColonyState, stand: u64, gone: bool) {
     for d in state.designations.list.iter_mut() {
         if matches!(d.kind, DesignationKind::Fell { stand: s, .. } if s == stand) {
-            d.status = Status::Done;
+            if gone {
+                d.target_gone();
+            } else {
+                d.status = Status::Done;
+            }
         }
     }
 }
@@ -133,7 +137,7 @@ fn done(state: &mut ColonyState, stand: u64) {
 pub(crate) fn commit_fell(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     let Request::Fell { stand } = op.request else { return Outcome::Rejected(Reject::WrongStock) };
     let Some(site) = cx.flora.view().stands.iter().find(|s| s.id == stand).map(|s| s.site) else {
-        done(cx.state, stand);
+        done(cx.state, stand, true);
         return Outcome::Rejected(Reject::TargetGone);
     };
     let v = cx.world.config().voxel_m;
@@ -142,7 +146,7 @@ pub(crate) fn commit_fell(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         return Outcome::Rejected(Reject::OutOfReach);
     }
     let Some(felled) = cx.flora.fell_stand(stand) else {
-        done(cx.state, stand);
+        done(cx.state, stand, true);
         return Outcome::Rejected(Reject::TargetGone);
     };
     cx.state.ledger.from_flora(felled.wood);
@@ -158,7 +162,7 @@ pub(crate) fn commit_fell(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         first.get_or_insert(id);
         cx.state.put_loose(Held { id, stock: part }, at);
     }
-    done(cx.state, stand);
+    done(cx.state, stand, false);
     Outcome::Committed(Amounts { taken: felled.wood, stock: first, ..Amounts::default() })
 }
 

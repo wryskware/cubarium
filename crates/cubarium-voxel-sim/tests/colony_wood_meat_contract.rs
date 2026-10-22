@@ -440,32 +440,138 @@ fn a_layer_saved_mid_strike_loads_with_the_colonists_strike() {
     assert!(seen.contains(&StrikePhase::Windup) && seen.contains(&StrikePhase::Recovery), "saved in the windup and the recovery: {seen:?}");
 }
 
-/// **DEFECT (confirms the implementer's flag): a hunt whose prey dies with no hunter on it
-/// stays open forever.** The prey is killed before any colonist claims the hunt; a colonist
-/// stands idle nearby. The plan (§2.3.5: a hunt ends at the kill; §2.3.6: "target gone") wants
-/// the designation closed, or at least shown blocked as target gone; it stays `Open` with no
-/// reason, never assignable (the assignment finds no goal for a gone animal) and never closed.
-/// Repro: `cargo nextest run -p cubarium-voxel-sim --test colony_wood_meat_contract --run-ignored only`.
+/// A hunt that cannot supply an assignment goal still closes on the next pass.
 #[test]
-#[ignore = "DEFECT: a hunt designation whose prey died unclaimed stays Open with no reason forever"]
-fn a_hunt_whose_prey_died_unclaimed_is_closed_or_shown_gone() {
-    let mut sim = sim_with(flat_world(32, 12), FloraConfig::default(), FaunaConfig::default(), 1);
-    sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
-    let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
-    let d = jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
-    sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister));
-    for _ in 0..400 {
+fn a_hunt_whose_prey_died_unclaimed_is_closed_as_target_gone() {
+    for with_colonist in [false, true] {
+        let mut sim = sim_with(flat_world(32, 12), FloraConfig::default(), FaunaConfig::default(), 1);
+        if with_colonist {
+            sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
+        }
+        let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
+        let d = jobs::hunt::designate(sim.fauna_mut(), grazer).expect("a hunt designation");
+        sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister));
+        sim.step();
+        let s = state(sim.fauna());
+        let hunt = s.designations.get(d).expect("the designation");
+        assert_eq!(hunt.status, Status::Done);
+        assert_eq!(hunt.blocked, Some(Blocked::TargetGone));
+        assert!(matches!(hunt.kind, DesignationKind::Hunt { .. }));
+        assert!(!s.designations.list.iter().any(|d| matches!(d.kind, DesignationKind::Butcher { .. })));
+        closes(&sim, 1);
+    }
+}
+
+#[test]
+fn a_claimed_hunt_without_a_carcass_closes_as_target_gone() {
+    let (mut sim, colonist, grazer) = hunt_scene(FaunaConfig::default(), 1);
+    sim.step();
+    let d = state(sim.fauna()).designations.list[0].id;
+    assert_eq!(
+        state(sim.fauna()).designations.get(d).unwrap().status,
+        Status::Claimed(colonist)
+    );
+    sim.edit(|e| e.remove_animal(grazer))
+        .expect("removed without a carcass");
+    sim.step();
+    let s = state(sim.fauna());
+    let hunt = s.designations.get(d).unwrap();
+    assert_eq!(hunt.status, Status::Done);
+    assert_eq!(hunt.blocked, Some(Blocked::TargetGone));
+    assert!(
+        !s.designations
+            .list
+            .iter()
+            .any(|d| matches!(d.kind, DesignationKind::Butcher { .. }))
+    );
+    closes(&sim, 2);
+}
+
+#[test]
+fn a_claimed_hunt_hands_off_a_nearby_veilhound_kill() {
+    let (mut sim, colonist, grazer) = hunt_scene(FaunaConfig::default(), 1);
+    sim.step();
+    let d = state(sim.fauna()).designations.list[0].id;
+    assert_eq!(
+        state(sim.fauna()).designations.get(d).unwrap().status,
+        Status::Claimed(colonist)
+    );
+    let site = body(&sim, grazer).unwrap().site;
+    sim.edit(|e| {
+        cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister)
+    });
+    assert!(body(&sim, grazer).is_none());
+    assert!(
+        sim.flora()
+            .view()
+            .ground_at(site)
+            .is_some_and(|g| g.carcass.is_some() && g.carrion > 0.0)
+    );
+    for _ in 0..3 {
         sim.step();
     }
     let s = state(sim.fauna());
-    let hunt = s.designations.get(d).expect("the designation");
-    eprintln!("hunt after its prey died: {:?} blocked {:?}", hunt.status, hunt.blocked);
+    let hunt = s.designations.get(d).unwrap();
+    assert_eq!(hunt.status, Status::Done);
+    assert_eq!(hunt.blocked, None);
     assert!(
-        hunt.status == Status::Done || hunt.blocked == Some(Blocked::TargetGone),
-        "a hunt of a dead animal is {:?} (blocked {:?})",
-        hunt.status,
-        hunt.blocked
+        s.designations
+            .list
+            .iter()
+            .any(|d| d.kind == DesignationKind::Butcher { site } && d.status != Status::Done)
     );
-    assert!(matches!(hunt.kind, DesignationKind::Hunt { .. }));
+    closes(&sim, 4);
 }
 
+#[test]
+fn a_butcher_with_a_missing_or_spent_pool_closes_as_target_gone() {
+    for spent in [false, true] {
+        let mut sim = sim_with(
+            flat_world(32, 12),
+            FloraConfig::default(),
+            FaunaConfig::default(),
+            1,
+        );
+        let site = if spent {
+            let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
+            let site = body(&sim, grazer).unwrap().site;
+            sim.edit(|e| {
+                cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister)
+            });
+            site
+        } else {
+            Site {
+                x: 13,
+                y: SUPPORT_Y,
+                z: 6,
+            }
+        };
+        let d = jobs::butcher::designate(sim.fauna_mut(), site).unwrap();
+        if spent {
+            let colonist = sim
+                .spawn_colonist(
+                    At::Face {
+                        x: 8,
+                        y: SUPPORT_Y,
+                        z: 6,
+                    },
+                    0.0,
+                )
+                .unwrap();
+            sim.step();
+            assert_eq!(
+                state(sim.fauna()).designations.get(d).unwrap().status,
+                Status::Claimed(colonist)
+            );
+            sim.edit(|e| {
+                let taken = e.flora.take_carrion(site, f64::MAX).expect("the pool");
+                e.flora.book_to_colony(taken);
+            });
+        }
+        sim.step();
+        let s = state(sim.fauna());
+        let butcher = s.designations.get(d).unwrap();
+        assert_eq!(butcher.status, Status::Done);
+        assert_eq!(butcher.blocked, Some(Blocked::TargetGone));
+    }
+}

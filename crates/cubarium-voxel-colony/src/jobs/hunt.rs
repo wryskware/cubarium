@@ -142,10 +142,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                     _ => None,
                 };
                 let Some(last) = last else {
-                    out.push(Out::Done);
+                    out.push(Out::TargetGone);
                     return;
                 };
-                let site = carcass_near(f, last, wm.carcass_search_cells).unwrap_or(last);
+                let Some(site) = carcass_near(f, last, wm.carcass_search_cells) else {
+                    out.push(Out::TargetGone);
+                    return;
+                };
                 out.push(Out::Job(job.at(Phase::Await, f.tick)));
                 out.push(Out::Request(Request::Butcher { site }));
                 return;
