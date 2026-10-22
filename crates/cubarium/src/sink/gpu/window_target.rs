@@ -423,10 +423,9 @@ impl WgpuWindowTarget {
                 if let Err(e) = run {
                     let _ = completed.send(Completed::Failed(format!("{e:#}")));
                 }
-                let _ = gpu.device.poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(Duration::from_secs(30)),
-                });
+                // Not on a lost or faulted device (wgpu panics polling a lost one); a wait
+                // that times out marks it faulted (SKY-BAKE-BOUND).
+                let _ = gpu.wait_off_frame(None, Duration::from_secs(30));
                 if let Some(frame) = held.take() {
                     let slot = frame.slot;
                     drop(frame);

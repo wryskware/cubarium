@@ -327,7 +327,7 @@ impl VoxelGpuSink<Offscreen> {
         if let Some(l) = sink.packer.light.as_mut() {
             match o.sky {
                 SkyBake::Now => {}
-                SkyBake::Queued => l.worker = SkyWorker::preview_on(sink.gpu.clone()),
+                SkyBake::Queued => l.worker = SkyWorker::preview_on(sink.gpu.clone(), cfg.light.sky_bake_cell_steps),
                 SkyBake::Never => {
                     l.bake = false;
                     l.current = true;
@@ -429,7 +429,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // SKY-PLANES: whole sky planes bake on this renderer's device.
         if let Some(l) = packer.light.as_mut() {
-            l.worker = SkyWorker::spawn_on(gpu.clone());
+            l.worker = SkyWorker::spawn_on(gpu.clone(), cfg.light.sky_bake_cell_steps);
         }
         Ok(VoxelGpuSink {
             figure_track: models_on.then(|| FigureTrack::new(cfg.figures.clone(), params.width)),
