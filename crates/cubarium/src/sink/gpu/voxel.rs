@@ -939,6 +939,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
+    /// The particle feed's knobs while it runs (the Settings tab's level), from the last
+    /// frame's clock on: kinds turned off fade out, kinds turned on ease in
+    /// ([`crate::voxel::effects::Effects::set_config`]).
+    pub fn set_particles(&mut self, config: crate::voxel::effects::ParticleConfig) {
+        let now = self.clock_s;
+        self.packer.effects.set_config(config, now);
+    }
+
     /// The live settings the animals are drawn with; `None` with stamped animals.
     pub fn figure_motion(&self) -> Option<FigureMotion> {
         self.figure_track.as_ref().map(FigureTrack::motion)
