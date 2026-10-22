@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5904 rows)
+**`fauna.*`** (5905 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7406,9 +7406,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.twilight_lo` | 0.05 | daylight 0..1 | [0, 1] |  | N | placeholder | lower edge of the twilight band (crepuscular rhythm, unused today) |
 | `fauna.life.twilight_hi` | 0.95 | daylight 0..1 | [0, 1] |  | N | placeholder | upper edge of the twilight band (crepuscular rhythm, unused today) |
 | `fauna.life.gut_void_s` | 30.0 | s | (0, inf) | 5–600 log | C | placeholder | how often an animal voids its gut onto its own face |
-| `fauna.life.lifespan_draw_min` | 0.8 | x median | (0, inf) | 0.5–1 | C | placeholder | lowest multiple of the median a lifespan draw takes |
-| `fauna.life.lifespan_draw_span` | 0.4 | x median | [0, inf) | 0–1 | C | placeholder | width of the lifespan draw, in medians |
-| `fauna.life.arriving_share_min` | 0.5 | fraction | [0, 1] |  | N | placeholder | an arriving body keeps a uniform [this, 1) share of a draw |
+| `fauna.life.lifespan_shape` | 6.0 | Weibull k | (0, inf) | 3–12 | C | placeholder | shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %) |
+| `fauna.life.lifespan_draw_min` | 0.5 | x median | [0, 1] | 0.3–0.9 | C | placeholder | shortest lifespan a draw takes (at most 1 median) |
+| `fauna.life.lifespan_draw_max` | 1.4 | x median | (0, inf) | 1.1–2 | C | placeholder | longest lifespan a draw takes (at least 1 median) |
+| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it |
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
 | `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |

@@ -3151,14 +3151,24 @@ impl Departure {
 /// The shipped median lifespan of every body kind: four simulated hours.
 pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 
-/// A body's lifespan in ticks, from its kind's median (seconds): **uniform on
-/// `[0.8, 1.2] × median`** for a newborn (`life.lifespan_draw_min` and `_span`) — bounded,
-/// so no body is immortal or dies in infancy, and ±20 % around the median as the brief
-/// asks. An **arriving** body (an introduced founder) has already lived part of its
-/// life: its remaining span is a uniform `[0.5, 1.0)` share (`life.arriving_share_min`)
-/// of such a draw, so a founding cohort ages out over half a
-/// lifespan rather than all at once. Deterministic in `(id, salt)`. Zero median: zero,
-/// no lifespan.
+/// A body's lifespan in ticks, from its kind's median (seconds) (LIFESPAN-SPREAD, Wrysk
+/// 2026-10-22: "lifespan shouldnt be identical for every individual.. there should be some
+/// natural variance").
+///
+/// - **A newborn** draws [`lifespan_multiple`] × median: a senescence-shaped Weibull
+///   (`life.lifespan_shape`) whose median is the kind's median, truncated to
+///   `[life.lifespan_draw_min, life.lifespan_draw_max]` medians, so most bodies die near the
+///   median, a few early, fewer late, none in infancy and none immortal.
+/// - **An arriving** body (an introduced founder) arrives with the age of a body of a
+///   steady population: its whole lifespan `L` from the length-biased draw (weight
+///   `L − m`, `m = life.arriving_age_min` medians, by rejection on the newborn draw) and its
+///   age uniform on `[m, L]`, so it is at least `m` old (an adult: maturity is reached by
+///   mass, so `m` stands for the kind's age at maturity) and its remaining span
+///   `(L − m) · U` runs from 0 to all of it. A founding cohort's old-age deaths are spread
+///   from its first minute instead of arriving as a wave. The return is that remaining span
+///   (the body's `age_ticks` starts at 0).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
     life: &LifeConfig,
     median_s: f64,
@@ -3176,11 +3186,52 @@ pub fn draw_lifespan_ticks(
             ^ 0x11FE_5BA2_A6ED_0001;
         cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
     };
-    let mut span = median_s * (life.lifespan_draw_min + life.lifespan_draw_span * unit(1));
+    let mut multiple = lifespan_multiple(life, unit(1));
     if arriving {
-        span *= life.arriving_share_min + (1.0 - life.arriving_share_min) * unit(2);
+        let m = life.arriving_age_min.max(0.0);
+        let (_, hi) = lifespan_bounds(life);
+        let top = hi - m;
+        if top > 0.0 {
+            // Length-biased: accept a draw `L` with probability `(L − m) / (hi − m)`.
+            for k in 0..64 {
+                let l = lifespan_multiple(life, unit(3 + 2 * k));
+                if unit(4 + 2 * k) * top < l - m {
+                    multiple = l;
+                    break;
+                }
+            }
+        }
+        multiple = (multiple - m).max(0.0) * unit(2);
     }
-    cubarium_voxel::ticks_at_least_one(span)
+    cubarium_voxel::ticks_at_least_one(median_s * multiple)
+}
+
+/// The newborn draw's bounds, in medians: `lifespan_draw_min` (at most 1) and
+/// `lifespan_draw_max` (at least 1), so the median always lies inside them.
+pub fn lifespan_bounds(life: &LifeConfig) -> (f64, f64) {
+    let lo = if life.lifespan_draw_min.is_finite() { life.lifespan_draw_min.clamp(0.0, 1.0) } else { 0.0 };
+    let hi = if life.lifespan_draw_max.is_finite() { life.lifespan_draw_max.max(1.0) } else { 1.0 };
+    (lo, hi)
+}
+
+/// **The newborn lifespan law** at quantile `q` in `[0, 1)`, in medians: a Weibull of shape
+/// `life.lifespan_shape` and median 1, truncated to [`lifespan_bounds`] with each half kept
+/// whole (the lower half of `q` maps onto `[lo, 1]`, the upper onto `[1, hi]`), so the
+/// median stays exactly the kind's median. A shape that is not finite and positive draws
+/// the median.
+pub fn lifespan_multiple(life: &LifeConfig, q: f64) -> f64 {
+    let k = life.lifespan_shape;
+    if !(k.is_finite() && k > 0.0) {
+        return 1.0;
+    }
+    let ln2 = std::f64::consts::LN_2;
+    let cdf = |x: f64| -(-ln2 * x.powf(k)).exp_m1();
+    let (lo, hi) = lifespan_bounds(life);
+    let (flo, fhi) = (cdf(lo), cdf(hi));
+    let q = q.clamp(0.0, 1.0);
+    let p = if q < 0.5 { flo + (0.5 - flo) * (q / 0.5) } else { 0.5 + (fhi - 0.5) * ((q - 0.5) / 0.5) };
+    let x = (-(-p).ln_1p() / ln2).powf(1.0 / k);
+    if x.is_nan() { 1.0 } else { x.clamp(lo, hi) }
 }
 
 /// The per-body salt a lifespan draw mixes with the id: where and when the body appeared.
@@ -8427,14 +8478,15 @@ impl live::Apply<'_> {
             mineral: sc.n_tissue * organic,
             energy: sc.energy_density * organic,
             age_ticks: 0,
-            // An introduced body arrives part way through a life, so a founding cohort
-            // does not age out together.
+            // An introduced adult arrives at a steady population's age, so a founding
+            // cohort does not age out together; an introduced youngster (under its birth
+            // body: a placed calf or pup) draws a newborn's whole life.
             lifespan_ticks: draw_lifespan_ticks(
                 &self.config.life,
                 sc.lifespan_median_s,
                 self.ledger.births,
                 lifespan_salt(site, self.tick),
-                true,
+                body >= sc.birth_body,
             ),
             gut: Taken::default(),
             n_pool: 0.0,

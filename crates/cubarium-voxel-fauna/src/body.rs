@@ -3233,7 +3233,7 @@ impl FounderPhysiology {
             // - `body_min` the floor of `min_workers`, `birth_body` a bud's `found_workers`,
             //   `body_max` twice the split (a placeholder ceiling, read by no colony rule);
             // - the life cap (§12.4, the coordinator's call 2026-10-18): a ~48 h median, drawn
-            //   ×U[0.8, 1.2] as every body's ([`crate::draw_lifespan_ticks`]);
+            //   on the lifespan law as every body's ([`crate::draw_lifespan_ticks`]);
             // - founding `PerHost` (C3): one colony per crowned vaulttree and uncovered big
             //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
             //   stays 0 and is not read.
