@@ -1764,33 +1764,83 @@ class Daemon:
                     except Exception as error:  # noqa: BLE001
                         self.log(f"remote job cleanup {job.id}: {error}")
             self.events.emit(final, job=job.id, kind=job.kind, reason=reason, out=str(job.out))
+            try:
+                # The job's trees are free now: prune one at once rather than at the next janitor tick.
+                self.prune_trees(paced=False)
+            except Exception as error:  # noqa: BLE001
+                self.log(f"tree prune after {job.id}: {error}")
 
     # ------------------------------------------------------------------ janitor
-    def janitor(self):
+    # Snapshot trees live under <cache>/trees/<commit16>; each tree's target/ is a btrfs subvolume (a snapshot of
+    # the seed's target, snaprun.py). A tree beyond the newest `keep_trees` is pruned: renamed aside to .trash-*,
+    # its target deleted by `btrfs subvolume delete` (returns at once; the btrfs cleaner frees the space in the
+    # background) and the small source checkout by a detached rm at the lowest best-effort IO priority. snaprun's `worktree prune` drops
+    # its git entry when the next tree is made. Without user_subvol_rm_allowed the whole tree goes by that rm
+    # (logged). Deleting a ~12 GB tree by rm took minutes under write load and stalled every job (2026-10-21).
+    #
+    # When a job finishes, one tree is pruned at once (prune_trees(paced=False)). The janitor (every 600 s) is
+    # the backstop for anything older and leftover .trash-* folders (a labd restart killed their rm), paced like
+    # scripts/host/sweep-build-cache.sh because the cleaner does about an rm's disk work: one delete per tick,
+    # none while the previous rm runs or within [build] janitor_gap_s (default 180) of the last delete, none
+    # while /proc/pressure/io "full" avg60 exceeds janitor_io_full_max (default 20 %), and none while a
+    # cargo/rustc process runs when janitor_defer_on_builds (default true).
+    def _remove_tree(self, path):
+        from .snaprun import delete_tree
+        _, argv = delete_tree(path, log=self.log)
+        self._tree_removers[path] = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                     stderr=subprocess.DEVNULL, start_new_session=True)
+        self._last_tree_delete = self.clock()
+
+    def _janitor_busy(self):
+        """Why the paced janitor should wait, or None."""
+        from .snaprun import io_full_avg60
+        build = self.inv.build
+        if any(rm.poll() is None for rm in self._tree_removers.values()):
+            return "a tree rm is still running"
+        gap = float(build.get("janitor_gap_s", 180))
+        if self.clock() - getattr(self, "_last_tree_delete", -1e18) < gap:
+            return f"last delete under {gap:.0f}s ago"
+        full, limit = io_full_avg60(), float(build.get("janitor_io_full_max", 20))
+        if full > limit:
+            return f"IO pressure full avg60 {full:.0f}% > {limit:.0f}%"
+        if build.get("janitor_defer_on_builds", True):
+            for comm in glob.glob("/proc/[0-9]*/comm"):
+                try:
+                    name = Path(comm).read_text().strip()
+                except OSError:
+                    continue
+                if name in ("cargo", "rustc") or name.startswith(("build-script-", "build_script_")):
+                    return "a cargo/rustc process is running"
+        return None
+
+    def prune_trees(self, paced):
+        """Delete at most one tree: leftover trash first, then the oldest tree beyond keep_trees."""
         trees = self.paths.cache / "trees"
         keep = int(self.inv.build.get("keep_trees", 3))
-        if not trees.is_dir() or not self._due("janitor", 600):
+        if not trees.is_dir():
             return
-        # Deleting a tree (its target is ~12 GB) took minutes under write load and stalled every job (2026-10-21):
-        # a pruned tree is moved aside at once and deleted by a detached rm; snaprun's `worktree prune` drops its
-        # git entry when the next tree is made. A trash folder whose rm died (a labd restart) gets a new one.
-        removers = getattr(self, "_tree_removers", {})
-        self._tree_removers = removers
-        for trash in trees.glob(".trash-*"):
-            if trash.is_dir() and (trash not in removers or removers[trash].poll() is not None):
-                removers[trash] = subprocess.Popen(["ionice", "-c", "3", "nice", "-n", "19", "rm", "-rf", "--",
-                                                    str(trash)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        self._tree_removers = removers = getattr(self, "_tree_removers", {})
         for trash in [t for t, rm in removers.items() if rm.poll() is not None and not t.exists()]:
             del removers[trash]
+        leftovers = [t for t in trees.glob(".trash-*")
+                     if t.is_dir() and (t not in removers or removers[t].poll() is not None)]
         busy = {json.loads(r["spec"]).get("meta", {}).get("tree")
                 for r in self.store.q("SELECT spec FROM tasks WHERE state IN ('running', 'pending')")}
         candidates = sorted((t for t in trees.iterdir()
                              if t.is_dir() and not t.name.endswith(".partial") and not t.name.startswith(".")),
                             key=lambda t: t.stat().st_mtime, reverse=True)
-        for tree in candidates[keep:]:
-            if str(tree) in busy:
-                continue
+        excess = [t for t in reversed(candidates[keep:]) if str(t) not in busy]   # oldest first
+        if not leftovers and not excess:
+            return
+        if paced:
+            why = self._janitor_busy()
+            if why:
+                self.log(f"janitor: deferred tree delete ({why}); {len(leftovers)} trash, {len(excess)} excess tree(s)")
+                return
+        if leftovers:
+            self._remove_tree(leftovers[0])
+            return
+        for tree in excess:
             lock = trees / f"{tree.name}.lock"
             with open(lock, "w") as stream:
                 try:
@@ -1799,12 +1849,15 @@ class Daemon:
                     continue
                 trash = trees / f".trash-{tree.name}-{int(time.time())}"
                 tree.rename(trash)
-                removers[trash] = subprocess.Popen(["ionice", "-c", "3", "nice", "-n", "19", "rm", "-rf", "--",
-                                                    str(trash)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                                   stderr=subprocess.DEVNULL, start_new_session=True)
+                self._remove_tree(trash)
                 # The lock outlived every pruned tree (196 empty files by 2026-10-18).
                 lock.unlink(missing_ok=True)
             self.events.emit("tree-pruned", path=str(tree))
+            return
+
+    def janitor(self):
+        if self._due("janitor", 600):
+            self.prune_trees(paced=True)
 
     # ------------------------------------------------------------------ loop
     def step(self):
