@@ -349,6 +349,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     let cx = (seat.body.pose.x / f.voxel_m).floor().rem_euclid(f64::from(w)) as u32;
     let cz = (seat.body.pose.z / f.voxel_m).floor().clamp(0.0, f64::from(d.saturating_sub(1))) as u32;
     let near = state.designations.open_near(w, d, cx, cz, f.knobs.work_search_steps);
+    let mut no_stand = false;
     for id in near {
         let Some(des) = state.designations.get(id) else { continue };
         let kind = job_kind(&des.kind);
@@ -362,7 +363,20 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, &des.kind, seat) {
             continue;
         }
-        let Some(goal) = designation_goal(f, state, &des.kind) else { continue };
+        // A dig is worked from its next cell's standing face in the colonist's own walking
+        // component (`jobs::dig::next_cell`), not from its first cell's approach face: the
+        // reach this pass tests is the one the job will travel.
+        let goal = if let DesignationKind::Dig { cells } = &des.kind {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            let Some((_, stand)) = crate::jobs::dig::next_cell(&frozen, &seat.body, cells) else {
+                no_stand = true;
+                continue;
+            };
+            crate::jobs::dig::stand_goal(stand, f.voxel_m, f.knobs.reach_m)
+        } else {
+            let Some(goal) = designation_goal(f, state, &des.kind) else { continue };
+            goal
+        };
         out.push(Candidate {
             id,
             job: Job { kind, phase: Phase::Travel, designation: Some(id), ..Job::default() },
@@ -370,6 +384,9 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             reservation: Reservation::default(),
             claim: Target::Designation(id),
         });
+    }
+    if no_stand {
+        note(state, Blocked::Unreachable);
     }
     let _ = Founder::Colonist;
     out
