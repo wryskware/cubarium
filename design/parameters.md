@@ -1653,7 +1653,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5966 rows)
+**`fauna.*`** (5969 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7385,6 +7385,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.store_cells` | 320.0 | cells | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil |
 | `fauna.settlement.store_m3` | 0.4 | m3 | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for water |
 | `fauna.settlement.trip_margin` | 2.0 | x trip cost | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost |
+| `fauna.settlement.travel_progress_s` | 20.0 | s | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress) |
+| `fauna.settlement.travel_progress_steps` | 4 | route steps | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s |
+| `fauna.settlement.travel_shun_s` | 120.0 | s | [0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a colonist whose travel was dropped for no progress leaves that work this long before taking it again |
 | `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
 | `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
 | `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |

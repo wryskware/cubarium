@@ -12,7 +12,7 @@
 //!
 //! - `mode=quick`: at sim minute 2, a **bank**: a shelter's footprint (the shipped
 //!   `fauna.settlement.dig.shelter`) where the ground rises above the doorstep's floor, its
-//!   inside and doorway designated to dig (three designations), a dump patch nearby, a store in
+//!   inside and doorway designated to dig (three designations), a dump patch nearby (room for all its soil), a store in
 //!   front, `colonists` colonists (`Sim::spawn_colonist`) round it. When the digs are done the
 //!   shelter's blueprint is placed on the dug floor; the stone it needs beyond what the dig
 //!   brought is **granted** into the store (booked `granted_in`, cells `cells_granted_in`: the
@@ -129,7 +129,15 @@ struct Bank {
     z0: u32,
     floor: u32,
     dig: Vec<[u32; 3]>,
+    /// The dump patch's rows along z (8 columns each, three cells high): room for every soil
+    /// cell of the dig.
+    dump_rows: u32,
 }
+
+/// Cells high the quick's dump patch is filled.
+const DUMP_HIGH: u32 = 3;
+/// Columns across the quick's dump patch, and its fewest rows.
+const DUMP_ACROSS: u32 = 8;
 
 /// The colonist lineage's walking graph as the world stands, and its largest component: where a
 /// colony set down by the quick can walk to everything it is given (COLONY-STALLS: the bank
@@ -193,14 +201,21 @@ fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk) -> Option<Bank> {
             if !ok || dig.is_empty() || dig.len() > max_dig {
                 continue;
             }
-            // Its doorstep, its store's floor and its dump patch on the colonists' ground.
+            // Its doorstep, its store's floor and its dump patch on the colonists' ground; the
+            // dump holds all its spoil (DIG-CLOSE: 192 dump cells for seed 1's 258 soil cells
+            // left the dig's last soil with nowhere to go).
             let store_z = z0.saturating_sub(5);
-            let dump_ok = (0..8u32).all(|dz| (0..8i64).all(|dx| walk.on(w, x0 + ox + 3 + dx, z0 + dz)));
+            let soil = dig.iter().filter(|c| w.view().material_at(i64::from(c[0]), c[1], c[2]) == Material::Soil).count() as u32;
+            let dump_rows = soil.div_ceil(DUMP_ACROSS * DUMP_HIGH).max(DUMP_ACROSS);
+            if z0 + dump_rows >= c.depth {
+                continue;
+            }
+            let dump_ok = (0..dump_rows).all(|dz| (0..i64::from(DUMP_ACROSS)).all(|dx| walk.on(w, x0 + ox + 3 + dx, z0 + dz)));
             if !walk.on(w, step_x, z0 - 1) || !walk.on(w, x0 + ox / 2, store_z) || !dump_ok {
                 continue;
             }
             if best.as_ref().is_none_or(|(n, _)| dig.len() > *n) {
-                best = Some((dig.len(), Bank { x0, z0, floor, dig }));
+                best = Some((dig.len(), Bank { x0, z0, floor, dig, dump_rows }));
             }
         }
     }
@@ -236,11 +251,11 @@ fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(
         digs.push(dig::designate_dig(sim.fauna_mut(), chunk.to_vec())?);
     }
     let mut dump_cells = Vec::new();
-    for dz in 0..8u32 {
-        for dx in 0..8i64 {
+    for dz in 0..bank.dump_rows {
+        for dx in 0..i64::from(DUMP_ACROSS) {
             let (x, z) = (bank.x0 + ox + 3 + dx, bank.z0 + dz);
             if let Some(t) = top(sim.world(), x, z) {
-                for y in t + 1..=t + 3 {
+                for y in t + 1..=t + DUMP_HIGH {
                     dump_cells.push([wrap(sim.world(), x), y, z]);
                 }
             }

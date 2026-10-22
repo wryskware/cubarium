@@ -345,7 +345,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 next.target = Some(Target::Site(cell));
                 next.progress = 0.0;
             }
-            match f.travel(body, &site_goal(f, site), reach) {
+            let goal = site_goal(f, site);
+            match crate::jobs::arrive(f, body, &goal, reach, crate::jobs::Spot::Point(goal.at)) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     if next.phase != Phase::Work {
@@ -426,7 +427,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 set_down(f, me, out);
                 return;
             };
-            match f.travel(body, &goal, reach) {
+            match crate::jobs::arrive(f, body, &goal, reach, crate::jobs::Spot::Point(goal.at)) {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     let mut next = next.at(Phase::Await, f.tick);

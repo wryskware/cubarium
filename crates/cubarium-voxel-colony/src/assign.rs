@@ -146,7 +146,15 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         }
     }
     let mut out = Assigned::default();
-    state.haul_blocked.retain(|id, _| state.items.get(*id).is_some());
+    // TRAVEL-ARRIVE: a shun lasts until its tick.
+    state.shunned.retain(|_, until| *until > f.tick);
+    state.haul_blocked.retain(|id, why| {
+        if *why == Blocked::NoProgress {
+            state.shunned.keys().any(|(_, target)| *target == Target::Item(*id))
+        } else {
+            state.items.get(*id).is_some()
+        }
+    });
     routes.retain_hauls(&state.items);
     let idle: Vec<usize> = (0..seats.len()).filter(|&k| seats[k].job.kind == JobKind::Idle).collect();
     if idle.is_empty() {
@@ -184,7 +192,11 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             let stores = state.stores.0.iter()
                 .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)
                 .map(|s| (s.id, s.at)).collect();
-            let dest = if load.stock.item() == crate::stock::Item::Spoil {
+            let dest = if state.shunned.contains_key(&(seat.id, Target::Item(load.id))) {
+                // Reuse haul's destinationless SetDown transaction: the parcel keeps its id
+                // and remains shunned after it becomes a loose haul item again.
+                Err(Blocked::NoProgress)
+            } else if load.stock.item() == crate::stock::Item::Spoil {
                 let frozen = crate::boundary::Frozen { cx: f, state, routes };
                 crate::jobs::dig::dump_cell(&frozen, &seat.body).map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
             } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
@@ -208,9 +220,9 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                         });
                     }
                 }
-                Err(_) => {
+                Err(why) => {
                     // A destinationless delivery uses haul's transactional SetDown.
-                    job.blocked = Some(Blocked::NoReachableStore);
+                    job.blocked = Some(if why == Blocked::NoProgress { why } else { Blocked::NoReachableStore });
                     job.blocked_since = Some(f.tick);
                 }
             }
@@ -243,7 +255,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         let mut cands = candidates(f, state, routes, &field, seat, w, d);
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
         for why in failures { note(state, why); }
-        cands.retain(|c| !busy.contains(&c.claim));
+        cands.retain(|c| !busy.contains(&c.claim) && !state.shunned.contains_key(&(seat.id, c.claim)));
         cands.sort_by_key(|c| c.id);
         let mut best: Option<(u32, u64, usize)> = None;
         let mut unreachable = 0;
@@ -278,6 +290,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             && let Some(des) = state.designations.get_mut(dg)
         {
             des.status = Status::Claimed(by);
+            // Taken again: the watchdog's mark is over (other reasons are their owners').
+            if des.blocked == Some(Blocked::NoProgress) {
+                des.blocked = None;
+            }
         }
         if c.reservation != Reservation::default() {
             state.reservations.0.insert(by, c.reservation);
@@ -326,13 +342,14 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                     routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize).map(Dest::Store)
                 }
             };
+            let shunned = state.shunned.keys().any(|(_, target)| *target == Target::Item(item.stock.id));
             let dest = match dest {
                 Ok(dest) => {
-                    state.haul_blocked.remove(&item.stock.id);
+                    if !shunned { state.haul_blocked.remove(&item.stock.id); }
                     dest
                 }
                 Err(why) => {
-                    state.haul_blocked.insert(item.stock.id, why);
+                    if !shunned { state.haul_blocked.insert(item.stock.id, why); }
                     continue;
                 }
             };

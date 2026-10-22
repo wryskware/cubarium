@@ -39,7 +39,7 @@ use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
 use crate::commit::{CommitCx, Shape, Written};
 use crate::designate::{Blocked, Designation, DesignationKind, Status};
-use crate::jobs::{Dest, Job, Phase, ARRIVE_VOXELS};
+use crate::jobs::{Dest, Job, Phase, Spot, ARRIVE_VOXELS};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, GoalKey, Travel};
 use crate::stock::{BioFood, Cell, Held, Stock};
@@ -215,7 +215,10 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
     dump_from(f, body, epoch.graph.faces[from])
 }
 
-/// Rank available dump approaches by route distance from the load, ties by cell.
+/// Rank available dump cells **bottom up** (the lowest cell first, so a dump rises in level
+/// courses one cell high), then by route distance from the load, ties by cell. (DIG-CLOSE: ranked
+/// by distance alone, the near cells of a dump were stacked three high before its far cells had
+/// a first course, and the piles walled two colonists into a one-cell pocket of the dump.)
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
     let epoch = f.routes.epoch(body.founder?)?;
@@ -230,7 +233,7 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
             if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
             let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
             let Some(steps) = epoch.graph.face(site).and_then(|n| field.get(&n)).copied() else { continue };
-            if best.is_none_or(|(n, cell, _)| (steps, c) < (n, cell)) { best = Some((steps, c, site)); }
+            if best.is_none_or(|(n, cell, _)| (c[1], steps, c) < (cell[1], n, cell)) { best = Some((steps, c, site)); }
         }
     }
     best.map(|(_, c, site)| (c, site))
@@ -441,7 +444,8 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
         return hold_blocked(f, &job, Blocked::OutOfReach, out);
     };
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
-    match f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) {
+    // Arrived on the way, too: within reach of the cell and not on it (what `work` asks).
+    match crate::jobs::arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Dig(c)) {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             let mut next = job.at(Phase::Work, f.tick);
@@ -500,7 +504,11 @@ fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             None => return start_delivery(f, me, body, Job { dest: None, ..job }, out),
         },
     };
-    match f.travel(body, &goal, arrive) {
+    let spot = match dest {
+        Dest::Dump(c) | Dest::Blueprint { cell: c, .. } => Spot::Fill(c),
+        _ => Spot::Point(goal.at),
+    };
+    match crate::jobs::arrive(f, body, &goal, arrive, spot) {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             match dest {

@@ -106,7 +106,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         out.push(Out::Done);
         return;
     }
-    match f.travel(body, &shelter_goal(f, b), f.knobs.reach_m) {
+    let goal = shelter_goal(f, b);
+    match crate::jobs::arrive(f, body, &goal, f.knobs.reach_m, crate::jobs::Spot::Point(goal.at)) {
         // There: lie in until the rhythm puts it to sleep.
         Travel::Arrived => out.push(Out::Hold(Actions::REST)),
         Travel::Go(a) => out.push(Out::Hold(a)),

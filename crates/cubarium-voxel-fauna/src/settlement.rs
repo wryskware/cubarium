@@ -67,6 +67,16 @@ pub struct SettlementConfig {
     /// much again, for the hours the colonist does not work (it sleeps half the day; budget §2's
     /// planning mean is half its walking cost).
     pub trip_margin: f64,
+    /// TRAVEL-ARRIVE watchdog: seconds a travel may go without its route distance to its goal
+    /// falling by [`SettlementConfig::travel_progress_steps`] before its job is dropped
+    /// (`NoProgress`).
+    pub travel_progress_s: f64,
+    /// TRAVEL-ARRIVE watchdog: route steps a travel's distance to its goal must fall by within
+    /// [`SettlementConfig::travel_progress_s`].
+    pub travel_progress_steps: u32,
+    /// TRAVEL-ARRIVE: seconds a colonist whose travel was dropped for no progress leaves that
+    /// work to others before it may take it again.
+    pub travel_shun_s: f64,
     /// **Display units**: how much stock one item is, per item kind, in the stock's own unit
     /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
     /// Only the UI's counts read them (FOOD-STAPLE): no load, work time, capacity or gate does.
@@ -126,6 +136,10 @@ impl Default for SettlementConfig {
             store_cells: 320.0,
             store_m3: 0.4,
             trip_margin: 2.0,
+            // A walker covers several steps a second; twenty seconds without four is a loop.
+            travel_progress_s: 20.0,
+            travel_progress_steps: 4,
+            travel_shun_s: 120.0,
             units: ItemUnits::default(),
             gather: GatherKnobs::default(),
             sleep: SleepKnobs::default(),

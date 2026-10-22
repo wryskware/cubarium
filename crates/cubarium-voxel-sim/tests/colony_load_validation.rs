@@ -111,6 +111,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         next_flush_tick: 0,
         ledger: ColonyLedger::default(),
         haul_blocked: Default::default(),
+        shunned: Vec::new(),
     }
 }
 

@@ -102,10 +102,13 @@ pub enum Blocked {
     Flooded,
     /// Every colonist asleep or fleeing.
     AllResting,
+    /// A travel whose route distance to its goal stopped falling (TRAVEL-ARRIVE's watchdog):
+    /// its job dropped, the work open again.
+    NoProgress,
 }
 
 impl Blocked {
-    pub const ALL: [Blocked; 13] = [
+    pub const ALL: [Blocked; 14] = [
         Blocked::Unreachable,
         Blocked::RouteNotReady,
         Blocked::NoColonistFree,
@@ -119,6 +122,7 @@ impl Blocked {
         Blocked::Occupied,
         Blocked::Flooded,
         Blocked::AllResting,
+        Blocked::NoProgress,
     ];
 
     pub fn name(self) -> &'static str {
@@ -136,6 +140,7 @@ impl Blocked {
             Blocked::Occupied => "occupied",
             Blocked::Flooded => "flooded",
             Blocked::AllResting => "all_resting",
+            Blocked::NoProgress => "no_progress",
         }
     }
 }
@@ -152,7 +157,7 @@ pub struct Designation {
     /// The most common reason nobody took it, once nobody has for `blocked_after_s`.
     pub blocked: Option<Blocked>,
     /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order.
-    pub reasons: [u32; 13],
+    pub reasons: [u32; Blocked::ALL.len()],
 }
 
 impl Designation {
