@@ -1147,6 +1147,8 @@ fn colony_contract_fixtures_parse_and_drags_preserve_the_seam() {
                 .unwrap()
         } else if name.starts_with("reply_edit_") {
             serde_json::to_value(serde_json::from_value::<EditReply>(v.clone()).unwrap()).unwrap()
+        } else if name.starts_with("reply_jobs_at_") {
+            serde_json::to_value(serde_json::from_value::<JobsAtReply>(v.clone()).unwrap()).unwrap()
         } else if name == "reply_colony.json" {
             serde_json::to_value(serde_json::from_value::<ColonyReply>(v.clone()).unwrap()).unwrap()
         } else if name == "reply_colonist.json" {

@@ -297,6 +297,9 @@ pub struct Designation {
     /// ORDERS-SIM-A: how it reached the colony (its drone; a save without it: delivered).
     #[serde(default = "delivered")]
     pub delivery: Delivery,
+    /// The drone's launch origin in metres (kept if the store later changes).
+    #[serde(default)]
+    pub delivery_from: Option<[f64; 3]>,
     /// ORDERS-SIM-A: what last took a colonist off its job, until resumed or retaken.
     #[serde(default)]
     pub interrupted: Option<Interruption>,
@@ -319,6 +322,7 @@ impl Designation {
             reasons: [0; Blocked::ALL.len()],
             priority,
             delivery,
+            delivery_from: None,
             interrupted: None,
             refusals: Vec::new(),
         }

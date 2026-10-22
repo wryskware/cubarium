@@ -1,4 +1,8 @@
 {
+  "orders": {
+    "levels": 5,
+    "normal": 3
+  },
   "colonists": [
     {
       "id": 9001,
@@ -55,6 +59,11 @@
   "designations": [
     {
       "id": 57,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
       "kind": "dig",
       "status": "claimed",
       "by": 9002,
@@ -72,6 +81,11 @@
     },
     {
       "id": 58,
+      "at": [
+        19.375,
+        8.375,
+        10.375
+      ],
       "kind": "fell",
       "status": "open",
       "by": null,
@@ -84,6 +98,11 @@
     },
     {
       "id": 59,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
       "kind": "hunt",
       "status": "open",
       "by": null,
@@ -104,6 +123,11 @@
     },
     {
       "id": 60,
+      "at": [
+        18.5,
+        5.25,
+        12.0
+      ],
       "kind": "gather",
       "status": "open",
       "by": null,
@@ -113,7 +137,13 @@
       "not_delivered": {
         "reason": "en_route",
         "eta_tick": 72040,
-        "eta_s": 1.0
+        "eta_s": 1.0,
+        "from": [
+          17.5,
+          5.25,
+          12.0
+        ],
+        "launched_tick": 71960
       },
       "interrupted": null,
       "refused": []

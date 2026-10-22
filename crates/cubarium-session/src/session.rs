@@ -1858,12 +1858,14 @@ fn colony_reply(result: Result<(Option<u64>, u32), String>) -> Value {
             ok: true,
             id,
             count,
+            ids: id.into_iter().collect(),
             error: None,
         },
         Err(error) => EditReply {
             ok: false,
             id: None,
             count: 0,
+            ids: Vec::new(),
             error: Some(error),
         },
     })
@@ -2017,6 +2019,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32), St
             }
             Ok((first, count))
         }
+        ColonyEdit::Paint { .. } => Err("paint resolution pending".into()),
         ColonyEdit::Cancel { id } => colony_cancel(sim, id),
         ColonyEdit::Priority { id, dots } => {
             colony::set_priority(sim.fauna_mut(), id, dots)?;
@@ -2262,6 +2265,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
             };
             DesignationRow {
                 id: d.id,
+                at: None,
                 kind: d.kind.name().into(),
                 status: status.into(),
                 by,
@@ -2287,6 +2291,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         })
         .collect();
     Ok(to(&ColonyReply {
+        orders: colony::query::OrderLevels { levels: fauna.config().settlement.orders.levels, normal: fauna.config().settlement.orders.normal },
         colonists,
         designations,
         stores,
