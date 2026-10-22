@@ -41,8 +41,10 @@ Outputs and complete prompts: `art/gen/runs/cyber-model-2026-10-22/`.
 > i definitely like its ideas about various HUD and unit info
 
 - **Minimal outline:** `art/gen/runs/cyber-model-2026-10-22/gemini/AI_model_of_colony_world_20261022051213.jpg`.
-  Wireframe voxel edges in blue and purple on near-black; plants cyan, animals red-pink; thin corner
-  brackets on selected units; faint scanlines.
+  Wireframe voxel edges in blue and purple on near-black; animals and plants keep close to their own
+  colours, just as outlines (Wrysk: "in the minimal view, i think animals and plants kinda are sticking
+  close to their orignal colors, just as outlines"); thin corner brackets on selected units; faint
+  scanlines.
 - **Volumetric:** `art/gen/runs/cyber-model-2026-10-22/gemini/AI_model_viewing_colony_world_20261022051210.jpg`.
   The same edges over translucent glowing volume and stronger bloom, with falling data streaks.
 - **Both are good, likely for different uses** (which view gets which is open).
